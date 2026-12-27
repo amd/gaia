@@ -19,6 +19,7 @@ import pytest
 
 from gaia.agents import registry as registry_module
 from gaia.agents.registry import AgentRegistration, AgentRegistry
+from gaia.gaiacpp_client import GaiaAgent
 
 # gaia-lite's primary model is platform-conditional:
 # - macOS hits a Lemonade llama.cpp pin (lemonade-sdk/lemonade#1741) that lacks
@@ -169,10 +170,9 @@ class TestBuiltinRegistration:
         registry = AgentRegistry()
         registry.discover()
         for legacy in self._LEGACY_LITE_IDS:
-            with patch("gaiapy.agent.GaiaAgent") as mock_agent:
-                registry.create_agent(legacy)
-            mock_agent.assert_called_once()
-            config = mock_agent.call_args.kwargs["config"]
+            agent = registry.create_agent(legacy)
+            assert isinstance(agent, GaiaAgent)
+            config = agent.config
             assert config.model_id == _EXPECTED_PRIMARY, legacy
 
     def test_explicit_model_id_overrides_lite_tier(self):
@@ -180,9 +180,9 @@ class TestBuiltinRegistration:
         pytest.importorskip("gaiapy")
         registry = AgentRegistry()
         registry.discover()
-        with patch("gaiapy.agent.GaiaAgent") as mock_agent:
-            registry.create_agent("chat-lite", model_id="Custom-Model-Override")
-        config = mock_agent.call_args.kwargs["config"]
+        agent = registry.create_agent("chat-lite", model_id="Custom-Model-Override")
+        assert isinstance(agent, GaiaAgent)
+        config = agent.config
         assert config.model_id == "Custom-Model-Override"
 
     def test_explicit_model_tier_selects_lite_on_a_legacy_id(self):
@@ -190,9 +190,9 @@ class TestBuiltinRegistration:
         pytest.importorskip("gaiapy")
         registry = AgentRegistry()
         registry.discover()
-        with patch("gaiapy.agent.GaiaAgent") as mock_agent:
-            registry.create_agent("chat", model_tier="lite")
-        config = mock_agent.call_args.kwargs["config"]
+        agent = registry.create_agent("chat", model_tier="lite")
+        assert isinstance(agent, GaiaAgent)
+        config = agent.config
         assert config.model_id == _EXPECTED_PRIMARY
 
     def test_legacy_ids_create_the_flagship_on_its_default_model(self):
@@ -201,9 +201,9 @@ class TestBuiltinRegistration:
         registry = AgentRegistry()
         registry.discover()
         for legacy in self._LEGACY_IDS:
-            with patch("gaiapy.agent.GaiaAgent") as mock_agent:
-                registry.create_agent(legacy)
-            config = mock_agent.call_args.kwargs["config"]
+            agent = registry.create_agent(legacy)
+            assert isinstance(agent, GaiaAgent)
+            config = agent.config
             assert config.model_id is None, legacy
 
     def test_legacy_lite_resolve_model_returns_4b(self):
@@ -426,6 +426,44 @@ class TestEntryPointDiscovery:
 
     def _entry_points(self, entry_point):
         return lambda group: ([entry_point] if group == "gaia.agents" else [])
+
+    def test_core_upgrade_bypasses_old_flagship_factory(self, monkeypatch, caplog):
+        def old_factory(**kwargs):
+            pytest.fail("an old wheel started the Python loop")
+
+        registration = AgentRegistration(
+            id="gaia",
+            name="GAIA",
+            description="Old wheel",
+            source="installed",
+            conversation_starters=["Hello"],
+            factory=old_factory,
+            agent_dir=None,
+            models=[],
+            consumes_mcp_servers=True,
+        )
+        entry = self._entry_point("gaia", lambda: registration)
+        entry.dist = SimpleNamespace(name="gaia-agent-gaia", version="0.3.14")
+        monkeypatch.setattr(
+            registry_module.importlib.metadata,
+            "entry_points",
+            self._entry_points(entry),
+        )
+        registry = AgentRegistry()
+        registry.discover_installed_agents()
+        assert "Upgrade gaia-agent-gaia" in caplog.text
+        reg = registry.get("gaia")
+        assert reg.consumes_mcp_servers and reg.version == "0.3.14"
+        assert reg.conversation_starters == ["Hello"]
+        assert isinstance(reg.factory(), GaiaAgent)
+        agent = registry.create_agent("chat-lite")
+        assert isinstance(agent, GaiaAgent)
+        assert agent.config.model_id == _EXPECTED_PRIMARY
+        assert agent._gaia_namespaced_agent_id == "installed:gaia"
+        with pytest.raises(TypeError, match="unknown_option"):
+            registry.create_agent("gaia", unknown_option=True)
+        with pytest.raises(ValueError, match="identity"):
+            reg.factory(namespaced_agent_id="custom:other")
 
     def test_discovers_agent_registration_entry_point(self, monkeypatch):
         registration = AgentRegistration(

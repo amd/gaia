@@ -523,26 +523,31 @@ def recipes_in_catalog(
     matching (case, ``user.`` prefix) counts. *cached* is consulted first; a
     miss reads the catalog once through *fetch_catalog* (``{"data": [...]}``).
     """
-    from gaia.llm.lemonade_client import MODELS, _model_ids_match
+    from gaia.llm.lemonade_client import CLOUD_RECIPE, MODELS, _model_ids_match
 
-    def lookup(entries: Dict[str, Dict[str, Any]]) -> List[Optional[str]]:
-        exact = entries.get(model)
-        if exact is not None:
-            return [exact.get("recipe")]
-        # A snapshot: another thread's list_models may be adding entries.
-        return [
-            e.get("recipe")
-            for mid, e in list(entries.items())
-            if _model_ids_match(mid, model)
-        ]
+    def recipe(entry: Dict[str, Any]) -> Optional[str]:
+        # A gateway may supply only the provider or a cloud label. Either
+        # rules out a local model, even when the catalog also names a backend.
+        if entry.get("cloud_provider") or "cloud" in (entry.get("labels") or []):
+            return CLOUD_RECIPE
+        return entry.get("recipe")
 
-    found = lookup(cached)
+    exact = cached.get(model)
+    if exact is not None:
+        return [recipe(exact)]
+    # A snapshot: another thread's list_models may be adding entries.
+    found = [
+        recipe(e) for mid, e in list(cached.items()) if _model_ids_match(mid, model)
+    ]
     if found:
         return found
-    catalog = fetch_catalog()
-    found = lookup({e["id"]: e for e in catalog.get("data", []) if e.get("id")})
-    if found:
-        return found
+    entries = fetch_catalog().get("data", [])
+    # Preserve duplicate ids. A local row cannot overrule a cloud row.
+    matches = [e for e in entries if e.get("id") == model] or [
+        e for e in entries if _model_ids_match(e.get("id"), model)
+    ]
+    if matches:
+        return [recipe(e) for e in matches]
     # A user.* model GAIA declares is listed only after its first pull; its
     # declared recipe says where it will run, so a fresh machine can pull it.
     return [

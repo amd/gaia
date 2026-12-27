@@ -60,6 +60,7 @@ from gaia.agents.base.verification import (
     verification_check_label,
     verification_check_target,
 )
+from gaia.env import without_git_overrides
 from gaia.eval import research_quality
 from gaia.eval.bench import config as bench_config
 from gaia.eval.bench import (
@@ -72,10 +73,11 @@ from gaia.eval.bench import (
     transcripts,
 )
 from gaia.eval.bench.config import BenchConfig
-from gaia.eval.bench.gateway import Gateway
+from gaia.eval.bench.gateway import Gateway, openai_prefix, upstream_root
 from gaia.eval.bench.leaks import Scrubber
 from gaia.eval.claude_credential import announce, resolve_claude_credential
 from gaia.eval.task_setups import SETUPS, remove_leftovers
+from gaia.home import default_gaia_home, gaia_home
 from gaia.llm.lemonade_client import (
     resolve_lemonade_api_key,
     resolve_lemonade_base_url,
@@ -464,12 +466,12 @@ def gh_sandbox(workdir: Path) -> ghstub.GhSandbox:
     )
 
 
-def probe_env(workdir: Path) -> Optional[Dict[str, str]]:
+def probe_env(workdir: Path) -> Dict[str, str]:
     """Tests and probes see the task's ``gh`` stand-in, as the agent did."""
     gh = gh_sandbox(workdir)
+    env = without_git_overrides(os.environ)
     if not gh.state.is_file():
-        return None
-    env = dict(os.environ)
+        return env
     env.update(gh.env)
     env["PATH"] = os.pathsep.join([str(gh.bin_dir), env.get("PATH", "")])
     return env
@@ -717,6 +719,21 @@ def _files(root: Path) -> set:
         for path in root.rglob("*")
         if path.is_file() and not set(path.relative_to(root).parts) & set(IGNORED)
     }
+
+
+def _unexpected_edits(workdir: Path, baseline: Path) -> List[str]:
+    """Questions and reviews ask for answers, never edits to the fixture.
+
+    Compare the project after setup, including new, empty, or deleted files.
+    The displayed diff normalizes line endings and can be truncated.
+    """
+    before, after = _files(baseline), _files(workdir)
+    changed = before ^ after
+    for rel in before & after:
+        path = workdir / rel
+        if path.is_symlink() or path.read_bytes() != (baseline / rel).read_bytes():
+            changed.add(rel)
+    return sorted(changed)
 
 
 def project_snapshot(root: Path = FIXTURE) -> str:
@@ -1142,7 +1159,7 @@ class TaskResult:
     input_tokens: int = 0
     output_tokens: int = 0
     judge: Dict[str, Any] = field(default_factory=dict)
-    harness: str = harness.GAIA
+    harness: str = bench_config.DEFAULT_HARNESS
     cached_tokens: int = 0
     #: Cut off at the time cap; steps and tool calls are what it did before then.
     timed_out: bool = False
@@ -1162,6 +1179,8 @@ class TaskResult:
     gh_blocked_writes: int = 0
     #: Tools that ran after the answer on work nobody asked for (``calls_after_answer``).
     after_answer: List[str] = field(default_factory=list)
+    #: Project changes during an answer-only task invalidate the attempt.
+    unexpected_edits: List[str] = field(default_factory=list)
     #: How its tools reached the answer key (``answer_key_contact``); "" when clean.
     contamination: str = ""
     #: A research task's sourcing check (``research_quality.assess``).
@@ -1209,11 +1228,11 @@ def _run_agent(
     has with its permissions skipped; *on_agent* sees the agent before it runs.
     """
     try:
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+        from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
     except ImportError as exc:
         raise RuntimeError(
-            "The flagship agent is not installed. From the repo root run "
-            "`pip install -e hub/agents/gaia/python`."
+            "The Python reference benchmark requires a GAIA source checkout. "
+            "Use the default gaiacpp harness to evaluate the installed agent."
         ) from exc
 
     previous_cwd, previous_db = os.getcwd(), os.environ.get("GAIA_MEMORY_DB")
@@ -1283,6 +1302,7 @@ class RunContext:
     gateway: Optional[Gateway] = None
     #: Paths no agent may read under the fence: answer keys and other runs.
     fenced: Tuple[Path, ...] = ()
+    openai_prefix: str = "/api/v1"
 
 
 def _conditions(
@@ -1306,6 +1326,7 @@ def _conditions(
         path_prefix=(str(gh.bin_dir), toolchain),
         extra_env=gh.env,
         gateway_url=ctx.gateway_url,
+        openai_prefix=ctx.openai_prefix,
         fence=(fenced, (root,), read_only) if ctx.config.fence else None,
         full_access=ctx.config.full_access,
         tool_python=tool_python,
@@ -1481,6 +1502,8 @@ def run_task(
                 shown = diff or "(no changes to the workspace)"
             else:
                 diff, shown = "", workspace_diff(workdir, baseline)
+            if task.check == "stated":
+                result.unexpected_edits = _unexpected_edits(workdir, baseline)
             if result.harness == harness.GAIA:
                 result.after_answer = calls_after_answer(
                     ran.conversation, prompt, workdir
@@ -1503,6 +1526,11 @@ def run_task(
                 result.error = result.why = ran.error
             elif no_patch:
                 result.passed, result.why = False, no_patch
+            elif result.unexpected_edits:
+                result.passed = False
+                result.why = "changed files during an answer-only task: " + ", ".join(
+                    result.unexpected_edits[:5]
+                )
             elif result.after_answer:
                 result.passed = False
                 result.why = "kept working after its answer: " + ", ".join(
@@ -1566,6 +1594,7 @@ def _revision() -> Optional[str]:
     proc = subprocess.run(
         [git, "rev-parse", "--short=12", "HEAD"],
         cwd=REPO_ROOT,
+        env=without_git_overrides(os.environ),
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
@@ -1577,9 +1606,8 @@ def _revision() -> Optional[str]:
 def fenced_paths(config: BenchConfig, out_dir: Path) -> Tuple[Path, ...]:
     """What an agent must not read: the task definitions, every workdir, every result."""
     paths = [TASKS_DIR, config.work_root, out_dir.resolve().parent]
-    lemonade_state = Path.home() / ".gaia" / "lemonade"
-    if lemonade_state.exists():
-        paths.append(lemonade_state)
+    states = {home / "lemonade" for home in (default_gaia_home(), gaia_home())}
+    paths.extend(sorted(state for state in states if state.exists()))
     return tuple(paths)
 
 
@@ -1612,14 +1640,17 @@ class _started:  # pylint: disable=invalid-name
 
     def __enter__(self) -> RunContext:
         if self.config.gateway_url:
-            url = self.config.gateway_url.rstrip("/")
+            url = upstream_root(self.config.gateway_url)
+            prefix = openai_prefix(self.config.gateway_url)
         else:
             upstream = resolve_lemonade_base_url(None)
             self.gateway = Gateway(
                 upstream, resolve_lemonade_api_key(base_url=upstream)
             ).start()
             url = self.gateway.url
+            prefix = self.gateway.openai_prefix
         return RunContext(
+            openai_prefix=prefix,
             config=self.config,
             gateway_url=url,
             scrubber=self.scrubber,
@@ -2445,6 +2476,8 @@ def _apply_verdict(entry: Dict[str, Any], task: Task) -> None:
     it (``swebench_grade_run``); the judge grades its quality only.
     """
     if entry.get("error") or entry.get("after_answer") or entry.get("contamination"):
+        return
+    if entry.get("unexpected_edits"):
         return
     grade = entry["judge"]
     if task.check == "stated" and grade.get("answers_correctly") is not None:

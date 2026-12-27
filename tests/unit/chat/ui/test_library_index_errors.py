@@ -546,6 +546,39 @@ class TestEmbedderServerError:
         }
         return rag
 
+    def test_missing_embedder_is_named_on_each_folder_file_and_row(self, home, client):
+        folder = home / "documents"
+        folder.mkdir()
+        for name in ("first.txt", "second.txt"):
+            (folder / name).write_text(f"Contents of {name}", encoding="utf-8")
+
+        with (
+            patch("gaia.rag.sdk.AgentSDK"),
+            patch("gaia.llm.lemonade_client.LemonadeClient", autospec=True) as factory,
+        ):
+            lemonade = factory.return_value
+            lemonade.base_url = "http://library.test:9123/api/v1"
+            lemonade.list_models.return_value = {"data": []}
+            body = _index_folder(client, folder, None).json()
+            lemonade.ensure_model_downloaded.assert_not_called()
+            lemonade.load_model.assert_not_called()
+            lemonade.unload_model.assert_not_called()
+
+        assert (body["indexed"], body["failed"]) == (0, 2)
+        assert {f["kind"] for f in body["failures"]} == {"embedder_missing"}
+        assert {f["error_kind"] for f in body["files"]} == {"embedder_missing"}
+        rows = client.get("/api/documents").json()["documents"]
+        assert len(rows) == 2
+        for row in rows:
+            assert row["indexing_status"] == "failed"
+            assert row["error_kind"] == "embedder_missing"
+            assert "document search model isn't downloaded" in row["last_error"]
+            assert (
+                "Settings" in row["last_error"]
+                and "Model provider" in row["last_error"]
+            )
+            assert "stopped" not in row["last_error"]
+
     def test_folder_add_names_the_server_not_its_json(self, home, client, caplog):
         folder = home / "orders"
         folder.mkdir()
@@ -571,6 +604,26 @@ class TestEmbedderServerError:
         assert "status 500" not in row["last_error"]
         assert "ErrorDeviceLost" in caplog.text
 
+    def test_retry_needs_the_missing_model_then_clears_the_error(self, home, client):
+        path = home / "report.txt"
+        path.write_text("Quarterly sales", encoding="utf-8")
+        rag = self._rag_answering("internal model details")
+        rag.index_document.return_value["embedder_missing"] = True
+        with patch("gaia.rag.sdk.RAGSDK", return_value=rag):
+            row = _upload(client, path).json()
+            assert row["error_kind"] == "embedder_missing"
+            retry = f"/api/documents/{row['id']}/reindex"
+            response = client.post(retry)
+            assert response.status_code == 409
+            assert response.json()["detail"] == {
+                "status": "embedder_missing",
+                "message": row["last_error"],
+            }
+            rag.index_document.return_value = {"success": True, "num_chunks": 1}
+            ready = client.post(retry).json()
+            assert ready["indexing_status"] == "complete"
+            assert ready["error_kind"] is None and ready["last_error"] is None
+
     def test_a_file_the_parser_rejects_keeps_its_own_reason(self, home, client):
         folder = home / "mixed"
         folder.mkdir()
@@ -594,7 +647,13 @@ class TestEmbedderServerError:
 
 
 @pytest.mark.parametrize(
-    "kind", ["model_server_down", "model_server_busy", "model_server_failed"]
+    "kind",
+    [
+        "model_server_down",
+        "model_server_busy",
+        "model_server_failed",
+        "embedder_missing",
+    ],
 )
 def test_a_file_dropped_while_the_model_server_is_out_waits_in_the_library(
     client, kind

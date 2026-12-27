@@ -44,8 +44,7 @@ def find_violations(
         budget = allowances.get(name, max_description)
         if len(description) > budget:
             violations.append(
-                f"{name}: description is {len(description)} chars "
-                f"(budget {budget})"
+                f"{name}: description is {len(description)} chars " f"(budget {budget})"
             )
         for param, spec in fn["parameters"]["properties"].items():
             param_description = spec.get("description", "")
@@ -63,7 +62,7 @@ def bundled_skill_tool_schemas(agent: Any) -> List[dict]:
     Registers each tool-providing skill on *agent* just long enough to render
     its schemas, then removes it again, leaving the agent as it was.
     """
-    from gaiapy.agent import _bundled_skill_roots
+    from gaia_reference.agent import _bundled_skill_roots
 
     from gaia.skills.format import SKILL_FILENAME, parse_skill_file
     from gaia.skills.loader import register_skill_tools, unregister_skill_tools
@@ -104,7 +103,6 @@ def run_check() -> int:
         MAX_TOOL_PARAM_DESCRIPTION_CHARS,
         TOOL_DESCRIPTION_ALLOWANCES,
     )
-
     from gaia.eval.tool_cost import build_full_agent_skeleton
 
     schemas = flagship_tool_schemas()

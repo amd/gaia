@@ -458,6 +458,20 @@ describe("parsing", () => {
     expect(devServerOrigins(port)).toEqual(origins);
   });
 
+  test("checkUrl says why an address can't open, without opening or looking it up", async () => {
+    const { host, deps } = makeHost();
+    deps.lookup = jest.fn();
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "x" });
+    const refusal = async (url) => (await handlers.checkUrl({ url })).refusal;
+    expect(await refusal("http://127.0.0.1:4321/")).toMatch(/port 4321\. Use another port/);
+    expect(await refusal("http://2130706433:4321/")).toMatch(/port 4321/);
+    expect(await refusal("https://not a url")).toMatch(/not a web address/);
+    expect(await refusal("http://127.0.0.1:5500/")).toBe("");
+    expect(await refusal("http://name.example:4321/")).toBe("");
+    expect(deps.lookup).not.toHaveBeenCalled();
+    expect(deps.onShowRequest).not.toHaveBeenCalled();
+  });
+
   test("attach says not_in_desktop while no window is open", async () => {
     const handlers = createHandlers({ getHost: () => null, devServers: { list: () => [] }, appVersion: "x" });
     await expect(handlers.attach({ sessionId: "chat-1" })).resolves.toEqual({ status: "not_in_desktop" });
@@ -602,6 +616,17 @@ describe("agent ops", () => {
       url: "https://www.reddit.com/r/CryptoCurrency/",
       title: "r/CryptoCurrency",
     });
+  });
+
+  test("browser traces follow the GAIA folder unless an explicit log or opt-out wins", () => {
+    const { resolveTracePath } = require(path.join(PANE, "trace-log.cjs"));
+    const home = path.join(os.tmpdir(), "gaia relocated");
+    const expected = path.join(home, "logs", "browser-actions.jsonl");
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_CONFIG_DIR: "older" })).toBe(expected);
+    expect(resolveTracePath({ GAIA_CONFIG_DIR: home })).toBe(expected);
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_BROWSER_TRACE_LOG: "elsewhere.jsonl" })).toBe("elsewhere.jsonl");
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_BROWSER_TRACE_LOG: "off" })).toBeNull();
+    expect(resolveTracePath({ GAIA_HOME: home, JEST_WORKER_ID: "1" })).toBeNull();
   });
 
   test("trace-log records bridge actions as JSONL without writing raw typed text, and skips ok tabs/list", async () => {
@@ -824,6 +849,15 @@ describe("agent ops", () => {
     const res = await host.agentNavigate("chat-1", null, "back", ["http://localhost:5173", "https://docs.example"]);
     expect(nav.goBack).toHaveBeenCalled();
     expect(res).toMatchObject({ url: "https://docs.example/a", title: "Title of https://docs.example/a" });
+  });
+
+  test("back already moved when the follow-up read fails", async () => {
+    const { host, nav } = withHistory({ before: "https://docs.example/a" });
+    host.settle = async () => { throw new Error("read failed"); };
+    const res = await host.agentNavigate("chat-1", null, "back", ["http://localhost:5173", "https://docs.example"]);
+    expect(nav.goBack).toHaveBeenCalledTimes(1);
+    expect(res.uncertain).toBe(false);
+    expect(res.after).toEqual(["GAIA could not check the page afterwards."]);
   });
 
   test("a step that lands somewhere not approved never returns that page's address or title", async () => {

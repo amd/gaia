@@ -313,3 +313,11 @@ func TestLongUserLineWraps(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionTimeoutClosesPickerBeforeNextTool(t *testing.T) {
+	m := feed(t, modelWith(t, &respondingClient{}), needsInput())
+	m = feed(t, m, event.CanonicalToolResultEvent{Type: "tool_result", Tool: "request_user_input"})
+	if !m.streaming || m.question != nil {
+		t.Fatal("the question expired but the turn should still be running")
+	}
+}

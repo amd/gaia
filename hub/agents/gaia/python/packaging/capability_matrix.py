@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 """Code-derived capability matrix for the flagship GAIA agent.
 
-Several surfaces exist (#2013) — the registered agent-loop tool inventory, the
+The native registry fixture covers conditional tools across platforms.
+The checkout-only Python baseline has several surfaces (#2013) — the registered agent-loop tool inventory, the
 REST sidecar API, and the eval suites — and nothing else guarantees they describe the
 same agent. This module introspects each surface directly from source/config —
 never from memory, never re-typed by hand — and renders the result to a
@@ -29,7 +30,7 @@ Surface mechanisms (one per surface, no fallback hedges):
   and this package's ``tests/test_gaia_agent.py``, which builds the live
   agent), so the union IS the registered surface — without instantiating an
   agent or touching the env-dependent ``_TOOL_REGISTRY``.
-- REST — a pure AST parse of ``gaiapy/server.py``'s route decorators
+- REST — a pure AST parse of ``gaia_reference/server.py``'s route decorators
   (``@router.get/post`` plus the ``build_app`` probe routes). No import, no
   FastAPI app construction.
 - Evals — ``sorted(glob(<repo_root>/tests/fixtures/gaia/*_gate_thresholds.json))``
@@ -62,7 +63,7 @@ _TOOL_BUNDLES_PATH = _PYTHON_ROOT / "gaiapy" / "tool_bundles.py"
 _SKILL_LIBRARY_TOOLS_PATH = (
     _REPO_ROOT / "src" / "gaia" / "agents" / "tools" / "skill_library_tools.py"
 )
-_SERVER_PATH = _PYTHON_ROOT / "gaiapy" / "server.py"
+_SERVER_PATH = _PYTHON_ROOT / "gaia_reference" / "server.py"
 _INIT_PATH = _PYTHON_ROOT / "gaiapy" / "__init__.py"
 _GAIA_AGENT_YAML = _PYTHON_ROOT / "gaia-agent.yaml"
 _GATE_FIXTURES_DIR = _REPO_ROOT / "tests" / "fixtures" / "gaia"
@@ -81,14 +82,13 @@ _NO_EVAL_SENTINEL = "no quality eval (contract-tested only)"
 # Template, not a finished string — the surface counts are derived, so a
 # literal here silently drifts from what this file computes.
 TOOLS_COUNT_DEFINITION = (
-    "tools_count = the number of registered agent-loop tools for the default "
+    "tools_count = the historical Python tool count for the default "
     "construction (prompt_profile='full', memory available): FULL_CORE_TOOLS "
     "unioned with every FULL_BUNDLES member in gaiapy.tool_bundles "
-    "(which the flagship's registry must equal exactly, including the 8 "
+    "(which the reference registry must equal exactly, including the 8 "
     "skill-library tools and the 4 code-index tools), less "
     "set_reasoning_effort, which registers only on a model that grades its "
-    "reasoning (gpt-oss). This is the REGISTERED size — what the agent "
-    "can do. It is distinct from the REST surface's {rest_functional} "
+    "reasoning (gpt-oss). The reference REST surface has {rest_functional} "
     "functional verbs, a purpose-built streaming facade for external callers."
 )
 
@@ -538,6 +538,76 @@ def derive_matrix(repo_root: Path | None = None) -> CapabilityMatrix:
 # ---------------------------------------------------------------------------
 
 
+# Reviewed routes for names absent from the full catalog. These describe
+# workflows, not aliases. A fresh session may expose fewer tools.
+MIGRATION_ROUTES = (
+    ("read_file", "file_read", "Read the file before editing it."),
+    ("edit_file", "file_edit", "Use old_string and new_string for the replacement."),
+    (
+        "write_file",
+        "file_write",
+        "Check destination permissions and replacement behavior.",
+    ),
+    (
+        "file_info get_file_info",
+        "file_read",
+        "Set metadata. Large text files are sampled.",
+    ),
+    (
+        "browse_directory tree",
+        "list_files",
+        "Use tree for recursion. The tree skips links and stops at 4,096 entries.",
+    ),
+    (
+        "find_files search_directory search_file search_file_content list_recent_files",
+        "file_search",
+        "Choose filename or content search. Use recent_days for recency.",
+    ),
+    (
+        "execute_python_file run_python run_shell_command",
+        "bash_execute",
+        "Shell approval applies. Python requires an interpreter on the host.",
+    ),
+    ("search_code_index", "search_code", "Index the project first."),
+    ("search_web", "web_search", "Check the configured search provider."),
+    (
+        "fetch_page fetch_webpage",
+        "web_fetch",
+        "Use for page text. Binary downloads have a separate approval.",
+    ),
+    (
+        "answer_question_about_image",
+        "analyze_image",
+        "Requires a vision-capable model.",
+    ),
+    (
+        "index_directory",
+        "index_document",
+        "Pass a directory path. Recursion defaults to on.",
+    ),
+    (
+        "query_specific_file search_indexed_chunks",
+        "query_documents",
+        "Use exact_file to restrict results or literal for phrase matching.",
+    ),
+    (
+        "evaluate_retrieval",
+        "query_documents",
+        "Set evaluate for keyword coverage. This does not check answer accuracy.",
+    ),
+    (
+        "rag_status",
+        "list_indexed_documents",
+        "Inspect files, chunk counts, watched folders and retrieval mode.",
+    ),
+    (
+        "dump_document",
+        "file_write",
+        "Use from_document and a separate text or Markdown destination. Requires approval.",
+    ),
+)
+
+
 def render_markdown(matrix: CapabilityMatrix) -> str:
     lines: List[str] = []
     lines.append(
@@ -545,18 +615,65 @@ def render_markdown(matrix: CapabilityMatrix) -> str:
     )
     lines.append("# GAIA Flagship Agent Capability Matrix")
     lines.append("")
+    fixture = _REPO_ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    catalog = json.loads(fixture.read_text(encoding="utf-8"))
+    comparison = compare_native_tools(catalog["tools"])
+    lines.extend(
+        [
+            "## Native tools",
+            "",
+            "The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. "
+            f"The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names "
+            f"**{comparison['enabled_count']}** tools across configurations. "
+            f"**{len(catalog['gated'])}** may request approval. "
+            "The available set depends on the platform, model, permissions and integrations.",
+            "",
+            "Inspect the tools enabled in a fresh session with a local build.",
+            "",
+            "```sh",
+            "python hub/agents/gaia/python/packaging/capability_matrix.py "
+            "--compare-native /path/to/gaiacpp",
+            "```",
+            "",
+            "The comparison below uses the full catalog. Shared names do not prove "
+            "equivalent behavior. A missing name may reflect a renamed or combined tool.",
+            "",
+        ]
+    )
+    for label, key in (
+        ("Shared names", "same_name"),
+        ("Python reference only", "historical_only"),
+        ("Native catalog only", "native_only"),
+    ):
+        names = comparison[key]
+        lines.append(f"### {label} ({len(names)})")
+        lines.append("")
+        lines.append(", ".join(f"`{name}`" for name in names))
+        lines.append("")
+    lines.extend(
+        [
+            "### Migrating historical tool calls",
+            "",
+            "These are workflow suggestions. Inspect the live parameter schemas before porting scripts.",
+            "",
+            "| Historical name | Native entry point | Behavior and limits |",
+            "|---|---|---|",
+        ]
+    )
+    for previous, current, note in MIGRATION_ROUTES:
+        old_names = ", ".join(f"`{name}`" for name in previous.split())
+        new_names = ", ".join(f"`{name}`" for name in current.split())
+        lines.append(f"| {old_names} | {new_names} | {note} |")
+    lines.append("")
+    lines.append("## Historical Python baseline")
+    lines.append("")
     lines.append(
-        "Code-derived surface inventory for the flagship `gaia` agent. "
-        "Regenerate with:"
+        "The following counts and REST operations describe the checkout reference "
+        "used for regression tests. Regenerate this document with "
+        "`python hub/agents/gaia/python/packaging/capability_matrix.py`."
     )
     lines.append("")
-    lines.append("```")
-    lines.append("python hub/agents/gaia/python/packaging/capability_matrix.py")
-    lines.append("```")
-    lines.append("")
 
-    lines.append("## Definitions")
-    lines.append("")
     definition_body = tools_count_definition(matrix.rest_functional_count).removeprefix(
         "tools_count = "
     )
@@ -567,7 +684,7 @@ def render_markdown(matrix: CapabilityMatrix) -> str:
     )
     lines.append("")
 
-    lines.append("## Capability matrix")
+    lines.append("### Reference REST operations")
     lines.append("")
     lines.append(
         f"{matrix.rest_functional_count} exposed ops "
@@ -589,7 +706,7 @@ def render_markdown(matrix: CapabilityMatrix) -> str:
     )
     lines.append("")
 
-    lines.append("## Surface totals")
+    lines.append("### Reference totals")
     lines.append("")
     lines.append(
         f"- Registered agent-loop tools: **{matrix.tools_total}** "
@@ -667,11 +784,52 @@ def check_artifact(path: Path = ARTIFACT_PATH) -> bool:
     return path.read_text(encoding="utf-8") == render_markdown(matrix)
 
 
+def compare_native_tools(names):
+    """Compare names only. Combined tools and conditional registration need review."""
+    core, bundles = derive_full_profile_tools()
+    legacy = core.union(*bundles.values()) - MODEL_ONLY_TOOLS
+    enabled = set(names)
+    return {
+        "historical_count": len(legacy),
+        "enabled_count": len(enabled),
+        "same_name": sorted(legacy & enabled),
+        "historical_only": sorted(legacy - enabled),
+        "native_only": sorted(enabled - legacy),
+    }
+
+
+def inspect_native(binary: Path):
+    """Start a fresh session without sending a model request."""
+    from tempfile import TemporaryDirectory
+
+    from gaia.gaiacpp_client import Session
+
+    with TemporaryDirectory() as home:
+        mcp = Path(home) / "mcp.json"
+        mcp.write_text('{"mcpServers": {}}', encoding="utf-8")
+        with Session(
+            args=["--mcp-config", str(mcp)],
+            binary=binary.resolve(strict=True),
+            model="Qwen3-30B-A3B-GGUF",
+            base_url="http://127.0.0.1:1/api/v1",
+            cwd=home,
+            env={"HOME": home, "USERPROFILE": home, "GAIA_HOME": home},
+        ) as session:
+            return compare_native_tools(session.get_tools_info())
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Generate or verify the flagship gaia agent capability matrix."
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--compare-native",
+        type=Path,
+        metavar="BINARY",
+        help="Print a JSON name comparison for a local gaiacpp executable.",
+    )
+    mode.add_argument(
         "--check",
         action="store_true",
         help="Exit non-zero if the committed artifact is stale (no write).",
@@ -683,6 +841,10 @@ def main(argv=None) -> int:
         help=f"Artifact path (default: {ARTIFACT_PATH}).",
     )
     args = parser.parse_args(argv)
+
+    if args.compare_native:
+        print(json.dumps(inspect_native(args.compare_native), indent=2))
+        return 0
 
     if args.check:
         if check_artifact(args.output):

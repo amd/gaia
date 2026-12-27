@@ -4,24 +4,53 @@ description: "Semantic search over your codebase using local AMD-accelerated emb
 icon: "folder-magnifying-glass"
 ---
 
-<Info>
-  **Source Code:** [`src/gaia/code_index/`](https://github.com/amd/gaia/blob/main/src/gaia/code_index/) and [`src/gaia/agents/tools/code_index_tools.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/tools/code_index_tools.py)
-</Info>
+The [GAIA agent](/guides/gaia) uses a code index in the native engine. Desktop,
+TUI, `gaia -p` and `gaiapy` share the same search behavior. Each chat owns its
+index. Developers can also use the [Code Index SDK](/sdk/sdks/code-index)
+directly in a Python application.
 
-<Note>
-  **Looking for the API?** See the [Code Index SDK Reference](/sdk/sdks/code-index) for `CodeIndexSDK`, `CodeIndexConfig`, and `CodeIndexToolsMixin`.
-</Note>
+## Using it from the flagship agent
 
-GAIA's Code Index gives you fast semantic search over a repository without sending source to the cloud. It parses files into symbol-level chunks, embeds them via Lemonade Server on your GPU (CPU fallback), and searches them exactly, in memory, for sub-second queries.
+Open a trusted repository and ask GAIA to find the code that handles a behavior.
+For example, ask where the app decides which model to load. Use `file_search`
+for an exact name. For code search, the agent can use these native tools when
+its feature tier and tool permissions allow them.
 
-The index is exposed two ways:
+| Tool | What it does |
+|---|---|
+| `search_code` | Search source by keyword and, when configured, by embedding similarity. A first search can start the index. |
+| `get_index_status` | Check the file and chunk counts, retrieval mode and background progress. |
+| `index_codebase` | Explicitly index the working folder or another permitted folder. A timeout leaves the completed files available. |
+| `clear_code_index` | Stop background work and empty the chat's index. Use `index_codebase` to rebuild it. |
 
-- **Tool mixin** — `CodeIndexToolsMixin` powers the flagship [GAIA agent](/guides/gaia)'s `coding` skill and is available to any custom agent that opts in via `KNOWN_TOOLS["code_index"]`.
-- **Python SDK** — `CodeIndexSDK` for direct programmatic use.
+### When indexing starts
 
-`gh` is **not** required — the index covers source files only.
+By default GAIA waits for the first search. Set `GAIA_PROJECT_MAP_AUTO_INDEX=1`
+before starting GAIA or pass `auto_index=True` to `GaiaAgentConfig` to begin on
+the first eligible turn. A repository needs a [trusted root](/guides/project-map)
+inside the chat's workspace. The agent must already have permission to read
+files, index code and search. Automatic indexing stays off in fast mode, private
+or memory-disabled chats, unattended runs and when project context is off.
 
-## Overview
+While a large repository is indexing, use `file_search`. The background job
+checks the local embedding model before reading files. With no embedder
+configured, it uses keyword search. It respects `.gitignore` and skips dependency
+directories, build outputs, linked files and credential files. A partial result
+records skipped work or capacity limits in `get_index_status`. The default
+background limits are two minutes, 2,000 files and 20,000 chunks. Configure
+`max_indexed_files` and `max_total_chunks` to change the capacity.
+
+The background index belongs to the chat. Removing the project from the
+workspace, revoking trust or changing folders can discard it. An explicit
+`index_codebase` replaces the background job. Closing the chat ends the job.
+
+## Standalone Python SDK
+
+The Python library has its own symbol parser and persistent vector cache. The
+setup below applies to [`CodeIndexSDK`](/sdk/sdks/code-index) and to custom
+agents using `CodeIndexToolsMixin`.
+
+### SDK overview
 
 | Aspect | Details |
 |--------|---------|
@@ -31,7 +60,7 @@ The index is exposed two ways:
 | **Cache** | `~/.gaia/code_index/<repo-hash>/` (atomic writes; incremental on file-hash) |
 | **Privacy** | All processing local; sensitive files (`.env`, `.pem`, `.key`, …) auto-excluded |
 
-## Setup
+### SDK setup
 
 The code index needs nothing beyond GAIA's core install: vector search runs on
 numpy, a core dependency.
@@ -51,45 +80,6 @@ GAIA checks for numpy before it reads or embeds repository files. If it is missi
 ```
 code_index dependencies missing. Install with: pip install -e '.[rag]'
 ```
-
-## Using it from the flagship agent
-
-The [`coding` skill](https://github.com/amd/gaia/blob/main/hub/skills/coding/SKILL.md) is what puts the code index in front of the flagship GAIA agent — it lists `search_code_index` among the tools a coding task needs, and directs the agent to run `index_codebase` once per repo before relying on semantic search. Ask the agent to work on a codebase and it calls these tools autonomously:
-
-| Tool | Description |
-|------|-------------|
-| `index_codebase` | Build / refresh the vector index |
-| `search_code_index` | Semantic search over indexed chunks |
-| `get_index_status` | Report current index state |
-| `clear_code_index` | Remove the cached index |
-
-You don't have to call `index_codebase` first: the first `search_code_index`
-in a repository with no index starts building it in the background. A small
-repository finishes within that search's first minute and is searched at once.
-A large one keeps building — GAIA's own repository can take 20 minutes — and
-each search until then answers with how far it has got, so the agent uses text
-search meanwhile instead of waiting. `index_codebase` reports that same build
-rather than starting a second one, and `clear_code_index` refuses while it
-runs. The build is not tied to the chat: pressing Stop or closing it leaves the
-build running until it finishes or GAIA exits, so the next search finds the
-index ready. A task that never searches never pays for the embedding pass. Set
-`GAIA_PROJECT_MAP_AUTO_INDEX=1` to build it in the background at task start
-instead.
-
-### Example interaction
-
-```
-User: Find all the places we handle authentication errors.
-
-Agent: [calls search_code_index with query="authentication error handling"]
-
-Results:
-- src/gaia/agents/base/agent.py:145 — handle_error()
-- src/gaia/llm/lemonade_client.py:89 — auth retry logic
-- tests/unit/test_auth.py:23 — test_auth_error_recovery
-```
-
-Custom agents compose `CodeIndexToolsMixin` directly in their class declaration; it's also registered in `KNOWN_TOOLS["code_index"]` ([`src/gaia/agents/registry.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/registry.py)) for dynamic resolution. For SDK-level composition see the [SDK reference](/sdk/sdks/code-index).
 
 ## Using it from Python
 

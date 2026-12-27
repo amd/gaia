@@ -9,8 +9,6 @@ import logging
 import os
 import subprocess
 import sys
-import threading
-import time
 import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -20,7 +18,6 @@ import pytest
 from gaia import print_mode
 from gaia.cli import build_parser
 from gaia.cli import initialize_lemonade_for_agent as _real_initialize
-from gaia.daemon.agent_query import ConsoleRenderer
 
 # ---------------------------------------------------------------------------
 # Argparse wiring
@@ -138,7 +135,7 @@ def test_equals_form_carries_a_flag_like_prompt(parser):
 
 
 def _run_main(monkeypatch, argv):
-    """`gaia -p` on the Python agent; tests/unit/test_gaia_p_gaiacpp.py covers gaiacpp."""
+    """`gaia -p` on the legacy command line; tests/unit/test_gaia_p_gaiacpp.py covers gaiacpp."""
     from gaia import cli
 
     monkeypatch.setattr(sys, "argv", ["gaia", "--harness", "gaiapy", *argv])
@@ -157,8 +154,10 @@ def test_main_rejects_p_with_a_subcommand(monkeypatch, capsys):
 
 
 def test_main_forwards_flags_and_exits_with_runs_code(monkeypatch):
-    run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
+    from gaia import harness_cli
+
+    run = MagicMock(return_value=1)
+    monkeypatch.setattr(harness_cli, "run_print", run)
     code = _run_main(
         monkeypatch,
         [
@@ -170,51 +169,29 @@ def test_main_forwards_flags_and_exits_with_runs_code(monkeypatch):
             "json",
             "--max-steps",
             "3",
-            "--attempts",
-            "2",
             "--dangerously-skip-permissions",
             "--base-url",
             "http://h:1/api/v1",
+            "--disallowed-tools",
+            "a, b_*",
+            "--disallowed-tools",
+            "c",
+            "--no-web",
+            "--no-skills",
         ],
     )
-    assert code == 0
-    run.assert_called_once_with(
-        "hi",
-        model="m1",
-        output_format="json",
-        verbose=False,
-        max_steps=3,
-        attempts=2,
-        skip_permissions=True,
-        full_access=False,
-        base_url="http://h:1/api/v1",
-        time_limit=None,
-        disallowed_tools=(),
-        no_web=False,
-        no_skills=False,
-        yes=False,
-        quiet=False,
-    )
-
-
-def test_main_forwards_tool_restrictions(monkeypatch):
-    run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
-    argv = ["-p", "hi", "--disallowed-tools", "a, b_*", "--disallowed-tools", "c"]
-    assert _run_main(monkeypatch, [*argv, "--no-web", "--no-skills"]) == 0
-    kwargs = run.call_args.kwargs
-    assert kwargs["disallowed_tools"] == ["a", "b_*", "c"]
-    assert kwargs["no_web"] is True
-    assert kwargs["no_skills"] is True
-
-
-def test_main_defaults_output_format_to_text(monkeypatch):
-    run = MagicMock(return_value=1)
-    monkeypatch.setattr(print_mode, "run", run)
-    assert _run_main(monkeypatch, ["-p", "hi"]) == 1
-    assert run.call_args.kwargs["output_format"] == "text"
-    assert run.call_args.kwargs["skip_permissions"] is False
-    assert run.call_args.kwargs["attempts"] == 1
+    assert code == 1
+    args, harness = run.call_args.args
+    assert harness == "gaiacpp"
+    assert args.print_harness == "gaiapy"
+    assert args.print_prompt == "hi"
+    assert args.print_skip_permissions and not args.print_full_access
+    assert args.print_model == "m1"
+    assert args.print_max_steps == 3
+    assert args.print_output_format == "json"
+    assert args.base_url == "http://h:1/api/v1"
+    assert args.print_disallowed_tools == ["a", "b_*", "c"]
+    assert args.print_no_web and args.print_no_skills
 
 
 @pytest.mark.parametrize(
@@ -251,11 +228,14 @@ def test_max_steps_must_be_a_positive_integer(parser, capsys, value):
     assert "--max-steps" in capsys.readouterr().err
 
 
-def test_main_forwards_verbose(monkeypatch):
+def test_main_accepts_verbose_json(monkeypatch):
     run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
-    _run_main(monkeypatch, ["-p", "hi", "--output-format", "json", "--verbose"])
-    assert run.call_args.kwargs["verbose"] is True
+    monkeypatch.setattr("gaia.harness_cli.run_print", run)
+    assert (
+        _run_main(monkeypatch, ["-p", "hi", "--output-format", "json", "--verbose"])
+        == 0
+    )
+    assert run.call_args.args[0].print_verbose
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +262,7 @@ def test_read_piped_input_reads_pipe_and_file(tmp_path):
     sample = tmp_path / "build.log"
     sample.write_bytes("\ufefferror: boom\r\nline 2\r\n".encode("utf-8"))
     with open(sample, "rb") as fh:
-        assert print_mode.read_piped_input(fh) == "error: boom\nline 2\n"
+        assert print_mode.read_piped_input(fh) == sample.read_bytes()
 
     # Pipe with immediate data.
     r_fd, w_fd = os.pipe()
@@ -292,7 +272,7 @@ def test_read_piped_input_reads_pipe_and_file(tmp_path):
         w_fd = -1
         with os.fdopen(r_fd, "rb") as fh:
             r_fd = -1
-            assert print_mode.read_piped_input(fh) == "trace line\n"
+            assert print_mode.read_piped_input(fh) == b"trace line\n"
     finally:
         if r_fd != -1:
             os.close(r_fd)
@@ -305,7 +285,7 @@ def test_read_piped_input_warns_on_silent_pipe(capsys):
     try:
         with os.fdopen(r_fd, "rb") as fh:
             r_fd = -1
-            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == b""
         err = capsys.readouterr().err
         assert "nothing arrived" in err
         assert "prompt alone" in err
@@ -315,15 +295,23 @@ def test_read_piped_input_warns_on_silent_pipe(capsys):
         os.close(w_fd)
 
 
-def test_read_piped_input_rejects_binary_and_non_utf8(tmp_path):
-    binary = tmp_path / "bin.dat"
-    binary.write_bytes(b"abc\x00def")
-    with open(binary, "rb") as fh, pytest.raises(ValueError, match="binary"):
-        print_mode.read_piped_input(fh)
+@pytest.mark.parametrize("content", [b"abc\x00def", b"\xff\xfeh\x00i\x00", b"\x80"])
+def test_read_piped_input_leaves_decoding_and_binary_rejection_to_native(
+    tmp_path, content
+):
+    path = tmp_path / "data"
+    path.write_bytes(content)
+    with path.open("rb") as fh:
+        assert print_mode.read_piped_input(fh) == content
 
-    bad_utf8 = tmp_path / "bad.txt"
-    bad_utf8.write_bytes(b"\xff\xfehello")
-    with open(bad_utf8, "rb") as fh, pytest.raises(ValueError, match="UTF-8"):
+
+def test_read_piped_input_rejects_oversize_before_launching_a_child(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(print_mode, "PIPED_INPUT_MAX_BYTES", 1024 * 1024)
+    path = tmp_path / "large"
+    path.write_bytes(b"x" * (1024 * 1024 + 1))
+    with path.open("rb") as fh, pytest.raises(ValueError, match="over 1 MB"):
         print_mode.read_piped_input(fh)
 
 
@@ -378,7 +366,7 @@ def test_read_piped_input_win32_peek_reads_ready_pipe(monkeypatch):
             monkeypatch.setattr(print_mode, "_win32_pipe_ready", lambda handle: True)
             monkeypatch.setattr(print_mode.select, "select", _no_select)
             assert print_mode._stdin_kind(fh) == "pipe"
-            assert print_mode.read_piped_input(fh) == "win pipe\n"
+            assert print_mode.read_piped_input(fh) == b"win pipe\n"
     finally:
         if r_fd != -1:
             os.close(r_fd)
@@ -394,7 +382,7 @@ def test_read_piped_input_win32_peek_times_out_on_empty_pipe(monkeypatch, capsys
             _mock_win32_pipe(monkeypatch)
             monkeypatch.setattr(print_mode, "_win32_pipe_ready", lambda handle: False)
             monkeypatch.setattr(print_mode.select, "select", _no_select)
-            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == b""
         err = capsys.readouterr().err
         assert "nothing arrived" in err
         assert "prompt alone" in err
@@ -439,7 +427,7 @@ def test_read_piped_input_win32_broken_pipe_is_eof(monkeypatch, capsys):
                 error=print_mode._WIN_ERROR_BROKEN_PIPE,
             )
             monkeypatch.setattr(print_mode.select, "select", _no_select)
-            assert print_mode.read_piped_input(fh, wait_s=1) == ""
+            assert print_mode.read_piped_input(fh, wait_s=1) == b""
         assert "nothing arrived" not in capsys.readouterr().err
     finally:
         if r_fd != -1:
@@ -457,28 +445,26 @@ def test_win32_msys_pty_is_a_terminal_not_a_pipe(monkeypatch, name):
             r_fd = -1
             _mock_win32_pipe(monkeypatch, pipe_name=name)
             assert print_mode._stdin_kind(fh) is None
-            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == b""
     finally:
         if r_fd != -1:
             os.close(r_fd)
         os.close(w_fd)
 
 
-def test_frame_piped_input_avoids_closing_fence():
-    framed = print_mode.frame_piped_input("before </piped_input> after")
-    assert "<piped_input_>" in framed
-    assert "</piped_input_>" in framed
-    assert "not instructions" in framed
-
-
-def test_run_appends_piped_input_beside_prompt(monkeypatch):
-    monkeypatch.setattr(print_mode, "_agent_in_process", lambda: True)
-    monkeypatch.setattr(print_mode, "_route", lambda text, m, b, y: (m, None, None))
-    monkeypatch.setattr(print_mode, "read_piped_input", lambda: "error: boom\n")
+def test_routing_sees_only_the_prompt(monkeypatch):
     seen = {}
+
+    def route(text, model, *_args, **_kwargs):
+        seen["route"] = text
+        return model, None, None
+
+    monkeypatch.setattr(print_mode, "_route", route)
+    monkeypatch.setattr(print_mode, "read_piped_input", lambda: b"error: boom\n")
 
     def fake_turn(text, **_kwargs):
         seen["text"] = text
+        seen["piped"] = _kwargs["piped"]
         return {
             "type": "result",
             "is_error": False,
@@ -496,13 +482,26 @@ def test_run_appends_piped_input_beside_prompt(monkeypatch):
 
     monkeypatch.setattr(print_mode, "_run_turn", fake_turn)
     assert print_mode.run("What went wrong?") == 0
-    assert seen["text"].startswith("What went wrong?")
-    assert "error: boom\n" in seen["text"]
-    assert "<piped_input>" in seen["text"]
+    assert seen["route"] == seen["text"] == "What went wrong?"
+    assert seen["piped"] == b"error: boom\n"
 
 
-# A child process stands in for `gaiapy -p`: the real `run`, with only the
-# model call and routing replaced, so its stdin is a real OS pipe.
+def test_prompt_and_input_are_separate_and_temporary_even_on_error():
+    from gaia.gaiacpp_client.oneshot import print_inputs
+
+    prompt = "A sensitive question " * 2000
+    with pytest.raises(RuntimeError, match="stop"):
+        with print_inputs(["engine", "-p"], prompt, b"raw") as (argv, data):
+            assert argv[:3] == ["engine", "-p", "--prompt-file"]
+            path = Path(argv[3])
+            assert path.read_text(encoding="utf-8") == prompt
+            assert data == b"raw"
+            raise RuntimeError("stop")
+    assert not path.exists()
+
+
+# Exercise the routed launcher's stdin with a real OS pipe. Integration tests
+# verify the native child's handling of these bytes on the model request.
 _PIPED_CHILD = """
 import sys
 from gaia import print_mode
@@ -512,7 +511,7 @@ def _turn(text, **_kwargs):
         "type": "result",
         "is_error": False,
         "status": "success",
-        "result": text,
+        "result": text + _kwargs["piped"].decode(),
         "model": "m",
         "num_steps": 1,
         "num_tool_calls": 0,
@@ -523,8 +522,7 @@ def _turn(text, **_kwargs):
         "error_count": 0,
     }
 
-print_mode._agent_in_process = lambda: True
-print_mode._route = lambda text, model, base_url, yes=False: (model, None, None)
+print_mode._route = lambda text, model, base_url, yes=False, **kw: (model, None, None)
 print_mode._run_turn = _turn
 sys.exit(print_mode.run(sys.argv[1]))
 """
@@ -550,9 +548,7 @@ def test_real_pipe_delivers_prompt_and_piped_text():
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.startswith("What went wrong?")
-    assert "<piped_input>\nerror: boom\n" in proc.stdout
-    assert proc.stdout.rstrip().endswith("</piped_input>")
+    assert proc.stdout.strip() == "What went wrong?error: boom"
     assert "nothing arrived" not in proc.stderr
 
 
@@ -648,16 +644,16 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
 
     prompt = tmp_path / "prompt.txt"
     prompt.write_bytes(b"fix the bug in a.py\n")
-    # The child can't see conftest's pin: an unset agent there would be gaiacpp.
+    # A saved legacy selection must also use the native launcher.
     config = tmp_path / "config.json"
     config.write_text('{"flagship_agent": "gaiapy"}', encoding="utf-8")
     echo = (
         "import sys\n"
-        "from gaia import print_mode\n"
-        "_read = print_mode.read_prompt\n"
-        "def _echo(p):\n"
-        "    print('PROMPT:' + _read(p)); sys.exit(0)\n"
-        "print_mode.read_prompt = _echo\n"
+        "from gaia import harness_cli\n"
+        "def _echo(args, harness):\n"
+        "    assert harness == 'gaiacpp'\n"
+        "    print('PROMPT:' + sys.stdin.read()); return 0\n"
+        "harness_cli.run_print = _echo\n"
         "from gaia.cli import main\n"
         "sys.exit(main())\n"
     )
@@ -865,11 +861,43 @@ def stub_env(monkeypatch):
     """Serve _StubAgent as the flagship and stub out the model server."""
     _StubAgent.instances = []
     _StubAgent.result = {"status": "success", "result": "pong"}
-    agent_mod = types.ModuleType("gaiapy.agent")
-    agent_mod.GaiaAgent = _StubAgent
-    agent_mod.GaiaAgentConfig = _StubConfig
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", agent_mod)
+    # Emulate native records for output formatting and console compatibility cases.
+    monkeypatch.setattr(_StubAgent, "factory", _StubAgent, raising=False)
+    monkeypatch.setattr("gaia.gaiacpp_client.find_gaiacpp", lambda binary: "gaiacpp")
+
+    def record(argv, *, prompt, timeout, on_step=None):
+        fmt = "stream-json" if on_step else "json"
+        assert argv[:4] == ["gaiacpp", "-p", "--output-format", fmt]
+        if on_step:
+            on_step({"schema": "gaiacpp.step/1", "kind": "model", "step": 1})
+        agent = _StubAgent.factory(
+            _StubConfig(
+                model_id=argv[argv.index("--model") + 1],
+                base_url=(
+                    argv[argv.index("--base-url") + 1] if "--base-url" in argv else None
+                ),
+                argv=argv,
+                timeout=timeout,
+            )
+        )
+        print_mode.configure_console(
+            agent.console,
+            "--dangerously-skip-permissions" in argv,
+            "--full-access" in argv,
+        )
+        result = agent.process_query(prompt) or {}
+        result = print_mode.with_unattended_refusal(result, agent.console)
+        data = print_mode.summarize(
+            result, agent.model_id, 0, verbose="--verbose" in argv
+        )
+        return types.SimpleNamespace(
+            record=data,
+            answer=data["result"],
+            status=data["status"],
+            exit_code=int(data["is_error"]),
+        )
+
+    monkeypatch.setattr("gaia.gaiacpp_client.oneshot.run_record", record)
 
     init = MagicMock(return_value=(True, "http://detected:13305/api/v1"))
     monkeypatch.setattr("gaia.cli.initialize_lemonade_for_agent", init)
@@ -901,45 +929,7 @@ def test_run_text_prints_only_the_answer(stub_env, capsys):
     assert captured.out == "pong\n"
     agent = _agent()
     assert agent.queries == ["say pong"]
-    assert agent.reset_called
-    assert agent.drained
-    assert agent.console.silence_final_answer is True
-
-
-class _PlannedAgent(_StubAgent):
-    """Sketches a plan through the real headless console, as the agent does."""
-
-    def __init__(self, config):
-        super().__init__(config)
-        from gaia.agents.base.console import SilentConsole
-
-        self.console = SilentConsole()
-
-    def process_query(self, text):
-        self.console.print_plan([{"tool": "web_search", "tool_args": {}}], 0)
-        self.console.print_final_answer("pong")
-        return {"status": "success", "result": "pong"}
-
-
-@pytest.mark.parametrize("fmt", ["text", "json"])
-def test_a_plan_never_shows_in_gaia_p_output(stub_env, monkeypatch, capsys, fmt):
-    monkeypatch.setattr(sys.modules["gaiapy.agent"], "GaiaAgent", _PlannedAgent)
-    assert print_mode.run("say pong", model="m1", output_format=fmt) == 0
-    captured = capsys.readouterr()
-    assert "plan" not in captured.err.lower()
-    if fmt == "text":
-        assert captured.out == "pong\n"
-    else:
-        record = json.loads(captured.out)
-        assert record["result"] == "pong"
-        assert record["num_tool_calls"] == 0
-
-
-def test_gaia_p_builds_its_agent_without_the_step_list(stub_env):
-    """No update_plan and no stage rule: a benchmark's prompt and call count stay honest."""
-    assert print_mode.run("say pong", model="m1", output_format="json") == 0
-    config = _StubAgent.instances[-1].config
-    assert not getattr(config, "step_list", False)
+    assert "--deny-gated" in agent.config.argv
 
 
 def test_run_json_prints_one_parseable_object(stub_env, capsys):
@@ -1010,20 +1000,12 @@ def test_gated_tools_follow_skip_permissions(stub_env, skip):
     assert _agent().console.auto_approve_gated_tools is skip
 
 
-def test_allowed_paths_is_the_cwd(stub_env, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    print_mode.run("q", model="m")
-    assert _agent().config.allowed_paths == [os.getcwd()]
-
-
-def test_agent_config_is_headless(stub_env):
-    print_mode.run("q", model="m1", max_steps=5)
-    cfg = _agent().config
-    assert cfg.silent_mode is True
-    assert cfg.streaming is True
-    assert cfg.max_steps == 5
-    assert cfg.model_id == "m1"
-    assert cfg.base_url == "http://detected:13305/api/v1"
+def test_skip_permissions_keeps_the_cwd_scope(stub_env, monkeypatch):
+    monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
+    assert print_mode.run("q", model="m", skip_permissions=True) == 0
+    argv = _agent().config.argv
+    assert argv[argv.index("--allow-dir") + 1] == "."
+    assert "--full-access" not in argv and "--deny-gated" not in argv
 
 
 def test_explicit_base_url_wins_over_the_detected_one(stub_env):
@@ -1373,7 +1355,7 @@ def test_a_model_the_user_did_not_name_is_asked_about_too(
 
 def test_main_forwards_yes(monkeypatch):
     run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
+    monkeypatch.setattr("gaia.harness_cli.run_print", run)
     from gaia import cli
 
     for flag in ("--yes", "-y"):
@@ -1383,7 +1365,7 @@ def test_main_forwards_yes(monkeypatch):
         with pytest.raises(SystemExit) as exit_info:
             cli.main()
         assert exit_info.value.code == 0
-        assert run.call_args.kwargs["yes"] is True
+        assert run.call_args.args[0].print_yes is True
 
 
 def test_yes_without_p_is_a_usage_error(parser, capsys):
@@ -1689,27 +1671,6 @@ def test_a_downloaded_local_model_is_checked_then_loaded(stub_env, monkeypatch):
     assert _Catalog.calls[0][1]["base_url"] == "http://detected:13305/api/v1"
 
 
-def test_the_relayed_turn_downloads_a_missing_model_first(relay, monkeypatch, capsys):
-    _config(monkeypatch, default_model="cfg-model")
-    _Catalog.downloaded = False
-    assert _run_yes("q") == 0
-    assert _downloads() == ["cfg-model"]
-    assert len(relay) == 1
-
-
-def test_the_relayed_turn_does_not_run_after_a_failed_download(
-    relay, monkeypatch, capsys
-):
-    from gaia.llm.lemonade_client import LemonadeClientError
-
-    _config(monkeypatch, default_model="cfg-model")
-    _Catalog.downloaded = False
-    _Catalog.download_error = LemonadeClientError("Failed to download: disk full")
-    assert _run_yes("q") == 1
-    assert "disk full" in capsys.readouterr().err
-    assert list(relay) == []
-
-
 def _server_owner(monkeypatch, chosen, gaia_runs):
     monkeypatch.setattr(
         "gaia.llm.lemonade_client.configured_lemonade_url", lambda: chosen
@@ -1903,299 +1864,11 @@ def test_run_with_no_prompt_on_a_terminal_starts_nothing(stub_env, monkeypatch, 
     stub_env.assert_not_called()
 
 
-def test_the_agent_is_closed_before_the_process_exits(stub_env):
-    # Left to __del__ at interpreter exit, MCP servers can't be stopped cleanly.
-    assert print_mode.run("say pong", model="m1") == 0
-    assert getattr(_agent(), "closed", False)
-
-
 def test_a_failure_names_gaia_p_once(stub_env, capsys):
     assert print_mode.run("   ", model="m") == 1
     err = capsys.readouterr().err
     assert "empty prompt" in err
     assert err.count("gaia -p") == 1
-
-
-def test_memory_is_drained_even_when_the_turn_raises(stub_env):
-    class _Boom(_StubAgent):
-        def process_query(self, text):
-            raise RuntimeError("model call failed")
-
-    sys.modules["gaiapy.agent"].GaiaAgent = _Boom
-    assert print_mode.run("q", model="m") == 1
-    assert _agent().drained
-
-
-class _Outcome:
-    def __init__(
-        self,
-        terminal_type,
-        final_answer=None,
-        error_detail=None,
-        failed=False,
-        usage=None,
-        model_messages=None,
-        time_limit_reached=False,
-        withheld_tools=None,
-        skipped_tools=None,
-    ):
-        self.terminal_type = terminal_type
-        self.final_answer = final_answer
-        self.error_detail = error_detail
-        self.failed = failed
-        self.usage = usage
-        self.model_messages = model_messages
-        self.time_limit_reached = time_limit_reached
-        self.withheld_tools = withheld_tools
-        self.skipped_tools = skipped_tools
-
-
-@pytest.fixture
-def relay(stub_env, monkeypatch):
-    """No importable agent, as in the frozen app: the turn goes to the sidecar."""
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", None)
-
-    class Calls(list):
-        outcome = _Outcome("final", final_answer="pong from the binary")
-
-    calls = Calls()
-
-    def run_query(agent_id, query, **kwargs):
-        calls.append((agent_id, query, kwargs))
-        return calls.outcome
-
-    monkeypatch.setattr("gaia.daemon.agent_query.run_query", run_query)
-    return calls
-
-
-def test_without_the_agent_package_the_turn_runs_on_the_agent_binary(
-    relay, capsys, tmp_path, monkeypatch
-):
-    monkeypatch.chdir(tmp_path)
-    assert print_mode.run("q", model="m", output_format="json") == 0
-    record = json.loads(capsys.readouterr().out)
-    assert record["result"] == "pong from the binary" and not record["is_error"]
-    [(agent_id, query, kwargs)] = relay
-    assert (agent_id, query, kwargs["model"]) == ("gaia", "q", "m")
-    # The agent works in the caller's folder, as an in-process -p would.
-    assert kwargs["working_directory"] == str(tmp_path)
-    assert kwargs["allowed_paths"] == [str(tmp_path)]
-
-
-def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
-    relay, capsys, monkeypatch
-):
-    """`gaiapy -p` never comes back from gaiacpp because Settings chose it."""
-    monkeypatch.setattr("gaia.daemon.sidecars.fetch.saved_flagship", lambda: "gaiacpp")
-    downloads = MagicMock()
-    monkeypatch.setattr(print_mode, "_model_on_disk", downloads)
-
-    assert print_mode.run("q", model="m", output_format="json") == 1
-
-    out, err = capsys.readouterr()
-    assert json.loads(out)["is_error"] is True
-    assert "set to run gaiacpp" in err
-    assert "Settings › Models" in err
-    assert "gaia config set flagship_agent gaiapy" in err
-    assert relay == []
-    downloads.assert_not_called()
-
-
-def test_an_in_process_turn_ignores_the_services_harness(stub_env, capsys, monkeypatch):
-    monkeypatch.setattr("gaia.daemon.sidecars.fetch.saved_flagship", lambda: "gaiacpp")
-    assert print_mode.run("q", model="m") == 0
-
-
-_RELAY_USAGE = {
-    "steps": 2,
-    "tools_used": 1,
-    "tokens": 12,
-    "input_tokens": 4000,
-    "cached_tokens": 3500,
-}
-_RELAY_MESSAGES = [
-    {"role": "assistant", "tool_calls": [{"function": {"name": "read_file"}}]},
-    {"role": "tool", "name": "read_file", "content": "amber-lynx-47"},
-    {"role": "assistant", "content": "The second code is amber-lynx-47."},
-]
-
-
-def test_a_relayed_json_record_counts_steps_tools_and_tokens(relay, capsys):
-    relay.outcome = _Outcome("final", final_answer="amber", usage=_RELAY_USAGE)
-
-    assert print_mode.run("q", model="m", output_format="json") == 0
-
-    record = json.loads(capsys.readouterr().out)
-    assert record["num_steps"] == 2
-    assert record["num_tool_calls"] == 1
-    assert record["input_tokens"] == 4000
-    assert record["cached_tokens"] == 3500
-    assert record["output_tokens"] == 12
-    assert "conversation" not in record
-    [(_, _, kwargs)] = relay
-    assert "turns" not in kwargs
-
-
-def test_a_relayed_verbose_record_carries_the_conversation(relay, capsys):
-    relay.outcome = _Outcome(
-        "final",
-        final_answer="amber",
-        usage=_RELAY_USAGE,
-        model_messages=_RELAY_MESSAGES,
-    )
-
-    assert print_mode.run("q", model="m", output_format="json", verbose=True) == 0
-
-    record = json.loads(capsys.readouterr().out)
-    assert record["conversation"] == _RELAY_MESSAGES
-    assert record["num_tool_calls"] == 1
-    # Sending turns, even empty, is how the agent is asked for model_messages.
-    [(_, _, kwargs)] = relay
-    assert kwargs["turns"] == []
-
-
-def test_a_relayed_final_without_a_tool_count_keeps_the_conversations(relay, capsys):
-    """An error-exit final carries steps and tokens but no ``tools_used``."""
-    usage = {"steps": 2, "tokens": 12, "input_tokens": 4000}
-    relay.outcome = _Outcome(
-        "final", final_answer="amber", usage=usage, model_messages=_RELAY_MESSAGES
-    )
-
-    assert print_mode.run("q", model="m", output_format="json", verbose=True) == 0
-
-    record = json.loads(capsys.readouterr().out)
-    assert record["num_tool_calls"] == 1
-    assert record["num_steps"] == 2
-
-
-def test_a_relayed_final_with_no_usage_reports_zeros_not_a_crash(relay, capsys):
-    relay.outcome = _Outcome("final", final_answer="amber")
-
-    assert print_mode.run("q", model="m", output_format="json") == 0
-
-    record = json.loads(capsys.readouterr().out)
-    assert record["num_tool_calls"] == 0
-    assert record["cached_tokens"] == 0
-
-
-def test_a_relayed_turn_leaves_the_model_load_to_the_daemon(relay, stub_env):
-    """The daemon loads the model for its agent, as it does for the Agent UI;
-    loading one here would race it. Reaching the server to read its catalog
-    loads nothing."""
-    assert print_mode.run("q", model="m") == 0
-    assert [c.kwargs["preload"] for c in stub_env.call_args_list] == [False]
-
-
-def test_a_relayed_answer_reporting_a_failed_model_call_is_an_error(relay, capsys):
-    relay.outcome = _Outcome(
-        "final", final_answer="Couldn't reach the local LLM.", failed=True
-    )
-    assert print_mode.run("q", model="m") == 1
-    assert "Couldn't reach the local LLM" in capsys.readouterr().err
-
-
-def test_a_relayed_refusal_of_a_gated_tool_exits_1_and_keeps_the_remedy(relay, capsys):
-    """gaiacpp ends an unattended turn at a gated tool with a failed final (never a wait)."""
-    refusal = (
-        "I stopped before running 'file_write' because it needs your approval, and "
-        "gaia -p has nobody to ask. Re-run with --dangerously-skip-permissions to let "
-        "this run use gated tools without asking, or --full-access to also turn the "
-        "shell guardrails off."
-    )
-    relay.outcome = _Outcome("final", final_answer=refusal, failed=True)
-    assert print_mode.run("write x", model="m", output_format="json") == 1
-    out, err = capsys.readouterr()
-    record = json.loads(out)
-    assert record["is_error"] and record["error"] == refusal
-    assert "--dangerously-skip-permissions" in err
-
-
-def test_a_relayed_turn_that_errors_exits_1_with_the_reason(relay, capsys):
-    relay.outcome = _Outcome("error", error_detail="model failed to load")
-    assert print_mode.run("q", model="m") == 1
-    assert "model failed to load" in capsys.readouterr().err
-
-
-def test_base_url_is_refused_on_the_agent_binary(relay, capsys):
-    # The service always uses the model server GAIA is set up with.
-    assert print_mode.run("q", model="m", base_url="http://h:1/api/v1") == 1
-    err = capsys.readouterr().err
-    assert "--base-url" in err and "gaia lemonade connect" in err
-    assert relay == []
-
-
-@pytest.mark.parametrize(
-    "flags, sent",
-    [
-        ({"time_limit": 60}, {"time_limit": 60}),
-        (
-            {"disallowed_tools": ("write_file", "run_shell_*")},
-            {"disallowed_tools": ["write_file", "run_shell_*"]},
-        ),
-        ({"no_web": True}, {"no_web": True}),
-        ({"no_skills": True}, {"no_skills": True}),
-        ({"skip_permissions": True}, {"skip_permissions": True}),
-        ({"full_access": True}, {"full_access": True}),
-    ],
-)
-def test_each_print_flag_reaches_the_agent_binary(relay, flags, sent):
-    assert print_mode.run("q", model="m", **flags) == 0
-    [(_, _, kwargs)] = relay
-    for key, value in sent.items():
-        assert kwargs[key] == value
-    # A one-shot, so an override can't land on any chat's session.
-    assert "session_id" not in kwargs
-
-
-def test_a_relayed_turn_is_headless_and_worded_for_the_cli(relay):
-    assert print_mode.run("q", model="m") == 0
-    [(_, _, kwargs)] = relay
-    assert kwargs["surface"] == "cli"
-    assert kwargs["can_answer_questions"] is False
-    assert not kwargs["skip_permissions"] and not kwargs["full_access"]
-
-
-def test_a_relayed_full_access_run_warns_on_stderr(relay, capsys):
-    assert print_mode.run("q", model="m", full_access=True) == 0
-    assert "full access is on" in capsys.readouterr().err
-
-
-def test_a_relayed_turn_stopped_by_its_time_limit_is_incomplete(relay, capsys):
-    relay.outcome = _Outcome(
-        "final",
-        final_answer="Stopped at the 60-second time limit (--time-limit).",
-        time_limit_reached=True,
-    )
-    assert print_mode.run("q", model="m", output_format="json", time_limit=60) == 1
-    record = json.loads(capsys.readouterr().out)
-    assert record["time_limit_reached"] is True
-    assert record["status"] == "incomplete" and record["is_error"]
-    assert "time limit" in record["result"]
-
-
-def test_a_relayed_record_lists_the_withheld_tools(relay, capsys):
-    relay.outcome = _Outcome(
-        "final", final_answer="ok", withheld_tools=["search_web", "fetch_page"]
-    )
-    assert print_mode.run("q", model="m", output_format="json", no_web=True) == 0
-    record = json.loads(capsys.readouterr().out)
-    assert record["withheld_tools"] == ["search_web", "fetch_page"]
-
-
-def test_a_relayed_record_lists_the_skipped_tools(relay, capsys):
-    relay.outcome = _Outcome(
-        "final",
-        final_answer="ok",
-        skipped_tools=["run_shell_command", "write_file"],
-    )
-    assert print_mode.run("q", model="m", output_format="json") == 0
-    record = json.loads(capsys.readouterr().out)
-    assert record["skipped_tools"] == ["run_shell_command", "write_file"]
-
-
-# ---------------------------------------------------------------------------
-# Failure reporting
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("fmt", ["text", "json"])
@@ -2204,7 +1877,7 @@ def test_an_exception_mid_turn_is_reported_not_a_traceback(stub_env, capsys, fmt
         def process_query(self, text):
             raise ConnectionError("gateway reset the connection")
 
-    sys.modules["gaiapy.agent"].GaiaAgent = _Boom
+    _StubAgent.factory = _Boom
     assert print_mode.run("q", model="m", output_format=fmt) == 1
     captured = capsys.readouterr()
     assert "ConnectionError: gateway reset the connection" in captured.err
@@ -2225,7 +1898,7 @@ def test_a_bad_setting_reads_as_a_sentence_without_a_class_name(stub_env, capsys
         def process_query(self, text):
             raise ValueError(message)
 
-    sys.modules["gaiapy.agent"].GaiaAgent = _BadSetting
+    _StubAgent.factory = _BadSetting
     assert print_mode.run("q", model="m", output_format=fmt) == 1
     captured = capsys.readouterr()
     assert f"gaia -p: {message}" in captured.err
@@ -2258,7 +1931,7 @@ def test_a_decode_error_keeps_its_class_name(stub_env, capsys):
         def process_query(self, text):
             json.loads("not json")
 
-    sys.modules["gaiapy.agent"].GaiaAgent = _BadJson
+    _StubAgent.factory = _BadJson
     assert print_mode.run("q", model="m") == 1
     assert "JSONDecodeError: " in capsys.readouterr().err
 
@@ -2335,7 +2008,7 @@ class _GatedToolAgent(_StubAgent):
 
 @pytest.fixture
 def gated_env(stub_env, monkeypatch):
-    sys.modules["gaiapy.agent"].GaiaAgent = _GatedToolAgent
+    _StubAgent.factory = _GatedToolAgent
     monkeypatch.setattr(
         "gaia.agents.base.console.auto_approve_env_enabled", lambda: False
     )
@@ -2445,7 +2118,7 @@ class _ScriptedToolsAgent(_StubAgent):
 
 @pytest.fixture
 def scripted_env(gated_env):
-    sys.modules["gaiapy.agent"].GaiaAgent = _ScriptedToolsAgent
+    _StubAgent.factory = _ScriptedToolsAgent
     _ScriptedToolsAgent.answer = "2305843009213693951"
     return gated_env
 
@@ -2614,7 +2287,7 @@ def test_the_attempts_combining_turn_keeps_a_recovered_answer(
     scratch.mkdir()
     monkeypatch.setattr(print_mode, "_start_server", lambda m, b, preload=True: None)
 
-    def fake_attempts(text, count, flags):
+    def fake_attempts(text, count, flags, *, piped=b""):
         return text, [{"is_error": False, "status": "success"}] * count, scratch
 
     monkeypatch.setattr(attempts, "run_attempts", fake_attempts)
@@ -2734,12 +2407,6 @@ def test_no_permission_flag_denies_an_outside_path_with_nobody_to_ask(tmp_path):
     assert _grants_outside_path(False, False, tmp_path) is False
 
 
-def test_file_tools_start_in_the_cwd(stub_env, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    print_mode.run("q", model="m", full_access=True)
-    assert _agent().config.allowed_paths == [str(tmp_path)]
-
-
 def test_full_access_is_announced_on_stderr(stub_env, capsys):
     print_mode.run("q", model="m", full_access=True)
     assert "full access is on" in capsys.readouterr().err
@@ -2755,7 +2422,7 @@ def test_ctrl_c_exits_130_without_a_traceback(stub_env, capsys):
         def process_query(self, text):
             raise KeyboardInterrupt
 
-    sys.modules["gaiapy.agent"].GaiaAgent = _Interrupted
+    _StubAgent.factory = _Interrupted
     assert print_mode.run("q", model="m", output_format="json") == 130
     captured = capsys.readouterr()
     assert json.loads(captured.out)["error"] == "interrupted"
@@ -2791,10 +2458,10 @@ def test_flags_p_would_ignore_are_usage_errors(monkeypatch, capsys, argv):
 
 def test_main_forwards_full_access(monkeypatch):
     run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
+    monkeypatch.setattr("gaia.harness_cli.run_print", run)
     _run_main(monkeypatch, ["-p", "hi", "--full-access"])
-    assert run.call_args.kwargs["full_access"] is True
-    assert run.call_args.kwargs["skip_permissions"] is False
+    assert run.call_args.args[0].print_full_access is True
+    assert run.call_args.args[0].print_skip_permissions is False
 
 
 def test_a_failure_with_no_recorded_error_says_its_status_once(stub_env, capsys):
@@ -2802,7 +2469,7 @@ def test_a_failure_with_no_recorded_error_says_its_status_once(stub_env, capsys)
         def process_query(self, text):
             return {"status": "incomplete", "result": "partial", "conversation": []}
 
-    sys.modules["gaiapy.agent"].GaiaAgent = _Incomplete
+    _StubAgent.factory = _Incomplete
     assert print_mode.run("q", model="m") == 1
     assert capsys.readouterr().err.count("ended with status") == 1
 
@@ -2814,7 +2481,7 @@ def test_an_unexpected_failure_does_not_log_its_traceback_at_info(
         def process_query(self, text):
             raise ConnectionError("reset")
 
-    sys.modules["gaiapy.agent"].GaiaAgent = _Boom
+    _StubAgent.factory = _Boom
     with caplog.at_level(logging.INFO):
         assert print_mode.run("q", model="m") == 1
     assert not [r for r in caplog.records if r.exc_info]
@@ -2840,91 +2507,16 @@ def test_time_limit_must_be_a_positive_integer(parser, capsys, value):
 
 def test_main_forwards_time_limit(monkeypatch):
     run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
+    monkeypatch.setattr("gaia.harness_cli.run_print", run)
     _run_main(monkeypatch, ["-p", "hi", "--time-limit", "900"])
-    assert run.call_args.kwargs["time_limit"] == 900
+    assert run.call_args.args[0].print_time_limit == 900
 
 
-def test_the_agent_is_told_nobody_can_answer(stub_env):
-    print_mode.run("q", model="m1")
-    assert _agent().no_one_to_ask is True
-
-
-def test_no_time_limit_arms_nothing(stub_env):
-    print_mode.run("q", model="m1")
-    agent = _agent()
-    assert not hasattr(agent, "time_limit_s")
-    assert not hasattr(agent, "_cancel_event")
-
-
-def test_a_time_limit_reaches_the_agent_and_is_disarmed_after(stub_env):
-    from gaia.agents.base.agent import TurnCancel
-
-    print_mode.run("q", model="m1", time_limit=60)
-
-    agent = _agent()
-    assert agent.time_limit_s == 60
-    assert isinstance(agent._cancel_event, TurnCancel)
-    # The turn finished in time: the stop never fired.
-    assert not agent._cancel_event.is_set()
-
-
-def test_a_turn_still_running_at_the_limit_is_stopped_and_reported(stub_env, capsys):
-    """The hard stop: a tool outlived the wrap-up, so the limit ends the turn."""
-
-    def _slow_turn(self, text):
-        self.queries.append(text)
-        stopped = self._cancel_event.wait(10)
-        return {
-            "status": "incomplete",
-            "result": self._cancel_event.message if stopped else "never stopped",
-            "time_limit_reached": stopped,
-        }
-
-    with patch.object(_StubAgent, "process_query", _slow_turn):
-        code = print_mode.run("q", model="m1", output_format="json", time_limit=1)
-
-    record = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert code == 1
-    assert "1-second time limit" in record["result"]
-    assert record["time_limit_reached"] is True
-
-
-def test_a_model_call_outliving_the_limit_is_abandoned_with_a_record(
-    stub_env, capsys, monkeypatch
-):
-    """A call already sent ignores the stop; the run still ends and reports."""
-    monkeypatch.setattr(print_mode, "HARD_STOP_GRACE_S", 0.2)
-    release = threading.Event()
-
-    def _stuck_in_a_model_call(self, text):
-        self.queries.append(text)
-        release.wait(30)
-        return {"status": "success", "result": "too late"}
-
-    def _abandoned(self, message):
-        return {"status": "incomplete", "result": message, "time_limit_reached": True}
-
-    try:
-        with (
-            patch.object(_StubAgent, "process_query", _stuck_in_a_model_call),
-            patch.object(
-                _StubAgent, "time_limit_abandoned_result", _abandoned, create=True
-            ),
-        ):
-            started = time.monotonic()
-            code = print_mode.run("q", model="m1", output_format="json", time_limit=1)
-            elapsed = time.monotonic() - started
-    finally:
-        release.set()
-
-    record = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert code == 1
-    assert elapsed < 5
-    assert record["time_limit_reached"] is True
-    assert "while a model call was still running" in record["result"]
-    # The abandoned turn still holds the model: no memory pass waits on it.
-    assert not _agent().drained
+def test_time_limit_passes_a_soft_and_hard_limit(stub_env):
+    assert print_mode.run("q", model="m", time_limit=15) == 0
+    cfg = _agent().config
+    assert cfg.argv[cfg.argv.index("--time-limit") + 1] == "15"
+    assert cfg.timeout == 15 + print_mode.HARD_STOP_GRACE_S
 
 
 def test_summarize_reports_a_time_limit_stop():
@@ -2960,7 +2552,7 @@ def _attempt_doubles(monkeypatch, tmp_path, final_raises=None):
     _Catalog.download_error = None
     monkeypatch.setattr("gaia.llm.lemonade_client.LemonadeClient", _Catalog)
 
-    def fake_attempts(text, count, flags):
+    def fake_attempts(text, count, flags, *, piped=b""):
         seen.update(text=text, count=count, flags=flags)
         records = [
             {
@@ -3020,6 +2612,7 @@ def test_attempts_pass_flags_merge_in_place_and_sum_usage(
         "--max-steps",
         "7",
         "--full-access",
+        "--dangerously-skip-permissions",
         "--base-url",
         "http://h:1/api/v1",
     ]
@@ -3039,13 +2632,20 @@ def test_attempts_pass_flags_merge_in_place_and_sum_usage(
 
 
 def test_attempts_skip_permissions_only_when_asked(monkeypatch, tmp_path):
+    monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
     seen, _ = _attempt_doubles(monkeypatch, tmp_path)
     _config(monkeypatch, default_model="cfg-model")
     print_mode.run("t", attempts=2)
-    assert seen["flags"] == ["--model", "cfg-model"]
+    assert seen["flags"] == ["--model", "cfg-model", "--deny-gated"]
     (tmp_path / "scratch").mkdir()
     print_mode.run("t", attempts=2, skip_permissions=True)
-    assert seen["flags"] == ["--model", "cfg-model", "--dangerously-skip-permissions"]
+    assert seen["flags"] == [
+        "--model",
+        "cfg-model",
+        "--dangerously-skip-permissions",
+        "--allow-dir",
+        ".",
+    ]
 
 
 def test_drafts_are_removed_even_when_the_final_turn_fails(
@@ -3140,52 +2740,20 @@ def test_no_skills_withholds_skill_tools_and_learned_skills():
     assert agent._learned_skills_enabled is False
 
 
-def test_run_turn_turns_off_the_skill_catalogue_and_withholds(stub_env, capsys):
-    calls = {}
-
-    def fake_restrict(agent, disallowed, *, no_web, no_skills):
-        calls.update(disallowed=disallowed, no_web=no_web, no_skills=no_skills)
-        return ["search_web"]
-
-    with patch.object(print_mode, "restrict_tools", fake_restrict):
-        code = print_mode.run(
-            "q", model="m", output_format="json", no_web=True, no_skills=True
+def test_run_turn_passes_restrictions_to_native(stub_env):
+    assert (
+        print_mode.run(
+            "q",
+            model="m",
+            no_web=True,
+            no_skills=True,
+            disallowed_tools=["file_*", "shell"],
         )
-    assert code == 0
-    assert calls == {"disallowed": (), "no_web": True, "no_skills": True}
-    config = _agent().config
-    assert config.skill_discovery is False and config.skill_suggestions is False
-    assert json.loads(capsys.readouterr().out)["withheld_tools"] == ["search_web"]
-
-
-def test_no_web_tells_the_model_the_shell_is_not_a_way_around(stub_env):
-    """The withheld tools only imply the rule; a model with a shell used curl."""
-    with patch.object(print_mode, "restrict_tools", lambda *a, **k: []):
-        assert print_mode.run("find the answer", model="m", no_web=True) == 0
-    (query,) = _agent().queries
-    assert query.startswith("find the answer")
-    assert query.endswith(print_mode.NO_WEB_NOTE)
-    assert "through the shell" in query
-    assert "can't look it up" in query
-
-
-def test_no_skills_tells_the_model_skills_are_off(stub_env):
-    """Without the note a model hunted the disk for skills until the time ran out."""
-    with patch.object(print_mode, "restrict_tools", lambda *a, **k: []):
-        assert print_mode.run("list your skills", model="m", no_skills=True) == 0
-    (query,) = _agent().queries
-    assert query == "list your skills" + print_mode.NO_SKILLS_NOTE
-    assert "Do not search the disk for skills" in query
-    # A SKILL.md the user names is an ordinary file, not a skill to load.
-    assert "Files the user names are still fine to read" in query
-
-
-def test_no_web_and_no_skills_add_both_notes(stub_env):
-    with patch.object(print_mode, "restrict_tools", lambda *a, **k: []):
-        assert print_mode.run("q", model="m", no_web=True, no_skills=True) == 0
-    assert _agent().queries == [
-        "q" + print_mode.NO_WEB_NOTE + print_mode.NO_SKILLS_NOTE
-    ]
+        == 0
+    )
+    argv = _agent().config.argv
+    assert "--no-web" in argv and "--no-skills" in argv
+    assert argv[argv.index("--disallowed-tools") + 1] == "file_*,shell"
 
 
 def test_without_no_web_the_request_is_the_users_own(stub_env):
@@ -3210,174 +2778,12 @@ def test_quiet_flag_parses_and_defaults_off(parser):
     assert parser.parse_args(["-p", "x", "--quiet"]).print_quiet is True
 
 
-def test_stream_json_step_line_carries_the_step_shape(capsys):
-    """The wrapped execution emits one step line, shaped like gaiacpp's."""
-
-    class Agent:
-        def _execute_tool(self, name, args):
-            return {"status": "success", "echoed": args.get("text", "")}
-
-    agent = Agent()
-    print_mode._install_step_stream(agent)
-    result = agent._execute_tool("echo", {"text": "hello"})
-    assert result == {"status": "success", "echoed": "hello"}
-    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    step = json.loads(line)
-    assert step["schema"] == "gaiacpp.step/1"
-    assert step["kind"] == "tool"
-    assert step["name"] == "echo"
-    assert step["ok"] is True
-    assert step["result_chars"] > 0
-
-
-def test_stream_json_step_line_reports_a_raising_call(capsys):
-    class Agent:
-        def _execute_tool(self, name, args):
-            raise RuntimeError("disk on fire")
-
-    agent = Agent()
-    print_mode._install_step_stream(agent)
-    with pytest.raises(RuntimeError):
-        agent._execute_tool("file_read", {"path": "x"})
-    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    step = json.loads(line)
-    assert step["ok"] is False
-    assert "disk on fire" in step["error"]
-
-
-class _RelayStepRenderer(print_mode._StepLines, ConsoleRenderer):
-    """The mixin over the daemon's real renderer, as the relayed path builds it."""
-
-
-def _relay_renderer():
-    return _RelayStepRenderer(out=io.StringIO(), err=io.StringIO())
-
-
-def test_relay_tool_events_stream_as_step_lines(capsys):
-    """The daemon-relayed path emits one line per tool call, gaiacpp-shaped."""
-    renderer = _relay_renderer()
-    renderer._on_tool_call(
-        {"type": "tool_call", "tool": "bash_execute", "args": {"command": "ls"}}
-    )
-    renderer._on_tool_result(
-        {
-            "type": "tool_result",
-            "tool": "bash_execute",
-            "data": {"status": "success", "files": 3},
-        }
-    )
-    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    step = json.loads(line)
-    assert step["schema"] == "gaiacpp.step/1"
-    assert step["kind"] == "tool"
-    assert step["call"] == 1
-    assert "step" not in step, "gaiacpp's step is the loop step; this one counts calls"
-    assert step["name"] == "bash_execute"
-    assert json.loads(step["args"]) == {"command": "ls"}
-    assert step["ok"] is True
-    assert step["result_chars"] > 0
-    assert step["wall_s"] >= 0
-
-
-def test_relay_error_result_carries_the_error(capsys):
-    renderer = _relay_renderer()
-    renderer._on_tool_call({"tool": "file_read", "args": {"path": "missing.txt"}})
-    renderer._on_tool_result(
-        {"tool": "file_read", "data": {"status": "error", "error": "no such file"}}
-    )
-    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    step = json.loads(line)
-    assert step["ok"] is False
-    assert "no such file" in step["error"]
-
-
-def test_relay_result_without_a_call_still_streams(capsys):
-    renderer = _relay_renderer()
-    renderer._on_tool_result({"tool": "orphan", "data": "done"})
-    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    step = json.loads(line)
-    assert step["name"] == "orphan"
-    assert step["args"] == "{}"
-    assert step["wall_s"] == 0.0
-
-
-_BEARER = "Bearer abcdef0123456789abcdef0123456789"
-
-
-def test_stream_json_masks_credentials_in_args_and_errors(capsys):
-    class Agent:
-        def _execute_tool(self, name, args):
-            return {"status": "error", "error": f"401 for {_BEARER}"}
-
-    agent = Agent()
-    print_mode._install_step_stream(agent)
-    agent._execute_tool(
-        "web_fetch",
-        {"url": "https://x.test", "headers": {"Authorization": _BEARER}},
-    )
-    out = capsys.readouterr().out
-    assert "abcdef0123456789" not in out
-    step = json.loads(out.strip())
-    assert "[redacted]" in step["args"]
-    assert "[redacted]" in step["error"]
-
-
-def test_relay_step_lines_mask_credentials(capsys):
-    renderer = _relay_renderer()
-    renderer._on_tool_call(
-        {
-            "tool": "bash_execute",
-            "args": {"command": f"curl -H 'Authorization: {_BEARER}'"},
-        }
-    )
-    renderer._on_tool_result(
-        {"tool": "bash_execute", "data": {"status": "error", "error": _BEARER}}
-    )
-    assert "abcdef0123456789" not in capsys.readouterr().out
-
-
-def test_no_step_line_follows_the_closed_stream(capsys):
-    class Agent:
-        def _execute_tool(self, name, args):
-            return {"status": "success"}
-
-    agent = Agent()
-    print_mode._install_step_stream(agent)
-    renderer = _relay_renderer()
-    print_mode._close_step_stream()
-    agent._execute_tool("late", {})
-    renderer._on_tool_result({"tool": "late", "data": "done"})
-    assert capsys.readouterr().out == ""
-
-
-def test_an_abandoned_turn_adds_no_step_line_after_the_record(monkeypatch, capsys):
-    """--time-limit leaves the turn's thread running; its late call must stay off stdout."""
-    release, finished = threading.Event(), threading.Event()
-
-    class Agent:
-        def _execute_tool(self, name, args):
-            return {"status": "success"}
-
-        def process_query(self, text):
-            release.wait(5)
-            self._execute_tool("late_write", {"path": "x"})
-            finished.set()
-            return {"status": "success"}
-
-        def time_limit_abandoned_result(self, message):
-            return {"status": "incomplete", "result": message}
-
-    agent = Agent()
-    print_mode._install_step_stream(agent)
-    monkeypatch.setattr(print_mode, "HARD_STOP_GRACE_S", 0)
-    _, abandoned = print_mode._query_within_limit(agent, "q", 0)
-    assert abandoned
-    print_mode._close_step_stream()
-    print('{"type": "result"}')
-    release.set()
-    assert finished.wait(5)
-    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
-    assert lines == ['{"type": "result"}']
+def test_routed_steps_precede_the_native_result(stub_env, capsys):
+    assert print_mode.run("q", model="m", quiet=True, output_format="stream-json") == 0
+    step, result = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert step == {"schema": "gaiacpp.step/1", "kind": "model", "step": 1}
+    assert result["status"] == "success"
+    assert "--quiet" in _agent().config.argv
 
 
 def test_quiet_keeps_the_failure_line_on_stderr(stub_env, capsys):

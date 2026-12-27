@@ -6,7 +6,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationsSettings, daysPhrase, everyPhrase } from '../AutomationsSettings';
-import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { translator } from '../../../i18n/useT';
 import { REMOVE_UNDO_MS } from '../../../utils/undo';
@@ -49,7 +48,6 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ locale: 'en', settingsSection: null });
 });
 
@@ -258,7 +256,6 @@ describe('AutomationsSettings', () => {
     });
 
     it('keeps the ask in chat hint in the pane intro on gaiacpp', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         routes = { 'GET /automations': () => ({ body: { automations: [DIGEST] } }) };
         render(<AutomationsSettings />);
         expect(await screen.findByText(/To add one or change what it does, ask GAIA in chat/)).toBeTruthy();
@@ -285,7 +282,6 @@ describe('AutomationsSettings', () => {
     });
 
     it('shows the chat-creation hints with no unavailable notice on gaiacpp', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         routes = { 'GET /automations': () => ({ body: { automations: [] } }) };
         render(<AutomationsSettings />);
         expect(await screen.findByText(/Ask GAIA in chat/)).toBeTruthy();
@@ -293,7 +289,6 @@ describe('AutomationsSettings', () => {
     });
 
     it('renders the Arabic chat-creation hints with no unavailable notice on gaiacpp', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         useChatStore.setState({ locale: 'ar' });
         routes = { 'GET /automations': () => ({ body: { automations: [] } }) };
         render(<AutomationsSettings />);

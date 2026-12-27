@@ -66,16 +66,31 @@ in Settings, with the reason, and `/features` in the terminal app names it.
     ```bash
     gaia config set harness_mode light
     gaia config set harness_mode auto       # also: default, or empty
-    gaia config set harness_parts '{"memory": true}'
+    gaia config set harness_parts '{"memory":true}'
+    ```
+    On Windows, the last command depends on the shell. PowerShell 7.3 or later and
+    Git Bash take it as shown; the other two need the inner quotes escaped:
+
+    ```powershell Windows PowerShell 5.1
+    gaia config set harness_parts '{\"memory\":true}'
+    ```
+    ```bat Command Prompt
+    gaia config set harness_parts "{\"memory\":true}"
     ```
     `harness_parts` holds the parts you switched, relative to the mode in use.
   </Tab>
 </Tabs>
 
-A change applies from the next message, in any chat. GAIA restarts the agent in
-the background and unloads what is no longer needed. It refuses the change
-(409) while a chat is answering or setup is running; let it finish or stop it,
-then try again.
+In the Agent UI, a change applies from the next message in any chat. GAIA
+restarts the agent in the background and unloads what is no longer needed. It
+refuses the change (409) while a chat is answering or setup is running; let it
+finish or stop it, then try again.
+
+In the terminal app, a change restarts the agent, or takes effect after
+`gaia daemon restart` when the GAIA daemon runs it.
+
+A command-line change with `gaia config set` only saves to the config file;
+restart GAIA for the change to take effect.
 
 ## The parts
 
@@ -86,21 +101,21 @@ then try again.
 | Image reading | GAIA stops reading pictures and scans, and chat moves to a text-only build of the model (see below) |
 | Web | Web tools are withheld |
 | Skills | Skills are not listed, suggested or loaded |
-| Pictures and sound | Picture, music, sound-effect, read-aloud and transcription tools are withheld (Python agent only) |
-| Helper agents | The native agent works alone (native agent only) |
+| Pictures and sound | Image generation, music, sound effects and transcription tools are withheld with `--no-media` |
+| Helper agents | GAIA works alone |
 | Full-size model server | A compact model server: one slot, a smaller cache, a 32K window |
 
-A part that one agent doesn't have is marked in Settings. Which parts each mode
-turns on is `modes` in
+The switches for each mode are under `modes` in
 [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
 
 ### Small chat models
 
-A small chat model (Gemma 4 E4B, and Qwen3.5 4B or 2B) never gets some parts,
-whatever the mode: helper agents on the native agent, and creating pictures on
-the Python agent (music, sound and read-aloud still work). Settings › Abilities ›
-Features says so on those parts, "Not offered on Qwen3.5 2B", and shows Helper agents
-off, since switching it on would change nothing. A larger chat model gets them.
+Compact chat models such as Gemma 4 E4B and Qwen3.5 4B or 2B normally run
+without helper agents or picture generation. Settings › Abilities › Features
+shows both limits even in Full mode. You can still turn on Pictures and sound to use
+features such as transcription. To allow helpers for a compact model, set
+`GAIA_MAX_HELPERS` to a number from 1 to 64 before starting GAIA and choose
+a mode that enables Helper agents.
 The list is `model_limits` in
 [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json);
 the full set of tools a small model goes without is in the
@@ -120,8 +135,7 @@ but GAIA still stops reading images.
 
 ### Document search
 
-Turning it off unloads the search (embedding) model, about 0.8 GB, unless
-Memory still needs it on the Python agent.
+Turning it off disables document search and lets GAIA unload the embedding model, saving about 0.8 GB.
 
 ### Compact model server
 
@@ -155,7 +169,6 @@ Settings shows the figure for your chat model and agent.
 In Light the model server takes 2.3 GB when it loads and up to 2.9 GB in a long
 chat, against 4.4 to 4.7 GB in Full. The whole app in Light (window, backend,
 agent and model) stayed under 4.0 GB across a 100-turn test.
-Light also shortens the Python agent's prompt, so each turn has less to read.
 
 If something could not be unloaded, or chat stayed on the normal build, the
 Agent UI says so and the rest of the change still applies.

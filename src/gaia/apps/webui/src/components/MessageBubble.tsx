@@ -42,7 +42,7 @@ import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnd
 export { SERVER_CANCELLED_TEXT };
 
 export { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog, splitCutOff, turnEnding };
-import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
+import { displayModelName, syncModelAfterSettingChange, useInferencePlace, useModelNames, useModelStore } from '../stores/modelStore';
 import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
 import { eyesPhase, finalGlyph, replyMood, type EyesGlyph } from '../utils/gaiaEyes';
@@ -63,7 +63,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { AutomationNote } from './AutomationNote';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
-import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
+import { describeFailedTurn, failedTurnDetails, providerFailureText, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
 import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
@@ -116,6 +116,8 @@ interface MessageBubbleProps {
     onContinue?: () => void;
     /** The chat's latest answer, whose actions stay in view. */
     latest?: boolean;
+    /** Only the last failed reply in an idle, writable chat can change the saved override. */
+    canClearCustomModel?: boolean;
     /** Total wall-clock latency in ms (time from user message to response completion). */
     latencyMs?: number;
     /** A fix under the bubble explains the failure, so it drops its own banner. */
@@ -326,7 +328,7 @@ function formatCutOffTools(
     return Array.from(new Set(labels)).join(', ');
 }
 
-export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, canClearCustomModel = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
     const echo = useMemo(() => {
@@ -346,9 +348,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     );
     // A partial answer's own words say nothing about the failure; its note does.
     const failedTurn = useMemo(
-        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content) : null),
-        [isError, isStreaming, message.content, replyCut],
+        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content, message.failure) : null),
+        [isError, isStreaming, message.content, message.failure, replyCut],
     );
+    const refusal = failedTurn && providerFailureText(t, message);
     const stopState = message.role === 'assistant'
         ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
         : undefined;
@@ -416,7 +419,6 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
     const readAloudId = `${message.session_id}:${message.id}`;
     const [copyState, copy] = useCopyFeedback();
-    const [confirmDelete, setConfirmDelete] = useState(false);
     const collapsibleUser = message.role === 'user' && isLongUserMessage(message.content);
     const excerpt = useMemo(() => (collapsibleUser ? messageExcerpt(message.content) : null), [collapsibleUser, message.content]);
     const [userExpanded, setUserExpanded] = useState(false);
@@ -433,31 +435,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         scrollAfterCollapseRef.current = false;
         userBodyRef.current?.scrollIntoView?.({ block: 'nearest' });
     }, [userExpanded]);
-    const deleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    // Clean up timers on unmount to avoid setState on unmounted component
-    useEffect(() => {
-        return () => {
-            if (deleteTimerRef.current) clearTimeout(deleteTimerRef.current);
-        };
-    }, []);
 
     const handleCopy = useCallback(() => {
         copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? cleanedContent : stoppedNotes) : message.content);
     }, [copy, cleanedContent, hasAnswerText, stoppedNotes, message.content, message.role]);
 
-    const handleDelete = useCallback(() => {
-        if (!confirmDelete) {
-            setConfirmDelete(true);
-            if (deleteTimerRef.current) clearTimeout(deleteTimerRef.current);
-            deleteTimerRef.current = setTimeout(() => setConfirmDelete(false), 3000);
-            return;
-        }
-        // Second click = confirmed
-        setConfirmDelete(false);
-        if (deleteTimerRef.current) clearTimeout(deleteTimerRef.current);
-        onDelete?.(message.id);
-    }, [confirmDelete, message.id, onDelete]);
+    const handleDelete = useCallback(() => onDelete?.(message.id), [message.id, onDelete]);
 
     const [pendingDrop, setPendingDrop] = useState<(() => void) | null>(null);
     const askBeforeDropping = useCallback((go: () => void) => {
@@ -503,10 +486,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {onDelete && (
                                 <button
                                     type="button"
-                                    className={`msg-action-btn msg-delete ${confirmDelete ? 'confirm' : ''}`}
+                                    className="msg-action-btn msg-delete"
                                     onClick={handleDelete}
-                                    title={confirmDelete ? t('msg.confirmDelete') : t('msg.delete')}
-                                    aria-label={confirmDelete ? t('msg.confirmDeleteAria') : t('msg.delete')}
+                                    title={t('msg.delete')}
+                                    aria-label={t('msg.delete')}
                                 >
                                     <Trash2 size={12} />
                                 </button>
@@ -580,10 +563,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {/* Delete button */}
                             {onDelete && (
                                 <button
-                                    className={`msg-action-btn msg-delete ${confirmDelete ? 'confirm' : ''}`}
+                                    className="msg-action-btn msg-delete"
                                     onClick={handleDelete}
-                                    title={confirmDelete ? t('msg.confirmDelete') : t('msg.delete')}
-                                    aria-label={confirmDelete ? t('msg.confirmDeleteAria') : t('msg.delete')}
+                                    title={t('msg.delete')}
+                                    aria-label={t('msg.delete')}
                                 >
                                     <Trash2 size={12} />
                                 </button>
@@ -669,6 +652,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                 className="msg-expand-toggle"
                             />
                         </>
+                    ) : refusal ? (
+                        <p className="msg-failed-lead" style={{ whiteSpace: 'pre-wrap' }}>{refusal}</p>
                     ) : failedTurn?.raw ? (
                         <>
                             <p className="msg-failed-lead">{t(`failedTurn.${failedTurn.kind}.body`)}</p>
@@ -744,7 +729,16 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('appHelp.open.memory')}
                         </button>
                     )}
-                    {failedTurn?.sections.map((section) => (
+                    {(refusal || failedTurn?.kind === 'modelUnavailable') && (
+                        <button type="button" className="msg-try-again" onClick={() => window.dispatchEvent(new CustomEvent('gaia:open-model-menu'))}>
+                            <RefreshCw size={12} aria-hidden="true" />
+                            {t(refusal ? 'setup.test.chooseAnother' : 'newChat.setupFailed.choose')}
+                        </button>
+                    )}
+                    {canClearCustomModel && failedTurn?.kind === 'modelUnavailable' && message.stats?.model && (
+                        <ClearCustomModel key={message.stats.model} model={message.stats.model} />
+                    )}
+                    {failedTurn?.sections.filter((section) => !refusal || section !== 'model').map((section) => (
                         <button
                             key={section}
                             type="button"
@@ -765,7 +759,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : !refusal && (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
@@ -812,6 +806,52 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                 </div>
             </div>
         </div>
+    );
+}
+
+function ClearCustomModel({ model }: { model: string }) {
+    const t = useT();
+    const matches = useModelStore(s => s.active?.is_custom && s.active.model === model && !s.queued);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [cleared, setCleared] = useState(false);
+    const pending = useRef(false);
+
+    async function clear() {
+        if (pending.current) return;
+        pending.current = true;
+        setSaving(true);
+        setError(null);
+        try {
+            await api.updateSettings({ custom_model: '', expected_custom_model: model });
+            setCleared(true);
+            await syncModelAfterSettingChange(model);
+        } catch (err) {
+            if (err instanceof api.ApiError && err.reason === 'custom_model_changed') {
+                setError(t('failedTurn.customModelChanged'));
+                await syncModelAfterSettingChange(model);
+            } else if (err instanceof api.ApiError && err.reason === 'custom_model_needs_pick') {
+                setError(t('failedTurn.customModelNeedsPick'));
+            } else {
+                setError(t('appHelp.memory.saveFailed', { reason: err instanceof Error ? err.message : String(err) }));
+            }
+        } finally {
+            pending.current = false;
+            setSaving(false);
+        }
+    }
+
+    return (
+        <>
+            {matches && !cleared && (
+                <button type="button" className="msg-try-again" disabled={saving} aria-busy={saving} onClick={clear}>
+                    <Trash2 size={12} aria-hidden="true" />
+                    {t('failedTurn.clearCustomModel')}
+                </button>
+            )}
+            {cleared && <p role="status" className="msg-report-hint">{t('failedTurn.customModelCleared')}</p>}
+            {error && <p role="alert" className="msg-report-error">{error}</p>}
+        </>
     );
 }
 

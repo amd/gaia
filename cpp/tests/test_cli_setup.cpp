@@ -150,6 +150,76 @@ TEST(CliSetupTest, InstallRunsTheTablesCommandAndConfirmsTheCliIsThere) {
     EXPECT_EQ(m.ran.front(), "brew install gh");
 }
 
+TEST(CliSetupTest, SignInRequiresAnExactCommandAndHumanConsentEvenWithFullAccess) {
+    Machine m;
+    auto host = m.host();
+    host.showDeviceCode = [](const std::string&) { FAIL() << "No login was authorized"; };
+    auto tool = signInCliTool(host);
+    EXPECT_TRUE(needsPersonToApprove(tool.name));
+    EXPECT_FALSE(tool.allowAlways);
+    EXPECT_EQ(tool.policy, ToolPolicy::CONFIRM);
+    EXPECT_EQ(tool.callback({{"binary", "gh"}, {"command", "gh auth login"}})["status"], "error");
+    EXPECT_TRUE(m.ran.empty());
+    const json args = {{"binary", "gh"}, {"command", checkCliSetup("gh", host)["sign_in_command"]}};
+    m.ran.clear();
+    ToolRegistry tools;
+    tools.registerTool(tool);
+    tools.preApprove(tool.name);
+    int asks = 0;
+    tools.setConfirmCallback([&](const std::string&, const json&) {
+        ++asks;
+        return ToolConfirmResult::DENY;
+    });
+    tools.executeTool(tool.name, args);
+    EXPECT_EQ(asks, 1);
+    EXPECT_TRUE(m.ran.empty());
+    EXPECT_EQ(tool.callback(args)["signed_in"], true);
+    EXPECT_EQ(m.ran.size(), 1u);
+    m.status = hostsJson(R"({"active":true,"state":"success","tokenSource":"GH_TOKEN"})");
+    EXPECT_EQ(tool.callback(args)["status"], "error");
+    EXPECT_EQ(m.ran.size(), 2u);
+    m.installed = false;
+    EXPECT_EQ(tool.callback(args)["status"], "error");
+    EXPECT_EQ(m.ran.size(), 2u);
+}
+
+TEST(CliSetupTest, DeviceCodeGoesOnlyToThePersonAndLoginRechecksGithubScopes) {
+    Machine m;
+    const auto ready = m.status;
+    m.status = R"({"hosts":{"elsewhere.test":[{"active":true,"state":"success","scopes":"repo,read:org"}]}})";
+    auto host = m.host();
+    const json args = {{"binary", "gh"}, {"command", checkCliSetup("gh", host)["sign_in_command"]}};
+    std::string display, outer;
+    CommandOutputScope observer([&](const std::string& chunk) { outer += chunk; });
+    host.showDeviceCode = [&](const std::string& code) { display += code; };
+    bool grant = false;
+    host.run = [&](const std::string& cmd, int timeout) {
+        if (cmd == "gh auth status --json hosts") return printed(m.status);
+        EXPECT_EQ(cmd, args.at("command"));
+        EXPECT_EQ(timeout, 600000);
+#ifdef _WIN32
+        auto result = ProcessRunner::run("echo one-time code: TEST-1234 & echo private-output", 5000);
+#else
+        auto result = ProcessRunner::run("printf 'one-time code: TEST-1234\\nprivate-output\\n'", 5000);
+#endif
+        if (grant) m.status = ready;
+        return result;
+    };
+    auto tool = signInCliTool(host);
+    auto refused = tool.callback(args);
+    EXPECT_EQ(refused["status"], "error") << refused;
+    EXPECT_EQ(display, "TEST-1234");
+    EXPECT_EQ(refused.dump().find("TEST-1234"), std::string::npos);
+    grant = true;
+    display.clear();
+    auto done = tool.callback(args);
+    EXPECT_EQ(done["signed_in"], true) << done;
+    EXPECT_EQ(display, "TEST-1234");
+    EXPECT_EQ(done.dump().find("TEST-1234"), std::string::npos);
+    EXPECT_EQ(done.dump().find("private-output"), std::string::npos);
+    EXPECT_TRUE(outer.empty());
+}
+
 TEST(CliSetupTest, AnInstallWhoseCommandDiffersFromTheTableIsRefusedBeforeAnythingRuns) {
     Machine m;
     m.installed = false;

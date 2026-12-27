@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -44,16 +45,49 @@ public:
     /// True for an id file_snapshots.new_turn_id() makes: 14 digits, "-", 8 hex digits.
     static bool validTurnId(const std::string& id);
 
-    /// Throws FileChangeError for a bad id or an empty root.
+    /// Throws FileChangeError for a bad id or a missing or relative root.
     TurnRecorder(const std::string& sessionId, const std::string& turnId, const std::string& root = defaultRoot());
     virtual ~TurnRecorder() = default;
 
     /// Save `path` as it is now, or note that it doesn't exist yet, unless this turn already did.
     void capture(const std::string& path, const std::string& tool);
 
-    /// Save every file in `paths` before a script that may move them runs: all, or none (false).
-    /// The copies of files still unchanged when the turn ends are dropped then.
-    bool captureFolderFiles(const std::vector<std::string>& paths, const std::string& tool);
+    /// Record the exact bytes GAIA writes. A nonempty error or an exception
+    /// from the filesystem operation drops the proposed edit from the record.
+    std::string write(const std::string& path, const std::string& tool, const std::string& bytes,
+                      const std::function<std::string()>& apply);
+
+    /// Record a successful file_read or a deletion observed by file_write
+    /// (empty hash) as a possible new base for the next direct or shell edit.
+    /// Reading alone never changes what the user can undo.
+    void noteRead(const std::string& path, const std::string& hash);
+
+    /// Did this turn's command replace exactly the version the file tool saw?
+    bool shellRewrote(const std::string& path, const std::string& prior, const std::string& current);
+
+    /// Compare a reported formatter output to the checked target set.
+    static std::string fileKey(const std::string& path);
+
+    /// Refuse a shell write to a direct edit or its parent if the saved
+    /// version has changed. Returns true if the file itself is already saved.
+    bool checkShellTarget(const std::string& path, bool directory, std::set<std::string>& priorWrites,
+                          bool pythonOnly = false);
+
+    /// Batch snapshots for one command. Failure blocks an explicit target.
+    /// A best-effort folder watch instead reports incomplete coverage (false).
+    bool captureShellFiles(const std::vector<std::string>& paths, const std::string& tool,
+                           std::set<std::string>& priorWrites, bool explicitTargets);
+
+    /// Stage re-read versions only after all command targets pass preflight.
+    struct ReviewedFile {
+        std::string hash, blob;
+        json entry;
+    };
+    using ShellReviews = std::map<std::string, ReviewedFile>;
+    ShellReviews prepareShell(const std::set<std::string>& targets);
+
+    /// Save the command's results before a later user edit can affect undo.
+    void reconcileShellChanges(const std::set<std::string>& watchedKeys, const ShellReviews& reviews = {});
 
     /// Record each {path, folders made for it} as new since a command ran.
     void noteCreated(const std::vector<std::pair<std::string, std::vector<std::string>>>& created,
@@ -70,17 +104,24 @@ public:
     const std::string& directory() const { return dir_; }
 
 private:
+    void start();
     bool captureLocked(const std::string& path, const std::string& tool, bool watched);
+    void reviewedBase(json& entry, const std::string& hash, const std::string& blob);
     void saveOrThrow(const std::string& target);
     void save();
     void saveNote();
+    void saveResult(json& entry, const std::string& name);
     void dropUnchangedWatched();
     std::string remedy() const;
 
     std::string dir_;
     std::mutex mutex_;
     json manifest_;
-    std::set<std::string> known_;  // the key of every file in manifest_["files"]
+    std::map<std::string, std::size_t> known_;  // normalized path to manifest index until finish()
+    std::map<std::string, std::string> rereads_;  // external versions actually read in this turn
+    std::map<std::string, std::string> shellFrom_;  // last direct write before a series of shell changes
+    std::size_t revision_ = 0;
+    bool started_ = false;
     bool closed_ = false;
 };
 
@@ -103,6 +144,10 @@ private:
 /// nothing; inside one it throws FileChangeError when the copy can't be saved.
 GAIA_API void beforeFileChange(const std::string& path, const std::string& tool);
 
+/// Run an atomic write, using the active host's undo recorder when present.
+GAIA_API std::string recordedWrite(const std::string& path, const std::string& tool, const std::string& bytes,
+                                   const std::function<std::string()>& apply);
+
 /// Record work in the current turn that no copy was kept for.
 GAIA_API void noteUntrackedWork(const std::string& kind, const std::string& detail);
 
@@ -110,6 +155,7 @@ GAIA_API void noteUntrackedWork(const std::string& kind, const std::string& deta
 struct FolderWatch {
     std::string folder;
     std::set<std::string> files, dirs;  // as keys
+    std::set<std::string> priorWrites;  // files still unmodified when the watch began
     std::string tool;
 };
 

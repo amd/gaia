@@ -356,11 +356,14 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 	last := e.items[len(e.items)-1]
 
 	suffix := ""
-	if a := approvalClass(last.Approval); a != "" {
-		suffix += " · " + clean(a)
-	}
 	if d := entryElapsed(e); d >= time.Second && state != "live" {
 		suffix += " · " + humanDuration(d)
+	}
+	// A long folder grant must not push the headline and the path off the row.
+	approval := clean(approvalClass(last.Approval))
+	if approval != "" && displayWidth(" · "+approval+suffix) < width-2 {
+		suffix = " · " + approval + suffix
+		approval = ""
 	}
 
 	if state == "open" && finished && approvalClass(last.Approval) == "" {
@@ -382,6 +385,11 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 	}
 	head := wrapLog(text, count, width-2-displayWidth(suffix), 1)[0]
 	lines := []string{"  " + dot.Render(glyphDot) + " " + headStyle.Render(head) + detailStyle.Render(suffix)}
+	if approval != "" {
+		for _, row := range wrapLog(approval, "", width-4, logDetailRows) {
+			lines = append(lines, "    "+detailStyle.Render(row))
+		}
+	}
 
 	if m.expandWork {
 		return append(lines, m.renderActExpanded(e, recovered || !finished, width)...)
