@@ -13,11 +13,15 @@ inline bool isMailRead(const std::string& name) {
            name == "get_thread" || name == "list_mail_folders" || name == "list_waiting_on_you";
 }
 
-/// Whether GAIA may read a Google or Microsoft mailbox, from the grants the Connectors settings
-/// save (<GAIA_HOME>/connectors/grants.json). Disconnecting an account removes its grant.
-bool mailboxConnected();
+/// Check only the saved grant when choosing tools. The mail service verifies actual access.
+bool hasInboxReadGrant();
+
+struct MailTools {
+    std::function<void()> clear;
+    std::function<bool()> readable;
+};
 
 // The callback supplies the current turn and UI surface, or throws if access was disabled.
-std::function<void()> registerMailTools(ToolRegistry& registry, std::function<json()> context);
+MailTools registerMailTools(ToolRegistry& registry, std::function<json()> context);
 
 }  // namespace gaia

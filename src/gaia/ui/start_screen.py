@@ -20,7 +20,8 @@ logger = get_logger(__name__)
 
 MAX_CARDS = 4
 
-MAIL_CONNECTORS = ("google", "microsoft", "microsoft_work")
+# A work account can be connected in Settings, but chat cannot read its inbox.
+MAIL_CONNECTORS = ("google", "microsoft")
 
 
 @dataclass(frozen=True)

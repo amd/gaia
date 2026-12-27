@@ -12,12 +12,12 @@
 
 namespace gaia {
 
-bool mailboxConnected() {
+bool hasInboxReadGrant() {
     const std::string home = gaiaHome();
     if (home.empty()) return false;
     const auto path = std::filesystem::u8path(home) / "connectors" / "grants.json";
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) return false;
+    if (!std::filesystem::exists(path, ec) && !ec) return false;
     std::ifstream in(path, std::ios::binary);
     const json grants = json::parse(in, nullptr, false);
     if (!grants.is_object()) {
@@ -25,21 +25,24 @@ bool mailboxConnected() {
         std::cerr << "gaiacpp: could not read which mailboxes are connected from " << path.u8string() << std::endl;
         return false;
     }
-    for (const char* provider : {"google", "microsoft"}) {
-        const json agents = grants.value(provider, json::object());
-        const json scopes = agents.is_object() ? agents.value("installed:gaia", json::array()) : json::array();
-        for (const auto& scope : scopes) {
-            if (!scope.is_string()) continue;
-            const auto& name = scope.get_ref<const std::string&>();
-            for (const char* reads : {"gmail.readonly", "gmail.modify", "Mail.Read"}) {
-                if (name.find(reads) != std::string::npos) return true;
-            }
+    // Match READ_CAPABLE_SCOPES in _email/scopes.py without starting the
+    // mail service or prompting for credentials when a new chat opens.
+    const auto granted = [&](const char* provider, const char* read, const char* readWrite) {
+        const auto agents = grants.find(provider);
+        if (agents == grants.end() || !agents->is_object()) return false;
+        const auto scopes = agents->find("installed:gaia");
+        if (scopes == agents->end() || !scopes->is_array()) return false;
+        for (const auto& scope : *scopes) {
+            if (scope == read || scope == readWrite) return true;
         }
-    }
-    return false;
+        return false;
+    };
+    return granted("google", "https://www.googleapis.com/auth/gmail.readonly",
+                   "https://www.googleapis.com/auth/gmail.modify") ||
+           granted("microsoft", "https://graph.microsoft.com/Mail.Read", "https://graph.microsoft.com/Mail.ReadWrite");
 }
 
-std::function<void()> registerMailTools(ToolRegistry& registry, std::function<json()> context) {
+MailTools registerMailTools(ToolRegistry& registry, std::function<json()> context) {
     const auto python = getEnvVar("GAIA_MAIL_PYTHON");
     if (!std::filesystem::u8path(python).is_absolute()) return {};
     auto host = std::make_shared<PythonService>(python, "gaia.mail_service");
@@ -74,6 +77,13 @@ std::function<void()> registerMailTools(ToolRegistry& registry, std::function<js
     add("list_waiting_on_you", "Find inbox messages that may need a reply.",
         {{"max_inbox", ToolParamType::INTEGER, false, "Number of recent messages to consider."},
          {"min_age_hours", ToolParamType::INTEGER, false, "Minimum message age in hours."}});
-    return [host] { host->clear(); };
+    const auto readable = [host] {
+        // A fresh install has no grants. Avoid starting Python just to confirm that.
+        if (getEnvVar("GAIA_EVAL_MAILBOX").empty() &&
+            !std::filesystem::exists(std::filesystem::u8path(gaiaHome()) / "connectors" / "grants.json"))
+            return false;
+        return host->request("mailbox_readable", json::object()).at("readable").get<bool>();
+    };
+    return {[host] { host->clear(); }, readable};
 }
 }  // namespace gaia
