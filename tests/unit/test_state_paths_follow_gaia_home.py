@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,77 @@ def resolved(tmp_path_factory):
 def test_store_is_inside_gaia_home(resolved, name):
     home, paths = resolved
     assert Path(paths[name]).resolve().is_relative_to(home.resolve()), paths[name]
+
+
+def test_new_profile_writes_only_to_its_own_home(tmp_path, monkeypatch):
+    from gaia.agents.base.memory_store import MemoryStore
+    from gaia.connectors import grants
+    from gaia.ui.database import ChatDatabase
+
+    user, home = tmp_path / "user", tmp_path / "gaia"
+    user.mkdir()
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("USERPROFILE", str(user))
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    monkeypatch.delenv("GAIA_MEMORY_DB", raising=False)
+
+    with closing(ChatDatabase()) as db:
+        session = db.create_session(title="Trip", model="fixture")["id"]
+        db.add_message(session, "user", "Train to Oslo")
+    with closing(MemoryStore()) as memory:
+        memory.store_turn(session, "user", "Train to Oslo")
+    grants.grant_agent("mcp-github", "installed:gaia", [])
+
+    with closing(ChatDatabase()) as db:
+        assert db.get_messages(session)[0]["content"] == "Train to Oslo"
+    with closing(MemoryStore()) as memory:
+        assert memory.get_history(session)[0]["content"] == "Train to Oslo"
+    assert grants.load_grants()["mcp-github"] == {"installed:gaia": []}
+    for name in ("chat/gaia_chat.db", "memory.db", "connectors/grants.json"):
+        assert (home / name).is_file()
+    assert not (user / ".gaia").exists()
+
+
+def test_embedded_client_follows_the_server_when_a_variable_contains_tilde(
+    tmp_path, monkeypatch
+):
+    from gaia.llm import lemonade_client
+    from gaia.llm.lemonade_embedded import EmbeddedLemonade
+
+    monkeypatch.chdir(tmp_path)
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(tmp_path / "user"))
+    monkeypatch.setenv("GAIA_HOME", "$PROFILE_DIR/gaia")
+    monkeypatch.setenv("PROFILE_DIR", "~/nested")
+
+    # Only a tilde in the original value expands, not one introduced by a variable.
+    server = EmbeddedLemonade().root
+    assert server == (tmp_path / "~" / "nested" / "gaia" / "lemonade").resolve()
+    for root, port in [(server, 3001), (tmp_path / "user/nested/gaia/lemonade", 3002)]:
+        root.mkdir(parents=True)
+        (root / "state.json").write_text(json.dumps({"port": port}), encoding="utf-8")
+    assert lemonade_client.gaia_lemonade_port() == 3001
+    log = lemonade_client.embedded_lemonade_log_path("http://localhost:3001")
+    assert log == server / "lemond.log"
+
+
+def test_config_dir_alone_keeps_the_runtime_with_its_daemon(tmp_path, monkeypatch):
+    from gaia.daemon.paths import host_dir
+    from gaia.llm.lemonade_embedded import EmbeddedLemonade
+    from gaia.ui.database import default_db_path
+    from gaia.ui.utils import uploads_dir
+
+    user, config = tmp_path / "user", tmp_path / "config"
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(user))
+    monkeypatch.delenv("GAIA_HOME", raising=False)
+    monkeypatch.delenv("GAIA_DAEMON_HOME", raising=False)
+    monkeypatch.setenv("GAIA_CONFIG_DIR", str(config))
+
+    assert default_db_path() == config / "chat" / "gaia_chat.db"
+    assert uploads_dir() == user / ".gaia" / "chat" / "uploads"
+    assert host_dir() == user / ".gaia" / "host"
+    assert EmbeddedLemonade().root == host_dir().parent / "lemonade"
 
 
 def test_purge_plans_to_delete_the_saved_sign_ins(tmp_path, monkeypatch):
