@@ -8,11 +8,11 @@ contributors follow the exact same pattern AMD uses for its own agents.
 
 ## What ships here
 
-One package ships: [`gaia/`](gaia/python/), the flagship, including its
-`ChatAgent` base class. This is `gaiapy`, the Python harness of the GAIA agent.
-Its native counterpart, `gaiacpp`, lives in [`cpp/agents/gaiacpp/`](../../cpp/agents/gaiacpp/),
-not under `hub/`. It reads and triages mail itself, so there is no separate
-email agent.
+[`gaia/python/`](gaia/python/) ships `gaiapy`, the Python client for
+[`gaiacpp`](../../cpp/agents/gaiacpp/). Its `Session` and `run` APIs and the
+`gaia-agent` and `gaiapy` launchers all use that native engine. The flagship
+agent handles email directly.
+
 Per-task agents were collapsed into skills the flagship loads on demand, so a new
 capability is a `SKILL.md` in [`hub/skills/`](../skills/), not a new package.
 
@@ -22,13 +22,13 @@ smallest complete reference package, the shape `gaia agent init` produces, is
 
 ## Package layout
 
-Every Python agent package has the same shape:
+A custom Python agent has this layout.
 
 ```
 <id>/python/
 ├── gaia-agent.yaml          # Hub manifest (id, category, models, interfaces)
 ├── pyproject.toml           # gaia-agent-<id>, amd-gaia dep, gaia.agent entry point
-├── gaia_agent_<id>/         # the flagship's is plain gaiapy/
+├── gaia_agent_<id>/
 │   ├── __init__.py          # build_registration() — advertises the agent
 │   └── agent.py             # the Agent subclass
 ├── tests/

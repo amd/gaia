@@ -1,540 +1,697 @@
 {
+  "about": "GitHub API snapshot that pull-request CI reads instead of the live API. Do not edit by hand: run installer/headless/refresh_release_fixture.py after a final release, and after a candidate that ships a new installer asset.",
   "repo": {
-    "stargazers_count": 1626,
-    "forks_count": 237
+    "stargazers_count": 1691,
+    "forks_count": 271
   },
   "releases": [
     {
-      "tag_name": "v0.26.1-rc2",
+      "tag_name": "v0.28.3-rc3",
       "draft": false,
       "prerelease": true,
-      "published_at": "2026-11-17T22:08:17Z",
-      "html_url": "https://github.com/amd/gaia/releases/tag/v0.26.1-rc2",
+      "published_at": "2026-12-27T07:34:36Z",
+      "html_url": "https://github.com/amd/gaia/releases/tag/v0.28.3-rc3",
       "assets": [
         {
-          "name": "amd_gaia-0.26.1rc2-py3-none-any.whl",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/amd_gaia-0.26.1rc2-py3-none-any.whl",
-          "size": 5959571,
-          "download_count": 3
+          "name": "agent_versions.gaia.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/agent_versions.gaia.json",
+          "size": 613,
+          "download_count": 0
         },
         {
-          "name": "amd_gaia-0.26.1rc2-py3-none-any.whl.sigstore.json",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/amd_gaia-0.26.1rc2-py3-none-any.whl.sigstore.json",
-          "size": 10939,
-          "download_count": 4
+          "name": "amd_gaia-0.28.3rc3-py3-none-any.whl",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/amd_gaia-0.28.3rc3-py3-none-any.whl",
+          "size": 7788099,
+          "download_count": 0
         },
         {
-          "name": "amd_gaia-0.26.1rc2.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/amd_gaia-0.26.1rc2.tar.gz",
-          "size": 5674620,
-          "download_count": 2
+          "name": "amd_gaia-0.28.3rc3-py3-none-any.whl.sigstore.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/amd_gaia-0.28.3rc3-py3-none-any.whl.sigstore.json",
+          "size": 10372,
+          "download_count": 0
         },
         {
-          "name": "amd_gaia-0.26.1rc2.tar.gz.sigstore.json",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/amd_gaia-0.26.1rc2.tar.gz.sigstore.json",
-          "size": 10892,
-          "download_count": 4
+          "name": "amd_gaia-0.28.3rc3.tar.gz",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/amd_gaia-0.28.3rc3.tar.gz",
+          "size": 7362364,
+          "download_count": 0
         },
         {
-          "name": "gaia-0.26.1-rc.2-darwin-arm64.pkg",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-0.26.1-rc.2-darwin-arm64.pkg",
-          "size": 239754266,
-          "download_count": 19
+          "name": "amd_gaia-0.28.3rc3.tar.gz.sigstore.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/amd_gaia-0.28.3rc3.tar.gz.sigstore.json",
+          "size": 10372,
+          "download_count": 0
         },
         {
-          "name": "gaia-0.26.1-rc.2-darwin-x64.pkg",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-0.26.1-rc.2-darwin-x64.pkg",
-          "size": 257322138,
-          "download_count": 19
+          "name": "gaia-0.28.3-rc.3-darwin-arm64.pkg",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-0.28.3-rc.3-darwin-arm64.pkg",
+          "size": 249214375,
+          "download_count": 0
         },
         {
-          "name": "gaia-0.26.1-rc.2-win-x64-setup.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-0.26.1-rc.2-win-x64-setup.exe",
-          "size": 471800894,
-          "download_count": 63
+          "name": "gaia-0.28.3-rc.3-darwin-x64.pkg",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-0.28.3-rc.3-darwin-x64.pkg",
+          "size": 261331467,
+          "download_count": 0
         },
         {
-          "name": "gaia-0.26.1-rc.2.x86_64.rpm",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-0.26.1-rc.2.x86_64.rpm",
-          "size": 319946233,
-          "download_count": 18
+          "name": "gaia-0.28.3-rc.3-win-x64-setup.exe",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-0.28.3-rc.3-win-x64-setup.exe",
+          "size": 469240784,
+          "download_count": 0
+        },
+        {
+          "name": "gaia-0.28.3-rc.3.x86_64.rpm",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-0.28.3-rc.3.x86_64.rpm",
+          "size": 301381027,
+          "download_count": 0
         },
         {
           "name": "gaia-agent-darwin-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-darwin-arm64",
-          "size": 150219792,
-          "download_count": 19
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-darwin-arm64",
+          "size": 151248624,
+          "download_count": 0
         },
         {
           "name": "gaia-agent-darwin-x64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-darwin-x64",
-          "size": 160450896,
-          "download_count": 18
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-darwin-x64",
+          "size": 158774672,
+          "download_count": 0
         },
         {
           "name": "gaia-agent-linux-x64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-linux-x64",
-          "size": 196779080,
-          "download_count": 59
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-linux-x64",
+          "size": 181968704,
+          "download_count": 0
         },
         {
           "name": "gaia-agent-release.json",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-release.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-release.json",
           "size": 895,
-          "download_count": 122
+          "download_count": 0
         },
         {
-          "name": "gaia-agent-ui-0.26.1-rc.2-amd64.deb",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-ui-0.26.1-rc.2-amd64.deb",
-          "size": 218637572,
-          "download_count": 34
+          "name": "gaia-agent-ui-0.28.3-rc.3-amd64.deb",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-ui-0.28.3-rc.3-amd64.deb",
+          "size": 213066028,
+          "download_count": 0
         },
         {
-          "name": "gaia-agent-ui-0.26.1-rc.2-arm64.dmg",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-ui-0.26.1-rc.2-arm64.dmg",
-          "size": 222701539,
-          "download_count": 18
+          "name": "gaia-agent-ui-0.28.3-rc.3-arm64.dmg",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-ui-0.28.3-rc.3-arm64.dmg",
+          "size": 228381184,
+          "download_count": 0
         },
         {
-          "name": "gaia-agent-ui-0.26.1-rc.2-arm64.dmg.blockmap",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-ui-0.26.1-rc.2-arm64.dmg.blockmap",
-          "size": 231359,
-          "download_count": 2
+          "name": "gaia-agent-ui-0.28.3-rc.3-arm64.dmg.blockmap",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-ui-0.28.3-rc.3-arm64.dmg.blockmap",
+          "size": 238404,
+          "download_count": 0
         },
         {
-          "name": "gaia-agent-ui-0.26.1-rc.2-arm64.zip",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-ui-0.26.1-rc.2-arm64.zip",
-          "size": 216256973,
-          "download_count": 23
+          "name": "gaia-agent-ui-0.28.3-rc.3-arm64.zip",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-ui-0.28.3-rc.3-arm64.zip",
+          "size": 222013142,
+          "download_count": 0
         },
         {
-          "name": "gaia-agent-ui-0.26.1-rc.2-arm64.zip.blockmap",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-ui-0.26.1-rc.2-arm64.zip.blockmap",
-          "size": 227086,
-          "download_count": 2
+          "name": "gaia-agent-ui-0.28.3-rc.3-arm64.zip.blockmap",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-ui-0.28.3-rc.3-arm64.zip.blockmap",
+          "size": 230676,
+          "download_count": 0
         },
         {
-          "name": "gaia-agent-ui-0.26.1-rc.2-x64-setup.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-ui-0.26.1-rc.2-x64-setup.exe",
-          "size": 218950518,
-          "download_count": 110
+          "name": "gaia-agent-ui-0.28.3-rc.3-x64-setup.exe",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-ui-0.28.3-rc.3-x64-setup.exe",
+          "size": 222599033,
+          "download_count": 0
         },
         {
-          "name": "gaia-agent-ui-0.26.1-rc.2-x64-setup.exe.blockmap",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-ui-0.26.1-rc.2-x64-setup.exe.blockmap",
-          "size": 227887,
-          "download_count": 69
+          "name": "gaia-agent-ui-0.28.3-rc.3-x64-setup.exe.blockmap",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-ui-0.28.3-rc.3-x64-setup.exe.blockmap",
+          "size": 231183,
+          "download_count": 0
         },
         {
-          "name": "gaia-agent-ui-0.26.1-rc.2-x86_64.AppImage",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-ui-0.26.1-rc.2-x86_64.AppImage",
-          "size": 260507764,
-          "download_count": 65
+          "name": "gaia-agent-ui-0.28.3-rc.3-x86_64.AppImage",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-ui-0.28.3-rc.3-x86_64.AppImage",
+          "size": 247435729,
+          "download_count": 0
         },
         {
           "name": "gaia-agent-win32-x64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent-win32-x64.exe",
-          "size": 163440977,
-          "download_count": 27
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent-win32-x64.exe",
+          "size": 153096745,
+          "download_count": 0
         },
         {
           "name": "gaia-agent.yaml",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-agent.yaml",
-          "size": 4293,
-          "download_count": 19
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-agent.yaml",
+          "size": 4182,
+          "download_count": 0
         },
         {
           "name": "gaia-cli-darwin-amd64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-cli-darwin-amd64",
-          "size": 23209568,
-          "download_count": 17
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-cli-darwin-amd64",
+          "size": 25884880,
+          "download_count": 0
         },
         {
           "name": "gaia-cli-darwin-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-cli-darwin-arm64",
-          "size": 21805378,
-          "download_count": 17
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-cli-darwin-arm64",
+          "size": 24390146,
+          "download_count": 0
         },
         {
           "name": "gaia-cli-linux-amd64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-cli-linux-amd64",
-          "size": 22835362,
-          "download_count": 50
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-cli-linux-amd64",
+          "size": 25485474,
+          "download_count": 0
         },
         {
           "name": "gaia-cli-linux-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-cli-linux-arm64",
-          "size": 21364898,
-          "download_count": 2
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-cli-linux-arm64",
+          "size": 23855266,
+          "download_count": 0
         },
         {
           "name": "gaia-cli-windows-amd64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-cli-windows-amd64.exe",
-          "size": 23778816,
-          "download_count": 19
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-cli-windows-amd64.exe",
+          "size": 26456576,
+          "download_count": 0
         },
         {
           "name": "gaia-cli-windows-arm64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-cli-windows-arm64.exe",
-          "size": 21965824,
-          "download_count": 2
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-cli-windows-arm64.exe",
+          "size": 24518144,
+          "download_count": 0
         },
         {
           "name": "gaia-core-darwin-arm64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-core-darwin-arm64.tar.gz",
-          "size": 83955906,
-          "download_count": 18
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-core-darwin-arm64.tar.gz",
+          "size": 81965177,
+          "download_count": 0
         },
         {
           "name": "gaia-core-darwin-x64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-core-darwin-x64.tar.gz",
-          "size": 90785673,
-          "download_count": 18
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-core-darwin-x64.tar.gz",
+          "size": 85909427,
+          "download_count": 0
         },
         {
           "name": "gaia-core-linux-arm64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-core-linux-arm64.tar.gz",
-          "size": 107215197,
-          "download_count": 2
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-core-linux-arm64.tar.gz",
+          "size": 99535046,
+          "download_count": 0
         },
         {
           "name": "gaia-core-linux-x64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-core-linux-x64.tar.gz",
-          "size": 117733468,
-          "download_count": 52
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-core-linux-x64.tar.gz",
+          "size": 101452442,
+          "download_count": 0
         },
         {
           "name": "gaia-core-SHA256SUMS.txt",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-core-SHA256SUMS.txt",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-core-SHA256SUMS.txt",
           "size": 471,
-          "download_count": 122
+          "download_count": 0
         },
         {
           "name": "gaia-core-win32-x64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-core-win32-x64.tar.gz",
-          "size": 106281470,
-          "download_count": 20
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-core-win32-x64.tar.gz",
+          "size": 92810386,
+          "download_count": 0
         },
         {
           "name": "gaia-darwin-amd64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-darwin-amd64",
-          "size": 23209568,
-          "download_count": 2
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-darwin-amd64",
+          "size": 25884880,
+          "download_count": 0
         },
         {
           "name": "gaia-darwin-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-darwin-arm64",
-          "size": 21805378,
-          "download_count": 2
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-darwin-arm64",
+          "size": 24390146,
+          "download_count": 0
         },
         {
           "name": "gaia-installers-SHA256SUMS.txt",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-installers-SHA256SUMS.txt",
-          "size": 486,
-          "download_count": 12
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-installers-SHA256SUMS.txt",
+          "size": 641,
+          "download_count": 0
         },
         {
           "name": "gaia-linux-amd64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-linux-amd64",
-          "size": 22835362,
-          "download_count": 3
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-linux-amd64",
+          "size": 25485474,
+          "download_count": 0
         },
         {
           "name": "gaia-linux-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-linux-arm64",
-          "size": 21364898,
-          "download_count": 1
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-linux-arm64",
+          "size": 23855266,
+          "download_count": 0
         },
         {
           "name": "gaia-tui-SHA256SUMS.txt",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-tui-SHA256SUMS.txt",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-tui-SHA256SUMS.txt",
           "size": 1048,
-          "download_count": 105
+          "download_count": 0
         },
         {
           "name": "gaia-windows-amd64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-windows-amd64.exe",
-          "size": 23778816,
-          "download_count": 2
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-windows-amd64.exe",
+          "size": 26456576,
+          "download_count": 0
         },
         {
           "name": "gaia-windows-arm64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia-windows-arm64.exe",
-          "size": 21965824,
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia-windows-arm64.exe",
+          "size": 24518144,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-darwin-arm64",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-darwin-arm64",
+          "size": 24447000,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-darwin-arm64.tar.gz",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-darwin-arm64.tar.gz",
+          "size": 9823680,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-darwin-x64",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-darwin-x64",
+          "size": 26670128,
           "download_count": 1
         },
         {
-          "name": "gaia_0.26.1-rc.2_amd64.deb",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/gaia_0.26.1-rc.2_amd64.deb",
-          "size": 319936658,
-          "download_count": 49
+          "name": "gaiacpp-darwin-x64.tar.gz",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-darwin-x64.tar.gz",
+          "size": 9908259,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-linux-x64",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-linux-x64",
+          "size": 30576200,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-linux-x64.tar.gz",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-linux-x64.tar.gz",
+          "size": 11669556,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-mcp-server.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-mcp-server.json",
+          "size": 765,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-mcp.mcpb",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-mcp.mcpb",
+          "size": 39934019,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-SHA256SUMS.txt",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-SHA256SUMS.txt",
+          "size": 804,
+          "download_count": 1
+        },
+        {
+          "name": "gaiacpp-windows-x64.exe",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-windows-x64.exe",
+          "size": 19824640,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-windows-x64.zip",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaiacpp-windows-x64.zip",
+          "size": 8428420,
+          "download_count": 0
+        },
+        {
+          "name": "gaia_0.28.3-rc.3_amd64.deb",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/gaia_0.28.3-rc.3_amd64.deb",
+          "size": 301379194,
+          "download_count": 0
+        },
+        {
+          "name": "install.ps1",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/install.ps1",
+          "size": 44747,
+          "download_count": 0
+        },
+        {
+          "name": "install.sh",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/install.sh",
+          "size": 40995,
+          "download_count": 0
         },
         {
           "name": "latest-linux.yml",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/latest-linux.yml",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/latest-linux.yml",
           "size": 576,
-          "download_count": 66
+          "download_count": 0
         },
         {
           "name": "latest-mac.yml",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/latest-mac.yml",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/latest-mac.yml",
           "size": 539,
-          "download_count": 44
+          "download_count": 0
         },
         {
           "name": "latest.yml",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.1-rc2/latest.yml",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.3-rc3/latest.yml",
           "size": 381,
-          "download_count": 197
+          "download_count": 0
         }
       ]
     },
     {
-      "tag_name": "v0.26.0",
+      "tag_name": "v0.28.2",
       "draft": false,
       "prerelease": false,
-      "published_at": "2026-11-17T17:26:09Z",
-      "html_url": "https://github.com/amd/gaia/releases/tag/v0.26.0",
+      "published_at": "2026-12-26T04:12:52Z",
+      "html_url": "https://github.com/amd/gaia/releases/tag/v0.28.2",
       "assets": [
         {
-          "name": "amd_gaia-0.26.0-py3-none-any.whl",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/amd_gaia-0.26.0-py3-none-any.whl",
-          "size": 5954626,
-          "download_count": 5
+          "name": "agent_versions.gaia.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/agent_versions.gaia.json",
+          "size": 491,
+          "download_count": 2
         },
         {
-          "name": "amd_gaia-0.26.0-py3-none-any.whl.sigstore.json",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/amd_gaia-0.26.0-py3-none-any.whl.sigstore.json",
-          "size": 10706,
-          "download_count": 3
+          "name": "amd_gaia-0.28.2-py3-none-any.whl",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/amd_gaia-0.28.2-py3-none-any.whl",
+          "size": 7693745,
+          "download_count": 2
         },
         {
-          "name": "amd_gaia-0.26.0.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/amd_gaia-0.26.0.tar.gz",
-          "size": 5669190,
-          "download_count": 3
+          "name": "amd_gaia-0.28.2-py3-none-any.whl.sigstore.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/amd_gaia-0.28.2-py3-none-any.whl.sigstore.json",
+          "size": 10374,
+          "download_count": 1
         },
         {
-          "name": "amd_gaia-0.26.0.tar.gz.sigstore.json",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/amd_gaia-0.26.0.tar.gz.sigstore.json",
-          "size": 10659,
+          "name": "amd_gaia-0.28.2.tar.gz",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/amd_gaia-0.28.2.tar.gz",
+          "size": 7277577,
+          "download_count": 2
+        },
+        {
+          "name": "amd_gaia-0.28.2.tar.gz.sigstore.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/amd_gaia-0.28.2.tar.gz.sigstore.json",
+          "size": 10425,
+          "download_count": 1
+        },
+        {
+          "name": "gaia-0.28.2-darwin-arm64.pkg",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-0.28.2-darwin-arm64.pkg",
+          "size": 248330898,
           "download_count": 4
         },
         {
-          "name": "gaia-0.26.0-darwin-arm64.pkg",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-0.26.0-darwin-arm64.pkg",
-          "size": 239661848,
-          "download_count": 6
+          "name": "gaia-0.28.2-darwin-x64.pkg",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-0.28.2-darwin-x64.pkg",
+          "size": 251478487,
+          "download_count": 4
         },
         {
-          "name": "gaia-0.26.0-darwin-x64.pkg",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-0.26.0-darwin-x64.pkg",
-          "size": 257233788,
+          "name": "gaia-0.28.2-win-x64-setup.exe",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-0.28.2-win-x64-setup.exe",
+          "size": 468557292,
+          "download_count": 44
+        },
+        {
+          "name": "gaia-0.28.2.x86_64.rpm",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-0.28.2.x86_64.rpm",
+          "size": 300295651,
           "download_count": 5
         },
         {
-          "name": "gaia-0.26.0-win-x64-setup.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-0.26.0-win-x64-setup.exe",
-          "size": 471685789,
-          "download_count": 83
-        },
-        {
-          "name": "gaia-0.26.0.x86_64.rpm",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-0.26.0.x86_64.rpm",
-          "size": 319857643,
-          "download_count": 6
-        },
-        {
-          "name": "gaia-agent-ui-0.26.0-amd64.deb",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-agent-ui-0.26.0-amd64.deb",
-          "size": 218599120,
+          "name": "gaia-agent-ui-0.28.2-amd64.deb",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-agent-ui-0.28.2-amd64.deb",
+          "size": 212868796,
           "download_count": 15
         },
         {
-          "name": "gaia-agent-ui-0.26.0-arm64.dmg",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-agent-ui-0.26.0-arm64.dmg",
-          "size": 222667012,
-          "download_count": 7
+          "name": "gaia-agent-ui-0.28.2-arm64.dmg",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-agent-ui-0.28.2-arm64.dmg",
+          "size": 228204539,
+          "download_count": 4
         },
         {
-          "name": "gaia-agent-ui-0.26.0-arm64.dmg.blockmap",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-agent-ui-0.26.0-arm64.dmg.blockmap",
-          "size": 231521,
+          "name": "gaia-agent-ui-0.28.2-arm64.dmg.blockmap",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-agent-ui-0.28.2-arm64.dmg.blockmap",
+          "size": 238696,
           "download_count": 1
         },
         {
-          "name": "gaia-agent-ui-0.26.0-arm64.zip",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-agent-ui-0.26.0-arm64.zip",
-          "size": 216214503,
-          "download_count": 22
+          "name": "gaia-agent-ui-0.28.2-arm64.zip",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-agent-ui-0.28.2-arm64.zip",
+          "size": 221814415,
+          "download_count": 41
         },
         {
-          "name": "gaia-agent-ui-0.26.0-arm64.zip.blockmap",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-agent-ui-0.26.0-arm64.zip.blockmap",
-          "size": 226938,
-          "download_count": 2
+          "name": "gaia-agent-ui-0.28.2-arm64.zip.blockmap",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-agent-ui-0.28.2-arm64.zip.blockmap",
+          "size": 230903,
+          "download_count": 1
         },
         {
-          "name": "gaia-agent-ui-0.26.0-x64-setup.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-agent-ui-0.26.0-x64-setup.exe",
-          "size": 218911218,
-          "download_count": 257
+          "name": "gaia-agent-ui-0.28.2-x64-setup.exe",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-agent-ui-0.28.2-x64-setup.exe",
+          "size": 222404280,
+          "download_count": 296
         },
         {
-          "name": "gaia-agent-ui-0.26.0-x64-setup.exe.blockmap",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-agent-ui-0.26.0-x64-setup.exe.blockmap",
-          "size": 227586,
-          "download_count": 92
+          "name": "gaia-agent-ui-0.28.2-x64-setup.exe.blockmap",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-agent-ui-0.28.2-x64-setup.exe.blockmap",
+          "size": 231245,
+          "download_count": 87
         },
         {
-          "name": "gaia-agent-ui-0.26.0-x86_64.AppImage",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-agent-ui-0.26.0-x86_64.AppImage",
-          "size": 260462753,
-          "download_count": 71
+          "name": "gaia-agent-ui-0.28.2-x86_64.AppImage",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-agent-ui-0.28.2-x86_64.AppImage",
+          "size": 247234643,
+          "download_count": 93
         },
         {
           "name": "gaia-cli-darwin-amd64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-cli-darwin-amd64",
-          "size": 23209568,
-          "download_count": 5
-        },
-        {
-          "name": "gaia-cli-darwin-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-cli-darwin-arm64",
-          "size": 21805378,
-          "download_count": 5
-        },
-        {
-          "name": "gaia-cli-linux-amd64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-cli-linux-amd64",
-          "size": 22835362,
-          "download_count": 17
-        },
-        {
-          "name": "gaia-cli-linux-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-cli-linux-arm64",
-          "size": 21364898,
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-cli-darwin-amd64",
+          "size": 25878816,
           "download_count": 2
         },
         {
+          "name": "gaia-cli-darwin-arm64",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-cli-darwin-arm64",
+          "size": 24388130,
+          "download_count": 3
+        },
+        {
+          "name": "gaia-cli-linux-amd64",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-cli-linux-amd64",
+          "size": 25477282,
+          "download_count": 7
+        },
+        {
+          "name": "gaia-cli-linux-arm64",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-cli-linux-arm64",
+          "size": 23855266,
+          "download_count": 1
+        },
+        {
           "name": "gaia-cli-windows-amd64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-cli-windows-amd64.exe",
-          "size": 23778304,
-          "download_count": 8
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-cli-windows-amd64.exe",
+          "size": 26443776,
+          "download_count": 4
         },
         {
           "name": "gaia-cli-windows-arm64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-cli-windows-arm64.exe",
-          "size": 21965824,
-          "download_count": 1
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-cli-windows-arm64.exe",
+          "size": 24513024,
+          "download_count": 2
         },
         {
           "name": "gaia-core-darwin-arm64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-core-darwin-arm64.tar.gz",
-          "size": 83912680,
-          "download_count": 5
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-core-darwin-arm64.tar.gz",
+          "size": 81771920,
+          "download_count": 3
         },
         {
           "name": "gaia-core-darwin-x64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-core-darwin-x64.tar.gz",
-          "size": 90751482,
-          "download_count": 5
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-core-darwin-x64.tar.gz",
+          "size": 85729795,
+          "download_count": 4
         },
         {
           "name": "gaia-core-linux-arm64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-core-linux-arm64.tar.gz",
-          "size": 107172463,
-          "download_count": 1
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-core-linux-arm64.tar.gz",
+          "size": 99339713,
+          "download_count": 2
         },
         {
           "name": "gaia-core-linux-x64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-core-linux-x64.tar.gz",
-          "size": 117683261,
-          "download_count": 17
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-core-linux-x64.tar.gz",
+          "size": 101266589,
+          "download_count": 7
         },
         {
           "name": "gaia-core-SHA256SUMS.txt",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-core-SHA256SUMS.txt",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-core-SHA256SUMS.txt",
           "size": 471,
-          "download_count": 36
+          "download_count": 17
         },
         {
           "name": "gaia-core-win32-x64.tar.gz",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-core-win32-x64.tar.gz",
-          "size": 106230923,
-          "download_count": 10
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-core-win32-x64.tar.gz",
+          "size": 92622872,
+          "download_count": 4
         },
         {
           "name": "gaia-darwin-amd64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-darwin-amd64",
-          "size": 23209568,
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-darwin-amd64",
+          "size": 25878816,
           "download_count": 1
         },
         {
           "name": "gaia-darwin-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-darwin-arm64",
-          "size": 21805378,
-          "download_count": 1
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-darwin-arm64",
+          "size": 24388130,
+          "download_count": 0
         },
         {
           "name": "gaia-installers-SHA256SUMS.txt",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-installers-SHA256SUMS.txt",
-          "size": 461,
-          "download_count": 6
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-installers-SHA256SUMS.txt",
+          "size": 616,
+          "download_count": 16
         },
         {
           "name": "gaia-linux-amd64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-linux-amd64",
-          "size": 22835362,
-          "download_count": 3
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-linux-amd64",
+          "size": 25477282,
+          "download_count": 2
         },
         {
           "name": "gaia-linux-arm64",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-linux-arm64",
-          "size": 21364898,
-          "download_count": 0
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-linux-arm64",
+          "size": 23855266,
+          "download_count": 2
         },
         {
           "name": "gaia-tui-SHA256SUMS.txt",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-tui-SHA256SUMS.txt",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-tui-SHA256SUMS.txt",
           "size": 1048,
-          "download_count": 34
+          "download_count": 23
         },
         {
           "name": "gaia-windows-amd64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-windows-amd64.exe",
-          "size": 23778304,
-          "download_count": 3
-        },
-        {
-          "name": "gaia-windows-arm64.exe",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia-windows-arm64.exe",
-          "size": 21965824,
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-windows-amd64.exe",
+          "size": 26443776,
           "download_count": 0
         },
         {
-          "name": "gaia_0.26.0_amd64.deb",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/gaia_0.26.0_amd64.deb",
-          "size": 319849448,
-          "download_count": 34
+          "name": "gaia-windows-arm64.exe",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia-windows-arm64.exe",
+          "size": 24513024,
+          "download_count": 0
+        },
+        {
+          "name": "gaiacpp-darwin-arm64",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-darwin-arm64",
+          "size": 21759016,
+          "download_count": 130
+        },
+        {
+          "name": "gaiacpp-darwin-arm64.tar.gz",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-darwin-arm64.tar.gz",
+          "size": 8851585,
+          "download_count": 4
+        },
+        {
+          "name": "gaiacpp-linux-x64",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-linux-x64",
+          "size": 27527848,
+          "download_count": 258
+        },
+        {
+          "name": "gaiacpp-linux-x64.tar.gz",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-linux-x64.tar.gz",
+          "size": 10489334,
+          "download_count": 4
+        },
+        {
+          "name": "gaiacpp-mcp-server.json",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-mcp-server.json",
+          "size": 751,
+          "download_count": 1
+        },
+        {
+          "name": "gaiacpp-mcp.mcpb",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-mcp.mcpb",
+          "size": 27001335,
+          "download_count": 1
+        },
+        {
+          "name": "gaiacpp-SHA256SUMS.txt",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-SHA256SUMS.txt",
+          "size": 627,
+          "download_count": 686
+        },
+        {
+          "name": "gaiacpp-windows-x64.exe",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-windows-x64.exe",
+          "size": 17927168,
+          "download_count": 325
+        },
+        {
+          "name": "gaiacpp-windows-x64.zip",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaiacpp-windows-x64.zip",
+          "size": 7589199,
+          "download_count": 2
+        },
+        {
+          "name": "gaia_0.28.2_amd64.deb",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/gaia_0.28.2_amd64.deb",
+          "size": 300289180,
+          "download_count": 11
+        },
+        {
+          "name": "install.ps1",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/install.ps1",
+          "size": 48334,
+          "download_count": 0
+        },
+        {
+          "name": "install.sh",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/install.sh",
+          "size": 43623,
+          "download_count": 0
         },
         {
           "name": "latest-linux.yml",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/latest-linux.yml",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/latest-linux.yml",
           "size": 556,
-          "download_count": 146
+          "download_count": 352
         },
         {
           "name": "latest-mac.yml",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/latest-mac.yml",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/latest-mac.yml",
           "size": 519,
-          "download_count": 55
+          "download_count": 157
         },
         {
           "name": "latest.yml",
-          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.26.0/latest.yml",
+          "browser_download_url": "https://github.com/amd/gaia/releases/download/v0.28.2/latest.yml",
           "size": 366,
-          "download_count": 610
+          "download_count": 994
         }
       ]
     }

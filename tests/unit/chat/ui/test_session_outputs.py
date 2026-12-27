@@ -420,6 +420,38 @@ def test_a_running_turn_has_no_change_kind_yet(client, session_id, tmp_path):
     assert item["change"] is None
 
 
+@pytest.mark.parametrize("undo_all", [False, True])
+@pytest.mark.parametrize("kind", ["image", "audio"])
+def test_undo_marks_the_matching_media_output_once(
+    client, session_id, tmp_path, kind, undo_all
+):
+    saved = tmp_path / ("cover.png" if kind == "image" else "intro.wav")
+    cached = tmp_path / "source.wav"
+    tool = "edit_image" if kind == "image" else "text_to_speech"
+    paths = [saved] if kind == "image" else [cached, saved]
+    with fs.recording_turn(session_id) as rec:
+        for path in paths:
+            fs.before_change(path, tool)
+            path.write_bytes(b"placeholder")
+    media = {"kind": kind, "name": saved.name, "path": str(saved)}
+    if kind == "audio":
+        media["copy_of"] = str(cached)
+    # Some turn summaries also list the media among their file writes.
+    summary = _summary(files=paths if undo_all else (), outputs=[media])
+    mid = _answer(client.app.state.db, session_id, summary)
+    rec.link_message(mid)
+    url = f"/api/sessions/{session_id}"
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["kind"], item["path"], item["state"]) == (kind, str(saved), "present")
+    action = "undo" if undo_all else f"{rec.turn_id}/undo"
+    reply = client.post(f"{url}/changes/{action}", json={})
+    assert reply.status_code == 200, reply.text
+    assert not any(path.exists() for path in paths)
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["message_id"], item["kind"], item["state"]) == (mid, kind, "undone")
+    assert not item["openable"] and not item["revealable"]
+
+
 def test_generated_audio_is_listed_once_and_can_be_opened(client, session_id, tmp_path):
     db = client.app.state.db
     wav = tmp_path / "music_1.wav"
