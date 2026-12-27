@@ -10835,7 +10835,9 @@ std::set<std::string> GaiaAgent::untrackedFileTools() const {
     // These tools record their actual changes or note untracked work themselves.
     static const std::set<std::string> tracked = {
         "file_write", "file_edit", "bash_execute", "download_file", "install_cli",
-        "take_screenshot", "generate_image", "wait_for_condition"};
+        "take_screenshot", "generate_image", "edit_image", "upscale_image", "generate_3d_model",
+        "generate_music", "generate_sound_effect", "text_to_speech", "dictate_document",
+        "transcribe_media", "refine_transcript", "analyze_transcript", "export_transcript", "wait_for_condition"};
     for (const auto& c : turnToolCalls()) {
         if (!c.executed || tracked.count(c.name)) continue;
         const auto* info = tools().findTool(c.name);
