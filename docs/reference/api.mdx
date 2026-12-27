@@ -74,8 +74,9 @@ The server exposes one model, `gaia` — the flagship agent. Capability that use
 
     This installs FastAPI and Uvicorn. The HTTP server runs the flagship in
     a fresh `gaiacpp` process for each completion. Install the engine with
-    `gaia agent-program download`. A packaged GAIA with the API server and
-    a matching native engine can also serve requests.
+    `gaia agent-program download`. If you installed GAIA from a wheel or
+    with a GAIA installer, `gaia api start` exits before opening the port
+    when the engine is missing or incompatible.
   </Card>
 
   <Card title="Lemonade Server" icon="server">

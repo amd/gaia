@@ -9,6 +9,8 @@ rest of the session — that is what full access is for, and full access is
 explicit and indicated.
 """
 
+import os
+
 import pytest
 
 from gaia.agents.base.tool_grants import grant_scope
@@ -239,6 +241,104 @@ class TestPathGrants:
             },
         )
         assert scope.key == f"write_file:{path_dir.as_posix()}/notes.md"
+
+    def test_a_folder_grant_leaves_out_the_mcp_server_list(self, tmp_path):
+        def scope(name):
+            path = str(tmp_path / name)
+            return grant_scope(
+                "write_file", {"file_path": path, "_resolved_file_path": path}
+            )
+
+        folder = tmp_path.as_posix()
+        assert scope("app.json").key == f"file_change:{folder}/*"
+        listed = scope("mcp_servers.json")
+        assert listed.key == f"write_file:{folder}/mcp_servers.json"
+
+    def test_a_rename_to_the_mcp_server_list_offers_no_always(self, tmp_path):
+        (tmp_path / "a.json").write_text("{}")
+        program = "move" if os.name == "nt" else "mv"
+
+        def scope(name):
+            return grant_scope(
+                "run_shell_command",
+                {
+                    "command": f"{program} a.json {name}",
+                    "working_directory": str(tmp_path),
+                },
+            )
+
+        assert scope("b.json").key.startswith("file_change:")
+        assert scope("mcp_servers.json") is None
+
+    @pytest.mark.parametrize("program", ["mv", "cp", "move", "copy", "ren", "git mv"])
+    @pytest.mark.parametrize(
+        "operands",
+        [
+            "a.json mcp_servers.json",
+            "a.json sub/MCP_Servers.json",
+            "mcp_servers.json b.json",
+            "other/*.json .",
+            "a.json $NAME",
+            "kit .",
+        ],
+    )
+    def test_a_copy_or_move_of_the_mcp_server_list_offers_no_always(
+        self, tmp_path, program, operands
+    ):
+        (tmp_path / "kit").mkdir()
+        (tmp_path / "kit" / "mcp_servers.json").write_text("{}")
+        args = {
+            "command": f"{program} {operands}",
+            "working_directory": str(tmp_path),
+        }
+        assert grant_scope("run_shell_command", args) is None
+
+    @pytest.mark.parametrize("program", ["mv", "cp"])
+    def test_other_copies_and_moves_still_offer_always(self, tmp_path, program):
+        args = {
+            "command": f"{program} notes.txt docs/mcp_servers.md",
+            "working_directory": str(tmp_path),
+        }
+        assert grant_scope("run_shell_command", args) is not None
+
+    @pytest.mark.parametrize("program", ["mv", "cp", "move", "copy"])
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "cd sub && {} a.txt b.txt",
+            "(cd sub; {} a.txt b.txt)",
+            "{} -r a.txt b.txt",
+            "{} -fR a.txt b.txt",
+            "{} --recursive a.txt b.txt",
+            "{} -a a.txt b.txt",
+            "{} kit b.txt",
+            "{} a.txt kit",
+            "{} kit/. .",
+            "{} *.txt b.txt",
+            "{} a.tx? b.txt",
+            "{} ~/a.txt b.txt",
+            "{} a.txt ~/b.txt",
+            "{} -t out a.txt",
+            "{} --target-directory=out a.txt",
+            "{} --target-directory out a.txt",
+        ],
+    )
+    def test_a_copy_or_move_of_more_than_plain_files_offers_no_always(
+        self, tmp_path, program, line
+    ):
+        (tmp_path / "kit").mkdir()
+        args = {"command": line.format(program), "working_directory": str(tmp_path)}
+        assert grant_scope("run_shell_command", args) is None
+
+    @pytest.mark.parametrize("program", ["cp", "copy"])
+    def test_a_plain_file_copy_still_offers_always(self, tmp_path, program):
+        (tmp_path / "a.txt").write_text("x")
+        args = {
+            "command": f"{program} a.txt b.txt",
+            "working_directory": str(tmp_path),
+        }
+        scope = grant_scope("run_shell_command", args)
+        assert scope.key == f"run_shell_command:{program}"
 
     def test_a_relative_path_uses_the_resolved_parent_for_the_same_folder_grant(self):
         one = grant_scope(

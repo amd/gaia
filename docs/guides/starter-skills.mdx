@@ -25,11 +25,13 @@ The pack lives in the hub's skills lane,
 [`hub/skills/`](https://github.com/amd/gaia/tree/main/hub/skills) — one directory
 per skill, alongside `hub/agents/` and `hub/components/`.
 
-**GAIA already includes them.** The `gaia` agent ships with all of these skills
-built in, plus `document-extract`, `gaia-voice` and `gaia-harness-engineering`,
-so there is nothing to install to use them. The built-in copy wins over one in
-`~/.gaia/skills/`. The rest of this page is for reading them, forking them, and
-installing skills the hub offers that GAIA does not ship.
+**GAIA already includes the starter pack.** The built-in copy of each skill
+takes precedence over one in `~/.gaia/skills/`. The native engine (`gaiacpp`)
+also uses the `gaia-voice` instructions.
+
+Only the standalone Python agent (`gaiapy`) bundles `gaia-harness-engineering`
+and `document-extract`. For a [document inventory](/guides/document-extraction)
+on `gaiacpp`, ask for every item directly.
 
 ## Find and install skills from the hub
 

@@ -207,6 +207,24 @@ func TestTwinErrorsNameNoChatCommand(t *testing.T) {
 	}
 }
 
+// Each shell gets the quoting that reaches gaia as JSON.
+func TestTwinRemedyQuotesForTheShell(t *testing.T) {
+	plain := `harness_parts '{"image_reading":true}'`
+	if got := twinRemedy("linux"); !strings.Contains(got, plain) || strings.Contains(got, `\"`) {
+		t.Errorf("linux: %s", got)
+	}
+	got := twinRemedy("windows")
+	for _, want := range []string{
+		`harness_parts '{\"image_reading\":true}'` + "` in Windows PowerShell",
+		`harness_parts "{\"image_reading\":true}"` + "` in Command Prompt",
+		plain + "` in PowerShell 7.3+ and Git Bash",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("windows: %q is missing from %s", want, got)
+		}
+	}
+}
+
 func TestLocalLabelNamesTwinsAndRecommendations(t *testing.T) {
 	for id, want := range map[string]string{
 		"user.Qwen3.5-2B-Text-GGUF": "Qwen3.5 2B (text only)",

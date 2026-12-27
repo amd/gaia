@@ -119,7 +119,8 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_BROWSER_TRACE_LOG": EnvVar(
         "-",
-        "Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl`",
+        "Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. "
+        "Set to `off` or `0` to disable logging.",
     ),
     "GAIA_AGENT_SURFACE": EnvVar(
         "`tui`",
@@ -157,8 +158,9 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_CONFIG_DIR": EnvVar(
         "-",
-        "GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for "
-        "`GAIA_HOME` where that is unset",
+        "GAIA's settings folder (`config.json`, `project_trust.json`). Setting it alone "
+        "leaves agent memory, the daemon and GAIA's own Lemonade Server in their "
+        "usual locations. Set `GAIA_HOME` to move them too",
     ),
     "GAIA_CONFIG_FILE": EnvVar(
         "`$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json`",

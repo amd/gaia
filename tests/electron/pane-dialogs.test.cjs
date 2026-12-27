@@ -139,6 +139,7 @@ describe("the agent and page boxes", () => {
     const reply = await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
     expect(Date.now() - started).toBeLessThan(2000);
     expect(reply.dialog).toEqual({ type: "confirm", message: "Delete account? This cannot be undone.", defaultText: "", url: PAGE, openedBy: "agent" });
+    expect(host.releaseDialogs("chat-1")).toEqual({ dismissed: 1 });
   });
 
   test("the rest of an action never lands after its box is answered", async () => {
