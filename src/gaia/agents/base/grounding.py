@@ -35,6 +35,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from functools import cached_property
 from typing import (
     Any,
     Callable,
@@ -962,11 +963,15 @@ def _table_rows(
                 continue
             header = []
         row = []
+        row_unit = _HEADER_UNIT.search(cells[0])
         for col, cell in enumerate(cells):
             if col < len(header) and _ORDINAL_HEADER.match(header[col]):
                 continue
             label = header[col] if col < len(header) else ""
-            row.append((cell, _table_unit(label), label))
+            unit = _table_unit(label)
+            if col and row_unit and unit in (None, "money"):
+                unit = _unit(row_unit[1])
+            row.append((cell, unit, label))
         yield index, row
 
 
@@ -1094,11 +1099,25 @@ def presented_values(answer: str, prose_figures: bool = False) -> List[_Value]:
         values.extend(_prose_values(prose))
     else:
         # A date or percentage beside a price in a chat reply is not data.
+        # A table of small counts can still have a checkable percentage.
         money = _stated_money(prose)
+        check_rates = (
+            "%" in prose
+            and "|" in answer
+            and sum(
+                1
+                for _, row in _table_rows(answer.splitlines())
+                for cell, unit, _ in row
+                if not unit and _PURE_VALUE.match(cell)
+            )
+            >= 2
+        )
         values = [
             v
             for v in _prose_values(prose)
-            if v.text in money or (v.mantissa is not None and v.mantissa.text in money)
+            if v.text in money
+            or (v.mantissa is not None and v.mantissa.text in money)
+            or (check_rates and v.unit == "%")
         ]
     seen: Set["tuple[str, Optional[str]]"] = set()
     unique = []
@@ -1123,6 +1142,7 @@ def _source_numbers(text: str) -> Set[float]:
 
 
 _SCALE_WORD = r"(?:thousand|million|billion|trillion)"
+_SCALE_WORDS = re.compile(rf"\b{_SCALE_WORD}s?\b", re.I)
 _SCALE_CURRENCY = rf"(?:{_CURRENCY}|(?:U\.?S\.?[ \t]+)?{_MONEY_SUFFIX})"
 _SCALE_OF = rf"[ \t]+(?:of[ \t]+)?{_SCALE_CURRENCY}"
 # A caption can carry text annotations inside or after the scale. A number,
@@ -1165,6 +1185,19 @@ _PERIOD_HEADER = re.compile(
     r"\b(?:FY\s*['’]?(?:\d{2}|\d{4})|(?:19|20)\d{2}|Q[1-4]|H[12])\b", re.I
 )
 
+# Strip only recognizable reporting dates from a caption. Other figures,
+# conflicting scales and units still prevent it from applying to the table.
+_MONTH = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
+)
+_REPORT_DATE = re.compile(
+    r"\b(?:(?:as of|(?:fiscal )?(?:year|quarter|(?:\w+ +)?months?) (?:ended|ending)) +)?"
+    rf"(?:(?:{_MONTH} +(?:\d{{1,2}},? +)?|(?:\d{{1,2}} +){_MONTH} +)(?:19|20)\d{{2}}"
+    r"|(?:19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}/\d{1,2}/(?:19|20)\d{2})\b",
+    re.I,
+)
+
 
 def _period_heading(cell: str) -> bool:
     label = cell.strip(" \t*_")
@@ -1202,7 +1235,7 @@ def _unscaled_label(cell: str, exclude_shares: bool) -> bool:
 
 def _scaled_column_amounts(text: str) -> Iterable[float]:
     """Apply a scale to its row, column or captioned table only."""
-    if not _SCALE_HEADER.search(text) and not _SCALE_CAPTION.search(text):
+    if not _SCALE_WORDS.search(text) and not _SCALE_HEADER.search(text):
         return
     separator = caption = None
     exclude_shares = False
@@ -1210,6 +1243,8 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
     for line in text.splitlines():
         if _TABLE_RULE.match(line) or (caption and not line.strip()):
             continue
+        if "|" not in line and "\t" not in line and _SCALE_WORDS.search(line):
+            line = _REPORT_DATE.sub("", line).rstrip(" –—")
         heading = _SCALE_HEADER.search(line)
         label = _SCALE_CAPTION.match(line) or heading
         if label:
@@ -1322,6 +1357,7 @@ class _Corpus:
         self.year_counts = {(m[1], m[2].casefold()) for m in _YEAR_COUNT.finditer(text)}
         # A bare "2,184.0" can be a CSV row or 2184. Keep both readings.
         numeric_text = _ungroup_prices(text)
+        self._numeric_text = numeric_text
         self.numbers = _source_numbers(numeric_text) | {
             float(match.group(0).replace(",", ""))
             for pattern in (_GROUPED, _PLAIN)
@@ -1342,6 +1378,17 @@ class _Corpus:
                 number * f for f in factors if math.isfinite(number * f)
             )
         self._rounded: Dict[Tuple[int, bool], Set[int]] = {}
+
+    @cached_property
+    def counts(self) -> Set[float]:
+        """Dates, percentages, measurements and prices do not supply bare counts."""
+        text = _SLASH_DATE.sub(" ", _REPORT_DATE.sub(" ", self._numeric_text))
+        return {
+            _value(m[0]).number
+            for m in _OPERAND.finditer(text)
+            if not _COUNT_PREFIX.search(text[max(0, m.start() - 16) : m.start()])
+            and not _COUNT_SUFFIX.match(text, m.end())
+        }
 
     def holds(self, value: _Value) -> bool:
         if value.number is None:
@@ -1418,6 +1465,7 @@ def _derived(
     value: _Value,
     operands: Sequence[Set[float]],
     prices: Set[float],
+    rates: Set[float],
 ) -> bool:
     """*value* is one arithmetic step from two grounded values the answer shows.
 
@@ -1430,6 +1478,9 @@ def _derived(
             # or the sum of two percentages cannot supply one.
             if value.unit == "money" and not (left & prices or right & prices):
                 continue
+            # A rate and a count (or price) are not comparable quantities.
+            if value.unit == "%" and bool(left & rates) != bool(right & rates):
+                continue
             if left & right:
                 continue
             if any(_pair_supports(value, a, b) for a in left for b in right):
@@ -1438,43 +1489,59 @@ def _derived(
 
 
 @dataclass
-class _MoneyColumn:
-    """Whole prices under 100 are omitted from the answer-wide operands."""
+class _TableAxis:
+    """Grounded prices and counts in one row or column of one table."""
 
-    total: float = 0
-    count: int = 0
+    price_total: float = 0
+    price_count: int = 0
     prices: List[float] = dataclass_field(default_factory=list)
     small_prices: Set[float] = dataclass_field(default_factory=set)
+    counts: List[float] = dataclass_field(default_factory=list)
 
     def add(self, value: _Value, small: bool) -> None:
-        self.total += value.number
-        self.count += 1
+        if value.unit is None:
+            if not value.decimals and len(self.counts) < 20:
+                self.counts.append(value.number)
+            return
+        self.price_total += value.number
+        self.price_count += 1
         if len(self.prices) < 20:
             self.prices.append(value.number)
         if small:
             self.small_prices.add(value.number)
 
-    def supports(self, value: _Value) -> bool:
-        return (
-            value.unit == "money"
-            and bool(self.small_prices)
-            and len(self.prices) >= 2
-            and _rounds_to(self.total, value)
-        )
+    def supports_rate(self, value: _Value, margin: bool) -> bool:
+        # A ratio compares like quantities. A margin compares the difference
+        # between two prices to one of them, e.g. (revenue - cost) / revenue.
+        for numbers in (self.counts, self.prices):
+            for i, left in enumerate(numbers):
+                for right in numbers[i + 1 :]:
+                    if _pair_supports(value, left, right):
+                        return True
+                    if (
+                        margin
+                        and numbers is self.prices
+                        and any(
+                            a and _rounds_to(100 * (a - b) / a, value)
+                            for a, b in ((left, right), (right, left))
+                        )
+                    ):
+                        return True
+        return False
 
-    def supports_summary(self, value: _Value) -> bool:
-        # Prices can sum or average to money, and their ratio is a percentage.
-        if self.count < 2:
+    def supports(self, value: _Value, margin: bool) -> bool:
+        if value.unit == "%":
+            return self.supports_rate(value, margin)
+        if value.unit != "money" or self.price_count < 2:
             return False
-        if value.unit == "money" and (
-            _rounds_to(self.total, value) or _rounds_to(self.total / self.count, value)
+        if _rounds_to(self.price_total, value) or _rounds_to(
+            self.price_total / self.price_count, value
         ):
             return True
         if not self.small_prices:
             return False  # Pairs of larger prices are already checked by _derived.
-        compare = _pair_supports if value.unit == "%" else _sum_difference_or_mean
         return any(
-            compare(value, a, b)
+            _sum_difference_or_mean(value, a, b)
             for i, a in enumerate(self.prices)
             for b in self.prices[i + 1 :]
             if a in self.small_prices or b in self.small_prices
@@ -1493,6 +1560,8 @@ def _row_supports(value: _Value, operands: Sequence[Tuple[_Value, bool]]) -> boo
                 continue
             if value.unit == "money" and "money" not in units:
                 continue
+            if value.unit == "%" and left.unit != right.unit:
+                continue
             if "money" in units and value.unit not in (None, "money", "%"):
                 continue
             # Two separate cells may state the same count, e.g. 3 of 3.
@@ -1502,18 +1571,24 @@ def _row_supports(value: _Value, operands: Sequence[Tuple[_Value, bool]]) -> boo
 
 
 _COUNT_NOUN = re.compile(r"\s+[^\W\d_]")
+_COUNT_PREFIX = re.compile(rf"{_CURRENCY}[ \t]*$", re.I)
+_COUNT_SUFFIX = re.compile(
+    rf"[ \t]*(?:%|(?:{_MONEY_SUFFIX}|{_UNIT}|{_SCALE_WORD}s?)\b)", re.I
+)
 _YEAR_LEAD = re.compile(r"\b(?:in|during|since|year|fy)\s*$", re.I)
+_MARGIN = re.compile(r"\bmargins?\b", re.I)
 
 
 def _table_summary(
-    line: str, columns: Sequence[_MoneyColumn], corpus: _Corpus
+    line: str, axes: Sequence[_TableAxis], corpus: _Corpus
 ) -> Iterable[_Value]:
     """Keep prose calculations within one table, separate from other tables' cells."""
     claims = []
+    margin = bool(_MARGIN.search(line))
     for claim in _prose_values(line):
         if claim.unit not in ("money", "%"):
             continue
-        if any(column.supports_summary(claim) for column in columns):
+        if any(axis.supports(claim, margin) for axis in axes):
             yield claim
         elif claim.unit == "money":
             claims.append(claim)
@@ -1522,7 +1597,7 @@ def _table_summary(
 
     # A quantity such as "150 seats" can multiply a price, never add to it.
     # Neither the year in the table nor an unrelated measurement is a count.
-    prices = {price for column in columns for price in column.small_prices}
+    prices = {price for axis in axes for price in axis.small_prices}
     if not prices:
         return
     counts = set()
@@ -1563,22 +1638,29 @@ def _surrounding_prose(lines: List[str], start: int, end: int) -> Iterable[str]:
 
 
 def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
-    """Keep small counts in their row and whole prices in their row or column."""
+    """Keep small counts and whole prices on their own row or column."""
     if "|" not in answer:
         return set()
     results, unsupported = set(), set()
     lines = _FENCE.sub("\n", answer).splitlines()
-    columns: Dict[int, _MoneyColumn] = {}
+    columns: Dict[int, _TableAxis] = {}
+    rows: List[_TableAxis] = []
+    pending: List[Tuple[int, _Value, bool]] = []
     start = 0
     previous = -1
     for index, row in _table_rows(lines):
         if index != previous + 1:
             columns.clear()
+            rows.clear()
+            pending.clear()
             start = index
             while start and lines[start - 1].lstrip().startswith("|"):
                 start -= 1
         previous = index
         operands, claims = [], []
+        axis = _TableAxis()
+        row_label = row[0][0] if row and not _PURE_VALUE.match(row[0][0]) else ""
+        unscaled = _unscaled_label(row_label, False)
         for col, (cell, unit, label) in enumerate(row):
             match = _PURE_VALUE.match(cell)
             if not match:
@@ -1594,26 +1676,50 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
                 if value.number not in corpus.numbers:
                     continue
             elif not corpus.holds(value):
-                if col in columns and columns[col].supports(value):
-                    results.add(value)
-                else:
-                    claims.append(value)
+                claims.append((col, value, label))
                 continue
-            if _CALENDAR_COLUMN.match(label.strip(" \t*_")) or _PER_SHARE.search(label):
+            if (
+                _CALENDAR_COLUMN.match(label.strip(" \t*_"))
+                or _PER_SHARE.search(label)
+                or unscaled
+                or (
+                    value.unit is None
+                    and not value.decimals
+                    and value.number not in corpus.counts
+                )
+            ):
                 continue
             operands.append((value, small))
-            if value.unit == "money":
-                columns.setdefault(col, _MoneyColumn()).add(value, small)
-        for value in claims:
+            if value.unit in (None, "money"):
+                columns.setdefault(col, _TableAxis()).add(value, small)
+                # A headerless price belongs to its own column. Only compare
+                # neighboring columns in prose if the table identifies them.
+                if label.strip():
+                    axis.add(value, small)
+        if axis.price_count >= 2 or len(axis.counts) >= 2:
+            rows.append(axis)
+        for col, value, label in claims:
             if _row_supports(value, operands[:20]):
                 results.add(value)
+            elif value.unit in ("money", "%"):
+                margin = bool(_MARGIN.search(label) or _MARGIN.search(row_label))
+                if axis.supports(value, margin):
+                    results.add(value)
+                else:
+                    pending.append((col, value, margin))
             else:
                 unsupported.add(value)
         if index + 1 == len(lines) or not lines[index + 1].lstrip().startswith("|"):
+            # A summary may precede its operands in the same column.
+            for col, value, margin in pending:
+                if col in columns and columns[col].supports(value, margin):
+                    results.add(value)
+                else:
+                    unsupported.add(value)
             if columns:
-                prices = list(columns.values())
+                axes = list(columns.values()) + rows
                 for line in _surrounding_prose(lines, start, index):
-                    results.update(_table_summary(line, prices, corpus))
+                    results.update(_table_summary(line, axes, corpus))
     # A valid row cannot justify the same total in another row.
     return results - unsupported
 
@@ -1753,7 +1859,7 @@ def content_findings(
     and earlier messages. Two grounded figures can support a single step of
     arithmetic, using their displayed values or the evidence they round.
     Small bare counts contribute only to an explicit calculation or to other
-    values in their own table row. After a failed computation, decimals in
+    values on their own table axis. After a failed computation, decimals in
     prose count too. The look check handles turns where no tool ran.
     """
     if not any(_ran(r) for r in records):
@@ -1803,7 +1909,9 @@ def content_findings(
         and not (
             v.number is not None
             and (
-                _derived(v, money_operands if v.unit == "money" else operands, prices)
+                _derived(
+                    v, money_operands if v.unit == "money" else operands, prices, rates
+                )
                 or _total_of(v, grounded)
                 or (not has_table and v.unit == "money" and _total_of(v, stated))
                 or any(
