@@ -893,6 +893,7 @@ void TurnRecorder::notePublished(const std::string& path, const std::string& too
         rereads_.erase(key);
         shellFrom_.erase(key);
     }
+    published_.insert(key);
     saveNote();
 }
 
@@ -967,13 +968,44 @@ void TurnRecorder::markTemporary(const std::string& answer) {
     const auto nameOf = [&](const json& entry) {
         return plain(fs::u8path(entry["path"].get<std::string>()).filename().u8string());
     };
-    for (const auto& entry : manifest_["files"]) if (!own(entry)) elsewhere.insert(nameOf(entry));
+    // Match the app's change list. A deletion or an unchanged file cannot
+    // be the result. A re-read can also leave the original Undo point.
+    const auto changed = [](const json& entry) {
+        if (entry["after_exists"] != true) return false;
+        const auto differs = [&](const json& before) {
+            return before["existed"] == false || before["before_sha256"] != entry["after_sha256"];
+        };
+        return differs(entry) || (entry.contains("turn_start") && differs(entry["turn_start"]));
+    };
+    for (const auto& entry : manifest_["files"])
+        if (!own(entry) && changed(entry)) elsewhere.insert(nameOf(entry));
+
+    static const std::set<std::string> results = {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".pdf", ".docx", ".xlsx", ".pptx",
+        ".csv", ".tsv", ".odt", ".ods", ".odp", ".rtf", ".md", ".markdown", ".mdx", ".txt", ".html",
+        ".htm", ".wav", ".mp3", ".srt", ".vtt", ".glb"};
+    const auto result = [&](const json& entry) {
+        return results.count(fs::u8path(nameOf(entry)).extension().u8string()) != 0;
+    };
+    // Explicitly published media and transcripts are outputs even when the
+    // answer just says "Done". A script may likewise leave its only result
+    // here. Keep that result visible without listing the script beside it.
+    bool delivered = !elsewhere.empty();
+    std::vector<json*> unnamed;
     for (auto& entry : manifest_["files"]) {
         if (!own(entry)) continue;
         const auto name = nameOf(entry);
-        const bool named = mentions(plain(entry["path"].get<std::string>())) ||
-                           (!elsewhere.count(name) && mentions(name));
-        if (!named) entry["temporary"] = true;
+        const auto path = entry["path"].get<std::string>();
+        const bool published = published_.count(keyOf(fs::u8path(path))) != 0;
+        if (published || mentions(plain(path)) ||
+            (!elsewhere.count(name) && mentions(name))) {
+            if (changed(entry) && (published || result(entry))) delivered = true;
+        } else {
+            unnamed.push_back(&entry);
+        }
+    }
+    for (auto* entry : unnamed) {
+        if (delivered || !changed(*entry) || !result(*entry)) (*entry)["temporary"] = true;
     }
 }
 
@@ -1000,7 +1032,6 @@ void TurnRecorder::finish(const std::string& answer) {
     if (closed_) return;
     closed_ = true;
     dropUnchangedWatched();
-    markTemporary(answer);
     if (manifest_["files"].empty() && manifest_["untracked"].empty()) {
         std::error_code ec;
         if (started_) fs::remove_all(fs::u8path(dir_), ec);
@@ -1011,6 +1042,7 @@ void TurnRecorder::finish(const std::string& answer) {
         if (entry["after_exists"].is_null()) saveResult(entry, blobName(position, "after"));
         ++position;
     }
+    markTemporary(answer);
     manifest_["finished_at"] = nowIso();
     save();
 }

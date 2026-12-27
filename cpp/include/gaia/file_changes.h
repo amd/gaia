@@ -105,8 +105,8 @@ public:
     /// Virtual so an agent that never records doesn't link the recorder.
     virtual void noteUntracked(const std::string& kind, const std::string& detail);
 
-    /// GAIA's own temporary folder. Its files are marked "temporary" by finish() unless the answer names them:
-    /// undo covers them, but the apps don't list or count them.
+    /// Hide working files in GAIA's temporary folder from the change count.
+    /// Keep published and named outputs, and the only copy of a result. Undo covers every file.
     void setOwnFolder(const std::string& folder);
 
     /// Save the state the turn left each file in. A turn that changed nothing leaves no record.
@@ -129,6 +129,7 @@ private:
     std::string remedy() const;
 
     std::string dir_;
+    std::set<std::string> published_;  // paths recorded by notePublished, even when the answer omits them
     std::string ownFolder_;  // normalized, with a trailing separator; "" for none
     std::mutex mutex_;
     json manifest_;

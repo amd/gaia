@@ -2054,7 +2054,10 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
      "- **Review changes** shows what the turn did to each file, as a diff.\n"
-         "- Temporary files GAIA makes for itself while it works aren't counted or listed, unless its answer names them.\n"
+         "- GAIA leaves temporary working files out of the count. It still lists files its\n"
+         "  answer names, media and transcripts it saves, and images or documents it\n"
+         "  made in its temporary folder when there is no other output. Save a copy of\n"
+         "  a file in that folder before you close GAIA.\n"
          "- **Undo this turn** asks you to confirm. It restores edited or deleted files\n"
          "  and removes new files, even after you restart GAIA.\n"
          "\n"
@@ -2072,18 +2075,18 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Undo saves a copy of any version you or a script left that it doesn't put back,\n"
          "and names the folder. GAIA's own drafts are not saved unless you undo anyway. The\n"
-         "copies stay for as long as the undo history is kept.\n"
-         "\n"
-         "GAIA compares each file with the bytes it wrote. This covers direct writes,\n"
-         "edits, downloads, images, audio, 3D models and transcripts. Undo also covers\n"
-         "a separate copy you asked GAIA to save, a listening script and transcript\n"
-         "timings. Even an edit you made before the answer appeared can trigger a\n"
-         "conflict.",
+         "copies stay for as long as the undo history is kept.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
-     "If GAIA couldn't record a finished media file or transcript, it leaves the\n"
+     "GAIA compares each file with the bytes it wrote. This covers direct writes,\n"
+         "edits, downloads, images, audio, 3D models and transcripts. Undo also covers\n"
+         "a separate copy you asked GAIA to save, a listening script and transcript\n"
+         "timings. Even an edit you made before the answer appeared can trigger a\n"
+         "conflict.\n"
+         "\n"
+         "If GAIA couldn't record a finished media file or transcript, it leaves the\n"
          "file in place and warns that Undo may be incomplete. For shell commands,\n"
          "GAIA checks the state of the recorded files at the end of the turn.\n"
          "\n"
