@@ -28,6 +28,7 @@ type resumedMessage struct {
 type resumeFile struct {
 	FromVersion string           `json:"from_version"`
 	ToTag       string           `json:"to_tag"`
+	SavedAt     time.Time        `json:"saved_at"`
 	Messages    []resumedMessage `json:"messages"`
 }
 
@@ -47,7 +48,7 @@ func (m ChatModel) saveForResume(toTag string) error {
 	if err != nil {
 		return err
 	}
-	rf := resumeFile{FromVersion: update.Current, ToTag: toTag}
+	rf := resumeFile{FromVersion: update.Current, ToTag: toTag, SavedAt: time.Now()}
 	for _, msg := range m.messages {
 		switch msg.Role {
 		case RoleUser, RoleAssistant, RoleStatus, RoleError:
@@ -85,6 +86,17 @@ func (m ChatModel) KeepConversationForUpdate() error {
 	return nil
 }
 
+// resumeSavedAt is when a conversation was saved: the time in the file, since file
+// times can be whole seconds and copying changes them. A file without one, or
+// one that cannot be read, has only its file time.
+func resumeSavedAt(path string, info fs.FileInfo) time.Time {
+	var rf resumeFile
+	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &rf) == nil && !rf.SavedAt.IsZero() {
+		return rf.SavedAt
+	}
+	return info.ModTime()
+}
+
 // A save older than this was not made by the update that just ran.
 const staleResume = 30 * time.Minute
 
@@ -110,8 +122,9 @@ func TakeResumedConversation() ([]Message, error) {
 		if err != nil || e.IsDir() || filepath.Ext(e.Name()) != ".json" {
 			continue
 		}
-		if path == "" || info.ModTime().After(newest) {
-			path, newest = filepath.Join(dir, e.Name()), info.ModTime()
+		p := filepath.Join(dir, e.Name())
+		if at := resumeSavedAt(p, info); path == "" || at.After(newest) {
+			path, newest = p, at
 		}
 	}
 	if path == "" {

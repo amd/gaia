@@ -5,7 +5,6 @@ import { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useDeviceStore } from '../../stores/deviceStore';
 import { log } from '../../utils/logger';
@@ -36,10 +35,9 @@ function useGpuMemoryShown(wanted: boolean): boolean {
 export function SettingsLinkRows({ group }: { group: SettingsGroup }) {
     const t = useT();
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
-    const fastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
     const devices = useDeviceStore((s) => s.available === true);
     const gpuMemory = useGpuMemoryShown(group.links.some((g) => g.links.some((l) => l.needs === 'gpuMemory')));
-    const met: Record<RowNeed, boolean> = { devices, gpuMemory, fullAgent: !fastAgent };
+    const met: Record<RowNeed, boolean> = { devices, gpuMemory };
     const visible = (l: SettingsLink) => !l.needs || met[l.needs];
 
     return (

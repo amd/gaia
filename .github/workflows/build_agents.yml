@@ -22,17 +22,102 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
-    paths:
+    paths: &native-inputs
       - 'cpp/**'
-      # CMake embeds these skills in the shipped gaiacpp executable.
-      - 'hub/skills/**'
+      - 'tui/go.mod'
+      - 'tui/go.sum'
+      - 'tui/internal/catalog/**'
+      - 'tui/internal/client/**'
+      - 'tui/internal/gaiaprogram/**'
+      - 'tui/internal/lemonade/**'
+      - 'tui/internal/ui/preflight/**'
+      - 'tui/test/agent_program_e2e_test.go'
+      - 'tui/test/native_agent_e2e_test.go'
       # gaiacpp stamps this version; lanes that install main's build check it.
       - 'src/gaia/version.py'
       - 'util/check_glibc_floor.py'
       - 'util/openssl_prebuilt.py'
+      - 'util/measure_first_turn.py'
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/utils/__init__.py'
+      - 'src/gaia/utils/document_formats.py'
+      - 'src/gaia/utils/process_tree.py'
+      - 'src/gaia/rag/docx_utils.py'
+      - 'src/gaia/agents/base/agent.py'
+      - 'src/gaia/agents/base/console.py'
+      - 'src/gaia/agents/base/tool_grants.py'
+      - 'src/gaia/agents/registry.py'
+      - 'src/gaia/api/**'
+      - 'hub/agents/gaia/python/gaiapy/**'
+      - 'hub/agents/gaia/python/gaia_agent/**'
+      - 'hub/agents/gaia/python/gaia-agent.yaml'
+      - 'hub/skills/**'
+      - 'docs/cpp/gaia-agent.mdx'
+      - 'pyproject.toml'
+      - 'conftest.py'
+      - 'tests/conftest.py'
+      - 'tests/integration/conftest.py'
+      - 'installer/headless/fake_model_server.py'
+      - 'src/gaia/ui/local_models.py'
+      - 'tests/unit/test_gaiacpp_ci_coverage.py'
+      - 'tests/unit/test_gaia_p_gaiacpp.py'
+      - 'tests/unit/test_print_mode.py'
+      - 'tests/unit/test_attempts.py'
+      - 'tests/unit/test_gaia_chat_relay.py'
+      - 'tests/unit/test_gaiacpp_client.py'
+      - 'tests/unit/api/test_chat_completion_stream.py'
+      - 'tests/unit/api/test_openai_error_shape.py'
+      - 'tests/unit/test_native_launch_settings.py'
+      - 'tests/fixtures/fake_gaiacpp.py'
+      - 'tests/unit/conftest.py'
+      - 'tests/unit/real_home_guard.py'
+      - 'src/gaia/browser_service.py'
+      - 'src/gaia/data_service.py'
+      - 'src/gaia/mail_service.py'
+      - 'src/gaia/native_service.py'
+      - 'src/gaia/skill_service.py'
+      - 'src/gaia/workspace_command.py'
+      - 'src/gaia/connectors/**'
+      - 'src/gaia/engineering/**'
+      - 'src/gaia/agents/tools/rag_tools.py'
+      - 'src/gaia/eval/retrieval/**'
+      - 'src/gaia/eval/bench/**'
+      - 'src/gaia/ui/sidecar/**'
+      - 'setup.py'
+      - 'hub/agents/gaia/python/pyproject.toml'
+      - 'hub/agents/gaia/python/openapi.gaia.json'
+      - 'hub/agents/gaia/python/packaging/smoke_test.py'
+      - 'hub/agents/gaia/npm/**'
+      - 'tests/integration/test_chat_hub_wheel_journey.py'
+      - 'installer/core/smoke_test.py'
+      - 'tests/integration/test_gaiacpp_client.py'
+      - 'tests/integration/test_messaging_bridge_gaiacpp.py'
+      - 'src/gaia/messaging/**'
+      - 'src/gaia/daemon/**'
+      - 'src/gaia/cli.py'
+      - 'src/gaia/llm/__init__.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/llm/providers/__init__.py'
+      - 'src/gaia/llm/providers/lemonade.py'
+      - 'src/gaia/llm/surface_hints.py'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/lemonade_manager.py'
+      - 'src/gaia/config.py'
+      - 'src/gaia/developer_mode.py'
+      - 'src/gaia/filesystem/index.py'
+      - 'src/gaia/hub/__init__.py'
+      - 'src/gaia/hub/installer.py'
+      - 'src/gaia/media_service.py'
+      - 'src/gaia/print_mode.py'
+      - 'src/gaia/attempts.py'
+      - 'src/gaia/scratchpad/service.py'
+      - 'src/gaia/skills/drift.py'
+      - 'tests/fixtures/__init__.py'
+      - 'tests/fixtures/toy_mcp_server.py'
+      - 'tests/fixtures/wheel_builder.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/test_gaiacpp_undo_contract.py'
@@ -45,29 +130,15 @@ on:
       - 'src/gaia/ui/routers/changes.py'
       # `gaia -p` hands gaiacpp its switches from here.
       - 'src/gaia/harness_cli.py'
+      - 'src/gaia/env.py'
+      - 'src/gaia/llm/lemonade_choice.py'
+      - 'src/gaia/harnesses.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/harness_modes.json'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
-    paths:
-      - 'cpp/**'
-      - 'hub/skills/**'
-      - 'util/check_glibc_floor.py'
-      - 'util/openssl_prebuilt.py'
-      - '.github/workflows/build_agents.yml'
-      # The suite the build job runs on the gaiacpp it built.
-      - 'tests/integration/test_harness_surface_contract.py'
-      - 'tests/integration/test_gaia_p_other_model_server.py'
-      - 'tests/integration/test_gaiacpp_memory_contract.py'
-      - 'tests/integration/test_gaiacpp_undo_contract.py'
-      - 'tests/integration/harness_contract/**'
-      - 'tests/fixtures/gaia/mcp_stub/**'
-      # The suite reads the Agent UI's title prompt from here.
-      - 'src/gaia/ui/_chat_helpers.py'
-      # The host restores the undo record gaiacpp writes.
-      - 'src/gaia/agents/base/file_snapshots.py'
-      - 'src/gaia/ui/routers/changes.py'
-      # `gaia -p` hands gaiacpp its switches from here.
-      - 'src/gaia/harness_cli.py'
+    paths: *native-inputs
   merge_group:
   workflow_dispatch:
   # publish.yml builds the release's gaiacpp here and attaches it to the GitHub
@@ -124,6 +195,15 @@ jobs:
             triplet: arm64-osx-static
             lemonade_os: darwin
             lemonade_arch: arm64
+            mac_arch: arm64
+          # Compile on the same Apple Silicon image and run the Intel binary
+          # through Rosetta. Publishing must not wait for an Intel runner.
+          - os: macos-latest
+            platform: darwin-x64
+            triplet: x64-osx-static
+            lemonade_os: darwin
+            lemonade_arch: x64
+            mac_arch: x86_64
 
     env:
       # vcpkg binary cache so static OpenSSL is built once and reused across runs.
@@ -194,9 +274,14 @@ jobs:
           OPENSSL_INSTALLED: ${{ steps.openssl.outputs.installed_dir }}
         run: |
           set -euo pipefail
+          if [ -n "${{ matrix.mac_arch }}" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=12.0
+          fi
+          mac_arch="${{ matrix.mac_arch }}"
           # A release stamps its own version; any other build keeps the project's.
           cmake -B cpp/build -S cpp ${GAIACPP_VERSION:+"-DGAIACPP_VERSION=${GAIACPP_VERSION}"} \
             ${OPENSSL_INSTALLED:+"-DVCPKG_INSTALLED_DIR=${OPENSSL_INSTALLED}"} \
+            ${mac_arch:+"-DCMAKE_OSX_ARCHITECTURES=${mac_arch}"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
             -DGAIA_BUILD_TESTS=OFF \
@@ -225,6 +310,22 @@ jobs:
 
       - name: Build (Release)
         run: cmake --build cpp/build --config Release --parallel
+
+      - name: Verify the Mac executable architecture before running it
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
+          test -n "$bin"
+          lipo "$bin" -verify_arch "${{ matrix.mac_arch }}"
+          # Check the shipped Mach-O, not just CMake's requested target.
+          minos="$(otool -l "$bin" | awk '$1 == "minos" {print $2}')"
+          case "$minos" in
+            12.0|12.0.0) ;;
+            *) echo "::error::Expected the macOS 12.0 package minimum, found '$minos'"; exit 1 ;;
+          esac
+          arch -"${{ matrix.mac_arch }}" "$bin" --version
 
       - name: Check gaiacpp runs on glibc ${{ matrix.glibc_floor }}
         if: matrix.glibc_floor
@@ -270,35 +371,96 @@ jobs:
           bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
           python cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 100 --jobs 4
 
-      # The same bytes as an installed GAIA runs them: started by the real
-      # daemon, behind the Agent UI backend, `gaia -p` and the terminal UI's
-      # stdio wire, next to the Python agent. Nothing gives either agent the
-      # model server's address: they find GAIA's own from ~/.gaia. Linux and macOS on a
-      # pull request; every platform once the commit is on main. A release
-      # build called from publish.yml skips it, so it never holds a release.
-      # The memory contract adds a few seconds: memory across chats, on gaiacpp.
-      # So does the undo contract: what a gaiacpp turn changed, put back by the host.
-      - name: Harness contract suite
-        if: >-
-          !inputs.version &&
-          (matrix.lemonade_os == 'linux' || matrix.lemonade_os == 'darwin' || github.event_name != 'pull_request')
+      # gaiacpp under Rosetta starts Python in Intel mode, where arm64 packages don't load.
+      # An Intel-only Python keeps the interpreter and its packages on one architecture.
+      - name: Use an Intel Python with the Intel build
+        if: ${{ !inputs.version && matrix.platform == 'darwin-x64' }}
         shell: bash
-        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet uv
+          uv python install cpython-3.12-macos-x86_64-none
+          py="$(uv python find --managed-python cpython-3.12-macos-x86_64-none)"
+          file -L "$py"
+          rm -f "$("$py" -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/EXTERNALLY-MANAGED"
+          # `uv pip install --system` passes over a Python that uv installed, unless it is named.
+          export UV_PYTHON="$py"
+          uv pip install --system --quiet pillow pyyaml
+          "$py" -c 'import platform; m = platform.machine(); print(m); assert m == "x86_64", m; import PIL._imaging'
+          echo "UV_PYTHON=$py" >> "$GITHUB_ENV"
+          dirname "$py" >> "$GITHUB_PATH"
+
+      # Both entry points must drive this build before packaging. Release
+      # calls from publish.yml keep their existing smoke and chaos tests.
+      - &harness-contract
+        name: Harness contract suite
+        if: ${{ !inputs.version }}
+        shell: bash
+        timeout-minutes: 25
         env:
           GAIA_MEMORY_DISABLED: "1"
+          GAIA_TEST_REQUIRE_GAIACPP: "1"
         run: |
           set -euo pipefail
           bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
           [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
-          python -m pip install --quiet uv
-          # No flagship package: the Python agent runs from this checkout's
-          # source as the daemon's sidecar, as it does behind the apps.
-          uv pip install --system --quiet -e ".[ui]" pytest pytest-timeout
+          python -m pip install --quiet uv pytest pytest-timeout pytest-asyncio pytest-mock
+          # Exercise the same native build directly and via the source Python launcher.
+          uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
+          python -m gaiapy.export_openapi --check
+          # Keep the unit suite's process-wide fixtures out of the native journeys.
+          python -m pytest \
+            tests/unit/test_gaiacpp_client.py \
+            tests/unit/api/test_chat_completion_stream.py \
+            tests/unit/api/test_openai_error_shape.py \
+            tests/unit/test_native_launch_settings.py \
+            tests/unit/test_gaia_chat_relay.py \
+            tests/unit/test_print_mode.py \
+            tests/unit/test_attempts.py \
+            tests/unit/test_gaia_p_gaiacpp.py -q --timeout=300
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py \
+            tests/integration/test_messaging_bridge_gaiacpp.py \
+            tests/integration/test_chat_hub_wheel_journey.py \
+            tests/integration/test_gaiacpp_client.py \
             tests/integration/test_gaia_p_other_model_server.py \
             tests/integration/test_gaiacpp_memory_contract.py \
             tests/integration/test_gaiacpp_undo_contract.py -q --timeout=300
+
+      # build_tui.yml also checks compatibility with main's last build.
+      # Here the terminal and the native executable come from one commit.
+      - &terminal-go
+        uses: actions/setup-go@v7
+        if: ${{ !inputs.version }}
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
+      - &terminal-contract
+        name: Terminal UI against this build
+        if: ${{ !inputs.version }}
+        shell: bash
+        timeout-minutes: 12
+        env:
+          GAIA_TEST_REQUIRE_GAIACPP: '1'
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
+          test -x "$bin"
+          if [ "$RUNNER_OS" = Windows ]; then
+            export GAIA_TEST_GAIACPP="$(cygpath -aw "$bin")"
+          else
+            export GAIA_TEST_GAIACPP="$PWD/$bin"
+          fi
+          GAIA_E2E_PYTHON="$(python -c 'import sys; print(sys.executable, end="")')"
+          export GAIA_E2E_PYTHON
+          log="$RUNNER_TEMP/native-tests.log"
+          cd tui
+          go test ./test -v -count=1 -timeout=5m \
+            -run '^(TestAgentProgramSwitchEndToEnd|TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite|TestColdStartThroughTheRealGaiaDaemonStart)$' | tee "$log"
+          grep -q '^--- PASS: TestAgentProgramSwitchEndToEnd ' "$log"
+          grep -q '^--- PASS: TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite ' "$log"
+          grep -q '^--- PASS: TestColdStartThroughTheRealGaiaDaemonStart ' "$log"
 
       - name: Package agents for ${{ matrix.platform }}
         run: >-
@@ -353,6 +515,57 @@ jobs:
           name: cpp-agents-${{ matrix.platform }}
           path: dist/
           if-no-files-found: error
+
+  # Drafts skip the static packaging matrix. Build just the agent here
+  # so changes spanning Python and C++ still exercise the same contracts.
+  draft-contract:
+    name: Native harness (draft)
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.draft &&
+      !contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      npm_config_fetch_retries: '5'
+      npm_config_fetch_retry_mintimeout: '10000'
+      npm_config_fetch_retry_maxtimeout: '60000'
+      npm_config_fetch_timeout: '60000'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Build gaiacpp
+        run: |
+          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release \
+            -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
+            -DGAIA_BUILD_INTEGRATION_TESTS=OFF
+          cmake --build cpp/build --target gaiacpp --parallel 3
+      - *harness-contract
+      # Drafts skip the standalone npm matrix. Reuse this engine and
+      # the editable launcher installed by the contract suite above.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '>=26.15.1 <27'
+      - name: Check npm against the native sidecar
+        working-directory: hub/agents/gaia/npm
+        env:
+          GAIA_GAIACPP_PATH: ${{ github.workspace }}/cpp/build/gaiacpp
+          GAIA_REAL_SIDECAR_PYTHON: python
+        run: |
+          set -euo pipefail
+          # npm retries connection errors, but a stalled response needs a fresh install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
+          npm run build
+          npm test
+          npm run test:real-sidecar
+      - *terminal-go
+      - *terminal-contract
 
   # The shipped Linux archive on the oldest distros the .deb/.rpm reach. The
   # glibc gate reads symbol versions; this proves the binary actually starts.
@@ -490,7 +703,7 @@ jobs:
   agents-build-summary:
     name: Agent Binaries Summary
     runs-on: ubuntu-latest
-    needs: [build, distro-smoke]
+    needs: [build, distro-smoke, draft-contract]
     if: always() && !cancelled()
     steps:
       - name: Check results
@@ -499,7 +712,11 @@ jobs:
           echo "Build/package matrix: ${{ needs.build.result }}"
           echo "Linux distro smoke: ${{ needs.distro-smoke.result }}"
           if [[ "${{ needs.build.result }}" == "skipped" ]]; then
-            echo "Matrix skipped (draft PR — add 'ready_for_ci' label to run)"
+            if [[ "${{ needs.draft-contract.result }}" != "success" ]]; then
+              echo "::error::The draft native harness suite did not pass"
+              exit 1
+            fi
+            echo "Draft harness passed. Add 'ready_for_ci' for the full matrix."
             exit 0
           fi
           if [[ "${{ needs.build.result }}" != "success" ]]; then

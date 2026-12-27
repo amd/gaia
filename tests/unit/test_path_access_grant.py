@@ -228,11 +228,11 @@ def test_the_rag_sdk_reads_a_file_the_user_granted(layout):
 
 def test_chat_agent_hands_its_validator_to_the_rag_sdk(layout):
     pytest.importorskip("gaiapy")
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
     with (
-        patch("gaiapy.chat_agent.RAGSDK") as rag_sdk_cls,
-        patch("gaiapy.chat_agent.SessionManager"),
+        patch("gaia_reference.chat_agent.RAGSDK") as rag_sdk_cls,
+        patch("gaia_reference.chat_agent.SessionManager"),
     ):
         agent = ChatAgent(
             ChatAgentConfig(

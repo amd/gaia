@@ -4,7 +4,32 @@
 import type { MessageKey } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 import type { SettingsSection } from '../stores/chatStore';
+import type { Message } from '../types';
+import { cloudProviderName } from './contextPanel.core';
 import { diskFullRef, localizeDiskFull } from './diskFull.core';
+import { failureRecordId } from './streamErrors.core';
+
+/** The relay names only refusals Lemonade reports inside a hosted model's stream. */
+export const PROVIDER_FAILURES: readonly string[] = ['provider_model_missing', 'provider_refused', 'provider_rate_limited'];
+
+/** Keep any work already done and the local report after the provider's explanation. */
+export function providerFailureText(t: Translate, message: Message): string | null {
+    const { failure, content, stats } = message;
+    if (!message.failed || !failure || !PROVIDER_FAILURES.includes(failure) || !stats?.model) return null;
+    const id = stats.model;
+    const dot = id.indexOf('.');
+    const provider = dot > 0 ? cloudProviderName(id.slice(0, dot)) : t.bare('server.cut.cloudName');
+    const key = failure === 'provider_model_missing' ? 'failedTurn.providerMissing'
+        : failure === 'provider_refused' ? 'failedTurn.providerRefused' : 'failedTurn.providerRate';
+    const text = t(key, { provider, model: id.slice(dot + 1) });
+    const tail = content.split('\n\n').slice(1);
+    const last = tail[tail.length - 1];
+    const record = last && failureRecordId(last);
+    if (record && last === `A problem report for this was saved on this PC as ${record}; nothing was sent anywhere.`) {
+        tail[tail.length - 1] = t('chatError.savedReport', { id: record });
+    }
+    return [text, ...tail].join('\n\n');
+}
 
 /** What a failed turn's card is headed with. */
 export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'memoryDamaged' | 'unknown';
@@ -60,9 +85,11 @@ function kindOf(text: string): FailedTurnKind {
 }
 
 /** How a failed turn's saved text is shown: its heading, whether it is raw, and where its fix is. */
-export function describeFailedTurn(content: string): FailedTurn {
+export function describeFailedTurn(content: string, failure?: string): FailedTurn {
     const text = failedTurnDetails(content);
-    const kind = kindOf(text);
+    // The provider knows which request failed, even if the saved work quotes an unrelated error.
+    const kind = failure === 'provider_model_missing' ? 'modelUnavailable'
+        : failure && PROVIDER_FAILURES.includes(failure) ? 'unknown' : kindOf(text);
     // Length-capped: a long answer that only mentions a command is not an error dump.
     const raw = kind === 'memoryDamaged' || RAW_RE.test(text) || (text.length < RAW_MAX_CHARS && COMMAND_RE.test(text));
     const sections: SettingsSection[] = kind === 'modelUnavailable' || kind === 'modelLoad' ? ['model'] : [];

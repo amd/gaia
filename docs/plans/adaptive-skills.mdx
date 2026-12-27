@@ -466,7 +466,7 @@ into a procedure whose `tools_required` records the recipe
 and on the next matching goal:
 
 ```
-recall_skill("clean up my inbox")        # cosine ≥ τ over when_to_use
+recall_skill("clean up my inbox")        # best cosine ≥ τ across the description and source requests
   → _recalled_skill_tools()              # flattened tools_required
   → ToolLoader.select(..., skill_tools=[...])
   → admitted after CORE, AHEAD of semantic candidates

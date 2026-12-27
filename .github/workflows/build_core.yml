@@ -88,11 +88,11 @@ jobs:
     # A leg nobody asked for only reports so, on a cheap runner: it must not wait
     # for an Intel Mac runner that may never come.
     runs-on: ${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && matrix.os || 'ubuntu-latest' }}
-    # The want/skip part keeps two calls in one run apart: publish.yml freezes
-    # darwin-x64 in a call of its own, and the other call's skipped darwin-x64
-    # leg must not queue behind it.
+    # The Intel-only and Linux/Apple Silicon calls both skip Windows.
+    # Include the requested platforms so their no-op Windows jobs cannot
+    # cancel each other and suppress a whole installer matrix.
     concurrency:
-      group: core-freeze-${{ matrix.key }}-${{ inputs.artifact_prefix }}${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && 'want' || 'skip' }}-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
+      group: core-freeze-${{ matrix.key }}-${{ inputs.artifact_prefix }}${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && 'want' || 'skip' }}-${{ inputs.platforms }}-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     container: ${{ matrix.container }}
     continue-on-error: ${{ !matrix.required }}
@@ -109,13 +109,14 @@ jobs:
             key: win32-x64
             exe: gaia.exe
             required: true
-            timeout: 40
+            timeout: 60
           - os: macos-latest
             key: darwin-arm64
             exe: gaia
             required: true
-            timeout: 40
-          - os: macos-26-intel
+            timeout: 60
+          # Not macos-26-intel; build_gaiapy.yml says why.
+          - os: macos-15-intel
             key: darwin-x64
             exe: gaia
             required: false
@@ -124,7 +125,7 @@ jobs:
             key: linux-x64
             exe: gaia
             required: true
-            timeout: 40
+            timeout: 60
             container: rockylinux/rockylinux:9
             glibc_floor: '2.34'
           # Best-effort: only install.sh fetches it, for Linux on Arm.
@@ -286,6 +287,37 @@ jobs:
         with:
           name: ${{ inputs.artifact_prefix }}gaia-core-${{ matrix.key }}
           path: gaia-core-${{ matrix.key }}.tar.gz
+          if-no-files-found: error
+
+      # This commit can precede its release. Keep this loopback-only test
+      # build separate from both the frozen core and the TLS release binary.
+      - name: Build gaiacpp for the real engine check
+        if: steps.want.outputs.build == 'true' && matrix.required
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            dnf install -y --setopt=install_weak_deps=False cmake make
+          fi
+          PY=.venv-freeze/$([ "$RUNNER_OS" = "Windows" ] && echo Scripts || echo bin)/python
+          version="$("$PY" -c 'from gaia.daemon.sidecars import gaiacpp_fetch as g; print(g.stamped_version(g.release_tag()))')"
+          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DGAIACPP_VERSION="$version" \
+            -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
+            -DGAIA_BUILD_INTEGRATION_TESTS=OFF \
+            -DVCPKG_MANIFEST_MODE=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
+          cmake --build cpp/build --config Release --target gaiacpp --parallel 3
+          bin=cpp/build/gaiacpp
+          if [ "$RUNNER_OS" = Windows ]; then bin=cpp/build/Release/gaiacpp.exe; fi
+          "$bin" --version
+          "$PY" -m installer.core.native_install_check "installer/core/dist/gaia/${{ matrix.exe }}" "$bin"
+          mkdir engine-check
+          cp "$bin" engine-check/
+
+      - uses: actions/upload-artifact@v7
+        if: steps.want.outputs.build == 'true' && matrix.required
+        with:
+          name: ${{ inputs.artifact_prefix }}engine-check-${{ matrix.key }}
+          path: engine-check/gaiacpp*
           if-no-files-found: error
 
   # A release candidate's core installs the flagship from its own pre-release
@@ -450,6 +482,23 @@ jobs:
           name: ${{ inputs.artifact_prefix }}gaia-core-${{ matrix.key }}
           path: ${{ runner.temp }}/core-tgz
 
+      - uses: actions/download-artifact@v8
+        if: steps.want.outputs.run == 'true'
+        id: download_engine
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          name: ${{ inputs.artifact_prefix }}engine-check-${{ matrix.key }}
+          path: ${{ runner.temp }}/engine-check
+
+      - name: Download the test engine (second try)
+        uses: actions/download-artifact@v8
+        if: steps.want.outputs.run == 'true' && steps.download_engine.outcome == 'failure'
+        timeout-minutes: 3
+        with:
+          name: ${{ inputs.artifact_prefix }}engine-check-${{ matrix.key }}
+          path: ${{ runner.temp }}/engine-check
+
       - name: Unpack the frozen gaia
         if: steps.want.outputs.run == 'true'
         shell: bash
@@ -511,6 +560,10 @@ jobs:
             export GAIA_RC_FLAGSHIP_URL="file:///${dir#/}"
             echo "The release candidate installs this run's flagship from ${GAIA_RC_FLAGSHIP_URL}"
           fi
+          agent="${RUNNER_TEMP}/engine-check/gaiacpp"
+          if [ "$RUNNER_OS" = Windows ]; then agent="$(cygpath -m "$agent.exe")"; fi
+          chmod +x "$agent"
+          export GAIA_GAIACPP_PATH="$agent"
           as_user=()
           if [ "${CA_LAYOUT}" = "fedora-original" ]; then
             # A desktop user, as on a real PC: container root's id would be unmapped

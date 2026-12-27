@@ -312,10 +312,23 @@ class TurnLedger:
     def _written(self) -> List[str]:
         paths: List[str] = []
         for call in self._finished():
-            if call["tool"] not in WRITE_TOOLS or not call["success"]:
+            if not call["success"]:
+                continue
+            data = call["data"]
+            if call["tool"] == "generate_3d_model":
+                # Only the saved GLB belongs in Outputs, never the input image.
+                if isinstance(data, dict) and data.get("status") == "success":
+                    model = data.get("model_path")
+                    if (
+                        isinstance(model, str)
+                        and os.path.isabs(model)
+                        and model.lower().endswith(".glb")
+                    ):
+                        paths.append(model)
+                continue
+            if call["tool"] not in WRITE_TOOLS:
                 continue
             path = call["args"].get("file_path")
-            data = call["data"]
             if isinstance(data, dict):
                 resolved = data.get("file_path") or data.get("path")
                 if isinstance(resolved, str):
@@ -331,7 +344,8 @@ class TurnLedger:
         path = data.get("file_path")
         if isinstance(path, str) and os.path.isabs(path):
             chunks = data.get("num_chunks")
-            found[path] = chunks if isinstance(chunks, int) else 0
+            # An "already indexed" retry can omit the count reported on completion.
+            found[path] = chunks if isinstance(chunks, int) else found.get(path, 0)
         TurnLedger._collect_indexed_items(data.get("indexed"), found)
 
     @staticmethod
@@ -403,17 +417,27 @@ class TurnLedger:
             status = data.get("status") if isinstance(data, dict) else None
             if not call["success"] or status in ("error", "skipped"):
                 continue
-            if tool == "generate_image" and isinstance(data, dict):
-                path = data.get("image_path")
-                if isinstance(path, str):
-                    out.append(
-                        {
-                            "kind": "image",
-                            "name": Path(path).name,
-                            "path": path,
-                            "detail": args.get("prompt"),
-                        }
-                    )
+            if tool in ("generate_image", "edit_image", "upscale_image") and isinstance(
+                data, dict
+            ):
+                # The preview names the first result. Outputs lists the entire
+                # batch exactly once, without exposing the user's source file.
+                paths = data.get("image_paths")
+                images = [data.get("image_path")]
+                if isinstance(paths, list):
+                    images.extend(paths)
+                for path in dict.fromkeys(
+                    p for p in images if isinstance(p, str) and p
+                ):
+                    if path != data.get("source_image"):
+                        out.append(
+                            {
+                                "kind": "image",
+                                "name": Path(path).name,
+                                "path": path,
+                                "detail": args.get("prompt"),
+                            }
+                        )
             elif tool in _AUDIO_TOOLS and isinstance(data, dict):
                 kept = data.get("audio_path")
                 saved = data.get("saved_to")
@@ -445,7 +469,7 @@ class TurnLedger:
                     if path != kept and isinstance(kept, str):
                         item["copy_of"] = kept
                     out.append(item)
-            elif tool in _INDEX_TOOLS:
+            elif tool in _INDEX_TOOLS and status != "in_progress":
                 path = args.get(_INDEX_TOOLS[tool])
                 if isinstance(path, str) and path:
                     path = os.path.expanduser(path)

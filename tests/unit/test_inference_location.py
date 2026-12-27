@@ -29,7 +29,7 @@ from gaia.llm.inference_location import (
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # The resolver
@@ -324,7 +324,7 @@ def test_a_switch_to_a_discovered_cloud_model_names_its_provider_in_the_prompt(
     model is served by Fireworks. The prompt rebuilt during the switch is what
     the model reads on the next turn, so it must name Fireworks too, not say
     the session runs locally."""
-    from gaiapy import stdio
+    from gaia_reference import stdio
 
     from gaia.llm import lemonade_client
 

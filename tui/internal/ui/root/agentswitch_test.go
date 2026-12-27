@@ -45,6 +45,7 @@ func installSampleSidecar(t *testing.T, cat *catalog.Catalog) {
 	if err := os.WriteFile(filepath.Join(dir, catalog.SentinelName), []byte(sentinel), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
@@ -71,6 +72,17 @@ func liveChatModel(t *testing.T, agentID string) (FlagshipModel, *nullClient) {
 	m.agent = *agent
 	m.activeView = viewChat
 	return m, c
+}
+
+func TestSwitchFromHubToFlagshipResolvesNative(t *testing.T) {
+	m, c := liveChatModel(t, sampleSidecarID)
+	f := installPrograms(t, catalog.NativeAgentBinary)
+	t.Setenv(catalog.NativePathEnv, f.path(catalog.NativeAgentBinary))
+	updated, _ := m.switchAgent(catalog.FlagshipID)
+	m = updated.(FlagshipModel)
+	if m.pending == nil || !m.pending.Native || m.pending.BinaryPath != f.path(catalog.NativeAgentBinary) || c.closed {
+		t.Fatalf("expected native preflight with original chat still open: %+v", m.pending)
+	}
 }
 
 func TestSwitchAgentSameIDIsANoOp(t *testing.T) {

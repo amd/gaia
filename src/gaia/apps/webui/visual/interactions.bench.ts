@@ -70,7 +70,6 @@ const INTERACTIONS: Interaction[] = [
     ...['agent', 'features', 'connectors', 'memory', 'notifications', 'permissions', 'advanced'].map(settings),
     { name: 'Model menu', shows: '.run-mode-menu [role="option"]', act: (page) => page.locator('.run-mode-chip-wrap > button').first().click(), after: escape },
     { name: 'Permission menu', shows: '.composer-chip-permission[aria-expanded="true"]', act: (page) => page.locator('.composer-chip-permission').click(), after: escape },
-    { name: 'Agent menu', shows: '.composer-chip-agent[aria-expanded="true"]', act: (page) => page.locator('.composer-chip-agent').click(), after: escape },
     { name: 'Attach menu', shows: '.composer-add[aria-expanded="true"]', act: (page) => page.locator('.composer-add').click(), after: escape },
     { name: 'Notifications', shows: '[aria-label="Notifications"][aria-expanded="true"]', act: (page) => page.locator('.sb-icon-btn[aria-label^="Notifications"]').click(), after: escape },
     { name: 'Mobile access', shows: '[role="dialog"]', act: (page) => page.locator('.sb-icon-btn[aria-label="Mobile access"]').click(), after: escape },

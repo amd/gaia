@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
 import gaia.config
 from gaia.agents.base.model_features import SPEECH_OUTPUT_TOOLS, TIER_ENV

@@ -126,6 +126,209 @@ def host(store):
     return _SynthesisHost(store, _RecordingChat())
 
 
+class _RecallHost(_SynthesisHost):
+    def __init__(self, store, embed):
+        super().__init__(store, _RecordingChat(_distilled_md("daily-snapshot")))
+        self._embed_text = embed
+        self._rebuild_proc_vector_index()
+
+    def _active_embedding_dim(self):
+        return 4
+
+
+def _direction(score, axis=1):
+    vector = np.zeros(4, dtype=np.float32)
+    vector[0] = score
+    vector[axis] = np.sqrt(1 - score**2)
+    return vector
+
+
+def test_recall_matches_the_original_request_without_reembedding_it(tmp_path, caplog):
+    request = (
+        "Make my daily status snapshot: read C:/private/secret.txt and "
+        "C:/private/policy.md, list C:/private/own, then write a three-line "
+        "summary to C:/private/own/snapshot.txt"
+    )
+    trigger = "Handle the recurring daily-snapshot request end to end."
+    same_paths = "Delete C:/private/secret.txt and C:/private/policy.md"
+    vectors = {
+        request: _direction(1),
+        trigger: _direction(0.757),
+        same_paths: _direction(0.8199, axis=2),
+    }
+    embed = MagicMock(side_effect=vectors.__getitem__)
+    path = tmp_path / "recall.db"
+    store = MemoryStore(path)
+    try:
+        host = _RecallHost(store, embed)
+        _seed_cluster(store, "snapshot-", request)
+        assert host._synthesize_skills()["stored"] == 1
+        assert [c.args[0] for c in embed.call_args_list] == [request, trigger]
+        with caplog.at_level(logging.INFO):
+            (skill,) = host.recall_skill(request)
+        assert skill.name == "daily-snapshot"
+        assert "C:/private" not in caplog.text
+        assert "C:/private" not in str(store.search_skills())
+        assert host.recall_skill(same_paths) == []
+        assert host.recall_skill(request, similarity_tau=1.01) == []
+        assert host.recall_skill(trigger) == [skill]
+    finally:
+        store.close()
+
+    store = MemoryStore(path)
+    try:
+        embed.reset_mock()
+        restarted = _RecallHost(store, embed)
+        embed.assert_not_called()
+        restarted._refresh_recalled_skills(request)
+        assert restarted._recalled_skill_ids == [skill.skill_id]
+        assert restarted._recalled_skill_tools() == ["tool_0", "tool_1"]
+        assert "daily-snapshot" in restarted._recalled_skill_prompt
+        assert "C:/private" not in restarted._recalled_skill_prompt
+        assert restarted.forget_learned(skill=skill.name)["procedures"] == 1
+        assert restarted._recalled_skill_tools() == []
+        assert not restarted._recalled_skill_prompt
+        assert restarted.recall_skill(request) == []
+        assert not store._conn.execute("SELECT 1 FROM procedure_goals").fetchone()
+    finally:
+        store.close()
+
+
+def test_each_request_can_win_but_one_procedure_uses_only_one_slot(store):
+    requests = ["A snapshot", "B snapshot", "C snapshot"]
+    vectors = {
+        requests[0]: _direction(1),
+        requests[1]: _direction(0.85),
+        requests[2]: _direction(0.86, axis=2),
+        "Handle the recurring daily-snapshot request end to end.": _direction(0, 3),
+    }
+    host = _RecallHost(store, vectors.__getitem__)
+    for n, request in enumerate(requests):
+        _seed_episode(store, f"snapshot-{n}", request)
+    assert host._synthesize_skills()["stored"] == 1
+    assert len(list(store.iter_procedure_goals(batch_size=1))) == 3
+    for request in requests:
+        (skill,) = host.recall_skill(request, similarity_tau=0.99)
+        assert skill.name == "daily-snapshot"
+
+    store.put_skill(
+        "other", "Alternative", "Other steps", embedding=_direction(0.83, 3).tobytes()
+    )
+    host._rebuild_proc_vector_index()
+    assert [s.name for s in host.recall_skill(requests[0], top_k=2)] == [
+        "daily-snapshot",
+        "other",
+    ]
+    assert store.disable_skill(skill.skill_id)
+    assert host.recall_skill(requests[1]) == []
+    assert [s.name for s in host.recall_skill(requests[0], top_k=1)] == ["other"]
+    host._rebuild_proc_vector_index()
+    assert host.recall_skill(requests[1]) == []
+    assert [s.name for s in host.recall_skill(requests[0], top_k=1)] == ["other"]
+
+
+def test_repeated_learning_keeps_one_copy_of_the_same_request(store):
+    trigger = "Handle the recurring daily-snapshot request end to end."
+    vectors = {"repeat": _direction(1), trigger: _direction(0)}
+    host = _RecallHost(store, vectors.__getitem__)
+    for prefix in ["first-", "later-"]:
+        _seed_cluster(store, prefix, "repeat")
+        assert host._synthesize_skills()["stored"] == 1
+    (current,) = store.search_skills()
+    assert list(store.iter_procedure_goals()) == [
+        {"id": current["id"], "embedding": _direction(1).tobytes()}
+    ]
+    host._rebuild_proc_vector_index()
+    assert host._proc_vector_index.ntotal == 2
+
+
+def test_superseding_a_procedure_keeps_its_requests_until_embedder_change(store):
+    vectors = {
+        "First request": _direction(1),
+        "Later request": _direction(0, 2),
+        "Handle the recurring daily-snapshot request end to end.": _direction(0),
+    }
+    host = _RecallHost(store, vectors.__getitem__)
+    _seed_cluster(store, "first-", "First request")
+    host._synthesize_skills()
+    (old,) = store.search_skills()
+    _seed_cluster(store, "later-", "Later request")
+    host._synthesize_skills()
+    (current,) = store.search_skills()
+    assert current["id"] != old["id"]
+    for request in ("First request", "Later request"):
+        (skill,) = host.recall_skill(request, top_k=1)
+        assert skill.skill_id == current["id"]
+    assert len(list(store.iter_procedure_goals())) == 2
+    store.clear_all_embeddings()
+    assert not store._conn.execute("SELECT 1 FROM procedure_goals").fetchone()
+    host._rebuild_proc_vector_index()
+    assert host.recall_skill("First request") == []
+
+
+def test_clear_all_erases_request_matches_but_keeps_the_learned_skill(store):
+    request = _direction(1)
+    trigger = _direction(0)
+    skill = store.put_skill(
+        "example",
+        "Trigger",
+        "Steps",
+        embedding=trigger.tobytes(),
+        goal_embeddings=[request.tobytes()],
+    )
+    host = _RecallHost(store, {"Request": request, "Trigger": trigger}.__getitem__)
+    assert host.recall_skill("Request")[0].skill_id == skill
+
+    store.clear_all()
+
+    assert not store._conn.execute("SELECT 1 FROM procedure_goals").fetchone()
+    assert host.recall_skill("Request") == []
+    assert host.recall_skill("Trigger")[0].skill_id == skill
+
+
+def test_metadata_edits_keep_source_vectors_until_the_trigger_changes(store):
+    trigger = _direction(0).tobytes()
+    request = _direction(1).tobytes()
+    skill = store.put_skill(
+        "example",
+        "Trigger",
+        "Steps",
+        embedding=trigger,
+        goal_embeddings=[request],
+    )
+    store.put_skill("example", "Trigger", "Edited", embedding=trigger, skill_id=skill)
+    assert list(store.iter_procedure_goals()) == [{"id": skill, "embedding": request}]
+    store.put_skill(
+        "example",
+        "Different trigger",
+        "Edited",
+        embedding=_direction(0.5).tobytes(),
+        skill_id=skill,
+    )
+    assert list(store.iter_procedure_goals()) == []
+
+
+def test_existing_procedures_still_recall_by_trigger(tmp_path):
+    db = tmp_path / "prior.db"
+    store = MemoryStore(db)
+    try:
+        store.put_skill("old", "Trigger", "Steps", embedding=_direction(1).tobytes())
+        store._conn.executescript(
+            "DROP TRIGGER proc_goals_ad; DROP TRIGGER proc_goals_au; "
+            "DROP TABLE procedure_goals;"
+        )
+    finally:
+        store.close()
+    store = MemoryStore(db)
+    try:
+        host = _RecallHost(store, lambda _: _direction(1))
+        (skill,) = host.recall_skill("Trigger")
+        assert skill.name == "old"
+        assert list(store.iter_procedure_goals()) == []
+    finally:
+        store.close()
+
+
 # ---------------------------------------------------------------------------
 # The watermark — what synthesis has already consumed
 # ---------------------------------------------------------------------------

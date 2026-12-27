@@ -1129,6 +1129,25 @@ TEST_F(ShellSessionTest, CommandsRunInFoldersWithNonAsciiNames) {
     }
 }
 
+TEST_F(ShellSessionTest, ParentEnvironmentChangesDoNotBecomeShellOverrides) {
+    testsupport::EnvGuard parent("GAIA_PARENT_ONLY");
+    for (const auto& shell : sessionShells()) {
+        parent.set("first");
+        ShellSession session("", shell);
+        const bool posix = posixSyntax(shell);
+        ASSERT_EQ(session.run(posix ? "export GAIA_LOCAL_ONLY=1" : "set GAIA_LOCAL_ONLY=1", 30000).exitCode, 0);
+        parent.set("second");
+        ASSERT_EQ(session.run("echo hello", 30000).exitCode, 0);
+        const auto state = session.environment();
+        EXPECT_EQ(state.count("GAIA_PARENT_ONLY"), 0u) << shell;
+        ASSERT_EQ(state.count("GAIA_LOCAL_ONLY"), 1u) << shell;
+        EXPECT_EQ(state.at("GAIA_LOCAL_ONLY"), "1");
+        parent.set("third");
+        const auto echoed = session.run(posix ? "echo $GAIA_PARENT_ONLY" : "echo %GAIA_PARENT_ONLY%", 30000);
+        EXPECT_NE(echoed.stdout_output.find("third"), std::string::npos) << shell;
+    }
+}
+
 // A shell rewrites the environment it inherits (Git Bash turns PATH into its
 // own form). Only what a command changed counts as the session's.
 TEST_F(ShellSessionTest, EnvironmentHoldsOnlyWhatACommandChanged) {
@@ -1268,6 +1287,46 @@ TEST(BashToolsTest, ACommandThatChangesTheShellStillLeavesItsVariables) {
     EXPECT_EQ(after.value("stdout", ""), "[unset]") << after.dump();
 }
 
+TEST(BashToolsTest, EmptyUnittestDiscoveryDoesNotCountAsAPassingSuite) {
+    const fs::path dir = freshDir("gaia-test-discovery");
+    const auto session = BashTools::newSession(dir.string());
+    const auto run = BashTools::bashExecute(session).callback;
+    const auto empty = run({{"command", "echo unittest && echo Ran 0 tests in 0.000s 1>&2"}});
+    const auto collected = run({{"command", "echo unittest && echo Ran 10 tests in 0.001s 1>&2"}});
+    const auto unrelated = run({{"command", "echo Ran 0 tests in 0.000s"}});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    EXPECT_EQ(empty.value("exit_code", -1), 0);
+    EXPECT_NE(empty.value("note", "").find("python -m pytest"), std::string::npos);
+    EXPECT_FALSE(collected.contains("note"));
+    EXPECT_FALSE(unrelated.contains("note"));
+}
+
+TEST(BashToolsTest, ATestImportErrorSuggestsCheckingTheRunnerAndStaysFailed) {
+    const fs::path dir = freshDir("gaia-test-imports");
+    const auto session = BashTools::newSession(dir.string());
+    const auto run = [&session](const std::string& command) {
+        return BashTools::bashExecute(session).callback({{"command", command}});
+    };
+    const std::string fail = BashTools::detectShell().empty() ? " && cmd /c exit 1" : " && false";
+    const std::string error = "echo ModuleNotFoundError: No module named local_package";
+    const std::string collection = "echo ERROR collecting tests/test_cli.py && " + error;
+    const auto failed = run(collection + fail);
+    const auto success = run(collection);
+    const auto unrelated = run(error + fail);
+    const auto loader = run("echo Failed to import test module 1>&2 && " + error + " 1>&2" + fail);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    for (const auto* result : {&failed, &loader}) {
+        EXPECT_EQ(result->value("exit_code", -1), 1) << result->dump();
+        EXPECT_FALSE(result->contains("expected_exit"));
+        EXPECT_NE(result->value("note", "").find("python -m pytest"), std::string::npos) << result->dump();
+    }
+    EXPECT_FALSE(success.contains("note")) << success.dump();
+    EXPECT_FALSE(unrelated.contains("note")) << unrelated.dump();
+}
+
 TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
     const fs::path dir = freshDir("gaia-answer-exit");
     std::ofstream(dir / "notes.txt") << "nothing to see\n";
@@ -1382,7 +1441,7 @@ TEST(BashToolsTest, OutputPastWhatTheToolKeepsIsMarkedAndStillEndsWithItsLastLin
         << out.substr(out.size() > 131400 ? out.size() - 131400 : 0, 400);
     EXPECT_TRUE(endsWith(trimmedEnd(out), kLastLine)) << out.substr(out.size() > 200 ? out.size() - 200 : 0);
     EXPECT_LT(out.size(), 300000u);
-    EXPECT_TRUE(r.value("stderr", "x").empty());
+    EXPECT_TRUE(r.value("stderr", "x").empty()) << r.value("stderr", "").substr(0, 512);
 }
 
 #ifndef _WIN32
@@ -1651,6 +1710,25 @@ TEST(ProcessRunnerTest, OutputReachesTheScopeWhileTheCommandRuns) {
     EXPECT_GE(ticks, 5) << "no ticks while the command was quiet";
     EXPECT_NE(result.stdout_output.find("second"), std::string::npos) << "the result still holds all of it";
 }
+
+#ifndef _WIN32
+TEST(ProcessRunnerTest, OutputObserverReceivesBothPipesThroughTheFinalDrain) {
+    // Each stream exceeds the 4096-byte read buffer. Let the short-lived
+    // child finish while its first piece is being handled.
+    std::string seen;
+    CommandOutputScope scope([&](const std::string& piece) {
+        if (seen.empty() && !piece.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        seen += piece;
+    });
+    const auto result = ProcessRunner::run("printf '%6000s' OUT; printf '%6000s' ERR >&2", 5000);
+    ASSERT_EQ(result.exitCode, 0);
+    ASSERT_EQ(result.stdout_output.size(), 6000u);
+    ASSERT_EQ(result.stderr_output.size(), 6000u);
+    EXPECT_EQ(seen.size(), result.stdout_output.size() + result.stderr_output.size());
+    EXPECT_NE(seen.find("OUT"), std::string::npos);
+    EXPECT_NE(seen.find("ERR"), std::string::npos);
+}
+#endif
 
 TEST(LastOutputLines, ShowsTheEndOfTheOutputAsATerminalWould) {
     EXPECT_EQ(lastOutputLines("a\nb\nc\nd\ne\nf\ng\n", 5), (std::vector<std::string>{"c", "d", "e", "f", "g"}));

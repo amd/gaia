@@ -55,6 +55,9 @@ class _Proxy:
     def __init__(self):
         self.bodies: list = []
 
+    def capabilities(self):
+        return {}
+
     def init(self):
         return 200, {}
 
@@ -610,9 +613,9 @@ def live_flagship(monkeypatch):
     """The real flagship sidecar app on a local port, with a parked web agent."""
     uvicorn = pytest.importorskip("uvicorn")
     pytest.importorskip("gaiapy")
+    from gaia_reference import server as server_mod
+    from gaia_reference import session_registry as sr
     from gaiapy import caller_auth
-    from gaiapy import server as server_mod
-    from gaiapy import session_registry as sr
 
     from gaia.daemon.sidecars.manager import find_free_port
 
@@ -723,8 +726,8 @@ def test_switching_off_mid_turn_stops_the_flagships_next_web_search(
 def test_switching_off_while_a_turn_starts_stops_the_flagships_web_search(
     relayed_db, running_relays, live_flagship, monkeypatch, flip_when
 ):
-    from gaiapy import server as server_mod
-    from gaiapy import session_registry as sr
+    from gaia_reference import server as server_mod
+    from gaia_reference import session_registry as sr
 
     proxy, gate, agents = live_flagship
     session = relayed_db.create_session(agent_type="gaia")

@@ -345,6 +345,28 @@ TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
+TEST_F(GaiacppCli, TraceRespectsExplicitStepLogAndStatsStayOffStdout) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 1100, 900, 20));
+    const fs::path steps = dir_ / "explicit.jsonl";
+    const auto r = run(mock, "", " --trace --show-stats --no-final-check", {{"GAIA_STEP_LOG", steps.string()}});
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(json::parse(r.stdout_output)["result"], "all done");
+    EXPECT_NE(r.stderr_output.find("1000 input tokens, 40 output tokens"), std::string::npos);
+    EXPECT_NE(r.stderr_output.find("1100 input tokens, 20 output tokens"), std::string::npos);
+    EXPECT_EQ(r.stderr_output.find("[LLM messages]"), std::string::npos);
+    EXPECT_FALSE(fs::exists(dir_ / "gaia-home" / "traces"));
+    std::ifstream in(steps);
+    std::string line;
+    ASSERT_TRUE(std::getline(in, line));
+    EXPECT_EQ(json::parse(line)["kind"], "llm");
+    ASSERT_TRUE(std::getline(in, line));
+    const auto tool = json::parse(line);
+    EXPECT_EQ(tool["kind"], "tool");
+    EXPECT_NE(tool.value("args", "").find("note.txt"), std::string::npos);
+}
+
 TEST_F(GaiacppCli, StepLogHasALinePerCallEvenWhenTheTurnFails) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));
@@ -665,6 +687,29 @@ TEST_F(GaiacppCli, AllowedToolsAreTheOnlyOnesOfferedOrRunAndATypoStopsTheRun) {
 }
 
 // An MCP server's tools are covered like the built-ins: only the listed ones are offered or run.
+TEST_F(GaiacppCli, McpToolLimitAppliesAcrossServersAfterLaunchPolicy) {
+    bench::MockMcpToolsServer one({"alpha", "beta"});
+    bench::MockMcpToolsServer two({"gamma"});
+    const fs::path config = dir_ / "mcp.json";
+    std::ofstream(config) << json{{"mcpServers", {{"one", one.config()}, {"two", two.config()}}}}.dump();
+    const auto flags = " --no-final-check --mcp-tool-limit 2 --mcp-config \"" + config.string() + "\"";
+    for (const bool narrow : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        const auto r = run(mock, "", flags + (narrow ? " --allowed-tools \"mcp_one_*\"" : ""));
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        const auto body = mock.receivedBodies().at(0);
+        const auto tools = offeredTools(body);
+        if (narrow) {
+            EXPECT_EQ(tools, (std::set<std::string>{"mcp_one_alpha", "mcp_one_beta"}));
+        } else {
+            EXPECT_FALSE(tools.empty());
+            EXPECT_EQ(tools.count("mcp_one_alpha") + tools.count("mcp_one_beta") + tools.count("mcp_two_gamma"), 0u);
+            EXPECT_NE(r.stderr_output.find("3 tools, over the limit of 2"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppCli, AllowedToolsLeaveOutAnMcpServersOtherTools) {
     bench::MockMcpToolsServer tools({"get_issue", "get_repo", "delete_repo"});
     const fs::path config = dir_ / "mcp.json";
@@ -1135,6 +1180,16 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     EXPECT_EQ(out["caveats_only"], true) << out.dump();
     EXPECT_EQ(out["result"], "Fixed it. All 4 tests pass.\n\nI couldn't confirm all of this:\n\n- No tests were run this turn.");
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
+}
+
+TEST_F(GaiacppCli, DenyGatedStopsEvenAnInFolderEditWithAutoApprovalInTheEnvironment) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"denied.txt","content":"x"})"), 100, 0, 5));
+    const auto r = run(mock, "", " --deny-gated", {{"GAIA_AUTO_APPROVE_TOOLS", "1"}});
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "denied.txt"));
+    EXPECT_EQ(json::parse(r.stdout_output)["error_kind"], "refused") << r.stdout_output;
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 // In a run --accept-edits narrowed nobody can approve a command, so the run stops there, fails
@@ -1672,6 +1727,33 @@ TEST_F(GaiacppCli, ResumeCarriesOnTheConversationTheJsonRecordNamed) {
     EXPECT_FALSE(carriesAnswer(bodies[2], "Yes, 42.")) << bodies[2];
 }
 
+TEST_F(GaiacppCli, ResumeImportsOnlyLegacyConversationTextAndPreservesOriginal) {
+    const auto sessions = dir_ / "gaia-home" / "sessions";
+    fs::create_directories(sessions);
+    const std::string original = R"({"session_id":"legacy","chat_history":[{"role":"user","content":"Name it."},
+        {"role":"assistant","content":"Sea otter."}],"indexed_documents":["private-example.txt"],
+        "path_permissions":["never-granted"],"watched_directories":["not-watched"]})";
+    std::ofstream(sessions / "legacy.json", std::ios::binary) << original;
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("Continuing the chat."), 60, 0, 5));
+    const auto result = run(mock, "", " --resume legacy");
+    ASSERT_EQ(result.exitCode, 0) << result.stderr_output;
+    const auto out = json::parse(result.stdout_output);
+    const auto id = out.value("session_id", "");
+    ASSERT_FALSE(id.empty());
+    EXPECT_NE(id, "legacy");
+    EXPECT_EQ(out.value("resumed_from", ""), "legacy");
+    std::ifstream saved(sessions / "legacy.json", std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(saved), {}), original);
+    ASSERT_TRUE(fs::is_regular_file(sessions / (id + ".json")));
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_TRUE(carriesAnswer(bodies[0], "Sea otter."));
+    for (const std::string& marker : {"private-example.txt", "never-granted", "not-watched"}) {
+        EXPECT_EQ(bodies.front().find(marker), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppCli, ContinueCarriesOnTheLatestSessionOfThisFolderOnly) {
     bench::MockLlmServer mock;
     fs::create_directories(dir_ / "other");
@@ -1684,6 +1766,10 @@ TEST_F(GaiacppCli, ContinueCarriesOnTheLatestSessionOfThisFolderOnly) {
     const gaia::ProcessResult latest = run(mock, "");
     ASSERT_EQ(latest.exitCode, 0) << latest.stderr_output;
     ASSERT_EQ(run(mock, "", other).exitCode, 0);
+    // A copied or synced folder has new file times, which say nothing about the sessions.
+    const std::string latestId = json::parse(latest.stdout_output).value("session_id", "");
+    fs::last_write_time(dir_ / "gaia-home" / "sessions" / (latestId + ".json"),
+                        fs::file_time_type::clock::now() - std::chrono::hours(1));
 
     const gaia::ProcessResult cont = run(mock, "", " --continue");
     ASSERT_EQ(cont.exitCode, 0) << cont.stderr_output;
@@ -1728,7 +1814,7 @@ TEST_F(GaiacppCli, AnUnknownSessionOrAnEmptyFolderIsAnErrorNeverAFreshStart) {
         bin + " --stdio --continue -m mock-model --base-url " + mock.baseUrl(), 30000, (dir_ / "work").string(),
         isolated());
     EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
-    EXPECT_NE(stdio.stderr_output.find("go with -p"), std::string::npos) << stdio.stderr_output;
+    EXPECT_NE(stdio.stderr_output.find("need an interactive run or -p"), std::string::npos) << stdio.stderr_output;
 }
 
 namespace {
@@ -1880,6 +1966,28 @@ TEST_F(GaiacppCli, ASchemaThatCantBeCheckedStopsBeforeTheModelIsAsked) {
         (dir_ / "work").string(), isolated());
     EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
     EXPECT_NE(stdio.stderr_output.find("--json-schema goes with -p"), std::string::npos) << stdio.stderr_output;
+}
+
+TEST_F(GaiacppCli, TheSavedSessionFlagsGoWithStdioAndAListingNeedsItsTranscript) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string rest = " -m mock-model --base-url " + mock.baseUrl();
+    const auto run = [&](const std::string& args) {
+        return gaia::ProcessRunner::run(bin + args + rest, 30000, (dir_ / "work").string(), isolated());
+    };
+    const gaia::ProcessResult print = run(" -p hello --history-file " + (dir_ / "0123456789abcdef.sqlite3").string());
+    EXPECT_EQ(print.exitCode, 2) << print.stderr_output;
+    EXPECT_NE(print.stderr_output.find("--history-file and --session-kind go with --stdio"), std::string::npos)
+        << print.stderr_output;
+    const gaia::ProcessResult bare = run(" --stdio --session-kind chat");
+    EXPECT_EQ(bare.exitCode, 2) << bare.stderr_output;
+    EXPECT_NE(bare.stderr_output.find("--session-kind needs --history-file"), std::string::npos) << bare.stderr_output;
+    // A name a host could not list: said on the wire, where the host reads it.
+    const gaia::ProcessResult named = run(" --stdio --session-kind chat --history-file " + (dir_ / "notes.sqlite3").string());
+    EXPECT_EQ(named.exitCode, 1) << named.stderr_output;
+    EXPECT_NE(named.stdout_output.find("named <id>.sqlite3 with a hex id"), std::string::npos) << named.stdout_output;
+    EXPECT_EQ(mock.requestCount(), 0);
 }
 
 TEST_F(GaiacppCli, ContinueMatchesTheFolderHoweverItIsWrittenAndUsesTheFileName) {
@@ -2863,6 +2971,10 @@ TEST_F(GaiacppCli, SkillsAndModelsHelpExitZeroWithUsage) {
         return gaia::ProcessRunner::run(bin + " " + args, 30000, (dir_ / "work").string(), isolated());
     };
 
+    const auto help = runRaw("serve --help");
+    ASSERT_EQ(help.exitCode, 0) << help.stderr_output;
+    EXPECT_NE(help.stdout_output.find("--mcp denies gated tools without it"), std::string::npos);
+    EXPECT_NE(help.stdout_output.find("serve runs them either way"), std::string::npos);
     for (const char* cmd : {"skills --help", "skills -h", "skills list --help", "skills install --help",
                             "skills remove --help"}) {
         const gaia::ProcessResult r = runRaw(cmd);

@@ -21,6 +21,7 @@ on:
     paths:
       - 'src/gaia/daemon/**'
       - 'src/gaia/eval/sidecar_harness.py'
+      - 'src/gaia/eval/bench/ghstub.py'
       - 'tests/integration/test_distributed_seams.py'
       - 'tests/unit/test_sidecar_harness.py'
       - '.github/workflows/test_distributed_seams.yml'
@@ -38,7 +39,7 @@ on:
       - 'src/gaia/ui/sse_translation.py'
       - 'tests/integration/conftest.py'
       - 'tests/unit/conftest.py'
-      # The harness contract suite: both agents behind the real daemon.
+      # Both saved launcher names reach the same native agent through the daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
@@ -68,6 +69,7 @@ on:
     paths:
       - 'src/gaia/daemon/**'
       - 'src/gaia/eval/sidecar_harness.py'
+      - 'src/gaia/eval/bench/ghstub.py'
       - 'tests/integration/test_distributed_seams.py'
       - 'tests/unit/test_sidecar_harness.py'
       - '.github/workflows/test_distributed_seams.yml'
@@ -85,7 +87,7 @@ on:
       - 'src/gaia/ui/sse_translation.py'
       - 'tests/integration/conftest.py'
       - 'tests/unit/conftest.py'
-      # The harness contract suite: both agents behind the real daemon.
+      # Both saved launcher names reach the same native agent through the daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
@@ -171,8 +173,8 @@ jobs:
       # The seam itself, with nothing faked on GAIA's side: the real daemon
       # starts the real agents, which find GAIA's own model server from ~/.gaia.
       # gaiacpp is the one main's last green build_agents.yml run produced; a
-      # change to native code or its embedded skills is judged on the new
-      # package there, so here it runs the Python agent alone.
+      # change to native code or embedded skills needs the new package, so
+      # both launchers are tested there against that binary.
       - name: Fetch main's gaiacpp
         id: gaiacpp
         env:
@@ -190,7 +192,7 @@ jobs:
           fi
           if grep -Eq '^(cpp|hub/skills)/' <<< "${changed}"; then
             echo "Native code or embedded skills changed. build_agents.yml tests the new package."
-            echo "harnesses=gaiapy" >> "$GITHUB_OUTPUT"
+            echo "tested_by_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           binary="$(python util/fetch_ci_gaiacpp.py --out "$RUNNER_TEMP/gaiacpp")"
@@ -198,9 +200,11 @@ jobs:
           echo "harnesses=gaiapy,gaiacpp" >> "$GITHUB_OUTPUT"
 
       - name: Run harness contract suite
+        if: steps.gaiacpp.outputs.tested_by_build != 'true'
         timeout-minutes: 12
         env:
           GAIA_MEMORY_DISABLED: "1"
+          GAIA_TEST_REQUIRE_GAIACPP: "1"
           GAIA_TEST_GAIACPP: ${{ steps.gaiacpp.outputs.binary }}
           GAIA_TEST_HARNESSES: ${{ steps.gaiacpp.outputs.harnesses }}
         run: |

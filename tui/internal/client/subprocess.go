@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,16 +80,7 @@ func detectLemonadeURL() string {
 // it was not meant for.
 var nativeEnvOwned = []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_LEMONADE_EMBEDDED", "GAIA_BASE_URL", "GAIA_API_KEY"}
 
-// nativeEnv is the environment for gaiacpp: inherited, minus nativeEnvOwned,
-// plus the model server's address and its key when it has one. The Python
-// agent reads GAIA's saved choice and its own server's key by itself; gaiacpp
-// reads only its environment.
-func nativeEnv(ctx context.Context, inherited []string) ([]string, error) {
-	url := lemonade.ResolveBaseURL("")
-	key, err := lemonade.APIKeyFor(ctx, url)
-	if err != nil {
-		return nil, err
-	}
+func withoutModelServerEnv(inherited []string) []string {
 	env := make([]string, 0, len(inherited)+2)
 	for _, kv := range inherited {
 		name, _, _ := strings.Cut(kv, "=")
@@ -101,6 +93,18 @@ func nativeEnv(ctx context.Context, inherited []string) ([]string, error) {
 			env = append(env, kv)
 		}
 	}
+	return env
+}
+
+// nativeEnv is the environment for gaiacpp: inherited, minus nativeEnvOwned,
+// plus the model server's address and its key when it has one.
+func nativeEnv(ctx context.Context, inherited []string) ([]string, error) {
+	url := lemonade.ResolveBaseURL("")
+	key, err := lemonade.APIKeyFor(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	env := withoutModelServerEnv(inherited)
 	env = append(env, "LEMONADE_BASE_URL="+url)
 	if key != "" {
 		env = append(env, "LEMONADE_API_KEY="+key)
@@ -217,9 +221,10 @@ type SubprocessClient struct {
 	// canonical selects the event dialect read off the pipe: the frozen legacy
 	// vocabulary (false) or the canonical one (true).
 	canonical bool
-	// native marks the C++ agent, which has no Claude provider and reads the
+	// native marks the C++ agent, which reads the
 	// model server's address and key from its environment only.
-	native bool
+	native        bool
+	developerMode bool
 	// trace records every event line this client reads, verbatim. Nil means
 	// tracing is off (--trace not passed).
 	trace *event.TraceWriter
@@ -232,7 +237,8 @@ type SubprocessClient struct {
 	started bool
 	// turnDone is closed by the in-flight turn's reader when it exits. nil when
 	// no turn is running.
-	turnDone chan struct{}
+	turnDone   chan struct{}
+	questionID string // live native clarification, guarded by mu
 	// fullAccess is the permission mode the SESSION is in, which is not necessarily
 	// the one the child was launched with. A respawn rebuilds argv from this, so
 	// a `/full-access off` typed before a hard cancel cannot come back on by itself.
@@ -295,7 +301,7 @@ func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	if s.acceptEdits {
 		out = append(out, AcceptEditsFlag)
 	}
-	if s.workspace {
+	if s.workspace && !fullAccess {
 		out = append(out, WorkspaceFlag)
 	}
 	return out
@@ -408,17 +414,22 @@ func (s *SubprocessClient) startLocked() (turnState, error) {
 	}
 	group.prepare(cmd)
 
-	if err := lemonade.ChoiceError(); err != nil {
+	directClaude := s.native && slices.Contains(s.args, UseClaudeFlag)
+	if err := lemonade.ChoiceError(); !directClaude && err != nil {
 		group.close()
 		return turnState{}, err
 	}
-	// Resolve once for the child so provider setup and Python use the same
-	// endpoint.
-	if s.native {
+	// Resolve once so provider setup and the native engine use the same endpoint.
+	if directClaude {
+		cmd.Env = withoutModelServerEnv(os.Environ())
+	} else if s.native {
 		env, err := nativeEnv(context.Background(), os.Environ())
 		if err != nil {
 			group.close()
 			return turnState{}, err
+		}
+		if s.developerMode {
+			env = append(env, "GAIA_DEVELOPER_MODE=1")
 		}
 		cmd.Env = env
 	} else if url := detectLemonadeURL(); url != "" {
@@ -446,6 +457,11 @@ func (s *SubprocessClient) startLocked() (turnState, error) {
 	// 1MB buffer for large tool outputs
 	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024)
 
+	if s.native {
+		if self, err := os.Executable(); err == nil {
+			cmd.Env = withBundledHelpers(cmd.Env, self)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		group.close()
 		return turnState{}, fmt.Errorf("failed to start agent %q: %w", s.path, err)
@@ -553,6 +569,7 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 	go func() {
 		defer close(ch)
 		defer close(st.turnDone)
+		defer s.clearQuestion()
 
 		// Registered last so it runs FIRST: every exit path from this goroutine
 		// — including the early returns mid-loop — must reset the client when the
@@ -603,7 +620,7 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 			var evt interface{}
 			var perr error
 			if s.canonical {
-				evt = event.ParseCanonicalEvent(line)
+				evt = event.ParseCanonicalStdioEvent(line)
 			} else {
 				evt, perr = event.ParseEvent(line)
 			}
@@ -626,6 +643,7 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 				continue
 			}
 
+			s.trackQuestion(evt)
 			if !emit(evt) {
 				return
 			}
@@ -757,7 +775,7 @@ const queryKey = "gaia_query"
 // RespondToolPermission/SetFullAccess do) would sit unread in the OS
 // pipe buffer until some LATER, unrelated Send() call started scanning again —
 // at which point it would be misread as the first event of THAT turn. This is
-// why live model switching (`/model`, gaiapy.stdio.run_model_command) does
+// why live model switching (`/model`) does
 // NOT use this channel despite looking like a natural fit: it needs an actual
 // response (the switched-to model, or why the switch was refused), so it rides
 // the ordinary query channel (Send) like a real turn instead, guaranteeing a
@@ -780,9 +798,53 @@ func (s *SubprocessClient) writeControl(fields map[string]interface{}) error {
 	return nil
 }
 
+func (s *SubprocessClient) clearQuestion() {
+	s.mu.Lock()
+	s.questionID = ""
+	s.mu.Unlock()
+}
+
+func (s *SubprocessClient) trackQuestion(evt interface{}) {
+	switch e := evt.(type) {
+	case event.CanonicalNeedsInputEvent:
+		s.mu.Lock()
+		if s.native && slices.Contains(s.args, "--stdio-questions") && !e.Sensitive {
+			s.questionID = e.RequestID
+		}
+		s.mu.Unlock()
+	case event.CanonicalToolResultEvent:
+		if e.Tool == "request_user_input" {
+			s.clearQuestion()
+		}
+	}
+}
+
+// Respond sends a single answer to the current native question on the original turn.
+func (s *SubprocessClient) Respond(ctx context.Context, requestID, value string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(value) == "" || strings.ContainsRune(value, 0) || len(value) > 8192 {
+		return fmt.Errorf("answer with nonempty text up to 8192 bytes")
+	}
+	s.mu.Lock()
+	if requestID == "" || s.questionID != requestID {
+		s.mu.Unlock()
+		return fmt.Errorf("this question is no longer waiting for an answer")
+	}
+	s.questionID = ""
+	s.mu.Unlock()
+	return s.writeControl(map[string]interface{}{
+		controlKey: "question_answer", "request_id": requestID, "value": value,
+	})
+}
+
 // RespondToolPermission delivers the user's yes/no/always decision to the
 // agent thread parked on the prompt.
 func (s *SubprocessClient) RespondToolPermission(confirmID string, decision PermissionDecision) error {
+	if decision == PermissionAlwaysChanges {
+		return fmt.Errorf("the folder changes grant requires the HTTP sidecar, nothing was sent")
+	}
 	fields := map[string]interface{}{
 		controlKey: "tool_decision",
 		"decision": string(decision),
@@ -993,8 +1055,7 @@ func (s *SubprocessClient) ClaudeAtLaunch() bool {
 // name what actually reached the child, never a second copy of the flag that
 // could disagree. It is what lets the chip say "claude · haiku-4.5" from the
 // first frame instead of a bare "claude" -- the agent's own model-state ping
-// is authoritative, but it is not read until the first turn (see
-// gaiapy.stdio.main), which on a session that opens and waits is never.
+// arrives when the first turn starts. A newly opened chat can sit idle.
 func (s *SubprocessClient) ClaudeModelAtLaunch() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1162,7 +1223,7 @@ func (s *SubprocessClient) SetModelBeforeStart(model string) bool {
 func (s *SubprocessClient) RecordModelSwitch(model string, claude bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.canonical || strings.TrimSpace(model) == "" || (claude && s.native) {
+	if !s.canonical || strings.TrimSpace(model) == "" || (s.native && claude != slices.Contains(s.args, UseClaudeFlag)) {
 		return false
 	}
 	if claude {

@@ -10,11 +10,12 @@ Main entry point for `gaia init` command that:
 2. Downloads required models for the selected profile
 3. Verifies setup is working
 
-The server starts without a context size; the verify step loads each model at
-the profile's min_context_size, which is where that requirement is enforced.
+Verification sizes each chat model for this PC. A model already running on
+the user's own server keeps its window.
 """
 
 import base64
+import functools
 import importlib.util
 import json
 import math
@@ -151,13 +152,9 @@ def hub_unreachable_message(
     )
 
 
-# Hub agent ids `gaia init` installs for its profile. Everything else
-# (sd/vlm/...) owns its own install lifecycle; a generic "install the
-# profile's agent" would hard-fail on agents the hub index doesn't carry.
-#
-# `chat` is NOT here: it is not a catalog agent, so there is nothing for the
-# Hub to install. Its wheel is source-install only (#2240).
-HUB_INSTALL_AGENTS = frozenset({"gaia"})
+# Only the flagship profiles install a chat engine. Profiles for other tools
+# manage their own dependencies.
+NATIVE_INSTALL_AGENTS = frozenset({"gaia"})
 
 # The agent the Agent UI and gaia-cli talk to. Profiles that don't install it
 # say so in their completion message and name `gaia init`, which installs it.
@@ -183,10 +180,7 @@ DEFAULT_INIT_PROFILE = "gaia"
 INIT_PROFILES = {
     "gaia": {
         "description": "The flagship GAIA agent — chat, documents, data, web, memory",
-        # Installs the flagship from the Agent Hub, which publishes it as a
-        # native binary (`gaia-agent`), not a wheel -- so nothing it installs is
-        # importable. `gaia chat` still needs the `gaia-agent-gaia` wheel
-        # separately; the completion message says so.
+        # The CLI, desktop, terminal and Python SDK share gaiacpp.
         "agent": "gaia",
         "models": ["Gemma-4-E4B-it-GGUF", "user.embeddinggemma-300m-GGUF"],
         "approx_size": "~6 GB",
@@ -240,8 +234,7 @@ INIT_PROFILES = {
     },
     "npu": {
         "description": "Ryzen AI NPU acceleration via FLM backend (requires XDNA2 NPU)",
-        # The flagship, from the Agent Hub like the `gaia` profile -- the Agent
-        # UI lists no agent without it (#2972). Only the models differ.
+        # Same native agent as the default profile, with a different model.
         "agent": "gaia",
         # FLM chat model, pulled by name only (no recipe — #1655), and the
         # GPU embedder: the FLM one's search isn't proven. Lemonade holds one
@@ -304,7 +297,7 @@ class SetupStatus:
     #: True but worth saying, e.g. no GAIA agent build exists for this PC; never
     #: a step setup could take.
     warnings: list = field(default_factory=list)
-    #: The hub has no GAIA agent build for this PC, so chat can't run here.
+    #: There is no native GAIA build for this PC, so chat can't run here.
     no_agent_build: bool = False
     #: The server answers but its model list could not be read, so nothing is
     #: known about which models are on disk.
@@ -871,9 +864,8 @@ def check_setup_status(
 ) -> SetupStatus:
     """Check whether `gaia init --profile <profile>` still has work to do.
 
-    Never installs, prompts, or downloads anything; with the profile's GAIA
-    agent missing it reads the hub's agent manifest, to tell "install it" from
-    "no build for this PC", which `gaia init` skips. A stopped GAIA Lemonade
+    Checks the local engine and supported platforms without downloading
+    anything or contacting the Hub. A stopped GAIA Lemonade
     Server is started through the daemon, which every entry point does anyway,
     so a reboot does not read as "needs setup". Checks the SAME real state
     `run()` itself acts on (GAIA's Lemonade Server installed + running,
@@ -1070,28 +1062,30 @@ def check_setup_status(
     no_agent_build = False
     warnings: list = []
     agent_id = profile_config.get("agent")
-    if agent_id in HUB_INSTALL_AGENTS and not _agent_ready_for_check(agent_id):
+    if agent_id in NATIVE_INSTALL_AGENTS and not _agent_ready_for_check(agent_id):
         # Models on the server do not imply the agent.
         command = (
             "gaia init"
             if profile == DEFAULT_INIT_PROFILE
             else f"gaia init --profile {profile}"
         )
-        no_build, unknown = _agent_build_missing(agent_id)
-        if no_build:
-            from gaia.hub.compatibility import current_platform_key
+        from gaia.daemon.sidecars import gaiacpp_fetch
+        from gaia.daemon.sidecars.errors import PlatformError
 
+        try:
+            gaiacpp_fetch.asset_name()
+        except PlatformError as exc:
+            # Other features remain usable on a PC with no published build.
             no_agent_build = True
-            # init finishes without it here, so setup has nothing left to do.
+            from gaia.daemon.sidecars import platform as plat
+
             warnings.append(
-                f"No GAIA agent build for this PC ({current_platform_key()}) yet, "
-                f"so chat isn't available here. Run `{command}` again once one "
-                f"is published. ({no_build})"
+                f"No GAIA agent build for this PC ({plat.current_platform_key()}), "
+                f"so chat isn't available here. {exc}"
             )
         else:
             agent_missing = True
-            reason = f"The GAIA agent is not installed -- run: {command}"
-            reasons.append(f"{reason}. {unknown}" if unknown else reason)
+            reasons.append(f"The GAIA agent is not installed -- run: {command}")
 
     if reasons:
         # Sizes let a caller say what the download will cost before it starts;
@@ -1133,58 +1127,17 @@ def check_setup_status(
     )
 
 
+def _native_agent_ready() -> bool:
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    return gaiacpp_fetch.ready_version() is not None
+
+
 def _agent_ready_for_check(agent_id: str) -> bool:
-    """Whether the readiness check counts *agent_id* as installed.
-
-    The hub sentinel `gaia init` writes, or for the flagship an installer's
-    copy that verifies against its install record -- the lookup the daemon
-    starts it from. Never touches the network.
-    """
-    if InitCommand._is_hub_agent_available(agent_id):
-        return True
+    """A Python launcher alone cannot answer a flagship chat."""
     if agent_id != FLAGSHIP_AGENT_ID:
-        return False
-    from gaia.daemon.sidecars import fetch as sidecar_fetch
-    from gaia.daemon.sidecars.errors import IntegrityError
-
-    try:
-        return sidecar_fetch.installer_verified_binary(agent_id) is not None
-    except IntegrityError as e:
-        log.warning("Not counting the installed GAIA agent: %s", e)
-        return False
-
-
-def _agent_build_missing(agent_id: str) -> Tuple[Optional[str], Optional[str]]:
-    """``(no_build, unknown)``: why `gaia init` would skip *agent_id* here for
-    lack of a build, or why that could not be told.
-
-    Not knowing is not "no build": the caller reports the agent missing, with
-    *unknown* saying what to check.
-    """
-    import requests
-
-    from gaia.hub import catalog as hub_catalog
-    from gaia.hub import installer as hub_installer
-
-    try:
-        return hub_installer.no_build_reason(agent_id), None
-    except (
-        hub_catalog.CatalogError,
-        requests.RequestException,
-        # A 200 that isn't JSON (a captive portal), or a file:// hub that
-        # isn't there.
-        ValueError,
-        OSError,
-    ) as e:
-        hub_url = hub_catalog.get_hub_base_url()
-        log.warning("Could not read %s for the '%s' agent: %s", hub_url, agent_id, e)
-        return None, (
-            f"Could not read {hub_url} to check for a build for this PC ({e}); "
-            "check your network or GAIA_HUB_URL."
-        )
-    except hub_installer.InstallError as e:
-        log.warning("Could not tell whether '%s' has a build here: %s", agent_id, e)
-        return None, str(e)
+        return InitCommand._is_hub_agent_available(agent_id)
+    return _native_agent_ready()
 
 
 def remaining_download_gb(full_gb, on_disk_bytes) -> Optional[float]:
@@ -1348,6 +1301,11 @@ class ServerCrashed(CheckTimedOut):
 
 class WrongAnswer(str):
     """The model loaded but its answer was empty or wrong: not a damaged file."""
+
+
+# Match gaiacpp's kSmallestSharedWindow (cpp/agents/gaiacpp/gaia_setup.h).
+# A saved "Use mine" server will not be resized at the first chat turn.
+_SMALLEST_SHARED_WINDOW = 8192
 
 
 class WindowTooSmall(str):
@@ -1925,9 +1883,9 @@ class InitCommand:
         # verification (only for LLM models with a min context size); its
         # absence means verification was not attempted for that model.
         self._ctx_warning = None
-        # Set when the hub has no build of the profile's agent for this machine:
+        # Set when the release has no native build for this machine:
         # setup is otherwise done, and nothing the user runs can change that.
-        self._no_hub_build_for_machine = False
+        self._no_agent_build_for_machine = False
         # Set when a runtime step failed and the agent installs on the way out.
         self._runtime_failed = False
         # Set when a --skip-chat-model setup went on without the backend or embedder.
@@ -2245,7 +2203,7 @@ class InitCommand:
         # hardcoded profile-name literal, so it never touches profiles for
         # agents outside the catalog (chat/sd/vlm/...), each of which
         # has its own, separately-owned install lifecycle.
-        has_hub_agent_check = profile_config.get("agent") in HUB_INSTALL_AGENTS
+        installs_agent = profile_config.get("agent") in NATIVE_INSTALL_AGENTS
 
         _webui_src = Path(__file__).resolve().parent.parent / "apps" / "webui" / "src"
         _is_dev_install = _webui_src.is_dir()
@@ -2261,7 +2219,7 @@ class InitCommand:
             total_steps += 1
         if has_pip_extras:
             total_steps += 1
-        if has_hub_agent_check:
+        if installs_agent:
             total_steps += 1
         if _runs_webui_build:
             total_steps += 1
@@ -2269,12 +2227,12 @@ class InitCommand:
         try:
             step_num = 1
             if not self._choose_lemonade():
-                return self._fail_before_agent(has_hub_agent_check)
+                return self._fail_before_agent(installs_agent)
             self._print_step(step_num, total_steps, "Starting Lemonade Server...")
             self._component("server", "active")
             if not self._ensure_lemonade_ready():
                 self._component("server", "failed")
-                return self._fail_before_agent(has_hub_agent_check)
+                return self._fail_before_agent(installs_agent)
             self._component("server", "done")
             if self._choose_model is not None:
                 refused = self._choose_model()
@@ -2289,7 +2247,7 @@ class InitCommand:
                 self._print("")
                 self._print_step(step_num, total_steps, "Detecting NPU hardware...")
                 if not self._check_device_available():
-                    return self._fail_before_agent(has_hub_agent_check)
+                    return self._fail_before_agent(installs_agent)
 
             # NPU-specific: Install backend
             if has_backend_install:
@@ -2302,7 +2260,7 @@ class InitCommand:
                     f"Installing {backend_spec} backend...",
                 )
                 if not self._install_backend():
-                    return self._fail_before_agent(has_hub_agent_check)
+                    return self._fail_before_agent(installs_agent)
                 if self.profile == "npu":
                     self._offer_memlock_fix_for_npu_profile()
 
@@ -2325,7 +2283,7 @@ class InitCommand:
                 else:
                     self._component("backend", "failed")
                     if not self.skip_chat_model:
-                        return self._fail_before_agent(has_hub_agent_check)
+                        return self._fail_before_agent(installs_agent)
                     self._continue_without_local_models("the llama.cpp backend")
 
             # Step 3+: Download models (unless skipped)
@@ -2345,7 +2303,7 @@ class InitCommand:
                     # A refused --force-models is a wrong command, not a download
                     # that failed, so it still stops the run.
                     if not self.skip_chat_model or self._force_models_refused():
-                        return self._fail_before_agent(has_hub_agent_check)
+                        return self._fail_before_agent(installs_agent)
                     self._continue_without_local_models("the embedding model")
 
             # Install pip extras (after models, before verify)
@@ -2358,20 +2316,12 @@ class InitCommand:
                 self._component("packages", "active")
                 if not self._install_pip_extras():
                     self._component("packages", "failed")
-                    return self._fail_before_agent(has_hub_agent_check)
+                    return self._fail_before_agent(installs_agent)
                 self._component("packages", "done")
 
-            # Ensure the profile's hub agent (chat's standalone wheel) is
-            # installed (#2358). Independent of the pip-extras step above:
-            # the hub install targets the isolated
-            # ~/.gaia/agents/chat/site-packages dir, while [rag] extras
-            # target the ACTIVE interpreter — one must not replace or block
-            # the other. A genuine failure here is allowed to propagate into this
-            # method's own top-level `except Exception` below, which already
-            # converts it into an actionable non-zero exit — silently
-            # continuing would just recreate the "chat isn't installed"
-            # state this issue exists to close.
-            if has_hub_agent_check:
+            # The chat engine is independent of the active Python environment.
+            # Both the CLI and the desktop show its own failure on this row.
+            if installs_agent:
                 step_num += 1
                 self._print("")
                 self._print_step(
@@ -2381,7 +2331,7 @@ class InitCommand:
                 )
                 self._component("agent", "active")
                 try:
-                    self._ensure_hub_agent_installed()
+                    self._ensure_profile_agent()
                 except Exception as exc:  # re-raised; the row first learns its kind
                     self._component("agent", "failed", kind=_failure_kind(exc))
                     raise
@@ -2499,24 +2449,17 @@ class InitCommand:
         install failure here is reported as a second error, after the first.
         """
         if installs_agent and not self.server_only:
-            from gaia.hub.installer import InstallError
-
-            agent_id = INIT_PROFILES[self.profile]["agent"]
             self._runtime_failed = True
             self._print("")
             self._print(
-                f"   Setup did not finish; installing the '{agent_id}' agent anyway..."
+                "   Setup did not finish; installing the 'gaia' agent anyway..."
             )
-            try:
-                self._ensure_hub_agent_installed()
-            except InstallError as e:
+            self._ensure_profile_agent()
+            if self._native_problem:
                 self._print_error(
-                    f"The '{agent_id}' agent did not install either: {e}. Fix the "
-                    f"failure above, then run `{self._flagship_install_command()}` "
-                    "again."
+                    f"The GAIA agent did not install either: {self._native_problem}"
                 )
             else:
-                # The agent's success line must not read as the run's outcome.
                 self._print_error(
                     "Setup did not finish: fix the problem above, then run "
                     f"`{self._rerun_command()}` again."
@@ -3783,13 +3726,16 @@ class InitCommand:
             "picks for this PC."
         )
 
-    def _test_model_inference(self, client, model_id: str) -> tuple:
+    def _test_model_inference(
+        self, client, model_id: str, *, original_ctx: Optional[int] = None
+    ) -> tuple:
         """
         Test a model with a small inference request.
 
         Args:
             client: LemonadeClient instance
             model_id: Model ID to test
+            original_ctx: The owner's loaded ctx_size before testing other models.
 
         Returns:
             Tuple of (success: bool, error_message: str or None). A load refused
@@ -3818,22 +3764,24 @@ class InitCommand:
             if is_llm and min_ctx:
                 from gaia.llm.lemonade_client import (
                     PIN_UNLOAD_SETTLE_DEADLINE_S,
+                    is_cloud_model_entry,
                     resolve_ctx_size,
+                )
+                from gaia.llm.model_server_info import (
+                    entry_ctx_size,
+                    entry_request_window,
                 )
 
                 min_ctx = resolve_ctx_size(
                     model=model_id, device="npu" if self.profile == "npu" else "gpu"
                 )
-                # A user's own server keeps its models and saved options; one
-                # saved with "Use mine" is never unloaded either.
-                users_server = bool(self._lemonade_base_url)
-                # Unload just this model so its recipe_options are saved; the
-                # embedder stays loaded instead of being reloaded after it.
-                # Wait until it is gone, or the load's free-memory check would
-                # count its memory as neither free nor its own.
-                if not self._uses_saved_server() and client.check_model_loaded(
-                    model_id
-                ):
+                requested_ctx = original_ctx or min_ctx
+                already_loaded = client.check_model_loaded(model_id)
+                # Even /load without /unload can replace the owner's window.
+                users_server = self._uses_saved_server()
+                keep_window = already_loaded and users_server
+                if already_loaded and not keep_window:
+                    # The next load's memory check needs the old one to be gone.
                     client.unload_model(model_id)
                     client._wait_model_state(
                         model_id,
@@ -3841,57 +3789,75 @@ class InitCommand:
                         deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S,
                     )
 
-                client.load_model(
-                    model_id,
-                    auto_download=False,
-                    prompt=False,
-                    ctx_size=min_ctx,
-                    save_options=not users_server,
-                )
+                if not keep_window:
+                    client.load_model(
+                        model_id,
+                        auto_download=False,
+                        prompt=False,
+                        ctx_size=requested_ctx,
+                        save_options=not self._lemonade_base_url,
+                    )
 
                 # Read the window back from the loaded entry; /models holds the
                 # saved options, which a user's own server leaves unchanged.
                 try:
-                    from gaia.llm.lemonade_client import loaded_ctx_size
-
                     loaded = client.health_check().get("all_models_loaded") or []
-                    if not any(
-                        model_choice.ids_match(m.get("model_name"), model_id)
-                        for m in loaded
-                        if isinstance(m, dict)
-                    ):
+                    entry = next(
+                        (
+                            m
+                            for m in loaded
+                            if isinstance(m, dict)
+                            and not is_cloud_model_entry(m)
+                            and model_choice.ids_match(
+                                m.get("model_name") or m.get("id"), model_id
+                            )
+                        ),
+                        None,
+                    )
+                    if entry is None:
                         return (
                             False,
-                            f"Lemonade accepted the load of {model_id}, but its "
-                            f"/health does not list it as loaded, so its context "
-                            f"window is unknown",
+                            f"Lemonade's /health does not list {model_id} as "
+                            "loaded, so its context window is unknown",
                         )
 
-                    actual_ctx = loaded_ctx_size(loaded, model_id)
-
-                    if actual_ctx and actual_ctx >= min_ctx:
-                        # Success - context verified
-                        # Store for success message, and flag if larger than expected
-                        self._ctx_verified = actual_ctx
-                        if actual_ctx > min_ctx:
-                            self._ctx_warning = (
-                                f"(configured: {actual_ctx}, required: {min_ctx})"
-                            )
-                    elif actual_ctx:
-                        # Context was set but is too small
+                    # /load takes total context. A parallel server may give a
+                    # single chat only part of that window.
+                    actual_ctx = entry_ctx_size(entry)
+                    window = entry_request_window(entry) if users_server else actual_ctx
+                    if users_server and window and window < _SMALLEST_SHARED_WINDOW:
                         return (
                             False,
                             WindowTooSmall(
-                                f"Context {actual_ctx} < {min_ctx} required"
+                                f"Your server gives this model {window} tokens per request. "
+                                "Reload it on your Lemonade server with at least "
+                                f"{_SMALLEST_SHARED_WINDOW} tokens per request, then run setup again."
                             ),
                         )
+                    if actual_ctx and not keep_window and actual_ctx < requested_ctx:
+                        return (
+                            False,
+                            WindowTooSmall(
+                                f"Context {actual_ctx} < {requested_ctx} required"
+                            ),
+                        )
+                    if window:
+                        self._ctx_verified = window
+                        if window < min_ctx:
+                            self._ctx_warning = (
+                                f"(your server has a {window}-token window per request. "
+                                "Raise ctx_size there if long chats don't fit.)"
+                            )
+                        elif window > min_ctx:
+                            self._ctx_warning = (
+                                f"(configured: {window}, required: {min_ctx})"
+                            )
                     else:
                         # Inference still runs, so warn rather than fail.
                         log.warning(
-                            "Lemonade did not report ctx_size for %s after loading "
-                            "it with ctx_size=%s; context is unverified",
+                            "Lemonade did not report ctx_size for %s. "
+                            "The context window is unverified.",
                             model_id,
-                            min_ctx,
                         )
                         self._ctx_verified = None
                 except Exception as e:
@@ -4176,7 +4142,7 @@ class InitCommand:
             True if verification passes, False on failure
         """
         try:
-            from gaia.llm.lemonade_client import LemonadeClient
+            from gaia.llm.lemonade_client import LemonadeClient, loaded_ctx_size
 
             client = LemonadeClient(verbose=self.verbose)
 
@@ -4199,11 +4165,16 @@ class InitCommand:
             # Ensure proper context size for this profile
             profile_config = INIT_PROFILES[self.profile]
             min_ctx = profile_config.get("min_context_size")
-            # Loading an undownloaded model makes Lemonade pull it, unannounced.
+            users_server = self._uses_saved_server()
+            # Testing Gemma can evict the chat model on a single-slot server.
+            # Keep the owner's original load size even if it has to come back.
+            original_models = health.get("all_models_loaded") if users_server else None
+            # Respect --skip-models: a load can make Lemonade download a missing model.
             if (
                 min_ctx
                 and not self.skip_chat_model
                 and not self.skip_models
+                and not users_server
                 and not model_choice.is_skipped(
                     self._chat_model(client), self._skip_list()
                 )
@@ -4315,13 +4286,34 @@ class InitCommand:
             chat_id = None if self.skip_chat_model else self._chat_model(client)
 
             try:
-                for model_id in model_ids:
-                    job = self._test_job(model_id, chat_id)
+                checks = [(model_id, False) for model_id in model_ids]
+                vision = self._vision_test_model(client)
+                if vision:
+                    checks.append((vision, True))
+                if users_server and chat_id:
+                    # Leave chat in the last slot. A separate image model could
+                    # otherwise evict it, losing the window we just verified.
+                    checks.sort(
+                        key=lambda check: model_choice.ids_match(check[0], chat_id)
+                    )
+
+                for model_id, image_test in checks:
+                    if image_test and any(
+                        model_choice.ids_match(m, model_id) for m, _ in models_failed
+                    ):
+                        # Don't overwrite a failed load with the image test.
+                        continue
+                    job = (
+                        model_choice.ROLE_VISION
+                        if image_test
+                        else self._test_job(model_id, chat_id)
+                    )
                     # Check if model is available first
                     if not client.check_model_available(model_id):
-                        self.console.print(
-                            f"   [yellow]⏭️[/yellow]  [cyan]{model_id}[/cyan] [dim]- not downloaded[/dim]"
-                        )
+                        if not image_test:
+                            self.console.print(
+                                f"   [yellow]⏭️[/yellow]  [cyan]{model_id}[/cyan] [dim]- not downloaded[/dim]"
+                            )
                         self._emit_test(job, model_id, "skipped")
                         continue
 
@@ -4335,15 +4327,29 @@ class InitCommand:
                     self._ctx_warning = None
 
                     # Test the model
+                    if image_test:
+                        vision_tested = True
+                        test = self._test_vision
+                    else:
+                        test = self._test_model_inference
+                        original_ctx = loaded_ctx_size(original_models, model_id)
+                        if original_ctx:
+                            test = functools.partial(test, original_ctx=original_ctx)
                     success, error = self._run_test(
                         job,
                         model_id,
                         self._test_alone_when_short,
-                        self._test_model_inference,
+                        test,
                         client,
                         model_id,
                     )
-                    if success:
+                    if success and image_test:
+                        self.console.print(
+                            f"   [green]✓[/green]  [cyan]{model_id}[/cyan] "
+                            "[dim]- reads images[/dim]"
+                        )
+                        models_passed += 1
+                    elif success:
                         # Show context only when verification was attempted
                         # (LLM models with a min_ctx requirement).
                         ctx_msg = ""
@@ -4352,7 +4358,7 @@ class InitCommand:
                                 # Context successfully verified
                                 ctx_msg = f" [dim](ctx: {self._ctx_verified})[/dim]"
 
-                                # Warn if context is larger than required
+                                # Explain any difference from the requested size.
                                 if self._ctx_warning:
                                     ctx_msg = f" [yellow]{self._ctx_warning}[/yellow]"
                                     self._ctx_warning = None
@@ -4370,44 +4376,14 @@ class InitCommand:
                             f"   [red]❌[/red] [cyan]{model_id}[/cyan] [dim]- {error}[/dim]"
                         )
                         # An optional extra failing is reported, but chat still works.
-                        if model_choice.optional_role(model_id):
+                        if not image_test and model_choice.optional_role(model_id):
                             extras_failed.append((model_id, error))
                         else:
                             models_failed.append((model_id, error))
-
-                vision = self._vision_test_model(client)
-                # A vision-only model already failed its load test on this row.
-                load_failed = vision and any(
-                    model_choice.ids_match(m, vision) for m, _ in models_failed
-                )
-                if load_failed:
-                    pass
-                elif vision and client.check_model_available(vision):
-                    success, error = self._run_test(
-                        model_choice.ROLE_VISION,
-                        vision,
-                        self._test_alone_when_short,
-                        self._test_vision,
-                        client,
-                        vision,
-                    )
-                    vision_tested = True
-                    if success:
-                        self.console.print(
-                            f"   [green]✓[/green]  [cyan]{vision}[/cyan] "
-                            "[dim]- reads images[/dim]"
-                        )
-                        models_passed += 1
-                    else:
-                        self.console.print(
-                            f"   [red]❌[/red] [cyan]{vision}[/cyan] [dim]- {error}[/dim]"
-                        )
-                        models_failed.append((vision, error))
-                        # It loaded and answered; it's the image test that failed.
-                        if not isinstance(error, (MemoryShortfall, CheckTimedOut)):
-                            vision_failed = (vision, error)
-                elif vision:
-                    self._emit_test(model_choice.ROLE_VISION, vision, "skipped")
+                        if image_test and not isinstance(
+                            error, (MemoryShortfall, CheckTimedOut)
+                        ):
+                            vision_failed = (model_id, error)
 
             except KeyboardInterrupt:
                 self.console.print()
@@ -4427,7 +4403,9 @@ class InitCommand:
             broken = [
                 (m, e)
                 for m, e in models_failed
-                if not isinstance(e, (MemoryShortfall, CheckTimedOut, ServerRefused))
+                if not isinstance(
+                    e, (MemoryShortfall, CheckTimedOut, ServerRefused, WindowTooSmall)
+                )
                 and (m, e) != vision_failed
             ]
             if models_failed:
@@ -4588,7 +4566,8 @@ class InitCommand:
                 )
                 return False
 
-            return True
+            # WindowTooSmall already explains how to reload on the model's row.
+            return not models_failed
 
         except Exception as e:
             self._print_error(f"Verification failed: {e}")
@@ -4596,20 +4575,10 @@ class InitCommand:
 
     @staticmethod
     def _is_hub_agent_available(agent_id: str) -> bool:
-        """Whether this profile's hub agent is already present.
+        """Whether the optional launcher is managed by the Hub.
 
-        Two probes, because an agent ships in two artifact shapes and only one
-        of them is importable. A wheel agent (``chat``) is there when
-        ``gaia_agent_<id>`` imports -- the naming convention
-        ``install_hints._AGENT_SOURCE_SUBDIRS`` and every ``gaia-agent-*``
-        wheel share, with the flagship's ``gaiapy`` spelling read from
-        ``_AGENT_IMPORT_NAMES``. The flagship itself publishes a native
-        BINARY, which no import can ever see, so its install sentinel under
-        ``~/.gaia/agents`` is the only evidence it is there. Probing the
-        module alone would re-download it from the hub on every run and
-        report a finished setup as "incomplete". The flagship counts only as
-        its binary: the apps run it that way, so an importable package from a
-        checkout must not stand in for it.
+        Only a real Hub install has a sentinel to update. The Python SDK or
+        an importable source checkout is independent of this installation.
         """
         module = _AGENT_IMPORT_NAMES.get(agent_id, f"gaia_agent_{agent_id}")
         if (
@@ -4653,8 +4622,10 @@ class InitCommand:
         installs the flagship when it is missing: the Agent UI and gaia-cli list
         no agent without it (#2972).
         """
-        if self._is_hub_agent_available(FLAGSHIP_AGENT_ID):
+        if self._native_problem:
             return self._native_problem
+        if _native_agent_ready():
+            return None
         if self._profile_installs_flagship():
             return (
                 "GAIA agent not installed yet -- run: "
@@ -4666,33 +4637,58 @@ class InitCommand:
             "(no --profile)"
         )
 
-    def _ensure_hub_agent_installed(self) -> None:
-        """Install this profile's hub agent, then gaiacpp when it is the GAIA agent."""
-        self._ensure_hub_agent_package()
+    def _ensure_profile_agent(self) -> None:
+        """Only the native engine is required to run flagship chat."""
         if self._profile_installs_flagship():
             self._ensure_native_flagship()
 
     def _ensure_native_flagship(self) -> None:
         """Download gaiacpp when it is the GAIA agent and missing or from another release.
 
-        It is the agent when ``flagship_agent`` says so, or when nothing was
-        chosen on a PC a release builds it for. A saved ``gaiapy`` is left
-        alone. A failed download never switches the agent: it is reported, and
-        setup ends incomplete unless a working older copy stays.
+        A failed download leaves setup incomplete unless a working copy stays.
         """
         from gaia.daemon.sidecars import fetch, gaiacpp_fetch
         from gaia.daemon.sidecars.errors import (
-            KIND_CUSTOM_BUILD,
-            KIND_NO_RELEASE,
+            IntegrityError,
+            PlatformError,
             SidecarError,
         )
 
         self._native_problem = None
-        if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
-            if self._custom_build_defaulted_to_gaiapy():
-                self._print("   No gaiacpp for this custom build. Using Full-featured.")
-            return
-        installed = fetch.native_flagship()
+        self._no_agent_build_for_machine = False
+        try:
+            installed = fetch.verified_native_flagship()
+            if installed is not None:
+                gaiacpp_fetch.installed_version(installed)
+        except (IntegrityError, PlatformError, OSError) as exc:
+            installed = fetch.native_flagship()
+            if (
+                installed is not None
+                and installed != gaiacpp_fetch.install_target()
+                and (
+                    installed in fetch.checkout_native_flagships()
+                    or gaiacpp_fetch.is_own_build(installed)
+                )
+            ):
+                self._agent_kept = False
+                self._agent_problem = self._native_problem = (
+                    f"Could not verify the local gaiacpp at {installed}: {exc}. "
+                    "Rebuild it or set GAIA_GAIACPP_PATH to a working build."
+                )
+                self._print_error(self._native_problem)
+                return
+            # A corrupt download must never be described as a working installation,
+            # even if its version record is current or the repair fails.
+            self._print_warning(f"Repairing the installed gaiacpp: {exc}")
+            installed = None
+        if installed is None:
+            try:
+                gaiacpp_fetch.asset_name()
+            except PlatformError as exc:
+                self._no_agent_build_for_machine = True
+                self._native_problem = str(exc)
+                self._print_warning(self._native_problem)
+                return
         if installed is not None and not gaiacpp_fetch.update_available(installed):
             if installed in fetch.checkout_native_flagships():
                 self._print_success(
@@ -4721,16 +4717,13 @@ class InitCommand:
             kind = _failure_kind(e)
             if kind == "transient":
                 remedy = f"Run `{self._flagship_install_command()}` again."
-            elif kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
-                # The reason already says to use the Full-featured agent.
-                remedy = "To switch: gaia config set flagship_agent gaiapy"
+            elif "GAIA_GAIACPP_PATH" in str(e):
+                remedy = ""
             else:
-                remedy = (
-                    "Use the Full-featured agent: gaia config set flagship_agent gaiapy"
-                )
+                remedy = "Build gaiacpp from cpp/ and set GAIA_GAIACPP_PATH."
             self._native_problem = (
                 f"gaiacpp could not be downloaded: {str(e).rstrip('.')}. {remedy}"
-            )
+            ).rstrip()
             self._agent_problem = self._native_problem
             self._agent_problem_kind = kind
             self._agent_kept = False
@@ -4738,48 +4731,18 @@ class InitCommand:
             return
         self._print_success(f"Installed gaiacpp at {target}")
 
-    @staticmethod
-    def _custom_build_defaulted_to_gaiapy() -> bool:
-        """True when nobody chose an agent and GAIA from source has no gaiacpp to run."""
-        from gaia.config import GaiaConfig
-        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-        from gaia.daemon.sidecars import platform as plat
-        from gaia.harnesses import NATIVE_DEFAULT_PLATFORMS
-
-        return (
-            not GaiaConfig.load().flagship_agent
-            and plat.current_platform_key() in NATIVE_DEFAULT_PLATFORMS
-            and gaiacpp_fetch.runs_from_source()
-            and fetch.native_flagship() is None
-        )
-
     def _ensure_hub_agent_package(self) -> None:
-        """Install this profile's hub agent from the Agent Hub catalog if it
-        isn't already available.
+        """Refresh the compatibility launcher for an existing managed install.
 
-        Scoped by ``run()``'s ``has_hub_agent_check`` (profiles whose declared
-        ``"agent"`` is in ``HUB_INSTALL_AGENTS``).
-
-        * Catalog unreachable, or the agent not listed in it: prints an error
-          naming the hub URL, the cause and the retry command, and returns.
-          The rest of setup still runs so the model downloads are not wasted,
-          but the agent stays missing, so ``_print_completion()`` reports the
-          setup incomplete and ``run()`` exits non-zero.
-        * Published but the install itself genuinely fails: the exception
-          propagates into ``run()``'s top-level handler and exits non-zero.
-        * No build for this machine: a warning, and setup still succeeds --
-          see ``_no_hub_build_for_machine``.
+        New profiles need only gaiacpp. Keep the release-candidate and final
+        launcher verification rules when updating an older installation.
         """
-        agent_id = INIT_PROFILES[self.profile]["agent"]
-
-        # A release candidate's flagship comes from its own pre-release. A
-        # broken pre-release raises here: init must not finish "successfully"
-        # with an agent that predates the candidate.
         import requests
 
         from gaia.hub import catalog as hub_catalog
         from gaia.hub import prerelease
 
+        agent_id = FLAGSHIP_AGENT_ID
         try:
             rc_source = prerelease.flagship_source(
                 agent_id, fetcher=hub_catalog.fetch_bytes
@@ -4864,7 +4827,7 @@ class InitCommand:
             # Deliberately narrow. Every OTHER InstallError still propagates
             # into run()'s handler and exits non-zero (#2358): an install that
             # was attempted and failed must stay loud.
-            self._no_hub_build_for_machine = True
+            self._no_agent_build_for_machine = True
             self._print_warning(
                 f"The '{agent_id}' agent has no build for this machine: {exc}"
             )
@@ -4899,22 +4862,35 @@ class InitCommand:
     def refresh_agent(self) -> int:
         """Bring the flagship up to this release, with no Lemonade or model step.
 
-        The desktop app runs this after an update. Returns 1 with the cause as
-        the last line of stderr when the agent could not be checked or replaced,
-        and :data:`AGENT_KEPT_EXIT` when the hub couldn't be reached and the
-        installed agent stays, or gaiacpp could not be downloaded, so the app
-        can carry on and try again later.
+        The desktop app runs this after an update. A retryable failure is
+        reported on stderr and leaves Settings available. Only an existing
+        managed compatibility launcher is refreshed alongside the engine.
         """
+        from gaia.hub import installer as hub_installer
+
         try:
-            self._ensure_hub_agent_installed()
-        except Exception as e:  # noqa: BLE001 - reported below, exits non-zero
-            self._agent_problem = str(e)
-            self._agent_kept = False
+            self._ensure_profile_agent()
+        except Exception as exc:  # noqa: BLE001 - report a fatal refresh failure
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if self._agent_problem or self._native_problem:
+            print(
+                f"Error: {self._native_problem or self._agent_problem}", file=sys.stderr
+            )
+            return AGENT_KEPT_EXIT if self._agent_kept or self._native_problem else 1
+
+        # Optional launcher failures must not block a verified native engine.
+        try:
+            if hub_installer.read_sentinel(FLAGSHIP_AGENT_ID) is not None:
+                self._ensure_hub_agent_package()
+        except Exception as exc:  # noqa: BLE001 - report the cause and retry later
+            self._agent_problem = str(exc) or type(exc).__name__
         if self._agent_problem:
-            print(f"Error: {self._agent_problem}", file=sys.stderr)
-            # A missing gaiacpp still lets the app open, where Settings can pick Full-featured.
-            kept = self._agent_kept or self._native_problem is not None
-            return AGENT_KEPT_EXIT if kept else 1
+            print(
+                f"Warning: Could not update the compatibility launcher: {self._agent_problem}",
+                file=sys.stderr,
+            )
+            return AGENT_KEPT_EXIT
         return 0
 
     def _installed_agent_is_stale(self, agent_id: str, installed) -> bool:
@@ -4984,7 +4960,7 @@ class InitCommand:
             hub_installer.CompatibilityError,
         ) as exc:
             if installed is None:
-                self._no_hub_build_for_machine = True
+                self._no_agent_build_for_machine = True
             self._print_warning(
                 f"Release candidate {rc_source.tag} has no '{agent_id}' agent build "
                 f"for this machine: {exc}"
@@ -5026,8 +5002,7 @@ class InitCommand:
         Returns False when the headline says setup is incomplete, which
         ``run()`` turns into a non-zero exit.
         """
-        # The flagship is a downloaded BINARY, so the remedy is `gaia init`,
-        # never a pip install from a git checkout.
+        # The native agent comes from the matching core release.
         agent_note = self._agent_install_note()
         tui_command = self._tui_command()
         has_tui = tui_command is not None
@@ -5038,7 +5013,7 @@ class InitCommand:
         agent_missing = agent_note is not None
         # Incomplete only when init was meant to install the agent and could have.
         setup_incomplete = (
-            agent_missing and installs_flagship and not self._no_hub_build_for_machine
+            agent_missing and installs_flagship and not self._no_agent_build_for_machine
         )
         if setup_incomplete:
             headline = "GAIA initialization incomplete - see below"

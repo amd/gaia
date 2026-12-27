@@ -154,6 +154,7 @@ def lemonade(monkeypatch, tmp_path):
     """Point init and the setup plan at a :class:`FakeLemonade`."""
     # These tests exercise model selection; keep the independent flagship
     # installation prerequisite satisfied unless a readiness test opts into it.
+    monkeypatch.setattr("gaia.installer.init_command._native_agent_ready", lambda: True)
     monkeypatch.setattr(InitCommand, "_is_hub_agent_available", lambda *_: True)
     store = tmp_path / "hub"
     store.mkdir()
@@ -1191,9 +1192,7 @@ def clean_pc(lemonade, monkeypatch):
         monkeypatch.setattr(InitCommand, "_install_pip_extras", lambda self: True)
         monkeypatch.setattr(InitCommand, "_verify_setup", lambda self: True)
         monkeypatch.setattr(InitCommand, "_print_completion", lambda self: True)
-        monkeypatch.setattr(
-            InitCommand, "_ensure_hub_agent_installed", lambda self: None
-        )
+        monkeypatch.setattr(InitCommand, "_ensure_profile_agent", lambda self: None)
         return fake
 
     return use

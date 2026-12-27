@@ -117,6 +117,7 @@ jobs:
       # repository's caches pass GitHub's 10 GB limit, which evicted it within hours.
       # Only this repository's own pushes count, so no pull request can supply one.
       - name: Fetch main's benchmark baseline
+        id: baseline
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,6 +138,27 @@ jobs:
             exit 0
           done
           echo "No earlier push run on main keeps a $ARTIFACT artifact."
+          echo "missing=true" >> "$GITHUB_OUTPUT"
+
+      # Only a successful search with no retained measurement may use the
+      # PR's exact base. A permissions or download failure still fails the job.
+      - name: Check out the PR base for a cold size comparison
+        if: inputs.sizes_only && steps.baseline.outputs.missing == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .benchmark-base
+          persist-credentials: false
+
+      - name: Measure binary sizes at the PR base
+        if: inputs.sizes_only && steps.baseline.outputs.missing == 'true'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test -n "$BASE_SHA"
+          test "$(git -C .benchmark-base rev-parse HEAD)" = "$BASE_SHA"
+          bash cpp/benchmarks/rebuild_size_baseline.sh .benchmark-base cpp/benchmark-baseline.json
 
       # Compare current results against baseline (binary size: 10%, timing _us
       # metrics: 50%, memory_per_step_growth: 75%, all others: 15%)
@@ -158,8 +180,14 @@ jobs:
               only_sizes='.results |= map(select(.name | startswith("binary_size_")))'
               jq "$only_sizes" "$BASELINE" > cpp/benchmark-baseline-sizes.json
               jq "$only_sizes" "$CURRENT" > cpp/benchmark-results-sizes.json
-              [ "$(jq '.results | length' cpp/benchmark-results-sizes.json)" = 3 ] || {
-                echo "::error::expected 3 binary_size_* metrics in cpp/benchmark-results.json"; exit 1; }
+              for file in cpp/benchmark-{baseline,results}-sizes.json; do
+                jq -e '
+                  (.results | map(.name) | sort) ==
+                    ["binary_size_example_exe_bytes", "binary_size_shared_lib_bytes", "binary_size_static_lib_bytes"] and
+                  all(.results[]; .unit == "bytes" and (.value | type == "number") and .value > 0)
+                ' "$file" >/dev/null || {
+                  echo "::error::Expected three positive binary sizes in $file"; exit 1; }
+              done
               BASELINE=cpp/benchmark-baseline-sizes.json
               CURRENT=cpp/benchmark-results-sizes.json
             fi

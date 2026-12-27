@@ -134,7 +134,8 @@ type Model struct {
 	focusID      string
 	afterRefresh string
 	// currentModel is the model chat runs on, which can't be removed.
-	currentModel string
+	currentModel  string
+	missingModels map[string]bool
 	// gatewayChecked is set once a reachability check of the AMD gateway has
 	// answered; gatewayErr is what it found (nil: the host answered).
 	gatewayChecked bool
@@ -194,6 +195,9 @@ func (m Model) WithSetupStep(n int) Model { m.setupStep = n; return m }
 
 // WithCurrentModel names the model chat runs on, so it is not removed from under it.
 func (m Model) WithCurrentModel(id string) Model { m.currentModel = id; return m }
+
+// WithMissingModels marks models this provider still lists after answering 404.
+func (m Model) WithMissingModels(ids map[string]bool) Model { m.missingModels = ids; return m }
 
 // WithCurrent opens the panel on the provider chat runs on now, so enter
 // continues with it; an unknown name leaves Local first.
@@ -1087,6 +1091,9 @@ func (m Model) View() string {
 				marker = "› "
 			}
 			label := entryName(e, m.chosen())
+			if m.missingModels[e.Model.ID] {
+				label = "Unavailable · " + label
+			}
 			if e.Featured() && !e.Recommended.Custom {
 				label = "★ " + label
 			}

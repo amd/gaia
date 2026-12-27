@@ -3,7 +3,7 @@
 
 /**
  * Knowledge-browser row actions and the state they must keep current:
- * delete needs a confirming click, an edit refreshes the "% embedded"
+ * delete waits on its Undo, an edit refreshes the "% embedded"
  * indicator, a save the backend could not embed says so, and the tool stats
  * say memory tools are not counted. The layout contract pins the CSS that keeps
  * wide tables scrolling inside their own box instead of the whole panel.
@@ -65,15 +65,43 @@ async function renderTable() {
 }
 
 describe('MemoryDashboard knowledge rows', () => {
-    it('deletes a memory only after a confirming click', async () => {
-        const user = userEvent.setup();
+    it('takes a deleted memory off the table at once, and Undo puts it back untouched', async () => {
         const row = await renderTable();
+        fireEvent.click(within(row).getByRole('button', { name: 'Delete memory' }));
 
-        await user.click(within(row).getByRole('button', { name: 'Delete memory' }));
+        expect(screen.queryByRole('button', { name: 'Delete memory' })).toBeNull();
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "Prefers dark mode".');
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+        expect(screen.getByRole('button', { name: 'Delete memory' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+        // Leaving would send a delete still waiting.
+        fireEvent.click(screen.getByRole('tab', { name: /Goals/ }));
+        expect(mockedApi.deleteKnowledge).not.toHaveBeenCalled();
+    });
+
+    it('sends the delete when the tab is left, without the row coming back meanwhile', async () => {
+        const row = await renderTable();
+        let done: (r: { status: string }) => void = () => {};
+        mockedApi.deleteKnowledge.mockReturnValue(new Promise((r) => { done = r; }));
+        fireEvent.click(within(row).getByRole('button', { name: 'Delete memory' }));
         expect(mockedApi.deleteKnowledge).not.toHaveBeenCalled();
 
-        await user.click(within(row).getByRole('button', { name: 'Confirm delete memory' }));
-        expect(mockedApi.deleteKnowledge).toHaveBeenCalledWith('k1');
+        fireEvent.click(screen.getByRole('tab', { name: /Goals/ }));
+        expect(mockedApi.deleteKnowledge).toHaveBeenCalledWith('k1', { keepalive: false });
+        fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
+        expect(screen.queryByRole('button', { name: 'Delete memory' })).toBeNull();
+        done({ status: 'deleted' });
+        await waitFor(() => expect(mockedApi.getKnowledge.mock.calls.length).toBeGreaterThan(1));
+    });
+
+    it('never names a deleted sensitive memory', async () => {
+        mockedApi.getKnowledge.mockResolvedValue({ items: [{ ...ENTRY, content: 'Bank PIN hint 4321', sensitive: true }], total: 1, offset: 0, limit: 25 });
+        render(<MemoryDashboard />);
+        fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete memory' }));
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted a sensitive memory.');
+        expect(document.body.innerHTML).not.toContain('4321');
     });
 
     it('drops a deleted reminder from Upcoming and the entity filter', async () => {
@@ -88,7 +116,9 @@ describe('MemoryDashboard knowledge rows', () => {
         const entityCalls = mockedApi.getEntities.mock.calls.length;
 
         await user.click(within(row).getByRole('button', { name: 'Delete memory' }));
-        await user.click(within(row).getByRole('button', { name: 'Confirm delete memory' }));
+        // Leaving the tab settles the delete instead of waiting out its Undo.
+        await user.click(screen.getByRole('tab', { name: /Goals/ }));
+        await user.click(screen.getByRole('tab', { name: /Advanced/ }));
 
         await waitFor(() => expect(mockedApi.getUpcomingItems.mock.calls.length).toBeGreaterThan(upcomingCalls));
         expect(mockedApi.getEntities.mock.calls.length).toBeGreaterThan(entityCalls);

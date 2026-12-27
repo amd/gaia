@@ -108,8 +108,9 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
                 {"tools", json::array()},
                 {"skills", json::array()},
                 {"message",
-                 "Nothing matches. Tell the user this is not available. Asked for a new skill: say you "
-                 "can't find or install skills, and they add one in Settings > Abilities > Skills > Add skills."}};
+                 registry.isEnabled("search_skill_hub")
+                     ? "Nothing matches. For a new skill use search_skill_hub."
+                     : "Nothing matches. For a new skill see Settings > Abilities > Skills > Add skills."}};
     }
 
     json toolNames = json::array();

@@ -1898,20 +1898,27 @@ def test_a_model_server_the_installer_carries_is_marked_bundled(
 def test_a_release_candidates_plan_names_its_own_pre_release_for_the_agent(
     running, monkeypatch
 ):
-    from gaia.hub import prerelease
+    from gaia import version
+    from gaia.daemon.sidecars import gaiacpp_fetch
 
     running(BIG_GPU)
-    monkeypatch.delenv(prerelease.ASSETS_URL_ENV, raising=False)
+    monkeypatch.delenv(gaiacpp_fetch.ASSETS_URL_ENV, raising=False)
 
     def agent_source():
         return next(c for c in sp.build_plan()["components"] if c["id"] == "agent")[
             "source"
         ]
 
-    monkeypatch.setattr(prerelease, "CORE_VERSION", "0.26.0")
-    assert agent_source() == "hub.amd-gaia.ai"
-    monkeypatch.setattr(prerelease, "CORE_VERSION", "0.26.0rc32")
+    monkeypatch.setattr(version, "__version__", "0.26.0")
+    assert agent_source() == "github.com/amd/gaia/releases/tag/v0.26.0"
+    monkeypatch.setattr(version, "__version__", "0.26.0rc32")
     assert agent_source() == "github.com/amd/gaia/releases/tag/v0.26.0-rc32"
+    monkeypatch.setenv(
+        gaiacpp_fetch.ASSETS_URL_ENV, "https://user:pass@mirror.invalid/gaia"
+    )
+    assert agent_source() == "mirror.invalid"
+    monkeypatch.setenv(gaiacpp_fetch.ASSETS_URL_ENV, "file:///local/testing")
+    assert agent_source() == "local files"
 
 
 def test_every_plan_field_is_declared_in_the_agent_ui_and_tui(running):

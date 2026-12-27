@@ -889,21 +889,32 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     | Field | Type | Required | Description |
     |-------|------|----------|-------------|
     | `custom_model` | string or null | No | Model ID to use instead of the default. An empty string clears the override; `null` leaves it unchanged. |
-    | `flagship_agent` | string or null | No | Which program is the GAIA agent: `gaiapy` (the Python agent) or `gaiacpp` (the native C++ agent, the default where it is built for the PC). Saved as `flagship_agent` in `~/.gaia/config.json`, which the terminal UI reads too, and applied from the next message. Refused with `422` when `gaiacpp` isn't installed, `409` while a chat is answering, and `403` unless the request comes from the PC running GAIA. `GET /api/settings` returns the saved one as `flagship_agent` (which can be a name a newer GAIA saved that this version can't run, until another is chosen), and `gaiacpp_available`. |
+    | `flagship_agent` | string or null | No | The flagship is `gaiacpp`. A legacy `gaiapy` value resolves to `gaiacpp`. The setting in `~/.gaia/config.json` also applies to the terminal UI. A change can return `422` if the native agent is missing, `409` while setup or a chat is busy, or `403` for a remote caller. `GET /api/settings` includes `flagship_agent` and `gaiacpp_available`. |
 
     **Response:** Same shape as `GET /api/settings`.
   </Accordion>
 
   <Accordion title="GET /api/agent-programs">
-    List the two programs that can be the GAIA agent, with whether each is on this PC and its download size.
+    Check whether `gaiacpp` is installed on this PC and whether a download or update is available.
 
     **Response:**
     ```json
     {
-      "current": "gaiapy",
+      "current": "gaiacpp",
+      "running": null,
       "programs": [
-        { "id": "gaiapy", "installed": true, "size_bytes": 163381945, "can_download": false, "update_available": false, "unavailable_reason": null, "unavailable_code": null },
-        { "id": "gaiacpp", "installed": false, "size_bytes": 43909632, "can_download": true, "update_available": false, "unavailable_reason": null, "unavailable_code": null }
+        {
+          "id": "gaiacpp",
+          "installed": false,
+          "size_bytes": 43909632,
+          "can_download": true,
+          "update_available": false,
+          "unavailable_reason": null,
+          "unavailable_code": null,
+          "version": null,
+          "release_version": "0.28.2",
+          "from_checkout": false
+        }
       ],
       "download": { "state": "idle", "bytes_done": 0, "bytes_total": null, "error": null }
     }
@@ -911,9 +922,12 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
 
     | Field | Type | Description |
     |-------|------|-------------|
-    | `current` | string | The saved agent choice: `gaiapy` or `gaiacpp`, or a name a newer GAIA saved that this version can't run (it matches no entry in `programs`; choosing another in Settings fixes it). |
+    | `current` | string | `gaiacpp`, including for a legacy `gaiapy` setting. Unknown names from newer releases are preserved. Reset with `gaia config set flagship_agent gaiacpp`. |
+    | `running` | string or null | Agent program running for the daemon, if any. |
+    | `programs[].version`, `programs[].release_version` | string or null | Installed and offered versions, when known. |
+    | `programs[].from_checkout` | boolean | Whether the installed program is a local checkout build. |
     | `programs[].size_bytes` | number or null | Download size for this PC; `null` when it could not be read. |
-    | `programs[].can_download` | boolean | `true` for a `gaiacpp` this release offers that is not installed, or is from another release. |
+    | `programs[].can_download` | boolean | Whether a download is available to install, update or repair the agent. |
     | `programs[].unavailable_reason` | string or null | Why `gaiacpp` can be neither used nor downloaded here, for example a development build. |
     | `programs[].unavailable_code` | string or null | `no_release`, `unreachable` or `unverifiable` when the reason is one of those, so a client can show it in the user's language; `null` for any other reason. |
     | `download` | object | The `gaiacpp` download: `state` is `idle`, `downloading`, `done` or `failed`, with `bytes_done`, `bytes_total` and `error`. |
@@ -922,7 +936,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   <Accordion title="POST /api/agent-programs/{program_id}/download">
     Start downloading `gaiacpp` in the background (`program_id` must be `gaiacpp`). The file is checked against the release's SHA-256 list and the version it prints before it is installed in `~/.gaia/bin`. Answers `202` with the `download` object above; a second call while one is running returns the running one. `409` when it is already installed, or when it would replace the agent in use while a chat is answering or setup is still running; `404` for any other id; `403` unless the request comes from the PC running GAIA. A copy from another GAIA release can be downloaded again, and a download that fails leaves the copy in use and its record as they were.
 
-    `GET /api/agent-programs/{program_id}/download` returns the same `download` object; poll it for the progress bar. Choosing the agent afterwards is `PUT /api/settings`.
+    Poll `GET /api/agent-programs/{program_id}/download` for the same `download` object. After a successful installation, retry the chat.
   </Accordion>
 </AccordionGroup>
 
@@ -1124,12 +1138,18 @@ Deleting a chat deletes its copies.
     deleted files get their old bytes, created files are removed, and folders
     the turn created are removed when empty.
 
-    **Request:** `{"force": false}`
+    **Request:** `{"force": false, "original_paths": []}`
+
+    A file with `turn_start` in the list of turns also changed while the turn
+    ran, and GAIA read it again. It goes back to that later version, unless its
+    path is in `original_paths`: then the original is restored, or a file the
+    turn created is removed. `kept_copies` in the response lists the saved
+    versions that were not put back, including any `force` replaced.
 
     It is all or nothing. Every file is checked first; a write that fails
     part-way puts back the files already restored. Returns **409** without
     changing anything when a file changed after the turn (`detail.conflicts`
-    names each one; send `"force": true` to overwrite those changes), when the
+    names each one; send `"force": true` to undo anyway), when the
     turn was already undone, when a saved copy is damaged, when the turn never
     finished, or while a turn is running in the chat. **404** means the copies
     are gone, usually removed by the retention limit.
@@ -1157,13 +1177,20 @@ Deleting a chat deletes its copies.
     listed. `additions` and `deletions` are null for a binary or too-large file,
     which `totals.uncounted` counts. `changed_since` says why the file on disk no
     longer matches what the chat left (`"changed after this turn"`), or is null.
+    `turn_start` is `restore` or `remove` when the file also changed mid-turn, so
+    Undo all can go back to the original instead; the diff then starts from the
+    version GAIA read again.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/changes/undo">
     Undo all: put every file the chat changed back as it was before its first
     turn, then mark every turn undone.
 
-    **Request:** `{"force": false}`
+    **Request:** `{"force": false, "original_paths": []}`
+
+    `original_paths` and `kept_copies` work as for one turn. A file with
+    `turn_start` goes back to the version GAIA last read again unless it is
+    listed.
 
     All or nothing, like undoing one turn: saved copies are checked, a file
     changed since the chat last touched it is a **409** with
@@ -2556,7 +2583,7 @@ one else's:
 
 The Memory endpoints expose the agent's persistent knowledge system. See the [Memory SDK Reference](/sdk/sdks/memory) for the underlying `MemoryStore` and `MemoryMixin` APIs.
 
-**Both agents share one memory.** The Python agent (`gaiapy`) and the native agent (`gaiacpp`) read and write the same store (`memory.db`), so what one remembered the other knows, and these endpoints answer the same whichever `flagship_agent` is chosen. They never start or ask `gaiacpp`. Goals belong to the Python agent, which runs them.
+**One memory store.** The native agent and the dashboard use `memory.db`. These endpoints read the store directly without starting a chat or asking the daemon. Existing memory is available after an upgrade.
 
 <AccordionGroup>
   <Accordion title="GET /api/memory/store">
@@ -2572,8 +2599,8 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
 
     | Field | Description |
     |-------|-------------|
-    | `agent` | `gaiapy` or `gaiacpp`. |
-    | `supports.goals` | `true` for both agents: goals run on `gaiapy`, and on `gaiacpp` through its `set_loop_state` tool. |
+    | `agent` | The canonical flagship name, `gaiacpp`, including for older `gaiapy` settings. |
+    | `supports.goals` | `true`. Background goal runs use the native `set_loop_state` tool. |
   </Accordion>
 
   <Accordion title="GET /api/memory/health">
@@ -2882,8 +2909,9 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
   <Accordion title="DELETE /api/memory/all">
     Permanently delete all knowledge, tool history, and conversation data,
     then scrub the deleted text from the database file. Irreversible. Learned
-    procedures and skill deltas are kept. Open chats stop using the erased
-    memories from their next message. If
+    procedures and approved skill changes stay. The vectors of the requests
+    that taught those procedures are deleted. Open chats stop using the
+    erased memories from their next message. If
     another open GAIA window keeps the file from being scrubbed, the data is
     still deleted but the call returns 500 with a message saying so; close the
     other windows and call it again.
@@ -4110,7 +4138,7 @@ Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
     model has a text-only build), `embedder_mb`, `overrides` (parts switched
     away from the mode), `parts` (every part, effective), `part_ids` (display
     order), `modes` (each mode's parts as shipped), `applies_to` (part ->
-    `gaiapy` / `gaiacpp`), `harness` (the agent in use), `saved_mb` (memory
+    applicable program names), `harness` (the agent in use), `saved_mb` (memory
     saved against `full` on that agent, measured on one setup), `mode_saved_mb`
     (the same per mode) and `busy` (a chat is answering, so a change would be
     refused). **500** `features_unreadable` when the saved values or
@@ -4655,23 +4683,16 @@ def test_message_ordering():
 
 ## Integration with the Agent
 
-The Agent UI server delegates to the GAIA [Agent](/sdk/core/agent-system) for LLM communication and tool execution:
+The Agent UI sends turns through the daemon to the authenticated `gaiacpp` sidecar. It relays streamed events, approval decisions and cancellation. See the [native sidecar protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse).
+
+To use the same engine in a separate Python process, open a [native SDK session](/reference/harnesses#stateful-sdk).
 
 ```python
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaiapy import GaiaAgent
 
-# The server creates a ChatAgent instance per request. ChatAgent derives its
-# system prompt from `prompt_profile` ("chat" | "doc" | "file" | "data" |
-# "web" | "full") — there is no `system_prompt` config field.
-config = ChatAgentConfig(
-    model_id=session.get("model", "Gemma-4-E4B-it-GGUF"),
-    prompt_profile="doc",
-    allowed_paths=["/path/to/files"],
-)
-agent = ChatAgent(config)
-
-# Process a query (agent reasons, uses tools, returns response)
-result = agent.process_query(message)
+with GaiaAgent(working_directory=".", rag_documents=["notes.pdf"]) as agent:
+    result = agent.process_query("Summarize notes.pdf", timeout=60)
+    print(result["result"])
 ```
 
 Document indexing uses the [RAG SDK](/sdk/sdks/rag):

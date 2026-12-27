@@ -8,16 +8,22 @@ the Agent UI's Document library stayed empty and a new chat found nothing.
 
 import asyncio
 import json
+import threading
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
+from starlette.testclient import TestClient
 
+from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.agents.tools import rag_tools
 from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.ui._chat_helpers import _add_indexed_documents_to_library, _done_event
 from gaia.ui.agent_documents import add_indexed_documents, not_yet_indexed
 from gaia.ui.database import ChatDatabase
+from gaia.ui.routers import documents
 from gaia.ui.sidecar.relay import _dispatch_one
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
@@ -69,6 +75,10 @@ def _relayed_ledger(tool: str, args: dict, result: dict) -> TurnLedger:
     sidecar.print_tool_usage(tool)
     sidecar.pretty_print_json(args, "Arguments")
     sidecar.pretty_print_json(result, "Result")
+    return _relay(sidecar).turn_ledger
+
+
+def _relay(sidecar):
     translator = CanonicalTranslator(run_id=None, agent_id="gaia")
     wire = []
     while not sidecar.event_queue.empty():
@@ -77,8 +87,8 @@ def _relayed_ledger(tool: str, args: dict, result: dict) -> TurnLedger:
             wire.extend(translator.translate(event))
     ui = SSEOutputHandler()
     for event in wire:
-        _dispatch_one(ui, event)
-    return ui.turn_ledger
+        _dispatch_one(ui, json.loads(json.dumps(event)))
+    return ui
 
 
 def test_index_document_names_the_file_it_indexed(home):
@@ -102,6 +112,33 @@ def test_a_relayed_index_reaches_the_ui_with_its_path_and_chunks(home):
     assert ledger.indexed_documents() == [(result["file_path"], 3)]
 
 
+def test_native_index_result_reaches_the_library_on_the_same_turn(home, db):
+    path = home / "large.md"
+    path.write_text("Backup generator code: BG-7731", encoding="utf-8")
+    handler = SSEOutputHandler()
+    _dispatch_one(
+        handler,
+        {"type": "tool_call", "tool": "index_document", "args": {"path": str(path)}},
+    )
+    _dispatch_one(
+        handler,
+        {
+            "type": "tool_result",
+            "tool": "index_document",
+            "data": {
+                "status": "success",
+                "indexed": [{"file": str(path), "chunks": 19566}],
+                "chunks": 19566,
+            },
+        },
+    )
+    sid = db.create_session()["id"]
+    added, notices = asyncio.run(_add_indexed_documents_to_library(db, sid, handler))
+    assert not notices
+    assert [doc["chunk_count"] for doc in added] == [19566]
+    assert [doc["filename"] for doc in db.get_session_documents(sid)] == ["large.md"]
+
+
 def test_failed_or_unfinished_indexing_is_not_recorded(home):
     ledger = TurnLedger()
     for data, success in (
@@ -113,6 +150,125 @@ def test_failed_or_unfinished_indexing_is_not_recorded(home):
         ledger.tool_result(data, success)
 
     assert ledger.indexed_documents() == []
+    assert ledger.summary(location=None)["outputs"] == []
+
+
+class _IndexAgent(Agent, RAGToolsMixin):
+    def _register_tools(self):
+        self.register_rag_tools()
+
+    def _process_query_impl(self, *args):
+        return {"result": "ok"}
+
+
+@pytest.fixture
+def background_index(home, monkeypatch):
+    doc = home / "big.md"
+    doc.write_text("Backup generator code: BG-7731", encoding="utf-8")
+    with patch("gaia.agents.base.agent.AgentSDK"):
+        agent = _IndexAgent(skip_lemonade=True, output_handler=SSEOutputHandler())
+    agent.working_directory = str(home)
+    agent.indexed_files = set()
+    agent.rebuild_system_prompt = MagicMock()
+    agent.rag = MagicMock()
+    release = threading.Event()
+
+    def index(path, **kwargs):
+        assert release.wait(10)
+        return agent.rag.result
+
+    agent.rag.index_document.side_effect = index
+    agent.rag.result = {"success": True, "num_chunks": 19566}
+    agent.rag.is_current.return_value = True
+    monkeypatch.setattr(rag_tools, "INDEX_FOREGROUND_BUDGET_S", 0)
+    result = _TOOL_REGISTRY["index_document"]["function"](file_path=doc.name)
+    assert result["status"] == "in_progress", result
+    (job,) = rag_tools._INDEX_JOBS[agent.rag].values()
+    try:
+        yield agent, job, release
+    finally:
+        release.set()
+        assert job.done.wait(10)
+
+
+def _next_turn(agent, relayed):
+    agent.console = SSEOutputHandler()
+    agent.process_query("What is the generator code?")
+    return _relay(agent.console) if relayed else agent.console
+
+
+@pytest.mark.parametrize("relayed", [True, False], ids=["sidecar", "in-process"])
+def test_finished_background_index_reaches_the_library_once(
+    background_index, db, relayed
+):
+    agent, job, release = background_index
+    sid = db.create_session()["id"]
+    other = db.create_session()["id"]
+    app = FastAPI()
+    app.state.db = db
+    app.include_router(documents.router)
+    client = TestClient(app)
+
+    def finish_turn():
+        handler = _next_turn(agent, relayed)
+        return asyncio.run(_add_indexed_documents_to_library(db, sid, handler))
+
+    assert finish_turn() == ([], [])
+    assert client.get("/api/documents").json()["documents"] == []
+    release.set()
+    assert job.done.wait(10)
+
+    added, notices = finish_turn()
+    [doc] = client.get("/api/documents").json()["documents"]
+    assert doc["filename"] == "big.md"
+    assert doc["chunk_count"] == 19566
+    assert added == [doc]
+    assert not notices
+    assert [d["id"] for d in db.get_session_documents(sid)] == [doc["id"]]
+    assert db.get_session_documents(other) == []
+    assert client.delete(f"/api/documents/{doc['id']}").json() == {"deleted": True}
+    assert finish_turn() == ([], [])
+    assert not db.list_documents()
+    agent.rag.index_document.assert_called_once()
+
+
+@pytest.mark.parametrize("failed", [False, True], ids=["no-longer-current", "failed"])
+def test_background_index_must_be_searchable_to_reach_the_library(
+    background_index, failed
+):
+    agent, job, release = background_index
+    if failed:
+        agent.rag.result = {"success": False, "error": "no text"}
+    else:
+        agent.rag.is_current.return_value = False
+    release.set()
+    assert job.done.wait(10)
+    handler = _next_turn(agent, relayed=True)
+    assert handler.turn_ledger.indexed_documents() == []
+    assert handler.turn_ledger.summary(location=None)["outputs"] == []
+
+
+def test_retry_before_the_next_turn_consumes_the_pending_index(background_index):
+    agent, job, release = background_index
+    release.set()
+    assert job.done.wait(10)
+    result = _TOOL_REGISTRY["index_document"]["function"](file_path="big.md")
+    assert result["already_indexed"]
+    assert _next_turn(agent, relayed=True).turn_ledger.indexed_documents() == []
+    agent.rag.index_document.assert_called_once()
+
+
+def test_retry_on_the_completion_turn_keeps_the_chunk_count(background_index):
+    agent, job, release = background_index
+    release.set()
+    assert job.done.wait(10)
+    handler = _next_turn(agent, relayed=False)
+    handler.print_tool_usage("index_document")
+    handler.pretty_print_json({"file_path": "big.md"}, "Arguments")
+    retry = _TOOL_REGISTRY["index_document"]["function"](file_path="big.md")
+    assert retry["already_indexed"]
+    handler.pretty_print_json(retry, "Result")
+    assert _relay(handler).turn_ledger.indexed_documents() == [(job.path, 19566)]
 
 
 def test_an_indexed_file_is_in_the_library_and_attached_to_the_chat(home, db):
