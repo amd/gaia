@@ -3208,6 +3208,14 @@ class InitCommand:
 
     def _chat_model(self, client) -> str:
         """This machine's chat model; says why on first resolution."""
+        if self._chat_choice is None and self.profile == "sd":
+            # SD installs Gemma alongside SDXL. Picking by hardware here can
+            # make verification download and preload a third, much larger model.
+            from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
+            self._chat_choice = ChatModelChoice(
+                model_id=DEFAULT_MODEL_NAME, user_set=False, skipped=[]
+            )
         if self._chat_choice is None:
             choice = resolve_init_chat_model(
                 client, reset_corrupt=True, enforce_fit=True, profile=self.profile
@@ -4155,6 +4163,8 @@ class InitCommand:
             return None
         if chosen:
             return chosen
+        if self.profile == "sd" and model_choice.is_skipped(chat, self._skip_list()):
+            return None
         if model_choice.reads_images(chat):
             return chat
         if model_choice.is_skipped(DEFAULT_MODEL_NAME, model_choice.skipped_models()):

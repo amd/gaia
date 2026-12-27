@@ -511,6 +511,58 @@ def test_check_says_there_is_no_chat_model_when_the_chat_model_is_skipped(
     assert check_setup_status("gaia", skip_chat_model=True).ready
 
 
+@pytest.mark.parametrize(
+    "profile, skipped, expected",
+    [
+        ("sd", [], DEFAULT_MODEL_NAME),
+        ("sd", [DEFAULT_MODEL_NAME], None),
+        ("gaia", [], LARGE_DEFAULT_MODEL_NAME),
+    ],
+)
+def test_verify_uses_the_chat_model_in_the_download_plan(
+    profile, skipped, expected, lemonade, home, monkeypatch
+):
+    """A large PC can run Qwen, but the SD profile only installs SDXL and Gemma."""
+    from gaia.llm import lemonade_manager
+    from gaia.llm.model_fit import FreeMemory
+
+    monkeypatch.setattr(
+        lemonade_client, "_free_memory_snapshot", lambda url: (FreeMemory(90, 90), {})
+    )
+    home.write_text(json.dumps({"skipped_models": skipped}))
+    fake = lemonade(
+        vram_gb=96,
+        extra=[("SDXL-Turbo", 6.5, [], "sd-cpp")],
+        downloaded=[
+            "SDXL-Turbo",
+            DEFAULT_MODEL_NAME,
+            LARGE_DEFAULT_MODEL_NAME,
+            EMBEDDER,
+        ],
+    )
+    cmd = InitCommand(profile=profile, yes=True)
+    plan = cmd._models_to_ensure(fake)
+    with (
+        patch.object(
+            lemonade_manager.LemonadeManager, "ensure_ready", return_value=True
+        ) as ready,
+        patch.object(cmd, "_test_model_inference", return_value=(True, None)) as tried,
+        patch.object(cmd, "_test_vision", return_value=(True, None)) as vision,
+    ):
+        assert cmd._verify_setup()
+
+    assert [c.args[1] for c in tried.call_args_list] == plan
+    if expected is None:
+        assert plan == ["SDXL-Turbo"]
+        ready.assert_not_called()
+        vision.assert_not_called()
+    else:
+        assert expected in plan
+        ready.assert_called_once()
+        assert ready.call_args.kwargs["model"] == expected
+        vision.assert_called_once_with(fake, expected)
+
+
 def test_verify_never_loads_a_skipped_chat_model(lemonade, home, monkeypatch):
     """Loading a model Lemonade lacks makes it pull the model, unasked."""
     from gaia.llm import lemonade_manager
