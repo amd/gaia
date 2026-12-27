@@ -56,8 +56,16 @@ describe('toolRowText', () => {
     it('names what a browser step used, once it worked', () => {
         const click = { narration: 'Clicking in the browser', params: { target: '"Menu"' } };
         expect(stripIsolates(toolRowText(done('browser_click', click)))).toBe('Clicked "Menu"');
+        expect(stripIsolates(toolRowText(done('browser_click', { ...click, narration: 'Clicking on page' })))).toBe('Clicked "Menu"');
         expect(toolRowText(tool('browser_click', { ...click, success: false, result: 'gone' }))).not.toContain('Menu');
         expect(toolRowText(done('browser_click', { narration: 'Clicking in the browser' }))).not.toContain('Menu');
+    });
+
+    it.each(['query_documents', 'search_indexed_chunks'])('keeps the subject when %s finishes on the phone', (name) => {
+        const narration = 'Searching your documents: budget';
+        expect(toolRowText(tool(name, { narration, active: true }))).toBe(narration);
+        expect(toolRowText(done(name, { narration }))).toBe('Searched your documents: budget');
+        expect(toolRowText(done(name, { narration, modelTitle: true }))).toBe(narration);
     });
 
     it('says a finished call in the past tense, and never claims an unfinished one worked', () => {
