@@ -2242,7 +2242,17 @@ TEST(DocxTextTest, NotesInATextboxAndAnEquationFollowTheOuterParagraph) {
                                    noteRef("footnote", 1) + "</w:p></w:txbxContent></w:r><m:oMath>" + mathRun("x") +
                                    noteRef("footnote", 2) + "</m:oMath></w:p>",
                             {wordRun("Note."), "<m:oMath>" + mathRun("x=2") + "</m:oMath>"}),
-              "Before.Boxed.x\nFootnote: Note.\nFootnote: x=2");
+              "Before.x\nBoxed.\nFootnote: Note.\nFootnote: x=2");
+}
+
+TEST(DocxTextTest, TextboxesAndNotesStayInReferenceOrderInsideACell) {
+    TempDir d;
+    const auto box = "<w:r><w:txbxContent><w:p>" + wordRun("Box.") + noteRef("footnote", 2) +
+                     "</w:p></w:txbxContent></w:r>";
+    const auto cell = wordRun("See") + noteRef("footnote", 1) + box + wordRun(" page 4.") + noteRef("endnote", 1);
+    EXPECT_EQ(docxNotesText(d, "<w:tbl><w:tr>" + wordCell(cell) + wordCell(wordRun("Next")) + "</w:tr></w:tbl>",
+                            {wordRun("First."), wordRun("Inside.")}, {wordRun("Last.")}),
+              "See page 4. Footnote: First. Box. Footnote: Inside. Endnote: Last. | Next");
 }
 
 TEST(DocxTextTest, ADeletedNoteIsNotRead) {
@@ -2502,9 +2512,60 @@ TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
                               R"(<w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p></w:txbxContent></v:textbox>)"
                               R"(</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>)"
                               R"(<w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
-              "Before.Boxed.\nAfter.");
+              "Before.\nBoxed.\nAfter.");
     const auto broken = docxBodyFile(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)");
     EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
+}
+
+TEST(DocxTextTest, TextboxParagraphsAndRowsFollowTheWholeSentence) {
+    TempDir d;
+    const auto file = docxBodyFile(d, R"xml(
+        <w:p><w:r><w:t xml:space="preserve">Orders ship </w:t></w:r>
+          <w:r><w:drawing><wps:txbx><w:txbxContent>
+            <w:p><w:r><w:t>Refund policy</w:t></w:r></w:p>
+            <w:customXml><w:p><w:r><w:t>30 days</w:t></w:r></w:p></w:customXml>
+            <w:tbl>
+              <w:tr><w:tc><w:p><w:r><w:t>Fee</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>5%</w:t></w:r></w:p></w:tc></w:tr>
+              <w:tr><w:tc><w:p><w:r><w:t>Express</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>10%</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>
+          </w:txbxContent></wps:txbx></w:drawing></w:r>
+          <w:r><w:t>on Monday.</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Next paragraph.</w:t></w:r></w:p>)xml");
+    const auto pages = DocumentIndex::extractPages(file);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second,
+              "Orders ship on Monday.\nRefund policy\n30 days\nFee | 5%\nExpress | 10%\nNext paragraph.");
+    DocumentIndex index;
+    index.indexFile(file);
+    EXPECT_FALSE(index.query("policy").empty());
+    EXPECT_FALSE(index.query("days").empty());
+    EXPECT_TRUE(index.query("policy30 dayson").empty());
+}
+
+TEST(DocxTextTest, AnEmptyAnchorKeepsVisibleBoxesInOrder) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"xml(
+        <w:p><w:r><w:txbxContent/></w:r><w:r><w:txbxContent>
+          <w:p/><w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>
+        </w:txbxContent></w:r>
+        <w:del><w:r><w:txbxContent><w:p><w:r><w:t>Deleted</w:t></w:r></w:p></w:txbxContent></w:r></w:del>
+        <w:r><x:txbxContent xmlns:x="http://purl.oclc.org/ooxml/wordprocessingml/main">
+          <x:p><x:r><x:t>Third</x:t></x:r></x:p>
+        </x:txbxContent></w:r></w:p>)xml"),
+              "First\nSecond\nThird");
+}
+
+TEST(DocxTextTest, ATextboxInATableCellStaysInThatCell) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"xml(
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Return</w:t><w:pict><v:textbox><w:txbxContent>
+          <w:p><w:r><w:t>Policy</w:t></w:r></w:p><w:p><w:r><w:t>30 days</w:t></w:r></w:p>
+        </w:txbxContent></v:textbox></w:pict><w:t>s</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Open</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>Next</w:t></w:r></w:p>)xml"),
+              "Returns Policy 30 days | Open\nNext");
 }
 
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {
