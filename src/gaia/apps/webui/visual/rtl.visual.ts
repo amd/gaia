@@ -12016,6 +12016,32 @@ for (const locale of ['ar', 'en']) {
             await expect(remove).toBeFocused();
         });
 
+        test('a new memory requires confirmation again with Cancel focused', async ({ page }) => {
+            await openMemory(page, locale);
+            await memoryTab(page, /Advanced/);
+            const counts: string[] = [];
+            await page.route('**/api/memory/all*', (route) => {
+                counts.push(new URL(route.request().url()).searchParams.get('expected_count') ?? '');
+                return route.fulfill({ status: 409, json: { detail: {
+                    status: 'memory_count_changed', current_count: 8, message: 'The count changed.',
+                } } });
+            });
+            const remove = page.getByRole('button', { name: locale === 'ar' ? /حذف الكل/ : /^Delete all$/ });
+            await remove.focus();
+            await remove.press('Enter');
+            const sheet = page.getByRole('alertdialog');
+            await expect(sheet).toHaveAccessibleName(/[7٧]/);
+            await sheet.locator('.btn-danger').click();
+            await expect(sheet).toHaveAccessibleName(/[8٨]/);
+            await expect(sheet.locator('.btn-secondary')).toBeFocused();
+            await shot(page, `memory-delete-changed-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await page.keyboard.press('Escape');
+            await expect(remove).toBeFocused();
+            expect(counts).toEqual(['7']);
+        });
+
         test('reinitialize asks in the shared dialog', async ({ page }) => {
             await openMemory(page, locale);
             await memoryTab(page, /Advanced/);

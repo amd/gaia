@@ -13,6 +13,7 @@ import { useGoalHealthStore } from '../stores/goalHealthStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useUndoableDelete } from '../hooks/useUndoableDelete';
+import { ApiError } from '../services/apiErrors';
 import * as memoryApi from '../services/memoryApi';
 import { log } from '../utils/logger';
 import { formatSize } from '../utils/format';
@@ -227,7 +228,7 @@ export function MemoryDashboard() {
     const [mcpMemoryEnabled, setMcpMemoryEnabled] = useState(false);
     const [systemDiscoveryConsent, setSystemDiscoveryConsent] = useState(false);
     const [settingsLoading, setSettingsLoading] = useState(false);
-    const [deleteCount, setDeleteCount] = useState<number | null>(null);
+    const [deletePrompt, setDeletePrompt] = useState<{ count: number; changed: boolean } | null>(null);
     const deleteCountRequest = useRef<AbortController | null>(null);
     const [reinitConfirm, setReinitConfirm] = useState(false);
     const [betaConfirm, setBetaConfirm] = useState<null | 'memory' | 'mcp' | 'discovery'>(null);
@@ -784,7 +785,7 @@ export function MemoryDashboard() {
             timer = setTimeout(() => request.abort(), DELETE_COUNT_TIMEOUT_MS);
             const count = (await memoryApi.getMemoryStats(request.signal))?.knowledge?.total;
             if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid memory count');
-            if (trigger.isConnected && !request.signal.aborted) setDeleteCount(count);
+            if (trigger.isConnected && !request.signal.aborted) setDeletePrompt({ count, changed: false });
         } catch (err) {
             if (!trigger.isConnected) return;
             log.system.warn('Failed to count saved memories before deletion', err);
@@ -792,6 +793,29 @@ export function MemoryDashboard() {
         } finally {
             clearTimeout(timer);
             deleteCountRequest.current = null;
+            setSettingsLoading(false);
+        }
+    };
+
+    const confirmDeleteAll = async (expectedCount: number) => {
+        setSettingsLoading(true);
+        try {
+            const result = await memoryApi.clearAllMemory(expectedCount);
+            setDeletePrompt(null);
+            showToast(t('mem.toast.cleared', { knowledge: result.knowledge, conversations: result.conversations }), 'info');
+            loadAll();
+        } catch (err) {
+            const count = err instanceof ApiError && err.httpStatus === 409 && err.reason === 'memory_count_changed'
+                ? err.body?.current_count : undefined;
+            if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count !== expectedCount) {
+                // The new total needs its own confirmation. Remount the sheet to focus Cancel.
+                setDeletePrompt({ count, changed: true });
+                return;
+            }
+            setDeletePrompt(null);
+            log.system.warn('Failed to clear memory', err);
+            showToast(t('mem.toast.clearFailed', { error: errorText(err) }), 'error');
+        } finally {
             setSettingsLoading(false);
         }
     };
@@ -2474,31 +2498,22 @@ export function MemoryDashboard() {
                                     >
                                         {t('mem.settings.deleteButton')}
                                     </button>
-                                    {deleteCount !== null && (
+                                    {deletePrompt && (
                                         <ConfirmSheet
-                                            title={deleteCount === 0
+                                            key={deletePrompt.count}
+                                            title={deletePrompt.count === 0
                                                 ? t('mem.settings.deleteHistory')
-                                                : t.plural('mem.settings.deleteAsk', deleteCount)}
-                                            confirmLabel={t('mem.settings.deleteConfirm')}
+                                                : t.plural('mem.settings.deleteAsk', deletePrompt.count)}
+                                            confirmLabel={deletePrompt.count === 0
+                                                ? t('mem.settings.deleteHistoryConfirm')
+                                                : t('mem.settings.deleteConfirm')}
                                             cancelLabel={t('mem.cancel')}
                                             danger
                                             busy={settingsLoading}
-                                            onConfirm={async () => {
-                                                setSettingsLoading(true);
-                                                try {
-                                                    const result = await memoryApi.clearAllMemory();
-                                                    showToast(t('mem.toast.cleared', { knowledge: result.knowledge, conversations: result.conversations }), 'info');
-                                                    loadAll();
-                                                } catch (err) {
-                                                    log.system.warn('Failed to clear memory', err);
-                                                    showToast(t('mem.toast.clearFailed', { error: errorText(err) }), 'error');
-                                                } finally {
-                                                    setSettingsLoading(false);
-                                                    setDeleteCount(null);
-                                                }
-                                            }}
-                                            onCancel={() => setDeleteCount(null)}
+                                            onConfirm={() => void confirmDeleteAll(deletePrompt.count)}
+                                            onCancel={() => setDeletePrompt(null)}
                                         >
+                                            {deletePrompt.changed && <p>{t('mem.settings.deleteChanged')}</p>}
                                             <p>{t('mem.settings.deleteAllDesc')}</p>
                                         </ConfirmSheet>
                                     )}

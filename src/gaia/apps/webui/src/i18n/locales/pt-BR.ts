@@ -5245,6 +5245,8 @@ const messages: Messages = {
     'mem.settings.deleteAsk.one': 'Excluir {n} memória e o histórico?',
     'mem.settings.deleteAsk.other': 'Excluir todas as {n} memórias e o histórico?',
     'mem.settings.deleteHistory': 'Limpar o histórico da memória?',
+    'mem.settings.deleteHistoryConfirm': 'Limpar histórico',
+    'mem.settings.deleteChanged': 'A quantidade de memórias salvas mudou. Nada foi excluído. Confira o novo total antes de continuar.',
     'mem.settings.deleteConfirm': 'Excluir memórias e histórico',
     'mem.beta.memory.title': 'Ativar a memória do agente?',
     'mem.beta.memory.desc': 'A memória do agente ainda está em desenvolvimento. Ao ativá-la:',

@@ -4936,6 +4936,8 @@ const messages: Messages = {
     'mem.settings.deleteAsk.one': '{n} Erinnerung und den Verlauf löschen?',
     'mem.settings.deleteAsk.other': 'Alle {n} Erinnerungen und den Verlauf löschen?',
     'mem.settings.deleteHistory': 'Verlauf des Gedächtnisses löschen?',
+    'mem.settings.deleteHistoryConfirm': 'Verlauf löschen',
+    'mem.settings.deleteChanged': 'Die Anzahl der gespeicherten Erinnerungen hat sich geändert. Es wurde nichts gelöscht. Prüfe die neue Anzahl, bevor du fortfährst.',
     'mem.settings.deleteConfirm': 'Erinnerungen und Verlauf löschen',
     'mem.beta.memory.title': 'Agent-Gedächtnis aktivieren?',
     'mem.beta.memory.desc': 'Das Agent-Gedächtnis ist noch in Arbeit. Wenn du es aktivierst:',

@@ -379,8 +379,8 @@ export function setEmbedder(device: EmbedderDevice | null) {
     return apiFetch<EmbedderView>('PUT', '/memory/embedder', { device });
 }
 
-export function clearAllMemory() {
-    return apiFetch<MemoryCleared>('DELETE', '/memory/all');
+export function clearAllMemory(expectedCount?: number) {
+    return apiFetch<MemoryCleared>('DELETE', `/memory/all${toQuery({ expected_count: expectedCount })}`);
 }
 
 export function reinitializeMemory() {

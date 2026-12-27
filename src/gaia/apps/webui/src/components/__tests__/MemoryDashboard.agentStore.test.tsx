@@ -9,6 +9,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryDashboard } from '../MemoryDashboard';
+import { ApiError } from '../../services/apiErrors';
 import * as memoryApi from '../../services/memoryApi';
 import { useChatStore } from '../../stores/chatStore';
 import { NATIVE_MEMORY_STORE, PYTHON_MEMORY_STORE } from '../../test/memoryStore';
@@ -290,6 +291,58 @@ describe('Delete all confirmation', () => {
         expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
     });
 
+    function countChanged(count: unknown) {
+        return new ApiError('Count changed', 409, 'Count changed', 'memory_count_changed', [], { current_count: count });
+    }
+
+    it('requires a fresh confirmation on every count change, including zero', async () => {
+        const remove = await openAdvanced();
+        mockedApi.getMemoryStats.mockResolvedValue({ knowledge: { total: 217 } });
+        mockedApi.clearAllMemory
+            .mockRejectedValueOnce(countChanged(218))
+            .mockRejectedValueOnce(countChanged(0))
+            .mockResolvedValueOnce({ knowledge: 0, tool_history: 3, conversations: 1 });
+        fireEvent.click(remove);
+        const initial = await screen.findByRole('alertdialog', { name: 'Delete all 217 memories and history?' });
+        fireEvent.click(within(initial).getByRole('button', { name: 'Delete memories and history' }));
+
+        const changed = await screen.findByRole('alertdialog', { name: 'Delete all 218 memories and history?' });
+        expect(changed).toHaveTextContent('Nothing was deleted.');
+        expect(within(changed).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+        expect(mockedApi.clearAllMemory.mock.calls).toEqual([[217]]);
+        fireEvent.click(within(changed).getByRole('button', { name: 'Delete memories and history' }));
+
+        const history = await screen.findByRole('alertdialog', { name: 'Clear memory history?' });
+        expect(within(history).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+        expect(mockedApi.clearAllMemory.mock.calls).toEqual([[217], [218]]);
+        fireEvent.click(within(history).getByRole('button', { name: 'Clear history' }));
+
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        expect(mockedApi.clearAllMemory.mock.calls).toEqual([[217], [218], [0]]);
+    });
+
+    it('can cancel a changed count and return to Delete all without retrying', async () => {
+        const remove = await openAdvanced();
+        mockedApi.clearAllMemory.mockRejectedValueOnce(countChanged(1));
+        remove.focus();
+        fireEvent.click(remove);
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete memories and history' }));
+        await screen.findByRole('alertdialog', { name: 'Delete 1 memory and history?' });
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(remove).toHaveFocus();
+        expect(mockedApi.clearAllMemory.mock.calls).toEqual([[2]]);
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
+    it('stops on a malformed conflict instead of offering an unsafe count', async () => {
+        mockedApi.clearAllMemory.mockRejectedValueOnce(countChanged(-1));
+        fireEvent.click(await openAdvanced());
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete memories and history' }));
+        expect(await screen.findByText(/Couldn't clear memory/)).toBeInTheDocument();
+        expect(mockedApi.clearAllMemory.mock.calls).toEqual([[2]]);
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
     it('clears once when the named destructive action is chosen', async () => {
         mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 3, conversations: 1 });
         fireEvent.click(await openAdvanced());
@@ -298,7 +351,7 @@ describe('Delete all confirmation', () => {
         expect(confirm).toHaveClass('btn-danger');
         fireEvent.click(confirm);
 
-        await waitFor(() => expect(mockedApi.clearAllMemory).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(mockedApi.clearAllMemory.mock.calls).toEqual([[2]]));
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
 });

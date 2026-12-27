@@ -5335,6 +5335,8 @@ export const enMessages = {
     'mem.settings.deleteAsk.one': 'Delete {n} memory and history?',
     'mem.settings.deleteAsk.other': 'Delete all {n} memories and history?',
     'mem.settings.deleteHistory': 'Clear memory history?',
+    'mem.settings.deleteHistoryConfirm': 'Clear history',
+    'mem.settings.deleteChanged': 'The number of saved memories changed. Nothing was deleted. Check the new total before continuing.',
     'mem.settings.deleteConfirm': 'Delete memories and history',
     'mem.beta.memory.title': 'Enable Agent Memory?',
     'mem.beta.memory.desc': 'Agent memory is a work-in-progress. By enabling it:',

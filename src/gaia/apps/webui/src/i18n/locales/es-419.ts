@@ -5245,6 +5245,8 @@ const messages: Messages = {
     'mem.settings.deleteAsk.one': '¿Eliminar {n} recuerdo y el historial?',
     'mem.settings.deleteAsk.other': '¿Eliminar los {n} recuerdos y el historial?',
     'mem.settings.deleteHistory': '¿Borrar el historial de la memoria?',
+    'mem.settings.deleteHistoryConfirm': 'Borrar historial',
+    'mem.settings.deleteChanged': 'Cambió la cantidad de recuerdos guardados. No se eliminó nada. Revisa el nuevo total antes de continuar.',
     'mem.settings.deleteConfirm': 'Eliminar recuerdos e historial',
     'mem.beta.memory.title': '¿Activar la memoria del agente?',
     'mem.beta.memory.desc': 'La memoria del agente está en desarrollo. Al activarla:',

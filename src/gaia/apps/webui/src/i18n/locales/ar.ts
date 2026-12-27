@@ -5330,6 +5330,8 @@ const messages: Messages = {
     'mem.settings.deleteAsk.one': 'هل تريد حذف الذكرى الوحيدة والسجل؟',
     'mem.settings.deleteAsk.other': 'هل تريد حذف كل الذكريات ({n}) والسجل؟',
     'mem.settings.deleteHistory': 'هل تريد مسح سجل الذاكرة؟',
+    'mem.settings.deleteHistoryConfirm': 'مسح السجل',
+    'mem.settings.deleteChanged': 'تغيّر عدد الذكريات المحفوظة. لم يُحذف أي شيء. راجع العدد الجديد قبل المتابعة.',
     'mem.settings.deleteConfirm': 'حذف الذكريات والسجل',
     'mem.beta.memory.title': 'تفعيل ذاكرة الوكيل؟',
     'mem.beta.memory.desc': 'ذاكرة الوكيل ما زالت قيد التطوير. بتفعيلها:',
