@@ -126,7 +126,7 @@ def extract_docx_text(docx_path: str) -> str:
         ) from e
 
     w_p, w_tbl, w_sdt = qn("w:p"), qn("w:tbl"), qn("w:sdt")
-    w_sdt_content = qn("w:sdtContent")
+    w_sdt_content, w_custom_xml = qn("w:sdtContent"), qn("w:customXml")
     w_tr, w_tc, w_tr_pr = qn("w:tr"), qn("w:tc"), qn("w:trPr")
     w_t, w_tab = qn("w:t"), qn("w:tab")
     w_ptab, w_hyphen = qn("w:ptab"), qn("w:noBreakHyphen")
@@ -194,6 +194,8 @@ def extract_docx_text(docx_path: str) -> str:
                 content = child.find(w_sdt_content)
                 if content is not None:
                     yield from _iter_children(content, wanted)
+            elif child.tag == w_custom_xml:
+                yield from _iter_children(child, wanted)
 
     def _emit(elem, parts):
         # Recursively walk a block element in document order, appending
@@ -218,7 +220,8 @@ def extract_docx_text(docx_path: str) -> str:
                     cell_parts = []
                     for cell_child in cell:
                         _emit(cell_child, cell_parts)
-                    cells.append(" ".join(cell_parts).strip())
+                    # On one line: a line break would end the row.
+                    cells.append(" ".join(" ".join(cell_parts).split()))
                 if any(cells):
                     parts.append(" | ".join(cells))
         elif elem.tag == w_sdt:
@@ -227,6 +230,9 @@ def extract_docx_text(docx_path: str) -> str:
             if content is not None:
                 for sdt_child in content:
                     _emit(sdt_child, parts)
+        elif elem.tag == w_custom_xml:
+            for block in elem:
+                _emit(block, parts)
 
     parts = []
     for child in doc.element.body:
