@@ -22,6 +22,7 @@ from gaia.agents.base.verification import EXECUTED_KEY
 from gaia.agents.tools.browser_tools import PRIMARY_SOURCE_MARKER
 from gaia.llm.inference_location import InferenceLocation
 from gaia.logger import get_logger
+from gaia.ui.event_narration import private_memory_detail
 from gaia.upload_names import display_file_name
 from gaia.utils.markdown_text import strip_markdown_links
 
@@ -198,6 +199,10 @@ class TurnLedger:
         call = self._calls[-1]
         call["success"] = success
         call["data"] = _payload(data)
+        # An unmarked repeat can turn out to be private. Outputs uses the
+        # original arguments, so apply the same correction as the step.
+        if success and (masked := private_memory_detail(call["tool"], call["data"])):
+            call["args"] = masked
         call["done"] = True
 
     # ── Aggregation ─────────────────────────────────────────────────────
