@@ -184,16 +184,16 @@
       ],
       "unit": "characters",
       "limits": {
-        "Gemma-4-E4B-it-GGUF/light": 25000,
-        "Gemma-4-E4B-it-GGUF/balanced": 38400,
-        "Gemma-4-E4B-it-GGUF/full": 38400,
+        "Gemma-4-E4B-it-GGUF/light": 25800,
+        "Gemma-4-E4B-it-GGUF/balanced": 36500,
+        "Gemma-4-E4B-it-GGUF/full": 36900,
         "Qwen4-35B-A3B-GGUF/light": 28500,
-        "Qwen4-35B-A3B-GGUF/balanced": 45400,
-        "Qwen4-35B-A3B-GGUF/full": 47600,
+        "Qwen4-35B-A3B-GGUF/balanced": 42400,
+        "Qwen4-35B-A3B-GGUF/full": 45500,
         "cpp-test/full": 44500,
         "cpp-test/compact": 34000
       },
-      "why": "Each size's measured prompt and tool list plus 2%. Raising one needs a reason in the PR; a cut lowers it to the new size. The cpp-test cases are what the C++ unit test measures, with no app around it."
+      "why": "Allow up to 2% above each measured app prompt and tool list, rounded up to the next hundred. Keep a tighter limit when it still fits. Gemma Light includes the everyday tools restored in #11840. The cpp-test limits cover the C++ unit test without the app."
     },
     {
       "id": "ui_typing_long_over_short",
@@ -243,14 +243,14 @@
       "model": "Gemma-4-E4B-it-GGUF",
       "size": "balanced",
       "hardware": "no GPU: fake model server",
-      "value": 37608.0,
+      "value": 35784.0,
       "spread": [
-        37608,
-        37608
+        35784,
+        35784
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "86287642b6",
+      "date": "2026-12-27"
     },
     {
       "metric": "prompt_chars",
@@ -258,14 +258,14 @@
       "model": "Gemma-4-E4B-it-GGUF",
       "size": "full",
       "hardware": "no GPU: fake model server",
-      "value": 37608.0,
+      "value": 36113.0,
       "spread": [
-        37608,
-        37608
+        36113,
+        36113
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "86287642b6",
+      "date": "2026-12-27"
     },
     {
       "metric": "prompt_chars",
@@ -273,14 +273,14 @@
       "model": "Gemma-4-E4B-it-GGUF",
       "size": "light",
       "hardware": "no GPU: fake model server",
-      "value": 24456.0,
+      "value": 25200.0,
       "spread": [
-        24456,
-        24456
+        25200,
+        25200
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "86287642b6",
+      "date": "2026-12-27"
     },
     {
       "metric": "prompt_chars",
@@ -288,14 +288,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "balanced",
       "hardware": "no GPU: fake model server",
-      "value": 44442.0,
+      "value": 41480.0,
       "spread": [
-        44442,
-        44442
+        41480,
+        41480
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "86287642b6",
+      "date": "2026-12-27"
     },
     {
       "metric": "prompt_chars",
@@ -303,14 +303,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "full",
       "hardware": "no GPU: fake model server",
-      "value": 46642.0,
+      "value": 44546.0,
       "spread": [
-        46642,
-        46642
+        44546,
+        44546
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "86287642b6",
+      "date": "2026-12-27"
     },
     {
       "metric": "prompt_chars",
@@ -318,14 +318,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "light",
       "hardware": "no GPU: fake model server",
-      "value": 27866.0,
+      "value": 28247.0,
       "spread": [
-        27866,
-        27866
+        28247,
+        28247
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "86287642b6",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_after_answer",

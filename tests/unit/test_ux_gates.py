@@ -3,6 +3,7 @@
 """eval/ux_gates.json and the checks that measure it name the same metrics."""
 
 import json
+import math
 import re
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -92,11 +93,22 @@ def test_a_baseline_says_where_it_came_from_and_meets_its_limit():
             assert row["value"] <= gate.limit(row["case"]), row
 
 
+def test_every_app_prompt_has_one_baseline_per_model_and_size():
+    limits = METRICS["prompt_chars"]["limits"]
+    cases = {name for name in limits if not name.startswith("cpp-test/")}
+    models = {name.split("/")[0] for name in cases}
+    assert cases == {f"{model}/{size}" for model in models for size in MODES}
+    rows = [row for row in TABLE["baselines"] if row["metric"] == "prompt_chars"]
+    assert sorted(row["case"] for row in rows) == sorted(cases)
+    for row in rows:
+        assert row["case"] == f"{row['model']}/{row['size']}"
+
+
 def test_a_prompt_that_got_smaller_lowers_its_limit():
     for row in TABLE["baselines"]:
         if row["metric"] == "prompt_chars":
             limit = ux_gates.gate("prompt_chars").limit(row["case"])
-            assert limit <= row["value"] * 1.03, row
+            assert limit <= math.ceil(row["value"] * 1.02 / 100) * 100, row
 
 
 def test_the_first_matching_limit_wins():
