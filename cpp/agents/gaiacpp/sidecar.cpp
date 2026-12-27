@@ -270,9 +270,10 @@ class SidecarConsole : public OutputHandler {
 public:
     explicit SidecarConsole(const GaiaAgent& agent) : agent_(agent) {}
 
-    void attach(std::shared_ptr<Run> run, bool reasoning) {
+    void attach(std::shared_ptr<Run> run, bool reasoning, std::set<std::string>* libraryFiles) {
         std::lock_guard<std::mutex> lock(mu_);
         run_ = std::move(run);
+        libraryFiles_ = libraryFiles;
         reasoning_ = reasoning;
         tools_ = 0;
         measure_ = false;
@@ -281,6 +282,7 @@ public:
     void detach() {
         std::lock_guard<std::mutex> lock(mu_);
         run_.reset();
+        libraryFiles_ = nullptr;
         resetStreamLocked();
     }
     // Like the Python Lemonade provider, count streamed deltas only for
@@ -338,6 +340,16 @@ public:
                 ranTool_ = data["name"].get<std::string>();
             }
             ranTool = ranTool_;
+            // Record only the files the tool actually indexed, including partial folder results.
+            // Its reply contains absolute paths, unlike the request's possibly relative path.
+            if (libraryFiles_ && title == "Tool Result" && ranTool == "index_document" &&
+                data.contains("status") && data["status"] == "success" &&
+                data.contains("indexed") && data["indexed"].is_array()) {
+                for (const auto& item : data["indexed"]) {
+                    if (item.contains("file") && item["file"].is_string())
+                        libraryFiles_->insert(item["file"].get<std::string>());
+                }
+            }
         }
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
@@ -476,6 +488,7 @@ private:
     static constexpr const char* kPlanTool = "update_plan";
     std::mutex mu_;
     std::shared_ptr<Run> run_;
+    std::set<std::string>* libraryFiles_ = nullptr;  // owned by the session while attached, under mu_
     std::string tool_, ranTool_;
     bool reasoning_ = false;
     bool inThink_ = false;
@@ -548,6 +561,7 @@ struct Session {
     std::string declinedRun;
     document_history::Replay documentReplay;
     std::set<std::string> indexed;      // attached documents already indexed
+    std::set<std::string> libraryFiles; // tool results awaiting the app's next attachment list
     std::map<std::string, FileStamp> readAt;  // each document as it was when last read; outlives the agent
     std::set<std::string> skillsUsed;   // skills this chat was given, for the idle review
     bool scoped = false;                // ever given a folder or file: never falls back to home
@@ -2684,7 +2698,10 @@ private:
                     std::lock_guard<std::mutex> lock(s->currentMu);
                     s->current = run;
                 }
-                s->console->attach(run, reasoning);
+                // The app can attach a copy, or remove an indexed file before we ever see
+                // it on the attachment list. A tool result changes no file or folder grants.
+                const bool syncLibrary = hasDocuments && run->surface == "agent_ui";
+                s->console->attach(run, reasoning, syncLibrary ? &s->libraryFiles : nullptr);
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 // As the turn begins: memory erased while it runs must not be refilled from it.
                 std::optional<std::int64_t> eraseAtStart;
@@ -2715,6 +2732,15 @@ private:
                 {
                     // Attachments are read before the agent installs its command cancellation scope.
                     const CommandCancelScope stopReaders([run] { return run->cancelled.load(); });
+                    // A turn can stop before reading its attachments. Keep the reported paths
+                    // until sync finishes, and never count a tool result as a stamped attachment.
+                    if (syncLibrary) {
+                        if (auto* docs = s->agent->documents()) {
+                            for (const auto& file : s->libraryFiles) {
+                                if (!s->docRoots.count(file) && !s->indexed.count(file)) docs->removeFile(file);
+                            }
+                        }
+                    }
                     const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history,
                                                                   lostDocuments, refreshedDocuments);
                     if (run->cancelled) {
@@ -2723,6 +2749,7 @@ private:
                         throw std::runtime_error("cancelled");
                     }
                     if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
+                    if (syncLibrary) s->libraryFiles.clear();
                 }
                 AgentConfig cfg = s->agent->config();
                 const bool requestedHybrid =
@@ -3345,7 +3372,7 @@ private:
             // A read stopped by the user says nothing about the file; the next turn reads it again.
             if (!now[d].exists || !CommandCancelScope::requested()) {
                 // A restored chat may contain only file_read results and no previous index.
-                if (docs && (read != s.readAt.end() || !seen.empty())) docs->removeFile(d);
+                if (docs && (read != s.readAt.end() || !seen.empty() || !before.empty())) docs->removeFile(d);
                 s.indexed.erase(d);
                 s.readAt[d] = FileStamp{};
                 lost.insert(file);

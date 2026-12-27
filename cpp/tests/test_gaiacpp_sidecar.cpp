@@ -7948,6 +7948,84 @@ TEST_F(GaiacppSidecar, AttachingValidXlsxAndPptxIndexesAndAnswersViaQueryDocumen
     EXPECT_NE(qDump.find("Slide 1"), std::string::npos) << qDump;
 }
 
+// The app can remove an index_document result before sending the next list of
+// attachments. The original file still exists in the working folder.
+TEST_F(GaiacppSidecar, RemovingANewlyIndexedDocumentBeforeTheNextMessageDropsItsPassages) {
+    const auto file = work_ / "exhibit.txt";
+    std::ofstream(file) << "The larch exhibit has code VXQ417.\n";
+    const auto image = work_ / "chart.png";
+    std::ofstream(image) << "placeholder";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-vision"}));
+    const auto chat = [&](const std::string& id) {
+        // Keep the same readable roots for early-exit and failed-read cases. A rebuilt
+        // agent would start with an empty index and mask stale passages.
+        json allowed = json::array({work_.string()});
+        if (id == "interrupted" || id == "missing") allowed = json::array({work_.string(), file.string(), image.string()});
+        return json{{"session_id", id}, {"surface", id == "terminal" ? "cli" : "agent_ui"},
+                    {"working_directory", work_.string()}, {"allowed_paths", allowed},
+                    {"documents", json::array()}};
+    };
+    const auto index = [&](const std::string& id) {
+        mock().pushResponse(toolReply("index_document", {{"path", "exhibit.txt"}}));
+        mock().pushResponse(answerReply("Indexed the exhibit."));
+        Turn t(port_, queryBody("index-" + id, "Index exhibit.txt.", chat(id)));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int i = indexOf(events, "tool_result", 0,
+                              [](const json& e) { return e.value("tool", "") == "index_document"; });
+        ASSERT_GE(i, 0) << t.describe();
+        ASSERT_TRUE(events[i]["data"].contains("indexed")) << events[i].dump();
+        ASSERT_EQ(events[i]["data"]["indexed"].size(), 1u) << events[i].dump();
+    };
+    const auto search = [&](const std::string& run, const json& body, bool present) {
+        mock().pushResponse(toolReply("query_documents", {{"query", "larch exhibit"}}));
+        mock().pushResponse(answerReply(present ? "Found the exhibit." : "No documents are attached."));
+        Turn t(port_, queryBody(run, "Check for the larch exhibit.", body));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int i = indexOf(events, "tool_result", 0,
+                              [](const json& e) { return e.value("tool", "") == "query_documents"; });
+        ASSERT_GE(i, 0) << t.describe();
+        const auto& result = events[i]["data"];
+        EXPECT_EQ(result.dump().find("VXQ417") != std::string::npos, present) << result.dump();
+        if (!present) EXPECT_EQ(result.value("status", ""), "error") << result.dump();
+    };
+
+    ASSERT_NO_FATAL_FAILURE(index("removed"));
+    ASSERT_NO_FATAL_FAILURE(search("removed-now", chat("removed"), false));
+    ASSERT_NO_FATAL_FAILURE(index("pending"));
+    // Omitting the list leaves the index alone and does not consume the next sync.
+    auto omitted = chat("pending");
+    omitted.erase("documents");
+    ASSERT_NO_FATAL_FAILURE(search("omitted", omitted, true));
+    ASSERT_NO_FATAL_FAILURE(search("removed-later", chat("pending"), false));
+    ASSERT_NO_FATAL_FAILURE(index("kept"));
+    auto kept = chat("kept");
+    kept["documents"].push_back(file.string());
+    ASSERT_NO_FATAL_FAILURE(search("still-attached", kept, true));
+    ASSERT_NO_FATAL_FAILURE(index("interrupted"));
+    auto blocked = chat("interrupted");
+    blocked["documents"].push_back(file.string());
+    {
+        // This turn stops before the first attachment read.
+        Turn t(port_, queryBody("no-image", "Read [chart.png](" + image.string() + ")", blocked));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        ASSERT_TRUE(events.back().value("failed", false)) << t.describe();
+    }
+    ASSERT_NO_FATAL_FAILURE(search("after-stop", chat("interrupted"), false));
+    ASSERT_NO_FATAL_FAILURE(index("terminal"));
+    ASSERT_NO_FATAL_FAILURE(search("independent-index", chat("terminal"), true));
+    ASSERT_NO_FATAL_FAILURE(index("missing"));
+    ASSERT_TRUE(fs::remove(file));
+    auto missing = chat("missing");
+    missing["documents"].push_back(file.string());
+    ASSERT_NO_FATAL_FAILURE(search("failed-read", missing, false));
+}
+
 TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
     const fs::path docA = root_ / "outside" / "report_a.txt";
     const fs::path docB = root_ / "outside" / "report_b.txt";
