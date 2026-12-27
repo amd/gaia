@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Resolving the Lemonade credential, including the embedded server's own."""
 
+import errno
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import responses
@@ -12,6 +14,7 @@ import responses
 from gaia.llm import lemonade_client as lc
 from gaia.llm import lemonade_embedded
 from gaia.llm.lemonade_embedded import EmbeddedLemonade
+from gaia.utils import file_lock
 
 
 @pytest.fixture
@@ -79,6 +82,36 @@ class TestResolveLemonadeApiKey:
         embedded_state({"pid": os.getpid(), "port": 13305, "api_key": "from-state"})
         monkeypatch.delenv("LEMONADE_API_KEY", raising=False)
         assert lc.resolve_lemonade_api_key() == "from-state"
+
+    @pytest.mark.parametrize("released", [True, False])
+    def test_windows_state_read_uses_the_short_rename_budget(
+        self, embedded_state, monkeypatch, released
+    ):
+        """An async UI probe calls this resolver directly on the event loop."""
+        monkeypatch.delenv("LEMONADE_API_KEY", raising=False)
+        state = embedded_state({"port": 18999, "api_key": "fixture"})
+        waits = []
+        read = Path.read_bytes
+
+        def held(path):
+            if path == state and (not released or not waits):
+                raise PermissionError(errno.EACCES, "File busy")
+            return read(path)
+
+        monkeypatch.setattr(file_lock, "_WINDOWS", True)
+        monkeypatch.setattr(
+            file_lock,
+            "time",
+            SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append),
+        )
+        monkeypatch.setattr(Path, "read_bytes", held)
+        result = lc.resolve_lemonade_api_key(base_url="http://127.0.0.1:18999/api/v1")
+        if released:
+            assert result == "fixture"
+            assert len(waits) == 1
+        else:
+            assert result is None
+            assert sum(waits[:-1]) < file_lock.READ_RENAME_SECONDS <= sum(waits)
 
     def test_blank_env_does_not_mask_the_state_file(self, embedded_state, monkeypatch):
         """An empty env var is unset, not an instruction to send no key."""

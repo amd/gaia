@@ -45,10 +45,43 @@ std::string deniedActionLabel(const std::string& tool) {
     return "This action";
 }
 
+// Argument names only GAIA sets, never the model. Python's agent.py omits the native
+// skill preview's `_grant` and `_shown` fields.
+const std::set<std::string> kReservedArgs = {
+    "_exact_text",     "_grant",              "_needs_person", "_new_files",
+    "_rerun_question", "_resolved_file_path", "_risk_note",    "_scratch_dir",
+    "_script",         "_shown",              "_site",
+};
+
+// The reserved names in `args`, comma-separated, or "".
+std::string reservedArgsIn(const json& args) {
+    std::string found;
+    if (!args.is_object()) return found;
+    for (const auto& name : kReservedArgs) {
+        if (args.contains(name)) found += (found.empty() ? "" : ", ") + name;
+    }
+    return found;
+}
+
+std::optional<json> reservedArgsRefusal(const std::string& tool, const json& args) {
+    const std::string reserved = reservedArgsIn(args);
+    if (reserved.empty()) return std::nullopt;
+    return json{{"status", "error"},
+                {"error", "Unexpected argument(s) for " + tool + ": " + reserved + ". Call the tool again without them."},
+                {"executed", false}};
+}
+
 }  // namespace
 
+std::string mcpGrantKey(const ToolInfo& tool) {
+    if (!tool.mcpServer || !tool.mcpToolName) return "";
+    return "mcp:" + *tool.mcpServer + ":" + *tool.mcpToolName;
+}
+
 std::string grantKeyOf(const ToolInfo& tool, const json& args) {
-    if (!tool.allowAlways || !tool.grantScope) return "";
+    if (!tool.allowAlways) return "";
+    if (tool.mcpServer) return mcpGrantKey(tool);
+    if (!tool.grantScope) return "";
     const std::string scope = tool.grantScope(args);
     if (scope.empty()) return "";
     return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
@@ -56,8 +89,8 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
 
 std::string standingGrantKey(const ToolInfo& tool, const json& args) {
     if (!tool.allowAlways) return "";
-    if (tool.grantScope) return grantKeyOf(tool, args);
-    return tool.mcpServer ? "" : tool.name;
+    if (tool.mcpServer || tool.grantScope) return grantKeyOf(tool, args);
+    return tool.name;
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {
@@ -473,6 +506,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' is denied by policy"}};
     }
 
+    // Even a name the tool's own schema declares, as on the Python agent. GAIA adds its values below.
+    if (auto refused = reservedArgsRefusal(resolvedName, args)) return *refused;
+
     // 2. Argument validation (runs before confirmation so user sees clean args)
     json effectiveArgs = args;
     if (tool->validateArgs.has_value()) {
@@ -488,6 +524,11 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (!validationError.empty()) {
             return json{{"status", "error"}, {"error", "Invalid arguments for '" + resolvedName + "': " + validationError}};
         }
+    }
+
+    // The card can show a skill tool's own arguments, sent as an object or as its JSON text.
+    if (resolvedName == "run_skill_tool" && effectiveArgs.is_object() && effectiveArgs.contains("arguments")) {
+        if (auto refused = reservedArgsRefusal(resolvedName, effectiveArgs["arguments"])) return *refused;
     }
 
     if (argRewrite_) argRewrite_(*tool, effectiveArgs);
@@ -538,14 +579,19 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
         // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
-        // answer counts only where standingGrantKey() grants one, so never for an MCP tool.
-        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
+        // answer counts only where standingGrantKey() grants one. A connector (mcp:) grant is
+        // chat-only: it is read from this session's set, never from the disk store.
+        json cardArgs = effectiveArgs;
+        if (!preview.shown.empty()) cardArgs.update(preview.shown);
+        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, cardArgs);
+        const bool chatOnlyGrant = grantKey.rfind("mcp:", 0) == 0;
         if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
-            (allowedStore_ && !grantKey.empty() &&
-             (allowedStore_->covers(grantKey) ||
-              // This very command, allowed before its programs had a name.
-              (isShellTool(tool->name) &&
-               allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", ""))))))) {
+            (!grantKey.empty() && allowedStore_ &&
+             (chatOnlyGrant ? allowedStore_->isChatGrant(grantKey)
+                            : (allowedStore_->covers(grantKey) ||
+                               // This very command, allowed before its programs had a name.
+                               (isShellTool(tool->name) &&
+                                allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", "")))))))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -555,8 +601,6 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            json cardArgs = effectiveArgs;
-            if (!preview.shown.empty()) cardArgs.update(preview.shown);
             const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
             const auto put = [&](const json& shown) {
@@ -577,6 +621,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
                 if (allowedStore_ && !grantKey.empty()) {
+                    // A connector grant is routed to the store's in-memory chat set:
+                    // the same tool can do something else on its next call.
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {

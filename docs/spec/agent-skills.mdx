@@ -928,10 +928,10 @@ Three properties are load-bearing:
   rather than kept.
 - **It applies at once, and you are told.** An agent that had to ask permission
   to act on what it just learned would not be adaptive, so a correction takes
-  effect immediately. What you get instead of a prompt is an announcement: the
-  agent says which skill and section changed, why, and prints the exact command
-  that undoes it. `gaia skill deltas <name> --diff` shows the effective skill
-  against the shipped one at any time.
+  effect immediately. The agent says which skill and section changed and why.
+  On the command line, it also prints the exact command to undo the change.
+  `gaia skill deltas <name> --diff` shows the effective skill against the
+  shipped one at any time.
 - **Only your words can teach it.** A lesson persists across sessions, so it may
   only be recorded in a turn where nothing but your own message has arrived. The
   moment any tool has returned anything in that turn — a fetched web page, an

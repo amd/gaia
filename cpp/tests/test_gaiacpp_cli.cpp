@@ -8,6 +8,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <iterator>
@@ -234,6 +235,83 @@ TEST_F(GaiacppCli, StreamJsonShowsEachStepThenTheFinalRecordOnStdout) {
     EXPECT_TRUE(sawTool) << r.stdout_output;
     EXPECT_EQ(lines.back()["result"], "all done") << "the final record comes last";
     EXPECT_EQ(lines.back()["status"], "success");
+}
+
+// A headless search can wait between retries for minutes. Show progress while it waits.
+TEST_F(GaiacppCli, AWaitForSearchIsSaidOnStderrAndInTheStream) {
+    const std::string said = "DuckDuckGo is limiting searches. Trying again in ";
+    httplib::Server search;
+    search.Post("/s", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"(<a class="result__a" href="https://example.com/">Example</a>)", "text/html");
+    });
+    const int port = search.bind_to_any_port("127.0.0.1");
+    std::thread serving([&] { search.listen_after_bind(); });
+    std::map<std::string, std::string> env = isolated();
+    const std::string site = "http://127.0.0.1:" + std::to_string(port);
+    env["GAIA_WEB_SEARCH_URL"] = site + "/s";
+    env["GAIA_WEB_FETCH_ALLOW_PRIVATE"] = "1";
+    env["GAIA_STEP_LOG"] = "";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    fs::create_directories(dir_ / "gaia-home");
+    for (const std::string how : {"text", "json", "stream-json", "text --quiet"}) {
+        SCOPED_TRACE(how);
+        // Another run was refused, and has seconds left to wait.
+        std::ofstream(dir_ / "gaia-home" / "search_wait.json")
+            << json{{site, {{"until", std::time(nullptr) + 5}, {"blocked", 1}}}}.dump();
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall("web_search", R"({"query":"weather"})"), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(
+            bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+                " --native-tools always --no-memory --no-skills --no-final-check --output-format " + how +
+                (how == "stream-json" ? " --trace" : ""),
+            60000, (dir_ / "work").string(), env);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(r.stderr_output.find(said) != std::string::npos, how != "text --quiet") << r.stderr_output;
+        int statusLines = 0;
+        std::istringstream in(r.stdout_output);
+        for (std::string line; std::getline(in, line);) {
+            const json parsed = json::parse(line, nullptr, false);
+            if (!parsed.is_object() || parsed.value("kind", "") != "status") continue;
+            ++statusLines;
+            EXPECT_EQ(parsed.value("schema", ""), "gaiacpp.step/1");
+            EXPECT_FALSE(parsed.contains("step"));
+            EXPECT_EQ(parsed["phase"], "web_search");
+            EXPECT_EQ(parsed["message"].get<std::string>().rfind(said, 0), 0u) << line;
+        }
+        EXPECT_EQ(statusLines > 0, how == "stream-json") << r.stdout_output;
+        if (how != "stream-json") EXPECT_EQ(r.stdout_output.find(said), std::string::npos) << r.stdout_output;
+    }
+    // Nobody can ask a -p run again, so it waits longer than a chat does.
+    std::ofstream(dir_ / "gaia-home" / "search_wait.json")
+        << json{{site, {{"until", std::time(nullptr) + 300}, {"blocked", 3}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("web_search", R"({"query":"weather"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("gave up"), 100, 0, 5));
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(
+        bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+            " --native-tools always --no-memory --no-skills --no-final-check",
+        10000, (dir_ / "work").string(), env);
+    EXPECT_NE(r.stderr_output.find(said), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(r.stdout_output.find("gave up"), std::string::npos) << r.stdout_output;
+    search.stop();
+    serving.join();
+
+    // An automatic trace identifies the wait without copying the progress message.
+    bool traced = false;
+    for (const auto& file : fs::directory_iterator(dir_ / "gaia-home" / "traces")) {
+        std::ifstream log(file.path());
+        for (std::string line; std::getline(log, line);) {
+            const auto entry = json::parse(line);
+            if (entry.value("kind", "") != "status") continue;
+            traced = true;
+            EXPECT_EQ(entry.value("phase", ""), "web_search");
+            EXPECT_FALSE(entry.contains("message"));
+            EXPECT_FALSE(entry.contains("step"));
+        }
+    }
+    EXPECT_TRUE(traced);
 }
 
 // One reader takes both agents: select(.type == "result") finds the record, and only the record.
@@ -3823,6 +3901,20 @@ TEST_F(GaiacppCli, AHeadlessAnswerAfterWorkIsCheckedOnceUnlessTurnedOff) {
     EXPECT_EQ(calls(" --no-final-check", {}), std::make_pair(2, std::string("all done")));
     EXPECT_EQ(calls("", {{"GAIA_FINAL_CHECK", "0"}}), std::make_pair(2, std::string("all done")));
     EXPECT_EQ(calls("", {}, "file_read"), std::make_pair(2, std::string("all done")));
+}
+
+TEST_F(GaiacppCli, ATruncatedFinalCheckCannotReplaceTheCompleteHeadlessAnswer) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"app.py","content":"value = 3"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("The value is 3."), 100, 0, 5));
+    auto cut = json::parse(withUsage(finalAnswer("The value is inc"), 100, 0, 5));
+    cut["choices"][0]["finish_reason"] = "length";
+    mock.pushResponse(cut.dump());
+    const auto r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_TRUE(fs::is_regular_file(dir_ / "work" / "app.py"));
+    EXPECT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(json::parse(r.stdout_output)["result"], "The value is 3.") << r.stdout_output;
 }
 
 // ---- The settings file's role: a skill set loaded at start-up, and withheld tools ----

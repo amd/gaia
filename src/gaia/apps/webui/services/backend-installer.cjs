@@ -1050,7 +1050,7 @@ function _probeViaProxy(target, proxy, ca, finish, setSock) {
   } catch {
     // HTTPS_PROXY/HTTP_PROXY may embed credentials (http://user:pass@host) —
     // strip the userinfo before the value reaches the install log.
-    const redacted = proxy.replace(/^(\w+:\/\/)[^@/]*@/, "$1***@");
+    const redacted = proxy.replace(/^(\w+:\/\/)?.*@/s, "$1***@");
     finish({ ok: false, kind: "connectivity", message: `${target.href}: invalid proxy URL "${redacted}"` });
     return;
   }

@@ -9808,7 +9808,8 @@ class ShellToolsMixin:
                         "The command ran, but GAIA could not check or clear "
                         "everything it left in the workspace, so it may have "
                         "left a file that runs code on its own (a hidden file "
-                        "or folder, git's hooks or config, a folder on PATH): "
+                        "or folder, git's hooks or config, an MCP server list, a "
+                        "folder on PATH): "
                         f"{', '.join(guard.unverified)}. Tell the user to "
                         "check these before opening the folder in an editor "
                         "or a shell.",
@@ -9827,8 +9828,9 @@ class ShellToolsMixin:
                     for part in (
                         outcome.get("hint"),
                         "Not kept, because each runs code on its own (a hidden "
-                        "file or folder, git's hooks or config, a folder on PATH) "
-                        "and Workspace mode doesn't change those without asking: "
+                        "file or folder, git's hooks or config, an MCP server list, "
+                        "a folder on PATH) and Workspace mode doesn't change those "
+                        "without asking: "
                         f"{', '.join(set_aside)}. Moved to {where}. To make such "
                         "a change, ask the user: the file tools ask first, and so "
                         "does a command in Ask mode.",
@@ -10006,8 +10008,8 @@ class ShellToolsMixin:
                     "This ran in the workspace sandbox, which can change files "
                     f"only in {', '.join(fence)}, and not those that run code on "
                     "their own: hidden files and folders, git's hooks and config, "
-                    "folders on PATH. To change files elsewhere, name the path in "
-                    "the command so the user is asked first; for those, use the "
+                    "MCP server lists, folders on PATH. To change files elsewhere, "
+                    "name the path in the command so the user is asked first; for those, use the "
                     "file tools, which ask."
                 )
             elif code != 0 and _NO_NETWORK.search(raw_err + "\n" + raw_out):
