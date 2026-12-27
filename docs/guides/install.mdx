@@ -10,7 +10,8 @@ This is the page to start from if you want to **use** GAIA. GAIA runs AI agents 
 
 ## What you'll need
 
-- A computer running **Windows 10/11**, **macOS 14+** (Apple Silicon), or **Linux** with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, or a current Arch). Ubuntu 22.04, Debian 12 and RHEL 9 are too old for GAIA's AI engine
+- A computer running **Windows 10/11**, **macOS 14+** (Apple Silicon), or **Linux** with glibc 2.38 or newer and OpenSSL 3 (Ubuntu 24.04+, Fedora 39 to 45, or a current Arch). Ubuntu 22.04, Debian 12 and RHEL 9 are too old for GAIA's AI engine
+- **Fedora 45** needs `openssl3-libs` alongside OpenSSL 4. On image-based editions such as Silverblue and Kinoite, run `sudo rpm-ostree install openssl3-libs` and restart your PC before opening GAIA. On other editions, installing the terminal RPM with DNF normally adds the library package. If it is missing, run `sudo dnf install openssl3-libs`.
 - About **1 GB** of free disk space for the app. A model that runs on this PC needs more: about 2.5 GB on a PC with 16 GB of RAM or less, about 6 GB for Gemma 4 E4B, or about 44 GB on PCs that get Qwen4. A cloud model (Fireworks AI or the AMD LLM Gateway) downloads under 1 GB
 - **8 GB** of RAM or more to run a model on this PC. GAIA keeps at least 10 GB for your other apps where it can, so a PC with 16 GB or less gets Qwen3.5 2B, which needs about 4 GB; 24 GB and up gets Gemma 4 E4B (see [Choosing models](/reference/cli#choosing-models) and [Not enough free memory](/reference/troubleshooting#not-enough-free-memory))
 - An **internet connection** for setup, which downloads GAIA's model server, the GAIA agent, and the model you pick
@@ -151,8 +152,11 @@ The app then opens on its setup screen, which asks where chat should run:
   runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose
   Qwen4-35B-A3B-Loom, the same model compiled for Loom and writing about 1.6 times as fast. It
   is tagged **Experimental** because it may crash mid-chat, so setup never picks it for you.
-  Setup installs Loom's engine before that download; if Lemonade can't install it (GitHub can
-  refuse a busy shared network), setup says so and downloads nothing. The screen says how much
+  On GAIA's server, setup installs Loom before downloading that model. If the
+  installation fails, setup explains why and downloads nothing. On your own
+  Lemonade 2026.52 or newer, install Loom on the server before choosing the
+  model. If `lemonade backends` lists `loom:hrx` as compatible, run
+  `lemonade backends install loom:hrx` there and reopen setup. The screen says how much
   memory the pick leaves for other apps. When a larger model is passed over, the screen says
   why, for example how much memory it needs and how much is free. You can pick
   another model that fits. If the download won't fit the disk, the screen says
@@ -268,11 +272,11 @@ step.
 
 GAIA offers only the backends it has tested: llama.cpp on Vulkan for the GPU, and
 FastFlowLM for a Ryzen AI NPU. If you test GAIA on your own Lemonade, you can opt in to
-the rest: Lemonade engines such as gufo and Loom (Qwen4-35B-A3B-Loom, the one Loom model GAIA
-has tested, is offered without it, tagged **Experimental**), and llama.cpp on ROCm, Metal or the
-CPU. Turn on **Experimental backends** in **Settings → Advanced → Model server**, or
-under **Chat** in **Customize** (press **Change models** if the list is hidden),
-or from a terminal:
+additional engines such as gufo and Loom, and llama.cpp on ROCm, Metal or the CPU.
+Qwen4-35B-A3B-Loom needs no opt-in and is tagged **Experimental**. You still
+need to install Loom on your own server. Turn on **Experimental backends** in
+**Settings → Advanced → Model server** or under **Chat** in **Customize**.
+Press **Change models** if the list is hidden. You can also use a terminal.
 
 ```bash
 gaia config set experimental_backends true
@@ -469,11 +473,11 @@ gaia uninstall --purge --purge-hf-cache     # Also remove ~/.cache/huggingface/
 | Terminal UI and agent binaries (one-line installer), plus each agent's install record (`gaia-agent.install.json` and `gaiacpp.install.json`, its version and SHA-256, which GAIA checks before starting it). It also holds the `gaia` and `gaia-mcp` commands (links to `~/.gaia/core` on Linux and macOS; on Windows the frozen `gaia` itself), and is the only GAIA directory the installer puts on your PATH | `~/.gaia/bin/` |
 | The frozen `gaia` the one-line installer runs (Linux and macOS) | `~/.gaia/core/` |
 | The copy of its `gaia` an AppImage runs, which outlives the AppImage's mount | `~/.gaia/app-core/` |
-| Agent run traces | `~/.gaia/traces/` |
+| Agent run traces | `~/.gaia/traces/` (`$GAIA_HOME/traces/` when `GAIA_HOME` is set) |
 | Daemon state (token, custody database, logs) | `~/.gaia/host/` (`$GAIA_HOME/host/` when `GAIA_HOME` is set) |
 | Models (managed by Lemonade) | The Hugging Face cache (`~/.cache/huggingface/hub/`, or under `HF_HOME`), or the folder chosen under **Use models already on this PC** |
 
-Setting `GAIA_HOME` moves everything GAIA stores as you use it: chats, documents, memory, saved website sign-ins, schedules, skills, installed agents and the MCP server list. The programs in `bin/`, `core/` and `app-core/`, the desktop app's and terminal UI's logs, the terminal UI's own chats, pasted images and traces, and the sign-ins of your connected accounts don't move. Memory settings, schedules and website sign-ins that an older version left in `~/.gaia` are still read until the new folder has its own. It must not be your home directory or one of its parents.
+Setting `GAIA_HOME` moves everything GAIA stores as you use it: chats, documents, memory, saved website sign-ins, schedules, skills, installed agents and the MCP server list. The programs in `bin/`, `core/` and `app-core/`, the desktop app's logs, the terminal UI's own chats and pasted images, and the sign-ins of your connected accounts don't move. Memory settings, schedules and website sign-ins that an older version left in `~/.gaia` are still read until the new folder has its own. It must not be your home directory or one of its parents.
 
 ## Privacy
 

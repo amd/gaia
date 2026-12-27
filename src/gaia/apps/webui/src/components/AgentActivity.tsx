@@ -44,12 +44,12 @@ import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
     AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, cutShort,
-    formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
-    skillName, stageItemStatuses, stageUnderWay, thoughtLabel, toTimeline,
+    finishedToolNarration, formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableArgRows, readableListValue,
+    skillName, stageItemStatuses, stageUnderWay, stepResultText, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
-import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
+import { localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
@@ -249,7 +249,7 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     const prefix = `${tEn(activeKey)}: `;
     if (!step.narration.startsWith(prefix)) return null;
     const detail = step.narration.slice(prefix.length);
-    if (bare === 'forget' && detail === '[private]') return t('tool.forget.doneSensitive');
+    if (bare === 'forget' && detail === '[private]') return t('tool.forget.donePrivate');
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
@@ -282,23 +282,17 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
-        const present = tEn(`tool.${bare}.active` as MessageKey);
+        const activeKey = `tool.${bare}.active` as MessageKey;
+        const present = tEn(activeKey);
         if (step.narration === present) return toolFallbackLabel(step, t);
         // A command row names what it ran, and says "Ran" once it has.
         if (COMMAND_TOOLS.has(bare) && step.narration?.startsWith(`${present}: `)) {
             const detail = markStrayDirection(step.narration.slice(present.length + 2));
             return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
         }
-        // "Searching web: q" says "Searched web: q" once it worked; a failed call keeps its words.
-        if (settled && ranFine(step) && step.narration && !step.modelTitle) {
-            const doneKey = `tool.${bare}.done` as MessageKey;
-            for (const said of presentForms(present)) {
-                if (step.narration === said) return t(doneKey);
-                if (step.narration.startsWith(`${said}: `)) {
-                    const detail = markStrayDirection(step.narration.slice(said.length + 2));
-                    return t.bare('live.toolAction', { action: t(doneKey), detail: compactDetail(detail) });
-                }
-            }
+        if (settled && ranFine(step)) {
+            const finished = finishedToolNarration(step, t, bare);
+            if (finished) return finished;
         }
     }
     // GAIA's own plain title for a command, in the chosen language; a model's own title stays as written.
@@ -306,17 +300,12 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
         const titled = localizeCommandTitle(t, step.narration, settled && !step.active && ranFine(step));
         if (titled) return titled;
     }
-    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
+    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare) : toolFallbackLabel(step, t);
 }
 
 /** A finished call that worked: its row can say what it did, in the past tense. */
 function ranFine(step: AgentStep): boolean {
     return step.success === true || (step.success == null && !!step.result);
-}
-
-/** A tool's present-tense label as GAIA's UI writes it, and as the backend may ("Searching the web"). */
-function presentForms(present: string): string[] {
-    return [present, ...Object.entries(TOOL_ACTION_ALIASES).filter(([, key]) => tEn(key) === present).map(([said]) => said)];
 }
 
 /** What a call that never ran would have done, in plain words ("Running command: ls -la", "Listing files in src"); none for a bare tool label. */
@@ -327,7 +316,7 @@ function notRunTitle(step: AgentStep, bare: string | undefined, t: Translate): s
         const titled = localizeCommandTitle(t, step.narration);
         if (titled) return titled;
     }
-    return localizeNarration(t, compactNarration(markStrayDirection(step.narration)));
+    return localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare);
 }
 
 const COMPACT_DETAIL_CHARS = 48;
@@ -1774,7 +1763,9 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 title={
                     ran ? markStrayDirection(ran)
                     : waiting || live ? toolRowText(step, t)
-                    : step.narration && step.narration !== line ? markStrayDirection(step.narration) : undefined
+                    : step.narration && step.narration !== line
+                        ? localizeNarration(t, markStrayDirection(step.narration), step.tool && bareToolName(step.tool))
+                        : undefined
                 }
             >
                 <div className="flow-tool-left">
@@ -1834,7 +1825,7 @@ function stepInput(step: ActivityRow): string | undefined {
     }
     // The model's short reason is the row's title, never part of what ran.
     const all = argRows(step.detail);
-    const rows = all.filter((r) => r.key !== 'description');
+    const rows = readableArgRows(step).filter((r) => r.key !== 'description');
     const command = rows.find((r) => r.key === 'command' || (!r.key && rows.length === 1));
     if (command && isCommand) return command.value;
     if (rows.length === 0) return undefined;
@@ -1882,7 +1873,7 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
             )}
             {step.result && !output && !step.mcpOutput && (
                 <div className={`flow-io flow-io-out ${failed ? 'is-error' : ''}`}>
-                    <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
+                    <StepResult text={stepResultText(step.result, t)} renderShort={(text) => linkifyPaths(text, t)} />
                 </div>
             )}
             {step.retrievalChunks && step.retrievalChunks.length > 0 && <ChunksView chunks={step.retrievalChunks} />}

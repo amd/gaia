@@ -697,6 +697,7 @@ class TestOwnerAlive:
             return mock.Mock(create_time=lambda: behaviour)
 
         monkeypatch.setattr(psutil, "Process", _make)
+        monkeypatch.setattr(psutil, "pid_exists", lambda pid: behaviour != "gone")
 
     def test_a_recycled_owner_pid_is_not_the_owner(self, monkeypatch):
         """Otherwise a stalled orphan is never reaped after pid reuse."""

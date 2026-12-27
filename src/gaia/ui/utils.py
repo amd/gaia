@@ -31,8 +31,7 @@ from gaia.config import (
     UnsafeGaiaHomeError,
     unsafe_gaia_home_reason,
 )
-from gaia.home import DOCUMENT_COPIES_SUBDIR
-from gaia.llm import lemonade_embedded
+from gaia.home import DOCUMENT_COPIES_SUBDIR, default_gaia_home, runtime_home
 from gaia.ui.event_narration import UNASKED_NOTICES, unasked_mode
 from gaia.utils.document_formats import FOLDER_INDEX_EXTENSIONS
 from gaia.utils.hashing import sha256_file
@@ -111,9 +110,6 @@ def unsupported_type_message(filename: str) -> str:
         "CSV, JSON, HTML, XML, YAML and source-code files."
     )
 
-
-# Threshold for switching to background indexing
-LARGE_FILE_THRESHOLD = 5 * 1024 * 1024  # 5 MB
 
 # Both an explicit add and a watched edit leave the same retryable library row.
 EMBEDDER_MISSING_HINT = (
@@ -379,8 +375,7 @@ def _ui_gaia_home() -> Path:
             ``uploads_dir()`` is called from ``create_app()``, where one would
             surface as a raw traceback rather than something a user can act on.
     """
-    # Looked up on the module each call, so a relocated home is always seen.
-    home = lemonade_embedded.gaia_home()
+    home = runtime_home()
     resolved = home.resolve()
     user_home = Path.home().resolve()
 
@@ -397,7 +392,7 @@ def _ui_gaia_home() -> Path:
         f"The Agent UI cannot start: GAIA_HOME resolves to {resolved}, which "
         f"{problem}, so GAIA would treat {resolved / 'documents'} as its own "
         f"storage and delete from it. Point GAIA_HOME at a dedicated directory "
-        f"(the default is {user_home / '.gaia'}) and restart the Agent UI."
+        f"(the default is {default_gaia_home(user_home)}) and restart the Agent UI."
     )
 
 
@@ -877,10 +872,12 @@ def forget_document_cache(file_hash: str) -> int:
     """
     from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS, DEFAULT_EMBEDDING_MODEL
     from gaia.rag.sdk import forget_cached_document
+    from gaia.utils.thread_switching import fast_thread_switching
 
     models = {dc.embedding_model for dc in DEFAULT_DEVICE_CONFIGS}
     models.add(DEFAULT_EMBEDDING_MODEL)
-    return len(forget_cached_document(file_hash, sorted(models)))
+    with fast_thread_switching():
+        return len(forget_cached_document(file_hash, sorted(models)))
 
 
 def refuse_while_busy(

@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import json as _json
 import os
+import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -74,6 +76,28 @@ def _timeout_env_var(agent_id: str) -> str:
     return f"GAIA_{agent_id.upper()}_SIDECAR_TIMEOUT"
 
 
+def parse_timeout_env(env_var: str, default: float = 300.0) -> float:
+    """Parse a positive, finite timeout in seconds from *env_var*."""
+    raw = os.environ.get(env_var)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as e:
+        raise ValueError(
+            f"{env_var}={raw!r} is not a number. Set it to a positive finite "
+            f"number of seconds up to {threading.TIMEOUT_MAX:g}, or unset it to "
+            f"use the {default:.0f}s default."
+        ) from e
+    if not 0 < value <= threading.TIMEOUT_MAX:
+        raise ValueError(
+            f"{env_var}={raw!r} must be a positive finite number of seconds "
+            f"up to {threading.TIMEOUT_MAX:g}, or unset it to use the "
+            f"{default:.0f}s default."
+        )
+    return value
+
+
 class SidecarProxy:
     """HTTP transport onto one running sidecar's ``/v1/<agent_id>/`` contract.
 
@@ -96,7 +120,7 @@ class SidecarProxy:
         self.timeout = (
             timeout
             if timeout is not None
-            else float(os.environ.get(_timeout_env_var(agent_id), "300"))
+            else parse_timeout_env(_timeout_env_var(agent_id), 300.0)
         )
         if session is None:
             import requests
@@ -123,14 +147,20 @@ class SidecarProxy:
 
     def _post(self, path: str, payload: dict) -> dict:
         resp = self._session.post(
-            f"{self.base_url}{path}", json=payload, timeout=self.timeout
+            f"{self.base_url}{path}",
+            json=payload,
+            timeout=self.timeout,
+            proxies=proxies_for(self.base_url),
         )
         self._raise_for_status(resp, path)
         return resp.json()
 
     def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> dict:
         resp = self._session.get(
-            f"{self.base_url}{path}", params=params, timeout=self.timeout
+            f"{self.base_url}{path}",
+            params=params,
+            timeout=self.timeout,
+            proxies=proxies_for(self.base_url),
         )
         self._raise_for_status(resp, path)
         return resp.json()
@@ -167,7 +197,11 @@ class SidecarProxy:
         sidecars answer this shape deliberately.
         """
         path = f"{self.prefix}/init"
-        resp = self._session.get(f"{self.base_url}{path}", timeout=self.timeout)
+        resp = self._session.get(
+            f"{self.base_url}{path}",
+            timeout=self.timeout,
+            proxies=proxies_for(self.base_url),
+        )
         if resp.status_code not in (200, 503):
             self._raise_for_status(resp, path)
         return resp.status_code, resp.json()
@@ -250,6 +284,7 @@ class SidecarProxy:
                 f"{self.base_url}{path}",
                 params={"key": key} if key is not None else None,
                 timeout=self.timeout,
+                proxies=proxies_for(self.base_url),
             )
         except requests.exceptions.RequestException as exc:
             raise SidecarError(
@@ -297,7 +332,9 @@ class SidecarProxy:
         path = f"{self.prefix}/sessions/{session_id}"
         try:
             resp = self._session.delete(
-                f"{self.base_url}{path}", timeout=END_SESSION_TIMEOUT
+                f"{self.base_url}{path}",
+                timeout=END_SESSION_TIMEOUT,
+                proxies=proxies_for(self.base_url),
             )
         except requests.exceptions.Timeout as exc:
             raise SidecarTimeoutError(
@@ -374,6 +411,7 @@ class SidecarProxy:
                 f"{self.base_url}{path}",
                 json={"internet_off": bool(internet_off)},
                 timeout=_SWITCH_TIMEOUT,
+                proxies=proxies_for(self.base_url),
             )
             self._raise_for_status(resp, path)
             return resp.json()
@@ -418,6 +456,7 @@ class SidecarProxy:
             json=body,
             stream=True,
             timeout=(_QUERY_CONNECT_TIMEOUT, read_timeout),
+            proxies=proxies_for(self.base_url),
         )
         if resp.status_code >= 400:
             try:
@@ -479,7 +518,11 @@ class SidecarProxy:
 
         path = f"{self.prefix}/query/{run_id}/cancel"
         try:
-            resp = self._session.post(f"{self.base_url}{path}", timeout=_CANCEL_TIMEOUT)
+            resp = self._session.post(
+                f"{self.base_url}{path}",
+                timeout=_CANCEL_TIMEOUT,
+                proxies=proxies_for(self.base_url),
+            )
         except requests.exceptions.RequestException as exc:
             logger.warning(
                 "%s sidecar: best-effort cancel for run_id=%s failed at "

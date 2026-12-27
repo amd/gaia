@@ -27,6 +27,13 @@ class PdfRenderError(RuntimeError):
     """A PDF page could not be rendered to an image."""
 
 
+def one_line(text: str) -> str:
+    """Replace each line break with one space, keeping other whitespace in table cells."""
+    if "\n" in text or "\r" in text:
+        return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return text
+
+
 def password_protected_message(name: str) -> str:
     """What every PDF reader says when a file needs a password.
 

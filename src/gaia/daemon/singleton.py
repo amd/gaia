@@ -169,6 +169,9 @@ def owner_alive(pid: int, started: Optional[float]) -> bool:
     """
     import psutil
 
+    # An exited daemon nobody has collected keeps its start time (a zombie).
+    if not pid_alive(pid):
+        return False
     try:
         actual = psutil.Process(pid).create_time()
     except psutil.NoSuchProcess:

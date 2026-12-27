@@ -87,11 +87,11 @@ A run budget that ended the turn shows as `status` `incomplete`, `stop_reason` `
 | 2 | A command-line mistake: unknown flag, missing prompt, value out of range. No record; the reason is on stderr |
 | 130 | A second Ctrl+C, which exits at once |
 
-With `stream-json`, stdout is JSON Lines: one step line (`schema` `gaiacpp.step/1`, the same lines `GAIA_STEP_LOG` writes) for each model call and tool call as it finishes, then the record above as the last line. A line's `step` is the agent-loop step it belongs to, so the tool calls of one model reply share a number. A reader takes the last line, the one with `type` `result`, as the result. A run that cannot start prints only the record.
+With `stream-json`, stdout carries one JSON object per line. Progress lines use `"schema": "gaiacpp.step/1"`. Check `kind` before reading `step`. A completed model or tool call has a `step` number, shared by the tool calls of one reply. A line with `"kind": "status"` carries a `phase` and `message` but no `step`. Phases include `web_search`, `helpers`, `summarizing` and `mcp`. Only the last line has `"type": "result"`. A run that cannot start prints only that record.
 
-Progress goes to stderr. `--quiet` turns that trace off; a failed run still prints why on stderr: the refusal, the `--json-schema` problems, or one line with its `status` and `error_kind`.
+Progress goes to stderr, including what a long wait is for (`DuckDuckGo is limiting searches. Trying again in 60 s.`, every 15 seconds). `--quiet` turns that trace off; a failed run still prints why on stderr: the refusal, the `--json-schema` problems, or one line with its `status` and `error_kind`.
 
-`GAIA_TURN_LOG` and `GAIA_STEP_LOG` add files with the same counters (`schema` `gaiacpp.turn/1`) and one line per model or tool call (`gaiacpp.step/1`); see [Headless runs](/cpp/gaia-agent#headless-runs).
+`GAIA_TURN_LOG` records the counters (`gaiacpp.turn/1`). `GAIA_STEP_LOG` records calls (`gaiacpp.step/1`) and, with `stream-json`, status lines. An automatic `--trace` file keeps the status phase and omits the message text. See [Headless runs](/cpp/gaia-agent#headless-runs).
 
 ## JSON Lines (`--stdio`)
 
@@ -244,7 +244,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `POST /v1/gaia/query/{run_id}/respond` | `request_id`, `value` answer the matching `needs_input` question with up to 8192 bytes of non-sensitive text. Returns 404 for an unknown run, 409 for a stale question and 422 for an invalid answer |
 | `POST /v1/gaia/sessions/{id}/workspace` | Set `enabled` and `folders` for this chat. Enabling requires existing absolute project directories. Disabling revokes the grant |
 | `POST /v1/gaia/sessions/{id}/bypass` | `enabled`: full access for that chat |
-| `POST /v1/gaia/sessions/{id}/internet` | `internet_off`: the chat's internet switch |
+| `POST /v1/gaia/sessions/{id}/internet` | Set `internet_off` to `true` to filter recognised online tools and commands from the next call, or `false` to remove the filter. Scripts can still use the network. |
 | `GET`, `DELETE /v1/gaia/sessions/{id}/grants` | The chat's "always" answers; `DELETE ?key=` removes one |
 | `GET /v1/gaia/sessions/{id}/tools` | The chat's tools |
 | `DELETE /v1/gaia/sessions/{id}` | Forgets the chat, freeing its memory and stopping its MCP servers. 404 unknown, 409 while it is answering |
@@ -268,8 +268,17 @@ undo allow letters, digits, underscores, dots and hyphens and cannot end in
 a dot. One native recorder per turn keeps the first copy of each file.
 For `file_write`, `file_edit` and `download_file` the final hash describes
 the bytes GAIA wrote. If something else changes that file during the turn, GAIA must
-read it again before changing it, and undo then returns to that newer version. A failed snapshot prevents the write. The recorder
-also captures eligible shell operations and checks their results at turn end.
+read it again before changing it, and undo then returns to that newer version.
+A failed snapshot prevents these writes.
+
+Media and transcript tools record each new file after publishing it. This
+includes edited images, audio, 3D models, requested copies, listening scripts
+and transcript timing files. The recorder verifies the snapshot against the
+bytes written by the tool. If verification or recording fails, the tool leaves
+the output in place and returns `undo_warning`. The recorder also tries to add
+an `untracked` entry.
+
+The recorder captures eligible shell operations and checks their results at turn end.
 Actions with possible unrecorded effects appear in `untracked`. The sidecar
 finishes the manifest before the terminal event. The UI checks the recorded
 hash before restoring, including after a restart.
@@ -281,13 +290,13 @@ hash before restoring, including after a restart.
 | `status` | `message`, optional `phase` (`summarizing` while older turns or a large tool result are summarized), `words`, `retracts_answer`; `history_cut` (`{"turns": N, "tokens": T}`) on the line saying the oldest turns were summarized or are no longer sent; an auto-approved call under full access adds `level: "warning"` and `auto_approved`; `plan` (`{"steps": [{"description": …}], "current_step": N}`, `message` empty) each time a multi-step ask's step list is shown or ticked off |
 | `token` | `delta` |
 | `reasoning` | `delta`, only when the request set `reasoning: true` |
-| `tool_call`, `tool_result` | `tool`, and `args` or `data` |
+| `tool_call`, `tool_result` | `tool`, and `args` or `data`. Results can include a short `preview` for the activity row. For `call_tool`, the preview describes the tool that ran. |
 | `draft` | `tool`, `text` and optional `target` show a file as the model writes it. When `append` is true, add the text to the end of the file preview. |
 | `speed` | `tokens`, `ms` measure local generation after the first token |
 | `needs_input` | `request_id`, `question`, `options`, `allow_free_text`, `sensitive` and `timeout_seconds`. Answer through `/respond`. A question cannot grant approval. |
-| `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `changes_scope`, `prompt_context`. For `write_files`, `args` is `{"folder", "files": [{"path", "content"}]}`; an `allow_path_access` for several files lists them in `args.paths`. `changes_scope` (`changes to files in <folder>`) is a second standing answer, given with the decision `always_changes`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
+| `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `changes_scope`, `prompt_context`. For `write_files`, `args` is `{"folder", "files": [{"path", "content"}]}`; an `allow_path_access` for several files lists them in `args.paths`. For a starter skill's tool, `prompt_context.new_files` lists, as real paths, files the call would only add or that GAIA made in this chat; a host may answer it as it answers edits to those files. `changes_scope` (`changes to files in <folder>`) is a second standing answer, given with the decision `always_changes`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
 | `followup_taken`, `followup_returned` | `text` / `texts`: whether a follow-up made it into the turn |
-| `final` | `answer`, `usage`, `performance`, `context` (the latest counted call) or else `context_error`, and when they apply `failed`, `provider_error`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off part-way and something still answers there, even with an error: `answer` is then the text already written plus a plain sentence, or only the sentence when a cloud provider dropped the connection, timed out or couldn't be reached before any text, naming the provider and the fault), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
+| `final` | `answer`, `usage`, `performance`, `context` (the latest counted call) or else `context_error`, and when they apply `failed`, `provider_error`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off and the endpoint still answers, even with an error. `answer` keeps any text already written and adds a plain sentence. That sentence can be the whole answer if the local model stops again while thinking or stops during a tool call before writing any text. If a cloud provider drops the connection, times out or can't be reached before any text, the sentence names the provider and the fault), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
 | `error` | `detail`, `status` (an HTTP-style code) |
 
 When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.

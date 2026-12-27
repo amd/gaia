@@ -8,10 +8,13 @@
 
 #include <gaia/agent.h>
 #include <gaia/context_eviction.h>
+#include <gaia/file_tools.h>
 #include <gaia/tool_registry.h>
 
 #include <chrono>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <map>
 #include <memory>
@@ -25,6 +28,7 @@
 
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/unique_temp.h"
 
 using namespace gaia;
 
@@ -714,6 +718,329 @@ TEST(ContextEvictionAdversarial, EvictingTheSameFourReportsTwiceStopsTheLoop) {
         EXPECT_EQ(agent.runs, 8);
         EXPECT_EQ(mock.requestCount(), 10);
     }
+}
+
+namespace {
+struct SourceFixture {
+    std::filesystem::path path = std::filesystem::temp_directory_path() / testsupport::perProcess("read_ranges.py");
+    const std::string indigo = "indigo" + std::string(64, 'i');
+    SourceFixture() { std::ofstream(path) << "north\namber\n" << indigo << "\nsouth\n"; }
+    ~SourceFixture() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    Call read(int first, int last) const {
+        return {"file", "file_read", {{"path", path.u8string()}, {"start_line", first}, {"end_line", last}}};
+    }
+};
+
+struct SourceAgent : Agent {
+    using Agent::Agent;
+    using Agent::init;
+    using Agent::turnToolCalls;
+    std::map<std::string, json> replies;
+    std::vector<std::string> ran;
+    json readPage(int id) {
+        return toolRegistry().executeTool("read_tool_output", {{"output_id", id}});
+    }
+    bool wantsCodeEdit() const override { return turnRequest() == "Fix the bug."; }
+    std::string getSystemPrompt() const override { return "test"; }
+    void registerTools() override {
+        toolRegistry().registerTool(FileIOTools::fileRead());
+        toolRegistry().registerTool(FileIOTools::fileEdit());
+        ToolInfo sh;
+        sh.name = "bash_execute";
+        sh.description = "Return scripted command output";
+        sh.parameters = {{"command", ToolParamType::STRING, true, "Command"}};
+        sh.policy = ToolPolicy::CONFIRM;
+        sh.callback = [this](const json& args) {
+            ran.push_back(args.at("command"));
+            return replies.at(ran.back());
+        };
+        toolRegistry().registerTool(std::move(sh));
+    }
+};
+}  // namespace
+
+TEST(VisibleFileReads, OnlyNewLinesReachBothProtocolsWhileHistoryAndApprovalsStayWhole) {
+    CleanEvictionEnv clean;
+    SourceFixture source;
+    for (bool promptJson : {false, true}) {
+        SCOPED_TRACE(promptJson);
+        bench::MockLlmServer mock;
+        auto cfg = mockConfig(mock, 65536);
+        cfg.nativeToolCalls = promptJson ? NativeToolCalls::Never : NativeToolCalls::Always;
+        SourceAgent agent(cfg);
+        agent.init();
+        std::vector<std::string> approved;
+        agent.setToolConfirmCallback([&](const std::string&, const json& args) {
+            approved.push_back(args.at("command"));
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto send = [&](const Call& c) {
+            mock.pushResponse(promptJson ? promptJsonCall(c.name, c.args) : nativeCalls({c}));
+        };
+        const std::string name = source.path.filename().u8string();
+        const auto shell = [&](const std::string& command, const std::string& output) {
+            agent.replies[command] = {{"stdout", output}, {"stderr", ""}, {"exit_code", 0},
+                                      {"cwd", source.path.parent_path().u8string()}};
+            send({"shell", "bash_execute", {{"command", command}}});
+        };
+        const auto middle = "amber\n" + source.indigo;
+        const auto numbered = "1:north\n2:amber\n3:" + source.indigo + "\n4:south\n";
+        send(source.read(2, 3));
+        shell("sed -n '1,3p' " + name, "north\n" + middle + "\n");
+        shell("awk 'NR>=3 && NR<=4' " + name, source.indigo + "\nsouth\n");
+        shell("grep -n \"\" " + name + " | sed -n 1,4p", numbered);
+        shell("head -n 3 " + name, "north\n" + middle + "\n");
+        shell("tail -n +2 " + name, middle + "\nsouth\n");
+        send(source.read(1, 4));
+        shell("sed -n 2,3p " + name + " | sort", middle + "\n");
+        shell("awk 'NR>=2 && NR<=3 {print $1}' " + name, middle + "\n");
+        shell("sed -n 1,2p " + name, "different\namber\n");
+        mock.pushResponse(answer("done", promptJson));
+        const auto result = agent.processQuery("read these ranges");
+        ASSERT_EQ(result.value("status", ""), "success") << result.dump().substr(0, 300);
+        const auto messages = json::parse(mock.receivedBodies().back())["messages"];
+        EXPECT_EQ(pairingFault(messages), "");
+        const auto shown = sentResults(messages);
+        ASSERT_EQ(shown.size(), 10u);
+        EXPECT_EQ(json::parse(shown[0].body)["content"], middle);
+        EXPECT_EQ(json::parse(shown[1].body)["stdout"], "north\n[Lines 2-3 unchanged, already shown. Reread if cleared.]");
+        EXPECT_EQ(json::parse(shown[2].body)["stdout"], "[Lines 3-3 unchanged, already shown. Reread if cleared.]\nsouth\n");
+        for (int i : {3, 4, 5, 6}) {
+            EXPECT_NE(shown[i].body.find("already shown"), std::string::npos);
+            EXPECT_EQ(shown[i].body.find("indigo"), std::string::npos);
+        }
+        EXPECT_EQ(json::parse(shown[0].body)["content_hash"], json::parse(shown[6].body)["content_hash"]);
+        for (int i : {7, 8}) EXPECT_EQ(json::parse(shown[i].body)["stdout"], middle + "\n");
+        // A range marker for the single repeated word would make the result longer.
+        EXPECT_EQ(json::parse(shown[9].body)["stdout"], "different\namber\n");
+        ASSERT_EQ(agent.ran.size(), 8u);
+        EXPECT_EQ(approved, agent.ran);
+        const auto saved = sentResults(historyJson(agent.history()));
+        ASSERT_EQ(saved.size(), shown.size());
+        EXPECT_EQ(json::parse(saved[3].body)["stdout"], numbered);
+        EXPECT_NE(agent.turnToolCalls().at(3).output.find("3:indigo"), std::string::npos);
+    }
+}
+
+TEST(VisibleFileReads, AnExternalEditInvalidatesAnIdenticalReadWithoutAnEditTool) {
+    CleanEvictionEnv clean;
+    SourceFixture source;
+    bench::MockLlmServer mock;
+    const auto read = source.read(2, 3);
+    int requests = 0;
+    mock.setResponder([&](const std::string&) {
+        if (++requests == 2) std::ofstream(source.path) << "north\nmagenta\nindigo\nsouth\n";
+        return requests <= 2 ? nativeCalls({read}) : answer("done");
+    });
+    SourceAgent agent(mockConfig(mock, 65536));
+    agent.init();
+    agent.processQuery("check this file");
+    const auto shown = sentResults(json::parse(mock.receivedBodies().back())["messages"]);
+    ASSERT_EQ(shown.size(), 2u);
+    EXPECT_EQ(json::parse(shown[1].body)["content"], "magenta\nindigo");
+}
+
+TEST(VisibleFileReads, RelativeReadsUseTheToolRunnersFolderEvenAfterItReturns) {
+    namespace fs = std::filesystem;
+    CleanEvictionEnv clean;
+    SourceFixture source;
+    bench::MockLlmServer mock;
+    auto relative = source.read(2, 3);
+    relative.args["path"] = source.path.filename().u8string();
+    int requests = 0;
+    mock.setResponder([&](const std::string&) {
+        if (++requests == 1) return nativeCalls({relative});
+        if (requests == 2) return nativeCalls({source.read(1, 3)});
+        if (requests == 3) {
+            std::ofstream(source.path) << "north\nmagenta\nindigo\nsouth\n";
+            return nativeCalls({relative});
+        }
+        return answer("done");
+    });
+    SourceAgent agent(mockConfig(mock, 65536));
+    agent.init();
+    const auto original = fs::current_path();
+    ASSERT_NE(original, source.path.parent_path());
+    agent.setToolRunner([&](const ToolInfo*, const std::function<json()>& run) {
+        struct Restore {
+            fs::path path;
+            ~Restore() {
+                std::error_code ec;
+                fs::current_path(path, ec);
+                EXPECT_FALSE(ec) << ec.message();
+            }
+        } restore{original};
+        fs::current_path(source.path.parent_path());
+        return run();
+    });
+    agent.processQuery("check this file");
+    EXPECT_EQ(fs::current_path(), original);
+    const auto shown = sentResults(json::parse(mock.receivedBodies().back())["messages"]);
+    ASSERT_EQ(shown.size(), 3u);
+    EXPECT_NE(shown[1].body.find("already shown"), std::string::npos);
+    EXPECT_EQ(json::parse(shown[2].body)["content"], "magenta\nindigo");
+}
+
+TEST(VisibleFileReads, AClippedReadDoesNotCoverTheMiddleOfTheFile) {
+    CleanEvictionEnv clean;
+    SourceFixture source;
+    std::ofstream(source.path) << std::string(2200, 'x') << "\nindigo\n" << std::string(2200, 'y') << '\n';
+    bench::MockLlmServer mock;
+    auto cfg = mockConfig(mock, 65536);
+    cfg.maxToolResultChars = 1024;
+    mock.pushResponse(nativeCalls({source.read(1, 3)}));
+    mock.pushResponse(nativeCalls({source.read(2, 2)}));
+    mock.pushResponse(answer("done"));
+    SourceAgent agent(cfg);
+    agent.init();
+    agent.processQuery("read the middle");
+    const auto shown = sentResults(json::parse(mock.receivedBodies().back())["messages"]);
+    ASSERT_EQ(shown.size(), 2u);
+    EXPECT_EQ(shown[0].body.find("indigo"), std::string::npos);
+    EXPECT_EQ(json::parse(shown[1].body)["content"], "indigo");
+}
+
+TEST(VisibleFileReads, AnEditOrARefusalStopsTheFirstEditReminder) {
+    CleanEvictionEnv clean;
+    for (auto decision : {ToolConfirmResult::ALLOW_ONCE, ToolConfirmResult::DENY}) {
+        SourceFixture source;
+        std::ofstream out(source.path);
+        for (int i = 1; i <= 12; ++i) out << "line_" << i << '\n';
+        out.close();
+        bench::MockLlmServer mock;
+        mock.pushResponse(nativeCalls({source.read(1, 1)}));
+        mock.pushResponse(nativeCalls({{"change", "file_edit", {{"path", source.path.u8string()},
+                                           {"old_string", "line_1\n"}, {"new_string", "revised\n"}}}}));
+        for (int line = 2; line <= 12; ++line) mock.pushResponse(nativeCalls({source.read(line, line)}));
+        mock.pushResponse(answer("done"));
+        SourceAgent agent(mockConfig(mock, 65536));
+        agent.init();
+        agent.setToolConfirmCallback([decision](const std::string&, const json&) { return decision; });
+        agent.processQuery("Fix the bug.");
+        ASSERT_EQ(agent.turnToolCalls().size(), 13u);
+        EXPECT_EQ(agent.turnToolCalls()[1].ok(), decision == ToolConfirmResult::ALLOW_ONCE);
+        const auto final = mock.receivedBodies().back();
+        EXPECT_EQ(final.find("[Coding plan]"), std::string::npos);
+        EXPECT_EQ(final.find("[First edit]"), std::string::npos);
+    }
+}
+
+TEST(VisibleFileReads, ReadsInOneBatchCountAsOneStep) {
+    SourceFixture source;
+    std::ofstream out(source.path);
+    for (int i = 1; i <= 12; ++i) out << "line_" << i << '\n';
+    out.close();
+    bench::MockLlmServer mock;
+    for (int first = 1; first <= 10; first += 3) {
+        std::vector<Call> batch;
+        for (int i = first; i < first + 3; ++i) {
+            auto read = source.read(i, i);
+            read.id = "read" + std::to_string(i);
+            batch.push_back(std::move(read));
+        }
+        mock.pushResponse(nativeCalls(batch));
+    }
+    mock.pushResponse(answer("done"));
+    SourceAgent agent(mockConfig(mock, 65536));
+    agent.init();
+    agent.processQuery("Fix the bug.");
+    const auto final = mock.receivedBodies().back();
+    EXPECT_EQ(pairingFault(json::parse(final)["messages"]), "");
+    EXPECT_NE(final.find("[Coding plan]"), std::string::npos);
+    EXPECT_EQ(final.find("[First edit]"), std::string::npos);
+}
+
+TEST(VisibleFileReads, TheFirstRequestAfterEvictionShowsOneSurvivingCopyWithoutAReread) {
+    CleanEvictionEnv clean;
+    SourceFixture source;
+    const std::string middle = "amber\nindigo" + std::string(700, 'i');
+    const std::string whole = "north\n" + middle + "\n" + std::string(2400, 'x');
+    std::ofstream(source.path) << whole << '\n';
+    for (const std::string mode : {"early", "fit", "overflow"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        auto cfg = mockConfig(mock, 32768);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        mock.pushResponse(nativeCalls({source.read(1, 4)}));
+        auto overlap = source.read(1, 3);
+        overlap.id = "overlap";
+        auto batch = json::parse(nativeCalls({source.read(2, 3), overlap}));
+        if (mode == "early") {
+            cfg.evictThresholdTokens = cfg.evictMinBatchTokens = 1;
+            cfg.evictKeepSteps = 1;
+        } else if (mode == "fit") {
+            cfg.modelId = "fireworks.deepseek-v4p1-flash";
+            cfg.contextSizeChosen = true;
+            cfg.maxTokens = 1024;
+            batch["usage"] = {{"prompt_tokens", 31744}, {"completion_tokens", 20}};
+        } else {
+            cfg.contextEviction = "off";
+        }
+        mock.pushResponse(batch.dump());
+        if (mode == "overflow") {
+            mock.pushResponse(R"({"error":{"message":"request (40000 tokens) exceeds the available context size"}})", 400);
+        }
+        mock.pushResponse(answer("done"));
+        SourceAgent agent(cfg);
+        agent.init();
+        const auto result = agent.processQuery("read the file");
+        ASSERT_EQ(result.value("status", ""), "success") << result.dump().substr(0, 300);
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), mode == "overflow" ? 4u : 3u);
+        if (mode == "overflow") {
+            const auto before = sentResults(json::parse(requests[2])["messages"]);
+            ASSERT_EQ(before.size(), 3u);
+            EXPECT_NE(before[1].body.find("already shown"), std::string::npos);
+            EXPECT_NE(before[2].body.find("already shown"), std::string::npos);
+        }
+        const auto messages = json::parse(requests.back())["messages"];
+        EXPECT_EQ(pairingFault(messages), "");
+        const auto shown = sentResults(messages);
+        ASSERT_EQ(shown.size(), 3u);
+        EXPECT_TRUE(isEvictedStub(shown[0].body));
+        EXPECT_EQ(json::parse(shown[1].body)["content"], middle);
+        EXPECT_EQ(json::parse(shown[2].body)["content"], "north\n[Lines 2-3 unchanged, already shown. Reread if cleared.]");
+        EXPECT_EQ(agent.turnToolCalls().size(), 3u);
+        const auto saved = sentResults(historyJson(agent.history()));
+        ASSERT_EQ(saved.size(), 3u);
+        EXPECT_EQ(json::parse(saved[0].body)["content"], whole);
+        EXPECT_EQ(json::parse(saved[1].body)["content"], middle);
+        EXPECT_EQ(json::parse(saved[2].body)["content"], "north\n" + middle);
+        EXPECT_EQ(agent.readPage(1).value("text", ""), saved[0].body);
+    }
+}
+
+TEST(VisibleFileReads, EvictingTwoOverlappingResultsTogetherPagesBothWhole) {
+    CleanEvictionEnv clean;
+    SourceFixture source;
+    const std::string first(800, 'a'), second(800, 'b'), third(800, 'c');
+    std::ofstream(source.path) << first << '\n' << second << '\n' << third << "\nend\n";
+    bench::MockLlmServer mock;
+    auto cfg = mockConfig(mock, 32768);
+    cfg.evictThresholdTokens = cfg.evictMinBatchTokens = 1;
+    cfg.evictKeepSteps = 1;
+    auto overlap = source.read(2, 3);
+    overlap.id = "overlap";
+    mock.pushResponse(nativeCalls({source.read(1, 2), overlap}));
+    mock.pushResponse(nativeCalls({source.read(4, 4)}));
+    mock.pushResponse(answer("done"));
+    SourceAgent agent(cfg);
+    agent.init();
+    agent.processQuery("read the file");
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 3u);
+    const auto before = sentResults(json::parse(requests[1])["messages"]);
+    ASSERT_EQ(before.size(), 2u);
+    EXPECT_NE(before[1].body.find("already shown"), std::string::npos);
+    const auto after = sentResults(json::parse(requests[2])["messages"]);
+    ASSERT_EQ(after.size(), 3u);
+    EXPECT_TRUE(isEvictedStub(after[0].body));
+    EXPECT_TRUE(isEvictedStub(after[1].body));
+    EXPECT_EQ(json::parse(agent.readPage(1).at("text").get<std::string>())["content"], first + "\n" + second);
+    EXPECT_EQ(json::parse(agent.readPage(2).at("text").get<std::string>())["content"], second + "\n" + third);
 }
 
 TEST(ContextEvictionAdversarial, AnOverflowRetryLeavesSavedHistoryWhole) {

@@ -5,6 +5,7 @@
 
 #include "support/env.h"
 #include <gaia/database.h>
+#include <gaia/approval_text.h>
 #include <gaia/memory_store.h>
 #include <gaia/secrets.h>
 #include <gaia/tool_registry.h>
@@ -154,6 +155,17 @@ TEST(MemoryStoreTest, RememberingAFactAgainAsSensitiveMakesItSensitive) {
     EXPECT_EQ(m.remember("My bike lock code is 4471"), id);
     EXPECT_TRUE(m.recall("bike lock").empty()) << "never lowered";
     EXPECT_EQ(m.recall("cycling", "", 10, true).size(), 1u) << "a domain not given is kept";
+}
+
+TEST(MemoryStoreTest, PrivateRepeatMatchesTheStoredCategoryAndLength) {
+    MemoryStore m(":memory:");
+    const std::string fact = "My favourite colour is " + std::string(2000, 'a');
+    const auto id = m.remember(fact, "fact", "", "", true);
+    EXPECT_TRUE(m.repeatsPrivateFact(fact + " extra", "todo"));
+    EXPECT_TRUE(m.repeatsPrivateFact(fact, "profile"));
+    EXPECT_FALSE(m.repeatsPrivateFact(fact, "preference"));
+    EXPECT_TRUE(m.forget(id));
+    EXPECT_FALSE(m.repeatsPrivateFact(fact, "fact"));
 }
 
 // A memory marked sensitive reaches the model only when the user's own message this turn asks
@@ -439,8 +451,20 @@ TEST(MemoryStoreTest, AnUnknownOrProfileCategoryIsSavedAsAFact) {
     EXPECT_EQ(todo.value("message", ""),
               "Saved. Filed as a fact: 'todo' is not a category" + use + " Remembered: Buy oat milk on Friday");
 
+    const json hidden = reg.executeTool(
+        "remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}, {"sensitive", true}});
+    ASSERT_EQ(hidden["status"], "success") << hidden.dump();
+    EXPECT_EQ(hidden.dump().find("therapist"), std::string::npos) << hidden.dump();
+    EXPECT_EQ(toolResultPreview("remember", hidden), "Saved a private memory");
+    const json repeated = reg.executeTool(
+        "remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}});
+    ASSERT_EQ(repeated["status"], "success") << repeated.dump();
+    EXPECT_EQ(repeated["id"], hidden["id"]);
+    EXPECT_EQ(repeated["message"], hidden["message"]);
+    EXPECT_EQ(repeated.dump().find("therapist"), std::string::npos) << repeated.dump();
+
     const auto saved = m.recall("", "", 10, true);
-    ASSERT_EQ(saved.size(), 2u);
+    ASSERT_EQ(saved.size(), 3u);
     for (const auto& e : saved) EXPECT_EQ(e.category, "fact") << e.content;
     EXPECT_TRUE(m.recall("", "profile", 10, true).empty()) << "a chat never writes a profile memory";
     EXPECT_NE(m.promptBlock().find("Known facts:"), std::string::npos) << m.promptBlock();
@@ -855,6 +879,86 @@ TEST(MemoryStoreTest, Tools) {
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
 }
 
+TEST(MemoryStoreTest, RecallKeepsAPublicRepositoryAddressWithALoginName) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const std::string fact = "My dotfiles repo is ssh://git@github.com/ana/dotfiles";
+    const json saved = reg.executeTool("remember", json{{"fact", fact}});
+    ASSERT_EQ(saved["status"], "success") << saved.dump();
+    EXPECT_FALSE(saved.contains("sensitive"));
+    EXPECT_EQ(toolResultPreview("remember", saved), "Saved to memory");
+
+    const json found = reg.executeTool("recall", json{{"query", "dotfiles"}});
+    ASSERT_EQ(found["count"], 1) << found.dump();
+    EXPECT_EQ(found["memories"][0]["content"], fact);
+}
+
+TEST(MemoryStoreTest, ALinkWithALoginIsRecalledInFullButNotQuotedOnItsStep) {
+    const std::pair<std::string, std::string> links[] = {
+        {"The team wiki is https://ana:h4rborlight@wiki.example.com/start", "h4rborlight"},
+        {"The team wiki is https://files.example.com/wiki.pdf?sig=Zx81QmP47vTr", "Zx81QmP47vTr"},
+    };
+    for (const auto& [fact, hidden] : links) {
+        SCOPED_TRACE(fact);
+        MemoryStore m(":memory:");
+        ToolRegistry reg;
+        m.registerTools(reg);
+        reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+
+        // The second save carries an unknown category, whose result otherwise repeats the fact.
+        for (const json& call : {json{{"fact", fact}}, json{{"fact", fact}, {"category", "todo"}}}) {
+            const json saved = reg.executeTool("remember", call);
+            ASSERT_EQ(saved["status"], "success") << saved.dump();
+            EXPECT_FALSE(saved.contains("sensitive")) << saved.dump();
+            const std::string line = toolResultPreview("remember", saved);
+            EXPECT_EQ(line.find("private memory"), std::string::npos) << line;
+            EXPECT_EQ(line.find(hidden), std::string::npos) << line;
+        }
+
+        const json found = reg.executeTool("recall", json{{"query", "wiki"}});
+        ASSERT_EQ(found["count"], 1) << found.dump();
+        EXPECT_EQ(found["memories"][0]["content"], fact);
+        EXPECT_EQ(toolResultPreview("recall", found).find(hidden), std::string::npos);
+
+        const json changed =
+            reg.executeTool("update_memory", json{{"id", found["memories"][0]["id"]}, {"fact", fact + " for now"}});
+        ASSERT_EQ(changed["status"], "success") << changed.dump();
+        EXPECT_FALSE(changed.contains("sensitive")) << changed.dump();
+        EXPECT_EQ(toolResultPreview("update_memory", changed), "Updated the memory");
+    }
+}
+
+// The stored entry's private flag decides what a result may quote, not one call's arguments.
+TEST(MemoryStoreTest, APrivateMemoryStaysUnquotedWhenALaterCallDoesNotSayItIsPrivate) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string id = m.remember("Seeing a therapist on Tuesdays", "fact", "", "", true);
+
+    const json again =
+        reg.executeTool("remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}});
+    ASSERT_EQ(again["status"], "success") << again.dump();
+    ASSERT_EQ(again["id"], id) << "the same words are the same entry";
+    EXPECT_EQ(again.dump().find("therapist"), std::string::npos) << again.dump();
+    EXPECT_EQ(toolResultPreview("remember", again), "Saved a private memory");
+
+    const json changed = reg.executeTool("update_memory", json{{"id", id}, {"fact", "Seeing a therapist on Fridays"}});
+    ASSERT_EQ(changed["status"], "success") << changed.dump();
+    EXPECT_EQ(changed.dump().find("therapist"), std::string::npos) << changed.dump();
+    EXPECT_EQ(toolResultPreview("update_memory", changed), "Updated a private memory");
+
+    const json open = reg.executeTool("remember", json{{"fact", "Prefers window seats on trains"}});
+    EXPECT_FALSE(open.contains("sensitive")) << open.dump();
+    EXPECT_EQ(toolResultPreview("remember", open), "Saved to memory");
+    const json moved =
+        reg.executeTool("update_memory", json{{"id", open["id"]}, {"fact", "Prefers aisle seats on trains"}});
+    EXPECT_EQ(toolResultPreview("update_memory", moved), "Updated the memory");
+    EXPECT_EQ(toolResultPreview("update_memory", json{{"status", "success"}, {"message", "Changed: a -> b"}}),
+              "Changed: a -> b");
+}
+
 // forget says which memory went, so the Agent UI can name it; a private one's text never leaves the store.
 TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
     MemoryStore m(":memory:");
@@ -868,12 +972,14 @@ TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
     EXPECT_EQ(shown["status"], "success");
     EXPECT_EQ(shown.value("erased", ""), "Allergic to shellfish");
     EXPECT_FALSE(shown.contains("sensitive"));
+    EXPECT_EQ(toolResultPreview("forget", shown), "Forgot: Allergic to shellfish");
 
     const json hidden = reg.executeTool("forget", json{{"id", secret}});
     EXPECT_EQ(hidden["status"], "success");
     EXPECT_EQ(hidden.value("sensitive", false), true);
     EXPECT_FALSE(hidden.contains("erased"));
     EXPECT_EQ(hidden.dump().find("therapist"), std::string::npos) << hidden.dump();
+    EXPECT_EQ(toolResultPreview("forget", hidden), "Forgot a private memory");
 
     const json missing = reg.executeTool("forget", json{{"id", plain}});
     EXPECT_EQ(missing["status"], "error");
@@ -2353,6 +2459,9 @@ TEST(MemoryStoreTest, AStatedSecretIsMaskedInTheStoredTurnAndInSearch) {
         Database raw(db.string());
         auto s = raw.prepare("SELECT content FROM conversations ORDER BY id");
         while (s.step()) rows.push_back(s.columnText(0));
+        // A time may hold the same digits as a secret, and is no leak.
+        raw.execute("UPDATE conversations SET timestamp = CASE role WHEN 'user' THEN '2026-12-26T21:45:43.004821+00:00' "
+                    "ELSE '2026-12-26T21:45:43.411100+00:00' END");
     }
     ASSERT_EQ(rows.size(), 2u);
     for (const auto& row : rows) {
@@ -2365,8 +2474,9 @@ TEST(MemoryStoreTest, AStatedSecretIsMaskedInTheStoredTurnAndInSearch) {
     ASSERT_EQ(turns.size(), 2u);
     ToolRegistry reg;
     m.registerTools(reg);
-    const json found = reg.executeTool("search_past_conversations", json{{"query", "trip notes"}});
+    json found = reg.executeTool("search_past_conversations", json{{"query", "trip notes"}});
     ASSERT_EQ(found["count"], 2) << found.dump();
+    for (auto& result : found["results"]) ASSERT_EQ(result.erase("timestamp"), 1u) << found.dump();
     for (const auto& secret : stated) {
         for (const auto& t : turns) EXPECT_EQ(t.content.find(secret), std::string::npos) << t.content;
         EXPECT_EQ(found.dump().find(secret), std::string::npos) << found.dump();
