@@ -4,10 +4,16 @@
 
 import io
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from gaia import mail_service
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize("provider", ["google", "microsoft"])
@@ -115,3 +121,61 @@ def test_service_does_not_dispatch_writes_or_arbitrary_methods(method):
     mail_service.serve([json.dumps(dict(id=7, method=method, params={}))], output)
     reply = json.loads(output.getvalue())
     assert reply["id"] == 7 and "only supports reading" in reply["error"]["message"]
+
+
+def test_detached_fixture_is_visible_to_running_mail_service(monkeypatch, tmp_path):
+    """A detach written by the backend must stop a running mail helper."""
+    from gaia.agents.tools._email import fixture
+
+    mbox = REPO_ROOT / "tests" / "fixtures" / "gaia" / "email" / "eval_inbox.mbox"
+    home = tmp_path / "gaia-home"
+    env = os.environ.copy()
+    env["GAIA_EVAL_MAILBOX"] = str(mbox)
+    env["GAIA_HOME"] = str(home)
+    env["PYTHONPATH"] = str(REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
+
+    monkeypatch.setenv("GAIA_EVAL_MAILBOX", str(mbox))
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    fixture.set_attached(True)
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "gaia.mail_service"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+    )
+    try:
+
+        def call(method, params=None):
+            request = {"id": 1, "method": method, "params": params or {}}
+            proc.stdin.write(json.dumps(request) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            assert line, proc.stderr.read()
+            return json.loads(line)
+
+        assert call("mailbox_readable")["result"] == {"readable": True}
+        listed = call("list_inbox", {"turn": 1, "surface": "cli", "args": {"limit": 1}})
+        assert listed["result"]["success"] is True
+
+        fixture.set_attached(False)
+        assert call("mailbox_readable")["result"] == {"readable": False}
+        listed = call("list_inbox", {"turn": 2, "surface": "cli", "args": {"limit": 1}})
+        assert listed["result"]["success"] is False
+        assert "No readable mailbox is available" in listed["result"]["error"]
+
+        fixture.set_attached(True)
+        assert call("mailbox_readable")["result"] == {"readable": True}
+        listed = call("list_inbox", {"turn": 3, "surface": "cli", "args": {"limit": 1}})
+        assert listed["result"]["success"] is True
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        fixture.set_attached(True)
