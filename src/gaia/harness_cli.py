@@ -92,6 +92,7 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--api-request": "structured input for --stdio only",
     "--resend-reasoning-across-requests": "requires a live --stdio conversation",
     "--dev": "goes with --stdio",
+    "--auto": "goes with --stdio",
     "--workspace": "goes with --stdio",
     "--browser-max-download-size": "saving downloads requires an interactive chat",
     "--filesystem-index-path": "bookmarks require an interactive chat or --stdio",
