@@ -2499,6 +2499,11 @@ StampedRun runWeeklyScript(const StampFor& stamp, Report report = Report::New) {
     const auto command = report == Report::Existing ? "python sales.py --out sales.csv" : "python sales.py";
     mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}}));
     mock.pushResponse(answer("I created sales.csv."));
+    if (report == Report::Existing) {
+        // The fake runner changes the file outside the shell's change log.
+        // Read the replacement before correcting it, just as file_write requires.
+        mock.pushResponse(toolCallResponse("file_read", {{"path", table.u8string()}}, "reread"));
+    }
     mock.pushResponse(toolCallResponse("file_write", {{"path", table.u8string()},
                                                      {"content", "week_start,total\n2024-01-01,4\n"}}, "fix"));
     mock.pushResponse(answer("I corrected the dates in sales.csv."));
@@ -2529,7 +2534,7 @@ StampedRun runWeeklyScript(const StampFor& stamp, Report report = Report::New) {
 TEST(GaiaAgentTest, ATableStampedOneClockTickBeforeItsCommandIsChecked) {
     const auto run = runWeeklyScript(stampedBefore(std::chrono::milliseconds(16)), Report::Existing);
     if (!run.stampKept) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
-    EXPECT_EQ(run.modelCalls, 5u) << "the wrong weekday was not sent back";
+    EXPECT_EQ(run.modelCalls, 6u) << "the wrong weekday was not sent back";
 }
 
 TEST(GaiaAgentTest, ANewTableIsCheckedEvenIfTheScriptPreservesAnOlderTimestamp) {
