@@ -1056,7 +1056,17 @@ function _probeViaProxy(target, proxy, ca, finish, setSock) {
   }
   const headers = {};
   if (proxyUrl.username) {
-    const cred = `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`;
+    let cred;
+    try {
+      cred = `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`;
+    } catch {
+      finish({
+        ok: false,
+        kind: "connectivity",
+        message: `${target.href}: proxy credentials are not valid percent-encoding`,
+      });
+      return;
+    }
     headers["Proxy-Authorization"] = "Basic " + Buffer.from(cred).toString("base64");
   }
   const connectReq = http.request({

@@ -1209,6 +1209,11 @@ TEST_F(GaiacppSidecar, ASkillLoadsWithTheCorrectionSavedInMemory) {
 
     Turn t(port_, queryBody("learned-on", "write my morning brief", {{"session_id", "chat-learned"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int result = indexOf(events, "tool_result");
+    ASSERT_GE(result, 0) << t.describe();
+    EXPECT_EQ(events[result].value("tool", ""), "load_skill");
+    EXPECT_EQ(events[result].value("preview", ""), "Loaded the morning-brief skill");
     const auto bodies = mock().receivedBodies();
     ASSERT_EQ(bodies.size(), 2u) << t.describe();
     EXPECT_NE(bodies[1].find("--limit 50 \xE2\x80\x94 newest first"), std::string::npos) << bodies[1];
