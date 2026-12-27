@@ -2266,7 +2266,7 @@ std::string textShownBy(const std::string& content) {
 
 // A reply that holds a tool call nothing ran: a call with words after it, or a plan with no call
 // and no answer. Returns what to tell the model, or nullopt when the reply is an answer.
-std::optional<std::string> strandedCallNote(const std::string& reply, const ToolRegistry& tools) {
+std::optional<std::string> strandedCallNote(const std::string& reply, const ToolNameCheck& isTool) {
     static const char* const kSpace = " \t\r\n";
     const auto fenced = [&reply](size_t at) {
         size_t fences = 0;
@@ -2286,7 +2286,7 @@ std::optional<std::string> strandedCallNote(const std::string& reply, const Tool
         }
         const bool namesTool = call.contains("tool") && call["tool"].is_string();
         // Arguments written beside "tool" still make it a call, when the tool is a real one.
-        const bool flatCall = namesTool && !call.contains("tool_args") && tools.hasTool(call["tool"].get<std::string>());
+        const bool flatCall = namesTool && !call.contains("tool_args") && isTool(call["tool"].get<std::string>());
         if (!onlyCallKeys && !flatCall) return std::nullopt;
         const bool whole = reply.find_first_not_of(kSpace) == at &&
                            reply.find_first_not_of(kSpace, at + candidate.size()) == std::string::npos;
@@ -2299,12 +2299,12 @@ std::optional<std::string> strandedCallNote(const std::string& reply, const Tool
         }
         const std::string name = call["tool"].get<std::string>();
         const std::string after = reply.substr(at + candidate.size());
-        if (!tools.hasTool(name)) return std::nullopt;
+        if (!isTool(name)) return std::nullopt;
         // More calls to real tools after it: a whole run written out in one reply, results and all.
         for (size_t next = after.find('{'); next != std::string::npos; next = after.find('{', next + 1)) {
             const json later = parseBoundedJsonOrDiscarded(extractFirstJsonObject(after.substr(next)));
             if (later.is_object() && later.contains("tool") && later["tool"].is_string() &&
-                tools.hasTool(later["tool"].get<std::string>())) {
+                isTool(later["tool"].get<std::string>())) {
                 return "Your reply held several tool calls and none of them ran: a reply holds one tool call, "
                        "with nothing after it. Send the first call again on its own, wait for its result, and "
                        "do not describe results you have not seen.";
@@ -6848,11 +6848,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const size_t assistantMessageIndex = messages.size();
         messages.push_back(assistantMsg);
 
-        // Parse response
-        ParsedResponse parsed =
-            parseLlmResponse(response, [this](const std::string& name) {
-                return tools_.hasTool(name) || tools_.isSkillTool(name);
-            });
+        // Recognize the same names in a complete call and one buried in prose.
+        const ToolNameCheck isTool = [this](const std::string& name) {
+            return tools_.hasTool(name) || tools_.isSkillTool(name);
+        };
+        ParsedResponse parsed = parseLlmResponse(response, isTool);
 
         // Tool-call text repeated from the request or from a file read this turn is a quote, not a call,
         // even one that could not be run as written.
@@ -6906,7 +6906,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // end "successfully" on text like {"tool": ...}. Asked for again, once.
         if (!strandedCallSentBack && !quotedCall && !parsed.toolName.has_value() &&
             !parsed.malformedToolCall.has_value() && stepsTaken < stepsLimit) {
-            if (const std::optional<std::string> note = strandedCallNote(response, tools_)) {
+            if (const std::optional<std::string> note = strandedCallNote(response, isTool)) {
                 strandedCallSentBack = true;
                 if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
                 console_->printAnswerRetracted("Reply sent back: " + *note);

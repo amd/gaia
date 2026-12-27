@@ -256,6 +256,35 @@ TEST_F(SkillToolCalls, AnInstalledSkillsToolsGoByTheirFullName) {
     }
 }
 
+TEST_F(SkillToolCalls, ACompactModelsHiddenBuiltinDoesNotDisableAnInstalledSkill) {
+    SkillLibrary lib({SkillRoot{"user", root_.u8string()}});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool(runSkillTool(&ran_));
+    reg.registerTool(plainTool("check_book"));
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    ASSERT_EQ(reg.executeTool("load_skill", {{"name", "office"}}).value("status", ""), "success");
+
+    reg.setTurnLimit("check_book", ToolRegistry::TurnLimit::Model);
+    EXPECT_FALSE(reg.isEnabled("check_book"));
+    EXPECT_EQ(reg.executeTool("check_book", kArgs).value("status", ""), "error");
+    std::string full = "office/check_book";
+    json args = kArgs;
+    ASSERT_TRUE(reg.canonicalizeCall(full, args));
+    EXPECT_EQ(reg.executeTool(full, args).value("status", ""), "success");
+    EXPECT_EQ(reg.executeTool(kSkillTool, kCanonical).value("status", ""), "success");
+    EXPECT_EQ(ran_.size(), 2u);
+
+    // An explicit switch takes precedence in either order.
+    reg.setEnabled("check_book", false);
+    EXPECT_EQ(reg.executeTool(full, args).value("status", ""), "error");
+    reg.setTurnLimit("check_book", ToolRegistry::TurnLimit::Model);
+    EXPECT_EQ(reg.executeTool(kSkillTool, kCanonical).value("status", ""), "error");
+    reg.setTurnLimit("check_book", ToolRegistry::TurnLimit::Unrestricted);
+    EXPECT_FALSE(reg.isEnabled("check_book"));
+    EXPECT_EQ(ran_.size(), 2u);
+}
+
 TEST_F(SkillToolCalls, OneRuleForEveryWayOfCallingASkillTool) {
     open("office");
     int cards = 0;
@@ -427,6 +456,21 @@ protected:
     }
 };
 
+AgentConfig textSkillConfig(const bench::MockLlmServer& mock) {
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "embed-gemma-300m-FLM";
+    cfg.maxSteps = 3;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    return cfg;
+}
+
+void replyWithText(bench::MockLlmServer& mock, const std::string& text) {
+    const json message = {{"role", "assistant"}, {"content", text}};
+    mock.pushResponse(json{{"choices", json::array({{{"message", message}}})}}.dump());
+}
+
 }  // namespace
 
 TEST(SkillToolDispatch, TheTurnRecordsAndReplaysTheCanonicalCall) {
@@ -459,6 +503,39 @@ TEST(SkillToolDispatch, TheTurnRecordsAndReplaysTheCanonicalCall) {
             EXPECT_EQ(json::parse(said["arguments"].get<std::string>()), kCanonical);
         }
     }
+}
+
+TEST(SkillToolDispatch, ACallBuriedInProseIsRetriedAndRunsOnlyOnce) {
+    const std::string full = json{{"tool", "office/check_book"}, {"tool_args", kArgs}}.dump();
+    const std::string flat = json{{"tool", "check_book"}, {"path", "a.xlsx"}}.dump();
+    for (const auto& [calls, note] : std::vector<std::pair<std::string, std::string>>{
+             {full, "must be the last thing in a reply"},
+             {flat, "must be the last thing in a reply"},
+             {full + "\nNext.\n" + flat, "held several tool calls and none of them ran"}}) {
+        SCOPED_TRACE(calls);
+        bench::MockLlmServer mock;
+        replyWithText(mock, "I'll check.\n" + calls + "\nOne moment.");
+        replyWithText(mock, full);
+        replyWithText(mock, "The workbook passed.");
+        SkillToolAgent agent(textSkillConfig(mock));
+        const json result = agent.processQuery("check the book");
+        EXPECT_EQ(result["result"], "The workbook passed.");
+        EXPECT_EQ(agent.ran, std::vector<json>{kCanonical});
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        EXPECT_NE(bodies[1].find(note), std::string::npos);
+    }
+}
+
+TEST(SkillToolDispatch, AFencedSkillCallStaysAnExample) {
+    const std::string call = json{{"tool", "office/check_book"}, {"tool_args", kArgs}}.dump();
+    const std::string shown = "For example:\n```json\n" + call + "\n```\nThat is the format.";
+    bench::MockLlmServer mock;
+    replyWithText(mock, shown);
+    SkillToolAgent agent(textSkillConfig(mock));
+    EXPECT_EQ(agent.processQuery("show an example of a skill call")["result"], shown);
+    EXPECT_TRUE(agent.ran.empty());
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 TEST(SkillToolDispatch, TagCallsGetTheTypesTheSkillDeclares) {

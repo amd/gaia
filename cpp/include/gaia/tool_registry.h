@@ -260,6 +260,12 @@ public:
     /// @return false if the tool is not registered.
     bool setEnabled(const std::string& name, bool enabled);
 
+    /// A turn can hide a built-in for a small model or because the chat
+    /// switched it off. Only the latter switches off a skill's tool of that name.
+    /// Neither change can turn on a tool disabled separately by setEnabled().
+    enum class TurnLimit { Unrestricted, Model, Chat };
+    void setTurnLimit(const std::string& name, TurnLimit limit);
+
     /// Return whether a tool is enabled (returns false if not registered).
     bool isEnabled(const std::string& name) const;
 
@@ -348,6 +354,7 @@ private:
     std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;
     std::map<std::string, ToolInfo> tools_;
+    std::map<std::string, TurnLimit> turnLimits_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;
     ToolConfirmRoute confirmRoute_;

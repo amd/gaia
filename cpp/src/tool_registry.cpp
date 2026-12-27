@@ -198,6 +198,7 @@ bool ToolRegistry::hasTool(const std::string& name) const {
 
 bool ToolRegistry::removeTool(const std::string& name) {
     preApproved_.erase(name);
+    turnLimits_.erase(name);
     return tools_.erase(name) > 0;
 }
 
@@ -230,7 +231,9 @@ std::string ToolRegistry::offReason(const std::string& name) const {
         if (!notice.empty() && toLower(off) == lower && !tools_.count(off)) return notice;
     }
     for (const auto& [tool, info] : tools_) {
-        if (!info.enabled && toLower(tool) == lower) return "Tool '" + tool + "' is disabled";
+        if (info.enabled || toLower(tool) != lower) continue;
+        const auto limit = turnLimits_.find(tool);
+        if (limit == turnLimits_.end() || limit->second != TurnLimit::Model) return "Tool '" + tool + "' is disabled";
     }
     const bool withheld =
         name.size() > detail::kMaxToolName || matchesAny(withheldPatterns_, name, GlobOptions{false, true}) ||
@@ -365,6 +368,7 @@ size_t ToolRegistry::size() const {
 
 void ToolRegistry::clear() {
     tools_.clear();
+    turnLimits_.clear();
     preApproved_.clear();
 }
 
@@ -372,7 +376,24 @@ bool ToolRegistry::setEnabled(const std::string& name, bool enabled) {
     auto it = tools_.find(name);
     if (it == tools_.end()) return false;
     it->second.enabled = enabled;
+    turnLimits_.erase(name);
     return true;
+}
+
+void ToolRegistry::setTurnLimit(const std::string& name, TurnLimit limit) {
+    auto it = tools_.find(name);
+    if (it == tools_.end()) return;
+    const auto prior = turnLimits_.find(name);
+    // Restore only tools the turn disabled. A chat switch can change while
+    // the model stays compact, so track the reason even while disabled.
+    if (!it->second.enabled && prior == turnLimits_.end()) return;
+    if (limit == TurnLimit::Unrestricted) {
+        if (prior != turnLimits_.end()) setEnabled(name, true);
+        return;
+    }
+    if (prior != turnLimits_.end() && prior->second == limit) return;
+    if (it->second.enabled) it->second.enabled = false;
+    turnLimits_[name] = limit;
 }
 
 bool ToolRegistry::isEnabled(const std::string& name) const {
