@@ -13,8 +13,9 @@ developer running the eval on a machine with a real connected mailbox cannot
 leak it into a scorecard.
 
 :func:`set_attached` lets one scenario detach the fixture and see exactly the
-"no mailbox is connected" answer a new user gets. It is process-wide state,
-flipped only by the eval admin endpoint.
+"no mailbox is connected" answer a new user gets. The attach state is stored in
+the GAIA home so the Agent UI backend and the native mail helper process see the
+same value. It is flipped only by the eval admin endpoint.
 
 Drafts and sends land in memory: a sent message gets the ``SENT`` label and joins
 the mailbox, and nothing leaves the process.
@@ -105,24 +106,12 @@ def fixture_path() -> Optional[str]:
 
 
 def _state_path() -> Optional[Path]:
-    path = fixture_path()
-    if not path:
+    if not fixture_path():
         return None
-    # Keep the attach/detach state outside the source checkout during evals.
-    # The Agent UI backend and the native mail_service subprocess both inherit
-    # GAIA_HOME, so they see the same file.
-    home = os.environ.get("GAIA_HOME")
-    if home:
-        return Path(home) / "eval" / "mailbox_fixture.state"
-    # Fallback for manual runs without GAIA_HOME: keep the file out of the
-    # checkout and derive a stable per-mailbox name so both processes agree.
-    import hashlib
-    import tempfile
+    # Both the backend and the mail helper resolve the same GAIA home.
+    from gaia.home import gaia_home
 
-    digest = hashlib.sha256(str(Path(path).expanduser()).encode("utf-8")).hexdigest()[
-        :16
-    ]
-    return Path(tempfile.gettempdir()) / f"gaia-eval-mailbox-{digest}.state"
+    return gaia_home() / "eval" / "mailbox_fixture.state"
 
 
 def _read_attached() -> bool:
@@ -133,19 +122,19 @@ def _read_attached() -> bool:
         value = state.read_text(encoding="utf-8").strip().lower()
     except FileNotFoundError:
         return True
-    except OSError:
-        logger.warning(
-            "eval fixture mailbox state unreadable at %s; treating as attached", state
-        )
-        return True
+    except OSError as exc:
+        raise MailboxError(
+            f"Could not read the eval mailbox state at {state}: {exc}. "
+            "Delete the file, or restart the Agent UI backend."
+        ) from exc
     if value in {"0", "false", "detached"}:
         return False
     if value in {"1", "true", "attached"}:
         return True
-    logger.warning(
-        "eval fixture mailbox state invalid at %s; treating as attached", state
+    raise MailboxError(
+        f"Eval mailbox state at {state} is invalid: {value!r}. "
+        "Delete the file, or restart the Agent UI backend."
     )
-    return True
 
 
 def _write_attached(attached: bool) -> None:
@@ -154,20 +143,31 @@ def _write_attached(attached: bool) -> None:
         return
     if attached:
         # Attached is the default; removing the file avoids leaving eval state
-        # behind in a source checkout or temp home after the run.
+        # behind after the run.
         try:
             state.unlink()
         except FileNotFoundError:
             return
-        except OSError:
-            logger.warning(
-                "eval fixture mailbox state could not be cleared at %s", state
-            )
+        except OSError as exc:
+            raise MailboxError(
+                f"Could not clear the eval mailbox state at {state}: {exc}. "
+                "Delete the file, or restart the Agent UI backend."
+            ) from exc
         return
     state.parent.mkdir(parents=True, exist_ok=True)
     tmp = state.with_suffix(state.suffix + ".tmp")
-    tmp.write_text("detached\n", encoding="utf-8")
-    tmp.replace(state)
+    try:
+        tmp.write_text("detached\n", encoding="utf-8")
+        tmp.replace(state)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise MailboxError(
+            f"Could not write the eval mailbox state at {state}: {exc}. "
+            "Check the GAIA home directory is writable."
+        ) from exc
 
 
 def reset_attached() -> None:
@@ -182,7 +182,7 @@ def is_attached() -> bool:
 
 
 def set_attached(attached: bool) -> None:
-    """Attach or detach the fixture for sessions whose mail tools start next."""
+    """Attach or detach the fixture for running and future mail reads."""
     with _state_lock:
         _write_attached(bool(attached))
     logger.warning("eval fixture mailbox %s", "attached" if attached else "DETACHED")
