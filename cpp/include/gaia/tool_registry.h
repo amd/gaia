@@ -187,7 +187,7 @@ public:
     /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
     void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
 
-    /// Why `name` is switched off, "" when it isn't.
+    /// Why `name` is switched off, in any case; "" when it isn't.
     std::string offNotice(const std::string& name) const;
 
     /// Get all registered tools (ordered by name).

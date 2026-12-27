@@ -299,8 +299,12 @@ bool ToolRegistry::preApprove(const std::string& name) {
 }
 
 std::string ToolRegistry::offNotice(const std::string& name) const {
-    const auto it = offNotices_.find(name);
-    return it == offNotices_.end() || tools_.count(name) ? std::string() : it->second;
+    if (offNotices_.empty() || tools_.count(name)) return "";
+    const std::string lower = toLower(name);
+    for (const auto& [off, why] : offNotices_) {
+        if (toLower(off) == lower) return tools_.count(off) ? std::string() : why;
+    }
+    return "";
 }
 
 const std::map<std::string, ToolInfo>& ToolRegistry::allTools() const {

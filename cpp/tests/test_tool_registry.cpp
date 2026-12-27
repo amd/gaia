@@ -151,6 +151,17 @@ TEST_F(ToolRegistryTest, AnExactNameComesBeforeAUniqueEnding) {
     EXPECT_EQ(registry.resolveName("remember"), "") << "a withheld name is not another tool's short name";
 }
 
+TEST_F(ToolRegistryTest, ASwitchedOffToolIsRecognizedInAnyCase) {
+    registry.registerTool("mcp_x_web_fetch", "Fetch elsewhere", [](const json&) -> json { return "other"; });
+    registry.setOffNotice("web_fetch", "Web access is off.");
+    EXPECT_TRUE(registry.isKeptOut("Web_Fetch"));
+    EXPECT_EQ(registry.resolveName("Web_Fetch"), "");
+    EXPECT_EQ(registry.executeTool("Web_Fetch", json::object())["error"], "Web access is off.");
+
+    registry.registerTool("web_fetch", "Fetch", [](const json&) -> json { return "own"; });
+    EXPECT_EQ(registry.resolveName("Web_Fetch"), "web_fetch") << "a registered tool is not switched off";
+}
+
 TEST_F(ToolRegistryTest, ResolveNameSuffix) {
     // Register an MCP-style tool name
     registry.registerTool("mcp_windows_Shell", "Windows shell",
