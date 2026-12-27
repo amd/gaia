@@ -3,8 +3,11 @@
 """Native package helper delegates only audited operations."""
 
 import base64
+import hashlib
+import io
 import re
 import sys
+import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
@@ -13,7 +16,9 @@ import pytest
 import requests
 
 from gaia.skill_service import SkillService
-from gaia.skills import hub, install
+from gaia.skills import capture, hub, install
+from gaia.skills.capture import published_skill_names as _real_published_skill_names
+from tests.unit.skills_helpers import fake_hub
 
 _REMOVED_LABEL = re.compile(r"\b(?:hub|catalog)\b", re.IGNORECASE)
 
@@ -50,6 +55,7 @@ def test_skill_descriptions_use_the_names_users_see(packages, tool):
     assert not _REMOVED_LABEL.search(description)
 
 
+@pytest.mark.parametrize("surface", ["cli", "agent_ui", "tui"])
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
@@ -60,7 +66,9 @@ def test_skill_descriptions_use_the_names_users_see(packages, tool):
         (b'{"name":"example","versions":{"1.0.0":{}}}', "cannot be verified"),
     ],
 )
-def test_install_reports_manifest_failures_in_chat(packages, monkeypatch, body, reason):
+def test_install_reports_manifest_failures_in_chat(
+    packages, monkeypatch, body, reason, surface
+):
     server = "https://skills.invalid"
     monkeypatch.setenv("GAIA_HUB_URL", server)
     get = Mock(return_value=Mock(content=body))
@@ -69,19 +77,79 @@ def test_install_reports_manifest_failures_in_chat(packages, monkeypatch, body, 
     monkeypatch.setattr(requests, "get", get)
 
     failed = packages.dispatch(
-        "install_skill", {"args": {"name": "example"}, "online": True}
+        "install_skill",
+        {"args": {"name": "example"}, "online": True, "surface": surface},
     )
     get.assert_called_once()
     assert get.call_args.args[0] == f"{server}/skills/example/manifest.json"
     assert failed["status"] == "error"
     message = failed["error"]
-    assert "example" in message and reason in message
+    assert "example" in message
     assert not _REMOVED_LABEL.search(message)
-    if body is None:
-        assert "GAIA_HUB_URL" in message
+    if surface == "cli":
+        assert reason in message
+        if body is None:
+            assert "GAIA_HUB_URL" in message
+    else:
+        assert ("connection" if body is None else reason) in message
+        assert not any(
+            text in message for text in (server, "gaia skill", "GAIA_HUB_URL")
+        )
+    assert not (packages.skill_manager.user_root / "example").exists()
 
 
-def test_catalog_offline_warning_and_install_verification(packages, monkeypatch):
+@pytest.mark.parametrize("surface", ["cli", "agent_ui", "tui"])
+@pytest.mark.parametrize(
+    ("failure", "cli_hint", "app_hint"),
+    [
+        ("bundle", "example.zip", "check your connection"),
+        ("instructions", "SKILL.md", "check your connection"),
+        ("empty", "SKILL.md", "empty"),
+    ],
+)
+def test_download_errors_keep_server_details_in_the_terminal(
+    packages, monkeypatch, tmp_path, surface, failure, cli_hint, app_hint
+):
+    server = fake_hub(tmp_path)
+    monkeypatch.setenv("GAIA_HUB_URL", server.BASE_URL)
+    monkeypatch.setattr(hub, "fetch_bytes", server.fetcher)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("SKILL.md", "# Example")
+    payload = archive.getvalue()
+    server.put_manifest(
+        "example",
+        "1.0.0",
+        filename="example.zip",
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    if failure != "bundle":
+        server.put_artifact("example", "1.0.0", "example.zip", payload)
+    if failure == "empty":
+        server.put_skill_doc("example", "1.0.0", " \n")
+
+    failed = packages.dispatch(
+        "install_skill",
+        {"args": {"name": "example"}, "online": True, "surface": surface},
+    )
+    assert failed["status"] == "error"
+    message = failed["error"]
+    assert "example" in message and "1.0.0" in message
+    if surface == "cli":
+        assert f"{server.BASE_URL}/skills/example/1.0.0/{cli_hint}" in message
+        assert ("empty" if failure == "empty" else "no object at") in message
+    else:
+        assert server.BASE_URL not in message
+        assert not _REMOVED_LABEL.search(message)
+        assert "gaia skill" not in message
+        assert app_hint in message.lower()
+    assert not (packages.skill_manager.user_root / "example").exists()
+
+
+@pytest.mark.parametrize("surface", ["cli", "agent_ui", "tui"])
+def test_catalog_offline_warning_and_install_verification(
+    packages, monkeypatch, surface
+):
     monkeypatch.setattr(
         hub,
         "search_skills",
@@ -91,7 +159,7 @@ def test_catalog_offline_warning_and_install_verification(packages, monkeypatch)
             generated_at="2026-01-02",
         ),
     )
-    params = {"args": {"query": "example"}, "online": True}
+    params = {"args": {"query": "example"}, "online": True, "surface": surface}
     found = packages.dispatch("search_skill_hub", params)
     assert "offline" in found["warning"]
     assert "2026-01-02" in found["warning"]
@@ -111,6 +179,133 @@ def test_catalog_offline_warning_and_install_verification(packages, monkeypatch)
     assert "GAIA hub" not in failed["error"]
     assert "must not be obtained any other way" in failed["error"]
     assert "example" in packages._skills_failed_verification[1]
+
+
+@pytest.mark.parametrize(
+    "method,args,app_hint,cli_hint",
+    [
+        ("search_skill_hub", {"query": "notes"}, "no offline copy", "GAIA_HUB_URL"),
+        ("install_skill", {"name": "notes"}, "skill name", "gaia skill search"),
+        (
+            "capture_skill",
+            {"source": "https://test.invalid/skills/notes/1.0.0/SKILL.md"},
+            "signature",
+            "gaia skill install",
+        ),
+        (
+            "capture_skill",
+            {"source": "https://test.invalid/index.json"},
+            "signature",
+            "gaia skill install",
+        ),
+        (
+            "capture_skill",
+            {"source": "---\nname: notes\ndescription: Notes.\n---\nRead notes.\n"},
+            "published",
+            "GAIA_HUB_URL",
+        ),
+        ("remove_skill", {"name": "notes"}, "Nothing was removed", "gaia skill list"),
+    ],
+)
+def test_native_package_errors_use_each_requests_surface(
+    packages, monkeypatch, method, args, app_hint, cli_hint
+):
+    from gaia.hub.catalog import load_index
+
+    def missing_manifest(url):
+        raise FileNotFoundError(url)
+
+    def offline_catalog(**kwargs):
+        return load_index(
+            base_url="https://test.invalid",
+            fetcher=missing_manifest,
+            cache_path=Path.cwd() / "absent-cache.json",
+            force=True,
+        )
+
+    monkeypatch.setenv("GAIA_HUB_URL", "https://test.invalid")
+    # The unit suite stubs this check by default. Keep real refusal messages.
+    monkeypatch.setattr(capture, "published_skill_names", _real_published_skill_names)
+    monkeypatch.setattr(hub, "load_index", offline_catalog)
+    monkeypatch.setattr(hub, "fetch_bytes", missing_manifest)
+    params = {"args": args, "online": True, "cwd": str(Path.cwd())}
+    for surface in ("agent_ui", "tui"):
+        reply = packages.dispatch(method, {**params, "surface": surface})
+        assert reply["status"] == "error"
+        assert app_hint in reply["error"]
+        assert not _REMOVED_LABEL.search(reply["error"])
+        assert "test.invalid" not in reply["error"]
+        assert "gaia skill" not in reply["error"]
+        assert "GAIA_HUB_URL" not in reply["error"]
+        assert "list_skills" not in reply["error"]
+
+    # A caller that sends no surface gets CLI details even after an app call.
+    assert cli_hint in packages.dispatch(method, params)["error"]
+    assert not (packages.skill_manager.user_root / "notes").exists()
+
+
+@pytest.mark.parametrize("method", ["install_skill", "remove_skill"])
+@pytest.mark.parametrize(
+    "damaged,cli_hint",
+    [
+        (b"{ invalid", "gaia skill install"),
+        (b"\xff", "not readable JSON"),
+        (b'{"skills": {"notes": {"name": "notes"}}}', "missing 'name'"),
+        (b'{"schema_version": 99}', "schema v99"),
+    ],
+)
+def test_native_package_rejects_unreadable_installation_record(
+    packages, monkeypatch, method, damaged, cli_hint
+):
+    from gaia.skills.lock import LOCK_FILENAME
+
+    def unexpected_download(url):
+        pytest.fail(f"Contacted {url} before reading the skill installation record")
+
+    monkeypatch.setattr(hub, "fetch_bytes", unexpected_download)
+    root = packages.skill_manager.user_root
+    installed = root / "notes" / "SKILL.md"
+    installed.parent.mkdir(parents=True)
+    original = b"---\nname: notes\ndescription: Notes.\n---\nKeep this skill.\n"
+    installed.write_bytes(original)
+    lock = root / LOCK_FILENAME
+    lock.write_bytes(damaged)
+    name = "new-notes" if method == "install_skill" else "notes"
+    params = {"args": {"name": name}, "online": True}
+    for surface in ("agent_ui", "cli"):
+        reply = packages.dispatch(method, {**params, "surface": surface})
+        assert reply["status"] == "error"
+        assert reply["error_type"] == "SkillValidationError"
+        message = reply["error"]
+        if surface == "agent_ui":
+            assert "installation record" in message
+            assert "delete" not in message.lower() and "gaia skill" not in message
+            assert str(lock) not in message
+        else:
+            assert cli_hint in message and str(lock) in message
+        assert lock.read_bytes() == damaged
+        assert installed.read_bytes() == original
+        assert not (root / "new-notes").exists()
+
+
+def test_native_capture_keeps_code_deferred_on_both_surfaces(packages, monkeypatch):
+    captured = capture.CaptureResult(
+        name="notes",
+        path=packages.skill_manager.user_root / "notes",
+        tier="experimental",
+        source_kind="path",
+        origin="notes",
+        has_code=True,
+        deferred_tools=["write_note"],
+    )
+    monkeypatch.setattr(capture, "capture_skill", lambda *a, **kw: captured)
+    params = {"args": {"source": "notes"}, "online": True, "cwd": str(Path.cwd())}
+    app = packages.dispatch("capture_skill", {**params, "surface": "agent_ui"})
+    cli = packages.dispatch("capture_skill", {**params, "surface": "cli"})
+    assert app["deferred_tools"] == cli["deferred_tools"] == ["write_note"]
+    assert "Chat cannot enable this code" in app["code_inert"]
+    assert "gaia skill promote" not in str(app)
+    assert "gaia skill promote notes" in cli["code_inert"]
 
 
 def call_tool(service, params):

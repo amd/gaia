@@ -172,7 +172,13 @@ def search_skills(
             base_url=base_url, fetcher=fetcher, cache_path=cache_path, force=force
         )
     except CatalogError as exc:
-        raise SkillHubError(f"Could not search published skills. {exc}") from exc
+        raise SkillHubError(
+            f"Could not search published skills. {exc}",
+            app_message=(
+                "GAIA couldn't load the list of published skills and has no "
+                "offline copy it can use. Check your connection and try again."
+            ),
+        ) from exc
 
     entries = skill_entries(index.agents)
 
@@ -304,10 +310,20 @@ class RemoteSkill:
         chosen = resolve_version_spec(available, spec)
         if chosen is None:
             wanted = spec or "*"
+            published = ", ".join(available) or "(none)"
+            remedy = (
+                f"Choose a published version ({published})."
+                if available
+                else "No versions have been published."
+            )
             raise SkillNotFoundError(
                 f"No published version of skill '{self.name}' satisfies {wanted!r}. "
-                f"Published: {', '.join(available) or '(none)'}. Loosen the pin, "
-                f"e.g. 'gaia skill install {self.name}' for the latest. See {_DOCS}"
+                f"Published: {published}. Loosen the pin, "
+                f"e.g. 'gaia skill install {self.name}' for the latest. See {_DOCS}",
+                app_message=(
+                    f"No published version of {self.name!r} matches {wanted!r}. "
+                    f"{remedy}"
+                ),
             )
         return chosen
 
@@ -369,7 +385,11 @@ def fetch_skill_manifest(
         raise SkillNotFoundError(
             f"Could not fetch the manifest for skill '{name}' from {url}: {exc}. "
             f"Check your connection. Confirm the name with 'gaia skill search {name}'. "
-            "If you use a private download server, check GAIA_HUB_URL."
+            "If you use a private download server, check GAIA_HUB_URL.",
+            app_message=(
+                f"GAIA couldn't get details for the skill {name!r}. "
+                "Check the skill name and your connection, then try again."
+            ),
         ) from exc
 
     try:
@@ -377,13 +397,21 @@ def fetch_skill_manifest(
     except json.JSONDecodeError as exc:
         raise SkillHubError(
             f"The manifest for skill '{name}' ({url}) contains invalid JSON: {exc}. "
-            "Try again. If this keeps happening, report it with the skill name."
+            "Try again. If this keeps happening, report it with the skill name.",
+            app_message=(
+                f"GAIA didn't install {name!r}. The downloaded skill details "
+                "contain invalid JSON. Try again or report the skill name."
+            ),
         ) from exc
 
     if not isinstance(data, dict) or not data.get("name"):
         raise SkillHubError(
             f"The manifest for skill '{name}' ({url}) is missing its 'name' "
-            "field, so it cannot be trusted to describe this skill."
+            "field, so it cannot be trusted to describe this skill.",
+            app_message=(
+                f"GAIA didn't install {name!r}. The downloaded skill description "
+                "is missing its 'name' field. Report this with the skill name."
+            ),
         )
     versions = data.get("versions")
     if not isinstance(versions, dict) or not versions:
@@ -426,14 +454,23 @@ def fetch_skill_doc(
             f"Could not fetch SKILL.md for '{name}' {version} from {url}: {exc}. The "
             "file may be missing or the download server may be unreachable. "
             f"Retry, or pin another version with 'gaia skill install {name}@<version>' "
-            f"('gaia skill search {name}' shows the latest)."
+            f"('gaia skill search {name}' shows the latest).",
+            app_message=(
+                f"GAIA couldn't download the instructions for {name!r} {version}. "
+                "Check your connection and try again, or choose "
+                "another published version."
+            ),
         ) from exc
     text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
     if not text.strip():
         raise SkillHubError(
             f"The downloaded SKILL.md for '{name}' {version} ({url}) is empty. A "
             "skill without a manifest cannot be installed — report this with the "
-            "skill name and version."
+            "skill name and version.",
+            app_message=(
+                f"GAIA didn't install {name!r} {version} because its instructions "
+                "are empty. Report this with the skill name and version."
+            ),
         )
     return text
 
@@ -472,7 +509,11 @@ def download_artifact(
     except Exception as exc:  # noqa: BLE001 - re-raised with context
         raise SkillHubError(
             f"Could not download the bundle for '{name}' {version} from {url}: "
-            f"{exc}. Check your network and retry."
+            f"{exc}. Check your network and retry.",
+            app_message=(
+                f"GAIA couldn't download the files for {name!r} {version}. "
+                "Check your connection and try again."
+            ),
         ) from exc
 
     actual = hashlib.sha256(payload).hexdigest()
