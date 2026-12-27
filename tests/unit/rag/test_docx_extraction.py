@@ -16,6 +16,7 @@ hermetic and don't require committing binary fixture files to the repo.
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -29,6 +30,7 @@ from docx.opc.part import Part  # noqa: E402
 from docx.oxml import parse_xml  # noqa: E402
 from docx.oxml.ns import nsdecls  # noqa: E402
 
+from gaia.rag.docx_utils import WordReadError, extract_docx_text  # noqa: E402
 from gaia.rag.sdk import RAGSDK, RAGConfig  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -177,12 +179,18 @@ def _arg(tag: str, text: str) -> str:
     return f"<m:{tag}>{_run(text)}</m:{tag}>"
 
 
-def _add_notes(doc, kind: str, *texts: str) -> None:
+def _tracked(tag: str, text: str) -> str:
+    return f"<w:{tag} w:id='1' w:author='me'><m:oMath>{_run(text)}</m:oMath></w:{tag}>"
+
+
+def _add_notes(doc, kind: str, *texts: str, part_name=None, ids=None) -> None:
     """Attach a footnotes or endnotes part, laid out the way Word writes it."""
+    if ids is None:
+        ids = range(1, len(texts) + 1)
     notes = "".join(
         f'<w:{kind} w:id="{i}"><w:p><w:r><w:{kind}Ref/></w:r>'
         f"<w:r><w:t> {text}</w:t></w:r></w:p></w:{kind}>"
-        for i, text in enumerate(texts, 1)
+        for i, text in zip(ids, texts, strict=True)
     )
     xml = (
         f"<w:{kind}s {nsdecls('w')}>"
@@ -191,7 +199,7 @@ def _add_notes(doc, kind: str, *texts: str) -> None:
     )
     doc.part.relate_to(
         Part(
-            PackURI(f"/word/{kind}s.xml"),
+            PackURI(part_name or f"/word/{kind}s.xml"),
             "application/vnd.openxmlformats-officedocument."
             f"wordprocessingml.{kind}s+xml",
             xml.encode(),
@@ -201,8 +209,229 @@ def _add_notes(doc, kind: str, *texts: str) -> None:
     )
 
 
-def _note_ref(kind: str, note_id: int):
+def _note_ref(kind: str, note_id: int | str):
     return parse_xml(f'<w:r {nsdecls("w")}><w:{kind}Reference w:id="{note_id}"/></w:r>')
+
+
+def _note_picture(parts, damage):
+    """An image linked from a note, including an endnote in a custom folder."""
+    note = "notes/payment.xml" if damage == "endnote picture" else "word/footnotes.xml"
+    folder, name = note.split("/")
+    rels = f"{folder}/_rels/{name}.rels"
+    target = "media/fee.jpeg" if folder == "word" else "../word/media/fee.jpeg"
+    image = (
+        '<Relationship Id="rIdPhoto" Type="http://schemas.openxmlformats.org/'
+        f'officeDocument/2006/relationships/image" Target="{target}"/>'
+    ).encode()
+    parts[rels] = (
+        b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + image
+        + b"</Relationships>"
+    )
+    drawing = (
+        f'<w:drawing {nsdecls("w", "a", "r")}><a:blip r:embed="rIdPhoto"/></w:drawing>'
+    ).encode()
+    parts[note] = parts[note].replace(b"</w:t>", b"</w:t>" + drawing, 1)
+    if damage == "note links crc":
+        parts["word/media/fee.jpeg"] = parts["docProps/thumbnail.jpeg"]
+    elif damage == "note links xml":
+        parts[rels] = b"<broken>"
+    elif damage == "note links root":
+        parts[rels] = b"<broken/>"
+    elif damage == "note links target":
+        parts[rels] = parts[rels].replace(b' Target="media/fee.jpeg"', b"")
+    elif damage == "shared picture":
+        body_rels = "word/_rels/document.xml.rels"
+        parts[body_rels] = parts[body_rels].replace(
+            b"</Relationships>", image + b"</Relationships>"
+        )
+        parts["word/document.xml"] = parts["word/document.xml"].replace(
+            b"</w:t>", b"</w:t>" + drawing, 1
+        )
+    elif damage == "missing styles and picture":
+        del parts["word/styles.xml"]
+
+
+def test_decimal_note_ids_are_read_once(tmp_path):
+    doc = Document()
+    # The package also has a separator with id -1, which must not count.
+    _add_notes(doc, "footnote", "Due.", "Zero.", "Credit.", ids=("007", "-0", "-01"))
+    para = doc.add_paragraph("Terms.")
+    for value in ("+7", "7", "007", "000", "-1", " -001 "):
+        para._p.append(_note_ref("footnote", value))
+    path = tmp_path / "decimal.docx"
+    doc.save(path)
+    assert extract_docx_text(str(path)) == (
+        "Terms.\nFootnote: Due.\nFootnote: Zero.\nFootnote: Credit."
+    )
+
+
+def test_duplicate_note_ids_warn_once_for_the_affected_kind(tmp_path):
+    doc = Document()
+    _add_notes(doc, "footnote", "Old.", "New.", "Kept.", ids=("007", "+7", "8"))
+    _add_notes(doc, "endnote", "Source.", ids=("7",))
+    para = doc.add_paragraph("Terms.")
+    for value in ("7", "007", "+7", "8"):
+        para._p.append(_note_ref("footnote", value))
+    para._p.append(_note_ref("endnote", 7))
+    path = tmp_path / "ambiguous.docx"
+    doc.save(path)
+    assert extract_docx_text(str(path)) == (
+        "Terms.\nFootnote: [not readable: more than one note has this id]\n"
+        "Footnote: Kept.\nEndnote: Source."
+    )
+
+
+def test_invalid_note_ids_never_match_even_identical_spellings(tmp_path):
+    doc = Document()
+    invalid = ("+", "++7", "7.0", "0_7", "７", "7x")
+    _add_notes(doc, "endnote", *(["Bad."] * len(invalid)), "Kept.", ids=(*invalid, "7"))
+    para = doc.add_paragraph("Terms.")
+    for value in (*invalid, "7"):
+        para._p.append(_note_ref("endnote", value))
+    path = tmp_path / "malformed.docx"
+    doc.save(path)
+    warning = "\nEndnote: [not readable: the file's endnotes part doesn't contain it]"
+    assert (
+        extract_docx_text(str(path))
+        == "Terms." + warning * len(invalid) + "\nEndnote: Kept."
+    )
+
+
+def _note_document(path, damage):
+    """Build a Word package with a specific fault, never extracting it to disk."""
+    doc = Document()
+    if damage != "no relationship":
+        _add_notes(doc, "footnote", "Monthly.")
+    _add_notes(doc, "endnote", "Paid Monday.", part_name="/notes/payment.xml")
+    first = doc.add_paragraph("Fee ")
+    first._p.append(parse_xml(f'<m:oMath {_MATH_NS}>{_run("x=5")}</m:oMath>'))
+    first._p.append(_note_ref("endnote", 1))
+    cells = doc.add_table(rows=1, cols=2).rows[0].cells
+    cells[0].text, cells[1].text = "Rent", "900"
+    note_id = 2 if damage == "no id" else 1
+    cells[1].paragraphs[0]._p.append(_note_ref("footnote", note_id))
+    doc.add_paragraph("Total.")
+    doc.save(path)
+
+    with zipfile.ZipFile(path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    if damage in ("no part", "bad body and missing note", "not Word"):
+        del parts["word/footnotes.xml"]
+    if damage in ("footnotes", "document"):
+        parts[f"word/{damage}.xml"] = b"<broken>"
+    elif damage == "endnotes":
+        parts["notes/payment.xml"] = b"<broken>"
+    elif damage == "bad body and missing note":
+        parts["word/document.xml"] = b"<broken>"
+    elif damage == "not Word":
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            b"wordprocessingml.document.main+xml",
+            b"presentationml.presentation.main+xml",
+        )
+    elif damage == "missing styles":
+        del parts["word/styles.xml"]
+    elif damage == "body links xml":
+        parts["word/_rels/document.xml.rels"] = b"<broken>"
+    elif damage == "no body":
+        parts["word/document.xml"] = f'<w:document {nsdecls("w")}/>'.encode()
+    elif damage == "wrong kind":
+        parts["word/footnotes.xml"] = parts["notes/payment.xml"]
+    elif damage.startswith("note links") or damage.endswith("picture"):
+        _note_picture(parts, damage)
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    if damage == "crc":
+        # Stored bytes, same length, stale checksum. The XML itself is still valid.
+        path.write_bytes(path.read_bytes().replace(b"Monthly.", b"Weekly!!"))
+    elif damage == "note links crc":
+        path.write_bytes(
+            path.read_bytes().replace(
+                b'Target="media/fee.jpeg"', b'Target="media/tea.jpeg"'
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "note links crc",
+        "note links xml",
+        "note links root",
+        "note links target",
+        "footnote picture",
+        "endnote picture",
+    ],
+)
+def test_note_link_damage_keeps_all_readable_text(tmp_path, damage):
+    path = tmp_path / "notes.docx"
+    _note_document(path, damage)
+    assert extract_docx_text(str(path)) == (
+        "Fee x=5\nEndnote: Paid Monday.\nRent | 900 Footnote: Monthly.\nTotal."
+    )
+
+
+@pytest.mark.parametrize(
+    "damage, reason",
+    [
+        ("no relationship", "is missing"),
+        ("no part", "is missing"),
+        ("no id", "doesn't contain it"),
+        ("footnotes", "is damaged"),
+        ("wrong kind", "is damaged"),
+        ("crc", "is damaged"),
+    ],
+)
+def test_unreadable_note_is_marked_in_its_cell(tmp_path, damage, reason):
+    path = tmp_path / "notes.docx"
+    _note_document(path, damage)
+    assert extract_docx_text(str(path)) == (
+        "Fee x=5\nEndnote: Paid Monday.\n"
+        f"Rent | 900 Footnote: [not readable: the file's footnotes part {reason}]\n"
+        "Total."
+    )
+
+
+def test_unreadable_endnote_does_not_hide_footnotes(tmp_path):
+    path = tmp_path / "notes.docx"
+    _note_document(path, "endnotes")
+    assert extract_docx_text(str(path)) == (
+        "Fee x=5\nEndnote: [not readable: the file's endnotes part is damaged]\n"
+        "Rent | 900 Footnote: Monthly.\nTotal."
+    )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "document",
+        "no body",
+        "bad body and missing note",
+        "not Word",
+        "missing styles",
+        "body links xml",
+        "shared picture",
+        "missing styles and picture",
+    ],
+)
+def test_unreadable_document_still_fails(tmp_path, damage):
+    path = tmp_path / "broken.docx"
+    _note_document(path, damage)
+    with pytest.raises(WordReadError):
+        extract_docx_text(str(path))
+
+
+def test_damaged_note_still_counts_against_the_archive_limit(tmp_path, monkeypatch):
+    path = tmp_path / "large.docx"
+    _note_document(path, "crc")
+    with zipfile.ZipFile(path) as archive:
+        total = sum(info.file_size for info in archive.infolist())
+    monkeypatch.setattr("gaia.rag.docx_utils.MAX_UNCOMPRESSED_BYTES", total - 1)
+    with patch.object(zipfile.ZipFile, "read") as read:
+        with pytest.raises(ValueError, match="too large"):
+            extract_docx_text(str(path))
+        read.assert_not_called()
 
 
 class TestDocxRichContent:
@@ -343,9 +572,11 @@ class TestDocxRichContent:
         alt = parse_xml(
             f"<w:r {ns}><mc:AlternateContent>"
             f'<mc:Choice Requires="wps">'
-            f"<w:p><w:r><w:t>TEXTBOX_CONTENT</w:t></w:r></w:p></mc:Choice>"
+            f"<w:txbxContent><w:p><w:r><w:t>TEXTBOX_CONTENT</w:t></w:r></w:p>"
+            f"</w:txbxContent></mc:Choice>"
             f"<mc:Fallback>"
-            f"<w:p><w:r><w:t>TEXTBOX_CONTENT</w:t></w:r></w:p></mc:Fallback>"
+            f"<w:txbxContent><w:p><w:r><w:t>TEXTBOX_CONTENT</w:t></w:r></w:p>"
+            f"</w:txbxContent></mc:Fallback>"
             f"</mc:AlternateContent></w:r>"
         )
         para._p.append(alt)
@@ -356,6 +587,83 @@ class TestDocxRichContent:
 
         assert text.count("TEXTBOX_CONTENT") == 1
         assert "Body before." in text
+
+    def test_text_box_is_apart_from_the_text_around_it(self, rag, tmp_path):
+        """The paragraphs and tables of a text box were joined to each other and
+        to the paragraph that holds the box: ``policy30 days``."""
+
+        def p(text):
+            return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        doc = Document()
+        para = doc.add_paragraph("Orders ship ")
+        para._p.append(
+            parse_xml(
+                f"<w:r {nsdecls('w')}><w:drawing><w:txbxContent>"
+                f"{p('Refund policy')}{p('30 days')}"
+                f"<w:tbl><w:tr><w:tc>{p('Fee')}</w:tc><w:tc>{p('5%')}</w:tc></w:tr></w:tbl>"
+                "</w:txbxContent></w:drawing></w:r>"
+            )
+        )
+        para.add_run("on Monday.")
+        doc.add_paragraph("Next paragraph.")
+        docx_path = tmp_path / "text-box.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text.splitlines() == [
+            "Orders ship on Monday.",
+            "Refund policy",
+            "30 days",
+            "Fee | 5%",
+            "Next paragraph.",
+        ]
+
+    def test_text_in_custom_xml_is_read(self, rag, tmp_path):
+        """Custom XML markup can wrap blocks, table rows and cells."""
+
+        def p(text):
+            return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        def wrap(inner):
+            return f'<w:customXml w:element="x">{inner}</w:customXml>'
+
+        cell = f"<w:tc>{p('Fee')}</w:tc>"
+        row = f"<w:tr>{wrap(cell)}<w:tc>{p('5%')}</w:tc></w:tr>"
+        doc = Document()
+        para = doc.add_paragraph("Anchor")
+        para._p.append(
+            parse_xml(
+                f"<w:r {nsdecls('w')}><w:drawing><w:txbxContent>"
+                f"{wrap(p('In the box'))}</w:txbxContent></w:drawing></w:r>"
+            )
+        )
+        para._p.addnext(
+            parse_xml(
+                f'<w:customXml {nsdecls("w")} w:element="x">'
+                f"{p('In the body')}<w:tbl>{wrap(row)}</w:tbl></w:customXml>"
+            )
+        )
+        docx_path = tmp_path / "custom-xml.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text.splitlines() == ["Anchor", "In the box", "In the body", "Fee | 5%"]
+
+    def test_line_break_in_a_table_cell_stays_in_its_row(self, rag, tmp_path):
+        """A line break (Shift+Enter) in a cell ended the row."""
+        doc = Document()
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "Pro"
+        table.cell(0, 1).text = "SSO\nAudit log"
+        docx_path = tmp_path / "cell-break.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text == "Pro | SSO Audit log"
 
     @pytest.mark.parametrize(
         "element, expected",
@@ -447,6 +755,50 @@ class TestDocxRichContent:
 
         assert text == f"Dose {expected} per day"
 
+    @pytest.mark.parametrize(
+        "body, expected",
+        [
+            (
+                f"<w:p><w:r><w:t>Dose </w:t></w:r>{_tracked('del', 'D=5')}"
+                f"{_tracked('ins', 'D=10')}</w:p>",
+                "Dose D=10",
+            ),
+            (
+                f"<w:p><w:r><w:t>A </w:t></w:r>{_tracked('moveFrom', 'x=1')}</w:p>"
+                f"<w:p><w:r><w:t>B </w:t></w:r>{_tracked('moveTo', 'x=1')}</w:p>",
+                "A\nB x=1",
+            ),
+            (
+                f"<w:p><w:pPr><w:rPr><w:del w:id='2'/></w:rPr></w:pPr>"
+                f"{_tracked('del', 'x=1')}</w:p><w:p><w:r><w:t>B</w:t></w:r></w:p>",
+                "B",
+            ),
+            (
+                f"<w:tbl><w:tr><w:trPr><w:del w:id='2'/></w:trPr><w:tc><w:p><m:oMath>"
+                f"{_run('x=1')}</m:oMath></w:p></w:tc></w:tr><w:tr><w:tc><w:p><m:oMath>"
+                f"{_run('y=2')}</m:oMath></w:p></w:tc></w:tr></w:tbl>",
+                "y=2",
+            ),
+            (
+                f"<w:p><m:oMath>{_run('a')}<m:f><m:fPr><m:ctrlPr><w:del w:id='2'/>"
+                f"</m:ctrlPr></m:fPr><m:num><w:del w:id='3'>{_run('b')}</w:del></m:num>"
+                f"<m:den><w:del w:id='4'>{_run('c')}</w:del></m:den></m:f></m:oMath></w:p>",
+                "a",
+            ),
+        ],
+        ids=["replaced", "moved", "paragraph", "row", "fraction"],
+    )
+    def test_tracked_equations(self, rag, tmp_path, body, expected):
+        """Track Changes keeps a deleted equation's text; only the live one is read."""
+        doc = Document()
+        blocks = parse_xml(f"<w:body {_MATH_NS}>{body}</w:body>")
+        for block in reversed(list(blocks)):
+            doc.element.body.insert(0, block)
+        docx_path = tmp_path / "tracked_equation.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == expected
+
     def test_display_equations_captured(self, rag, tmp_path):
         """Equations on lines of their own are kept, one per line."""
         doc = Document()
@@ -512,6 +864,23 @@ class TestDocxRichContent:
         doc.save(str(docx_path))
 
         assert rag._extract_text_from_docx(str(docx_path)) == "Body\nFootnote: Note 1."
+
+    def test_tracked_equation_in_note(self, rag, tmp_path):
+        """A footnote must contain only the current value of an edited equation."""
+        doc = Document()
+        revision = (
+            f"Rate </w:t></w:r><w:customXml {nsdecls('m')}>"
+            f"{_tracked('del', 'x=2')}{_tracked('ins', 'x=5')}"
+            "</w:customXml><w:r><w:t>."
+        )
+        _add_notes(doc, "footnote", revision)
+        doc.add_paragraph("Body")._p.append(_note_ref("footnote", 1))
+        docx_path = tmp_path / "tracked_note.docx"
+        doc.save(docx_path)
+
+        assert (
+            rag._extract_text_from_docx(str(docx_path)) == "Body\nFootnote: Rate x=5."
+        )
 
     def test_deleted_note_is_not_read(self, rag, tmp_path):
         """Track Changes keeps the reference of a deleted footnote."""

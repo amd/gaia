@@ -37,6 +37,13 @@ export const isVisionChoice = (e: SetupCatalogEntry, experimental = false) =>
     && (isVision(e) || (!!e.downloaded && (e.reads_images || (experimental && !!e.vision_label))));
 export const isEmbedding = (e: SetupCatalogEntry) => e.roles.includes('embedding');
 export const isNpu = (e: SetupCatalogEntry) => e.recipe === 'flm';
+/** The NPU has its own pool. For other devices, reserve room for the user's apps. */
+export const modelBudget = (e: SetupCatalogEntry, plan: SetupPlan) =>
+    isNpu(e) || e.capacity_gb == null || plan.capacity_gb == null ? e.capacity_gb : Math.min(plan.capacity_gb, e.capacity_gb);
+
+export const withModelBudget = (e: SetupCatalogEntry, plan: SetupPlan): SetupCatalogEntry =>
+    ({ ...e, capacity_gb: modelBudget(e, plan) });
+
 /** No second model loads beside an NPU chat model, so it reads images itself or none do. */
 export const visionOffOnNpu = (chat: SetupCatalogEntry | undefined) => !!chat && isNpu(chat) && !chat.reads_images;
 /** Nothing on this PC can run it, whatever its size: not a choice to confirm. */
@@ -292,6 +299,13 @@ export function tooBig(catalog: SetupCatalogEntry[], sel: Selection): SetupCatal
         || (e.fits === true && !!e.tight && e.id === sel.defaultChat));
 }
 
+/** An installed model only needs confirmation when it will be the chat default. */
+export function fitWarnings(plan: SetupPlan, sel: Selection): SetupCatalogEntry[] {
+    return tooBig(catalogOf(plan), sel)
+        .filter((e) => !e.downloaded || e.id === sel.defaultChat)
+        .map((e) => withModelBudget(e, plan));
+}
+
 /** Every model in *asks* fits, so the question is about room for other apps. */
 export function onlyTight(asks: SetupCatalogEntry[]): boolean {
     return asks.length > 0 && asks.every((e) => e.fits === true && !!e.tight);
@@ -324,6 +338,12 @@ export function skipChanges(plan: SetupPlan, sel: Selection): Array<{ id: string
         if (want && e.skipped) changes.push({ id: e.id, skipped: false });
     }
     return changes;
+}
+
+/** Search can share memory with chat. Preview its proposed download before saving either choice. */
+export function searchChange(plan: SetupPlan, sel: Selection) {
+    const catalog = catalogOf(plan);
+    return skipChanges(plan, sel).find((c) => catalog.some((e) => e.id === c.id && isEmbedding(e)));
 }
 
 /** Ticked models setup doesn't plan and that aren't on disk: pulled beside the plan's. */

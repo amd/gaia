@@ -54,6 +54,7 @@ from gaia.agents.base import egress, prefix_log, turn_metrics
 from gaia.agents.base.call_risk import (
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    NEW_FILES_ARG,
     RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
@@ -139,6 +140,7 @@ from gaia.agents.base.grounding import (
     unverified_reasons,
 )
 from gaia.agents.base.look_first import LOOK_FIRST_PROMPT, named_workspace_paths
+from gaia.agents.base.memory_privacy import is_memory_call, tool_log_value
 from gaia.agents.base.model_features import (
     FULL,
     ModelFeatures,
@@ -255,7 +257,7 @@ from gaia.agents.base.verification import (
     verification_summary,
     verify_after_change_correction,
 )
-from gaia.agents.base.write_safety import name_parts, run_by_grant
+from gaia.agents.base.write_safety import lists_mcp_servers, name_parts, run_by_grant
 
 # First-party imports
 from gaia.canonical_path import UncheckablePathError, canonical_path
@@ -294,6 +296,7 @@ from gaia.llm.retry import (
 )
 from gaia.llm.surface_hints import TUI_SERVER_RESTART_HINT as SERVER_RESTART_HINT
 from gaia.logger import get_logger
+from gaia.this_pc import follows_proxy
 from gaia.utils import awake_clock
 from gaia.utils.json_string import extract_json_string_field
 from gaia.utils.power import stay_awake
@@ -1045,6 +1048,21 @@ def _declined_reapproval_hint(tool_name: str, tool_args: Any) -> str:
         "only if you approve it there. Ask only about that call, and say "
         "plainly that you did not run it because the user said no."
     )
+
+
+class _EmbeddedTools(NamedTuple):
+    """Parsed JSON calls and their locations, before choosing one to execute."""
+
+    unfenced: list[Dict[str, Any]]
+    fenced: list[Dict[str, Any]]
+    ranges: list[tuple[int, int]]
+    call_fence: Optional[tuple[int, int, int]]
+    cut_off: Optional[str]
+
+    @property
+    def single_fence(self) -> Optional[tuple[int, int, int]]:
+        """Opening fence, JSON start and JSON end if rule 2 applies."""
+        return self.call_fence if not self.unfenced and len(self.fenced) == 1 else None
 
 
 class _Rerun(NamedTuple):
@@ -8336,6 +8354,13 @@ Do NOT wrap conversational replies in JSON.
         if '"tool"' not in response:
             return self._extract_function_call_tool_syntax(response)
 
+        return self._select_embedded_tool(
+            response, self.embedded_tool_candidates(response)
+        )
+
+    @staticmethod
+    def embedded_tool_candidates(response: str) -> _EmbeddedTools:
+        """Find JSON calls and remember which code block contains a lone call."""
         # Build a set of character ranges inside code fences (```...```)
         _code_ranges: list[tuple[int, int]] = []
         _search_from = 0
@@ -8350,9 +8375,6 @@ Do NOT wrap conversational replies in JSON.
                 break
             _code_ranges.append((_open, _close + 3))
             _search_from = _close + 3
-
-        def _inside_code_fence(pos: int) -> bool:
-            return any(start <= pos < end for start, end in _code_ranges)
 
         def _parse_candidate(raw: str) -> Optional[Dict[str, Any]]:
             """Return the parsed dict if raw is valid JSON with a 'tool' key, else None."""
@@ -8371,6 +8393,8 @@ Do NOT wrap conversational replies in JSON.
         # Collect all tool-call candidates, tagged by whether they are inside a fence
         unfenced: list[Dict[str, Any]] = []
         fenced: list[Dict[str, Any]] = []
+        call_fence = None
+        fence_index = 0
         cut_off_call: Optional[str] = None
 
         idx = 0
@@ -8378,8 +8402,6 @@ Do NOT wrap conversational replies in JSON.
             brace_pos = response.find("{", idx)
             if brace_pos == -1:
                 break
-
-            is_fenced = _inside_code_fence(brace_pos)
 
             # Look ahead for "tool" near this brace (within 200 chars)
             look_ahead = response[brace_pos : brace_pos + 200]
@@ -8422,16 +8444,31 @@ Do NOT wrap conversational replies in JSON.
             raw = response[brace_pos : end_pos + 1]
             parsed = _parse_candidate(raw)
             if parsed is not None:
-                if is_fenced:
+                while (
+                    fence_index < len(_code_ranges)
+                    and _code_ranges[fence_index][1] <= brace_pos
+                ):
+                    fence_index += 1
+                if (
+                    fence_index < len(_code_ranges)
+                    and _code_ranges[fence_index][0] <= brace_pos
+                ):
                     fenced.append(parsed)
+                    call_fence = (_code_ranges[fence_index][0], brace_pos, end_pos + 1)
                 else:
                     unfenced.append(parsed)
 
             idx = brace_pos + 1
 
-        if cut_off_call and not unfenced and not fenced:
+        return _EmbeddedTools(unfenced, fenced, _code_ranges, call_fence, cut_off_call)
+
+    def _select_embedded_tool(
+        self, response: str, candidates: _EmbeddedTools
+    ) -> Optional[Dict[str, Any]]:
+        unfenced, fenced = candidates.unfenced, candidates.fenced
+        if candidates.cut_off and not unfenced and not fenced:
             raise ValueError(
-                f"Your reply ends inside an unfinished '{cut_off_call}' tool call "
+                f"Your reply ends inside an unfinished '{candidates.cut_off}' tool call "
                 "(its JSON never closes), so it was not run and is not an answer."
             )
 
@@ -8443,7 +8480,7 @@ Do NOT wrap conversational replies in JSON.
             )
             return unfenced[0]
 
-        if len(fenced) == 1:
+        if candidates.single_fence is not None:
             # Rule 2: exactly one fenced call — trust it
             logger.debug(
                 "[PARSE] Extracted fenced tool call: %s", fenced[0].get("tool")
@@ -8455,7 +8492,7 @@ Do NOT wrap conversational replies in JSON.
             # examples. Prose outside the fences is what makes it readable as an
             # answer; with none, returning it would hand the user raw JSON.
             prose = response
-            for fence_start, fence_end in reversed(_code_ranges):
+            for fence_start, fence_end in reversed(candidates.ranges):
                 prose = prose[:fence_start] + prose[fence_end:]
             if not prose.strip():
                 distinct = {
@@ -8965,14 +9002,14 @@ Do NOT wrap conversational replies in JSON.
                         if repaired == args_str:
                             raise ValueError(
                                 f"Malformed tool_call arguments for '{name}': {exc}. "
-                                f"Raw arguments: {args_str[:200]}"
+                                f"Raw arguments: {tool_log_value(name, args_str, args_str[:200])}"
                             ) from exc
                         try:
                             tool_args = json.loads(repaired)
                         except json.JSONDecodeError as exc2:
                             raise ValueError(
                                 f"Malformed tool_call arguments for '{name}': {exc2}. "
-                                f"Raw arguments: {args_str[:200]}"
+                                f"Raw arguments: {tool_log_value(name, args_str, args_str[:200])}"
                             ) from exc2
                         logger.debug(
                             "[PARSE] repaired invalid backslash escape(s) in "
@@ -9086,14 +9123,6 @@ Do NOT wrap conversational replies in JSON.
                     self._switch_to_native_tool_calls()
                 return markup_call
 
-        # Log what we received for debugging (show more to see full JSON)
-        if len(response) > 500:
-            logger.debug(
-                f"📥 LLM Response ({len(response)} chars): {response[:500]}..."
-            )
-        else:
-            logger.debug(f"📥 LLM Response: {response}")
-
         # STEP 1: Fast path - detect plain text conversational responses
         # If response doesn't start with '{', it's likely plain text.
         # However, LLMs sometimes prefix a tool call JSON with narrative text
@@ -9186,13 +9215,13 @@ Do NOT wrap conversational replies in JSON.
             if plan_match:
                 try:
                     result["plan"] = json.loads(plan_match.group(1))
-                    logger.debug(f"Extracted plan using regex: {result['plan']}")
+                    logger.debug("Extracted plan using regex")
                 except json.JSONDecodeError as e:
                     error_msg = f"Failed to parse plan JSON: {str(e)}, content: {plan_match.group(1)[:100]}..."
-                    logger.error(error_msg)
+                    logger.error("Failed to parse plan JSON: %s", e)
                     self.error_history.append(error_msg)
 
-            logger.debug(f"Extracted tool call using regex: {result}")
+            logger.debug("Extracted tool call using regex: %s", result["tool"])
             return result
 
         if thought_field and not answer_field and not plan_match:
@@ -9213,7 +9242,7 @@ Do NOT wrap conversational replies in JSON.
                 "goal": goal,
                 "answer": answer,
             }
-            logger.debug(f"Extracted answer from malformed JSON: {result}")
+            logger.debug("Extracted answer from malformed JSON")
             return result
 
         # Try to match simple key-value patterns for object names (like ': "my_cube"')
@@ -9233,9 +9262,7 @@ Do NOT wrap conversational replies in JSON.
 
         # CONVERSATIONAL MODE: No JSON found - treat as plain conversational response
         # This is normal and expected for chat agents responding to greetings, explanations, etc.
-        logger.debug(
-            f"[PARSE] No JSON structure found, treating as conversational response. Length: {len(response)}, preview: {response[:100]}..."
-        )
+        logger.debug("[PARSE] No JSON structure found (%d chars)", len(response))
 
         # If response is empty, provide a meaningful fallback
         if not response.strip():
@@ -9378,9 +9405,7 @@ Do NOT wrap conversational replies in JSON.
                 prev_result = step_results[-1]
                 if isinstance(prev_result, dict) and field in prev_result:
                     resolved = prev_result[field]
-                    logger.debug(
-                        f"Resolved {tool_args} -> {resolved} from previous step result"
-                    )
+                    logger.debug("Resolved %s from previous step result", tool_args)
                     return resolved
                 else:
                     logger.warning(
@@ -9398,7 +9423,7 @@ Do NOT wrap conversational replies in JSON.
                     if isinstance(step_result, dict) and field in step_result:
                         resolved = step_result[field]
                         logger.debug(
-                            f"Resolved {tool_args} -> {resolved} from step {step_idx} result"
+                            "Resolved %s from step %d result", tool_args, step_idx
                         )
                         return resolved
                     else:
@@ -10208,6 +10233,10 @@ Do NOT wrap conversational replies in JSON.
             return True
         entry = self._tools_registry.get(tool_name) or {}
         flag = entry.get("requires_confirmation")
+        if flag and entry.get("skill"):
+            from gaia.skills.saves import saves_unasked
+
+            return not saves_unasked(self, entry, tool_args)
         if flag is not None:
             return bool(flag)
         return tool_name.startswith("mcp_")
@@ -10523,6 +10552,8 @@ Do NOT wrap conversational replies in JSON.
         target = os.path.abspath(os.path.join(folders[0], path) if folders else path)
         if edit_is_inside(target, tuple(folders)):
             return None
+        if lists_mcp_servers(target):
+            return "an MCP server list"
         return "a file outside this chat's folders"
 
     def _note_private_read(self, tool_name: str, tool_args: Any, result: Any) -> None:
@@ -10660,8 +10691,6 @@ Do NOT wrap conversational replies in JSON.
                 "error": "Tool is not available to this agent. Use only the tools you were given.",
             }
 
-        logger.debug(f"Executing tool {tool_name} with args: {tool_args}")
-
         if not tool_name:
             return {**NOT_EXECUTED, "status": "error", "error": "No tool name provided"}
 
@@ -10705,6 +10734,11 @@ Do NOT wrap conversational replies in JSON.
                 logger.error(err)
                 return {**NOT_EXECUTED, "status": "error", "error": err}
 
+        logger.debug(
+            "Executing tool %s with args: %s",
+            tool_name,
+            tool_log_value(tool_name, tool_args, tool_args),
+        )
         script_tool, script_args = as_script_call(tool_name, tool_args)
         if script_tool != tool_name:
             if script_tool in execution_registry:
@@ -10761,6 +10795,7 @@ Do NOT wrap conversational replies in JSON.
                 RISK_NOTE_ARG,
                 SCRATCH_ARG,
                 NEEDS_PERSON_ARG,
+                NEW_FILES_ARG,
                 RERUN_QUESTION_ARG,
                 EXACT_TEXT_ARG,
                 RESOLVED_PATH_ARG,
@@ -11173,7 +11208,7 @@ Do NOT wrap conversational replies in JSON.
                     f"{', '.join(sorted(unexpected_args))}. "
                     f"Accepted argument(s): {', '.join(sorted(accepted_args)) or 'none'}."
                 )
-                logger.error(error_msg)
+                logger.error(tool_log_value(tool_name, tool_args, error_msg))
                 return {
                     **NOT_EXECUTED,
                     "status": "error",
@@ -11186,7 +11221,7 @@ Do NOT wrap conversational replies in JSON.
         # that don't fail deep inside a library with an unrecognisable message.
         tool_args, coercion_error = self._coerce_tool_args(tool_name, sig, tool_args)
         if coercion_error is not None:
-            logger.error(coercion_error)
+            logger.error(tool_log_value(tool_name, tool_args, coercion_error))
             return {
                 **NOT_EXECUTED,
                 "status": "error",
@@ -11228,7 +11263,10 @@ Do NOT wrap conversational replies in JSON.
             elif tool_name in FILE_CONTENT_TOOLS:
                 # Masks only what the model sees; edits refuse to write the marker back.
                 result = redact_file_content(result)
-            logger.debug(f"Tool execution result: {result}")
+            logger.debug(
+                "Tool execution result: %s",
+                tool_log_value(tool_name, tool_args, result),
+            )
             _record_refused_write(self, tool_name, tool_args, result)
             self._fold_tool_usage(tool_name, result)
         except ToolExecutionTimeout as e:
@@ -11271,7 +11309,7 @@ Do NOT wrap conversational replies in JSON.
         except subprocess.TimeoutExpired as e:
             # Handle subprocess timeout specifically
             error_msg = f"Tool {tool_name} timed out: {str(e)}"
-            logger.error(error_msg)
+            logger.error(tool_log_value(tool_name, tool_args, error_msg))
             self.error_history.append(error_msg)
             return {"status": "error", "error": error_msg, "timeout": True}
         except Exception as e:
@@ -11284,7 +11322,11 @@ Do NOT wrap conversational replies in JSON.
                 tool_name=tool_name,
                 tool_args=tool_args,
             )
-            logger.error(f"Error executing tool {tool_name}: {e}")
+            logger.error(
+                "Error executing tool %s: %s",
+                tool_name,
+                tool_log_value(tool_name, tool_args, e),
+            )
             self.error_history.append(str(e))  # Store brief error, not formatted
 
             # Print to console immediately so user sees it. The caller's
@@ -11933,7 +11975,7 @@ Do NOT wrap conversational replies in JSON.
                 f"Invalid argument(s) for {tool_name}: {'; '.join(problems)}. "
                 f"Send each value as its declared type."
             )
-        if converted != tool_args:
+        if converted != tool_args and not is_memory_call(tool_name, tool_args):
             logger.debug(
                 "[coerce] %s: %s",
                 tool_name,
@@ -12400,6 +12442,7 @@ Do NOT wrap conversational replies in JSON.
                 headers=lemonade_auth_headers(
                     resolve_lemonade_api_key(base_url=base_url)
                 ),
+                trust_env=follows_proxy(health_url),
             )
             if resp.status_code != 200:
                 logger.warning(
@@ -15570,7 +15613,7 @@ Do NOT wrap conversational replies in JSON.
         logger.warning(
             "Tool-call parse failed (step %d): %s — recovering with retry prompt",
             steps_taken,
-            parse_exc,
+            type(parse_exc).__name__,
         )
         self.error_history.append(
             {
@@ -15757,7 +15800,7 @@ Do NOT wrap conversational replies in JSON.
             self._apply_tool_filter(self._active_tool_filter)
         self._sync_terminal_tools()
 
-        logger.debug(f"Processing query: {user_input}")
+        logger.debug("Processing query (%d chars)", len(user_input))
         conversation = []
         # Build messages array for chat completions
         from gaia.agents.base.history import TurnMessages, fit_history_to_turn
@@ -15989,8 +16032,6 @@ Do NOT wrap conversational replies in JSON.
                 "   3. Create plans with clear, executable steps that include both the tool name and the exact arguments for each step.\n"
             )
 
-        logger.debug(f"Input prompt: {prompt[:200]}...")
-
         # Process the query in steps, allowing for multiple tool usages
         while (
             steps_taken < steps_limit
@@ -16221,7 +16262,9 @@ Do NOT wrap conversational replies in JSON.
                             or f"Command failed with return code {failed.get('return_code')}"
                         )
                         logger.warning(
-                            f"Tool execution error in plan (count: {error_count}): {last_error}"
+                            "Tool execution error in plan (count: %d): %s",
+                            error_count,
+                            tool_log_value(tool_name, tool_args, last_error),
                         )
                         # Only print if error wasn't already displayed by _execute_tool
                         if not failed.get("error_displayed"):
@@ -16341,7 +16384,7 @@ Do NOT wrap conversational replies in JSON.
                 else:
                     # Plan step doesn't have proper format, fall back to LLM
                     logger.warning(
-                        f"Plan step {self.current_step + 1} doesn't have proper format: {next_step}"
+                        "Invalid format for plan step %d", self.current_step + 1
                     )
                     self.console.print_warning(
                         f"Plan step {self.current_step + 1} format incorrect, asking LLM for guidance"
@@ -16725,6 +16768,11 @@ Do NOT wrap conversational replies in JSON.
                             if self._retry_after_overflow_shrink(
                                 messages, e, steps_taken
                             ):
+                                if full_response:
+                                    self.console.print_streaming_text(
+                                        "", end_of_stream=True
+                                    )
+                                    self._restart_answer()
                                 continue
 
                         # A transient endpoint failure the client already
@@ -17006,8 +17054,8 @@ Do NOT wrap conversational replies in JSON.
             response, inline_reasoning = _split_reasoning(response)
             reasoning = response_reasoning or inline_reasoning
 
-            # Print the LLM response to the console
-            logger.debug(f"LLM response: {response[:200]}...")
+            # The raw reply can include a memory call before we know its name.
+            logger.debug("LLM response (%d chars)", len(response))
             if self.show_prompts:
                 self.console.print_response(response, "LLM Response")
 
@@ -17088,6 +17136,15 @@ Do NOT wrap conversational replies in JSON.
             try:
                 with turn_metrics.span("parse_response"):
                     parsed = self._parse_llm_response(response)
+                # A streamed JSON answer may have visible text beside it. Use
+                # the console's filtered text before checks and history, only
+                # when the parser kept that answer or the whole prose reply.
+                if self.streaming and not any(parsed.get(k) for k in _ACTION_KEYS):
+                    rendered = getattr(self.console, "streamed_json_answer", None)
+                    if isinstance(rendered, tuple):
+                        body, visible = rendered
+                        if body and parsed.get("answer") in (body, response):
+                            parsed["answer"] = visible
                 # Budget is consecutive: a clean parse gives the retries back.
                 parse_failures = 0
                 markup_retries = 0
@@ -17130,7 +17187,6 @@ Do NOT wrap conversational replies in JSON.
                     break
                 steps_taken += 1
                 continue
-            logger.debug(f"Parsed response: {parsed}")
             thought_only = bool(parsed.pop("thought_only", False))
             thought_only_replies = thought_only_replies + 1 if thought_only else 0
             conversation.append(
@@ -17315,7 +17371,7 @@ Do NOT wrap conversational replies in JSON.
                     logger.warning(
                         "Plan parse failed (step %d): %s — recovering with retry prompt",
                         steps_taken,
-                        plan_parse_exc,
+                        type(plan_parse_exc).__name__,
                     )
                     self.error_history.append(
                         {
@@ -17352,7 +17408,6 @@ Do NOT wrap conversational replies in JSON.
                     )
                     steps_taken += 1
                     continue
-                logger.debug(f"Parsed plan response: {parsed_plan}")
                 conversation.append(
                     {"role": "assistant", "content": parsed_plan}
                     | ({"reasoning": plan_reasoning} if plan_reasoning else {})
@@ -17420,8 +17475,8 @@ Do NOT wrap conversational replies in JSON.
                 # Validate that plan is actually a list, not a string or other type
                 if not isinstance(parsed["plan"], list):
                     logger.error(
-                        f"Invalid plan format: expected list, got {type(parsed['plan']).__name__}. "
-                        f"Plan content: {parsed['plan']}"
+                        "Invalid plan format: expected list, got %s",
+                        type(parsed["plan"]).__name__,
                     )
                     plan_corrections += 1
                     if plan_corrections > _MAX_PLAN_CORRECTIONS:
@@ -17473,7 +17528,7 @@ Do NOT wrap conversational replies in JSON.
                         )
 
                 if invalid_steps:
-                    logger.error(f"Invalid plan steps found: {invalid_steps}")
+                    logger.error("Invalid plan steps found: %d", len(invalid_steps))
                     plan_corrections += 1
                     if plan_corrections > _MAX_PLAN_CORRECTIONS:
                         final_answer = self._parse_give_up_answer(
@@ -17530,9 +17585,7 @@ Do NOT wrap conversational replies in JSON.
                 self.current_step = 0
                 self.total_plan_steps = len(self.current_plan)
                 self.execution_state = self.STATE_EXECUTING_PLAN
-                logger.debug(
-                    f"New plan created with {self.total_plan_steps} steps: {self.current_plan}"
-                )
+                logger.debug("New plan created with %d steps", self.total_plan_steps)
 
             # === Native parallel tool_calls fan-out ===
             #
@@ -17565,11 +17618,10 @@ Do NOT wrap conversational replies in JSON.
                     tool_args = tc["tool_args"]
                     tool_call_id = tc["id"]
                     logger.debug(
-                        "Tool call %d/%d: %s with args %s",
+                        "Tool call %d/%d: %s",
                         fan_idx + 1,
                         len(tc_list),
                         tool_name,
-                        tool_args,
                     )
 
                     # Display the tool call in real-time
@@ -17755,7 +17807,7 @@ Do NOT wrap conversational replies in JSON.
                             fan_idx + 1,
                             len(tc_list),
                             error_count,
-                            last_error,
+                            tool_log_value(tool_name, tool_args, last_error),
                         )
                         if not failed.get("error_displayed"):
                             # any_error below switches to STATE_ERROR_RECOVERY
@@ -17824,7 +17876,7 @@ Do NOT wrap conversational replies in JSON.
 
                 tool_name = parsed["tool"]
                 tool_args = parsed["tool_args"]
-                logger.debug(f"Tool call detected: {tool_name} with args {tool_args}")
+                logger.debug("Tool call detected: %s", tool_name)
 
                 # Display the tool call in real-time
                 self.console.print_tool_usage(tool_name)
@@ -18019,7 +18071,9 @@ Do NOT wrap conversational replies in JSON.
                         or f"Command failed with return code {failed.get('return_code')}"
                     )
                     logger.warning(
-                        f"Tool execution error in plan (count: {error_count}): {last_error}"
+                        "Tool execution error in plan (count: %d): %s",
+                        error_count,
+                        tool_log_value(tool_name, tool_args, last_error),
                     )
                     # Only print if error wasn't already displayed by _execute_tool
                     if not failed.get("error_displayed"):
@@ -19477,7 +19531,7 @@ Do NOT wrap conversational replies in JSON.
             file_path = self._write_json_to_file(result, filename)
             result["output_file"] = file_path
 
-        logger.debug(f"Query processing complete: {result}")
+        logger.debug("Query processing complete: %s", result["status"])
 
         # Store the result internally
         self.last_result = result

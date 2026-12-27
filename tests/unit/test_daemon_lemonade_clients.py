@@ -13,6 +13,7 @@ from unittest import mock
 
 import pytest
 
+from gaia.daemon import lifetime
 from gaia.daemon.lemonade import (
     EmbeddedLemonadeOwner,
     LemonadeActivity,
@@ -41,6 +42,8 @@ class _World:
         self.activity = LemonadeActivity(busy=False, marker=("idle",))
         self.owner = mock.Mock()
         self.owner.unload_models.return_value = True
+        self.owner.still_loading.return_value = False
+        self.owner.awaited.return_value = False
         self.owner.stop.return_value = True
         # Sidecar agents the daemon runs, and each process's parent.
         self.agents = set()
@@ -109,6 +112,279 @@ class TestAppQuitUnloads:
         world.owner.unload_models.assert_called_once()
         world.owner.stop.assert_not_called()
 
+    def test_closing_the_app_while_a_model_loads_stops_the_server(self, world):
+        world.owner.still_loading.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+
+        clients.release(app)
+
+        world.owner.stop.assert_called_once()
+        assert world.owner.stop.call_args.kwargs["still_wanted"]() is True
+        # An app opened meanwhile keeps the server.
+        clients.register("app", [world.spawn(20)], "tui")
+        assert world.owner.stop.call_args.kwargs["still_wanted"]() is False
+
+    def test_a_load_a_headless_run_waits_for_is_left_alone(self, world):
+        """``gaiacpp -p`` holds no lease, and /health lists no load."""
+        world.owner.still_loading.return_value = True
+        world.owner.awaited.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+        clients.release(app)
+        # A long load: the daemon would exit, and stop the server, at 30 s unused.
+        for _ in range(24):
+            world.now += 5
+            clients.sweep()
+            assert clients.unused_seconds(30) < 30
+        world.owner.stop.assert_not_called()
+
+        # Loaded: the run may think between two requests, so wait for quiet.
+        world.owner.awaited.return_value = False
+        world.activity = LemonadeActivity(
+            busy=False, marker=("m", 1), models=(mock.Mock(kind="llm", busy=False),)
+        )
+        world.owner.unload_models.reset_mock()
+        for _ in range(5):
+            world.now += 5
+            clients.sweep()
+        world.owner.stop.assert_not_called()
+        world.owner.unload_models.assert_not_called()
+
+    def test_a_run_that_connects_as_the_server_stops_keeps_it(self, world):
+        world.owner.still_loading.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+        world.now += 60
+
+        def connects_first(reason, still_wanted):
+            world.owner.awaited.return_value = True
+            assert still_wanted() is False
+            return False
+
+        world.owner.stop.side_effect = connects_first
+        clients.release(app)
+        world.owner.stop.assert_called_once()
+        world.now += 5
+        clients.sweep()  # still watched, and still counted as use
+        world.owner.stop.assert_called_once()
+        assert clients.unused_seconds(30) < 30
+
+    @pytest.mark.parametrize("sweep", [True, False])
+    @pytest.mark.parametrize(
+        "cli",
+        [
+            "absent",
+            "after_close",
+            "stopping_agents",
+            "last_health_check",
+            "during_unload",
+            "during_probe",
+        ],
+    )
+    def test_a_wait_for_a_long_load_keeps_the_daemon_alive(
+        self, world, tmp_path, monkeypatch, sweep, cli
+    ):
+        monkeypatch.setenv("GAIA_DAEMON_HOME", str(tmp_path))
+        lifetime.paths.instance_path().touch()
+        clients = world.clients()
+        world.owner.still_loading.return_value = True
+        world.owner.awaited.return_value = True
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+
+        def brief_command():
+            assert not clients._lock.locked()
+            clients.register("cli", [world.spawn(11)], client_id="brief-cli")
+            world.stop_agents.side_effect = None
+            world.owner.still_loading.side_effect = None
+            return True
+
+        def last_health_check():
+            brief_command()
+            clients._activity = lambda: world.activity
+            return world.activity
+
+        def unload(still_wanted):
+            if cli == "last_health_check" and world.owner.unload_models.call_count == 1:
+                clients._activity = last_health_check
+            if not still_wanted():
+                return False
+            if cli == "during_unload":
+                brief_command()
+            return True
+
+        world.owner.unload_models.side_effect = unload
+        if cli == "stopping_agents":
+            world.stop_agents.side_effect = brief_command
+        elif cli == "during_probe":
+            world.owner.still_loading.side_effect = brief_command
+        veto = cli in {"stopping_agents", "last_health_check"}
+        assert clients.release(app)["unloaded"] is not veto
+        if cli == "after_close":
+            brief_command()
+        if cli != "absent":
+            assert clients.release("brief-cli")["unloaded"] is veto
+        assert clients.snapshot()["app_seen"] is True
+        limit = lifetime.APPS_CLOSED_GRACE_SECONDS
+        idle = lifetime.DaemonIdle(
+            clients_idle=lambda: clients.unused_seconds(limit),
+            slots_idle=lambda: float("inf"),
+            jobs_pending=lambda: False,
+            limit=limit,
+        )
+        for _ in range(3):
+            world.now += limit + 5
+            if sweep:
+                clients.sweep()
+                assert clients.snapshot()["seconds_since_request"] == 0
+            assert lifetime.exit_reason(apps_closed_seconds=idle()) is None
+        world.owner.stop.assert_not_called()
+
+        world.owner.awaited.return_value = False
+        clients.sweep()
+        clients.sweep()
+        world.owner.stop.assert_called_once()
+        assert world.owner.unload_models.call_count == (2 if veto else 1)
+        world.now += limit
+        assert "last GAIA app closed" in lifetime.exit_reason(
+            apps_closed_seconds=idle()
+        )
+
+    def test_a_cli_keeps_an_unfinished_load_after_the_direct_waiter_leaves(self, world):
+        clients = world.clients()
+        world.owner.still_loading.return_value = True
+        world.owner.awaited.return_value = True
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        clients.release(app)
+        cli = clients.register("cli", [world.spawn(11)])["client_id"]
+        world.owner.awaited.return_value = False
+        clients.sweep()
+        world.owner.stop.assert_not_called()
+        clients.release(cli)
+        clients.sweep()
+        clients.sweep()
+        world.owner.stop.assert_called_once()
+
+    @pytest.mark.parametrize("arrival", ["traffic", "turn"])
+    def test_a_direct_waiter_survives_a_deferred_unload(self, world, arrival):
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        world.owner.still_loading.return_value = True
+        world.owner.awaited.return_value = True
+
+        def arrives():
+            world.stop_agents.side_effect = None
+            if arrival == "traffic":
+                world.activity = LemonadeActivity(busy=False, marker=("served",))
+            else:
+                world.busy = True
+
+        world.stop_agents.side_effect = arrives
+        world.owner.unload_models.side_effect = lambda still_wanted: still_wanted()
+        assert clients.release(app)["unloaded"] is False
+        world.now += 35
+        assert clients.unused_seconds(30) == 0
+        world.owner.stop.assert_not_called()
+        world.owner.awaited.return_value = False
+        world.busy = False
+        world.now += 61
+        clients.sweep()
+        clients.sweep()
+        world.owner.stop.assert_called_once()
+
+    @pytest.mark.parametrize("arrival", ["waiter", "turn", "app"])
+    def test_a_late_arrival_vetoes_a_load_stop(self, world, arrival):
+        clients = world.clients()
+        world.owner.still_loading.return_value = True
+        decisions = []
+
+        def reopen_during_probe():
+            assert not clients._lock.locked()
+            clients.register("app", [world.spawn(11)])
+            return False
+
+        def stop(*, reason, still_wanted):
+            if not decisions:
+                if arrival == "waiter":
+                    world.owner.awaited.return_value = True
+                elif arrival == "turn":
+                    world.busy = True
+                else:
+                    world.owner.awaited.side_effect = reopen_during_probe
+            decisions.append(still_wanted())
+            return decisions[-1]
+
+        world.owner.stop.side_effect = stop
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        clients.release(app)
+        assert decisions == [False]
+        if arrival != "app":
+            world.busy = False
+            world.owner.awaited.return_value = False
+        clients.sweep()
+        clients.sweep()
+        assert decisions == ([False] if arrival == "app" else [False, True])
+
+    @pytest.mark.parametrize("loaded", [True, False])
+    def test_a_stale_sweep_cannot_forget_a_new_close(self, world, loaded):
+        clients = world.clients()
+        world.owner.still_loading.return_value = True
+        world.owner.awaited.return_value = True
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        clients.release(app)
+
+        def close_again_during_probe():
+            assert not clients._lock.locked()
+            clients._activity = lambda: world.activity
+            other = clients.register("app", [world.spawn(11)])["client_id"]
+            clients.release(other)
+            if loaded:
+                return LemonadeActivity(
+                    busy=False, marker=("old",), models=(mock.Mock(),)
+                )
+            return world.activity
+
+        clients._activity = close_again_during_probe
+        clients.sweep()
+        world.owner.stop.assert_not_called()
+        world.owner.awaited.return_value = False
+        clients.sweep()
+        clients.sweep()
+        world.owner.stop.assert_called_once()
+
+    def test_a_load_only_the_closing_app_waited_for_is_stopped(self, world):
+        """The app signs off before its own request to the server drops."""
+        world.owner.still_loading.return_value = True
+        world.owner.awaited.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+        clients.release(app)
+        world.owner.stop.assert_not_called()
+
+        world.owner.awaited.return_value = False
+        world.now += 5
+        clients.sweep()
+        world.owner.stop.assert_called_once()
+        clients.sweep()
+        world.owner.stop.assert_called_once()
+
+    def test_closing_the_app_never_touches_the_users_own_server(
+        self, world, monkeypatch
+    ):
+        from gaia.daemon.lemonade import EmbeddedLemonadeOwner
+
+        monkeypatch.setenv("LEMONADE_BASE_URL", "http://localhost:13305")
+        factory = mock.Mock()
+        world.owner = EmbeddedLemonadeOwner(factory=factory)
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+
+        clients.release(app)
+        clients.sweep()
+
+        assert world.owner.still_loading() is False
+        factory.assert_not_called()
+
     def test_two_apps_unload_only_when_the_second_closes(self, world):
         clients = world.clients()
         ui = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
@@ -135,12 +411,16 @@ class TestAppQuitUnloads:
 
     def test_a_cli_command_alone_never_unloads(self, world):
         """`gaia llm` twice in a row must not reload the model in between."""
+        world.owner.still_loading.return_value = True
         clients = world.clients()
         cli = clients.register("cli", [world.spawn(30)])["client_id"]
         assert clients.release(cli)["unloaded"] is False
         world.exit(30)
         clients.sweep()
         world.owner.unload_models.assert_not_called()
+        world.owner.still_loading.assert_not_called()
+        world.owner.stop.assert_not_called()
+        assert clients.snapshot()["app_seen"] is False
 
     def test_an_app_killed_without_releasing_still_unloads(self, world):
         """Electron on Windows terminates the backend: no exit hook runs."""
@@ -182,6 +462,21 @@ class TestAppQuitUnloads:
         result = clients.release(app)
         assert result["unloaded"] is False
         assert result["unload_error"] == "refused"
+        clients.sweep()
+        clients.sweep()
+        world.owner.unload_models.assert_called_once()
+
+    def test_an_absent_server_is_not_retried_after_a_command(self, world):
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        world.owner.unload_models.return_value = False
+        world.stop_agents.side_effect = lambda: clients.register(
+            "cli", [world.spawn(11)], client_id="brief-cli"
+        )
+        assert clients.release(app)["unloaded"] is False
+        clients.release("brief-cli")
+        clients.sweep()
+        world.owner.unload_models.assert_called_once()
 
     def test_releasing_twice_is_a_key_error(self, world):
         clients = world.clients()
@@ -944,7 +1239,7 @@ class TestOnlyGaiasServer:
         )
         world.now += 61
         clients.sweep()
-        embedded.stop.assert_called_once_with()
+        embedded.stop.assert_called_once_with(still_wanted=mock.ANY)
 
     def test_nothing_happens_to_a_configured_server(self, world, monkeypatch):
         monkeypatch.setenv("LEMONADE_BASE_URL", "http://localhost:13305")
@@ -1049,6 +1344,22 @@ class TestEarlyRelease:
 
         world.stop_agents.side_effect = _stop
         return stopping, go_on
+
+    def test_an_unload_cannot_erase_another_app_close(self, world):
+        clients = world.clients()
+        first = clients.register("app", [world.spawn(10)])["client_id"]
+
+        def unload(still_wanted):
+            assert still_wanted()
+            world.owner.unload_models.side_effect = None
+            other = clients.register("app", [world.spawn(11)])["client_id"]
+            clients.release(other, wait=False)
+            return True
+
+        world.owner.unload_models.side_effect = unload
+        assert clients.release(first)["unloaded"] is True
+        clients.sweep()
+        assert world.owner.unload_models.call_count == 2
 
     def test_the_release_is_answered_before_a_slow_agent_stop(self, world):
         clients = world.clients()
@@ -1238,13 +1549,18 @@ class _BusyLemonade:
             self.on_status()
         return EmbeddedStatus(installed=True, running=True, version="1", port=1, pid=7)
 
-    def stop(self):
+    def stop(self, *, still_wanted):
+        if not still_wanted():
+            return False
         self.stopped += 1
         return True
 
     def unload_models(self):
         self.unloaded += 1
         return True
+
+    def still_loading(self):
+        return False
 
 
 @pytest.fixture

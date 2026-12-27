@@ -119,6 +119,11 @@
             "title": "Turns Complete",
             "type": "boolean"
           },
+          "unlisted_documents": {
+            "default": false,
+            "title": "Unlisted Documents",
+            "type": "boolean"
+          },
           "vision_model": {
             "title": "Vision Model",
             "type": "boolean"
@@ -392,6 +397,7 @@
         "description": "Body of ``POST /v1/gaia/sessions/{session_id}/internet``.",
         "properties": {
           "internet_off": {
+            "description": "True filters out web searches, remote pages, connectors and other tool calls GAIA recognises as going online. Scripts can still use the network. False removes this filter.",
             "title": "Internet Off",
             "type": "boolean"
           }
@@ -406,6 +412,7 @@
         "additionalProperties": false,
         "properties": {
           "internet_off": {
+            "description": "True filters out web searches, remote pages, connectors and other tool calls GAIA recognises as going online. Scripts can still use the network. False removes this filter.",
             "title": "Internet Off",
             "type": "boolean"
           },
@@ -458,6 +465,20 @@
           "content"
         ],
         "title": "MemoryEdit",
+        "type": "object"
+      },
+      "NativeError": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "NativeError",
         "type": "object"
       },
       "NewMemory": {
@@ -725,7 +746,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether this turn may reach the internet (contract >= 2.23). True refuses web search, page fetches, the browser, connector, mailbox and third-party tools and commands that contact another host, with a plain message the model relays; false allows them. Send it every turn: a retained session keeps the last value. Omit it to leave the agent as it is.",
+            "description": "True filters out web searches, remote pages, connectors and other tool calls GAIA recognises as going online. Scripts can still use the network. False removes this filter. Send it every turn (contract >= 2.23). Omitting it leaves a retained session's last value in effect.",
             "title": "Internet Off"
           },
           "max_steps": {
@@ -1165,6 +1186,47 @@
           "tools"
         ],
         "title": "ToolsResponse",
+        "type": "object"
+      },
+      "UnlistedDocumentsReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "UnlistedDocumentsReceipt",
+        "type": "object"
+      },
+      "UnlistedDocumentsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "description": "Original paths the indexing tool reported but the library could not attach.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          },
+          "run_id": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "files"
+        ],
+        "title": "UnlistedDocumentsRequest",
         "type": "object"
       },
       "ValidationError": {
@@ -2065,7 +2127,7 @@
     },
     "/v1/gaia/sessions/{session_id}/internet": {
       "post": {
-        "description": "Turn a session's internet on or off from its agent's next tool call.",
+        "description": "Change the session's Internet filter from the next tool call.",
         "operationId": "set_internet_v1_gaia_sessions__session_id__internet_post",
         "parameters": [
           {
@@ -2161,6 +2223,91 @@
           }
         ],
         "summary": "List Tools"
+      }
+    },
+    "/v1/gaia/sessions/{session_id}/unlisted-documents": {
+      "post": {
+        "description": "Report failed library additions for the completed run before the next turn.\n\nRequires the unlisted_documents capability. This does not grant file access.",
+        "operationId": "report_unlisted_documents_v1_gaia_sessions__session_id__unlisted_documents_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlistedDocumentsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnlistedDocumentsReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "Invalid session ID."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "Unknown session."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "The session is busy or the run is no longer current."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "Invalid run ID or file list."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Report Unlisted Documents"
       }
     },
     "/v1/gaia/sessions/{session_id}/workspace": {

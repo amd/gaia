@@ -633,6 +633,7 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
                 if (flag == "--kv-unified" || flag == "-kvu") cap.sharedWindow = true;
             }
         }
+        cap.slotsStated = cap.slots > 0;
         // llama.cpp serves one request at a time unless told otherwise.
         if (cap.slots <= 0 && cap.recipe == "llamacpp") cap.slots = 1;
         if (cap.slots <= 0) cap.unknown = "the server reports no slot count for " + modelId;
@@ -661,6 +662,12 @@ int LemonadeClient::sideSlot(const std::string& modelId) {
     if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
     slotModel_.clear();
     return -1;
+}
+
+bool LemonadeClient::hasOneSlot(const std::string& modelId) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    const ModelCapacity cap = modelCapacity(modelId);
+    return cap.recipe == "llamacpp" && cap.slotsStated && cap.slots == 1;
 }
 
 LemonadeStatus LemonadeClient::getStatus() {
@@ -958,6 +965,10 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
 }
 
 json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int timeoutSec) {
+    return loadWithPolicy(modelName, ctxSize, timeoutSec, WindowPolicy::Configured);
+}
+
+json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, int timeoutSec, WindowPolicy policy) {
     json payload = {{"model_name", modelName}};
 
     const json gaiaCfg = readGaiaConfig();
@@ -1068,8 +1079,8 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
         payload["ctx_size"] = ctxSize;
     }
     const bool saveOptions =
-        ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" && !usersServer_ &&
-        !isUsersServerUrl(baseUrl_, gaiaCfg);
+        policy == WindowPolicy::Configured && ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" &&
+        !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg);
     if (saveOptions) {
         payload["save_options"] = true;
     }
@@ -1096,6 +1107,15 @@ bool LemonadeClient::wouldReload(int loadedCtx, int ctxSize) const {
 }
 
 void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize) {
+    ensureWithPolicy(modelName, ctxSize, WindowPolicy::Configured);
+}
+
+void LemonadeClient::keepModelWindow(const std::string& modelName, int lastWorkingSize) {
+    if (modelName.empty() || lastWorkingSize <= 0) throw std::invalid_argument("Expected a model and its window size");
+    ensureWithPolicy(modelName, lastWorkingSize, WindowPolicy::Temporary);
+}
+
+void LemonadeClient::ensureWithPolicy(const std::string& modelName, int ctxSize, WindowPolicy policy) {
     std::string effectiveModel = modelName.empty() ? model_ : modelName;
     int effectiveCtx = (ctxSize < 0) ? contextSize_ : ctxSize;
 
@@ -1132,7 +1152,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         recipeModel_ = effectiveModel;
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
-        if (cloud || !wouldReload(loadedCtx, effectiveCtx)) {
+        if (cloud || policy == WindowPolicy::Temporary || !wouldReload(loadedCtx, effectiveCtx)) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
@@ -1150,7 +1170,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         waitUntilModelUnloaded(effectiveModel);
     }
 
-    loadModel(effectiveModel, effectiveCtx);
+    loadWithPolicy(effectiveModel, effectiveCtx, LEMONADE_MODEL_LOAD_TIMEOUT, policy);
 }
 
 std::pair<bool, std::string> LemonadeClient::validateContextSize(int tokens) {

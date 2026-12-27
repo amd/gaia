@@ -315,6 +315,45 @@ class TestRelayedTurns:
         assert [e for e in _emitted(handler) if e["type"] == "permission_request"]
         handler.set_relay_confirmation(None)
 
+    def _code_card(self, handler, command, scope="bash_execute:chat:python"):
+        event = _relayed_prompt(
+            action="bash_execute",
+            args={"command": command},
+            always_scope=scope,
+            always_label="Run Python code",
+        )
+        relay._dispatch_one(
+            handler, event, GAIA_PROFILE, answers_confirmations=True, offers_always=True
+        )
+        return [e for e in _emitted(handler) if e["type"] == "permission_request"]
+
+    def test_a_code_grant_is_offered_for_the_chat_and_never_saved_for_every_chat(self):
+        saved_grants.save("bash_execute", "bash_execute:chat:python", "x")
+        handler, proxy = _relayed_handler()
+        (card,) = self._code_card(handler, "python x.py")
+        assert card["always_scope"] == "bash_execute:chat:python"
+        assert proxy.decisions == []
+        handler.set_relay_confirmation(None)
+
+    def test_a_command_kept_before_its_program_had_a_name_still_runs(self):
+        saved_grants.save("bash_execute", "bash_execute:exact:python x.py", "x")
+        handler, proxy = _relayed_handler()
+        assert self._code_card(handler, "python x.py") == []
+        assert proxy.decisions == [("run-1", "allow", "c-1")]
+        (card,) = self._code_card(handler, "python y.py")
+        handler.set_relay_confirmation(None)
+
+    def test_a_card_auto_raises_offers_the_same_always(self):
+        from gaia.ui.auto_mode import Verdict
+
+        handler, proxy = _relayed_handler()
+        handler.auto_verdict = lambda *a, **k: Verdict(False, "why", code="asked")
+        (card,) = self._code_card(handler, "python x.py")
+        assert card["always_scope"] == "bash_execute:chat:python"
+        assert handler.relay_always_scope("c-1", False) == "bash_execute:chat:python"
+        assert proxy.decisions == []
+        handler.set_relay_confirmation(None)
+
 
 # ── Routes ────────────────────────────────────────────────────────────────
 
@@ -661,6 +700,20 @@ class TestConfirmEverywhereRelayed:
         assert self._answer(client, relayed, everywhere=True).status_code == 409
         assert self._answer(client, relayed).status_code == 200
         assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
+
+    def test_new_drafts_are_allowed_for_this_chat_only(self, client, relayed):
+        card = self._files_card(
+            relayed,
+            action="send-email/create_draft",
+            args=None,
+            always_scope="run_skill_tool:send-email/create_draft",
+            changes_scope=None,
+        )
+        assert card["always_scope"] == "run_skill_tool:send-email/create_draft"
+        assert self._answer(client, relayed, everywhere=True).status_code == 409
+        assert self._answer(client, relayed).status_code == 200
+        assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
+        assert saved_grants.saved() == []
 
     def test_a_stale_relayed_click_saves_nothing(self, client, relayed):
         resp = client.post(

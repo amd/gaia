@@ -254,6 +254,7 @@ class MockWebContents extends EventEmitter {
       clear: jest.fn(),
       getAllEntries: jest.fn(() => (this._url ? [{ url: this._url, title: this._url }] : [])),
       getActiveIndex: jest.fn(() => 0),
+      getEntryAtIndex: jest.fn((index) => this.navigationHistory.getAllEntries()[index] ?? null),
       restore: jest.fn(({ entries, index }) => {
         this._url = entries[index].url;
         return Promise.resolve();

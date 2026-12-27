@@ -9,7 +9,7 @@ import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
 import { drawMarkdown } from './render/drawMarkdown';
 import { flushSync } from 'react-dom';
-import { REMOTE_IMAGE_CLASS, SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, rehypeRemoteImageLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { REMOTE_IMAGE_CLASS, SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, rehypeRemoteImageLinks, rehypeWritingCursor, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { getApiBase } from '../utils/apiBase';
 import { AttachmentLink } from './AttachmentLink';
 import remarkGfm from 'remark-gfm';
@@ -30,6 +30,7 @@ import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
 import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
+import { hasConnectCard } from '../utils/connectAccountCard.core';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
@@ -42,7 +43,7 @@ import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnd
 export { SERVER_CANCELLED_TEXT };
 
 export { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog, splitCutOff, turnEnding };
-import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
+import { displayModelName, syncModelAfterSettingChange, useInferencePlace, useModelNames, useModelStore } from '../stores/modelStore';
 import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
 import { eyesPhase, finalGlyph, replyMood, type EyesGlyph } from '../utils/gaiaEyes';
@@ -63,7 +64,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { AutomationNote } from './AutomationNote';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
-import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
+import { describeFailedTurn, failedTurnDetails, providerFailureText, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
 import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
@@ -116,6 +117,8 @@ interface MessageBubbleProps {
     onContinue?: () => void;
     /** The chat's latest answer, whose actions stay in view. */
     latest?: boolean;
+    /** Only the last failed reply in an idle, writable chat can change the saved override. */
+    canClearCustomModel?: boolean;
     /** Total wall-clock latency in ms (time from user message to response completion). */
     latencyMs?: number;
     /** A fix under the bubble explains the failure, so it drops its own banner. */
@@ -326,7 +329,7 @@ function formatCutOffTools(
     return Array.from(new Set(labels)).join(', ');
 }
 
-export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, canClearCustomModel = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
     const echo = useMemo(() => {
@@ -346,9 +349,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     );
     // A partial answer's own words say nothing about the failure; its note does.
     const failedTurn = useMemo(
-        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content) : null),
-        [isError, isStreaming, message.content, replyCut],
+        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content, message.failure) : null),
+        [isError, isStreaming, message.content, message.failure, replyCut],
     );
+    const refusal = failedTurn && providerFailureText(t, message);
     const stopState = message.role === 'assistant'
         ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
         : undefined;
@@ -649,6 +653,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                 className="msg-expand-toggle"
                             />
                         </>
+                    ) : refusal ? (
+                        <p className="msg-failed-lead" style={{ whiteSpace: 'pre-wrap' }}>{refusal}</p>
                     ) : failedTurn?.raw ? (
                         <>
                             <p className="msg-failed-lead">{t(`failedTurn.${failedTurn.kind}.body`)}</p>
@@ -724,7 +730,16 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('appHelp.open.memory')}
                         </button>
                     )}
-                    {failedTurn?.sections.map((section) => (
+                    {(refusal || failedTurn?.kind === 'modelUnavailable') && (
+                        <button type="button" className="msg-try-again" onClick={() => window.dispatchEvent(new CustomEvent('gaia:open-model-menu'))}>
+                            <RefreshCw size={12} aria-hidden="true" />
+                            {t(refusal ? 'setup.test.chooseAnother' : 'newChat.setupFailed.choose')}
+                        </button>
+                    )}
+                    {canClearCustomModel && failedTurn?.kind === 'modelUnavailable' && message.stats?.model && (
+                        <ClearCustomModel key={message.stats.model} model={message.stats.model} />
+                    )}
+                    {failedTurn?.sections.filter((section) => !refusal || section !== 'model').map((section) => (
                         <button
                             key={section}
                             type="button"
@@ -745,7 +760,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : !refusal && (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
@@ -757,6 +772,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     )}
                     {message.role === 'assistant'
                         && !isStreaming
+                        && !hasConnectCard({ cards: message.cards ?? cards })
                         && isAuthRequiredMessage(cleanedContent) && (
                         <EmailConnectCta content={cleanedContent} />
                     )}
@@ -792,6 +808,52 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                 </div>
             </div>
         </div>
+    );
+}
+
+function ClearCustomModel({ model }: { model: string }) {
+    const t = useT();
+    const matches = useModelStore(s => s.active?.is_custom && s.active.model === model && !s.queued);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [cleared, setCleared] = useState(false);
+    const pending = useRef(false);
+
+    async function clear() {
+        if (pending.current) return;
+        pending.current = true;
+        setSaving(true);
+        setError(null);
+        try {
+            await api.updateSettings({ custom_model: '', expected_custom_model: model });
+            setCleared(true);
+            await syncModelAfterSettingChange(model);
+        } catch (err) {
+            if (err instanceof api.ApiError && err.reason === 'custom_model_changed') {
+                setError(t('failedTurn.customModelChanged'));
+                await syncModelAfterSettingChange(model);
+            } else if (err instanceof api.ApiError && err.reason === 'custom_model_needs_pick') {
+                setError(t('failedTurn.customModelNeedsPick'));
+            } else {
+                setError(t('appHelp.memory.saveFailed', { reason: err instanceof Error ? err.message : String(err) }));
+            }
+        } finally {
+            pending.current = false;
+            setSaving(false);
+        }
+    }
+
+    return (
+        <>
+            {matches && !cleared && (
+                <button type="button" className="msg-try-again" disabled={saving} aria-busy={saving} onClick={clear}>
+                    <Trash2 size={12} aria-hidden="true" />
+                    {t('failedTurn.clearCustomModel')}
+                </button>
+            )}
+            {cleared && <p role="status" className="msg-report-hint">{t('failedTurn.customModelCleared')}</p>}
+            {error && <p role="alert" className="msg-report-error">{error}</p>}
+        </>
     );
 }
 
@@ -1300,15 +1362,15 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
     }, [skills, file, keepIndent]);
     // A streaming reply changes every frame and a skill map is per-chat, so neither is kept.
     // Upload links carry the API base, which moves when the desktop app restarts the backend on a new port.
-    const cacheKey = isStreaming || skills ? null : `${getApiBase()}\n${file ? 'f' : '-'}${keepIndent ? 'k' : '-'}${markdown}`;
+    const cacheKey = isStreaming || showCursor || skills ? null : `${getApiBase()}\n${file ? 'f' : '-'}${keepIndent ? 'k' : '-'}${markdown}`;
     const tree = useMemo(() => parseMarkdown({
         remarkPlugins,
         disallowedElements: DISALLOWED,
-        rehypePlugins: REHYPE_PLUGINS,
+        rehypePlugins: showCursor ? [...REHYPE_PLUGINS, rehypeWritingCursor] : REHYPE_PLUGINS,
         urlTransform: safeUrlTransform,
         components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
         children: markdown,
-    }, cacheKey), [remarkPlugins, skills, markdown, cacheKey]);
+    }, cacheKey), [remarkPlugins, skills, markdown, cacheKey, showCursor]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 
@@ -1319,7 +1381,8 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
         <WrittenFilesContext.Provider value={writtenFiles}>
         <div className="md-content">
             {tree}
-            {showCursor && <span className="cursor" />}
+            {/* drawMarkdown shows unparseable text in a plain pre without running plugins. */}
+            {showCursor && tree.type === 'pre' && <span className="cursor" />}
         </div>
         </WrittenFilesContext.Provider>
         </CitationChatContext.Provider>

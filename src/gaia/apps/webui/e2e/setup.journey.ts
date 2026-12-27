@@ -67,7 +67,7 @@ test('checks stop on what they found, then download reaches Test and Ready, and 
     expect(journey.pulls()).toHaveLength(pulled);
 });
 
-test('Customize picks another chat model, vision follows it, and the labels say what is verified', async ({ page, journey, say, shot, open }) => {
+test('Customize labels recommended and untested chat models, and vision follows the selection', async ({ page, journey, say, shot, open }) => {
     await journey.startFake();
     await journey.startBackend();
     await open();
@@ -77,7 +77,8 @@ test('Customize picks another chat model, vision follows it, and the labels say 
 
     const chat = page.locator('.mc-job').first();
     const row = (id: string) => chat.locator('li.mc-row', { has: page.locator(`[title="${id}"]`) });
-    await expect(row(CHAT_MODEL).locator('.mc-chip.is-verified')).toHaveText(say('setup.label.verified'));
+    await expect(row(CHAT_MODEL).locator('.mc-pill')).toHaveText(say('setup.models.recommended'));
+    await expect(row(CHAT_MODEL).locator('.mc-chip.is-verified')).toHaveCount(0);
     await expect(row(UNTESTED_CHAT_MODEL).locator('.mc-chip.is-untested')).toHaveText(say('setup.label.untested'));
     await expect(row(CHAT_MODEL).getByRole('radio')).toBeChecked();
     await expect(page.getByText(say('setup.job.nothingMore'))).toBeVisible();
@@ -293,19 +294,19 @@ test('Experimental backends offers a Loom model tagged Untested backend, and set
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
+    await page.getByRole('button', { name: say('setup.models.change') }).click();
+    const chat = page.getByRole('region', { name: say('setup.job.chat'), exact: true });
+    await expect(chat).toBeVisible();
     await expect(page.locator(`[title="${LOOM}"]`), 'off: no model on an untested backend').toHaveCount(0);
 
     // The input is drawn as a track; a person clicks the row's label.
-    await page.locator('label.setting-row', { hasText: say('settings.server.experimental') }).click();
+    await chat.locator('label.setting-row', { hasText: say('settings.server.experimental') }).click();
     const sheet = page.getByRole('alertdialog');
     await expect(sheet).toContainText(say('settings.server.experimentalConfirmBody'));
     await shot('experimental-confirm');
     await sheet.getByRole('button', { name: say('settings.server.experimentalConfirm') }).click();
-    await expect(page.getByRole('switch', { name: say('settings.server.experimental') })).toBeChecked();
+    await expect(chat.getByRole('switch', { name: say('settings.server.experimental') })).toBeChecked();
 
-    const change = page.getByRole('button', { name: say('setup.models.change') });
-    if (await change.count()) await change.click();
-    const chat = page.locator('.mc-job').first();
     const more = chat.locator('details.mc-more');
     if (await more.count() && !(await more.getAttribute('open'))) await more.locator('summary').click();
     const row = chat.locator('li.mc-row', { has: page.locator(`[title="${LOOM}"]`) });

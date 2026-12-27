@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 /**
  * `gaia serve` must not report a clean exit when Ctrl+C fails to stop the
- * sidecar: the port stays bound, so the next `serve` would fail unexplained.
+ * sidecar (the port stays bound, so the next `serve` would fail unexplained), or
+ * when the sidecar dies on its own (a supervisor would never restart it).
  */
 
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +18,7 @@ const SHUTDOWN_ERROR =
 
 let stderr: string[];
 let home: string;
+let child: EventEmitter & { pid: number };
 
 beforeEach(async () => {
   vi.resetModules();
@@ -29,6 +32,7 @@ beforeEach(async () => {
     throw new Error("serve lifecycle tests must never download a binary");
   });
   stderr = [];
+  child = Object.assign(new EventEmitter(), { pid: 4242 });
   vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
     stderr.push(String(chunk));
     return true;
@@ -45,17 +49,19 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-/** Wait for `serve` to install its SIGINT handler, then call it as a Ctrl+C would. */
-async function pressCtrlC(before: Function[]): Promise<void> {
+/** Wait for `serve` to install its SIGINT handler and return what it added. */
+async function serveReady(before: Function[]): Promise<Function[]> {
   for (let i = 0; i < 200; i++) {
     const added = process.listeners("SIGINT").filter((l) => !before.includes(l));
-    if (added.length > 0) {
-      for (const l of added) (l as () => void)();
-      return;
-    }
+    if (added.length > 0) return added;
     await new Promise((r) => setTimeout(r, 5));
   }
   throw new Error("serve never installed a SIGINT handler");
+}
+
+/** Call `serve`'s SIGINT handler as a Ctrl+C would. */
+async function pressCtrlC(before: Function[]): Promise<void> {
+  for (const l of await serveReady(before)) (l as () => void)();
 }
 
 async function runServe(shutdownImpl: () => Promise<void>): Promise<number> {
@@ -76,7 +82,7 @@ async function startServe(
   vi.doMock("../src/lifecycle.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../src/lifecycle.js")>()),
     startSidecar: vi.fn(async () => ({
-      child: { pid: 4242 },
+      child,
       host: "127.0.0.1",
       port: 8141,
       baseUrl: "http://127.0.0.1:8141",
@@ -137,5 +143,39 @@ describe("gaia serve on Ctrl+C", () => {
 
   it("exits 0 when the sidecar stops cleanly", async () => {
     expect(await runServe(async () => undefined)).toBe(0);
+  });
+});
+
+describe("gaia serve when the sidecar exits on its own", () => {
+  it.each([
+    ["a crash", 7, null, "exit code 7"],
+    ["a kill", null, "SIGKILL", "signal SIGKILL"],
+    ["a clean exit nobody asked for", 0, null, "exit code 0"],
+  ])("fails and names the cause after %s", async (_what, code, signal, cause) => {
+    const { running, before } = await startServe(async () => undefined);
+    const failed = expect(running).rejects.toMatchObject({
+      name: "SidecarExitedError",
+      message: expect.stringContaining(cause),
+    });
+    await serveReady(before);
+    child.emit("exit", code, signal);
+    await failed;
+    expect(process.listeners("SIGINT")).toEqual(before);
+  });
+
+  it("exits 0 when Ctrl+C reaches the sidecar first", async () => {
+    const { running, before } = await startServe(async () => undefined);
+    await serveReady(before);
+    child.emit("exit", 0, null);
+    await pressCtrlC(before);
+    expect(await running).toBe(0);
+  });
+
+  it("exits 0 when the sidecar exits because of the stop", async () => {
+    expect(
+      await runServe(async () => {
+        child.emit("exit", null, "SIGTERM");
+      }),
+    ).toBe(0);
   });
 });

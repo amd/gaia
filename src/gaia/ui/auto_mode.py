@@ -27,9 +27,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from time import monotonic
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG
+from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG
 from gaia.agents.base.console import edit_is_inside, edit_target
 from gaia.agents.base.tool_grants import (
     _UNGRANTABLE_TOOLS,
@@ -38,6 +40,7 @@ from gaia.agents.base.tool_grants import (
     PROJECT_TRUST_PROMPT_TOOL,
 )
 from gaia.llm.reasoning import strip_reasoning
+from gaia.llm.retry import cancel_retries_when, current_cancel_check
 from gaia.logger import get_logger
 from gaia.ui.sidecar.native_tools import WRITE_FILES_PROMPT
 
@@ -71,7 +74,7 @@ _USER_MESSAGES = 8
 _USER_MESSAGE_CHARS = 1500
 _ACTION_CHARS = 4000
 
-#: The check gives up after this long, and the call is asked about.
+#: The whole check, both questions, gives up after this long and asks the person.
 CHECK_TIMEOUT_SECONDS = 60
 
 _RULES = """\
@@ -199,7 +202,7 @@ class AutoReviewer:
 
         *truncated* says the caller already cut the arguments short.
         *on_check* is called just before the model is asked, so the caller can
-        say GAIA is deciding; *stopped* ends the check between its two passes.
+        say GAIA is deciding; *stopped* ends the check.
         """
         args = args if isinstance(args, dict) else {}
         if tool in ALWAYS_ASKED_TOOLS:
@@ -211,6 +214,9 @@ class AutoReviewer:
             target = edit_target(args)
             if target and edit_is_inside(target, self._folders):
                 return Verdict(True)
+        saves = args.get(NEW_FILES_ARG)
+        if saves and all(edit_is_inside(f, self._folders) for f in saves):
+            return Verdict(True)
         if tool == WRITE_FILES_PROMPT and not truncated:
             files = args.get("files")
             if isinstance(files, list) and files:
@@ -233,7 +239,9 @@ class AutoReviewer:
         try:
             if on_check is not None:
                 on_check()
-            verdict = self._check(ask_model, tool, args, risk, stopped)
+            # Make Stop visible inside a pass as well as between the two passes.
+            with cancel_retries_when(stopped):
+                verdict = self._check_in_time(ask_model, tool, args, risk)
         except AutoCheckError as exc:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
@@ -279,6 +287,45 @@ class AutoReviewer:
             f"<chat-folders>\n{_fence(folders)}\n</chat-folders>\n\n"
             "<action>\n" + "\n".join(action) + "\n</action>"
         )
+
+    def _check_in_time(
+        self,
+        ask_model: AskModel,
+        tool: str,
+        args: Dict[str, Any],
+        risk: Optional[str],
+    ) -> Verdict:
+        """:meth:`_check`, ended by Stop or by one deadline for all of it.
+
+        A request's own timeout leaves out waiting for the lease, health reads
+        and starting the server, so the caller waits on the clock instead.
+        """
+        from gaia.daemon.broker_client import current_lease_cancel, lease_cancel_scope
+        from gaia.ui.side_call import give_up_when
+
+        turn_cancel = current_lease_cancel()
+        stopped = current_cancel_check()
+        deadline = monotonic() + CHECK_TIMEOUT_SECONDS
+
+        def still_wanted() -> None:
+            if stopped is not None and stopped():
+                raise AutoCheckError("the turn was stopped")
+            if monotonic() >= deadline:
+                raise AutoCheckError(f"no answer within {CHECK_TIMEOUT_SECONDS}s")
+
+        # An abandoned check asks nothing more: a queue wait reads only the lease
+        # scope, so Stop and the deadline have to end that as well.
+        with cancel_retries_when(lambda: monotonic() >= deadline):
+            over = current_cancel_check()
+
+            def give_up_wait() -> bool:
+                return over() or (turn_cancel is not None and turn_cancel.is_set())
+
+            with lease_cancel_scope(SimpleNamespace(is_set=give_up_wait)):
+                return give_up_when(
+                    lambda: self._check(ask_model, tool, args, risk, over),
+                    still_wanted,
+                )
 
     def _check(
         self,
@@ -355,7 +402,8 @@ def model_asker(model_id: str) -> AskModel:
     """Send a check to *model_id* the way a chat title is written.
 
     Through the model client, under the model lease, on the model's side slot
-    when it has one, with thinking off, one attempt, and a bound on the wait.
+    when it has one, with thinking off. A model server that stops during the
+    check fails it at once, so the person is asked.
     """
     from gaia.daemon.broker_client import BrokerUnavailableError
     from gaia.llm.lemonade_client import (
@@ -384,6 +432,8 @@ def model_asker(model_id: str) -> AskModel:
                 cloud_max_tokens=max_tokens + 512,
                 temperature=0,
                 timeout=CHECK_TIMEOUT_SECONDS,
+                # A restart can outlast the check, and the person is waiting.
+                resend=False,
             )
         except (LemonadeClientError, BrokerUnavailableError, OSError) as exc:
             raise AutoCheckError(str(exc) or type(exc).__name__) from exc

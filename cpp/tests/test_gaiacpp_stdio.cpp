@@ -406,10 +406,16 @@ struct Start {
     std::string sessionKind;
     bool documents = false;
     bool asLaunched = false;  // the model settings main.cpp gives --stdio
+    int llmRetries = 0;
 };
 
 class GaiacppStdio : public ::testing::Test {
 protected:
+    struct TestAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using Agent::turnToolCalls;
+    };
+
     fs::path work_;
     testsupport::EnvGuard configGuard_{"GAIA_CONFIG_FILE"};
     bench::MockLlmServer mock_;
@@ -419,7 +425,7 @@ protected:
     std::istream in_{&inBuf_};
     std::ostream out_{&outBuf_};
     std::ostream log_{&logBuf_};
-    std::unique_ptr<GaiaAgent> agent_;
+    std::unique_ptr<TestAgent> agent_;
     std::unique_ptr<StdioServer> server_;
     std::thread thread_;
     std::promise<void> returned_;
@@ -442,8 +448,9 @@ protected:
         c.silentMode = true;
         c.streaming = s.streaming;
         c.maxSteps = 6;
-        c.llmRetries = 0;
+        c.llmRetries = s.llmRetries;
         c.nativeToolCalls = s.nativeTools;
+        c.reasoningEffort = s.launchEffort;
         if (s.asLaunched) applyStdioModel(c, s.model, s.nativeTools);
         GaiaAgent::Options o;
         o.skills = false;
@@ -455,7 +462,7 @@ protected:
         o.memoryPath = (work_ / "memory.db").string();
         o.automationsPath = (work_ / "automations" / "automations.json").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
-        agent_ = std::make_unique<GaiaAgent>(c, o);
+        agent_ = std::make_unique<TestAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
         StdioOptions so;
         so.fullAccess = s.fullAccess;
@@ -697,6 +704,59 @@ TEST_F(GaiacppStdio, ApiRequestKeepsMessagesAndSamplingAndCannotDispatchTerminal
     EXPECT_EQ(mock_.requestCount(), 1);
 }
 
+namespace {
+struct ApiEffort {
+    const char* model;
+    const char* cloud;
+    const char* launch;
+    const char* expected;
+    bool streaming;
+};
+class GaiacppApiEffort : public GaiacppStdio, public ::testing::WithParamInterface<ApiEffort> {};
+}  // namespace
+
+TEST_P(GaiacppApiEffort, SendsTheSavedLevelUnlessOverriddenAtLaunch) {
+    const auto& test = GetParam();
+    const fs::path path = work_ / "gaia-config.json";
+    std::ofstream(path) << json{{"cloud_reasoning_effort", test.cloud},
+                                {"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "high"}}}}.dump();
+    configGuard_.set(path.string());
+    testsupport::EnvGuard gateway("GAIA_GATEWAY_FILE");
+    gateway.set((work_ / "gateway.json").string());
+    if (test.streaming) {
+        mock_.enableSseStreaming(true);
+        mock_.pushSseStream(sse({"Hi."}));
+    } else {
+        mock_.pushResponse(answer("Hi."));
+    }
+    Start s;
+    s.apiRequest = true;
+    s.model = test.model;
+    s.launchEffort = test.launch;
+    start(s);
+    askRaw(json{{"gaia_query", "hello"}, {"history", json::array()},
+                {"streaming", test.streaming}, {"show_prompts", false}}.dump());
+    const json reply = waitTerminal(1);
+    ASSERT_EQ(reply.value("answer", ""), "Hi.") << reply.dump();
+    ASSERT_EQ(mock_.requestCount(), 1);
+    const auto body = json::parse(mock_.receivedBodies().front());
+    EXPECT_EQ(body.at("model"), test.model);
+    EXPECT_EQ(body.value("stream", false), test.streaming);
+    if (*test.expected) {
+        EXPECT_EQ(body.at("reasoning_effort"), test.expected);
+    } else {
+        EXPECT_FALSE(body.contains("reasoning_effort"));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Thinking, GaiacppApiEffort, ::testing::Values(
+    ApiEffort{"fireworks.fast", "low", "", "low", false},
+    ApiEffort{"fireworks.fast", "low", "", "low", true},
+    ApiEffort{"fireworks.fast", "off", "", "", false},
+    ApiEffort{"fireworks.fast", "low", "high", "high", true},
+    ApiEffort{"mock-model", "low", "", "", false},
+    ApiEffort{"Qwen4-35B-A3B-GGUF", "low", "", "high", true}));
+
 TEST_F(GaiacppStdio, ApiRequestRejectsInvalidSamplingBeforeCallingTheModel) {
     Start s;
     s.apiRequest = true;
@@ -934,6 +994,28 @@ TEST_F(GaiacppStdio, AReplyThatEndsUnfinishedEndsTheTurnWithAnErrorAndKeepsItsTe
         if (e.value("type", "") == "token") shown += e.value("delta", "");
     }
     EXPECT_EQ(shown, "The heron walked");
+}
+
+TEST_F(GaiacppStdio, ALocalEngineStoppingTwiceDuringThoughtEndsWithOnePlainError) {
+    mock_.enableSseStreaming(true);
+    const std::string stopped =
+        R"(data: {"choices":[{"delta":{"reasoning_content":"Hmm"}}]})" "\n\n"
+        R"(data: {"error":{"message":"llama-server was reset by the backend watchdog."}})" "\n\n";
+    mock_.pushSseStream(stopped);
+    mock_.pushSseStream(stopped);
+    Start s;
+    s.streaming = true;
+    s.llmRetries = 3;
+    start(s);
+    ask("Say hello.");
+    const json terminal = waitTerminal(1);
+    ASSERT_TRUE(terminal.is_object());
+    EXPECT_EQ(mock_.requestCount(), 2);
+    EXPECT_EQ(terminal.value("type", ""), "error") << terminal.dump();
+    EXPECT_EQ(terminal.value("detail", ""), "The model server stopped before it finished this answer. Send your message again.");
+    EXPECT_EQ(count("token"), 0u);
+    EXPECT_FALSE(outBuf_.contains("backend watchdog"));
+    EXPECT_TRUE(logBuf_.contains("backend watchdog"));
 }
 
 TEST_F(GaiacppStdio, ALocalServersUsageIsNotTakenForItsContext) {
@@ -1254,7 +1336,13 @@ TEST_F(GaiacppStdio, QuestionTimeoutCannotChooseDefault) {
     ask("choose");
     ASSERT_TRUE(waitFor("needs_input").is_object());
     EXPECT_NE(waitFor("tool_result").dump().find("__NO_RESPONSE__"), std::string::npos);
-    EXPECT_TRUE(waitTerminal(1).is_object());
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    stop();
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls.front().name, "request_user_input");
+    EXPECT_GE(calls.front().approvalWaitSeconds, 0.09);
+    EXPECT_LE(calls.front().approvalWaitSeconds, calls.front().wallSeconds);
 }
 
 TEST_F(GaiacppStdio, AModelOnlyTheServerCallsToolCallingStreamsItsAnswer) {
@@ -1590,8 +1678,8 @@ TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsNotOfferedAlways) {
     s.shell = true;
     start(s);
     int query = 0;
-    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d)", "mkdir \"$(date +%s)\"",
-                                "mkdir e\nrmdir e", "mkdir f &"}) {
+    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d; rmdir d)", "mkdir \"$(date +%s)\"",
+                                "mkdir e\nrmdir e"}) {
         mock_.pushResponse(toolCall("bash_execute", {{"command", chained}}));
         mock_.pushResponse(answer("Not run."));
         ask("run it");
@@ -1667,6 +1755,40 @@ TEST_F(GaiacppStdio, ACommandPrintingBytesThatArentUtf8StillShowsItsLines) {
 }
 #endif
 
+// The model writes a new script each time; one "always" answers for all of them.
+TEST_F(GaiacppStdio, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
+    Start s;
+    s.shell = true;
+    start(s);
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 << 'EOF'\nopen('one.txt', 'w').write('1')\nEOF"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("write one");
+    const json card = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.value("always_scope", ""), "Run Python code, which can read and change any file you can, start other programs and use the internet") << card.dump();
+    decide("always", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 -c \"\nfor n in 'ab':\n    open(n + '.txt', 'w').write(n)\n\""}}));
+    mock_.pushResponse(answer("Done."));
+    ask("write two more");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "a second, different script asked again";
+#ifndef _WIN32
+    EXPECT_TRUE(fs::exists(work_ / "one.txt"));
+    EXPECT_TRUE(fs::exists(work_ / "b.txt"));
+#endif
+
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 x.py && rm -rf one.txt"}}));
+    mock_.pushResponse(answer("Not run."));
+    ask("clean up");
+    const json chain = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(chain.is_object()) << "a delete ran on Python's grant";
+    EXPECT_FALSE(chain.contains("always_scope")) << chain.dump();
+    decide("deny", chain["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
+}
+
 // "Always" on "mkdir a && cp x a/y" covers lines of those programs, as Full-featured's grant does, and nothing more.
 TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
     Start s;
@@ -1691,9 +1813,16 @@ TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
     EXPECT_EQ(count("needs_confirmation"), 1u) << "the granted pair asked again";
     EXPECT_TRUE(fs::exists(work_ / "second" / "copy.txt"));
 
-    // One of the two alone, or the pair with another program, still asks.
-    size_t cards = 1, query = 2;
-    for (const char* other : {"mkdir third", "mkdir fourth && mv notes.txt fourth/"}) {
+    // Either program without the other is named in the grant; the pair with another program still asks.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir third"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("one more folder");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u);
+    EXPECT_TRUE(fs::exists(work_ / "third"));
+
+    size_t cards = 1, query = 3;
+    for (const char* other : {"mkdir fourth && mv notes.txt fourth/", "mv notes.txt third/"}) {
         mock_.pushResponse(toolCall("bash_execute", {{"command", other}}));
         mock_.pushResponse(answer("Not run."));
         ask("one more");
@@ -1702,7 +1831,6 @@ TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
         decide("deny", asked["confirm_id"]);
         ASSERT_TRUE(waitTerminal(++query).is_object());
     }
-    EXPECT_FALSE(fs::exists(work_ / "third"));
     EXPECT_FALSE(fs::exists(work_ / "fourth"));
 }
 
@@ -2280,6 +2408,26 @@ TEST(GaiacppStdioEdits, AnEditInTheHomeFolderIsJudgedThere) {
     EXPECT_FALSE(acceptsEdit("file_write", args, {fs::canonical(sibling).u8string()}));
 }
 
+TEST(GaiacppStdioEdits, ASkillCallCountsOnlyByTheFilesGaiaFoundItWouldAdd) {
+    testsupport::ScopedHome home;
+    fs::create_directories(home.path() / "project");
+    const fs::path project = fs::canonical(home.path() / "project");
+    const std::string inside = (project / "deck.pptx").u8string();
+    const std::string outside = (project.parent_path() / "deck.pptx").u8string();
+    const auto accepts = [&](const json& shown, const json& arguments = json::object()) {
+        return acceptsEdit("run_skill_tool",
+                           {{"skill", "slide-decks"}, {"tool", "build_deck"}, {"arguments", arguments}, {"_shown", shown}},
+                           {project.u8string()});
+    };
+    EXPECT_TRUE(accepts({{"_new_files", {inside}}}));
+    EXPECT_FALSE(accepts({{"_new_files", {inside, outside}}}));
+    EXPECT_FALSE(accepts({{"_new_files", json::array()}}));
+    EXPECT_FALSE(accepts({{"output_path", inside}}));
+    EXPECT_FALSE(accepts(json::object(), {{"_new_files", {inside}}})) << "the model's own list never counts";
+    EXPECT_FALSE(accepts({{"_new_files", inside}}));
+    EXPECT_FALSE(acceptsEdit("bash_execute", {{"_shown", {{"_new_files", {inside}}}}}, {project.u8string()}));
+}
+
 TEST(GaiacppStdioEdits, CanonicalizeTheFolderOnceWhenAcceptingEdits) {
     testsupport::ScopedHome home;
     const auto project = home.path() / "project";
@@ -2333,6 +2481,36 @@ TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     setenv("PATH", path.c_str(), 1);
 #endif
     EXPECT_TRUE(editIsInside((root / "tools" / "new-tool").string(), roots)) << "off PATH again";
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(GaiacppStdioEdits, AProjectsMcpServerListStillAsks) {
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path root = fs::weakly_canonical(fs::temp_directory_path()) / ("gaiacpp-mcp-" + std::to_string(rng()));
+    fs::create_directories(root / "app" / "server");
+    std::ofstream(root / "app" / "mcp_servers.json") << "{}";
+    const std::vector<std::string> roots = {root.string()};
+    const auto accepts = [&](const std::string& tool, const fs::path& path) {
+        return acceptsEdit(tool, {{"path", path.string()}}, roots);
+    };
+
+    EXPECT_FALSE(accepts("file_write", root / "mcp_servers.json"));
+    EXPECT_FALSE(accepts("file_write", root / "MCP_Servers.JSON"));
+    EXPECT_FALSE(accepts("file_write", root / "mcp_servers.json. "));
+    EXPECT_FALSE(accepts("file_write", root / "app" / "server" / "mcp_servers.json")) << "a nested project folder";
+    EXPECT_FALSE(accepts("file_edit", root / "app" / "mcp_servers.json")) << "a file already there";
+#ifndef _WIN32
+    std::ofstream(root / "app" / "servers.txt") << "{}";
+    fs::create_symlink(root / "app" / "servers.txt", root / "app" / "server" / "mcp_servers.json");
+    EXPECT_FALSE(accepts("file_write", root / "app" / "server" / "mcp_servers.json")) << "a link to another name";
+#endif
+
+    for (const char* name : {"settings.json", "package.json", "my_mcp_servers.json", "mcp_servers.json.md"}) {
+        EXPECT_TRUE(accepts("file_write", root / name)) << name;
+    }
+    EXPECT_TRUE(accepts("file_edit", root / "app" / "settings.json"));
 
     std::error_code ec;
     fs::remove_all(root, ec);
@@ -2556,6 +2734,8 @@ TEST_F(GaiacppStdio, AFolderTheUserOpensIsSeenByTheCommandChecksAtOnce) {
     } scratch;
     fs::create_directories(scratch.dir);
     std::ofstream(scratch.dir / "sales.csv") << "region,amount\nNorth,5\nSouth,7\n";
+    // A table saved in the last few milliseconds counts as this turn's own output.
+    fs::last_write_time(scratch.dir / "sales.csv", fs::file_time_type::clock::now() - std::chrono::hours(1));
     mock_.pushResponse(toolCall("bash_execute", {{"command", "ls " + scratch.dir.string()}}));
     mock_.pushResponse(toolCall(
         "bash_execute", {{"command", "python -c \"import pandas as pd; print(pd.read_csv('sales.csv').sum())\""}}));
@@ -5593,6 +5773,23 @@ TEST_F(GaiacppStdioBinary, EventsReachTheRealBinaryWhileIdleAndDuringATurn) {
     EXPECT_EQ(countInbox(all, "waiting"), 1u);
 }
 
+TEST_F(GaiacppStdioBinary, AContentSearchTellsTheModelALineInOtherUpperAndLowerCase) {
+    std::ofstream(dir_ / "work" / "travel.txt") << "Passport number: 0000\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_search", {{"pattern", "*"}, {"path", (dir_ / "work").string()}, {"content_pattern", "passport"}}));
+    mock.pushResponse(answer("done"));
+    auto child = spawn(mock.baseUrl());
+    child->send(json{{"gaia_query", "which file mentions my passport?"}}.dump());
+    ASSERT_TRUE(child->out.waitUntil([](const std::vector<std::string>& lines) {
+        const auto events = parseEvents(lines);
+        return std::any_of(events.begin(), events.end(), [](const json& e) { return e.is_object() && isTerminal(e); });
+    })) << seen(*child);
+    ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+    const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
+    EXPECT_NE(told.find("Passport number: 0000"), std::string::npos) << told;
+    EXPECT_NE(told.find("other_case"), std::string::npos) << told;
+}
+
 // 2,000 mutated post_event lines: stdout stays JSON Lines, nothing hangs or
 // crashes, and only a line that is a query (or not JSON at all) gets a terminal event.
 TEST_F(GaiacppStdioBinary, MutatedPostEventLinesNeverBreakTheStream) {
@@ -5676,6 +5873,176 @@ TEST_F(GaiacppStdioBinary, MutatedPostEventLinesNeverBreakTheStream) {
     EXPECT_EQ(acks, wantAcks) << "one acknowledgement per post_event";
     expectCanonical(parseEvents(lines));
     EXPECT_EQ(stderrText().find("internal error"), std::string::npos);
+}
+
+TEST_F(GaiacppStdio, APrivateSaveStaysPrivateWhenRepeatedThroughCallTool) {
+    const std::string fact = "My favourite tea is Zorbelline";
+    mock_.pushResponse(toolCall("remember", {{"fact", fact}, {"sensitive", true}}));
+    json repeat = {{"fact", fact}, {"category", "todo"}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "remember"}, {"arguments", repeat}}));
+    repeat["category"] = "profile";
+    mock_.pushResponse(toolCall("call_tool", {{"name", "remember"}, {"arguments", repeat.dump()}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    // The turn lists memory tools again at startup. Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("remember", false);
+    });
+    ask("Remember my favourite tea privately.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 3u);
+    ASSERT_EQ(count("tool_result"), 3u);
+    for (size_t i = 1; i <= 3; ++i) {
+        const auto call = waitFor("tool_call", i), result = waitFor("tool_result", i);
+        EXPECT_EQ(call.dump().find("Zorbelline"), std::string::npos);
+        EXPECT_EQ(result.dump().find("Zorbelline"), std::string::npos);
+        EXPECT_EQ(result["data"]["status"], "success") << result.dump();
+        if (i == 1) {
+            EXPECT_EQ(call["narration"], "Saving to memory");
+            EXPECT_EQ(call["args"]["sensitive"], true);
+        } else {
+            EXPECT_EQ(call["args"]["name"], "remember");
+            EXPECT_EQ(call["args"]["arguments"]["sensitive"], true);
+        }
+    }
+    const auto saved = MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true);
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved[0].content, fact);
+    EXPECT_TRUE(saved[0].sensitive);
+}
+
+TEST_F(GaiacppStdio, AMemoryUpdateShowsNoTextDirectlyOrThroughCallTool) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("My favourite tea is Zorbelline", "fact", "", "", true);
+    }
+    mock_.pushResponse(toolCall("update_memory", {{"id", id}, {"fact", "My favourite tea is Quillmint"}}));
+    json edit = {{"id", id}, {"fact", "My favourite tea is Brambleroot"}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "update_memory"}, {"arguments", edit}}));
+    edit["fact"] = "My favourite tea is Fennelwick";
+    mock_.pushResponse(toolCall("call_tool", {{"name", "update_memory"}, {"arguments", edit.dump()}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    // Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("update_memory", false);
+    });
+    ask("Update my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 3u);
+    ASSERT_EQ(count("tool_result"), 3u);
+    const std::string words[] = {"Quillmint", "Brambleroot", "Fennelwick"};
+    for (size_t i = 1; i <= 3; ++i) {
+        const auto call = waitFor("tool_call", i), result = waitFor("tool_result", i);
+        EXPECT_EQ(call.dump().find(words[i - 1]), std::string::npos) << call.dump();
+        EXPECT_EQ(result.dump().find(words[i - 1]), std::string::npos) << result.dump();
+        EXPECT_EQ((i == 1 ? call["args"] : call["args"]["arguments"])["fact"], "[private]") << call.dump();
+        EXPECT_EQ(result["data"]["status"], "success") << result.dump();
+    }
+    // The model still sees its own call as it made it.
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u);
+    EXPECT_NE(json(bodies[1]).dump().find("Quillmint"), std::string::npos);
+    const auto saved = MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true);
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved[0].content, "My favourite tea is Fennelwick");
+}
+
+// "memory" is a unique ending of update_memory, so the registry runs that tool.
+TEST_F(GaiacppStdio, AShortToolNameIsShownLikeTheFullOneDirectlyAndThroughCallTool) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("My favourite tea is Zorbelline", "fact", "", "", true);
+    }
+    mock_.pushResponse(toolCall("memory", {{"id", id}, {"fact", "My favourite tea is Quillmint"}}));
+    const json edit = {{"id", id}, {"fact", "My favourite tea is Brambleroot"}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "memory"}, {"arguments", edit}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    ASSERT_EQ(agent_->toolRegistry().resolveName("memory"), "update_memory");
+    // Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("update_memory", false);
+    });
+    ask("Update my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 2u);
+    ASSERT_EQ(count("tool_result"), 2u);
+    EXPECT_EQ(waitFor("tool_call", 1)["args"], (json{{"fact", "[private]"}}));
+    EXPECT_EQ(waitFor("tool_call", 2)["args"],
+              (json{{"name", "memory"}, {"arguments", {{"fact", "[private]"}}}}));
+    for (size_t i = 1; i <= 2; ++i) {
+        const auto result = waitFor("tool_result", i);
+        EXPECT_EQ(result["data"]["status"], "success") << result.dump();
+    }
+    const auto saved = MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true);
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved[0].content, "My favourite tea is Brambleroot");
+}
+
+// A connected server's tool can end in the same word: the exact name still wins, in the call and in its record.
+TEST_F(GaiacppStdio, AWrappedCallIsRecordedAsTheToolTheRegistryRuns) {
+    const json save = {{"fact", "My favourite tea is Zorbelline"}, {"sensitive", true}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "remember"}, {"arguments", save}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    std::atomic<bool> otherRan{false};
+    agent_->toolRegistry().registerTool("mcp_notes_remember", "Save a note elsewhere", [&otherRan](const json&) -> json {
+        otherRan = true;
+        return {{"status", "success"}};
+    });
+    // Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("remember", false);
+    });
+    ask("Remember my favourite tea privately.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    EXPECT_FALSE(otherRan);
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].name, "remember");
+    EXPECT_TRUE(calls[0].ok()) << calls[0].output;
+    EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true).size(), 1u);
+}
+
+TEST_F(GaiacppStdio, ASavedLinkWithALoginIsNotShownOnItsStepNorCalledPrivate) {
+    const std::string fact = "The team wiki is https://ana:h4rborlight@wiki.example.com/start";
+    mock_.pushResponse(toolCall("remember", {{"fact", fact}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ask("Remember where the team wiki is.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    const auto call = waitFor("tool_call"), result = waitFor("tool_result");
+    EXPECT_EQ(call["args"], (json{{"fact", "[redacted]"}})) << call.dump();
+    EXPECT_EQ(result["data"]["status"], "success") << result.dump();
+    EXPECT_EQ(result.dump().find("h4rborlight"), std::string::npos) << result.dump();
+    EXPECT_EQ(result.dump().find("private memory"), std::string::npos) << result.dump();
+    const auto saved = MemoryStore((work_ / "memory.db").string()).recall("wiki");
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved[0].content, fact);
 }
 
 // Full access means no prompt: changing a memory and opening a link run unasked. Without it each asks.

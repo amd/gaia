@@ -40,6 +40,7 @@ from gaia.ports import (
     terminate_pid,
 )
 from gaia.print_mode import READ_STDIN
+from gaia.this_pc import proxies_for, urlopen
 from gaia.tls import use_os_trust_store
 from gaia.version import version
 
@@ -588,7 +589,12 @@ async def async_main(action, **kwargs):
         from gaia.logger import configure
 
         log_manager = configure()
-        log_manager.configure_agent_console(debug=kwargs.get("debug", False))
+        debug = kwargs.get("debug", False)
+        if debug:
+            log_manager.set_level("gaia", logging.DEBUG)
+        log_manager.configure_agent_console(
+            debug=debug, level=kwargs.get("logging_level")
+        )
 
     if action == "chat" and _is_flagship(kwargs.get("agent")):
         return _run_flagship_chat(kwargs)
@@ -712,20 +718,26 @@ async def async_main(action, **kwargs):
         log.info("Voice chat session ended.")
         return
     elif action == "stats":
+        from gaia.llm.lemonade_choice import connection_refused
         from gaia.llm.lemonade_client import LemonadeClientError
 
         try:
             stats = client.get_stats()
         except (LemonadeClientError, ConnectionError) as e:
-            down = isinstance(e, ConnectionError) or _probe_error_is_unreachable(e)
+            refused = connection_refused(e)
+            down = refused or (
+                not (e.__cause__ or e.__context__)
+                and str(e).lower().startswith("request failed: connection refused")
+            )
             hint = (
                 " It isn't running; stats cover its last request, so start a chat first."
                 if down
                 else ""
             )
+            log.info("Couldn't read stats: %s", e)
+            details = "" if refused else f"\n   Details: {_cli_wording(e)}"
             print(
-                f"❌ Error: Couldn't read stats from the LLM server.{hint}\n"
-                f"   Details: {_cli_wording(e)}",
+                f"❌ Error: Couldn't read stats from the LLM server.{hint}{details}",
                 file=sys.stderr,
             )
             return 1
@@ -806,7 +818,9 @@ def _registry_with_agent(agent_id: str):
 
 def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     """Run ``gaia chat --agent <id>`` on an agent *registry* already holds."""
+    from gaia.agents.base.console import SilentConsole
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
+    from gaia.utils.terminal_text import sanitize_terminal_text
 
     debug = kwargs.get("debug", False)
     create_kwargs = {
@@ -847,6 +861,12 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
 
     def _ask(text: str) -> bool:
         result = agent.process_query(text, trace=trace)
+        # Any other console has already printed the answer.
+        console = agent.console
+        if isinstance(console, SilentConsole) and console.silence_final_answer:
+            answer = result.get("result")
+            if answer:
+                print(sanitize_terminal_text(str(answer)), flush=True)
         if show_stats and result.get("duration"):
             agent.console.display_stats(result)
         return result.get("status") == "success"
@@ -1278,7 +1298,7 @@ def build_parser(argv=None):
         choices=["text", "json", "stream-json"],
         default=None,
         help="With -p: text (default) prints the answer; json prints one result object "
-        "with steps, tool calls and tokens; stream-json prints one JSON line per step, "
+        "with steps, tool calls and tokens; stream-json prints step and status lines, "
         "then the final record",
     )
     parser.add_argument(
@@ -1342,7 +1362,7 @@ def build_parser(argv=None):
         default=None,
         metavar="TOOLS",
         help="With -p: tools the agent may not see or call, comma- or "
-        "space-separated, with * globs (e.g. 'search_web,browser_*'). A name "
+        "space-separated, with * globs (e.g. 'web_search,file_*'). A name "
         "that matches no tool is an error",
     )
     parser.add_argument(
@@ -1475,8 +1495,9 @@ def build_parser(argv=None):
     base_flags_parser.add_argument(
         "--logging-level",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        default="INFO",
-        help="Set the logging level (default: INFO)",
+        default=None,
+        help="Show log lines from this level up on stderr. One-shot commands "
+        "normally keep the details in the log file.",
     )
     base_flags_parser.add_argument(
         "--no-lemonade-check",
@@ -3851,12 +3872,12 @@ afterwards (or `swebench <run_dir>` does, later).
     # Agent export command
     agent_export_parser = agent_subparsers.add_parser(
         "export",
-        help="Export custom agents from ~/.gaia/agents/ into a .zip bundle",
+        help="Export custom agents from the GAIA folder into a .zip bundle",
     )
     agent_export_parser.add_argument(
         "--output",
         default=None,
-        help="Destination path for the .zip bundle (default: ~/.gaia/export.zip)",
+        help="Destination path for the .zip bundle (default: export.zip in the GAIA folder)",
     )
 
     # Agent import command
@@ -4672,9 +4693,15 @@ def _handle_eval_tasks(args):
                 "(e.g. fireworks.glm-5p3-flash)."
             )
             sys.exit(2)
-        from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+        from gaia.config import GaiaConfigError
+        from gaia.llm.hybrid import HybridConfigError
+        from gaia.llm.lemonade_client import resolve_default_chat_model
 
-        model = args.model or DEFAULT_MODEL_NAME
+        try:
+            model = args.model or resolve_default_chat_model()
+        except (GaiaConfigError, HybridConfigError) as exc:
+            print(f"❌ {_cli_wording(exc)}")
+            sys.exit(2)
         only = [t.strip() for t in (args.tasks or "").split(",") if t.strip()]
         instances = [i.strip() for i in (args.instances or "").split(",") if i.strip()]
         if args.sample is not None or args.seed is not None:
@@ -5129,7 +5156,14 @@ def _print_init_plan(plan: dict) -> None:
         fit = ""
         if model["fits"] is False:
             fit = f"  [!] {model['fit_reason']}"
+        elif model.get("tight"):
+            fit = "  [!] Leaves your other apps little memory."
         print(f"  {model['id']:<36} {status:<18} {model['purpose']}{fit}")
+        if model["id"] == chat and model["planned"] and fit:
+            print(
+                "      To skip local downloads, run `gaia init --skip-models` "
+                "and choose a cloud model in the Agent UI."
+            )
         if left_out:
             print(f"      {model['if_skipped']}")
     disk = plan["disk"]
@@ -5215,6 +5249,27 @@ def _init_use_model(args):
     return None
 
 
+#: Commands that serve or run for long, whose log lines are their output.
+_LOGGING_COMMANDS = frozenset(
+    {"api", "daemon", "discord", "eval", "mcp", "schedule", "slack", "talk", "telegram"}
+)
+
+
+def _shows_log_lines(args) -> bool:
+    """Whether log records belong on this command's console, or only in the log file."""
+    starts_ui = getattr(args, "ui", False) or not (
+        args.action or args.cli or args.print_prompt is not None
+    )
+    return (
+        starts_ui
+        or args.action in _LOGGING_COMMANDS
+        or getattr(args, "logging_level", None) is not None
+        or getattr(args, "verbose", False)
+        or getattr(args, "debug", False)
+        or "--debug" in args.print_passthrough
+    )
+
+
 def main(argv=None):
     from gaia.platform_guard import avoid_wmi
 
@@ -5247,6 +5302,10 @@ def main(argv=None):
         parser.error(str(e))
     args = parser.parse_args(argv)
     args.print_passthrough = print_passthrough
+    # Skill recovery steps and skipped agents can be reported only by a warning.
+    log_manager.configure_cli_console(
+        show_logs=_shows_log_lines(args), warnings=args.action in {"agent", "skill"}
+    )
     if print_passthrough and args.print_prompt is None:
         used = ", ".join(passed_switch_names(args))
         parser.error(
@@ -5401,7 +5460,7 @@ def main(argv=None):
 
     # Set logging level using the GaiaLogger manager (if provided)
     if hasattr(args, "logging_level"):
-        log_manager.set_level("gaia", getattr(logging, args.logging_level))
+        log_manager.set_level("gaia", getattr(logging, args.logging_level or "INFO"))
 
     # ── Model-slot broker (#2248) ────────────────────────────────────────
     # A CLI run is host-side and not daemon-spawned, so it inherits no broker
@@ -5654,7 +5713,7 @@ def main(argv=None):
             port = getattr(args, "health_port", TELEGRAM_HEALTH_PORT)
             url = f"http://{host}:{port}/healthz"
             try:
-                with urllib.request.urlopen(url, timeout=1) as resp:
+                with urlopen(url, timeout=1) as resp:
                     body = resp.read().decode("utf-8").strip()
                     if resp.status == 200 and body == "ok":
                         print(f"Telegram adapter: healthy ({url})")
@@ -7224,6 +7283,11 @@ def handle_config_command(args):
         # saves True, and confirming "= yes" would leave the user guessing
         # whether the word was understood.
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
+        if (
+            args.key == "flagship_agent"
+            and args.value.strip().lower() == PYTHON_HARNESS
+        ):
+            print("   gaiapy is now part of gaiacpp, so GAIA runs gaiacpp.")
         if args.key == "max_context_tokens":
             from gaia.llm.context_choice import describe_cap
 
@@ -7582,14 +7646,16 @@ def _claude_route_sends_another_token(token):
         claude_token, source = resolve_gateway_token_with_source()
     except GatewayError as e:
         print(
-            f"⚠️  Claude gateway models (amd.Claude-*) send the token from GAIA, "
+            f"⚠️  `gaia prompt`, `gaia talk` and the Python SDK send Claude gateway "
+            f"models (amd.Claude-*) the token from GAIA, "
             f"not Lemonade, and GAIA has none: {_cli_wording(e)}",
             file=sys.stderr,
         )
         return False
     if claude_token != token.strip():
         print(
-            f"❌ Claude gateway models (amd.Claude-*) will still send "
+            f"❌ `gaia prompt`, `gaia talk` and the Python SDK will still send Claude "
+            f"gateway models (amd.Claude-*) "
             f"{describe_token_source(source)}, which is a different token.\n"
             f"   Update or unset it so every gateway model uses the one you "
             f"just gave.",
@@ -7600,10 +7666,10 @@ def _claude_route_sends_another_token(token):
 
 
 def _test_gateway_claude(model, source, prompt):
-    """``gaia gateway test`` for a Claude model, on the route agents use for it.
+    """``gaia gateway test`` for a Claude model, on the gateway's Anthropic route.
 
-    Agents send gateway Claude to the gateway's Anthropic route, not through
-    Lemonade, so a Lemonade round trip would test the wrong path.
+    ``gaia prompt``, ``gaia talk`` and the Python SDK use that route. The GAIA
+    agent does not: gaiacpp reaches Claude through Lemonade.
     """
     from gaia.llm.gateway import GatewayError
 
@@ -7623,8 +7689,9 @@ def _test_gateway_claude(model, source, prompt):
             f"{usage.get('completion_tokens', '?')} completion tokens]"
         )
     print(
-        "\nThis checked the gateway only. Agents also need Lemonade running; "
-        "`gaia gateway status` checks it."
+        "\nThis checked the route `gaia prompt`, `gaia talk` and the Python SDK "
+        "use. The GAIA agent reaches Claude through Lemonade; check that with "
+        f'`gaia -p "Say hello" --model {model}`.'
     )
 
 
@@ -7837,7 +7904,8 @@ def handle_gateway_command(args):
                 if stored and stored != token_for_store.strip() and forget_token():
                     print(
                         "   Deleted the older token remembered in your OS "
-                        "credential store, so Claude models can't keep using it."
+                        "credential store, so `gaia prompt`, `gaia talk` and the "
+                        "Python SDK can't keep using it for Claude models."
                     )
             chosen = manager.ensure_active_model()
             if chosen:
@@ -9022,21 +9090,26 @@ def _diag_log_files(gaia_dir):
     ``GAIA_DAEMON_HOME`` are honoured. Rotated files are added by the caller.
     """
     from gaia.daemon import paths as daemon_paths
+    from gaia.home import default_gaia_home, gaia_home
     from gaia.llm.lemonade_embedded import gaia_home as lemonade_home
+    from gaia.log_sources import gaia_log_path
 
     files = [
         (gaia_dir / name, "")
         for name in (
             "electron-install.log",
-            "gaia.log",
             "electron-main.log",
             "electron-updater.log",
         )
     ]
-    files += [(p, "logs/") for p in sorted((gaia_dir / "logs").glob("*.log"))]
+    files.append((gaia_log_path(), ""))
+    # An older terminal UI logged to ~/.gaia/logs whatever GAIA_HOME said.
+    homes = dict.fromkeys((gaia_home(), default_gaia_home()))
+    for home, arcdir in zip(homes, ("logs/", "older-logs/")):
+        files += [(p, arcdir) for p in sorted((home / "logs").glob("*.log"))]
     files.append((daemon_paths.log_path(), "host/"))
     files.append((lemonade_home() / "lemonade" / "lemond.log", "lemonade/"))
-    files.append((gaia_dir / "discord" / "bridge.log", "discord/"))
+    files.append((gaia_home() / "discord" / "bridge.log", "discord/"))
     files += [
         (p, f"agents/{p.parent.parent.name}/logs/")
         for p in sorted(gaia_agents_dir().glob("*/logs/*.log"))
@@ -9198,13 +9271,16 @@ def handle_diagnostics_command(args):
 
     diag_log = get_logger(__name__)
 
-    gaia_dir = Path.home() / ".gaia"
+    from gaia.home import default_gaia_home, gaia_home
+
+    # The desktop app keeps its own files here whatever GAIA_HOME says.
+    gaia_dir = default_gaia_home()
     timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 
     if args.output:
         output_path = Path(args.output).expanduser().resolve()
     else:
-        output_path = gaia_dir / f"diagnostics-{timestamp}.tgz"
+        output_path = gaia_home() / f"diagnostics-{timestamp}.tgz"
 
     # Ensure the parent directory exists (e.g. first-ever run before ~/.gaia
     # has been created by any other GAIA command).
@@ -9216,8 +9292,6 @@ def handle_diagnostics_command(args):
         sys.exit(1)
 
     log_files = _diag_log_files(gaia_dir)
-    from gaia.home import gaia_home
-
     state_files = [
         gaia_dir / "electron-install-state.json",
         # First-run setup's record: its run, plan and every stage's log.
@@ -9429,7 +9503,9 @@ def handle_agent_export(args):
 
     output = args.output
     if output is None:
-        output_path = Path.home() / ".gaia" / "export.zip"
+        from gaia.home import gaia_home
+
+        output_path = gaia_home() / "export.zip"
     else:
         output_path = Path(output).expanduser()
 
@@ -9675,6 +9751,7 @@ def _fetch_daemon_agents(inst) -> list:
             f"{inst.base_url}/daemon/v1/agents",
             headers={"Authorization": f"Bearer {inst.token}"},
             timeout=10,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         print(f"❌ could not reach the daemon at {inst.base_url}: {e}")
@@ -9780,6 +9857,7 @@ def _handle_daemon_start_agent(args):
             headers={"Authorization": f"Bearer {inst.token}"},
             json=body_payload,
             timeout=(5.0, 900.0),
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         print(f"❌ could not reach the daemon at {inst.base_url}: {e}")
@@ -9867,6 +9945,7 @@ def _handle_daemon_stop_agent(args):
             f"{inst.base_url}/daemon/v1/agents/{args.agent_id}/stop",
             headers={"Authorization": f"Bearer {inst.token}"},
             timeout=30,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         print(f"❌ could not reach the daemon at {inst.base_url}: {e}")
@@ -10134,6 +10213,7 @@ def _hub_request(inst, method: str, path: str, *, timeout, json_body=None):
             headers={"Authorization": f"Bearer {inst.token}"},
             json=json_body,
             timeout=timeout,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         print(f"❌ could not reach the daemon at {inst.base_url}: {e}")
@@ -10706,6 +10786,12 @@ def handle_mcp_start(args):
                 print(f"📄 Check log file: {log_file_path}")
                 print("📋 Use 'gaia mcp status' to verify or 'gaia mcp stop' to stop")
                 sys.exit(1)
+            # One PID file, so a second bridge would leave the first unstoppable.
+            recorded = _recorded_mcp_bridge()
+            if recorded is not None:
+                print(f"❌ MCP bridge is already running (PID: {recorded})")
+                print("📋 Use 'gaia mcp stop' to stop it first")
+                sys.exit(1)
 
             # Start background process - use gaia.cli module to ensure it works everywhere
             # This avoids PATH issues on Linux where 'gaia' command might not be available
@@ -10806,9 +10892,9 @@ def handle_mcp_start(args):
                 sys.exit(1)
 
             # Write PID to dedicated PID file
-            pid_file_path = os.path.abspath("gaia.mcp.pid")
-            with open(pid_file_path, "w", encoding="utf-8") as pid_file:
-                pid_file.write(str(process.pid))
+            pid_file_path = _mcp_pid_path()
+            pid_file_path.parent.mkdir(parents=True, exist_ok=True)
+            pid_file_path.write_text(str(process.pid), encoding="utf-8")
 
             # Append PID to log (banner was written before subprocess started)
             ts = datetime.datetime.now().strftime("[%Y-%m-%d %H:%M:%S]")
@@ -10860,6 +10946,13 @@ def handle_mcp_start(args):
         sys.exit(1)
 
 
+def _mcp_pid_path() -> Path:
+    """Where `gaia mcp start --background` records its process id."""
+    from gaia.home import gaia_home
+
+    return gaia_home() / "mcp.pid"
+
+
 def _is_mcp_bridge_process(pid: int) -> bool:
     """True only for a live process started by ``gaia mcp start --background``.
 
@@ -10875,13 +10968,22 @@ def _is_mcp_bridge_process(pid: int) -> bool:
     except psutil.AccessDenied as e:
         raise PermissionError(
             f"cannot read the command line of pid {pid} to confirm it is the "
-            "GAIA MCP bridge; if it is not the bridge, delete gaia.mcp.pid "
+            f"GAIA MCP bridge; if it is not the bridge, delete {_mcp_pid_path()} "
             "and leave the process alone"
         ) from e
     # The background child is `python -m gaia.cli mcp start ...`.
     return "gaia.cli" in argv and any(
         a == "mcp" and b == "start" for a, b in zip(argv, argv[1:])
     )
+
+
+def _recorded_mcp_bridge() -> Optional[int]:
+    """The recorded background bridge's process id, or None when it is not running."""
+    try:
+        pid = int(_mcp_pid_path().read_text(encoding="utf-8").strip())
+    except (FileNotFoundError, ValueError):
+        return None
+    return pid if pid > 0 and _is_mcp_bridge_process(pid) else None
 
 
 def handle_mcp_stop(_args):
@@ -10891,12 +10993,15 @@ def handle_mcp_stop(_args):
     try:
         # Note: os, sys, subprocess already imported at module level
 
-        # Get PID from gaia.mcp.pid file
-        pid_file_path = os.path.abspath("gaia.mcp.pid")
+        pid_file_path = _mcp_pid_path()
 
         if not os.path.exists(pid_file_path):
-            print("❌ No MCP bridge PID file found")
+            print(f"❌ No MCP bridge PID file found at {pid_file_path}")
             print("📋 Use 'gaia mcp status' to check if server is running")
+            print(
+                "📋 If it is, an older version started it. Stop it with "
+                f"'gaia kill --port {MCP_BRIDGE_PORT}', or the port you started it on"
+            )
             sys.exit(1)
 
         try:
@@ -10993,7 +11098,7 @@ def handle_mcp_status(args):
                     status_req = urllib.request.Request(
                         status_url, headers=auth_headers
                     )
-                    with urllib.request.urlopen(status_req, timeout=3) as response:
+                    with urlopen(status_req, timeout=3) as response:
                         data = json.loads(response.read().decode())
 
                         if data.get("status") == "healthy":
@@ -11046,7 +11151,7 @@ def handle_mcp_status(args):
                     if e.code == 404:
                         # Fall back to /health for older versions
                         health_url = f"http://{args.host}:{args.port}/health"
-                        with urllib.request.urlopen(health_url, timeout=3) as response:
+                        with urlopen(health_url, timeout=3) as response:
                             data = json.loads(response.read().decode())
                             if data.get("status") == "healthy":
                                 print("✅ MCP server is fully operational (HTTP)")
@@ -11094,7 +11199,7 @@ def handle_mcp_test(args):
         # First check if server is running
         health_url = f"http://{args.host}:{args.port}/health"
         try:
-            with urllib.request.urlopen(health_url, timeout=3) as response:
+            with urlopen(health_url, timeout=3) as response:
                 health_data = json.loads(response.read().decode())
                 if health_data.get("status") == "healthy":
                     print("✅ MCP server is healthy")
@@ -11127,7 +11232,7 @@ def handle_mcp_test(args):
                 },
             )
 
-            with urllib.request.urlopen(req, timeout=30) as response:
+            with urlopen(req, timeout=30) as response:
                 result = json.loads(response.read().decode())
 
                 if "result" in result:
@@ -11200,7 +11305,7 @@ def handle_mcp_agent(args):
         # First check if server is running
         health_url = f"http://{args.host}:{args.port}/health"
         try:
-            with urllib.request.urlopen(health_url, timeout=3) as response:
+            with urlopen(health_url, timeout=3) as response:
                 health_data = json.loads(response.read().decode())
                 if health_data.get("status") == "healthy":
                     print("✅ MCP server is healthy")
@@ -11240,7 +11345,7 @@ def handle_mcp_agent(args):
 
             print("🔄 Agent is analyzing request and orchestrating tools...")
 
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urlopen(req, timeout=60) as response:
                 agent_data = json.loads(response.read().decode())
 
                 if "result" in agent_data:

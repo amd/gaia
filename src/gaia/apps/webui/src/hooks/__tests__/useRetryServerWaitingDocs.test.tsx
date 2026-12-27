@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRetryServerWaitingDocs, WAITING_RECHECK_MAX_MS, WAITING_RECHECK_MS } from '../useRetryServerWaitingDocs';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
+import { INDEX_POLL_MS } from '../../utils/documentLibrary.core';
 import type { Document, SystemStatus } from '../../types';
 
 vi.mock('../../services/api');
@@ -52,7 +53,7 @@ beforeEach(() => {
     maxInFlight = 0;
     reindexOutcome = async () => 'complete';
     useChatStore.setState({ systemStatus: status(false), documents: [] });
-    mockedApi.listDocuments.mockImplementation(async () => listing());
+    mockedApi.listDocuments.mockReset().mockImplementation(async () => listing());
     mockedApi.reindexDocument.mockImplementation(async (id: string) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
@@ -74,7 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.useRealTimers();
-    useChatStore.setState({ systemStatus: null, documents: [] });
+    useChatStore.setState({ systemStatus: null, documents: [], showDocLibrary: false });
 });
 
 function deferred() {
@@ -84,6 +85,90 @@ function deferred() {
 }
 
 describe('useRetryServerWaitingDocs', () => {
+    it('refreshes a folder and upload together after a transient list failure', async () => {
+        vi.useFakeTimers();
+        render(<Harness />);
+        const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(INDEX_POLL_MS); });
+        await tick();
+        expect(mockedApi.listDocuments).not.toHaveBeenCalled();
+        const active: Document[] = [
+            { ...base, indexing_status: 'indexing', error_kind: null },
+            { ...unreadable, indexing_status: 'pending', error_kind: null },
+        ];
+        // A folder started elsewhere can appear in the store after mount.
+        act(() => useChatStore.getState().setDocuments(active));
+        mockedApi.listDocuments.mockRejectedValueOnce(new Error('temporarily unavailable'));
+        await tick();
+        expect(useChatStore.getState().documents).toEqual(active);
+        rows = [{ ...base, indexing_status: 'complete', error_kind: null }, unreadable];
+        await tick();
+        expect(useChatStore.getState().documents).toEqual(rows);
+        expect(mockedApi.listDocuments).toHaveBeenCalledTimes(2);
+        expect(mockedApi.getDocumentStatus).not.toHaveBeenCalled();
+    });
+
+    it('keeps a newer pending import when a slow folder refresh returns', async () => {
+        vi.useFakeTimers();
+        const pending = { ...base, indexing_status: 'pending' as const, error_kind: null };
+        useChatStore.setState({ documents: [pending] });
+        const gate = deferred();
+        const old = listing();
+        mockedApi.listDocuments.mockImplementationOnce(async () => { await gate.promise; return old; });
+        render(<Harness />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(3 * INDEX_POLL_MS); });
+        expect(mockedApi.listDocuments).toHaveBeenCalledTimes(1);
+        rows = [{ ...pending, id: 'new' }];
+        act(() => useChatStore.getState().setDocuments(rows));
+        await act(async () => { gate.resolve(); });
+        expect(useChatStore.getState().documents).toEqual(rows);
+
+        // A cancellation can remove the remaining row altogether.
+        rows = [];
+        await act(async () => { await vi.advanceTimersByTimeAsync(INDEX_POLL_MS); });
+        expect(useChatStore.getState().documents).toEqual([]);
+        expect(mockedApi.listDocuments).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves a pending refresh to Documents once the library opens', async () => {
+        vi.useFakeTimers();
+        const pending = { ...base, indexing_status: 'pending' as const, error_kind: null };
+        useChatStore.setState({ documents: [pending] });
+        const gate = deferred();
+        mockedApi.listDocuments.mockImplementationOnce(async () => { await gate.promise; return listing(); });
+        render(<Harness />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(INDEX_POLL_MS); });
+        expect(mockedApi.listDocuments).toHaveBeenCalledTimes(1);
+        act(() => useChatStore.getState().setShowDocLibrary(true));
+        await act(async () => { gate.resolve(); await vi.advanceTimersByTimeAsync(3 * INDEX_POLL_MS); });
+        expect(useChatStore.getState().documents).toEqual([pending]);
+        expect(mockedApi.listDocuments).toHaveBeenCalledTimes(1);
+    });
+
+    it('finds late upload failures with Documents closed and retries only those waiting on the server', async () => {
+        vi.useFakeTimers();
+        rows = [base, unreadable];
+        const docs = rows.map((d) => ({ ...d, error_kind: null, indexing_status: 'indexing' as const }));
+        useChatStore.setState({ documents: docs, showDocLibrary: true });
+        mockedApi.getDocumentStatus.mockResolvedValue({
+            id: base.id, indexing_status: 'failed', chunk_count: 0, is_active: false, progress: null,
+        });
+        render(<Harness />);
+        const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(INDEX_POLL_MS); });
+        await tick();
+        expect(mockedApi.getDocumentStatus).not.toHaveBeenCalled();
+
+        act(() => { useChatStore.getState().setShowDocLibrary(false); });
+        await tick();
+        expect(useChatStore.getState().documents).toEqual(rows);
+        expect(mockedApi.reindexDocument).not.toHaveBeenCalled();
+
+        setServer(true);
+        await tick();
+        expect(mockedApi.reindexDocument.mock.calls).toEqual([[base.id]]);
+        expect(useChatStore.getState().documents[0].indexing_status).toBe('complete');
+        expect(mockedApi.getDocumentStatus).toHaveBeenCalledTimes(1);
+    });
+
     it('does nothing while the model server is down', async () => {
         rows = [base];
         render(<Harness />);

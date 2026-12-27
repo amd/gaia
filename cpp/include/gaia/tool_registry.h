@@ -52,13 +52,20 @@ using ToolConfirmRoute =
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
 
+/// A connector (MCP) tool's chat-only grant key ("mcp:tide:tide_height"), or "" for any other
+/// tool. An MCP tool's next call can do something else, so it is never kept for every chat.
+GAIA_API std::string mcpGrantKey(const ToolInfo& tool);
+
 /// The key an "always" answer saves and a later call is matched on, or "" when this call
 /// can't be granted. A tool with a scope rule is granted by grantKeyOf(); one without is
-/// granted whole, except a connector (MCP) tool, whose calls differ by what they act on.
+/// granted whole, and a connector (MCP) tool by mcpGrantKey(), for this chat only.
 GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
 
 /// Whether a prompt for this call may offer "always allow".
 inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
+
+/// The grant a card's "always" records, or "" when it offers none.
+GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
 
 class TurnRecorder;
 
@@ -114,7 +121,7 @@ public:
     /// @return Pointer to ToolInfo if found, nullptr otherwise.
     const ToolInfo* findTool(const std::string& name) const;
 
-    /// Resolve an unrecognized tool name to a registered one.
+    /// The registered tool a call by this name runs: the exact name first, else its one near match.
     /// Handles common LLM mistakes (unprefixed MCP names, case-insensitive match).
     /// Mirrors Python Agent._resolve_tool_name().
     /// @return Resolved name, or empty string if no unique match.
