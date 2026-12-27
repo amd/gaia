@@ -58,6 +58,7 @@ from gaia.llm.lemonade_client import (
 from gaia.llm.local_model import downloaded_on_this_pc, runs_on_this_pc
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
+from gaia.rag import cache_json
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
 from gaia.rag.docx_utils import WordReadError
 from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
@@ -91,12 +92,15 @@ from gaia.utils.file_lock import (
 )
 from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
-from gaia.utils.parsing import password_protected_message
+from gaia.utils.parsing import one_line, password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
 #: Raise when settings files hide more: indexes built with less are rebuilt.
 _SETTINGS_MASK = 2
+
+#: Raise a format's number when its reader's text changes: older indexes are rebuilt.
+_READER_VERSIONS = {".docx": 2, ".pptx": 1}
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -271,6 +275,9 @@ class PresentationReadError(ValueError):
 # Legacy .xls and password-protected .xlsx are both OLE2 compound files.
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
+#: Bump when Excel extraction changes. Older indexes split rows at breaks inside cells.
+_XLSX_READER = 1
+
 # Bounds on what one .xlsx may unpack to: openpyxl holds every cell in memory,
 # and a few KB of zip can declare gigabytes of sheet XML.
 XLSX_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
@@ -443,7 +450,12 @@ def _vision_record(extracted: Dict[str, Any]) -> Dict[str, Any]:
     """What the cache keeps about reading images, so a later load can redo them."""
     return {
         key: extracted[key]
-        for key in ("vlm_checked", "vlm_available", "unread_image_pages")
+        for key in (
+            "vlm_checked",
+            "vlm_available",
+            "unread_image_pages",
+            "failed_image_pages",
+        )
         if key in extracted
     }
 
@@ -817,7 +829,7 @@ def forget_cached_document(
         for entry in entries:
             if entry.suffix != ".json" or entry.is_symlink():
                 continue
-            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            chunks = cache_json.load(entry.read_bytes()).get("chunks", [])
             for model in embedding_models:
                 vectors.add(folder / _vectors_file_name(model, chunks))
         for path in [*entries, *sorted(vectors)]:
@@ -861,13 +873,6 @@ _JSON_MARKER_LINE = re.compile(r"^(?==== JSON record \d+ ===$)", re.MULTILINE)
 _CSV_HEADER_PREFIX = "Columns: "
 #: Longest text the sentence splitter runs over in one call.
 _SENTENCE_SCAN_MAX_CHARS = 200_000
-
-
-def _one_line(text: str) -> str:
-    """``text`` with line breaks as spaces, so a quoted multi-line cell keeps its row on one line."""
-    if "\n" in text or "\r" in text:
-        return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-    return text
 
 
 def _cut_at_whitespace(text: str, max_chars: int) -> List[str]:
@@ -1236,6 +1241,10 @@ class RAGSDK:
             return False
         if not metadata.get("unread_image_pages"):
             return False
+        return self._vision_model_answers()
+
+    def _vision_model_answers(self) -> bool:
+        """Whether images can be read now: they are wanted and the model is up."""
         if not self.config.use_vlm or self.config.vlm_model is None:
             return False
         try:
@@ -1254,6 +1263,45 @@ class RAGSDK:
                 f"Could not reach the vision model, keeping the cache: {e}"
             )
             return False
+
+    def _read_by_older_reader(self, file_type: str, metadata: Dict[str, Any]) -> bool:
+        """Whether a cached document should be read again by the current reader.
+
+        Text read from images is kept until the vision model can read it again.
+        """
+        if metadata.get("reader_version") == _READER_VERSIONS.get(file_type):
+            return False
+        if metadata.get("vlm_pages") and not self._vision_model_answers():
+            self._warn_older_text_kept("the vision model is not available")
+            return False
+        return True
+
+    def _warn_older_text_kept(self, reason: str) -> None:
+        self.log.warning(
+            "Keeping text an older reader extracted: reading the file again "
+            "without the vision model would lose the text in its images. "
+            f"Index it again once the vision model is available ({reason})"
+        )
+
+    def _read_images_again(self, file_path: str, file_type: str) -> Optional[tuple]:
+        """:meth:`_extract_and_chunk`, or None when text in an image would be lost."""
+        try:
+            read = self._extract_and_chunk(file_path, file_type)
+        except Exception as e:  # pylint: disable=broad-except
+            stop = _stop_behind(e)
+            if stop is not None:
+                raise stop from e
+            # An image-only deck with no image read has no text, which raises too.
+            self._warn_older_text_kept(str(e))
+            return None
+        metadata = read[1]
+        unread = metadata.get("failed_image_pages") or metadata.get(
+            "unread_image_pages"
+        )
+        if unread:
+            self._warn_older_text_kept(f"images on {unread} slide(s) were not read")
+            return None
+        return read
 
     def _left_images_unread(self, file_path: str) -> bool:
         """Whether *file_path*'s indexed text skipped images the vision model should read.
@@ -1398,7 +1446,7 @@ class RAGSDK:
             cache_path: Path to the cache file (should end in .json)
             cache_data: Dictionary with 'chunks', 'full_text', and 'metadata' keys
         """
-        json_bytes = json.dumps(cache_data, ensure_ascii=False).encode("utf-8")
+        json_bytes = b"".join(cache_json.dump_pieces(cache_data))
         key = self._get_hmac_key()
         signature = hmac.new(key, json_bytes, hashlib.sha256).hexdigest()
 
@@ -1448,7 +1496,7 @@ class RAGSDK:
                 "Cache integrity check failed — file may have been tampered with"
             )
 
-        return json.loads(json_bytes)
+        return cache_json.load(json_bytes)
 
     def _chunking_fingerprint(self) -> str:
         """Short hash of the settings that shape the chunks a cache entry holds.
@@ -2118,6 +2166,7 @@ class RAGSDK:
             image_pages_skipped = 0
             # Pages whose images the vision model would have read, had it been up.
             unread_image_pages = 0
+            failed_image_pages = 0
             unavailable = self._vision_unavailable(vlm_available)
             degraded_pages = []
             page_warnings = {}
@@ -2190,6 +2239,7 @@ class RAGSDK:
                             f"image extraction failed on page {i}: {img_error}"
                         )
                         self.log.warning(page_warning)
+                        failed_image_pages += 1
                         attempts.record_failure(img_error)
 
                 # Step 4: Merge
@@ -2298,6 +2348,8 @@ class RAGSDK:
                 "vlm_available": vlm_available,  # Whether VLM was actually available
                 "pdf_status": "degraded" if degraded_pages else "readable",
             }
+            if failed_image_pages:
+                metadata["failed_image_pages"] = failed_image_pages
             if degraded_pages:
                 metadata["degraded_pages"] = degraded_pages
                 metadata["page_warnings"] = page_warnings
@@ -2460,6 +2512,7 @@ class RAGSDK:
                         "vlm_checked": pdf_metadata.get("vlm_checked", False),
                         "vlm_available": pdf_metadata.get("vlm_available", False),
                         "unread_image_pages": pdf_metadata.get("unread_image_pages", 0),
+                        "failed_image_pages": pdf_metadata.get("failed_image_pages", 0),
                         "pptx_status": "readable",
                         "conversion": "powerpoint_com",
                     }
@@ -2547,6 +2600,7 @@ class RAGSDK:
             vlm_slides_count = 0
             # Slides whose images the vision model would have read, had it been up.
             unread_image_pages = 0
+            failed_image_pages = 0
             unavailable = self._vision_unavailable(vlm_available)
             total_images_processed = 0
             attempts = _VisionAttempts(
@@ -2608,11 +2662,13 @@ class RAGSDK:
                         self.log.warning(
                             f"Image extraction failed on slide {i}: {img_error}"
                         )
+                        failed_image_pages += 1
                         attempts.record_failure(img_error)
                     except Exception as img_error:
                         self.log.warning(
                             f"Image extraction failed on slide {i}: {img_error}"
                         )
+                        failed_image_pages += 1
 
                 # Step 5: Merge native text + VLM image texts
                 merged_text = self._merge_page_texts(
@@ -2700,6 +2756,7 @@ class RAGSDK:
                 "vlm_slides": vlm_slides_count,
                 "total_images": total_images_processed,
                 "unread_image_pages": unread_image_pages,
+                "failed_image_pages": failed_image_pages,
                 "vlm_checked": True,
                 "vlm_available": vlm_available,
                 "pptx_status": "readable",
@@ -2944,7 +3001,7 @@ These positions indicate where to split the text."""
                 raise ValueError(f"{fmt} file is empty")
 
             text_parts.append(
-                _one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
+                one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
             )
 
             # Convert rows to readable text
@@ -2956,7 +3013,7 @@ These positions indicate where to split the text."""
                         row_text.append(f"{header[i]}: {cell}")
                     else:
                         row_text.append(cell)
-                text_parts.append(_one_line(" | ".join(row_text)))
+                text_parts.append(one_line(" | ".join(row_text)))
 
             text = "\n".join(text_parts)
 
@@ -3195,7 +3252,7 @@ These positions indicate where to split the text."""
                 rows = []
                 row_numbers = []
                 for number, row in enumerate(sheet.iter_rows(values_only=True), 1):
-                    cells = [str(c) if c is not None else "" for c in row]
+                    cells = [one_line(str(c)) if c is not None else "" for c in row]
                     if any(c.strip() for c in cells):
                         rows.append(cells)
                         row_numbers.append(number)
@@ -3514,6 +3571,8 @@ These positions indicate where to split the text."""
         """
         file_type = self._get_file_type(file_path)
         metadata = {"num_pages": None, "vlm_pages": None, "total_images": None}
+        if file_type in _READER_VERSIONS:
+            metadata["reader_version"] = _READER_VERSIONS[file_type]
 
         # PDF files
         if file_type == ".pdf":
@@ -3562,6 +3621,7 @@ These positions indicate where to split the text."""
 
         # Excel files
         elif file_type == ".xlsx":
+            metadata["xlsx_reader"] = _XLSX_READER
             return self._extract_text_from_xlsx(file_path), metadata
 
         # Word files
@@ -4757,6 +4817,7 @@ These positions indicate where to split the text."""
         )
         md_cache_path = self._extracted_markdown_path(content_key)
 
+        reread = None
         if os.path.exists(cache_path):
             if self.config.show_stats:
                 print(f"💾 Loading from cache: {Path(file_path).name}")
@@ -4774,10 +4835,23 @@ These positions indicate where to split the text."""
                 ):
                     raise ValueError("cached HTML was indexed as raw markup")
                 if (
+                    file_type == ".xlsx"
+                    and cached_metadata.get("xlsx_reader") != _XLSX_READER
+                ):
+                    raise ValueError("cached Excel text predates the current reader")
+                if (
                     file_type in SETTINGS_EXTENSIONS
                     and cached_metadata.get("secrets_masked") != _SETTINGS_MASK
                 ):
                     raise ValueError("cached settings file may hold secret values")
+                if self._read_by_older_reader(file_type, cached_metadata):
+                    has_image_text = bool(cached_metadata.get("vlm_pages"))
+                    if has_image_text:
+                        reread = self._read_images_again(file_path, file_type)
+                    if reread is not None or not has_image_text:
+                        raise ValueError(
+                            f"cached {file_type} text is from an older reader"
+                        )
 
                 # Check if cache might be missing VLM content
                 # If metadata doesn't have VLM info, it's an old cache
@@ -4958,7 +5032,7 @@ These positions indicate where to split the text."""
         try:
             # Extract text based on file type, and cut it into chunks
             try:
-                text, file_metadata, new_chunks = self._extract_and_chunk(
+                text, file_metadata, new_chunks = reread or self._extract_and_chunk(
                     file_path, file_type
                 )
             except Exception as e:

@@ -59,18 +59,21 @@ protected:
 class SharedWindowServer {
 public:
     SharedWindowServer() {
-        server_.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) {
+        server_.Get("/api/v1/health", [this](const httplib::Request&, httplib::Response& res) {
+            const char* args = singleSlot_ ? "--parallel 1"
+                                           : unified_ ? "--parallel 2 --kv-unified" : "--parallel 2";
             res.set_content(json{{"status", "ok"},
                                  {"all_models_loaded",
                                   json::array({{{"model_name", "Chat-GGUF"},
                                                 {"recipe", "llamacpp"},
                                                 {"recipe_options",
-                                                 {{"ctx_size", kWindow}, {"llamacpp_args", "--parallel 2 --kv-unified"}}}}})}}
+                                                 {{"ctx_size", kWindow}, {"llamacpp_args", args}}}}})}}
                                 .dump(),
                             "application/json");
         });
         server_.Post("/api/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
             const json body = json::parse(req.body);
+            lastPin_ = body.value("id_slot", -1);
             const int slot = body.value("id_slot", 1);
             const long long counted = slot == 0 ? chatTokens_.load() : 0;
             const long long tokens =
@@ -117,6 +120,9 @@ public:
         std::lock_guard<std::mutex> lock(observations_);
         return order_;
     }
+    std::atomic<bool> singleSlot_{false};
+    std::atomic<bool> unified_{true};
+    std::atomic<int> lastPin_{-2};
     std::atomic<int> most_{0};
     std::atomic<long long> chatTokens_{0};  // what a chat's prompt takes; 0: a token for two bytes
 
@@ -158,6 +164,25 @@ TEST_F(WindowShareTest, TheWaitHasALimitAndLeavesNothingBehind) {
     const auto running = chat(32200);
     EXPECT_THROW(side(1000, 0), WindowBusy);
     EXPECT_TRUE(side(200, 0));
+}
+
+TEST_F(WindowShareTest, AChatThatTimesOutLeavesNoPlaceBehind) {
+    const auto running = side(kWindow);
+    EXPECT_THROW(chat(1, 0), WindowBusy);
+    EXPECT_TRUE(side(1, 0));
+}
+
+TEST_F(WindowShareTest, TimeAlreadySpentCheckingTheSlotsCountsAgainstTheWait) {
+    const auto started = std::chrono::steady_clock::now() - 2s;
+    EXPECT_THROW(WindowShare::enter(folder_, WindowRequest{true, 1, kWindow}, 1, {}, started), WindowBusy);
+    EXPECT_TRUE(side(kWindow, 0));
+}
+
+TEST_F(WindowShareTest, ACancelledChatLeavesNoPlaceBehind) {
+    const auto running = side(kWindow);
+    int polls = 0;
+    EXPECT_FALSE(WindowShare::enter(folder_, WindowRequest{true, 1, kWindow}, 2, [&] { return ++polls == 2; }));
+    EXPECT_TRUE(side(1, 0));
 }
 
 TEST_F(WindowShareTest, ACancelledWaitEnds) {
@@ -228,6 +253,60 @@ protected:
     testsupport::EnvGuard env_{"GAIA_HOME"};
     SharedWindowServer server_;
 };
+
+TEST_F(SideRequestTest, AReloadCanAddOrRemoveASlotWithoutChangingTheModel) {
+    LemonadeClient client(server_.url());
+    server_.singleSlot_ = true;
+    EXPECT_EQ(client.conversationSlot("Chat-GGUF"), -1);
+    server_.singleSlot_ = false;
+    EXPECT_EQ(client.conversationSlot("Chat-GGUF"), 0);
+    EXPECT_EQ(client.sideSlot("Chat-GGUF"), 1);
+    server_.singleSlot_ = true;
+    EXPECT_EQ(client.sideSlot("Chat-GGUF"), -1);
+    EXPECT_EQ(client.conversationSlot("Chat-GGUF"), -1);
+}
+
+TEST_F(SideRequestTest, APreparedSidePinIsSentOnlyWhenItStillExists) {
+    LemonadeClient client(server_.url());
+    ASSERT_EQ(client.sideSlot("Chat-GGUF"), 1);
+    const auto body = request(1, 100, 100);
+    server_.unified_ = false;
+    for (bool single : {true, false}) {
+        server_.singleSlot_ = single;
+        client.chatCompletions(body, 5);
+        EXPECT_EQ(server_.lastPin_.load(), single ? -1 : 1);
+        server_.lastPin_ = -2;
+        client.chatCompletionsStreaming(body, [](const std::string&) {}, 5);
+        EXPECT_EQ(server_.lastPin_.load(), single ? -1 : 1);
+    }
+    EXPECT_EQ(body.at("id_slot"), 1);
+}
+
+TEST_F(SideRequestTest, AReloadDuringTheWaitRemovesTheSidePin) {
+    LemonadeClient client(server_.url());
+    const auto folder = gaia::detail::windowShareFolder(server_.url(), "Chat-GGUF");
+    auto running = WindowShare::enter(folder, WindowRequest{true, kWindow, kWindow}, 0);
+    auto side = std::async(std::launch::async, [&] { return client.chatCompletions(request(1, 100, 100), 5); });
+    EXPECT_EQ(side.wait_for(300ms), std::future_status::timeout);
+    server_.singleSlot_ = true;
+    running.reset();
+    EXPECT_NO_THROW(side.get());
+    EXPECT_EQ(server_.lastPin_.load(), -1);
+}
+
+TEST_F(SideRequestTest, AChatThatCannotFitAfterAReloadIsNeverSent) {
+    LemonadeClient client(server_.url());
+    const auto folder = gaia::detail::windowShareFolder(server_.url(), "Chat-GGUF");
+    const auto running = WindowShare::enter(folder, WindowRequest{false, kWindow, kWindow}, 0);
+    server_.singleSlot_ = true;
+    ASSERT_EQ(client.conversationSlot("Chat-GGUF"), -1);
+    server_.singleSlot_ = false;
+    const auto body = request(0, 100, 100);
+    EXPECT_THROW(client.chatCompletions(body, 1), WindowBusy);
+    EXPECT_THROW(client.chatCompletionsStreaming(body, [](const std::string&) {}, 1), WindowBusy);
+    EXPECT_TRUE(server_.order().empty());
+    EXPECT_TRUE(WindowShare::enter(folder, WindowRequest{false, 1, kWindow}, 0));
+}
 
 TEST_F(SideRequestTest, NeverMakesAFullChatFail) {
     LemonadeClient chat(server_.url()), check(server_.url());

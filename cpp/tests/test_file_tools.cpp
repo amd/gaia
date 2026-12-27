@@ -862,6 +862,17 @@ TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
     EXPECT_FALSE(landsWhereCodeRuns(work / "sub" / "new.txt"));
 }
 
+TEST_F(FileToolsTest, AnAlwaysForAFolderLeavesOutItsMcpServerList) {
+    const fs::path work = fs::path(writeFile("work/notes.txt", "n")).parent_path();
+    for (const char* name : {"mcp_servers.json", "MCP_SERVERS.json"}) {
+        EXPECT_TRUE(landsWhereCodeRuns(work / name)) << name;
+        EXPECT_EQ(FileIOTools::changeScope((work / name).string()), "") << name;
+        EXPECT_FALSE(FileIOTools::sharesCard((work / name).string())) << name;
+    }
+    EXPECT_FALSE(landsWhereCodeRuns(work / "settings.json"));
+    EXPECT_NE(FileIOTools::changeScope((work / "settings.json").string()), "");
+}
+
 // The check that rule runs on Windows, testable anywhere: every PATHEXT extension counts.
 TEST_F(FileToolsTest, AScriptNamedAfterAProgramOnPathShadowsIt) {
     const fs::path bin = fs::path(writeFile("bin/gaiatool.exe", "")).parent_path();

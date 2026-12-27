@@ -21,9 +21,9 @@ import itertools
 import json
 import os
 import re
-import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from urllib.parse import urlsplit
 
 from gaia.daemon.lock import try_lock
@@ -34,7 +34,6 @@ SIDE_WAIT_LIMIT_S = 120.0
 #: How often a waiting request looks again.
 POLL_S = 0.05
 
-_GUARD_LIMIT_S = 10.0
 _DIGITS = b"0123456789"
 _OPEN_FLAGS = os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _count = itertools.count(1)
@@ -54,28 +53,18 @@ def folder_for(base_url: str, model: str) -> Path:
     """Where requests for *model* on *base_url*'s server are listed."""
     # The port alone names the server: "localhost" and "127.0.0.1" are one.
     port = urlsplit(base_url).port or 80
-    name = f"{port}-{model.lower().removeprefix('user.')}"
+    name = f"{port}-{model.strip().lower().removeprefix('user.')}"
     return gaia_home() / "run" / "window" / re.sub(r"[^a-z0-9.-]", "_", name)[:120]
 
 
-class _Guard:
-    """One look at the folder, or one change to it, at a time."""
-
-    def __init__(self, folder: Path) -> None:
-        self._path = folder / "guard.lock"
-
-    def __enter__(self) -> "_Guard":
-        self._fd = os.open(self._path, _OPEN_FLAGS | os.O_CREAT, 0o600)
-        until = time.monotonic() + _GUARD_LIMIT_S
-        while not try_lock(self._fd):
-            if time.monotonic() >= until:
-                os.close(self._fd)
-                raise TimeoutError(f"another GAIA process kept {self._path} locked")
-            time.sleep(0.002)
-        return self
-
-    def __exit__(self, *_exc) -> None:
-        os.close(self._fd)  # drops the lock
+@contextmanager
+def _guard(folder: Path) -> Iterator[bool]:
+    """Try once so lock contention shares the request's deadline and cancellation."""
+    fd = os.open(folder / "guard.lock", _OPEN_FLAGS | os.O_CREAT, 0o600)
+    try:
+        yield try_lock(fd)
+    finally:
+        os.close(fd)  # drops the lock
 
 
 class WindowShare:
@@ -97,7 +86,9 @@ class WindowShare:
             OSError: The folder can't be used.
         """
         self._folder.mkdir(parents=True, exist_ok=True)
-        with _Guard(self._folder):
+        with _guard(self._folder) as locked:
+            if not locked:
+                return False
             # A chat takes its place before it has room, so no new side request
             # goes ahead of it.
             if self._chat:

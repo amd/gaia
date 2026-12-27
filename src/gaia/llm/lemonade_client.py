@@ -122,7 +122,9 @@ from gaia.ports import (
     listeners_on_port,
     terminate_pid,
 )
+from gaia.this_pc import proxies_for
 from gaia.utils import awake_clock, perf_trace
+from gaia.utils.file_lock import READ_RENAME_SECONDS, read_bytes_retrying
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 from gaia.version import base_version, parse_version
@@ -207,7 +209,8 @@ def _read_embedded_lemonade_state(
     if state_path is None:
         return None
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        # UI probes read this on the event loop. Wait only for a brief rename.
+        state = json.loads(read_bytes_retrying(state_path, wait=READ_RENAME_SECONDS))
     except (OSError, ValueError):
         return None
     if not isinstance(state, dict):
@@ -1680,6 +1683,7 @@ def _wait_in_process(
     busy: str,
     reason: str,
     cancel_label: str,
+    started: Optional[float] = None,
 ) -> None:
     """Retry *attempt* until it succeeds, reported and cancellable like a broker wait.
 
@@ -1691,7 +1695,8 @@ def _wait_in_process(
     from gaia.daemon import broker_client
 
     limit, source = broker_client.current_wait_limit()
-    started = time.monotonic()
+    if started is None:
+        started = time.monotonic()
     next_update = started
     while True:
         now = time.monotonic()
@@ -1716,7 +1721,10 @@ def _wait_in_process(
             )
             next_update = now + broker_client.LOCAL_WAIT_UPDATE_EVERY_S
         broker_client.check_cancelled(cancel_label)
-        if attempt(broker_client.LOCAL_WAIT_POLL_S):
+        poll = broker_client.LOCAL_WAIT_POLL_S
+        if limit is not None:
+            poll = min(poll, limit - (now - started))
+        if attempt(poll):
             break
     try:
         broker_client.notify_wait(
@@ -1842,21 +1850,34 @@ def _capacity_from_parallel(parallel: Any) -> int:
     return 1
 
 
+@dataclass(frozen=True)
+class _LlamaSlots:
+    """The pins and shared window that are valid for one load."""
+
+    count: int
+    window: Optional[int]
+
+
+def _slot_key(model: str) -> str:
+    """Match the case-insensitive model name used for the reservation folder."""
+    return model.strip().lower().removeprefix("user.")
+
+
 #: (base_url, model) -> capacity of each model the last ``/health`` listed.
 _PARALLEL_CAPACITY: Dict[Tuple[str, str], int] = {}
-#: The size of a shared llama.cpp window, when the same entry reports one.
-_SHARED_WINDOWS: Dict[Tuple[str, str], int] = {}
+_LLAMACPP_SLOTS: Dict[Tuple[str, str], _LlamaSlots] = {}
 
 
 def _forget_parallel_capacity(base_url: str, model: Optional[str] = None) -> None:
     """Forget what *base_url* served for *model* (every model when None), as a
     load or unload in this process changes it; the next ``/health`` reads it."""
     with _LOCAL_REQUEST_LOCKS_GUARD:
-        for cache in (_PARALLEL_CAPACITY, _SHARED_WINDOWS):
+        for cache, normalize in (
+            (_PARALLEL_CAPACITY, _local_model_key),
+            (_LLAMACPP_SLOTS, _slot_key),
+        ):
             for key in list(cache):
-                if key[0] == base_url and (
-                    model is None or key[1] == _local_model_key(model)
-                ):
+                if key[0] == base_url and (model is None or key[1] == normalize(model)):
                     del cache[key]
 
 
@@ -1865,24 +1886,28 @@ def _remember_parallel_capacity(base_url: str, health: Any) -> None:
     if not isinstance(health, dict):
         return
     loaded = {}
-    shared = {}
+    llama_slots = {}
     for entry in health.get("all_models_loaded") or []:
         if not isinstance(entry, dict):
             continue
         capacity = _capacity_from_parallel(entry.get("parallel"))
-        window = None
+        layout = None
         if entry.get("recipe") == "llamacpp":
             slots, unified = _llamacpp_slots(entry)
-            if unified and slots is not None and slots >= 2:
-                window = entry_ctx_size(entry)
+            count = max(1, slots or 1)
+            layout = _LlamaSlots(
+                count, entry_ctx_size(entry) if unified and count >= 2 else None
+            )
         for name in (entry.get("model_name"), entry.get("id")):
             if isinstance(name, str) and name:
-                key = (base_url, _local_model_key(name))
-                loaded[key] = capacity
-                if window is not None:
-                    shared[key] = window
+                loaded[(base_url, _local_model_key(name))] = capacity
+                if layout is not None:
+                    llama_slots[(base_url, _slot_key(name))] = layout
     with _LOCAL_REQUEST_LOCKS_GUARD:
-        for cache, current in ((_PARALLEL_CAPACITY, loaded), (_SHARED_WINDOWS, shared)):
+        for cache, current in (
+            (_PARALLEL_CAPACITY, loaded),
+            (_LLAMACPP_SLOTS, llama_slots),
+        ):
             for key in [k for k in cache if k[0] == base_url]:
                 del cache[key]
             cache.update(current)
@@ -4123,6 +4148,50 @@ PREINSTALLED_ENGINE_RECIPES = frozenset({"loom"})
 
 #: How long one engine install may take; it downloads a release from GitHub.
 ENGINE_BACKEND_INSTALL_TIMEOUT = 900  # seconds
+
+
+def preinstalled_engine_recipe(model_name: str) -> Optional[str]:
+    """The engine GAIA can prepare for this built-in before a pull."""
+    mr = find_model_requirement(model_name)
+    recipe = (mr.recipe or "").lower() if mr else ""
+    return recipe if recipe in PREINSTALLED_ENGINE_RECIPES else None
+
+
+def hidden_engine_models(system_info: Any, version: Optional[str]) -> Dict[str, str]:
+    """Known built-ins hidden until their experimental engine is installed.
+
+    Lemonade 2026.52 omits these from show_all. Older servers can report
+    the same engine and tier but lack the model itself.
+    """
+    parsed = parse_version(version)
+    if parsed is None or parsed < parse_version("2026.52.0"):
+        return {}
+    if not isinstance(system_info, dict):
+        return {}
+    recipes = system_info.get("recipes")
+    if not isinstance(recipes, dict):
+        return {}
+    hidden = {}
+    for model_id in DEFAULT_MODEL_LADDER:
+        recipe = preinstalled_engine_recipe(model_id)
+        if not recipe or recipe in (system_info.get("unavailable_recipes") or []):
+            continue
+        entry = recipes.get(recipe)
+        backends = entry.get("backends") if isinstance(entry, dict) else None
+        if not isinstance(backends, dict):
+            continue
+        supported = [
+            b
+            for b in backends.values()
+            if isinstance(b, dict) and b.get("state") != "unsupported"
+        ]
+        if supported and all(
+            b.get("tier") in ("experimental", "guest")
+            and b.get("state") == "installable"
+            for b in supported
+        ):
+            hidden[model_id] = recipe
+    return hidden
 
 
 def engine_download_hint(recipe: str) -> str:
@@ -6580,6 +6649,8 @@ class LemonadeClient:
     #: the home, and the directory of the daemon that owns it.
     _gaia_lemonade_home: Optional[Path] = None
     _gaia_daemon_dir: Optional[Path] = None
+    #: A successful llama.cpp load whose actual slot flags have not yet been read.
+    _pending_slot_check: Optional[Tuple[str, str]] = None
 
     def __init__(
         self,
@@ -7504,12 +7575,18 @@ class LemonadeClient:
     def has_one_slot(self, model_name: str) -> bool:
         """Whether the loaded *model_name* was started with ``--parallel 1``.
 
-        False when it names no ``--parallel``: llama.cpp then picks its own count.
+        Only explicit llama.cpp settings count. Other engines may retain
+        old llama.cpp flags that do not describe the running model.
 
         Raises:
             LemonadeClientError: If the health check fails
         """
-        return self._stated_slots(self._loaded_entries(model_name)) == 1
+        entries = [
+            entry
+            for entry in self._loaded_entries(model_name)
+            if entry.get("recipe") == "llamacpp"
+        ]
+        return self._stated_slots(entries) == 1
 
     def _loaded_entries(self, model_name: str) -> List[Dict[str, Any]]:
         return [
@@ -8642,7 +8719,7 @@ class LemonadeClient:
         )
 
         # Helper function for the actual API call
-        def _make_request():
+        def _make_request(remaining):
             self.log.debug(f"Sending chat completion request to model: {model}")
             try:
                 response = requests.post(
@@ -8652,7 +8729,8 @@ class LemonadeClient:
                         "Content-Type": "application/json",
                         **self._auth_headers(),
                     },
-                    timeout=read_limit,
+                    timeout=min(read_limit, remaining),
+                    proxies=proxies_for(url),
                 )
             except requests.exceptions.ReadTimeout as e:
                 if not hosted:
@@ -8746,10 +8824,15 @@ class LemonadeClient:
             # a missing model goes to the auto-download recovery instead.
             def _request_with_retry():
                 with self._window_share(
-                    model, [messages, tools], max_completion_tokens, data
-                ):
+                    model,
+                    [messages, tools],
+                    max_completion_tokens,
+                    data,
+                    timeout,
+                    refresh=not auto_download,
+                ) as remaining:
                     return self._call_with_retry(
-                        _make_request,
+                        lambda: _make_request(remaining),
                         "Chat completion",
                         model=model,
                         gone_server_waits=True,
@@ -8846,7 +8929,12 @@ class LemonadeClient:
 
             def _open_chunks():
                 with self._window_share(
-                    model, [messages, tools], max_completion_tokens, kwargs
+                    model,
+                    [messages, tools],
+                    max_completion_tokens,
+                    kwargs,
+                    timeout,
+                    refresh=not auto_download,
                 ):
                     yield from self._stream_chat_chunks(
                         model=model,
@@ -9406,13 +9494,14 @@ class LemonadeClient:
             data["logprobs"] = logprobs
 
         # Helper function for the actual API call
-        def _make_request():
+        def _make_request(remaining):
             self.log.debug(f"Sending text completion request to model: {model}")
             response = requests.post(
                 url,
                 json=data,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
-                timeout=timeout,
+                timeout=remaining,
+                proxies=proxies_for(url),
             )
 
             if response.status_code == 401:
@@ -9446,9 +9535,11 @@ class LemonadeClient:
             return result
 
         def _request_with_retry():
-            with self._window_share(model, prompt, max_tokens, data):
+            with self._window_share(
+                model, prompt, max_tokens, data, timeout
+            ) as remaining:
                 return self._call_with_retry(
-                    _make_request, "Text completion", model=model
+                    lambda: _make_request(remaining), "Text completion", model=model
                 )
 
         # Same lease as chat: a request beside another one on a unified KV
@@ -9469,11 +9560,21 @@ class LemonadeClient:
         """:meth:`_stream_completions_leased`, holding the model's lease for
         the whole stream, as chat streaming does."""
         with self._model_slot_lease(model, shared=True):
+            from gaia.daemon.broker_client import check_cancelled
+
+            auto_download = kwargs.pop("auto_download", True)
+            self._ensure_model_loaded(model, auto_download)
+            check_cancelled(f"'{model}' to load")
             # OpenAI sends llama.cpp's id_slot through extra_body. The window
             # guard may change it, so keep the caller's options untouched.
-            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body = dict(kwargs.pop("extra_body", None) or {})
             with self._window_share(
-                model, kwargs["prompt"], kwargs.get("max_tokens", 1000), extra_body
+                model,
+                kwargs["prompt"],
+                kwargs.get("max_tokens", 1000),
+                extra_body,
+                kwargs.get("timeout", DEFAULT_REQUEST_TIMEOUT),
+                refresh=not auto_download,
             ):
                 if extra_body:
                     kwargs["extra_body"] = extra_body
@@ -9489,7 +9590,6 @@ class LemonadeClient:
         echo: bool = False,
         timeout: int = DEFAULT_REQUEST_TIMEOUT,
         logprobs: Optional[bool] = None,
-        auto_download: bool = True,
         **kwargs,
     ) -> Generator[Dict[str, Any], None, None]:
         """
@@ -9508,9 +9608,6 @@ class LemonadeClient:
             }]
         }
         """
-        # Proactively ensure model is loaded before making request
-        self._ensure_model_loaded(model, auto_download)
-
         # max_retries=0: retried by _model_retrier, as in _stream_chat_chunks.
         client = OpenAI(
             base_url=self.base_url,
@@ -9730,6 +9827,7 @@ class LemonadeClient:
                     },
                     timeout=(10, timeout),
                     stream=True,
+                    proxies=proxies_for(self.base_url),
                 ) as response:
                     if response.status_code == 401:
                         raise LemonadeAuthError("Lemonade rejected the API key (401).")
@@ -9941,6 +10039,7 @@ class LemonadeClient:
                     },
                     headers=self._auth_headers(),
                     timeout=(10, timeout),
+                    proxies=proxies_for(url),
                 )
             return self._image_response(response, endpoint=endpoint)
         except requests.RequestException as exc:
@@ -9966,6 +10065,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(10, timeout),
+                proxies=proxies_for(url),
             )
             return self._image_response(response, endpoint=endpoint)
         except requests.RequestException as exc:
@@ -10079,6 +10179,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(10, timeout),
+                proxies=proxies_for(self.base_url),
             )
             if response.status_code == 401:
                 raise LemonadeAuthError("Lemonade rejected the API key (401).")
@@ -10146,6 +10247,7 @@ class LemonadeClient:
                     files={"image": (path.name, image_file, "image/png")},
                     headers=self._auth_headers(),
                     timeout=(10, timeout),
+                    proxies=proxies_for(url),
                 )
         except requests.RequestException as exc:
             raise LemonadeClientError(
@@ -10302,6 +10404,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=30,
+                proxies=proxies_for(self.base_url),
             )
         except requests.exceptions.RequestException as e:
             self.log.warning(
@@ -10651,12 +10754,20 @@ class LemonadeClient:
         first fails in seconds instead. Raises :class:`EngineBackendError` when
         no backend for the engine ends up installed.
         """
+        recipe = preinstalled_engine_recipe(model_name)
+        # A user's own server may list the model before installing the
+        # engine. Leave the setup to that server and only request a pull.
+        if recipe and not self.is_users_server():
+            self.ensure_recipe_backend(model_name, recipe)
+
+    def ensure_recipe_backend(self, model_name: str, recipe: str) -> None:
+        """Install a backend for a known recipe before an explicit download.
+
+        Lemonade can hide the model until its engine is installed. Callers
+        such as the media eval lane already know which recipe the model uses.
+        """
         from gaia.llm.model_device import recipe_unavailable_reason
 
-        mr = find_model_requirement(model_name)
-        recipe = (mr.recipe or "").lower() if mr else ""
-        if recipe not in PREINSTALLED_ENGINE_RECIPES:
-            return
         info = self.get_system_info()
         reason = recipe_unavailable_reason(recipe, info)
         if reason:
@@ -10670,20 +10781,19 @@ class LemonadeClient:
             for b in backends.values()
         ):
             return
-        name = next(
-            (
-                n
-                for n, b in sorted(backends.items())
-                if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
-            ),
-            None,
+        choices = sorted(
+            n
+            for n, b in backends.items()
+            if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
         )
-        if name is None:
+        if not choices:
             raise EngineBackendError(
                 f"{model_name} can't download: this Lemonade reports no {recipe} "
                 "backend it can install on this PC. Update Lemonade, or choose "
                 "another model."
             )
+        preferred = entry.get("default_backend")
+        name = preferred if preferred in choices else choices[0]
         spec = f"{recipe}:{name}"
         try:
             status = self.install_backend_current(
@@ -10851,6 +10961,7 @@ class LemonadeClient:
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(connect_timeout, read_timeout),
                 stream=True,
+                proxies=proxies_for(url),
             )
 
         def send_unless_stopped() -> "requests.Response":
@@ -11245,6 +11356,7 @@ class LemonadeClient:
                 json=data,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
 
             if response.status_code == 401:
@@ -11586,32 +11698,92 @@ class LemonadeClient:
 
     @contextmanager
     def _window_share(
-        self, model: str, prompt: Any, reply_tokens: int, slot: Dict[str, Any]
+        self,
+        model: str,
+        prompt: Any,
+        reply_tokens: int,
+        slot: Dict[str, Any],
+        timeout: Optional[float],
+        *,
+        refresh: bool = True,
     ):
         """Hold this request's place in the window *model*'s slots share.
 
         A side request (any ``slot["id_slot"]`` but the conversation's) waits
         here while a chat it would not fit beside is answering, in this process
-        or another; see :mod:`gaia.llm.window_share`. Does nothing for a model
-        whose slots share no window.
+        or another; see :mod:`gaia.llm.window_share`. A reload can remove a pin
+        even on separate windows. Yield the time left for a non-streaming request.
 
         Raises:
-            BrokerUnavailableError: A side request waited its limit.
+            BrokerUnavailableError: The request waited its limit.
         """
+        key = (self.base_url, _slot_key(model))
         with _LOCAL_REQUEST_LOCKS_GUARD:
-            window = _SHARED_WINDOWS.get((self.base_url, _local_model_key(model)))
-        if window is None:
-            yield
+            layout = _LLAMACPP_SLOTS.get(key)
+        pending = self._pending_slot_check == key
+        if layout is None and not pending:
+            yield timeout
             return
         from gaia.daemon import broker_client
         from gaia.llm import window_share
 
-        chat = slot.get("id_slot") == CONVERSATION_SLOT
+        pin = slot.get("id_slot")
+        chat = pin == CONVERSATION_SLOT
+        started = time.monotonic()
+        cancelled = current_cancel_check()
+        limit, _ = broker_client.current_wait_limit()
+        cap = timeout
+        if not chat and (cap is None or cap > window_share.SIDE_WAIT_LIMIT_S):
+            cap = window_share.SIDE_WAIT_LIMIT_S
+        limited = nullcontext()
+        if cap is not None and (limit is None or cap < limit):
+            limited = broker_client.lease_wait_limit(cap)
+            limit = cap
+
+        def _remaining(seconds=timeout):
+            broker_client.check_cancelled(f"'{model}' to have room")
+            if cancelled is not None and cancelled():
+                raise broker_client.LeaseWaitCancelled(
+                    f"stopped while waiting for room on '{model}'"
+                )
+            waited = time.monotonic() - started
+            if limit is not None and waited >= limit:
+                raise broker_client.BrokerUnavailableError(
+                    f"no turn on '{model}' within the {limit:g}s wait limit: "
+                    "the request was not sent.",
+                    status_code=504,
+                )
+            return None if seconds is None else seconds - waited
+
+        def _refresh():
+            left = _remaining(limit)
+            probe = PROBE_TIMEOUT
+            if left is not None:
+                probe = tuple(min(t, left) for t in probe)
+            self.health_check(timeout=probe)
+            with _LOCAL_REQUEST_LOCKS_GUARD:
+                return _LLAMACPP_SLOTS.get(key)
+
+        def _drop_missing_pin(current):
+            # llama.cpp holds a request pinned to a missing slot indefinitely.
+            if current and isinstance(pin, int) and pin >= current.count:
+                slot.pop("id_slot", None)
+
+        if refresh or layout is None:
+            # A cold load invalidates the previous flags. Read what the server
+            # actually started, also when the caller skipped its load check.
+            layout = _refresh()
+        if pending:
+            self._pending_slot_check = None
+        _drop_missing_pin(layout)
+        if layout is None or layout.window is None:
+            yield _remaining()
+            return
         place = window_share.WindowShare(
             window_share.folder_for(self.base_url, model),
             chat=chat,
             tokens=window_share.tokens_at_most(prompt) + reply_tokens,
-            window=window,
+            window=layout.window,
         )
 
         def _enter() -> bool:
@@ -11629,27 +11801,34 @@ class LemonadeClient:
                 return True
 
         def _attempt(wait: float) -> bool:
+            _remaining()
             if _enter():
                 return True
             time.sleep(min(wait, window_share.POLL_S))
             return False
 
-        limited = nullcontext()
-        if not chat:
-            limit, _ = broker_client.current_wait_limit()
-            if limit is None or limit > window_share.SIDE_WAIT_LIMIT_S:
-                limited = broker_client.lease_wait_limit(window_share.SIDE_WAIT_LIMIT_S)
         try:
             if not _enter():
+                other = "a side request" if chat else "a chat"
                 with limited:
                     _wait_in_process(
                         model,
                         _attempt,
-                        busy="it is answering a chat this request would not fit beside",
-                        reason="waiting for a chat's reply to end",
-                        cancel_label=f"'{model}' (answering a chat)",
+                        started=started,
+                        busy=f"it is answering {other} this request would not fit beside",
+                        reason=f"waiting for {other}'s reply to end",
+                        cancel_label=f"'{model}' (answering {other})",
                     )
-            yield
+                # Hold our place while rechecking a load that may have changed
+                # during the wait. A new shared window needs a new admission.
+                current = _refresh()
+                if current is None or current.window not in (None, layout.window):
+                    raise broker_client.BrokerUnavailableError(
+                        f"'{model}' changed while waiting for room. Try again.",
+                        status_code=503,
+                    )
+                _drop_missing_pin(current)
+            yield _remaining()
         finally:
             place.leave()
 
@@ -12127,6 +12306,14 @@ class LemonadeClient:
                 prompt=prompt,
                 load_retries=load_retries,
             )
+            # Defer the bounded health read to this client's next inference.
+            self._pending_slot_check = None
+            if (
+                model_name not in EMBEDDER_MODELS
+                and self._known_recipe(model_name) == "llamacpp"
+                and self.base_url.endswith(f"/api/{LEMONADE_API_VERSION}")
+            ):
+                self._pending_slot_check = (self.base_url, _slot_key(model_name))
         if model_name in EMBEDDER_MODELS:
             with _PINNED_BACKENDS_LOCK:
                 _PINNED_BACKENDS.add((self.base_url, model_name))
@@ -12670,6 +12857,11 @@ class LemonadeClient:
                 return {"status": "not_loaded", "model_name": model_name}
             raise
         _forget_parallel_capacity(self.base_url, model_name)
+        if model_name is None or self._pending_slot_check == (
+            self.base_url,
+            _slot_key(model_name),
+        ):
+            self._pending_slot_check = None
         if model_name is None or self.model == model_name:
             self.model = None
         self.log.info(f"Model unloaded successfully: {response}")
@@ -13378,10 +13570,16 @@ class LemonadeClient:
             headers = {"Content-Type": "application/json", **self._auth_headers()}
 
             if method.lower() == "get":
-                response = requests.get(url, headers=headers, timeout=timeout)
+                response = requests.get(
+                    url, headers=headers, timeout=timeout, proxies=proxies_for(url)
+                )
             elif method.lower() == "post":
                 response = requests.post(
-                    url, json=data, headers=headers, timeout=timeout
+                    url,
+                    json=data,
+                    headers=headers,
+                    timeout=timeout,
+                    proxies=proxies_for(url),
                 )
             else:
                 raise LemonadeClientError(f"Unsupported HTTP method: {method}")

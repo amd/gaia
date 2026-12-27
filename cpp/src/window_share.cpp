@@ -36,7 +36,6 @@ namespace {
 
 constexpr const char kGuardName[] = "guard.lock";
 constexpr auto kPoll = std::chrono::milliseconds(50);
-constexpr auto kGuardLimit = std::chrono::seconds(10);
 
 // Never inherited: a program the agent starts would keep the lock after this process ended.
 int openFile(const fs::path& path, bool create) {
@@ -80,15 +79,8 @@ public:
             throw std::runtime_error("Could not open " + (folder / kGuardName).u8string() + ": " +
                                      std::strerror(errno));
         }
-        const auto until = std::chrono::steady_clock::now() + kGuardLimit;
-        while (!tryLock(fd_)) {
-            if (std::chrono::steady_clock::now() >= until) {
-                closeFile(fd_);
-                throw std::runtime_error("Another GAIA process kept " + (folder / kGuardName).u8string() + " locked.");
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
     }
+    bool tryEnter() const { return tryLock(fd_); }
     ~Guard() { closeFile(fd_); }  // closing drops the lock
     Guard(const Guard&) = delete;
     Guard& operator=(const Guard&) = delete;
@@ -162,7 +154,8 @@ fs::path windowShareFolder(const std::string& baseUrl, const std::string& modelI
 }
 
 std::unique_ptr<WindowShare> WindowShare::enter(const fs::path& folder, const WindowRequest& request, int limitSec,
-                                                const std::function<bool()>& cancelled) {
+                                                const std::function<bool()>& cancelled,
+                                                std::chrono::steady_clock::time_point started) {
     static std::atomic<unsigned long long> count{0};
     fs::create_directories(folder);
     const long long tokens = std::clamp<long long>(request.tokens, 0, request.window);
@@ -175,27 +168,32 @@ std::unique_ptr<WindowShare> WindowShare::enter(const fs::path& folder, const Wi
         place.reset(new WindowShare(file, fd));
         if (!tryLock(fd)) throw std::runtime_error("Could not lock " + file.u8string());
     };
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(limitSec);
-    for (;;) {
-        {
-            const Guard guard(folder);
+    using Clock = std::chrono::steady_clock;
+    const auto until = started + std::chrono::seconds(limitSec);
+    bool waited = false;
+    // A zero limit is the non-blocking form: try exactly once.
+    while (limitSec == 0 || Clock::now() < until) {
+        if (cancelled && cancelled()) return nullptr;
+        // Competing for the folder uses the same deadline and cancellation as waiting for room.
+        if (const Guard guard(folder); guard.tryEnter()) {
             // A chat takes its place before it has room, so no new side request goes ahead of it.
             if (request.chat && !place) take();
             const Running others = look(folder, file);
             if (request.chat ? !others.anySide || tokens + others.sides <= request.window
                              : !others.chat || others.largestChat + others.sides + tokens <= request.window) {
                 if (!place) take();
+                place->waited_ = waited;
                 return place;
             }
         }
-        if (cancelled && cancelled()) return nullptr;
-        if (std::chrono::steady_clock::now() >= until) {
-            if (request.chat) return place;  // its own time is up; the server has the last word
-            throw WindowBusy("The model is still answering a chat, and this request would not fit beside it: "
-                             "waited " + std::to_string(limitSec) + " s. Try again when that reply ends.");
-        }
-        std::this_thread::sleep_for(kPoll);
+        if (limitSec == 0) break;
+        waited = true;
+        std::this_thread::sleep_until((std::min)(until, Clock::now() + kPoll));
     }
+    if (cancelled && cancelled()) return nullptr;
+    // Sending an oversized chat when its deadline expires would fail both requests.
+    throw WindowBusy("The model's shared window is still busy after " + std::to_string(limitSec) +
+                     " s. The request was not sent. Try again when the other request ends.");
 }
 
 WindowShare::~WindowShare() {

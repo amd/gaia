@@ -32,6 +32,8 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "mail_tools.h"
+
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -55,6 +57,8 @@ public:
     };
 
     struct Options {
+        /// Documents, Desktop and the like, for tests. Empty: where the system says they are.
+        std::vector<std::pair<std::string, std::filesystem::path>> userFolders;
         bool browser = true;
         bool fileTools = true;
         bool scratchpad = true;
@@ -65,7 +69,8 @@ public:
         std::shared_ptr<WebRequestSchedule> webSchedule;
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
-        std::chrono::milliseconds searchPatience = SearchPatience::kDefault;
+        // A turn the unattended check says nobody watches gets SearchPatience::kDefault instead.
+        std::chrono::milliseconds searchPatience = SearchPatience::kWatched;
         bool searchPatiencePerCall = false;  // --mcp: calls come one by one, with no turn around them
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
@@ -447,7 +452,7 @@ public:
         if (clearScratchpad_) clearScratchpad_();
         if (clearEngineering_) clearEngineering_();
         if (clearBrowser_) clearBrowser_();
-        if (clearMail_) clearMail_();
+        if (mail_.clear) mail_.clear();
         if (clearSkillPackages_) clearSkillPackages_();
     }
 
@@ -550,6 +555,8 @@ public:
     /// Whether any of calls may have changed a file: a write or edit, a shell command that
     /// writes, moves, deletes or installs, or a tool that isn't a lookup.
     static bool mayChangeFiles(const std::vector<CallSeen>& calls);
+    /// The tool records its own writes or explicitly reports missing copies.
+    static bool recordsOwnFileChanges(const std::string& tool);
     /// Possible writes by tools without dedicated undo hooks.
     std::set<std::string> untrackedFileTools() const;
 
@@ -789,6 +796,10 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    /// The prompt's line about the user's folders. Only a model known to be local is told a path that says more
+    /// than the home path does.
+    std::string describeUserFolders();
+    std::string userFolders_;  // that line as the turn began; under turnListingMu_
     std::string runInstructions() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
@@ -804,10 +815,12 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     void enforceMcpToolLimit();
+    void snapshotMissingOutputs(const std::string& folder);
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;
     std::vector<std::string> namedTaskFiles() const;
@@ -828,6 +841,10 @@ private:
         bool editBeforeLast = false;  // a later command can fail after an earlier edit succeeded
     };
     std::optional<ShellCheck> pendingShellCheck_;
+    // Explicit outputs absent before a command, and the versions it created this turn.
+    std::optional<std::vector<std::filesystem::path>> requestedDestinations_;
+    std::set<std::filesystem::path> pendingMissingOutputs_;
+    std::map<std::filesystem::path, std::filesystem::file_time_type> createdOutputs_;
     size_t lastShellChange_ = 0;  // one-based tool call number, including changes during review
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
@@ -967,7 +984,7 @@ private:
     std::function<void()> clearScratchpad_;
     std::function<void()> clearEngineering_;
     std::function<void()> clearBrowser_;
-    std::function<void()> clearMail_;
+    MailTools mail_;
     std::function<void()> clearSkillPackages_;
     std::function<bool()> unattendedCheck_;
     std::function<bool()> fullAccessCheck_;

@@ -509,6 +509,21 @@ def test_text_and_markdown_files_are_read_as_they_are(tmp_path):
     assert document_text(str(plain)) == ("Body.", {}, False)
 
 
+def test_xlsx_dictation_keeps_a_multiline_cell_with_its_total(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    workbook = openpyxl.Workbook()
+    workbook.active.append(["North", "Late\nPaid", 40])
+    workbook.active.append(["South", "Cash", 12])
+    path = tmp_path / "orders.xlsx"
+    workbook.save(path)
+
+    assert document_text(str(path)) == (
+        "[Sheet: Sheet]\nNorth | Late Paid | 40\nSouth | Cash | 12",
+        {"sheets": 1},
+        False,
+    )
+
+
 def test_an_unsupported_or_empty_file_is_refused_by_name(tmp_path):
     slides = tmp_path / "book.epub"
     slides.write_bytes(b"PK")

@@ -75,11 +75,11 @@ struct GAIA_API LemonadeHealth {
 /// How many requests a loaded model serves at once.
 struct GAIA_API ModelCapacity {
     int slots = 0;        // llama.cpp slots; 0 when the server did not say
-    bool slotsStated = false;  // its launch flags name the count
     int contextSize = 0;  // the window the model was loaded with; 0 when not reported
     bool sharedWindow = false;  // --kv-unified: every slot draws on the one window
     std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
     std::string unknown;  // why slots is 0 (empty when it is known)
+    bool slotsStated = false;  // its launch flags name the count
 };
 
 // ---- Composite status ----
@@ -146,8 +146,7 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
     size_t limit;  // the cap that was passed
 };
 
-/// A side request (a check, title, summary or helper) gave up waiting for a chat's reply: the
-/// two would not fit in the window they share. The request was never sent.
+/// A chat or side request timed out waiting for room in a shared window. It was never sent.
 class GAIA_API WindowBusy : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -223,7 +222,7 @@ public:
 
     /// The llama.cpp slot a chat's turns are pinned to (`id_slot`), so title, memory and summary
     /// calls on kSideSlot never overwrite its prompt cache: kConversationSlot for a llama.cpp model
-    /// Lemonade loaded with more than one slot, else -1 (send none). Read once per model.
+    /// Lemonade loaded with more than one slot, else -1 (send none). A reload can add slots.
     int conversationSlot(const std::string& modelId);
 
     /// kSideSlot when modelId's turns are pinned and /health says it is loaded with more than one
@@ -483,9 +482,13 @@ private:
                            std::function<bool(const char*, size_t)> receiver,
                            int timeoutSec);
 
+    /// Current slot settings for a model on Lemonade. Do not probe other servers.
+    ModelCapacity slotCapacity(const std::string& modelId, int timeoutSec = 10);
+    ModelCapacity readModelCapacity(const std::string& modelId, int timeoutSec);
+
     /// This request's place in a window the model's slots share: null when they share none.
     /// Every completion goes through it, so a side request never makes a chat outgrow the window.
-    /// @throws WindowBusy when a side request waited its limit, or timeoutSec if that is shorter
+    /// @throws WindowBusy on timeoutSec, or the shorter side request limit
     std::unique_ptr<detail::WindowShare> shareWindow(json& body, int timeoutSec);
     /// Remember what the server counted for a chat's prompt, so its next one is sized by what was added.
     void notePromptTokens(const json& body, long long promptTokens);
@@ -505,8 +508,6 @@ private:
     std::string countedModel_;     // the model that counted countedPrompt_, a chat's last prompt,
     std::string countedPrompt_;    // as countedTokens_ tokens
     long long countedTokens_ = 0;
-    std::string slotModel_;
-    int slotForModel_ = -1;
     int unloadSettleTimeoutMs_ = 120000;
     int unloadSettlePollMs_ = 200;
     bool debug_ = false;

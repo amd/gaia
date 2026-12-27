@@ -373,7 +373,8 @@ void LemonadeClient::setBaseUrl(const std::string& url) {
         loadedRecipe_.clear();
         recipeModel_.clear();
         exactHistoryModel_.clear();
-        slotModel_.clear();
+        countedModel_.clear();
+        countedPrompt_.clear();
         baseUrl_ = normalized;
     }
     http_.setBaseUrl(baseUrl_);
@@ -608,6 +609,10 @@ json LemonadeClient::serverProps() {
 }
 
 ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
+    return readModelCapacity(modelId, 10);
+}
+
+ModelCapacity LemonadeClient::readModelCapacity(const std::string& modelId, int timeoutSec) {
     ModelCapacity cap;
     const bool lemonade = baseUrl_.size() >= 7 && baseUrl_.substr(baseUrl_.size() - 7) == "/api/v1";
     try {
@@ -615,12 +620,12 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
             // A bare llama.cpp server answers /props beside /v1.
             std::string root = baseUrl_;
             if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
-            const json props = parseBoundedJson(http_.get(root + "/props", {}, 10, 10).body);
+            const json props = parseBoundedJson(http_.get(root + "/props", {}, timeoutSec, timeoutSec).body);
             cap.slots = props.value("total_slots", 0);
             if (cap.slots <= 0) cap.unknown = redactUrlCredentials(root) + "/props names no total_slots";
             return cap;
         }
-        const json health = parseBoundedJson(httpGet("/health", 10));
+        const json health = parseBoundedJson(httpGet("/health", timeoutSec));
         const json* entry = loadedModel(health, modelId);
         if (!entry) {
             cap.unknown = modelId + " is not among the models " + displayUrl() + "/health reports loaded";
@@ -657,24 +662,19 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
     return cap;
 }
 
+ModelCapacity LemonadeClient::slotCapacity(const std::string& modelId, int timeoutSec) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return {};
+    // A reload under the same name can add or remove a slot or shrink the shared window.
+    return readModelCapacity(modelId, (std::min)(10, timeoutSec));
+}
+
 int LemonadeClient::conversationSlot(const std::string& modelId) {
-    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return -1;
-    if (slotModel_ == modelId) return slotForModel_;
-    const ModelCapacity cap = modelCapacity(modelId);
-    // The server did not say: ask again next turn rather than leave the whole chat unpinned.
-    if (cap.recipe.empty()) return -1;
-    slotModel_ = modelId;
-    slotForModel_ = cap.recipe == "llamacpp" && cap.slots > 1 ? kConversationSlot : -1;
-    return slotForModel_;
+    const ModelCapacity cap = slotCapacity(modelId);
+    return cap.recipe == "llamacpp" && cap.slots > kSideSlot ? kConversationSlot : -1;
 }
 
 int LemonadeClient::sideSlot(const std::string& modelId) {
-    if (conversationSlot(modelId) != kConversationSlot) return -1;
-    // Read fresh: llama.cpp holds a request pinned to a slot it lacks forever, and a reload can drop it.
-    const ModelCapacity cap = modelCapacity(modelId);
-    if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
-    slotModel_.clear();
-    return -1;
+    return conversationSlot(modelId) == kConversationSlot ? kSideSlot : -1;
 }
 
 bool LemonadeClient::needsExactHistory(const std::string& modelId) {
@@ -690,8 +690,7 @@ bool LemonadeClient::needsExactHistory(const std::string& modelId) {
 }
 
 bool LemonadeClient::hasOneSlot(const std::string& modelId) {
-    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
-    const ModelCapacity cap = modelCapacity(modelId);
+    const ModelCapacity cap = slotCapacity(modelId);
     return cap.recipe == "llamacpp" && cap.slotsStated && cap.slots == 1;
 }
 
@@ -1251,25 +1250,39 @@ long long replyLimit(const json& body, int window) {
 } // namespace
 
 std::unique_ptr<detail::WindowShare> LemonadeClient::shareWindow(json& body, int timeoutSec) {
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
     const std::string model = body.value("model", model_);
-    if (conversationSlot(model) != kConversationSlot) return nullptr;
-    // Read fresh: another program can reload the model with other flags or a smaller window.
-    const ModelCapacity cap = modelCapacity(model);
+    const bool chat = body.value("id_slot", -1) == kConversationSlot;
+    const int limit = chat ? timeoutSec : (std::min)(timeoutSec, detail::kSideWaitLimitSec);
+    const auto checkSlots = [&] {
+        const auto until = started + std::chrono::seconds(limit);
+        const auto left = std::chrono::ceil<std::chrono::seconds>(until - Clock::now()).count();
+        if (left <= 0) throw WindowBusy("The model wait timed out. The request was not sent.");
+        const ModelCapacity slots = slotCapacity(model, static_cast<int>(left));
+        if (abortCheck_ && abortCheck_()) throw std::runtime_error("The request was cancelled while checking slots.");
+        if (Clock::now() >= until) throw WindowBusy("The model did not report its slots in time. The request was not sent.");
+        // A reload can remove a pin even without a shared window. llama.cpp waits forever for a missing slot.
+        if (slots.recipe == "llamacpp" && slots.slots > 0 && body.value("id_slot", -1) >= slots.slots) {
+            body.erase("id_slot");
+        }
+        return slots;
+    };
+    const ModelCapacity cap = checkSlots();
     if (cap.recipe != "llamacpp" || !cap.sharedWindow || cap.slots < 2 || cap.contextSize <= 0) return nullptr;
 
     detail::WindowRequest request;
     request.window = cap.contextSize;
-    request.chat = body.value("id_slot", -1) == kConversationSlot;
+    request.chat = chat;
     const std::string prompt = promptText(body);
     const bool grew = request.chat && countedModel_ == model && !countedPrompt_.empty() &&
                       prompt.compare(0, countedPrompt_.size(), countedPrompt_) == 0;
     request.tokens = replyLimit(body, cap.contextSize) +
                      (grew ? countedTokens_ + detail::tokensAtMost(prompt.substr(countedPrompt_.size()))
                            : detail::tokensAtMost(prompt));
-    const int limit = request.chat ? timeoutSec : (std::min)(timeoutSec, detail::kSideWaitLimitSec);
     std::unique_ptr<detail::WindowShare> place;
     try {
-        place = detail::WindowShare::enter(detail::windowShareFolder(baseUrl_, model), request, limit, abortCheck_);
+        place = detail::WindowShare::enter(detail::windowShareFolder(baseUrl_, model), request, limit, abortCheck_, started);
     } catch (const WindowBusy&) {
         throw;
     } catch (const std::exception& e) {
@@ -1279,7 +1292,15 @@ std::unique_ptr<detail::WindowShare> LemonadeClient::shareWindow(json& body, int
         if (!request.chat) body["id_slot"] = kConversationSlot;
         return nullptr;
     }
-    if (!place) throw std::runtime_error("The request was cancelled while it waited for a chat's reply to end.");
+    if (!place) throw std::runtime_error("The request was cancelled while waiting for room in the shared window.");
+    if (place->waited()) {
+        // Keep our place while checking a reload that may have happened during the wait.
+        const ModelCapacity current = checkSlots();
+        if (current.recipe != "llamacpp" || current.slots < 1 ||
+            (current.sharedWindow && current.slots > 1 && current.contextSize != cap.contextSize)) {
+            throw WindowBusy("The model changed while waiting for room. The request was not sent. Try again.");
+        }
+    }
     return place;
 }
 
@@ -1297,8 +1318,9 @@ std::string LemonadeClient::chatCompletions(const json& requestBody, int timeout
     timeoutSec = effectiveTimeout(timeoutSec);
     const auto place = shareWindow(body, timeoutSec);
     // The wait is part of the time the caller gave.
-    timeoutSec = (std::max)(1, timeoutSec - static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
-                                                std::chrono::steady_clock::now() - asked).count()));
+    timeoutSec -= static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
+                                      std::chrono::steady_clock::now() - asked).count());
+    if (timeoutSec <= 0) throw WindowBusy("The model wait timed out. The request was not sent.");
     // Text from a tool or a file may hold invalid UTF-8, which a strict dump throws on.
     // The read timeout restarts with every byte, so the whole reply gets the limit too.
     HttpReplyLimits limits;

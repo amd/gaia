@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -36,11 +37,13 @@ struct WindowRequest {
 class GAIA_API WindowShare {
 public:
     /// Take a place under `folder`, waiting for room. Null when `cancelled` turned true.
-    /// @throws WindowBusy when a side request has waited `limitSec`
+    /// @throws WindowBusy when the request has waited `limitSec`
     /// @throws std::runtime_error when the folder can't be used
     static std::unique_ptr<WindowShare> enter(const std::filesystem::path& folder, const WindowRequest& request,
-                                              int limitSec, const std::function<bool()>& cancelled = {});
+                                              int limitSec, const std::function<bool()>& cancelled = {},
+                                              std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now());
     ~WindowShare();
+    bool waited() const { return waited_; }
     WindowShare(const WindowShare&) = delete;
     WindowShare& operator=(const WindowShare&) = delete;
 
@@ -48,6 +51,7 @@ private:
     WindowShare(std::filesystem::path file, int fd) : file_(std::move(file)), fd_(fd) {}
     std::filesystem::path file_;
     int fd_;
+    bool waited_ = false;
 };
 
 /// `<gaia home>/run/window/<port>-<model>`: requests for one model on one server share it.

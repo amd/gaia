@@ -362,6 +362,14 @@ jobs:
             node --test tests/electron/pane-screenshot-electron.test.mjs
           fi
 
+      - name: GAIA never sends one order twice
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/pane-press-once-electron.test.mjs
+          else
+            node --test tests/electron/pane-press-once-electron.test.mjs
+          fi
+
   # Only Windows stops drawing a window that another window covers.
   test-covered-window:
     name: Clicks land behind another window (windows)
