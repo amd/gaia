@@ -311,10 +311,15 @@ def _derive_summary(
         return data["summary"]
     if isinstance(data, dict) and data:
         words = _summarize_tool_result(data)
-        if words not in ("Done", "success", "ok"):
+        generic = ("", "Done", "success", "ok")
+        line = preview.strip()
+        # The number of visible matches alone omits private matches.
+        if tool == "recall" and data.get("sensitive_withheld") and line not in generic:
+            return line
+        if words not in generic:
             return words
-        if preview.strip():
-            return preview.strip()
+        if line not in generic:
+            return line
     return f"Ran {_tool_label(tool, profile).lower()}"
 
 
@@ -850,7 +855,9 @@ def _dispatch_one(
             ran_tool = sent_tool
             tool, _ = as_flagship_call(sent_tool, None)
         data = normalize_native_result(event.get("data"))
-        preview = str(event.get("preview") or "")
+        preview = event.get("preview")
+        if not isinstance(preview, str):
+            preview = ""
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
         if was_sensitive:

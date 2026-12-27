@@ -107,12 +107,33 @@ def test_a_result_of_bare_fields_shows_the_agents_own_line(tool):
     reply = {"name": "data-explore", "instructions": "# Data Explore"}
     for data in (reply, {"status": "success", **reply}):
         event = {"type": "tool_result", "run_id": "r1", "tool": tool, "data": data}
-        for preview, shown in (("Loaded the skill", "Loaded the skill"), ("", "Ran ")):
+        for preview, shown in (
+            ("Loaded the skill", "Loaded the skill"),
+            ("", "Ran "),
+            (" Done ", "Ran "),
+            ("success", "Ran "),
+        ):
             handler = _relay({**event, "preview": preview})
             [result] = [e for e in handler.events if e["type"] == "tool_result"]
             assert result["summary"].startswith(shown)
             assert "Data Explore" not in result["summary"]
             assert "instructions" not in result["summary"]
+
+
+def test_recall_does_not_hide_the_withheld_count_behind_the_visible_count():
+    event = {
+        "type": "tool_result",
+        "run_id": "r1",
+        "tool": "recall",
+        "data": {
+            "status": "success",
+            "memories": [{"id": "9f"}],
+            "sensitive_withheld": 2,
+        },
+        "preview": "1 memory, 2 private memories not shown",
+    }
+    result = _relay(event).events[-1]
+    assert result["summary"] == event["preview"]
 
 
 def test_a_private_memorys_result_line_is_never_relayed():

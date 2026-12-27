@@ -43,7 +43,7 @@ std::string leafOf(const std::string& path) {
 
 // What a finished call did, when its result is counts and flags and not text.
 std::string outcomeOf(const std::string& tool, const json& r) {
-    if (r.contains("error")) return "";
+    if (r.contains("error") || argOf(r, "status") == "error") return "";
     const std::string name = r.contains("path") && r["path"].is_string() ? leafOf(r["path"].get<std::string>()) : "the file";
     const auto number = [&r](const char* key) { return r.contains(key) && r[key].is_number_integer(); };
     if (tool == "file_edit" && number("replacements")) {
@@ -85,6 +85,14 @@ std::string outcomeOf(const std::string& tool, const json& r) {
         const bool skills = tool == "search_skill_hub";
         if (n == 0) return skills ? "No skills found" : "No results found";
         return "Found " + (skills ? counted(n, "skill", "skills") : counted(n, "result", "results"));
+    }
+    if (tool == "insert_data" && number("inserted")) {
+        return "Added " + counted(r["inserted"].get<long long>(), "row", "rows");
+    }
+    if (tool == "recall" && number("sensitive_withheld") && r["sensitive_withheld"] > 0) {
+        const long long n = listed("memories");
+        const auto held = counted(r["sensitive_withheld"].get<long long>(), "private memory", "private memories");
+        return (n == 0 ? "" : counted(n, "memory", "memories") + ", ") + held + " not shown";
     }
     if (tool == "search_tools") {
         const long long tools = listed("tools"), skills = listed("skills");
@@ -535,6 +543,7 @@ std::string toolResultPreview(const std::string& tool, const json& result) {
             }
         }
         // Never the fields themselves: they can hold a skill's text or anything else meant for the model.
+        if (argOf(result, "status") == "error" || result.contains("error")) return "Failed";
         const std::string count = countLine(result);
         return count.empty() ? "Done" : count;
     }

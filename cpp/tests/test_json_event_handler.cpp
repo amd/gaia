@@ -822,6 +822,12 @@ TEST(JsonEventStdio, AResultOfFieldsIsShownInWordsNeverAsItsFields) {
               "1 memory");
     EXPECT_EQ(toolResultPreview("recall", {{"status", "success"}, {"memories", json::array()}, {"count", 0}}),
               "No memories");
+    EXPECT_EQ(toolResultPreview("recall", {{"memories", json::array()}, {"sensitive_withheld", 1}}),
+              "1 private memory not shown");
+    EXPECT_EQ(toolResultPreview("recall", {{"memories", json::array({{{"id", "9f"}}})}, {"sensitive_withheld", 2}}),
+              "1 memory, 2 private memories not shown");
+    EXPECT_EQ(toolResultPreview("insert_data", {{"inserted", 3}, {"total_rows", 12}}), "Added 3 rows");
+    EXPECT_EQ(toolResultPreview("some_new_tool", {{"status", "error"}, {"error", json::object()}}), "Failed");
     EXPECT_EQ(toolResultPreview("create_automation", {{"status", "success"}, {"id", "9f"}, {"message", "I'll remind you."}}),
               "I'll remind you.");
 }

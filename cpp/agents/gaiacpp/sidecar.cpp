@@ -27,6 +27,7 @@
 
 #include <httplib.h>
 
+#include <gaia/approval_text.h>
 #include <gaia/automation_store.h>
 #include <gaia/console.h>
 #include <gaia/context_load.h>
@@ -292,22 +293,27 @@ public:
     void printToolUsage(const std::string& toolName) override {
         std::lock_guard<std::mutex> lock(mu_);
         first_.reset();  // a tool wait is not decoding time
-        tool_ = toolName;
+        tool_ = ranTool_ = toolName;
         if (toolName != kPlanTool) ++tools_;
     }
     void printToolComplete() override {}
     void prettyPrintJson(const json& data, const std::string& title) override {
-        std::string tool;
+        std::string tool, ranTool;
         {
             std::lock_guard<std::mutex> lock(mu_);
             tool = tool_;
+            if (title == "Tool Args" && tool == "call_tool" && data.contains("name") && data["name"].is_string()) {
+                ranTool_ = data["name"].get<std::string>();
+            }
+            ranTool = ranTool_;
         }
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
             emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},
+                  {"preview", toolResultPreview(ranTool, data)}});
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -404,7 +410,7 @@ private:
     static constexpr const char* kPlanTool = "update_plan";
     std::mutex mu_;
     std::shared_ptr<Run> run_;
-    std::string tool_;
+    std::string tool_, ranTool_;
     bool reasoning_ = false;
     int tools_ = 0;
 };
