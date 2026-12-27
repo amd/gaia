@@ -258,6 +258,10 @@ describe("leaving a page that doesn't let go", () => {
     expect(await leave(Promise.resolve(0))).toEqual({ ended: 0, loads: 1 });
   });
 
+  test("pressing Stop keeps the page", async () => {
+    expect(await leave(silent, (host) => host.history(host.activeTabId, "stop"))).toEqual({ ended: 0, loads: 1 });
+  });
+
   test("a page held up by its own box or by the debugger is left alone", async () => {
     expect(await leave(silent, (_host, wc) => wc.emit("will-prevent-unload", { preventDefault: jest.fn() }))).toEqual({ ended: 0, loads: 1 });
     expect(await leave(silent, (_host, wc) => { wc._devTools = true; })).toEqual({ ended: 0, loads: 1 });

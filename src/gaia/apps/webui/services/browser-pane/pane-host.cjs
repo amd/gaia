@@ -866,8 +866,10 @@ class PaneHost {
       wc.once("did-navigate", onAnswer);
       loading.then(onAnswer, onAnswer);
     });
-    // A box, or a debugger the user opened, holds a page up without freezing it.
-    const held = () => wc.isDestroyed() || wc.isCrashed() || tab.state.dialog !== null || wc.isDevToolsOpened();
+    const check = {};
+    tab.leaveCheck = check;
+    // After Stop, or behind a box or the user's debugger, the page may still be wanted.
+    const held = () => tab.leaveCheck !== check || wc.isDestroyed() || wc.isCrashed() || tab.state.dialog !== null || wc.isDevToolsOpened();
     try {
       if ((await within(answered, LEAVE_CHECK_MS)) || held()) return await loading;
       wc.mainFrame.executeJavaScript("0", false).then(onAnswer, onAnswer);
@@ -896,8 +898,10 @@ class PaneHost {
     if (action === "back") wc.navigationHistory.goBack();
     else if (action === "forward") wc.navigationHistory.goForward();
     else if (action === "reload") wc.reload();
-    else if (action === "stop") wc.stop();
-    else throw new Error(`Unknown history action "${action}"; use back, forward, reload or stop.`);
+    else if (action === "stop") {
+      tab.leaveCheck = null;
+      wc.stop();
+    } else throw new Error(`Unknown history action "${action}"; use back, forward, reload or stop.`);
   }
 
   /** Repeat a history step that "leave this page?" stopped, and wait for its load. */
