@@ -9,6 +9,7 @@
 #include "long_option.h"
 #include "path_utils.h"
 #include "sha256.h"
+#include "shell_lexer.h"
 #include "shell_words.h"
 #include "text_util.h"
 
@@ -25,6 +26,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <utility>
 #include <map>
 #include <mutex>
 #include <random>
@@ -207,15 +209,8 @@ std::string cmdDrivePlace(const std::string& word, const std::string& cwd) {
 }
 #endif
 
-// One argument as cmd.exe reads it: its text without the quotes, and where each character sits in the line.
-struct CmdWord {
-    std::string text;
-    std::vector<size_t> at;
-    std::vector<bool> quoted;
-    std::string program;  // of its command, lowercased, without a leading @
-    size_t index = 0;     // 0 for the program itself
-    bool cdPath = false;  // everything a cd or chdir names
-};
+using detail::shell::bashWords;
+using detail::shell::CmdWord;
 
 bool isCmdCd(const std::string& program) { return program == "cd" || program == "chdir"; }
 
@@ -1060,6 +1055,32 @@ void Workspace::addRoot(const std::string& path) {
     }
 }
 
+bool Workspace::leadsToItself(const std::string& place) {
+    const std::string now = normalized(fs::u8path(place));
+    return !now.empty() && now == spelled(fs::u8path(place));
+}
+
+bool Workspace::openPlace(const std::string& place) {
+    if (!leadsToItself(place)) return false;
+    const std::vector<std::string> kept = withinCeiling(spelled(fs::u8path(place)));
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& root : kept) {
+        if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back(root);
+    }
+    return true;
+}
+
+std::shared_ptr<Workspace> Workspace::view() const {
+    auto copy = std::make_shared<Workspace>(std::vector<std::string>{"."});
+    std::lock_guard<std::mutex> lock(mu_);
+    copy->ceiling_ = ceiling_;
+    copy->roots_ = roots_;
+    copy->readOnly_ = readOnly_;
+    copy->readOnlyRoots_ = readOnlyRoots_;
+    copy->remedy_ = remedy_;
+    return copy;
+}
+
 void Workspace::setRemedy(std::string remedy) {
     std::lock_guard<std::mutex> lock(mu_);
     remedy_ = std::move(remedy);
@@ -1070,19 +1091,15 @@ void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provi
     readOnly_ = std::move(provider);
 }
 
+std::shared_ptr<const Workspace> Workspace::with(const std::vector<std::string>& places) const {
+    auto open = view();
+    for (const auto& place : places) open->openPlace(place);
+    return open;
+}
+
 std::shared_ptr<const Workspace> Workspace::forReading() const {
-    std::vector<std::string> roots;
-    std::function<std::vector<std::string>()> provider;
-    std::string remedy;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        roots = roots_;
-        provider = readOnly_;
-        remedy = remedy_;
-    }
-    // The constructor holds every root to GAIA_ALLOWED_PATHS again.
-    auto view = std::make_shared<Workspace>(std::move(roots));
-    view->setRemedy(std::move(remedy));
+    const auto view = this->view();
+    const std::function<std::vector<std::string>()> provider = std::exchange(view->readOnly_, nullptr);
     if (!provider) return view;
     for (const auto& extra : provider()) {
         if (extra.empty()) continue;
@@ -1208,9 +1225,6 @@ bool looksLikeCmdSwitch(const std::string& token) {
     static const std::regex switchRe(R"(/-?[A-Za-z?](?::[^/\\]*)?)");
     return token.size() <= 64 && std::regex_match(token, switchRe);
 }
-
-// No network-share host holds these, so a "host" that does is a regex (`\\S+`, `/\d{3}`).
-const char* const kRegexSyntax = "+*{}()[]|^$";
 
 // The /g or //g closing a lone s command of sed; anything it can't prove from the text stays a path.
 bool closesPlainSedSubstitution(const std::string& command, size_t at, const std::string& token) {
@@ -1340,36 +1354,27 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     // std::regex recurses once per character, and a 60,000-character word overflows the stack.
     std::vector<std::pair<size_t, std::string>> pathWords;
     std::set<size_t> cmdRelativeAt;
-    const std::vector<CmdWord> cmdLine = posixShell ? std::vector<CmdWord>{} : cmdWords(command);
-    // A path word starting at `k` of `text`, whose character before it is `before` (0 at its start).
+    const std::vector<CmdWord> cmdLine = posixShell ? bashWords(command) : cmdWords(command);
+    // A cmd.exe path word starting at `k` of `text`, whose character before it is `before` (0 at its start).
     const auto pathStart = [&](const std::string& text, size_t k, char before, bool& cmdRelative) {
         const char c = text[k];
         const char next = k + 1 < text.size() ? text[k + 1] : '\0';
         const char third = k + 2 < text.size() ? text[k + 2] : '\0';
-        const bool starts = c == '/' || (c == '~' && next == '/') ||
-                            (std::isalpha(static_cast<unsigned char>(c)) && next == ':' &&
-                             (third == '\\' || third == '/'));
-        // cmd.exe: \x on the current drive's root, D:x in drive D's current folder.
+        const bool drive = std::isalpha(static_cast<unsigned char>(c)) && next == ':';
+        const bool starts = c == '/' || (c == '~' && next == '/') || (drive && (third == '\\' || third == '/'));
+        // \x on the current drive's root (/x too, not Git Bash's drive), D:x in drive D's current folder.
         cmdRelative = false;
 #ifdef _WIN32
-        cmdRelative = !posixShell && !starts && before != ':' &&
-                      ((c == '\\' && next != '\\') || (std::isalpha(static_cast<unsigned char>(c)) && next == ':'));
-        // ...and /x is \x there, not Git Bash's spelling of a drive.
-        if (!posixShell && c == '/' && next != '/') cmdRelative = true;
+        cmdRelative = (!starts && before != ':' && ((c == '\\' && next != '\\') || drive)) || (c == '/' && next != '/');
 #else
         (void)before;
 #endif
         return starts || cmdRelative;
     };
     if (posixShell) {
-        for (size_t i = 0; i < command.size(); ++i) {
-            static const std::string kBefore = " \t\n\v\f\r'\"=(:,`", kEnds = " \t\n\v\f\r'\"`;|&()<>,";
-            if (i > 0 && kBefore.find(command[i - 1]) == std::string::npos) continue;
-            bool cmdRelative = false;
-            if (!pathStart(command, i, i > 0 ? command[i - 1] : '\0', cmdRelative)) continue;
-            const size_t end = (std::min)(command.find_first_of(kEnds, i), command.size());
-            pathWords.emplace_back(i, command.substr(i, end - i));
-            i = end;  // the character that ended this word may open the next
+        for (const auto& p : detail::shell::pathsNamed(command, cmdLine)) {
+            if (p.unread && !looksLikePattern(p.path)) return refused(outsideRefusal(p.path.substr(0, 80) + "...", "That path is too long to check."));
+            pathWords.emplace_back(p.at, p.path);
         }
     } else {
         // cmd.exe's own words, quotes taken out; within one, a path may also start after = : , ; and the like.
@@ -1397,59 +1402,45 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     static const std::set<std::string> fsCommands = {
         "find", "ls", "du", "cd", "rm", "cp", "mv", "tar", "chmod", "chown", "grep", "cat", "head", "tail",
         "rg", "fd", "locate", "tree", "stat", "rsync", "zip", "7z", "dir", "type", "del", "Get-ChildItem"};
-    // The program of the command segment a word at `at` belongs to.
-    const auto programBefore = [&command](size_t at) {
-        const size_t segStart = command.find_last_of(";|&\n(", at);
-        std::istringstream seg(command.substr(segStart == std::string::npos ? 0 : segStart + 1,
-                                              at - (segStart == std::string::npos ? 0 : segStart + 1)));
-        std::string w, program;
-        while (seg >> w) {
-            if (program.empty() && w.find('=') == std::string::npos && w != "sudo") program = w;
-        }
-        return fs::u8path(program).filename().u8string();
-    };
-    // The words after the program in the command segment a word at `at` belongs to.
-    const auto argsAround = [&command](size_t at) {
+    // The words of the command segment `at` is in, its program first, as far as `end` or `most` words.
+    const auto segmentWords = [&command](size_t at, size_t end, size_t most = std::string::npos) {
         const size_t segStart = command.find_last_of(";|&\n(", at);
         const size_t from = segStart == std::string::npos ? 0 : segStart + 1;
-        const size_t segEnd = command.find_first_of(";|&\n)", at);
-        std::istringstream seg(command.substr(from, segEnd == std::string::npos ? std::string::npos : segEnd - from));
-        std::vector<std::string> args;
-        std::string w;
-        bool sawProgram = false;
-        while (seg >> w) {
-            if (sawProgram) args.push_back(w);
-            else sawProgram = w.find('=') == std::string::npos && w != "sudo";
+        std::istringstream seg(command.substr(from, end - (std::min)(from, end)));
+        std::vector<std::string> words;
+        for (std::string w; words.size() < most && seg >> w;) {
+            if (!words.empty() || (w.find('=') == std::string::npos && w != "sudo")) words.push_back(w);
         }
-        return args;
+        return words;
+    };
+    const auto programBefore = [&](size_t at) {
+        const auto words = segmentWords(at, at, 1);
+        return words.empty() ? std::string() : fs::u8path(words[0]).filename().u8string();
+    };
+    const auto argsAround = [&](size_t at) {
+        auto words = segmentWords(at, (std::min)(command.find_first_of(";|&\n)", at), command.size()));
+        if (!words.empty()) words.erase(words.begin());
+        return words;
     };
     // The word at `at` is what grep or rg searches for, not where: their first plain argument,
     // unless an option before it (-e, -f) already gave the pattern.
     const auto isSearchPattern = [&](size_t at) {
         const std::string program = programBefore(at);
         if (program != "grep" && program != "rg") return false;
-        const size_t segStart = command.find_last_of(";|&\n(", at);
-        const size_t from = segStart == std::string::npos ? 0 : segStart + 1;
-        std::istringstream seg(command.substr(from, at - from));
-        std::string w;
-        bool sawProgram = false;
-        while (seg >> w) {
-            if (!sawProgram) {
-                sawProgram = fs::u8path(w).filename().u8string() == program;
-                continue;
-            }
-            if (w == "'" || w == "\"") continue;  // the quote this word opens with
-            if (w[0] != '-') return false;  // an earlier plain argument was the pattern
-            if (detail::mayBeLongOption(w, "--regexp") || detail::mayBeLongOption(w, "--file")) return false;
-            if (w.rfind("--", 0) != 0 && w.find_first_of("ef") != std::string::npos) return false;
-        }
-        return sawProgram;
+        const auto words = segmentWords(at, at);
+        return std::all_of(words.begin() + 1, words.end(), [](const std::string& w) {
+            if (w == "'" || w == "\"") return true;  // the quote this word opens with
+            // An earlier plain argument was the pattern.
+            return w[0] == '-' && !detail::mayBeLongOption(w, "--regexp") && !detail::mayBeLongOption(w, "--file") &&
+                   (w.rfind("--", 0) == 0 || w.find_first_of("ef") == std::string::npos);
+        });
     };
     for (const auto& [tokenAt, tokenText] : pathWords) {
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
         // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
-        if (reportsOnlySizes(programBefore(tokenAt), argsAround(tokenAt))) continue;
+        const std::string sizer = programBefore(tokenAt);
+        if ((sizer == "du" || sizer == "df") && reportsOnlySizes(sizer, argsAround(tokenAt))) continue;
         if (posixShell && closesPlainSedSubstitution(command, tokenAt, token)) continue;
         if (token.rfind("//", 0) == 0) {
             // After a colon it is the tail of a URL (https://…).
@@ -1478,15 +1469,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             if (share) return refused(refusal(token));
             token.erase(0, name - 1);
         }
-        // `(/\S+)` in inline code is a regex: Windows would read /\ as a network root, and no host is named S+.
-        if (token.size() > 2 && token[0] == '/' && token[1] == '\\') {
-            const size_t from = token.find_first_not_of("\\/");
-            const std::string host =
-                from == std::string::npos ? "" : token.substr(from, token.find_first_of("\\/", from) - from);
-            if (host.find_first_of(kRegexSyntax) != std::string::npos) continue;
-            // sed's s/x/\n/ or s/x/\1/: a one-letter name with nothing after it is an escape.
-            if (host.size() == 1 && from + 1 == token.size()) continue;
-        }
+        if (detail::shell::isRegexText(token)) continue;
         if (token == "/") {
             // The root only as a standalone word (find / …), not a regex
             // delimiter such as awk's gsub(/ /, …).
@@ -1569,7 +1552,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         // and a one-letter name with no share after it is an escape.
         const size_t hostEnd = (std::min)(command.find_first_of("\\/", at + 2), end);
         const std::string host = command.substr(at + 2, hostEnd - at - 2);
-        const bool regexLike = host.find_first_of(kRegexSyntax) != std::string::npos;
+        const bool regexLike = host.find_first_of(detail::shell::kRegexSyntax) != std::string::npos;
         const bool shareAfter = hostEnd < command.size() && (command[hostEnd] == '\\' || command[hostEnd] == '/');
         if (regexLike || (host.size() == 1 && host != "?" && host != "." && !shareAfter)) continue;
         return refused(refusal(command.substr(at, end - at)));
@@ -1579,18 +1562,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         std::vector<std::string> cdTo;
         std::set<size_t> probeOnly;  // judged from where the shell stands, without moving it
         if (posixShell) {
-            for (size_t from = 0; from < command.size();) {
-                const size_t to = (std::min)(command.find_first_of(";|&\n()", from), command.size());
-                std::istringstream segment(command.substr(from, to - from));
-                from = to + 1;
-                std::string program, word;
-                if (!(segment >> program >> word)) continue;
-                program = detail::lowerAscii(program);
-                if (program != "cd" && program != "chdir" && program != "pushd") continue;
-                if (word.size() >= 2 && (word.front() == '"' || word.front() == '\'') && word.back() == word.front()) {
-                    word = word.substr(1, word.size() - 2);
-                }
-                cdTo.push_back(word);
+            for (const CmdWord& w : cmdLine) {
+                if (w.index == 1 && (isCmdCd(w.program) || w.program == "pushd")) cdTo.push_back(w.text);
             }
         } else {
             for (const CmdWord& w : cmdLine) {
@@ -1626,34 +1599,26 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     }
     // A relative name that exists here but resolves elsewhere is a link out of the folder.
     std::vector<std::string> names;
-    if (posixShell) {
-        static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,";
-        for (size_t start = command.find_first_not_of(kBreaks); start != std::string::npos;) {
-            const size_t end = command.find_first_of(kBreaks, start);
-            const std::string word = command.substr(start, end == std::string::npos ? end : end - start);
-            start = end == std::string::npos ? end : command.find_first_not_of(kBreaks, end);
-            // The program being run: a virtual environment's python is a link to the real one.
-            const size_t wordAt = end == std::string::npos ? command.size() - word.size() : end - word.size();
-            const size_t before = wordAt == 0 ? std::string::npos : command.find_last_not_of(" \t'\"", wordAt - 1);
-            if (before == std::string::npos || std::string(";|&\n").find(command[before]) != std::string::npos) {
+    std::set<std::string> seen;
+    // An argument also ends at a , ; or = (for cmd.exe, an unquoted one).
+    const std::string kBreaks = posixShell ? "'\"`;|&()<>=," : "'`;=,()";
+    // Where the program being run may start: a virtual environment's python is a link to the real one.
+    std::vector<bool> runs(command.size() + 1, true);
+    for (size_t i = 0; i < command.size(); ++i) {
+        const bool blank = std::string_view(" \t'\"").find(command[i]) != std::string_view::npos;
+        runs[i + 1] = blank ? runs[i] : std::string_view(";|&\n").find(command[i]) != std::string_view::npos;
+    }
+    for (const CmdWord& w : cmdLine) {
+        if (posixShell ? runs[w.at[0]] : w.index == 0) continue;
+        std::string piece;
+        for (size_t k = 0; k <= w.text.size(); ++k) {
+            if (k < w.text.size() &&
+                (w.cdPath || (!posixShell && w.quoted[k]) || kBreaks.find(w.text[k]) == std::string::npos)) {
+                piece += w.text[k];
                 continue;
             }
-            names.push_back(word);
-        }
-    } else {
-        // cmd.exe's own words; an argument also ends at an unquoted , ; or =.
-        static const std::string kBreaks = "'`;=,()";
-        for (const CmdWord& w : cmdLine) {
-            if (w.index == 0) continue;
-            std::string piece;
-            for (size_t k = 0; k <= w.text.size(); ++k) {
-                if (k < w.text.size() && (w.cdPath || w.quoted[k] || kBreaks.find(w.text[k]) == std::string::npos)) {
-                    piece += w.text[k];
-                    continue;
-                }
-                names.push_back(piece);
-                piece.clear();
-            }
+            if (seen.insert(piece).second) names.push_back(piece);
+            piece.clear();
         }
     }
     std::error_code cwdError;

@@ -355,6 +355,18 @@ class SidecarProxy:
                 f"access: {exc}"
             ) from exc
 
+    def set_auto(self, session_id: str, enabled: bool) -> dict:
+        """Turn the sidecar session's own Auto mode on or off (auto_mode capability)."""
+        import requests
+
+        path = f"{self.prefix}/sessions/{session_id}/auto"
+        try:
+            return self._post(path, {"enabled": bool(enabled)})
+        except requests.exceptions.RequestException as exc:
+            raise SidecarError(
+                f"could not reach the {self.agent_id} sidecar to set Auto: {exc}"
+            ) from exc
+
     def set_workspace(self, session_id: str, folders: List[str]) -> dict:
         """Turn the sidecar session's workspace access on over *folders*, or off
         with none (workspace_folders capability or contract >= 2.35).

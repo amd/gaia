@@ -11664,6 +11664,42 @@ TEST(GaiaAgentTest, AStandaloneBrowserAsksOnlyToSignInOrAct) {
     EXPECT_EQ(asked, (std::vector<std::string>{"browser_open", "browser_open", "browser_login", "browser_click"}));
 }
 
+// The Agent UI judges a write by the place it lands, so a new tool that writes where it is told must say that place
+// on its card (putFileCard, FileCard::landsAt) and join this list.
+TEST(GaiaAgentTest, EveryGatedToolThatTakesAPathIsKnownToSayWhereItLands) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.screenshots = true;
+    o.transcribeModel = "whisper";
+    o.imageModel = "sd";
+    GaiaAgent agent(cfgFor(mock), o);
+    std::set<std::string> named;
+    for (const auto& [name, info] : agent.tools().allTools()) {
+        if (info.policy != ToolPolicy::CONFIRM) continue;
+        for (const auto& parameter : info.parameters) {
+            for (const char* word : {"path", "file", "folder", "dir", "output", "dest", "save"}) {
+                if (parameter.name.find(word) != std::string::npos) named.insert(name + "." + parameter.name);
+            }
+        }
+    }
+    // The app decides only file_write and file_edit by their path; the others go to Auto's own check or the person.
+    std::set<std::string> known = {
+        "analyze_transcript.output_path", "analyze_transcript.transcript_path", "dictate_document.file_path",
+        "dictate_document.output_path", "export_transcript.output_path", "export_transcript.transcript_path",
+        "file_edit.path", "file_write.path", "generate_image.output_path", "generate_music.save_to",
+        "generate_sound_effect.save_to", "git_diff.path", "git_log.path", "refine_transcript.output_path",
+        "refine_transcript.transcript_path", "take_screenshot.output_path", "text_to_speech.output_path",
+        "transcribe_media.file_path", "transcribe_media.output_path", "wait_for_condition.working_directory"};
+    // Speech needs a program this machine may not have.
+    for (const char* speech : {"dictate_document", "text_to_speech"}) {
+        if (agent.tools().findTool(speech)) continue;
+        for (auto it = known.begin(); it != known.end();) it = it->rfind(std::string(speech) + ".", 0) == 0 ? known.erase(it) : std::next(it);
+    }
+    EXPECT_EQ(named, known);
+}
+
 TEST(GaiaAgentTest, AnAlwaysGrantMadeOnlineDoesNotRunAnOnlineCommandOnceTheInternetIsOff) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -15017,6 +15053,69 @@ TEST(GaiaAgentTest, RefusedFolderIsRememberedForRestOfTurnAcrossFileAndShellTool
                                          json{{"pattern", "*"}, {"path", refused.path.parent_path().u8string()}});
     EXPECT_EQ(r.value("status", ""), "error") << r.dump();
     EXPECT_EQ(asks.size(), 3u);
+}
+
+TEST(GaiaAgentTest, AnUnansweredCommandCardCoversEachListedPlaceForThisTurnOnly) {
+    Workdir w, first, second, unrelated;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setPathAccessPrompt([](const std::string&) {
+        ADD_FAILURE() << "the command should ask on its own card";
+        return false;
+    });
+    GaiaAgent::FileCards cards;
+    cards.shown = [] { return true; };
+    agent.setFileCards(std::move(cards));
+    int asks = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        EXPECT_EQ(tool, "bash_execute");
+        EXPECT_EQ(agent.fileCard().places.size(), asks == 0 ? 2u : 1u);
+        ++asks;
+        return ToolConfirmResult::UNATTENDED;
+    });
+    const auto list = [&](const std::string& paths) {
+        return agent.toolRegistry().executeTool("bash_execute", {{"command", "ls " + paths}});
+    };
+    const auto quoted = [](const Workdir& dir) { return "\"" + dir.path.generic_u8string() + "\""; };
+    const auto unanswered = list(quoted(first) + " " + quoted(second));
+    ASSERT_TRUE(unanswered.value("not_executed", false)) << unanswered.dump();
+    ASSERT_EQ(asks, 1);
+    for (const auto& path : {quoted(first), quoted(second)}) {
+        const auto retry = list(path);
+        EXPECT_NE(retry.value("error", "").find("already refused this turn"), std::string::npos) << retry.dump();
+    }
+    EXPECT_EQ(asks, 1);
+    EXPECT_TRUE(list(quoted(unrelated)).value("not_executed", false));
+    EXPECT_EQ(asks, 2);
+}
+
+TEST(GaiaAgentTest, AnUnansweredOutsideWriteSuppressesThePathWithoutRecordingADenial) {
+    Workdir w, outside;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setPathAccessPrompt([](const std::string&) {
+        ADD_FAILURE() << "the write should ask on its own card";
+        return false;
+    });
+    GaiaAgent::FileCards cards;
+    cards.shown = [] { return true; };
+    agent.setFileCards(std::move(cards));
+    int asks = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        EXPECT_EQ(tool, "file_write");
+        EXPECT_TRUE(agent.fileCard().outside);
+        ++asks;
+        return ToolConfirmResult::UNATTENDED;
+    });
+    const fs::path target = outside.path / "report.txt";
+    const json args = {{"path", target.u8string()}, {"content", "first"}};
+    EXPECT_TRUE(agent.toolRegistry().executeTool("file_write", args).value("not_executed", false));
+    ASSERT_EQ(asks, 1);
+    EXPECT_FALSE(agent.toolRegistry().wasDeclined("file_write", args));
+    const auto retry = agent.toolRegistry().executeTool("file_write", {{"path", target.u8string()}, {"content", "revised"}});
+    EXPECT_NE(retry.value("error", "").find("already refused this turn"), std::string::npos) << retry.dump();
+    EXPECT_EQ(asks, 1);
+    EXPECT_FALSE(fs::exists(target));
 }
 
 TEST(GaiaAgentTest, RefusedFolderMemoryClearsOnNewTurn) {

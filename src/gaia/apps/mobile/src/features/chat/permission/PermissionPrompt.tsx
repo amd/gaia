@@ -6,10 +6,12 @@ import { AccessibilityInfo, Keyboard, useWindowDimensions, View } from 'react-na
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import Animated, { FadeInDown, FadeOut, FadeOutDown, useReducedMotion } from 'react-native-reanimated';
 
+import { withoutPlaces } from '@webui/components/riskNote';
 import { isolate, pluralKey, type Say } from '@webui/i18n/registry';
 import type { GaiaNotification } from '@webui/types/agent';
 import {
     alwaysScopeWith,
+    CHAT_ONLY_ANSWERS,
     chatOnlyScope,
     exactCommandRef,
     COMMAND_SUMMARY_TOOLS,
@@ -25,7 +27,7 @@ import {
     splitCommandSummary,
     summarize,
 } from '@webui/utils/permissionPrompts.core';
-import { calendarFacts, CALENDAR_WRITE_TOOLS } from '@webui/utils/calendarApproval.core';
+import { calendarFacts, CALENDAR_WRITE_TOOLS, visibleStrict } from '@webui/utils/calendarApproval.core';
 import { CHANGE_PREVIEW_LINES, fileChange, fileText, fileUnseen } from '@webui/utils/permissionChange.core';
 
 import { askedFiles, askedFilesText, askedFilesUnseen, askedPaths, FILES_SHOWN, type AskedFile, type AskedFiles } from '@webui/utils/permissionFiles.core';
@@ -40,7 +42,7 @@ export type PermissionChoice = 'once' | 'always' | 'always_changes' | 'deny';
 
 export interface PermissionPromptProps {
     prompt: GaiaNotification;
-    /** Earlier allows of this same call; above zero, Always becomes the suggested answer. */
+    /** Earlier allows of this same call. Opening outside places is never suggested. */
     repeats?: number;
     busy?: boolean;
     error?: string | null;
@@ -255,9 +257,10 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
     const paths = askedPaths(args);
     const chatOnly = chatOnlyScope(offeredScope(prompt));
     const detail = asked ? '' : summarize(prompt).text;
-    const riskNote = typeof args._risk_note === 'string' && !asked ? args._risk_note : '';
+    const rawNote = typeof args._risk_note === 'string' && !asked ? args._risk_note : '';
+    const riskNote = withoutPlaces(rawNote, paths);
     const outsidePath = outsideFolderPath(riskNote);
-    const folder = riskNote && typeof args.working_directory === 'string' ? args.working_directory : '';
+    const folder = rawNote && typeof args.working_directory === 'string' ? args.working_directory : '';
     const code = typeof args.code === 'string' && args.code.trim() ? args.code : '';
     const exactText =
         typeof args._exact_text === 'string'
@@ -280,15 +283,15 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
 
     return (
         <Stack gap="sm">
-            {shownDetail && riskNote ? <Collapsible text={shownDetail} /> : null}
-            {shownDetail && !riskNote ? (
+            {shownDetail && rawNote ? <Collapsible text={shownDetail} /> : null}
+            {shownDetail && !rawNote ? (
                 <View style={{ direction: 'ltr' }}>
                     <Text role="label" tone="secondary" mono dir="ltr">
                         {shownDetail}
                     </Text>
                 </View>
             ) : null}
-            {folder ? inFolder(folder) : null}
+            {folder ? inFolder(visibleStrict(folder)) : null}
             {riskNote ? (
                 <Text role="caption" tone="warning" accessibilityRole="text">
                     {outsidePath ? t('prompt.outsideFolders', { path: mark(outsidePath) }) : riskNote}
@@ -315,12 +318,15 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
                     {prompt.summary}
                 </Text>
             ) : null}
+            {paths.length && tool !== PATH_ACCESS_TOOL ? (
+                <Text role="caption" tone="secondary">{t('prompt.places')}</Text>
+            ) : null}
             {paths.length ? (
                 <FoldedList
                     items={paths}
                     row={(path) => (
                         <Text key={path} role="caption" mono dir="ltr">
-                            {path}
+                            {visibleStrict(path)}
                         </Text>
                     )}
                     testID="perm-paths"
@@ -332,7 +338,7 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
                 </Text>
             ) : null}
             {asked ? (
-                <FilesDetails asked={asked} args={args} newIn={chatOnly ? shortScope(` ${chatOnly.folder}`).trim() : undefined} />
+                <FilesDetails asked={asked} args={args} newIn={chatOnly?.folder ? shortScope(` ${chatOnly.folder}`).trim() : undefined} />
             ) : (
                 <ChangePreview args={args} />
             )}
@@ -396,7 +402,8 @@ export function PermissionPrompt({
     // Isolate the file or folder name so an LTR name can't reorder the Arabic around it.
     const scopeOf = (n: GaiaNotification) => (say: Say) => (exactCommandRef(n) ? say('prompt.always.exactCommand') : null) ?? alwaysScopeWith(n, say, (name) => `\u2068${shortScope(` ${name}`).trim()}\u2069`) ?? n.alwaysLabel ?? n.alwaysScope ?? '';
     const scopeIn = scopeOf(prompt);
-    const suggestAlways = !!scope && repeats > 0;
+    const lasting = chatOnly && CHAT_ONLY_ANSWERS[chatOnly.kind];
+    const suggestAlways = !!scope && lasting?.suggest !== false && repeats > 0;
     const allowLabel = asked ? askedFilesText(asked, t, mark).save : t(
         prompt.tool === PROJECT_TRUST_TOOL ? 'prompt.trust.allow' : prompt.tool === PATH_ACCESS_TOOL ? 'prompt.allowForChat' : 'prompt.allowOnce',
     );
@@ -416,8 +423,8 @@ export function PermissionPrompt({
             />
             {scope ? (
                 <Button
-                    label={chatOnly
-                        ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: mark(shortScope(` ${chatOnly.folder}`).trim()) })
+                    label={chatOnly && lasting
+                        ? t(lasting.label, { folder: mark(shortScope(` ${chatOnly.folder}`).trim()) })
                         : t.compose((say) => say('prompt.alwaysAllow', { scope: shortScope(scopeIn(say)) }))}
                     variant={suggestAlways ? 'primary' : 'secondary'}
                     full={!wide}

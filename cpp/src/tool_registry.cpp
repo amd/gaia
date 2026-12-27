@@ -49,8 +49,9 @@ std::string deniedActionLabel(const std::string& tool) {
 // skill preview's `_grant` and `_shown` fields.
 const std::set<std::string> kReservedArgs = {
     "_exact_text",     "_grant",              "_needs_person", "_new_files",
-    "_rerun_question", "_resolved_file_path", "_risk_note",    "_scratch_dir",
-    "_script",         "_shown",              "_site",
+    "_places",         "_rerun_question",     "_resolved_file_path",
+    "_risk_note",      "_scratch_dir",        "_script",       "_shown",
+    "_site",
 };
 
 // The reserved names in `args`, comma-separated, or "".
@@ -632,7 +633,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                                         " was declined by the user, so it did not run."},
                             {"hint", declinedHint()}};
             } else if (decision == ToolConfirmResult::UNATTENDED) {
-                // Nobody said no, so other routes stay open and nothing is remembered.
+                // No lasting denial. A host can suppress repeat questions for this turn.
                 return json{{"status", "error"},
                             {"not_executed", true},
                             {"error", "Tool '" + resolvedName +

@@ -105,7 +105,7 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 // a respawn, has to be one its parser accepts: it exits on anything else.
 func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 	accepted, refused := gaiacppFlags(t)
-	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, WorkspaceFlag, "--model", HistoryFileFlag, SessionKindFlag},
+	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, AutoFlag, WorkspaceFlag, "--model", HistoryFileFlag, SessionKindFlag},
 		nativeAgent(t).DevArgs...) {
 		if !accepted[flag] {
 			t.Errorf("the terminal UI passes %s, which %s does not accept", flag, gaiacppParser)

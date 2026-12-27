@@ -675,6 +675,13 @@ protected:
     std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt,
                               std::optional<std::chrono::steady_clock::time_point> deadline);
 
+public:
+    /// One short side question to the model in use: no tools, thinking off, temperature 0, one try,
+    /// at most `timeoutSec`. Call on the turn's thread. Throws when no reply arrives.
+    std::string askAside(const std::string& prompt, int replyTokens, int timeoutSec);
+
+protected:
+
     /// Unattended, only send work back for checking when a task file may have changed.
     virtual bool turnMayHaveChangedFiles() const;
 

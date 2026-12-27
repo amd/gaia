@@ -181,6 +181,21 @@ func TestWindowsConsolePasteWaitsForEnter(t *testing.T) {
 	}
 }
 
+// The Windows console sends a NUL (its Ctrl key) between the CR and LF of a
+// pasted line break, which hid the pair from normalizePastedText.
+func TestWindowsConsolePasteKeepsOneBreakPerLine(t *testing.T) {
+	m := newTestChat(t)
+	m.streaming = false
+	var vt tea.ConsoleVT
+	for _, msg := range vt.Decode(utf16.Encode([]rune("\x1b[200~one\r\x00\ntwo\r\x00\n\r\x00\nthree\x1b[201~")), false) {
+		updated, _ := m.Update(msg)
+		m = updated.(ChatModel)
+	}
+	if got := m.input.Value(); got != "one\ntwo\n\nthree" {
+		t.Errorf("pasted %q, want one break per line", got)
+	}
+}
+
 // Unmarked input is indistinguishable from typing or a control API submission.
 func TestAnUnbracketedPasteSendsItsFirstLine(t *testing.T) {
 	m := newTestChat(t)

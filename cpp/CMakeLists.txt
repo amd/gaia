@@ -59,6 +59,12 @@ option(GAIA_BUILD_INTEGRATION_TESTS
 
 # Performance benchmarks -- always OFF by default.
 option(GAIA_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
+option(GAIA_SANITIZE "Build with address and undefined-behaviour checks (GCC, Clang)" OFF)
+if(GAIA_SANITIZE)
+    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    add_compile_definitions(_GLIBCXX_ASSERTIONS)
+    add_link_options(-fsanitize=address,undefined)
+endif()
 
 # ---------------------------------------------------------------------------
 # Dependencies -- prefer system packages, fall back to FetchContent
@@ -333,6 +339,7 @@ add_library(gaia_core
     src/repl.cpp
     src/json_event_handler.cpp
     src/approval_text.cpp
+    src/auto_review.cpp
     src/tool_access.cpp
     src/chunking.cpp
     src/skill.cpp
@@ -350,6 +357,7 @@ add_library(gaia_core
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
+    src/shell_lexer.cpp
     src/document_index.cpp
     src/pdf_text.cpp
     src/memory_store.cpp
@@ -736,6 +744,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_stdio_server.cpp
         tests/test_secrets.cpp
         tests/test_shell_audit.cpp
+        tests/test_shell_lexer.cpp
         tests/test_windows_file_names.cpp
         tests/test_mcp_http.cpp
         tests/test_mcp_liveness.cpp
@@ -895,6 +904,11 @@ if(GAIA_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+    # The checks that read a command, alone: small enough to build with GAIA_SANITIZE.
+    add_executable(tests_shell EXCLUDE_FROM_ALL tests/test_shell_lexer.cpp tests/test_workspace.cpp)
+    target_link_libraries(tests_shell PRIVATE gaia_core GTest::gtest_main)
+    target_include_directories(tests_shell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
     # A scriptable, misbehaving MCP stdio server the transport tests drive.
     add_executable(mcp_hostile_server tests/support/mcp_hostile_server.cpp)
     target_link_libraries(mcp_hostile_server PRIVATE nlohmann_json::nlohmann_json)
@@ -921,7 +935,7 @@ if(GAIA_BUILD_TESTS)
         target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp
                        tests/test_shell_confinement_windows.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
+        target_sources(tests_mock PRIVATE tests/test_auto_review.cpp tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_acp.cpp agents/gaiacpp/acp_server.cpp)
         target_compile_definitions(tests_mock PRIVATE
             GAIACPP_BIN="$<TARGET_FILE:gaiacpp>"

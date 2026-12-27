@@ -20,7 +20,7 @@ from fastapi import APIRouter, FastAPI, Query
 from fastapi.responses import StreamingResponse
 from gaiapy import _api_models as models
 from gaiapy import caller_auth
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 AGENT_ID = "gaia"
 ARTIFACT_PATH = Path(__file__).resolve().parents[1] / "openapi.gaia.json"
@@ -32,7 +32,26 @@ OPENAPI_DESCRIPTION = (
 )
 
 
+class AutoRequest(models._Strict):
+    enabled: StrictBool
+
+
+class AutoResponse(AutoRequest):
+    session_id: str
+
+
+class AutoContext(AutoRequest):
+    user_messages: List[str] = Field(
+        description="Only the messages the person typed, in order."
+    )
+    folders: List[str] = Field(description="Folders selected for this chat.")
+
+
 class QueryRequest(models.QueryRequest):
+    auto: Optional[AutoContext] = Field(
+        default=None,
+        description="Requires session_id and capabilities.auto_mode. Omit to turn Auto off for this turn.",
+    )
     model: Optional[str] = Field(
         default=None, description="Model ID on the configured server for this turn."
     )
@@ -78,6 +97,8 @@ class QueryRequest(models.QueryRequest):
     def _per_turn_constraints(self):
         if self.vision_model and self.vision_unavailable:
             raise ValueError("send vision_model or vision_unavailable, not both")
+        if self.auto is not None and not self.session_id:
+            raise ValueError("auto needs session_id")
         if self.allowed_tools and self.session_id:
             raise ValueError("allowed_tools applies only to one-shot requests")
         return self
@@ -104,6 +125,7 @@ class Capabilities(models._Strict):
     vision_model: bool
     reasoning_effort: bool
     ctx_size: bool
+    auto_mode: bool = False
     workspace_folders: bool
     workspace_commands_ask: Optional[
         Literal["blocked", "not_installed", "unsupported_os"]
@@ -278,6 +300,12 @@ async def followup_to_query(
 )
 async def tool_decision(run_id: str, body: ToolDecisionRequest):
     """Answer a ``needs_confirmation`` while the agent is still parked on it."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/sessions/{session_id}/auto", response_model=AutoResponse)
+async def set_auto(session_id: str, body: AutoRequest):
+    """Change Auto for the session, including while the agent is answering."""
     raise RuntimeError("Schema only")
 
 

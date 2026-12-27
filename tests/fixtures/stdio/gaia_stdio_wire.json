@@ -11,6 +11,9 @@
       "cancel": { "fields": [], "sent_by_tui": true },
       "clear_history": { "fields": [], "sent_by_tui": false }
     },
+    "native_control_verbs": {
+      "auto": { "fields": ["enabled"], "sent_by_tui": true }
+    },
     "decisions": ["allow", "deny", "always", "timeout"],
     "surface_env": "GAIA_AGENT_SURFACE",
     "surfaces": ["agent_ui", "cli", "messaging", "tui"],
@@ -56,7 +59,8 @@
     "tool_result": { "fields": ["tool", "render", "data", "preview"], "not_sent_over_stdio": ["render"] },
     "needs_confirmation": {
       "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "always_label", "risk", "confirm_url", "rerun_question", "needs_person"],
-      "stdio_extension": ["full_summary"],
+      "stdio_extension": ["full_summary", "auto_reason"],
+      "native_extension": ["auto_reason_code", "auto_reason_detail"],
       "not_sent_over_stdio": ["confirm_url", "always_label"]
     },
     "needs_input": {

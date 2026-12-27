@@ -36,6 +36,7 @@ issue #2109 plan for the full rationale.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import uuid
@@ -45,6 +46,7 @@ from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
+    PLACES_ARG,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
     is_mcp_tool_name,
@@ -53,7 +55,7 @@ from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
-from gaia.ui import saved_grants
+from gaia.ui import permissions, saved_grants
 from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
@@ -558,10 +560,18 @@ def _dispatch_one(
             if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict):
                 named = event_args.get("paths")
                 opens = named if isinstance(named, list) else [event_args.get("path")]
+            context = event.get("prompt_context")
+            places = context.get("places") if isinstance(context, dict) else None
+            places = places if isinstance(places, list) else []
             handler.set_relay_confirmation(
                 confirm_id,
                 always_scope or None,
-                [path for path in opens if isinstance(path, str)],
+                # Where each leads now: the yes is to that, not to a link put there later.
+                {
+                    path: os.path.realpath(path)
+                    for path in opens
+                    if isinstance(path, str)
+                },
                 grant_tool(tool),
                 str(event.get("always_label") or "") or None,
                 changes_scope or None,
@@ -604,8 +614,11 @@ def _dispatch_one(
             # and resolved path from args, as in-process, so prompt_context goes
             # back there.
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
-            context = event.get("prompt_context")
+            for own in (SITE_ARG, PLACES_ARG):
+                args.pop(own, None)  # GAIA's to say, never the model's
             if isinstance(context, dict):
+                if places:
+                    args[PLACES_ARG] = places
                 # A connector's tool receives no folder: the card must not suggest one was sent.
                 if context.get("working_directory") and not is_mcp_tool_name(tool):
                     args["working_directory"] = str(context["working_directory"])
@@ -613,14 +626,15 @@ def _dispatch_one(
                     args[RISK_NOTE_ARG] = str(context["risk_note"])
                 if context.get("site"):
                     args[SITE_ARG] = str(context["site"])
-                if context.get("file_path"):
-                    args["file_path"] = str(context["file_path"])
                 if isinstance(context.get("script"), dict):
                     args[SCRIPT_ARG] = context["script"]
                 # What GAIA checked, in place of the model's own spelling.
                 if isinstance(context.get("shown_args"), dict):
                     args.update(context["shown_args"])
             _, args = as_flagship_call(tool, args)
+            # After the rename, so the model's own spelling can't replace it.
+            if isinstance(context, dict) and context.get("file_path"):
+                args["file_path"] = str(context["file_path"])
             # Only the agent's own finding counts, never one among the arguments.
             args.pop(NEW_FILES_ARG, None)
             new_files = context.get("new_files") if isinstance(context, dict) else None
@@ -630,6 +644,12 @@ def _dispatch_one(
                     request["args_truncated"] = True
             # Auto: answer what the check clears; say why on the prompt otherwise.
             auto_verdict = getattr(handler, "auto_verdict", None)
+            if getattr(handler, "active_relay_auto_session", None):
+                # The agent checked this call itself, and says why it asks.
+                auto_verdict = None
+                for key in ("auto_reason", "auto_reason_code", "auto_reason_detail"):
+                    if isinstance(event.get(key), str):
+                        request[key] = event[key]
             if auto_verdict is not None and "needs_person" not in request:
                 verdict = auto_verdict(
                     shown_tool,
@@ -661,6 +681,14 @@ def _dispatch_one(
             handler._emit(request)
             return False
 
+    if etype == "status" and isinstance(event.get("opened_places"), list):
+        from gaia.ui import session_environment
+
+        # A command's places, opened for the chat: sent once its answer is final.
+        for path in event["opened_places"]:
+            if isinstance(path, str) and session_id:
+                session_environment.note_approved_path(session_id, path)
+        return False
     if etype == "status" and isinstance(event.get("plan"), dict):
         plan_event = _plan_event(event["plan"])
         if plan_event:
@@ -683,6 +711,9 @@ def _dispatch_one(
                 str(skipped.get("action", "")),
                 raw_args if isinstance(raw_args, dict) else {},
             )
+            if skipped.get("mode") == "auto":
+                handler.note_auto_ran(tool, args)
+                return False
             mode = (
                 "workspace_access"
                 if skipped.get("mode") == "workspace_access"
@@ -1126,6 +1157,55 @@ class _SettingNotSet(SidecarError):
         self.event = event
 
 
+def _turn_modes(
+    handler: SSEOutputHandler, session_id: str, full_access: Optional[bool]
+) -> tuple[Optional[bool], bool]:
+    """Take one snapshot. Direct relay calls may have no attached chat."""
+    perms = permissions.get(session_id)
+    mode = perms.mode_for_turn(handler) if perms is not None else None
+    if mode is None:
+        return full_access, handler.auto_mode is True
+    return mode == permissions.MODE_FULL_ACCESS, mode == permissions.MODE_AUTO
+
+
+def _finish_starting_mode(
+    handler: SSEOutputHandler,
+    proxy: Any,
+    profile: RelayProfile,
+    session_id: str,
+    sent_auto: Optional[bool],
+    new_session_bypass: Optional[bool],
+) -> None:
+    """Reconcile the body's mode with switches made while /query started."""
+    # The reply means the sidecar has applied the body. A change that
+    # reached an existing session before then may have been overwritten.
+    with handler.relay_mode_lock:
+        full, enabled = _turn_modes(handler, session_id, new_session_bypass)
+        if sent_auto is not None and enabled != sent_auto:
+            try:
+                proxy.set_auto(session_id, enabled)
+            except SidecarError as exc:
+                raise _SettingNotSet(
+                    {
+                        "type": "agent_error",
+                        "content": (
+                            "Auto changed as this message started, but "
+                            f"the {profile.display_name} agent couldn't be told "
+                            f"({plain_error(exc)}). The Agent UI stopped this "
+                            "turn. Send the message again."
+                        ),
+                        "fatal": True,
+                    }
+                ) from exc
+        # A new session starts in Ask. Retry only if Full access is still
+        # wanted, including on engines with no Auto capability.
+        if new_session_bypass is not None and full:
+            try:
+                proxy.set_bypass(session_id, True)
+            except SidecarError as exc:
+                raise _SettingNotSet(_full_access_error(profile, True, exc)) from exc
+
+
 def _send_internet_switch(
     handler: SSEOutputHandler,
     proxy: Any,
@@ -1211,6 +1291,7 @@ def relay_query(
     read_timeout: float = 300.0,
     full_access: Optional[bool] = None,
     workspace_folders: Optional[List[str]] = None,
+    auto: Optional[Dict[str, Any]] = None,
     profile: RelayProfile = GAIA_PROFILE,
     session_id: Optional[str] = None,
     answers_confirmations: bool = False,
@@ -1316,6 +1397,11 @@ def relay_query(
     rides on ``/query`` itself, which the sidecar applies before the turn runs,
     so there is no window where the chat says Workspace and the agent asks;
     folders the sidecar refuses fail the request like any bad field.
+
+    *auto* is the chat's Auto mode, for a sidecar that decides gated calls
+    itself (``capabilities.auto_mode``): ``enabled``, the person's own
+    ``user_messages`` and the chat's ``folders``. ``None`` leaves the deciding
+    to :mod:`gaia.ui.auto_mode` here.
     """
     # A proxy pointed at one agent driven with another's profile would send
     # that agent's body shape to the wrong /v1/<agent> prefix and label its
@@ -1372,6 +1458,8 @@ def relay_query(
         # On the turn itself, so its first gated tool is already covered: the
         # sidecar applies it before the turn starts, session new or not.
         body["workspace_folders"] = list(workspace_folders)
+    if auto is not None and "session_id" in body:
+        body["auto"] = auto
     if changes_turn_id is not None:
         body["changes_turn_id"] = changes_turn_id
     if surface is not None:
@@ -1393,7 +1481,7 @@ def relay_query(
         body["ctx_size"] = ctx_size
 
     syncs_mode = full_access is not None and bool(session_id)
-    enable_after_start = False
+    new_session = False
     if syncs_mode:
         try:
             proxy.set_bypass(session_id, full_access)
@@ -1403,7 +1491,7 @@ def relay_query(
                 return
             # No sidecar session yet. /query creates it in ask, so only
             # "on" has anything left to do.
-            enable_after_start = full_access
+            new_session = True
         except SidecarError as exc:
             handler._emit(_full_access_error(profile, full_access, exc))
             return
@@ -1415,8 +1503,9 @@ def relay_query(
     handler.active_relay_proxy = proxy
     handler.active_relay_run_id = rid
     # Lets a mid-run switch of the chat's mode reach this sidecar session too.
-    handler.active_relay_mode_session = session_id if syncs_mode else None
     handler.active_relay_workspace_session = session_id if syncs_workspace else None
+    handler.active_relay_auto_session = session_id if "auto" in body else None
+    handler.active_relay_mode_session = session_id if syncs_mode else None
     syncs_internet = (
         internet_off is not None
         and "session_id" in body
@@ -1447,15 +1536,31 @@ def relay_query(
     stepped_away = False
     asked = False
     try:
+        if syncs_mode or "auto" in body:
+            # A switch during the initial bypass call had no live session
+            # to update. Apply it before the first tool can run.
+            with handler.relay_mode_lock:
+                full, enabled = _turn_modes(handler, session_id, full_access)
+                if syncs_mode and not new_session and full != full_access:
+                    try:
+                        proxy.set_bypass(session_id, full)
+                    except SidecarError as exc:
+                        handler._emit(_full_access_error(profile, full, exc))
+                        return
+                if "auto" in body:
+                    body["auto"] = {**body["auto"], "enabled": enabled}
         events = proxy.query_stream(
             body, read_timeout=read_timeout, on_response=_register_response
         )
-        if enable_after_start:
-            # /query has created the sidecar session, so it can take the mode.
-            try:
-                proxy.set_bypass(session_id, True)
-            except SidecarError as exc:
-                raise _SettingNotSet(_full_access_error(profile, True, exc)) from exc
+        if "auto" in body or new_session:
+            _finish_starting_mode(
+                handler,
+                proxy,
+                profile,
+                session_id,
+                body.get("auto", {}).get("enabled"),
+                full_access if new_session else None,
+            )
         if syncs_internet:
             # The sidecar answers only after applying the body, so a switch
             # read from here on can no longer be overwritten by it.
@@ -1576,6 +1681,7 @@ def relay_query(
         handler.active_relay_proxy = None
         handler.active_relay_run_id = None
         handler.active_relay_mode_session = None
+        handler.active_relay_auto_session = None
         handler.active_relay_workspace_session = None
         handler.active_relay_internet_session = None
 

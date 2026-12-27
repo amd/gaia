@@ -711,8 +711,8 @@ async def _confirm_relayed_tool(
         run.resolve_permission(request.confirm_id, approved=request.approved)
     # A lasting read answer is a grant the agent keeps; it opens no path of its own.
     if request.approved and not always:
-        for path in path_access:
-            session_environment.note_approved_path(request.session_id, path)
+        for path, leads_to in path_access.items():
+            session_environment.note_approved_path(request.session_id, path, leads_to)
     if always:
         try:
             await run_in_threadpool(relayed_grants.refresh, proxy, request.session_id)
@@ -923,7 +923,7 @@ async def set_default_permission_mode(body: PermissionModeRequest):
     ``~/.gaia/config.json``.
 
     ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
-    has no Auto and starts in ask. Chats already open keep the mode they have.
+    starts in the same mode. Chats already open keep the mode they have.
     A paired phone can't change it: it would apply to every future chat on the
     PC, the TUI's included.
     """
@@ -1054,10 +1054,9 @@ _MODE_NAMES = {
 async def _sync_relayed_mode(session_id: str, mode: str) -> None:
     """Carry a mode switch to the sidecar session of a relayed run in flight.
 
-    The sidecar only knows full access on or off: in Auto it asks, and the
-    relay decides. The next turn sets the mode before it starts either way. If
-    a switch away from full access can't reach the sidecar, the run is
-    stopped: it can't be left running with full access the user turned off.
+    The next turn sets the mode before it starts either way. If a switch away
+    from full access or Auto can't reach the sidecar, the run is stopped: it
+    can't be left running with a mode the user turned off.
     """
     enabled = mode == session_permissions.MODE_FULL_ACCESS
     from starlette.concurrency import run_in_threadpool
@@ -1071,10 +1070,29 @@ async def _sync_relayed_mode(session_id: str, mode: str) -> None:
     sidecar_session = getattr(handler, "active_relay_mode_session", None)
     if proxy is None or sidecar_session is None:
         return
+    auto_session = getattr(handler, "active_relay_auto_session", None)
+    auto_sent = False
+
+    def send_mode() -> None:
+        nonlocal auto_sent
+        # A second change can arrive while this worker is waiting to send.
+        # Never replay a stale selection or send it to the next turn.
+        with handler.relay_mode_lock:
+            if (
+                _active_sse_handlers.get(session_id) is not handler
+                or handler.active_relay_proxy is not proxy
+                or session_permissions.for_session(session_id).mode != mode
+            ):
+                return
+            if auto_session is not None:
+                proxy.set_auto(auto_session, mode == session_permissions.MODE_AUTO)
+                auto_sent = True
+            proxy.set_bypass(sidecar_session, enabled)
+
     try:
-        await run_in_threadpool(proxy.set_bypass, sidecar_session, enabled)
+        await run_in_threadpool(send_mode)
     except SidecarError as exc:
-        if not enabled:
+        if not enabled or (auto_session is not None and not auto_sent):
             handler.cancelled.set()
             handler.close_active_relay_response()
             raise HTTPException(

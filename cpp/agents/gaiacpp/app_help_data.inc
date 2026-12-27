@@ -2775,6 +2775,22 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 A command that reaches outside the chat's folders",
+     "GAIA asks once per command, not once per folder. The question shows the command,\n"
+         "every place it reaches outside the chat's folders, and why it asks:\n"
+         "\n"
+         "- **Allow once** lets this command use those places, this time only. The next\n"
+         "  command that needs them asks again\n"
+         "- **Allow these places for this chat** also opens them for the rest of the chat.\n"
+         "  It isn't offered when one of them is a system folder, a hidden or private one\n"
+         "  such as `.ssh`, or a whole drive or your home folder\n"
+         "- **Deny** refuses all of them, and GAIA doesn't ask about them again in that turn\n"
+         "\n"
+         "If the command would reach a different place by the time you answer, GAIA asks\n"
+         "again with the new list.",
+     "",
+     ""},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Several files in one question",
      "When GAIA saves files in a folder this chat can't use yet, one question covers\n"
          "them. If it writes them in one step, the card lists every file: open a name to\n"
@@ -2852,6 +2868,8 @@ constexpr SectionEntry kSections[] = {
          "  the action, never the tool output or the agent's replies, so text planted in\n"
          "  a file or a web page can't talk it into a yes. When you asked for that exact\n"
          "  action, it usually runs, though a delete may still get a question.\n"
+         "- **No check needed.** Saving in the chat's folders and a command that only\n"
+         "  waits (`sleep 45`), for up to 5 minutes, just run.\n"
          "- **Decks and workbooks.** A starter skill's new file in the chat's folder is\n"
          "  saved like any other file. Changing a deck or workbook GAIA didn't make in\n"
          "  this chat, or that changed since, still asks.\n"
@@ -2862,12 +2880,18 @@ constexpr SectionEntry kSections[] = {
          "  folder's instructions, installing or signing in to a tool's CLI, saving a\n"
          "  skill, sharing with a coding app, erasing memory, anything GAIA's own checks\n"
          "  would otherwise refuse, and an action too long for the check to read whole.\n"
+         "  Saving a file in the chat's own folder never asks because the file is long.\n"
          "- **When it can't check.** If the model isn't loaded, the check fails or the\n"
-         "  answer can't be read, GAIA asks and says why. A failed check is never a yes.\n"
+         "  answer can't be read, GAIA asks and says so; open **Details** on the card\n"
+         "  for what went wrong. A failed check is never a yes.\n"
          "  The reason is shown in the app's language, and the model writes its own in\n"
          "  the language you wrote in.\n"
-         "  A local chat is never checked by a cloud model.\n"
-         "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
+         "  A local chat is never checked by a cloud model.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode \342\200\272 How Auto decides, and what it always asks about",
+     "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
          "  ran without a question.\n"
          "\n"
          "Auto uses the model for each action it checks, so a turn with many commands\n"
@@ -2963,8 +2987,8 @@ constexpr SectionEntry kSections[] = {
          "access. Workspace isn't offered there, since it covers one chat's folders.\n"
          "Full access asks you to confirm a plain warning first; the others take\n"
          "one click. Full access sets the same `full_access` option as the TUI's\n"
-         "`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\n"
-         "yet and starts in Ask. The next new chat follows the choice right away, unless\n"
+         "`/full-access always`, and Ask sets `ask_mode`. The\n"
+         "terminal UI follows the same choice. The next new chat follows the choice right away, unless\n"
          "you already picked a mode on the message box's shield for that chat. Chats\n"
          "already open keep their mode. It can only be changed on the PC running GAIA,\n"
          "not from a phone over mobile access.",
@@ -5062,7 +5086,7 @@ constexpr SectionEntry kSections[] = {
          "Ask a question, or type /help for what else this can do.\n"
          "\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\n"
          "\342\224\203 Ask anything... (Enter to send, Ctrl+C to quit)\n"
-         "  \342\227\217 agent gaia v0.2.0 connected                                     Ctrl+C quit\n"
+         "  \342\227\217 agent gaia connected                \342\217\265\342\217\265 accept edits (shift+tab) \302\267 Ctrl+C quit\n"
          "```\n"
          "\n"
          "The first screen suggests up to four things to try, one per skill the agent\n"
@@ -5136,7 +5160,7 @@ constexpr SectionEntry kSections[] = {
          "| `Ctrl+Delete`, `Alt+Delete`, `Alt+D` | Delete the word after the cursor |\n"
          "| `Esc` | Idle: clear the composer. Streaming: stop the turn; the agent keeps its session. Press again to stop at once \342\200\224 an agent the TUI runs itself is then restarted without its loaded skills or grants |\n"
          "| `Ctrl+C` | Quit |\n"
-         "| `Shift+Tab` | Change the permission mode: ask \342\206\222 accept edits \342\206\222 workspace \342\206\222 full access \342\200\224 see When the agent asks first |\n"
+         "| `Shift+Tab` | Cycle through the permission modes (ask \342\206\222 accept edits \342\206\222 auto \342\206\222 workspace \342\206\222 full access \342\206\222 ask). Unavailable modes are skipped. |\n"
          "| `\342\206\221` / `\342\206\223`, `PgUp` / `PgDn` | Scroll the conversation one line / one page |\n"
          "| `Home` / `End` | Jump to the top / bottom, if the composer is empty |\n"
          "| Drag and drop a file or folder | Its path lands in the composer, quoted by your terminal if it has spaces |\n"
@@ -5359,9 +5383,10 @@ constexpr SectionEntry kSections[] = {
          "| `/connectors reconnect <id> <address>` | Sign an account in again after its sign-in expired. `/connectors` marks expired accounts |\n"
          "| `/connectors default <id> <address>` | Choose the account GAIA uses when you don't name one |\n"
          "| `/full-access` | Explain full access; `/full-access confirm` then turns it on for this session (off by default) |\n"
-         "| `/full-access off` | Turn full access off for this session |\n"
+         "| `/full-access off` | Leave full access and return to ask for this session |\n"
          "| `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |\n"
          "| `/full-access never` | Stop it coming back on future launches |\n"
+         "| `/trust` | Trust the current project for skills and ordinary file edits here. Your model and `project_context` setting determine which instructions load. See Permission modes |\n"
          "| `/workspace` | Turn workspace mode on for this session: allow eligible edits in the folder you started GAIA in |\n"
          "| `/workspace off` | Turn it off for this session |\n"
          "| `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |\n"
@@ -5502,8 +5527,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
-     "Before the agent runs a shell command or Python, or writes a file, it asks. The\n"
-         "prompt shows the command once, labelled by what it does:\n"
+     "In `accept edits`, GAIA can save ordinary files in your starting folder without\n"
+         "asking. It still asks about shell commands, Python and protected files. Switch to\n"
+         "`ask` with `Shift+Tab` to review each write. See Permission modes\n"
+         "for when a session starts in `ask`.\n"
+         "\n"
+         "The prompt shows the command once, labelled by what it does:\n"
          "\n"
          "```\n"
          " RUNS CODE  Run this command\?\n"
@@ -5571,8 +5600,8 @@ constexpr SectionEntry kSections[] = {
          "end someone else's work (`gh issue close`, `gh pr merge`), and folders no\n"
          "approval can open (credential folders, the system temp folder, a whole drive or\n"
          "your home folder), and reading credential files (`.env`, private keys, `.npmrc`).\n"
-         "The agent says what it would have run, so you can run it yourself. Under full\n"
-         "access none of these is refused: the shell runs any command.",
+         "The agent says what it would have run, so you can run it yourself. See\n"
+         "Permission modes for how full access affects these checks.",
      "",
      ""},
     {"tui",
@@ -5580,7 +5609,7 @@ constexpr SectionEntry kSections[] = {
      "| Key | What it does |\n"
          "|---|---|\n"
          "| `y` | Run it this once |\n"
-         "| `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \\| tail`), never a different program. A command that runs code it does not show says so \342\200\224 `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)` \342\200\224 and `python (any script)` and `Python snippets (run_python)` cover any Python code. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. Deletes never offer `a` |\n"
+         "| `a`, then `Enter` | Run it and grant the scope the prompt names for this session. When the prompt says **these places**, GAIA can read and change files in every listed location. `a` highlights the choice and `Enter` confirms it. `Backspace` takes the highlight back. A grant for `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \\| tail`), never a different program. A command that runs code it does not show says so \342\200\224 `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)` \342\200\224 and `python (any script)` and `Python snippets (run_python)` cover any Python code. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. Deletes never offer `a` |\n"
          "| `c`, then `Enter` | When the prompt offers it, allow changes to files in the named folder for this session. Files outside the chat still need permission to open. |\n"
          "| `n` / `Esc` | Don't run it. The agent is told you said no |\n"
          "| `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |",
@@ -5608,32 +5637,72 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
-     "`Shift+Tab` cycles the mode, and the status bar always shows which one is on:\n"
+     "A new session starts in `auto`: GAIA does routine work without a question and asks\n"
+         "before anything that could do lasting harm. An agent too old for `auto` starts in\n"
+         "`accept edits`, which saves files unasked and asks before commands. It starts in\n"
+         "`ask` instead when:\n"
          "\n"
-         "| Mode | What asks first |\n"
-         "|---|---|\n"
-         "| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |\n"
-         "| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in, and a starter skill's new files such as a deck, run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
-         "| `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See Workspace mode |\n"
-         "| `full access` | Nothing \342\200\224 see below. Deletes run only here: in the other modes they are refused, not asked |\n"
-         "\n"
-         "Full access is never switched on by a stray keypress. The first time `Shift+Tab`\n"
-         "reaches it in a session, GAIA explains what it does and stays in `ask`; type\n"
-         "`/full-access confirm` to turn it on. After that, or in a session launched with\n"
-         "`--full-access` or with `full_access` saved in your config, `Shift+Tab` switches\n"
-         "straight to it. Turning it off is never gated. While it is on, a banner says so\n"
-         "on every frame.",
+         "- the `ask_mode` setting is on (`gaia config set ask_mode true`)\n"
+         "- you started it in your home folder or a drive root\n"
+         "- `GAIA_PROJECT_ROOT` is missing on disk or selects a different project from\n"
+         "  the one you started in. GAIA saves no answer in this case. Restart in the\n"
+         "  intended project or unset `GAIA_PROJECT_ROOT` and restart here\n"
+         "- the project has its own instructions for agents (`CLAUDE.md`, `AGENTS.md` or a\n"
+         "  `.claude` folder) or its own tool servers (`mcp_servers.json`), and you haven't\n"
+         "  trusted it. Press `y` to trust the project and use `auto`, `n` to keep\n"
+         "  `ask`, or `Esc` to decide next time. Type `/trust` to change a previous no.\n"
+         "  Run `gaia trust forget` to remove the saved answer\n"
+         "- GAIA can't read `project_trust.json`, where your answers about folders are saved. A\n"
+         "  note names the file: fix it, or delete it to forget every answer\n"
+         "- GAIA runs through the background service, which has neither mode",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
-     "Commands that are asked about every time, such as\n"
+     "Before saving your answer, GAIA checks that the launch folder and project are\n"
+         "still the same. It also checks the presence, size and modification time of the\n"
+         "top-level guidance and tool server entries listed above. It checks the\n"
+         "`.claude` folder itself without scanning files inside `.claude/skills`, so\n"
+         "edits to individual skills can go unnoticed. If GAIA detects a change, it\n"
+         "discards the answer and asks again if the current project needs a decision.\n"
+         "\n"
+         "A trusted project can supply skills. GAIA clients that read the project's\n"
+         "`mcp_servers.json` can also start its tool servers. The terminal still asks before\n"
+         "editing that file in `accept edits` and `auto`. Local models skip project instructions by default. See project context and trust\n"
+         "for how the model and `project_context` setting affect what loads.\n"
+         "\n"
+         "`Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you\n"
+         "pick stays for the session, also when the agent restarts:",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
+     "| Mode | What asks first |\n"
+         "|---|---|\n"
+         "| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |\n"
+         "| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in, and a starter skill's new files such as a deck, run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
+         "| `auto` (default) | GAIA checks each action with the chat's own model, which reads your messages and the action, never files, web pages or tool output. Routine work toward what you asked runs; anything that could do lasting harm, reaches outside the folder or goes beyond what you asked still asks, and the question says why. When the check fails or the model doesn't answer, it asks. See Auto mode |\n"
+         "| `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See Workspace mode |\n"
+         "| `full access` | Skips most tool prompts. A local `gaiacpp` session still asks about outside locations and commands it cannot check. Deletes run only in this mode. |",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
+     "Full access is never switched on by a stray keypress. The first time `Shift+Tab`\n"
+         "reaches it in a session, GAIA explains what it does and stays in `ask`; type\n"
+         "`/full-access confirm` to turn it on. After that, or in a session launched with\n"
+         "`--full-access` or with `full_access` saved in your config, `Shift+Tab` switches\n"
+         "straight to it. Turning it off is never gated. While it is on, a banner says so\n"
+         "on every frame.\n"
+         "\n"
+         "Commands that are asked about every time, such as\n"
          "`gh auth token`, `git push` or a `git` option that hides a script, still ask in\n"
-         "`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer\n"
+         "`ask`, `accept edits`, `auto` and `workspace`, showing the exact line, and no `a` answer\n"
          "covers them. An encoded PowerShell command, or\n"
-         "one that deletes or discards work on such a line, stays refused. Full access\n"
-         "lifts all of this: the shell runs any command, asks nothing and refuses\n"
-         "nothing. See Full access.",
+         "one that deletes or discards work on such a line, stays refused. With full\n"
+         "access, a local `gaiacpp` session keeps the same folder limits. A checked\n"
+         "command can still bring up an `ACCESS` prompt for each outside place it\n"
+         "needs. See Full access.",
      "",
      ""},
     {"tui",
@@ -5759,7 +5828,15 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The first line is a risk badge \342\200\224 `READ`, `WRITE`, `RUNS CODE` or\n"
          "`DESTRUCTIVE` \342\200\224 and the question. A prompt to let GAIA into a file or folder\n"
-         "outside the chat's folders is headed `ACCESS`. When GAIA saves new files there,\n"
+         "outside the chat's folders is headed `ACCESS`. When a shell command needs\n"
+         "approval, its `RUNS CODE` card lists the places it reaches outside those\n"
+         "folders. **y** allows them for this command only. If the card offers\n"
+         "**these places**, **a** then **Enter** lets GAIA read and change files\n"
+         "in all the listed places for this session. It can still ask before running\n"
+         "another command. A system folder, a private folder or a whole drive rules\n"
+         "out that lasting answer.\n"
+         "\n"
+         "When GAIA saves new files outside the chat's folders,\n"
          "one `WRITE` prompt lists the files from that step. **a** then **Enter** covers\n"
          "new files directly in that folder for this session. When a daemon prompt also\n"
          "offers **c**, choose **c** then **Enter** to allow changes in that folder.\n"
@@ -5774,8 +5851,8 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 When GAIA asks permission",
-     "**y** runs it once, **a** then **Enter** runs it and stops asking about that\n"
-         "kind of call for the session, **n** or **esc** denies. Typing a message while the\n"
+     "**y** runs it once. When offered, **a** then **Enter** grants exactly what\n"
+         "the card names for this session. **n** or **esc** denies. Typing a message while the\n"
          "prompt is up never answers it \342\200\224 see\n"
          "When the agent asks first. Denying is a normal outcome, not an\n"
          "error \342\200\224 the agent is told you said no to that one action, doesn't do the same\n"
@@ -5795,8 +5872,9 @@ constexpr SectionEntry kSections[] = {
          "that specific call \342\200\224 approving `gh issue list` once does not hand over your\n"
          "shell for the session.\n"
          "\n"
-         "`--full-access` runs every tool without asking, and the shell and Python\n"
-         "tools run whatever the agent gives them. The TUI shows a\n"
+         "`--full-access` lets the agent run commands and Python code without the\n"
+         "usual prompts. See Permission modes for the checks\n"
+         "that still apply. The TUI shows a\n"
          "persistent warning the whole time it is on. `/full-access off` turns it off\n"
          "mid-session.",
      "",

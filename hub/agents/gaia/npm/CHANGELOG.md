@@ -33,6 +33,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
   `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
   `fetchGaiacpp` and `ConfigError`.
+- **One question for a command that reaches outside the chat's folders.** `gaiacpp`
+  no longer sends an `allow_path_access` for each place first: the command's own
+  prompt lists them all in `prompt_context.places`. `allow` opens them for that run
+  only; `always` opens them for the chat.
 - A failed `gaiacpp` turn now includes `final.provider_error` when an online
   model reports 404, 403 or 429 inside its stream. Clients can mark the exact
   unavailable model while keeping the explanation in `answer`.
@@ -40,8 +44,24 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   it again at a slightly different length, if nothing of the reply had arrived. It
   used to end the turn with an error.
 
+### Added
+
+- **`gaiacpp` decides Auto's calls itself.** When `capabilities.auto_mode` is true, send
+  `auto` (`enabled`, `user_messages`, `folders`) on a session's query, or switch it with
+  `POST /v1/gaia/sessions/{id}/auto`. The chat's model checks each gated call; a call it
+  clears runs, and any other asks with `auto_reason`. A failed check always asks. Over
+  stdio it is the `auto` control and the `--auto` flag, and the terminal UI's
+  `Shift+Tab` offers it.
+
 ### Fixed
 
+- **`gaiacpp` says where a file it writes lands.** When the model gives a relative
+  path, or one through a link, `prompt_context.file_path` holds the absolute place, so
+  a host can judge the write by it. If the path leads somewhere else by the time it is
+  allowed, nothing is written.
+- **`gaiacpp` asks about the path a command really names.** A folder with a space in
+  its name was cut short (`Harbor` for `Harbor Coffee`), and a piece of code in a
+  command could be taken for a drive (`B:\`).
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.

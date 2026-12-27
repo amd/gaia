@@ -171,6 +171,9 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     if (landing.empty()) return false;
     const fs::path resolved = fs::u8path(landing);
     if (landsWhereCodeRuns(resolved)) return false;
+    // The project's server list can itself be a link to an ordinary file.
+    const fs::path named = fs::u8path(target);
+    if (named.filename() != resolved.filename() && landsWhereCodeRuns(named)) return false;
     const std::string key = pathKey(resolved);
     for (const auto& r : roots) {
         const fs::path root = fs::u8path(r);
@@ -209,6 +212,31 @@ bool acceptsEdit(const std::string& tool, const json& args, const std::vector<st
     return editIsInside(paths::expandUser(args["path"].get<std::string>()), roots);
 }
 
+bool namesMcpServerList(const std::string& tool, const json& args) {
+    if (!args.is_object()) return false;
+    if (tool == kWriteFilesPrompt) {
+        const auto files = args.find("files");
+        return files != args.end() && files->is_array() && std::any_of(files->begin(), files->end(), [](const json& file) {
+            return namesMcpServerList("file_write", file);
+        });
+    }
+    for (const char* key : {"path", "file_path", "output_path", "save_to"}) {
+        const auto at = args.find(key);
+        if (at != args.end() && at->is_string() && !at->get_ref<const std::string&>().empty() &&
+            listsMcpServers(fs::u8path(paths::expandUser(at->get<std::string>())))) {
+            return true;
+        }
+    }
+    for (const char* key : {"command", "code", "url"}) {
+        const auto at = args.find(key);
+        if (at != args.end() && at->is_string() &&
+            detail::lowerAscii(at->get<std::string>()).find("mcp_servers.json") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
                                                    "needs_confirmation", "needs_input", "final", "error", "context_usage"};
@@ -224,7 +252,7 @@ const std::vector<std::string>& StdioServer::controlVerbs() {
 const std::vector<std::string>& StdioServer::hostVerbs() {
     static const std::vector<std::string> verbs = {
         "question_answer", "post_event", "process_events", "load_skill", "unload_skill", "list_tools",
-        "reindex_file", "stop_watching"};
+        "reindex_file", "stop_watching", "auto"};
     return verbs;
 }
 
@@ -252,6 +280,7 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       grants_(std::make_shared<AllowedToolsStore>("")),
       fullAccess_(options_.fullAccess),
       acceptEdits_(options_.acceptEdits),
+      auto_(options_.autoMode),
       workspace_(options_.workspace) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
     for (auto& root : options_.editRoots) root = workspaceGrantRoot(root);
@@ -432,7 +461,7 @@ json StdioServer::statusEvent() {
                   {"skill_controls", true},
                   {"document_controls", documentControls()},
                   {"tool_catalog", true},
-                  {"permission_modes", json::array({"ask", "accept_edits", "workspace", "full_access"})},
+                  {"permission_modes", json::array({"ask", "accept_edits", "auto", "workspace", "full_access"})},
                   {"commands_ask", workspaceCommandsAsk()}};
     if (provider == "claude") return event;  // No Lemonade health endpoint.
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
@@ -513,6 +542,7 @@ json StdioServer::askQuestion(const json& args, const json& card, std::chrono::m
         if (!args.value("continue_if_no_response", true)) cancelInFlightLocked("no reply to the question");
         return unansweredQuestion(args);
     }
+    said_.push_back(saidAnswer(args, *answer));
     return {{"status", "success"}, {"answer", *answer}};
 }
 
@@ -581,6 +611,9 @@ void StdioServer::applyControl(const json& message) {
     } else if (verb == "accept_edits") {
         acceptEdits_ = controlFlag(message, "enabled");
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
+    } else if (verb == "auto") {
+        auto_ = controlFlag(message, "enabled");
+        note(std::string("auto mode ") + (auto_ ? "ENABLED" : "disabled"));
     } else if (verb == "workspace") {
         workspace_ = controlFlag(message, "enabled");
         note(!workspace_ ? "workspace disabled" : workspaceCommandsAsk().is_null()
@@ -807,6 +840,25 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     return result;
 }
 
+AutoVerdict StdioServer::reviewInAuto(const std::string& tool, const json& args, bool warned) {
+    AutoCall call{tool, args, toolRisk(tool)};
+    call.needsPerson = warned || namesMcpServerList(tool, args) || needsPersonToApprove(tool, args) || agent_.browserNeedsPerson(tool, args) ||
+                       agent_.sendsAttachment(tool);
+    call.editInside = acceptsEdit(tool, args, options_.editRoots);
+    if (!agent_.fileCard().places.empty()) call.args["opens_places"] = agent_.fileCard().places;
+    AutoContext context;
+    context.said = said_;
+    context.folders = options_.editRoots;
+    context.stopped = [this] { return agent_.isCancelled(); };
+    context.ask = [this](const std::string& prompt, int tokens) {
+        return agent_.askAside(prompt, tokens, kAutoCheckSeconds);
+    };
+    const AutoVerdict verdict = reviewAutoCall(call, context);
+    // Put back in Ask while the check ran: the person decides.
+    std::lock_guard<std::mutex> lock(mutex_);
+    return auto_ || fullAccess_ ? verdict : AutoVerdict{};
+}
+
 json StdioServer::switchableModels() { return switchableChatModels(agent_); }
 
 json switchableChatModels(GaiaAgent& agent) {
@@ -992,6 +1044,7 @@ json StdioServer::memoryDump() {
 void StdioServer::clearConversation() {
     agent_.clearSessionHistory();
     grants_->clearAll();
+    said_.clear();
     if (transcript_) transcript_->clear();
     listing([](SessionIndex& index) { index.cleared(); });
 }
@@ -1097,6 +1150,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                     agent_.setConfig(cfg);
                 }
                 const size_t before = agent_.history().size();
+                said_.push_back(query);
                 listing([&query](SessionIndex& index) { index.turnStarted(query); });
                 if (transcript_) {
                     Message question;
@@ -1170,6 +1224,13 @@ int StdioServer::run() {
         };
         wire.confirmPolicy = [this](const std::string& tool, const json& args,
                                     const std::function<ToolConfirmResult()>& ask) { return decide(tool, args, ask); };
+        wire.review = [this](const std::string& tool, const json& args, bool warned) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!auto_ || fullAccess_ || options_.apiRequest) return AutoVerdict{};
+            }
+            return reviewInAuto(tool, args, warned);
+        };
         auto events = std::make_unique<StdioEvents>(std::move(wire), options_.dev);
         events_ = events.get();
         events_->attach(agent_);

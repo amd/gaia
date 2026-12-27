@@ -1,7 +1,8 @@
 # Auto permission mode
 
 > **Status:** in progress. The first change adds Auto to the Agent UI for in-process and
-> relayed agents (gaiapy and gaiacpp). The terminal UI is a follow-up.
+> relayed agents. gaiacpp now decides for itself (`cpp/src/auto_review.cpp`), which brings
+> Auto to the terminal UI; `src/gaia/ui/auto_mode.py` serves agents that can't.
 
 ## Why
 
@@ -24,7 +25,7 @@ the person at each prompt with a classifier model. The parts GAIA copies:
 | Claude Code | GAIA's Auto |
 |---|---|
 | Tier 1: read-only tools and the user's allow rules skip the classifier | Tools that are not gated already run unasked; "always allow" grants still apply |
-| Tier 2: file edits inside the project skip the classifier | File edits inside the chat's folders skip the check, under the same rules as the TUI's "accept edits" (never `.git`, hidden files, folders on `PATH`) |
+| Tier 2: file edits inside the project skip the classifier | File edits inside the chat's folders skip the check, under the same rules as the TUI's "accept edits" (never `.git`, hidden files, folders on `PATH`). So does a lone `sleep` |
 | Tier 3: shell, web, external tools and paths outside the project go to the classifier | Every other gated call goes to the check, shell commands included |
 | The classifier sees the user's messages and the tool calls, never tool output or the agent's prose | The same, so a web page or file can't talk the check into a yes |
 | Two stages: a fast yes/no that errs towards blocking, then reasoning only for flagged calls | The same: a one-word first pass, then a short reasoned verdict only when the first pass flags the call |
@@ -74,16 +75,14 @@ check couldn't run and why. Auto never turns a failed check into a yes.
 - **Permission menu** (composer chip): Ask, Auto, Full access. Auto needs no
   confirmation step; Full access keeps its own.
 - **Settings › Permissions**: the mode new chats start in can be Auto. It is saved as
-  `auto_mode` in `~/.gaia/config.json`; `full_access` still wins, and the TUI, which
-  has no Auto yet, starts in Ask.
+  `auto_mode` in `~/.gaia/config.json`; `full_access` still wins. The TUI starts in Auto too, or
+  in Ask with `ask_mode`, a broad folder or an untrusted project.
 - **Activity**: a call Auto ran says "Auto mode is on, so GAIA didn't ask first", like
   the Full access and Accept edits lines.
 - **Prompt card**: a call Auto flagged says why, above the usual buttons.
 
 ## Not in this change
 
-- **Terminal UI.** The TUI's permission state lives in gaiacpp and the gaiapy stdio host.
-  Auto there is the same tiers and check, ported to those hosts.
 - **Per-user rules** like Claude Code's `autoMode.environment` / `allow` / `soft_deny`
   prose lists. Worth adding once people say which calls Auto gets wrong for them.
 - **A recently-checked list** in Settings with "approve and retry", as in Claude Code's

@@ -83,6 +83,9 @@ const FullAccessFlag = "--full-access"
 // the replacement child; must match gaiacpp's parser.
 const AcceptEditsFlag = "--accept-edits"
 
+// AutoFlag is AcceptEditsFlag for Auto. Only gaiacpp has the mode.
+const AutoFlag = "--auto"
+
 // WorkspaceFlag starts a subprocess agent in workspace mode: at launch in a
 // folder the user trusted, and on a respawn to carry the mode over. Must match
 // gaiacpp's parser; SubprocessClient.WorkspaceAtLaunch scans argv for it.

@@ -345,6 +345,7 @@ def test_stop_during_an_auto_check_prevents_the_resend(loads):
             "run_shell_command", {"command": "x"}, stopped=stopped.is_set
         )
     assert not verdict.allow
-    assert "turn was stopped" in verdict.reason
+    assert verdict.code == "check_failed"
+    assert "turn was stopped" in verdict.detail
     assert len(_chats()) == 1
     loads.assert_not_called()

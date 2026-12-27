@@ -1081,6 +1081,24 @@ def test_a_remembered_grant_never_covers_another_tool_or_command():
     assert _allow_buttons([other_tool])
 
 
+def test_always_for_the_places_a_command_names_is_never_saved_or_replayed():
+    ad, clock = make()
+    ad.on_ready()
+    state.remember_always(OWNER, ["run_shell_command:cp"], "cp")
+    posted = _prompt(
+        ad,
+        clock,
+        action="bash_execute",
+        always_scope="these places",
+        args={"command": "cp a.txt /elsewhere/a.txt"},
+    )
+    assert ad._agent().decisions == [], "a saved command must not answer for a place"
+    saved = state.always_keys(OWNER)
+    _click(ad, posted, da.BUTTON_ALWAYS)
+    assert (da.DECISION_ALWAYS, "c-1") in ad._agent().decisions
+    assert state.always_keys(OWNER) == saved
+
+
 def test_another_accounts_always_allow_is_ignored():
     ad, clock = make()
     ad.on_ready()

@@ -10,12 +10,14 @@ saved default for new chats.
 
 import json
 import threading
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
+from gaia.agents.base import write_safety
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, NEW_FILES_ARG, RISK_NOTE_ARG
 from gaia.ui import _chat_helpers as helpers
 from gaia.ui import permissions
@@ -160,6 +162,64 @@ class TestFixedRoutes:
         assert verdict == Verdict(True)
         assert model.prompts == []
 
+    @pytest.mark.parametrize(
+        "tool, args, runs",
+        [
+            ("run_shell_command", {"command": "sleep 45"}, True),
+            ("run_shell_command", {"command": " sleep 1.5m "}, True),
+            ("run_shell_command", {"command": "sleep 5m"}, True),
+            ("run_shell_command", {"command": "sleep 5\r\n"}, False),
+            ("run_shell_command", {"command": "sleep\n5"}, False),
+            ("run_shell_command", {"command": "sleep\r5"}, False),
+            ("run_shell_command", {"command": "sleep\f5"}, False),
+            ("run_shell_command", {"command": "\nsleep 5"}, False),
+            ("run_shell_command", {"command": "sleep 301"}, False),
+            ("run_shell_command", {"command": "sleep 1h"}, False),
+            ("run_shell_command", {"command": "sleep " + "9" * 400}, False),
+            ("run_shell_command", {"command": "sleep 5; rm -rf x"}, False),
+            ("run_shell_command", {"command": "sleep 5\nrm x"}, False),
+            ("run_shell_command", {"command": "sleep 5\n"}, False),
+            ("run_shell_command", {"command": "sleep $(rm x)"}, False),
+            ("run_shell_command", {"command": "sleep 5 > notes.md"}, False),
+            # Any program on this PC can listen there: which one is the check's to weigh.
+            ("browser_open", {"url": "http://localhost:8123/index.html"}, False),
+            ("browser_open", {"url": "http://localhost:8123/api/stop/"}, False),
+            ("browser_snapshot", {"_site": "http://127.0.0.1:8123"}, False),
+        ],
+    )
+    def test_only_a_plain_wait_runs_unchecked(self, tmp_path, tool, args, runs):
+        model = ScriptedModel("ALLOW")
+        assert reviewer(tmp_path, model).review(tool, args).allow
+        assert bool(model.prompts) is not runs
+
+    @pytest.mark.parametrize(
+        "name, runs",
+        [
+            ("sleep.bat", False),
+            ("sleep.cmd", False),
+            ("sleep.exe", False),
+            ("sleep.com", False),
+            ("Sleep.BAT", False),
+            # Windows saves each of these as sleep.bat.
+            ("sleep.bat.", False),
+            ("sleep.bat ", False),
+            ("sleep.bat::$DATA", False),
+            ("sleep.py", True),
+            ("sleepy.bat", True),
+        ],
+    )
+    def test_saving_a_script_named_like_a_wait_command_is_checked(
+        self, tmp_path, monkeypatch, fake_os_name, name, runs
+    ):
+        # Windows with no sleep program on PATH.
+        fake_os_name(write_safety, "nt")
+        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        monkeypatch.setattr(write_safety.shutil, "which", lambda _name: None)
+        file = {"file_path": str(tmp_path / name), "content": "x"}
+        model = ScriptedModel("ALLOW")
+        assert reviewer(tmp_path, model).review("write_file", file).allow
+        assert bool(model.prompts) is not runs
+
     def test_an_edit_outside_the_chat_folder_is_checked(self, tmp_path):
         model = ScriptedModel("ALLOW")
         outside = tmp_path.parent / "elsewhere.txt"
@@ -205,6 +265,66 @@ class TestFixedRoutes:
             "run_shell_command", {"command": "pytest"}
         )
         assert verdict == Verdict(False, "No model here.", code="no_model")
+
+
+_SHARED = json.loads(
+    (Path(__file__).parents[3] / "fixtures" / "auto_mode_cases.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+class TestSharedWithGaiacpp:
+    """The fixture cpp/tests/test_auto_review.cpp reads too."""
+
+    def test_the_prompt_texts_are_the_shared_ones(self):
+        from gaia.ui import auto_mode
+
+        texts = _SHARED["texts"]
+        assert auto_mode._RULES == texts["rules"]
+        assert auto_mode._FIRST_PASS == texts["first_pass"]
+        assert auto_mode._SECOND_PASS == texts["second_pass"]
+        english = AutoReviewer(
+            folders=[], user_messages=["clean up the folder"], ask_model=None
+        )
+        theirs = AutoReviewer(
+            folders=[], user_messages=["borra la carpeta"], ask_model=None
+        )
+        assert english._reason_language() == texts["reason_in_english"]
+        assert theirs._reason_language() == texts["reason_in_their_language"]
+        limits = _SHARED["limits"]
+        assert auto_mode._USER_MESSAGES == limits["user_messages"]
+        assert auto_mode._USER_MESSAGE_CHARS == limits["user_message_chars"]
+        assert auto_mode._ACTION_CHARS == limits["action_chars"]
+
+    @pytest.mark.parametrize("case", _SHARED["cases"], ids=lambda c: c["name"])
+    def test_decides_the_shared_cases(self, tmp_path, case):
+        inside = tmp_path / "proj"
+        inside.mkdir()
+        tool = {"shell": "run_shell_command", "write": "write_file"}.get(
+            case["tool"], case["tool"]
+        )
+        args = dict(case["args"])
+        if "path" in args:
+            path = args.pop("path")
+            args["file_path"] = path.replace("{inside}", str(inside)).replace(
+                "{outside}", str(tmp_path)
+            )
+        if case.get("risk_note"):
+            args[RISK_NOTE_ARG] = case["risk_note"]
+        replies = case["replies"]
+        model = replies and ScriptedModel(
+            *(AutoCheckError(r["error"]) if isinstance(r, dict) else r for r in replies)
+        )
+        if replies is not None and not replies:
+            model = ScriptedModel()
+        verdict = reviewer(inside, model).review(tool, args)
+        want = case["verdict"]
+        assert verdict.allow is want["allow"], verdict
+        assert verdict.code == want.get("code", "")
+        assert verdict.reason == want.get("reason", verdict.reason)
+        assert verdict.detail == want.get("detail", verdict.detail)
+        assert len(model.prompts if model else []) == case["prompts"]
 
 
 class TestCheck:
@@ -316,7 +436,8 @@ class TestCheck:
             "run_shell_command", {"command": "x"}
         )
         assert verdict.allow is False
-        assert verdict.reason.startswith("Auto mode couldn't check this action (")
+        assert verdict.code == "check_failed"
+        assert second[:9] in verdict.detail and second not in verdict.reason
         assert verdict.checked is True
 
     def test_a_failed_model_call_asks_and_says_why(self, tmp_path):
@@ -326,7 +447,7 @@ class TestCheck:
         )
         assert verdict == Verdict(
             False,
-            "Auto mode couldn't check this action (Gemma isn't loaded).",
+            "Auto mode couldn't check this action, so it's asking you.",
             checked=True,
             code="check_failed",
             detail="Gemma isn't loaded",
@@ -352,7 +473,7 @@ class TestCheck:
             "run_shell_command", {"command": "x"}, stopped=lambda: True
         )
         assert verdict.allow is False
-        assert "the turn was stopped" in verdict.reason
+        assert "the turn was stopped" in verdict.detail
         assert len(model.prompts) == 1
 
     def test_a_flag_with_no_reason_is_marked_blank(self, tmp_path):
@@ -391,9 +512,8 @@ class TestCheck:
             "run_shell_command", {"command": "x"}
         )
         assert verdict.allow is False
-        assert verdict.reason == (
-            "Auto mode couldn't check this action (RuntimeError: slot table missing)."
-        )
+        assert "slot table" not in verdict.reason
+        assert verdict.detail == "RuntimeError: slot table missing"
 
     def test_a_flag_without_a_reason_still_says_something(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": ""}')
@@ -682,6 +802,77 @@ class TestRelayedGate:
         self._dispatch(handler, args_truncated=True)
         assert handler.auto_reviewer.truncated is True
 
+    def _write(self, folder, args, lands="", tool="file_write", **event):
+        """A gaiacpp file prompt, decided by the real reviewer with no model."""
+        handler = SSEOutputHandler()
+        handler.auto_mode = True
+        handler.auto_reviewer = reviewer(folder, None)
+        context = {"prompt_context": {"file_path": str(lands)}} if lands else {}
+        return self._dispatch(handler, action=tool, args=args, **context, **event)
+
+    def test_a_long_file_in_the_chat_folder_runs_when_the_agent_says_where_it_lands(
+        self, tmp_path
+    ):
+        lands = tmp_path / "site" / "index.html"
+        for tool, args in (
+            ("file_write", {"path": "site/index.html", "content": "x" * 9000}),
+            (
+                "file_edit",
+                {"path": "site/index.html", "old_string": "a", "new_string": "b"},
+            ),
+        ):
+            decisions, events = self._write(tmp_path, args, lands, tool)
+            assert decisions == [("r1", "allow", "c-1")], tool
+            assert not [e for e in events if e["type"] == "permission_request"]
+        # Only the path decides, so text cut short on the way changes nothing.
+        decisions, _ = self._write(
+            tmp_path,
+            {"path": "site/index.html", "content": "x"},
+            lands,
+            args_truncated=True,
+        )
+        assert decisions == [("r1", "allow", "c-1")]
+
+    def test_where_the_write_lands_decides_not_how_the_model_spelled_it(self, tmp_path):
+        chat = tmp_path / "chat"
+        (chat / "site").mkdir(parents=True)
+        outside = tmp_path / "elsewhere.txt"
+        inside = str(chat / "notes.md")
+        for args in (
+            {"path": inside, "content": "x"},
+            {"file_path": inside, "path": inside, "content": "x"},
+            {"path": "notes.md", "project_dir": str(chat), "content": "x"},
+        ):
+            decisions, events = self._write(chat, args, outside)
+            assert decisions == [], args
+            asked = [e for e in events if e["type"] == "permission_request"]
+            assert asked[0]["args"]["file_path"] == str(outside)
+        for lands in (
+            chat / ".git" / "hooks" / "pre-commit",
+            chat / ".env",
+            chat / "site" / ".." / ".." / "elsewhere.txt",
+        ):
+            decisions, _ = self._write(chat, {"path": "a.txt", "content": "x"}, lands)
+            assert decisions == [], lands
+
+    def test_a_relative_path_the_agent_did_not_place_is_asked_about(
+        self, tmp_path, monkeypatch
+    ):
+        """This process's folder is not the agent's, even when it is the chat's."""
+        monkeypatch.chdir(tmp_path)
+        decisions, _ = self._write(tmp_path, {"path": "a.txt", "content": "x"})
+        assert decisions == []
+        files = [{"path": "a.txt", "content": "x"}]
+        decisions, _ = self._write(
+            tmp_path, {"folder": str(tmp_path), "files": files}, tool="write_files"
+        )
+        assert decisions == []
+        files = [{"path": str(tmp_path / "a.txt"), "content": "x" * 9000}] * 2
+        decisions, _ = self._write(
+            tmp_path, {"folder": str(tmp_path), "files": files}, tool="write_files"
+        )
+        assert decisions == [("r1", "allow", "c-1")]
+
     def test_a_prompt_only_a_person_may_answer_is_not_checked(self):
         handler = auto_handler(Verdict(True))
         decisions, _ = self._dispatch(handler, needs_person=True)
@@ -753,6 +944,176 @@ class TestRoutes:
         assert saved["ask_mode"] is True and saved["full_access"] is False
         assert client.get("/api/chat/permissions").json()["default_mode"] == "ask"
 
+    @pytest.mark.parametrize(
+        "initial,target,legacy",
+        [
+            ("full_access", "auto", False),
+            ("full_access", "ask", False),
+            ("ask", "full_access", False),
+            ("full_access", "ask", True),
+        ],
+    )
+    def test_a_switch_during_the_first_bypass_is_applied_before_tools(
+        self, client, initial, target, legacy
+    ):
+        from unittest.mock import Mock
+
+        from gaia.daemon.sidecars.errors import SidecarHTTPError
+        from gaia.ui.sidecar.relay import relay_query
+
+        sid = client.app.state.db.create_session()["id"]
+        handler = SSEOutputHandler()
+        perms = permissions.for_session(sid)
+        perms.set_mode(initial)
+        perms.attach(handler)
+        helpers._active_sse_handlers[sid] = handler
+        proxy = Mock(agent_id="gaia")
+        changes = []
+
+        def switch():
+            result = client.put(f"/api/chat/permissions/{sid}", json={"mode": target})
+            assert result.status_code == 200, result.text
+
+        def bypass(session, enabled):
+            assert session == sid
+            changes.append(enabled)
+            if len(changes) == 1:
+                if legacy:
+                    raise SidecarHTTPError(404, "no session yet")
+                switch()
+
+        def start(body, read_timeout, on_response):
+            if legacy:
+                # The session exists now. A successful live change must
+                # supersede the Full access retry even without native Auto.
+                assert "auto" not in body
+                switch()
+            else:
+                assert body["auto"]["enabled"] == (target == "auto")
+            assert changes[-1] == (target == "full_access")
+            return iter([{"type": "final", "answer": "ok"}])
+
+        proxy.query_stream.side_effect = start
+        proxy.set_bypass.side_effect = bypass
+        try:
+            relay_query(
+                handler,
+                proxy,
+                query="test",
+                context=[],
+                session_id=sid,
+                full_access=initial == "full_access",
+                auto=None if legacy else {"enabled": False},
+            )
+        finally:
+            helpers._active_sse_handlers.pop(sid, None)
+            perms.detach(handler)
+        proxy.query_stream.assert_called_once()
+        assert not [e for e in _events(handler) if e["type"] == "agent_error"]
+        assert changes == [initial == "full_access", target == "full_access"]
+
+    @pytest.mark.parametrize(
+        "initial, target, fail",
+        [
+            ("auto", "ask", False),
+            ("ask", "auto", False),
+            ("full_access", "auto", False),
+            ("auto", "ask", True),
+        ],
+    )
+    def test_a_switch_while_query_starts_survives_the_older_body(
+        self, client, initial, target, fail
+    ):
+        from unittest.mock import Mock
+
+        from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
+        from gaia.ui.sidecar.relay import relay_query
+
+        sid = client.app.state.db.create_session()["id"]
+        handler = SSEOutputHandler()
+        perms = permissions.for_session(sid)
+        perms.set_mode(initial)
+        perms.attach(handler)
+        helpers._active_sse_handlers[sid] = handler
+        proxy = Mock(agent_id="gaia")
+        response = Mock()
+        calls = []
+
+        def set_auto(session, enabled):
+            assert session == sid
+            if fail and calls:
+                raise SidecarError("disconnected")
+            calls.append(enabled)
+
+        def start(body, read_timeout, on_response):
+            # A live update reaches the existing chat before /query applies
+            # the mode it read at dispatch. The real proxy posts eagerly.
+            result = client.put(f"/api/chat/permissions/{sid}", json={"mode": target})
+            assert result.status_code == 200, result.text
+            assert calls == [target == "auto"]
+            calls.append(body["auto"]["enabled"])
+            on_response(response)
+            return iter([{"type": "final", "answer": "ok"}])
+
+        proxy.query_stream.side_effect = start
+        proxy.set_auto.side_effect = set_auto
+        if initial == "full_access":
+            # No session at dispatch. It exists when the live switch arrives.
+            proxy.set_bypass.side_effect = [SidecarHTTPError(404, "new"), None, None]
+        try:
+            relay_query(
+                handler,
+                proxy,
+                query="test",
+                context=[],
+                session_id=sid,
+                full_access=initial == "full_access",
+                auto={"enabled": initial == "auto"},
+            )
+        finally:
+            helpers._active_sse_handlers.pop(sid, None)
+            perms.detach(handler)
+
+        errors = [e for e in _events(handler) if e["type"] == "agent_error"]
+        assert handler.active_relay_auto_session is None
+        if fail:
+            response.close.assert_called_once()
+            proxy.cancel_query.assert_called_once()
+            [error] = errors
+            assert error["fatal"] and "Auto" in error["content"]
+        else:
+            assert not errors
+            assert calls == [target == "auto", initial == "auto", target == "auto"]
+            proxy.cancel_query.assert_not_called()
+            assert proxy.set_bypass.call_args.args == (sid, False)
+
+    def test_a_queued_mode_switch_cannot_replace_a_newer_choice(
+        self, client, monkeypatch
+    ):
+        from unittest.mock import Mock
+
+        from starlette import concurrency
+
+        sid = client.app.state.db.create_session()["id"]
+        handler = SSEOutputHandler()
+        handler.active_relay_mode_session = handler.active_relay_auto_session = sid
+        handler.active_relay_proxy = proxy = Mock()
+        helpers._active_sse_handlers[sid] = handler
+
+        async def delayed(send, *args):
+            permissions.for_session(sid).set_mode("ask")
+            return send(*args)
+
+        monkeypatch.setattr(concurrency, "run_in_threadpool", delayed)
+        try:
+            result = client.put(f"/api/chat/permissions/{sid}", json={"mode": "auto"})
+            assert result.status_code == 200, result.text
+            assert result.json()["mode"] == "ask"
+            proxy.set_auto.assert_not_called()
+            proxy.set_bypass.assert_not_called()
+        finally:
+            helpers._active_sse_handlers.pop(sid, None)
+
     def test_a_chat_switches_to_auto(self, client):
         sid = client.app.state.db.create_session()["id"]
         resp = client.put(f"/api/chat/permissions/{sid}", json={"mode": "auto"})
@@ -790,6 +1151,46 @@ class TestRoutes:
         finally:
             helpers._active_sse_handlers.pop(sid, None)
 
+    @pytest.mark.parametrize(
+        "mode, on", [("auto", True), ("ask", False), ("full_access", False)]
+    )
+    def test_an_agent_that_checks_itself_is_told_of_a_switch(self, client, mode, on):
+        """Unreachable, its turn stops: it must not go on in a mode turned off."""
+        from gaia.daemon.sidecars.errors import SidecarError
+
+        class Proxy:
+            def __init__(self, fail):
+                self.fail, self.calls = fail, []
+
+            def set_auto(self, session, enabled):
+                self.calls.append(("auto", session, enabled))
+                if self.fail:
+                    raise SidecarError("gone")
+
+            def set_bypass(self, session, enabled):
+                self.calls.append(("bypass", session, enabled))
+
+        sid = client.app.state.db.create_session()["id"]
+        handler = SSEOutputHandler()
+        handler.active_relay_mode_session = "side-1"
+        handler.active_relay_auto_session = "side-1"
+        helpers._active_sse_handlers[sid] = handler
+        try:
+            handler.active_relay_proxy = Proxy(fail=False)
+            client.put(f"/api/chat/permissions/{sid}", json={"mode": mode})
+            assert handler.active_relay_proxy.calls == [
+                ("auto", "side-1", on),
+                ("bypass", "side-1", mode == "full_access"),
+            ]
+            assert not handler.cancelled.is_set()
+
+            handler.active_relay_proxy = Proxy(fail=True)
+            resp = client.put(f"/api/chat/permissions/{sid}", json={"mode": mode})
+            assert resp.status_code == 502
+            assert handler.cancelled.is_set()
+        finally:
+            helpers._active_sse_handlers.pop(sid, None)
+
 
 # ── What a turn checks with ────────────────────────────────────────────────
 
@@ -813,6 +1214,29 @@ class TestTurnReviewer:
         finally:
             db.close()
 
+    def test_a_chat_with_no_folder_is_judged_by_the_one_it_works_in(
+        self, tmp_path, monkeypatch
+    ):
+        """The desktop app starts in a folder too broad to work in, so files go
+        to GAIA's own."""
+        monkeypatch.setattr(helpers, "default_working_dir", Path.home)
+        monkeypatch.setattr(
+            helpers, "managed_documents_dir", lambda: tmp_path / ".gaia" / "documents"
+        )
+        works_in = Path(helpers._session_working_directory())
+        assert works_in != Path.home()
+        db = ChatDatabase(":memory:")
+        try:
+            sid = db.create_session()["id"]
+            r = helpers._auto_reviewer(db, sid, "make a to-do page", None)
+            page = {"content": "<p>to do</p>" * 2000}
+            page["file_path"] = str(works_in / "todo.html")
+            assert r.review("write_file", page) == Verdict(True)
+            page["file_path"] = str(Path.home() / "todo.html")
+            assert r.review("write_file", page).code == "too_long"
+        finally:
+            db.close()
+
     def test_a_chat_with_no_model_it_may_check_with_asks(self, tmp_path, monkeypatch):
         db = ChatDatabase(":memory:")
         try:
@@ -824,3 +1248,132 @@ class TestTurnReviewer:
             assert "never sent to a cloud model" in verdict.reason
         finally:
             db.close()
+
+
+class TestAnAgentThatChecksItself:
+    """gaiacpp decides Auto's calls; the relay only shows what it says."""
+
+    def _card(self, **extra):
+        return {
+            "type": "needs_confirmation",
+            "action": "bash_execute",
+            "summary": "Run: git push",
+            "confirm_id": "c1",
+            "risk": "execute",
+            "args": {"command": "git push"},
+            **extra,
+        }
+
+    def _relay(self, event, *, itself):
+        from gaia.ui.sidecar.relay import _dispatch_one
+
+        handler = SSEOutputHandler()
+        handler.auto_mode = True
+        handler.auto_reviewer = AutoReviewer(
+            folders=[], user_messages=["push it"], ask_model=ScriptedModel("ALLOW")
+        )
+        handler.active_relay_auto_session = "chat" if itself else None
+        handler.resolve_relay_confirmation = lambda *a: True
+        _dispatch_one(handler, event, answers_confirmations=True)
+        return handler, _events(handler)
+
+    def test_its_card_is_shown_with_its_reason_and_not_checked_again(self):
+        handler, events = self._relay(
+            self._card(auto_reason="It pushes.", auto_reason_code="flagged"),
+            itself=True,
+        )
+        card = next(e for e in events if e["type"] == "permission_request")
+        assert card["auto_reason"] == "It pushes."
+        assert card["auto_reason_code"] == "flagged"
+        assert handler.auto_reviewer._ask_model.prompts == []
+
+    def test_an_agent_that_does_not_check_is_still_checked_here(self):
+        handler, events = self._relay(self._card(), itself=False)
+        assert not [e for e in events if e["type"] == "permission_request"]
+        assert len(handler.auto_reviewer._ask_model.prompts) == 1
+
+    def test_a_call_it_ran_is_said_in_the_activity(self):
+        _, events = self._relay(
+            {
+                "type": "status",
+                "level": "warning",
+                "message": AUTO_RAN,
+                "auto_approved": {
+                    "mode": "auto",
+                    "action": "bash_execute",
+                    "args": {"command": "git push"},
+                },
+            },
+            itself=True,
+        )
+        assert events[0]["message"].startswith(AUTO_RAN)
+
+    def test_it_is_told_only_what_the_person_wrote_and_the_folders(self, tmp_path):
+        said = [f"m{i}" for i in range(10)]
+        material = reviewer(tmp_path, None, said=said).material()
+        assert material == {"user_messages": said[-8:], "folders": [str(tmp_path)]}
+
+    @pytest.mark.parametrize(
+        "capabilities, mode, sent",
+        [
+            ({"auto_mode": True}, "auto", True),
+            ({"auto_mode": True}, "ask", False),
+            ({}, "auto", None),
+        ],
+    )
+    def test_a_turn_carries_the_mode_only_to_an_agent_that_has_it(
+        self, monkeypatch, tmp_path, capabilities, mode, sent
+    ):
+        from types import SimpleNamespace
+
+        from gaia.ui.models import ChatRequest
+        from gaia.ui.sidecar import daemon_client
+
+        bodies = []
+
+        def query_stream(body, read_timeout, on_response):
+            bodies.append(body)
+            yield {"type": "final", "answer": "ok"}
+
+        proxy = SimpleNamespace(
+            agent_id="gaia",
+            capabilities=lambda: capabilities,
+            init=lambda: (200, {}),
+            query_stream=query_stream,
+            cancel_query=lambda _rid: None,
+            set_bypass=lambda *_a: None,
+            set_workspace=lambda *_a: None,
+            list_grants=lambda *_a: {"grants": []},
+        )
+        monkeypatch.setattr(
+            daemon_client,
+            "acquire_handle",
+            lambda _id: SimpleNamespace(api_version="2.27", proxy=lambda: proxy),
+        )
+        monkeypatch.setattr(helpers, "_replay_cloud_key_for_relay", lambda *_a: True)
+        permissions.seed_new_session("s-auto", mode)
+        handler = SSEOutputHandler()
+        handler.auto_mode = mode == "auto"
+        handler.auto_reviewer = reviewer(tmp_path, None, said=["push it"])
+        try:
+            helpers._dispatch_sidecar_query(
+                handler,
+                ChatRequest(session_id="s-auto", message="push it", agent_type="gaia"),
+                [],
+                None,
+                "gaia",
+                session_id="s-auto",
+            )
+        finally:
+            permissions.forget_session("s-auto")
+        [body] = bodies
+        assert not [e for e in _events(handler) if e["type"] == "agent_error"]
+        if sent is None:
+            assert "auto" not in body
+        else:
+            assert body["auto"] == {
+                "enabled": sent,
+                "user_messages": ["push it"],
+                "folders": [str(tmp_path)],
+            }
+        assert handler.active_relay_auto_session is None

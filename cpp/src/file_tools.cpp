@@ -37,6 +37,7 @@
 #include "gaia/secrets.h"
 #include "gaia/secure_random.h"
 #include "gaia/utf8.h"
+#include "gaia/workspace.h"
 #include "text_util.h"
 #include "user_folders.h"
 #include "utf8_encode.h"
@@ -1595,10 +1596,17 @@ std::vector<std::string> searchPathFolders(const std::string& pathList) {
 std::string programExtensions() { return getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"); }
 
 bool shadowsAProgram(const fs::path& target, const std::string& pathList, const std::string& pathext) {
-    const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
+    // Windows saves "sleep.bat." and "sleep.bat::$DATA" as sleep.bat.
+    std::string name = target.filename().u8string();
+    name.erase((std::min)(name.find(':'), name.size()));
+    name.erase(name.find_last_not_of(" .") + 1);
+    const fs::path saved = fs::u8path(name);
+    const std::string ext = gaia::detail::lowerAscii(saved.extension().u8string());
     const std::vector<std::string> exts = gaia::detail::splitNonEmpty(gaia::detail::lowerAscii(pathext), ';');
     if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
-    const std::string stem = target.stem().u8string();
+    const std::string stem = saved.stem().u8string();
+    // Always counts as a program, whatever is on PATH.
+    if (gaia::detail::lowerAscii(stem) == "sleep") return true;
     for (const auto& dir : searchPathFolders(pathList)) {
         for (const auto& e : exts) {
             std::error_code ec;
@@ -1797,7 +1805,33 @@ std::string protectedWriteReason(const std::string& path) {
            "themselves.";
 }
 
+bool listsMcpServers(const fs::path& path) {
+    constexpr char kList[] = "mcp_servers.json";
+    std::string file = path.filename().u8string();
+#ifdef _WIN32
+    file = detail::windowsOpenedName(file);
+#endif
+    if (detail::lowerAscii(file) == kList) return true;
+    const std::string target = resolveWriteTarget(path.u8string());
+    if (target.empty()) return true;  // leads nowhere that can be judged
+    const fs::path real = fs::u8path(target);
+    for (fs::path folder = real.parent_path();; folder = folder.parent_path()) {
+        const fs::path listed = folder / kList;
+        std::error_code ec;
+        if (fs::equivalent(listed, real, ec) && !ec) return true;
+        // A link may name a file that does not exist yet.
+        if (fs::is_symlink(fs::symlink_status(listed, ec)) &&
+            pathKey(fs::u8path(resolveWriteTarget(listed.u8string()))) == pathKey(real)) {
+            return true;
+        }
+        if (folder == folder.parent_path()) return false;
+    }
+}
+
 bool landsWhereCodeRuns(const fs::path& resolved) {
+    // A trusted project can start the programs this file names. Its contents
+    // need their own approval even after the folder was approved.
+    if (listsMcpServers(resolved)) return true;
     for (const auto& part : resolved) {
         if (gaia::detail::lowerAscii(part.u8string()) == ".git") return true;
     }

@@ -141,6 +141,8 @@ const MCP_SCOPE = 'mcp:';
 /** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
 const NEW_FILES_SCOPE = 'new files in ';
 const READING_SCOPE = 'reading files in ';
+/** The places outside the chat's folders that a command's card lists. */
+const PLACES_SCOPE = 'these places';
 /** A grant for a skill's tool, gaiacpp's `run_skill_tool:<skill>/<tool>`; it ends with the chat. */
 const SKILL_TOOL_SCOPE = 'run_skill_tool:';
 /** A site grant in GAIA Browser: gaiacpp's key for it, or its words in `grantLabel` (cpp/src/approval_text.cpp). */
@@ -298,8 +300,22 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
     || tool === PROJECT_TRUST_TOOL;
 }
 
-/** The folder a chat-only grant covers, and whether it is for new files or for reading; null for any other scope. */
-export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'reading'; folder: string } | null {
+export type ChatOnlyKind = 'new' | 'reading' | 'places';
+
+/**
+ * How the lasting answer of each kind is worded, for the desktop and phone cards alike:
+ * a kind missing here doesn't compile. `suggest` is false where a card must never
+ * highlight the lasting answer by itself.
+ */
+export const CHAT_ONLY_ANSWERS: Record<ChatOnlyKind, { label: MessageKey; suggest: boolean }> = {
+  new: { label: 'prompt.files.allowFolder', suggest: true },
+  reading: { label: 'prompt.files.allowReading', suggest: true },
+  places: { label: 'prompt.allowPlaces', suggest: false },
+};
+
+/** The folder a chat-only grant covers ('' for the places a card lists), and what it is for; null for any other scope. */
+export function chatOnlyScope(scope: string | undefined): { kind: ChatOnlyKind; folder: string } | null {
+  if (scope === PLACES_SCOPE) return { kind: 'places', folder: '' };
   if (scope?.startsWith(NEW_FILES_SCOPE)) return { kind: 'new', folder: scope.slice(NEW_FILES_SCOPE.length) };
   if (scope?.startsWith(READING_SCOPE)) return { kind: 'reading', folder: scope.slice(READING_SCOPE.length) };
   return null;
@@ -320,7 +336,14 @@ export function isChatOnlyGrant(
 }
 
 /** The lasting answer a card may offer: none where every call asks afresh, but reading a folder's files is one. */
-export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>): string | undefined {
+export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope' | 'toolArgs'>): string | undefined {
+  // An older relay may forward the scope without the list. Never offer to
+  // open places for the chat if the card cannot show all of them.
+  if (n.alwaysScope === PLACES_SCOPE) {
+    const places = n.toolArgs?._places;
+    if (n.toolArgs?.kind === 'files' || !Array.isArray(places) || !places.length
+      || !places.every((path) => typeof path === 'string' && path.trim())) return undefined;
+  }
   if (!requiresFreshConsent(n.tool)) return n.alwaysScope;
   return n.tool === PATH_ACCESS_TOOL && chatOnlyScope(n.alwaysScope)?.kind === 'reading' ? n.alwaysScope : undefined;
 }

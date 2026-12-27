@@ -214,6 +214,7 @@ class _FakeSSEHandler:
         self.cancelled = threading.Event()
         self.turn_ledger = TurnLedger()
         self.relay_question = None
+        self.auto_reviewer = None
 
     def _emit(self, event):
         self.events.append(event)

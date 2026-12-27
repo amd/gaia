@@ -207,6 +207,7 @@ TEST(CodeGrantTest, ALineReadWithoutCertaintyAsksEveryTime) {
              "python - << EOF 'a\nb'\nprint(1)\nEOF",
              // A joined line inside a here-doc the shell expands, or after `$`.
              "python << EOF\nprint(1, \\\n2)\nEOF", "python <<- EOF\n\tprint(1, \\\n2)\n\tEOF",
+             "cat << EOF | python\nx\n\\\nEOF", "cat << EOF | python\nx\nEOF\\\n",
              "python x.py $\\\nX", "python x.py \"$\\\nX\"", "python x.py $X\\\nY",
              // Two operator characters on joined lines, and a double parenthesis.
              "python x.py &\\\n& python y.py", "((1 + 1))\npython x.py",
@@ -243,6 +244,11 @@ TEST(CodeGrantTest, OrdinaryHereDocsAndLongLinesKeepTheirAlways) {
          }) {
         EXPECT_FALSE(judgeShellCommand(line, "", {}, nullptr).uncertain) << line;
         EXPECT_EQ(shellGrantScope(line), "chat:python") << line;
+    }
+    // Inside a value the shell works out, the line around it keeps one reading.
+    for (const char* line : {"python x.py $((1 + $[2]))", "python x.py $'\\u0041.py'", "python x.py $'a\\u0000b'"}) {
+        EXPECT_FALSE(judgeShellCommand(line, "", {}, nullptr).uncertain) << line;
+        EXPECT_EQ(shellGrantScope(line), "exact:" + std::string(line)) << line;
     }
     // A file written from a here-doc is still allowed as written.
     const std::string saved = "cat > a.txt << 'EOF'\none \\\ntwo $X\nEOF";

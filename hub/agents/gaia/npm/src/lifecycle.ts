@@ -91,6 +91,8 @@ export interface VersionResponse {
     workspace_commands_ask?: string | null;
     turns_complete?: boolean;
     end_session?: boolean;
+    /** The agent decides Auto's gated calls itself: `auto` on a query, `/auto` on a session. */
+    auto_mode?: boolean;
   };
   harness_settings?: {
     memory?: boolean;

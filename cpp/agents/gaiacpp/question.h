@@ -22,6 +22,13 @@ inline json unansweredQuestion(const json& args) {
             {"unconfirmed_suggestion", args.value("default_if_no_response", "")}};
 }
 
+// How Auto's check reads an answer: the assistant wrote its choices, so a picked one is marked as such.
+inline std::string saidAnswer(const json& args, const std::string& answer) {
+    const json choices = args.value("choices", json::array());
+    const bool picked = std::find(choices.begin(), choices.end(), json(answer)) != choices.end();
+    return (picked ? "(picked from the assistant's choices) " : "") + answer;
+}
+
 // Both transports publish the same question. Only a reply to its ID can answer it.
 inline ToolInfo questionTool(std::chrono::milliseconds limit,
                              std::function<json(const json&, const json&, std::chrono::milliseconds)> ask) {

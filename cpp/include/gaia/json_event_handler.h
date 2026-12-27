@@ -32,6 +32,7 @@
 #include <string>
 
 #include "gaia/approval_text.h"
+#include "gaia/auto_review.h"
 #include "gaia/console.h"
 #include "gaia/export.h"
 
@@ -68,6 +69,9 @@ struct JsonEventOptions {
     std::function<ToolConfirmResult(const std::string& tool, const json& args,
                                     const std::function<ToolConfirmResult()>& ask)>
         confirmPolicy;
+    /// Asked just before a card goes out: an allow runs the call with no card, anything else
+    /// puts its cardFields() on the card. `warned` says GAIA's own checks put a warning on it.
+    std::function<AutoVerdict(const std::string& tool, const json& args, bool warned)> review;
     /// Takes every event in place of `out`, one call at a time, for an embedder that writes
     /// the lines itself. A reader that left is then the embedder's to notice. Every string
     /// in an event is valid UTF-8 (bytes that are not become U+FFFD), so dump() never throws.

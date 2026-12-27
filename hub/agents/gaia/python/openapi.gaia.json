@@ -59,6 +59,71 @@
         "title": "AgentVersion",
         "type": "object"
       },
+      "AutoContext": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "folders": {
+            "description": "Folders selected for this chat.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Folders",
+            "type": "array"
+          },
+          "user_messages": {
+            "description": "Only the messages the person typed, in order.",
+            "items": {
+              "type": "string"
+            },
+            "title": "User Messages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "user_messages",
+          "folders"
+        ],
+        "title": "AutoContext",
+        "type": "object"
+      },
+      "AutoRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "AutoRequest",
+        "type": "object"
+      },
+      "AutoResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "session_id"
+        ],
+        "title": "AutoResponse",
+        "type": "object"
+      },
       "BypassRequest": {
         "additionalProperties": false,
         "description": "Body of ``POST /v1/gaia/sessions/{session_id}/bypass``.",
@@ -96,6 +161,11 @@
       "Capabilities": {
         "additionalProperties": true,
         "properties": {
+          "auto_mode": {
+            "default": false,
+            "title": "Auto Mode",
+            "type": "boolean"
+          },
           "ctx_size": {
             "title": "Ctx Size",
             "type": "boolean"
@@ -634,6 +704,17 @@
             ],
             "description": "Only offer tools matching these globs for this one-shot request. Normal permission checks still apply.",
             "title": "Allowed Tools"
+          },
+          "auto": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Requires session_id and capabilities.auto_mode. Omit to turn Auto off for this turn."
           },
           "can_answer_questions": {
             "anyOf": [
@@ -1630,7 +1711,7 @@
                 }
               }
             },
-            "description": "Server-Sent Events stream (text/event-stream). Each `data:` line is one canonical event discriminated on `type`: status {message, level?, phase?, queue?, retracts_answer?, key?, params?} | token {delta} | reasoning {delta, retracts_answer?} | tool_call {tool, args} | tool_result {tool, data, render?} | context_usage {window, used, ...} | speed {tokens, ms} | needs_confirmation {run_id, action, summary, confirm_id?, always_scope?, changes_scope?, full_summary?, risk?, tool_label?, args?, args_truncated?, prompt_context?, rerun_question?, needs_person?} | needs_input {run_id, request_id, question, options, allow_free_text, sensitive, respond_url, timeout_seconds?} | final {answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?, time_limit_reached?, withheld_tools?, skipped_tools?} | error {detail, status}. A needs_confirmation's `args` are exactly the arguments the model sent for the gated call, each value capped at 64,000 characters (`args_truncated: true` when one was cut); what the agent adds to its prompt is in `prompt_context` {working_directory?, risk_note?, file_path?, script?}, never in `args`. A warning status (`level: \"warning\"`) may carry `key` (a locale message key) and string-valued `params` so a client renders it in its own language, falling back to `message` for an unknown key. The stream ends with exactly one `final` or `error`. `:`-prefixed heartbeat comments carry no payload."
+            "description": "Server-Sent Events stream (text/event-stream). Each `data:` line is one canonical event discriminated on `type`: status {message, level?, phase?, queue?, retracts_answer?, key?, params?} | token {delta} | reasoning {delta, retracts_answer?} | tool_call {tool, args} | tool_result {tool, data, render?} | context_usage {window, used, ...} | speed {tokens, ms} | needs_confirmation {run_id, action, summary, confirm_id?, always_scope?, always_label?, changes_scope?, full_summary?, risk?, tool_label?, mcp_server?, mcp_server_label?, mcp_tool?, args?, args_truncated?, prompt_context?, rerun_question?, needs_person?} | needs_input {run_id, request_id, question, options, allow_free_text, sensitive, respond_url, timeout_seconds?} | final {answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?, time_limit_reached?, withheld_tools?, skipped_tools?} | error {detail, status}. A needs_confirmation's `args` are exactly the arguments the model sent for the gated call, each value capped at 64,000 characters (`args_truncated: true` when one was cut); what the agent adds to its prompt is in `prompt_context` {working_directory?, risk_note?, file_path?, places?, script?, new_files?, site?, shown_args?}, never in `args`. A skill's `new_files` names paths it may add or has already made in this chat. A browser's `site` and the card's `shown_args` come from the host's checks. A command's `places` lists the paths outside the chat's folders. `always_scope: \"these places\"` offers access to all of them for this chat. A warning status (`level: \"warning\"`) may carry `key` (a locale message key) and string-valued `params` so a client renders it in its own language, falling back to `message` for an unknown key. The stream ends with exactly one `final` or `error`. `:`-prefixed heartbeat comments carry no payload."
           },
           "422": {
             "content": {
@@ -1904,6 +1985,61 @@
           }
         ],
         "summary": "Delete Session"
+      }
+    },
+    "/v1/gaia/sessions/{session_id}/auto": {
+      "post": {
+        "description": "Change Auto for the session, including while the agent is answering.",
+        "operationId": "set_auto_v1_gaia_sessions__session_id__auto_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Set Auto"
       }
     },
     "/v1/gaia/sessions/{session_id}/bypass": {

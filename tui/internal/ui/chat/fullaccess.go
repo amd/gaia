@@ -124,14 +124,36 @@ func (m ChatModel) setFullAccess(enabled bool) (tea.Model, tea.Cmd) {
 			Content: "[!] FULL ACCESS IS ON. " + m.agentName +
 				" will run tools without asking until you type /full-access off.",
 		})
-	} else {
-		m.messages = append(m.messages, Message{
-			Role:    RoleStatus,
-			Content: "[✓] Full access off — you will be asked again before gated tools run.",
-		})
 	}
 	m.updateViewport()
 	return m, nil
+}
+
+// Both Shift+Tab and /full-access off return to ask. The agent remembers the
+// other switches independently, including when the child process restarts.
+func (m ChatModel) leaveFullAccess() (tea.Model, tea.Cmd) {
+	m.wantsAuto = false
+	next, _ := m.setFullAccess(false)
+	m = next.(ChatModel)
+	if m.fullAccess {
+		return m, nil
+	}
+	if m.acceptEdits {
+		next, _ = m.setAcceptEdits(false)
+		m = next.(ChatModel)
+	}
+	if m.auto {
+		next, _ = m.setAuto(false)
+		m = next.(ChatModel)
+	}
+	if m.workspace {
+		next, _ = m.setWorkspace(false)
+		m = next.(ChatModel)
+	}
+	if m.permissionMode() != modeAsk {
+		return m, nil // The failed switch already reported the error.
+	}
+	return m.statusNote("[✓] Full access off — you will be asked again before gated tools run."), nil
 }
 
 // fullAccessNote records a one-line answer to a /full-access command that changed
@@ -170,6 +192,7 @@ func (m ChatModel) applyLaunchFullAccess() ChatModel {
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: "Could not read the saved full-access setting: " + savedConfig.Err.Error(),
+			Startup: true,
 		})
 	} else if savedConfig.Enabled {
 		reason = "Full access is ON for every session (full_access in your GAIA config)"
@@ -178,6 +201,7 @@ func (m ChatModel) applyLaunchFullAccess() ChatModel {
 	m.messages = append(m.messages, Message{
 		Role:    RoleStatus,
 		Content: "[!] " + reason + ": " + m.agentName + " runs tools without asking.\n    " + undo,
+		Startup: true,
 	})
 	return m
 }
@@ -213,6 +237,6 @@ func (m ChatModel) setFullAccessDefault(enabled bool) (tea.Model, tea.Cmd) {
 // WithNotice appends one status line before the first frame, for a launch that
 // has something to say about how it was started.
 func (m ChatModel) WithNotice(text string) ChatModel {
-	m.messages = append(m.messages, Message{Role: RoleStatus, Content: text})
+	m.messages = append(m.messages, Message{Role: RoleStatus, Content: text, Startup: true})
 	return m
 }

@@ -64,6 +64,7 @@ struct JsonEventOutputHandler::State {
     std::function<std::string(const std::string&)> shellNote;
     std::function<std::string(const std::string&)> toolNote;
     std::function<ToolConfirmResult(const std::string&, const json&, const std::function<ToolConfirmResult()>&)> policy;
+    std::function<AutoVerdict(const std::string&, const json&, bool)> review;
     std::function<std::optional<std::string>(const std::string&)> grantOffer;
     std::function<void(const json&)> sink;
 
@@ -166,6 +167,14 @@ struct JsonEventOutputHandler::State {
         if (info && info->mcpServer) {
             event["mcp_server"] = *info->mcpServer;
             if (info->mcpToolName) event["mcp_tool"] = *info->mcpToolName;
+        }
+        if (review) {
+            const AutoVerdict verdict = review(tool, args, !riskNote.empty() || !note.empty());
+            const bool stopped = stop && stop();
+            std::lock_guard<std::mutex> settledLock(m);
+            if (stopped || cancelled || gone || !open[id].empty()) return ToolConfirmResult::UNATTENDED;
+            if (verdict.allow) return ToolConfirmResult::ALLOW_ONCE;
+            event.update(verdict.cardFields());
         }
 
         std::unique_lock<std::mutex> lock(m);
@@ -281,6 +290,7 @@ JsonEventOutputHandler::JsonEventOutputHandler(JsonEventOptions options)
     state_->toolNote = options_.toolNote;
     state_->grantOffer = options_.grantOffer;
     state_->policy = options_.confirmPolicy;
+    state_->review = options_.review;
     state_->sink = options_.sink;
 }
 

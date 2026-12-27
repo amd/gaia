@@ -1,7 +1,12 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Auto permission mode: GAIA decides which gated calls need the person.
+"""Auto permission mode for agents that can't decide for themselves.
+
+gaiacpp decides its own calls (``cpp/src/auto_review.cpp``). This copy serves
+agents running inside the app and an installed gaiacpp without the
+``auto_mode`` capability. ``tests/fixtures/auto_mode_cases.json`` holds the prompt and the
+decisions both are tested against, so change the two together.
 
 A gated call in Auto takes one of three routes, after Claude Code's auto mode:
 
@@ -10,7 +15,7 @@ A gated call in Auto takes one of three routes, after Claude Code's auto mode:
    memory. Auto never answers these.
 2. **Runs unchecked**: a file edit inside the chat's folders, by the same rule
    as the terminal UI's "accept edits" (never ``.git``, hidden files or a
-   folder on ``PATH``).
+   folder on ``PATH``); a command that only waits.
 3. **Checked**: everything else. The chat's own model reads the user's
    messages in this chat and the pending call (never tool output, never the
    agent's own prose, so a planted instruction cannot argue for itself), first
@@ -25,6 +30,7 @@ See ``docs/plans/auto-permission-mode.md``.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -37,6 +43,7 @@ from gaia.agents.base.tool_grants import (
     PATH_TOOLS,
     PROJECT_TRUST_PROMPT_TOOL,
 )
+from gaia.agents.tools.wait_tools import MAX_SLEEP_SECONDS
 from gaia.llm.reasoning import strip_reasoning
 from gaia.llm.retry import cancel_retries_when
 from gaia.logger import get_logger
@@ -66,6 +73,10 @@ ALWAYS_ASKED_TOOLS = frozenset(
 )
 
 _ALWAYS_ASKED = "Auto mode always asks before this."
+_CHECK_FAILED = "Auto mode couldn't check this action, so it's asking you."
+
+# Spaces and tabs only: a line break would start a second command.
+_ONLY_WAITS = re.compile(r"[ \t]*sleep[ \t]+([0-9]+(?:\.[0-9]+)?)([smh]?)[ \t]*")
 
 #: How many of the user's latest messages the check reads, and how much of each.
 _USER_MESSAGES = 8
@@ -132,7 +143,7 @@ class Verdict:
     #: Which kind of reason, so the app can show it in the user's language:
     #: always_asked, too_long, no_model, check_failed or flagged.
     code: str = ""
-    #: For check_failed, what went wrong; shown as it is.
+    #: For check_failed, what went wrong, for the prompt's details.
     detail: str = ""
 
     def prompt_fields(self) -> Dict[str, str]:
@@ -182,6 +193,13 @@ class AutoReviewer:
         self._ask_model = ask_model
         self._no_model_reason = no_model_reason
 
+    def material(self) -> Dict[str, List[str]]:
+        """What the person wrote and the chat's folders, for an agent that checks itself."""
+        return {
+            "user_messages": self._user_messages[-_USER_MESSAGES:],
+            "folders": list(self._folders),
+        }
+
     def heard(self, text: str) -> None:
         """Add the user's answer to a question asked during the turn."""
         if isinstance(text, str) and text.strip():
@@ -209,8 +227,7 @@ class AutoReviewer:
             # GAIA's own checks would refuse it; only the person may say yes.
             return Verdict(False, _ALWAYS_ASKED, code="always_asked")
         if tool in PATH_TOOLS:
-            target = edit_target(args)
-            if target and edit_is_inside(target, self._folders):
+            if self._edits_inside(args):
                 return Verdict(True)
         saves = args.get(NEW_FILES_ARG)
         if saves and all(edit_is_inside(f, self._folders) for f in saves):
@@ -218,9 +235,10 @@ class AutoReviewer:
         if tool == WRITE_FILES_PROMPT and not truncated:
             files = args.get("files")
             if isinstance(files, list) and files:
-                targets = [edit_target(f) if isinstance(f, dict) else "" for f in files]
-                if all(t and edit_is_inside(t, self._folders) for t in targets):
+                if all(self._edits_inside(f) for f in files):
                     return Verdict(True)
+        if not truncated and self._only_waits(tool, args):
+            return Verdict(True)
         if truncated or len(_args_text(args)) > _ACTION_CHARS:
             # Whatever the check can't see could be the dangerous part.
             return Verdict(
@@ -244,7 +262,7 @@ class AutoReviewer:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
                 False,
-                f"Auto mode couldn't check this action ({exc}).",
+                _CHECK_FAILED,
                 checked=True,
                 code="check_failed",
                 detail=str(exc),
@@ -252,13 +270,12 @@ class AutoReviewer:
         except Exception as exc:  # pylint: disable=broad-except
             # Fails closed: the person is asked, and the cause is logged in full.
             logger.exception("Auto mode's check of %s failed", tool)
-            detail = f"{type(exc).__name__}: {exc}"
             return Verdict(
                 False,
-                f"Auto mode couldn't check this action ({detail}).",
+                _CHECK_FAILED,
                 checked=True,
                 code="check_failed",
-                detail=detail,
+                detail=f"{type(exc).__name__}: {exc}",
             )
         logger.info(
             "Auto mode %s %s%s",
@@ -267,6 +284,22 @@ class AutoReviewer:
             f": {verdict.reason}" if verdict.reason else "",
         )
         return verdict
+
+    @staticmethod
+    def _only_waits(tool: str, args: Dict[str, Any]) -> bool:
+        command = args.get("command")
+        if tool != "run_shell_command" or not isinstance(command, str):
+            return False
+        wait = _ONLY_WAITS.fullmatch(command)
+        if wait is None:
+            return False
+        seconds = float(wait[1]) * {"m": 60, "h": 3600}.get(wait[2], 1)
+        return seconds <= MAX_SLEEP_SECONDS
+
+    def _edits_inside(self, args: Any) -> bool:
+        # The agent may run in another process, so a relative path names no place here.
+        target = edit_target(args)
+        return os.path.isabs(target) and edit_is_inside(target, self._folders)
 
     def prompt(self, tool: str, args: Dict[str, Any], risk: Optional[str]) -> str:
         """The rules and the material: what the user said, and the action."""

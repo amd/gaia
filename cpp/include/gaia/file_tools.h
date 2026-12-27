@@ -57,13 +57,17 @@ GAIA_API std::string programExtensions();
 
 /// cmd.exe runs a git.bat in the current folder before the real git: true when `target`'s
 /// extension is one of `pathext` (";"-separated) and a program of its name is in a folder
-/// on `pathList` (the PATH format of this platform).
+/// on `pathList` (the PATH format of this platform). `sleep` counts on every PC.
 GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::string& pathList,
                               const std::string& pathext);
 
-/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH,
-/// or on Windows a file that shadows a program on PATH. The one rule for "always" folder
-/// grants and for accept-edits.
+/// `path` is a folder's own MCP server list, or the file that the list in a folder above it
+/// links to. The same rule as lists_mcp_servers in src/gaia/agents/base/write_safety.py.
+GAIA_API bool listsMcpServers(const std::filesystem::path& path);
+
+/// Ask separately for a project's mcp_servers.json or the file it links to, a .git part, a folder on PATH,
+/// or on Windows a file that shadows a program on PATH. This rule covers both
+/// "always" folder grants and accept-edits.
 GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 
 /// Why the agent may never write `path`, or "" when it may: a file that runs on its own later
