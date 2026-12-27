@@ -157,6 +157,128 @@
         "title": "Capabilities",
         "type": "object"
       },
+      "DocumentProgress": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "done": [
+            "total"
+          ],
+          "total": [
+            "done"
+          ]
+        },
+        "properties": {
+          "done": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Done"
+          },
+          "revision": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9223372036854775807,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source_closed": {
+            "description": "Whether the host has released this upload's checked copy.",
+            "title": "Source Closed",
+            "type": "boolean"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "checking",
+                  "reading",
+                  "chunking",
+                  "embedding",
+                  "validating",
+                  "indexing",
+                  "finishing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "paused",
+              "ready",
+              "failed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "required": [
+          "revision",
+          "state",
+          "source_closed"
+        ],
+        "title": "DocumentProgress",
+        "type": "object"
+      },
+      "DocumentUpload": {
+        "additionalProperties": false,
+        "description": "A desktop upload handle. The full JSON request is limited to 1024 bytes.",
+        "properties": {
+          "document_id": {
+            "description": "Library identifier of up to 128 UTF-8 bytes.",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "lease": {
+            "description": "Opaque lease held by the desktop backend. Never send it to a model.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Lease",
+            "type": "string",
+            "writeOnly": true
+          },
+          "revision": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9223372036854775807,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document_id",
+          "revision",
+          "lease"
+        ],
+        "title": "DocumentUpload",
+        "type": "object"
+      },
       "EventReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -1305,6 +1427,190 @@
         },
         "security": [],
         "summary": "Health"
+      }
+    },
+    "/v1/gaia/document-preparations/cancel": {
+      "post": {
+        "description": "Cancel an upload for all waiters. Stopping one chat uses the query route.",
+        "operationId": "cancel_document_v1_gaia_document_preparations_cancel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Expected a loopback host"
+          },
+          "401": {
+            "description": "Sidecar authentication required"
+          },
+          "403": {
+            "description": "Origin or document policy does not allow preparation"
+          },
+          "404": {
+            "description": "Unknown upload or preparation"
+          },
+          "413": {
+            "description": "Request exceeds 1024 bytes"
+          },
+          "422": {
+            "description": "Invalid document ID, revision or lease"
+          },
+          "429": {
+            "description": "Preparation queue full"
+          },
+          "503": {
+            "description": "Could not verify the upload or search settings"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Cancel Document"
+      }
+    },
+    "/v1/gaia/document-preparations/prepare": {
+      "post": {
+        "description": "Start or join a desktop upload. A repeated request cannot restart a terminal job.",
+        "operationId": "prepare_document_v1_gaia_document_preparations_prepare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentProgress"
+                }
+              }
+            },
+            "description": "Source still in use"
+          },
+          "400": {
+            "description": "Expected a loopback host"
+          },
+          "401": {
+            "description": "Sidecar authentication required"
+          },
+          "403": {
+            "description": "Origin or document policy does not allow preparation"
+          },
+          "404": {
+            "description": "Unknown upload or preparation"
+          },
+          "409": {
+            "description": "Requires a running local model server"
+          },
+          "413": {
+            "description": "Request exceeds 1024 bytes"
+          },
+          "422": {
+            "description": "Invalid document ID, revision or lease"
+          },
+          "429": {
+            "description": "Preparation queue full"
+          },
+          "503": {
+            "description": "Could not verify the upload or search settings"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Prepare Document"
+      }
+    },
+    "/v1/gaia/document-preparations/status": {
+      "post": {
+        "description": "Read progress without starting work. A missing job does not confirm closure.",
+        "operationId": "document_status_v1_gaia_document_preparations_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Expected a loopback host"
+          },
+          "401": {
+            "description": "Sidecar authentication required"
+          },
+          "403": {
+            "description": "Origin or document policy does not allow preparation"
+          },
+          "404": {
+            "description": "Unknown upload or preparation"
+          },
+          "413": {
+            "description": "Request exceeds 1024 bytes"
+          },
+          "422": {
+            "description": "Invalid document ID, revision or lease"
+          },
+          "503": {
+            "description": "Could not verify the upload or search settings"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Document Status"
       }
     },
     "/v1/gaia/events": {

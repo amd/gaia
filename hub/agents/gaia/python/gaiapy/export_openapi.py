@@ -175,6 +175,54 @@ class MemoryChange(models._Strict):
     status: Literal["created", "updated", "deleted"]
 
 
+_MAX_REVISION = (1 << 63) - 1
+
+
+class DocumentUpload(models._Strict):
+    """A desktop upload handle. The full JSON request is limited to 1024 bytes."""
+
+    document_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[^\x00]+$",
+        description="Library identifier of up to 128 UTF-8 bytes.",
+    )
+    revision: int = Field(strict=True, gt=0, le=_MAX_REVISION)
+    lease: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+        description="Opaque lease held by the desktop backend. Never send it to a model.",
+        json_schema_extra={"writeOnly": True},
+    )
+
+
+class DocumentProgress(models._Strict):
+    model_config = {
+        "json_schema_extra": {
+            "dependentRequired": {"done": ["total"], "total": ["done"]}
+        }
+    }
+    revision: int = Field(gt=0, le=_MAX_REVISION)
+    state: Literal[
+        "queued", "running", "paused", "ready", "failed", "cancelled", "expired"
+    ]
+    source_closed: bool = Field(
+        description="Whether the host has released this upload's checked copy."
+    )
+    stage: Optional[
+        Literal[
+            "checking",
+            "reading",
+            "chunking",
+            "embedding",
+            "validating",
+            "indexing",
+            "finishing",
+        ]
+    ] = None
+    done: Optional[int] = Field(default=None, ge=0)
+    total: Optional[int] = Field(default=None, gt=0)
+
+
 class AgentEvent(models._Strict):
     session_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     source: str
@@ -200,6 +248,49 @@ router = APIRouter()
 )
 async def post_event(body: AgentEvent) -> EventReceipt:
     """Queue input for an existing session without starting a turn."""
+    raise RuntimeError("Schema only")
+
+
+_UPLOAD_ERRORS = {
+    400: {"description": "Expected a loopback host"},
+    401: {"description": "Sidecar authentication required"},
+    403: {"description": "Origin or document policy does not allow preparation"},
+    404: {"description": "Unknown upload or preparation"},
+    413: {"description": "Request exceeds 1024 bytes"},
+    422: {"description": "Invalid document ID, revision or lease"},
+    503: {"description": "Could not verify the upload or search settings"},
+}
+
+
+@router.post(
+    "/document-preparations/prepare",
+    responses={
+        **_UPLOAD_ERRORS,
+        202: {"model": DocumentProgress, "description": "Source still in use"},
+        409: {"description": "Requires a running local model server"},
+        429: {"description": "Preparation queue full"},
+    },
+)
+async def prepare_document(body: DocumentUpload) -> DocumentProgress:
+    """Start or join a desktop upload. A repeated request cannot restart a terminal job."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/document-preparations/status", responses=_UPLOAD_ERRORS)
+async def document_status(body: DocumentUpload) -> DocumentProgress:
+    """Read progress without starting work. A missing job does not confirm closure."""
+    raise RuntimeError("Schema only")
+
+
+@router.post(
+    "/document-preparations/cancel",
+    responses={
+        **_UPLOAD_ERRORS,
+        429: {"description": "Preparation queue full"},
+    },
+)
+async def cancel_document(body: DocumentUpload) -> DocumentProgress:
+    """Cancel an upload for all waiters. Stopping one chat uses the query route."""
     raise RuntimeError("Schema only")
 
 
@@ -344,6 +435,13 @@ def native_operations(source: str):
         method, pattern, literal = match.groups()
         path = pattern or literal
         if pattern:
+            # A final group of literal alternatives registers one operation
+            # per verb. Leave any more complex pattern to the drift check.
+            choices = re.fullmatch(r"(.+/)\(([a-z_]+(?:\|[a-z_]+)+)\)", path)
+            if choices:
+                for action in choices[2].split("|"):
+                    yield choices[1] + action, method.lower()
+                continue
             if "/query/" in path:
                 key = "run_id"
             elif "/sessions/" in path:
@@ -392,6 +490,11 @@ def build_spec() -> Dict[str, Any]:
             f"Native API mismatch. Missing operations {sorted(native - published)}, "
             f"obsolete operations {sorted(published - native)}"
         )
+    # FastAPI casts numeric bounds to float. Rounding INT64_MAX up would
+    # tell clients that the first invalid revision can be submitted.
+    schemas = spec["components"]["schemas"]
+    for name in ("DocumentUpload", "DocumentProgress"):
+        schemas[name]["properties"]["revision"]["maximum"] = _MAX_REVISION
     return spec
 
 

@@ -89,6 +89,49 @@ def test_query_route_declares_bearer_security(spec):
     assert op["security"] == [{"bearerAuth": []}]
 
 
+def test_preparation_routes_name_all_actions_and_keep_the_lease_private(spec):
+    paths = spec["paths"]
+    prefix = "/v1/gaia/document-preparations/"
+    assert {path[len(prefix) :] for path in paths if path.startswith(prefix)} == {
+        "prepare",
+        "status",
+        "cancel",
+    }
+    for action in ("prepare", "status", "cancel"):
+        op = paths[prefix + action]["post"]
+        assert op["security"] == [{"bearerAuth": []}]
+        request = op["requestBody"]["content"]["application/json"]["schema"]
+        assert request["$ref"] == "#/components/schemas/DocumentUpload"
+        assert {"404", "413", "422", "503"} <= op["responses"].keys()
+        for code in (["200", "202"] if action == "prepare" else ["200"]):
+            reply = op["responses"][code]["content"]["application/json"]["schema"]
+            assert reply["$ref"] == "#/components/schemas/DocumentProgress"
+    schemas = spec["components"]["schemas"]
+    upload = schemas["DocumentUpload"]
+    assert set(upload["required"]) == {"document_id", "revision", "lease"}
+    assert upload["properties"]["lease"]["writeOnly"]
+    assert upload["additionalProperties"] is False
+    progress = schemas["DocumentProgress"]
+    assert set(progress["required"]) == {"revision", "state", "source_closed"}
+    assert "lease" not in progress["properties"]
+    assert progress["dependentRequired"] == {"done": ["total"], "total": ["done"]}
+    for schema in (upload, progress):
+        assert schema["properties"]["revision"]["maximum"] == 2**63 - 1
+
+
+def test_native_action_groups_expand_only_literal_choices():
+    source = (
+        'server_.Post(R"(/v1/gaia/jobs/(start|pause|stop))", handler);\n'
+        'server_.Post(R"(/v1/gaia/jobs/(start|.*))", handler);\n'
+    )
+    assert list(export_openapi.native_operations(source)) == [
+        ("/v1/gaia/jobs/start", "post"),
+        ("/v1/gaia/jobs/pause", "post"),
+        ("/v1/gaia/jobs/stop", "post"),
+        ("/v1/gaia/jobs/(start|.*)", "post"),
+    ]
+
+
 def test_probe_routes_declare_no_security_requirement(spec):
     # /health, /version, /v1/gaia/version are registered on the app, outside
     # the token-guarded router — they must read as deliberately public.
