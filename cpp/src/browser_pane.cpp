@@ -1241,7 +1241,9 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         const std::string frameOrigin = frameSiteOf(sf);
         const json& val = sf["value"];
         if (val.value("truncated", false)) merged["truncated"] = true;
-        if (const std::string text = val.value("text", ""); !text.empty() && frameChars > 0) {
+        if (const std::string text = val.value("text", ""); !text.empty() && frameChars == 0) {
+            merged["frames_left_out"] = true;
+        } else if (!text.empty()) {
             const std::string shown = utf8Clip(text, frameChars);
             frameChars -= std::min(frameChars, shown.size());
             frameTexts.push_back({{"site", frameOrigin}, {"text", shown},
@@ -1349,6 +1351,7 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
         body << "Text of an embedded page" << (site.empty() ? "" : " from " + site) << ":\n" << frame.value("text", "");
         if (frame.value("truncated", false)) body << "\n(text truncated)";
     }
+    if (merged.value("frames_left_out", false)) body << "\n\n(more embedded pages have text; use browser_find to search it)";
     const std::string page = fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
     if (!body.str().empty()) return page;
     return page + "\nThe page shows nothing GAIA can read yet. It may still be filling in, so read it again before "

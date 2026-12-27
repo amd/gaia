@@ -3956,6 +3956,7 @@ TEST(BrowserPaneFrameTest, LongFramesShareOneLimit) {
     const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
     EXPECT_LT(page.size(), 6000u);
     EXPECT_NE(page.find("(text truncated)"), std::string::npos);
+    EXPECT_NE(page.find("more embedded pages have text"), std::string::npos);
 }
 
 TEST(BrowserPaneFrameTest, AnUnapprovedEmbeddedSiteIsNamedAndReadOnlyOnceTheUserAgrees) {
