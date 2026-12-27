@@ -94,6 +94,7 @@ from gaia.agents.base.tool_grants import (
     RESOLVED_PATH_ARG,
     SCRATCH_ARG,
     SITE_ARG,
+    is_mcp_tool_name,
 )
 from gaia.agents.base.untrusted_text import strip_untrusted_field_markers
 from gaia.agents.tools.plan_tools import PLAN_TOOL
@@ -685,6 +686,10 @@ class CanonicalTranslator:
         tool_label = event.get("tool_label")
         if tool_label:
             canonical["tool_label"] = str(tool_label)
+        # Which connector an MCP call reaches, so a card names it instead of the raw id.
+        for field in MCP_TOOL_FIELDS:
+            if event.get(field):
+                canonical[field] = str(event[field])
         # A re-run of a call the user declined (#9855): what the card says, and
         # that only a person may answer it. A front-end shows the question as
         # the card's own text, so it is not left to the summary to carry.
@@ -707,7 +712,12 @@ class CanonicalTranslator:
         # never matches on a field the model did not send.
         prompt_context: Dict[str, Any] = {}
         folder = args.get("working_directory")
-        if folder and folder != call_args.get("working_directory"):
+        # A connector's tool receives no folder: the card must not suggest one was sent.
+        if (
+            folder
+            and not is_mcp_tool_name(tool)
+            and folder != call_args.get("working_directory")
+        ):
             prompt_context["working_directory"] = str(folder)
         if args.get(RISK_NOTE_ARG):
             prompt_context["risk_note"] = str(args[RISK_NOTE_ARG])
