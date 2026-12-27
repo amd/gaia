@@ -2872,6 +2872,7 @@ constexpr SectionEntry kSections[] = {
          "  would otherwise refuse, and an action too long for the check to read whole.\n"
          "- **When it can't check.** If the model isn't loaded or stops, the check fails or the\n"
          "  answer can't be read, GAIA asks and says why. A failed check is never a yes.\n"
+         "  After a minute with no answer, GAIA asks you.\n"
          "  The reason is shown in the app's language, and the model writes its own in\n"
          "  the language you wrote in.\n"
          "  A local chat is never checked by a cloud model.\n"
