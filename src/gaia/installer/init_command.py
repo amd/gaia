@@ -804,6 +804,11 @@ def _size_note(size_gb) -> str:
 HARDWARE_CHAT_PROFILES = frozenset({"gaia", "chat", "rag", "all"})
 
 
+def _pins_gemma(profile: str) -> bool:
+    """Minimal, VLM and SD use Gemma even on a PC that can run a larger model."""
+    return profile not in HARDWARE_CHAT_PROFILES and profile != "npu"
+
+
 def with_chat_model(profile: str, model_ids, resolve_chat) -> list:
     """``model_ids`` plus the chat model ``profile`` needs on this machine.
 
@@ -830,7 +835,7 @@ def with_chat_model(profile: str, model_ids, resolve_chat) -> list:
         chat = resolve_chat().model_id
         ids = [m for m in ids if not _model_ids_match(m, NPU_DEFAULT_MODEL_NAME)]
         return [chat, *(m for m in ids if not _model_ids_match(m, chat))]
-    if profile not in HARDWARE_CHAT_PROFILES:
+    if _pins_gemma(profile):
         chat = DEFAULT_MODEL_NAME
     else:
         choice = resolve_chat()
@@ -3208,9 +3213,9 @@ class InitCommand:
 
     def _chat_model(self, client) -> str:
         """This machine's chat model; says why on first resolution."""
-        if self._chat_choice is None and self.profile == "sd":
-            # SD installs Gemma alongside SDXL. Picking by hardware here can
-            # make verification download and preload a third, much larger model.
+        if self._chat_choice is None and _pins_gemma(self.profile):
+            # Picking by hardware here can make verification download and
+            # preload a larger model that was never in the install plan.
             from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
             self._chat_choice = ChatModelChoice(
@@ -4161,10 +4166,12 @@ class InitCommand:
             ):
                 return chat
             return None
+        if _pins_gemma(self.profile) and model_choice.is_skipped(
+            chosen or chat, self._skip_list()
+        ):
+            return None
         if chosen:
             return chosen
-        if self.profile == "sd" and model_choice.is_skipped(chat, self._skip_list()):
-            return None
         if model_choice.reads_images(chat):
             return chat
         if model_choice.is_skipped(DEFAULT_MODEL_NAME, model_choice.skipped_models()):
