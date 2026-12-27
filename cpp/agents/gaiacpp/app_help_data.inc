@@ -2862,7 +2862,7 @@ constexpr SectionEntry kSections[] = {
          "  folder's instructions, installing or signing in to a tool's CLI, saving a\n"
          "  skill, sharing with a coding app, erasing memory, anything GAIA's own checks\n"
          "  would otherwise refuse, and an action too long for the check to read whole.\n"
-         "- **When it can't check.** If the model isn't loaded, the check fails or the\n"
+         "- **When it can't check.** If the model isn't loaded or stops, the check fails or the\n"
          "  answer can't be read, GAIA asks and says why. A failed check is never a yes.\n"
          "  The reason is shown in the app's language, and the model writes its own in\n"
          "  the language you wrote in.\n"
