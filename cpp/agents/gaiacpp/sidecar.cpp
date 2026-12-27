@@ -2753,10 +2753,21 @@ private:
                             if (!step.value("ok", true)) ++tally->toolFailures;
                         }
                     }
-                    // Which arguments a call had and their size, not what they held; a helper's task is one too.
+                    // Names, sizes and kinds of failure, not the text of a call, its result or a helper's work.
                     json line = step;
-                    if (line.contains("arg_names")) line.erase("args");
-                    if (line.value("kind", "") == "helper") line.erase("task");
+                    if (line.contains("arg_names")) {
+                        line.erase("args");
+                        line.erase("error");
+                    }
+                    if (line.value("kind", "") == "helper") {
+                        line.erase("task");
+                        line.erase("conclusion");
+                        if (line.contains("evidence")) {
+                            for (auto& item : line["evidence"]) {
+                                if (item.is_array()) item = json(item.size());
+                            }
+                        }
+                    }
                     logLine("step " + runId + " " + line.dump(-1, ' ', false, json::error_handler_t::replace));
                 });
                 struct ClearFollowupHook {

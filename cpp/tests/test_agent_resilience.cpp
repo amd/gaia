@@ -2486,6 +2486,7 @@ TEST(AgentResilience, AFailedShellCommandIsAFailedStepButNotAToolError) {
         EXPECT_EQ(r["tool_errors"], c.ok ? 0 : 1) << c.outcome;
         ASSERT_EQ(agent.turnToolCalls().size(), 1u) << c.outcome;
         EXPECT_TRUE(agent.turnToolCalls()[0].succeeded) << c.outcome << ": the command ran";
+        EXPECT_EQ(steps[0].value("failure", ""), agent.turnToolCalls()[0].commandFailure) << c.outcome;
         // The model reads the exit code itself; a failed command is not a broken tool to recover from.
         EXPECT_EQ(r["status"], "success") << c.outcome << ": " << r.dump();
         const auto bodies = mock.receivedBodies();
@@ -3140,6 +3141,24 @@ TEST(AgentStreaming, AProviderRefusalOnTheClosingCallExplainsWhyTheTurnFailed) {
         const json refusal = {{"status_code", c.status}, {"model", cfg.modelId}};
         EXPECT_EQ(r.at("provider_error"), refusal);
     }
+}
+
+TEST(AgentStreaming, ARefusedClosingCallIsNotLoggedAsMalformedCalls) {
+    json half = json::object();
+    half["tool_calls"] = json::array({{{"index", 0}, {"id", "c2"}, {"type", "function"},
+                                       {"function", {{"name", "add"}, {"arguments", R"({"a":)"}}}}});
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(addCallSse());
+    for (int i = 0; i < 3; ++i) mock.pushSseStream(sse({delta(half, "tool_calls")}));
+    mock.pushSseStream(providerRefusalEvent(404));
+    ResilienceAgent agent(cloudCfg(mock, "fireworks.gpt-oss-120b"));
+    agent.initForTest();
+    const json r = agent.processQuery("add 1 and 2");
+    ASSERT_EQ(mock.requestCount(), 5) << r.dump();
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI doesn't offer gpt-oss-120b", 0), 0u) << r.dump();
+    EXPECT_FALSE(r.contains("failure_log")) << r.dump();
 }
 
 TEST(AgentStreaming, AProviderDropBeforeAnyTextIsRetriedAndTheTurnFinishes) {

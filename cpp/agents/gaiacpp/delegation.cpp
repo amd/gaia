@@ -906,7 +906,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                          {"llm_retries", records[i].value("llm_retries", 0)},
                          {"rate_limited", records[i].value("rate_limited", 0)},
                          {"task", utf8Clip(detail::trim(tasks[i].label()), 120)},
-                         {"conclusion", utf8Clip(answers[i], 300)}};
+                         {"conclusion", utf8Clip(answers[i], 300)},
+                         {"conclusion_chars", answers[i].size()}};
             if (records[i].contains("evidence")) line["evidence"] = records[i]["evidence"];
             logStep(line);
             ++finished;

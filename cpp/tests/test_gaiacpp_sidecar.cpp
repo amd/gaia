@@ -4788,6 +4788,35 @@ TEST_F(GaiacppSidecar, TheTurnLogNamesAToolsArgumentsWithoutTheirValues) {
     EXPECT_NE(json(t.events()).dump().find("zebra-quokka"), std::string::npos) << t.describe();
 }
 
+TEST_F(GaiacppSidecar, TheTurnLogGivesAFailedCallsKindWithoutItsText) {
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "zebra-quokka.txt").string()}}));
+    mock().pushResponse(answerReply("No such file."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-steplog-fail", "read it",
+                            {{"session_id", "chat-steplog-fail"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    std::string log;
+    for (int i = 0; i < 100 && log.find("turn run-steplog-fail end") == std::string::npos; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        log = readFile(root_ / "sidecar.stderr");
+    }
+    const std::string prefix = "step run-steplog-fail ";
+    json tool;
+    std::istringstream lines(log);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind(prefix, 0) != 0) continue;
+        const json step = json::parse(line.substr(prefix.size()));
+        if (step.value("kind", "") == "tool") tool = step;
+    }
+    ASSERT_TRUE(tool.is_object()) << log;
+    EXPECT_FALSE(tool.value("ok", true)) << tool.dump();
+    EXPECT_EQ(tool.dump().find("zebra-quokka"), std::string::npos) << tool.dump();
+    EXPECT_FALSE(tool.contains("error")) << tool.dump();
+    EXPECT_EQ(tool["failure"], "the tool reported an error") << tool.dump();
+    EXPECT_GT(tool.value("result_chars", 0), 0) << tool.dump();
+}
+
 TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
     // Not under the temp folder: commands may always read system folders.
     struct Scratch {

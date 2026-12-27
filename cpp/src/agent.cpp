@@ -3483,9 +3483,17 @@ json argNames(const json& args) {
     return names;
 }
 
-// The step log's line for one tool call; `output` is its masked result.
+// Why a call failed, in a few fixed words that quote neither the call nor its result; empty when it didn't.
+std::string failureKind(bool ok, bool executed, const std::string& commandFailure) {
+    if (ok) return "";
+    if (!executed) return "the tool was not run";
+    return commandFailure.empty() ? "the tool reported an error" : commandFailure;
+}
+
+// The step log's line for one tool call; `output` is its masked result, `failure` its failureKind().
 json toolStepLine(int step, const std::string& name, const json& args, const std::string& output, double wall,
-                  bool ok) {
+                  const std::string& failure) {
+    const bool ok = failure.empty();
     const bool memory = MemoryStore::isMemoryCall(name, args);
     json line = {{"kind", "tool"},
                  {"step", step},
@@ -3498,18 +3506,22 @@ json toolStepLine(int step, const std::string& name, const json& args, const std
         line["arg_names"] = argNames(args);
         line["args_bytes"] = args.dump(-1, ' ', false, json::error_handler_t::replace).size();
     }
-    if (!ok) line["error"] = memory ? kMemoryNotLogged : output.substr(0, utf8Boundary(output, 600));
+    if (!ok) {
+        line["failure"] = failure;
+        line["error"] = memory ? kMemoryNotLogged : output.substr(0, utf8Boundary(output, 600));
+    }
     return line;
 }
 } // namespace
 
 void Agent::logHostToolCall(const std::string& name, const json& args, const json& result, double wallSeconds) {
     if (!stepLogger_) return;
-    const bool ok = !toolFailure(result) && !shellCommandFailure(name, result);
+    const std::string commandFailure = shellCommandFailure(name, result).value_or("");
+    const bool ok = !toolFailure(result) && commandFailure.empty();
     stepLogger_(toolStepLine(0, name, args,
                              result.is_string() ? result.get<std::string>()
                                                 : result.dump(-1, ' ', false, json::error_handler_t::replace),
-                             wallSeconds, ok));
+                             wallSeconds, failureKind(ok, true, commandFailure)));
 }
 
 namespace {
@@ -3708,7 +3720,8 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
-        stepLogger_(toolStepLine(call.step, call.name, call.args, call.output, wall, call.ok()));
+        stepLogger_(toolStepLine(call.step, call.name, call.args, call.output, wall,
+                                 failureKind(call.ok(), call.executed, call.commandFailure)));
     }
     return result;
 }
@@ -7089,7 +7102,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
     if (failed && !llmErrorKind.empty()) result["error_kind"] = llmErrorKind;
-    if (failed && !failureLog.empty()) result["failure_log"] = failureLog;
+    // Only when that is the reason the user is given: the closing request can fail for one of its own.
+    if (failed && !failureLog.empty() && finalAnswer.find(failureLog) != std::string::npos) {
+        result["failure_log"] = failureLog;
+    }
     if (failed && providerStatus) result["provider_error"] = {{"status_code", providerStatus}, {"model", cfg.modelId}};
     if (failed && replyCut.is_object()) result["reply_cut"] = replyCut;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
