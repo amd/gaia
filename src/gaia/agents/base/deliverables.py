@@ -1906,8 +1906,10 @@ _RATE_CURRENCY = rf"(?:[A-Z]{{3}}|(?i:(?:{_RATE_NAME})s?))\b"
 _RATE_SIGN = "|".join(map(re.escape, _RATE_SIGNS))
 # A source note such as "(ECB rate)" can follow the number. A unit such
 # as "(pesos)" or a different currency's rate must not pass as a note.
+_RATE_SOURCE = r"(?i:ECB|IMF|BOJ)\b"
 _RATE_NOTE = (
-    r"(?i:(?:(?:ECB|IMF|bank|daily|exchange|market|official|spot)[ \t]+)?(?:rate|quote))"
+    rf"{_RATE_SOURCE}|"
+    rf"(?i:(?:(?:{_RATE_SOURCE}|bank|daily|exchange|market|official|spot)[ \t]+)?(?:rate|quote))"
     r"|(?i:(?:as[ \t]+of[ \t]+)?today|source:[ \t]*[\w.-]+)"
 )
 _RATE_BOUNDARY = re.compile(
@@ -1933,7 +1935,7 @@ _UNIT_RATE = re.compile(
     rf"(?:[ \t]*=[ \t]*|[ \t]+(?i:is|equals)[ \t]+)"
     rf"(?:(?P<sign>{_RATE_SIGN})[ \t]*)?(?P<value>{_NUM})(?!\w|\.\d| *[-/]\d)"
     rf"(?:[ \t]+(?P<quote>(?!FOR\b|AND\b){_RATE_CURRENCY}))?"
-    rf"(?:[ \t]*[([][ \t]*(?P<label>{_RATE_CURRENCY})[ \t]*[)\]])?"
+    rf"(?:[ \t]*[([][ \t]*(?P<label>(?!{_RATE_SOURCE}){_RATE_CURRENCY})[ \t]*[)\]])?"
 )
 _BASE_RATES = re.compile(
     r"""\{[^{}]*["']rates["']\s*:\s*\{(?P<rates>[^{}]*)\}[^{}]*\}"""

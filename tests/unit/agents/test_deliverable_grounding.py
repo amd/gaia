@@ -1802,6 +1802,12 @@ def _invoice_with_quote(source, target, rate, quote):
         ("GBP", "USD", 1.27, "1.27 dollars per pound"),
         ("USD", "GBP", 0.79, "1 dollar equals 0.79 pounds"),
         ("USD", "INR", 83, "1 USD = 83 rupees"),
+        ("USD", "JPY", 150, "1 USD = 150 JPY (ECB)"),
+        ("USD", "JPY", 150, "1 USD = 150 (ECB)"),
+        ("USD", "JPY", 150, "1 USD = 150 [IMF]"),
+        ("USD", "JPY", 150, "1 USD = 150 JPY [BOJ]"),
+        ("USD", "JPY", 150, "1 USD = 150 (BOJ quote)"),
+        ("USD", "JPY", 150, "150 JPY per USD (IMF)"),
         ("USD", "JPY", 150, "1 USD = 150 (ECB rate)"),
         ("USD", "JPY", 150, "1 USD = 150 [ECB rate]"),
         ("USD", "JPY", 150, "1 USD = 150 (source: ECB)"),
@@ -1829,6 +1835,9 @@ def test_invoice_rates_with_everyday_names_or_notes(source, target, rate, quote)
         "1 GBP is 1.27 (Canadian dollars).",
         "1 GBP is 1.27 (pesos).",
         "1 GBP is 1.27 (ECB rate) pesos.",
+        "1 GBP is 1.27 dollars (ECB) pesos.",
+        "1 GBP is 1.27 CAD (IMF).",
+        "1 GBP is 1.27 dollars [BOJ] (CAD).",
     ],
 )
 def test_a_foreign_dollar_quote_does_not_establish_us_dollars(quote):
