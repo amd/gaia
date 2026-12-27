@@ -541,6 +541,24 @@ def test_the_same_server_already_running_starts_with_no_prompt(agent, bridge, pr
     assert [b["op"] for b in dev_ops(bridge)].count("ensure") == 1
 
 
+@pytest.mark.parametrize("full_access", [False, True])
+def test_a_server_that_just_stopped_restarts_unasked_only_under_full_access(
+    agent, bridge, project, monkeypatch, full_access
+):
+    monkeypatch.setattr(
+        agent.console,
+        "auto_approve_confirmations_enabled",
+        lambda: full_access,
+        raising=False,
+    )
+    bridge.servers = [server_state(spec_named(project, "web", allowed=allow(project)))]
+    _shown, asks, run = call(agent, action="start", name="web")
+    assert not asks
+    bridge.servers.clear()
+    assert ("just stopped" in run()) is not full_access
+    assert ("ensure" in [b["op"] for b in dev_ops(bridge)]) is full_access
+
+
 def test_a_server_that_crashes_reports_its_last_log_lines(agent, bridge):
     def dev(body):
         if body["op"] == "list":
