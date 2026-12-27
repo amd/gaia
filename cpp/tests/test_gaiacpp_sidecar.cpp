@@ -48,6 +48,7 @@
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
+#include "support/mock_mcp_tools_server.h"
 #include "support/wait_until.h"
 
 using gaia::json;
@@ -3520,6 +3521,8 @@ TEST_F(GaiacppSidecar, AnAgentUiUnattendedRunExplainsApprovalInPlainWords) {
     EXPECT_NE(answer.find("GAIA stopped this unattended run at \"Writing file\""), std::string::npos) << answer;
     EXPECT_NE(answer.find("scheduled tasks and autonomous goals"), std::string::npos) << answer;
     EXPECT_NE(answer.find("Ask GAIA in a chat instead"), std::string::npos) << answer;
+    EXPECT_NE(answer.find("Not saved: "), std::string::npos) << answer;
+    EXPECT_NE(answer.find("unapproved.txt"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("session_id"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("needs_confirmation"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia -p"), std::string::npos) << answer;
@@ -7447,6 +7450,46 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords)
     }
 }
 
+// A good PDF must not be called damaged when it is the PC's own reader that broke.
+TEST_F(GaiacppSidecar, ACrashedPdfReaderIsNamedInsteadOfBlamingThePdf) {
+    const fs::path uploads = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(uploads);
+    const fs::path pdf = uploads / "report.pdf";
+    fs::copy_file(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf", pdf);
+    const fs::path bin = root_ / "bin";
+    fs::create_directories(bin);
+    std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
+#ifdef _WIN32
+    path = bin.string() + ";" + path;
+    const fs::path reader = bin / "pdftotext.cmd";
+    std::ofstream(reader) << "@echo off\necho partial\necho Syntax Error: bad table>&2\nexit /b "
+                          << static_cast<int>(0xC0000374u) << '\n';
+#else
+    path = bin.string() + ":" + path;
+    const fs::path reader = bin / "pdftotext";
+    std::ofstream(reader) << "#!/bin/sh\necho partial\necho 'Syntax Error: bad table' >&2\nkill -SEGV $$\n";
+    fs::permissions(reader, fs::perms::owner_exec, fs::perm_options::add);
+#endif
+    mock().pushResponse(answerReply("Could not read the PDF."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", path}}));
+
+    Turn t(port_, queryBody("run-crash-pdf", "check the file",
+                            {{"session_id", "chat-crash-pdf"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+    EXPECT_TRUE(data["indexed"].empty()) << data.dump();
+    const std::string summary = data.value("summary", "");
+    for (const std::string& part : {std::string("report.pdf"), reader.string(), std::string("crashed"), std::string("Update or remove")}) {
+        EXPECT_NE(summary.find(part), std::string::npos) << part << " in: " << summary;
+    }
+    EXPECT_EQ(summary.find("damaged"), std::string::npos) << summary;
+}
+
 #ifndef _WIN32
 TEST_F(GaiacppSidecar, StopInterruptsReadingAnAttachedPdfBeforeTheFirstModelCall) {
     const fs::path up = root_ / "home" / "chat" / "uploads";
@@ -10644,4 +10687,32 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     ASSERT_TRUE((*notice)["params"].is_object()) << notice->dump();
     EXPECT_EQ((*notice)["params"].value("namesSuffix", "?"), "") << notice->dump();
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
+}
+
+// A connector grant is chat-only, but the Permissions list still revokes one at a time.
+TEST_F(GaiacppSidecar, ASingleMcpGrantIsRevokedThroughTheGrantsRoute) {
+    // The mock's tools carry no read-only annotation, so a connector tool is
+    // CONFIRM-gated and its card can grant "always".
+    bench::MockMcpToolsServer tools({"do_it"});
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers", {{"h", tools.config()}}}}.dump();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    mock().pushResponse(toolReply("mcp_h_do_it", json::object()));
+    mock().pushResponse(answerReply("done"));
+    auto card = runTurn(*this, port_, "run-mcp-grant", "chat-mcp-grant", json::array(), "always");
+    ASSERT_TRUE(card) << "the connector tool showed no card to grant";
+
+    auto grants = send("GET", "/v1/gaia/sessions/chat-mcp-grant/grants", bearer());
+    ASSERT_TRUE(grants);
+    ASSERT_EQ(grants->status, 200) << grants->body;
+    const json keys = grantKeys(json::parse(grants->body));
+    ASSERT_EQ(keys.size(), 1u) << grants->body;
+    const std::string key = keys[0].get<std::string>();
+    EXPECT_EQ(key.rfind("mcp:", 0), 0u) << key;
+
+    auto revoke = send("DELETE", "/v1/gaia/sessions/chat-mcp-grant/grants?key=" + key, bearer());
+    ASSERT_TRUE(revoke);
+    EXPECT_EQ(revoke->status, 200) << revoke->body;
+    EXPECT_EQ(grantKeys(json::parse(revoke->body)), json::array()) << revoke->body;
 }

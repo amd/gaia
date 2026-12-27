@@ -243,6 +243,7 @@ def test_skill_tool_uses_bound_workspace_and_audited_bytes(packages, installed_t
         "skill_tool": "test-ledger/check_ledger",
         "result": {"value": "confirmed"},
         "uncertain": [],
+        "made": {},
     }
     assert Path("imported").exists()
 
@@ -303,6 +304,7 @@ def check_ledger(file_path: str):
         "skill_tool": "test-ledger/check_ledger",
         "result": {"posted": "2026-12-01", "total": "12.50"},
         "uncertain": [],
+        "made": {},
     }, ran
     assert "not checked" in duplicate["error"]["message"]
 

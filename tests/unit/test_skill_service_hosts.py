@@ -133,6 +133,7 @@ ASKS = {
     "calendar/create_calendar_event",
     "calendar/update_calendar_event",
     "calendar/cancel_calendar_event",
+    "send-email/create_draft",
     "send-email/update_draft",
     "send-email/discard_draft",
     "send-email/send_draft",
@@ -145,7 +146,11 @@ OUTSIDE_UNDO = set(
         "skill_outside_undo"
     ]
 )
-NEEDS_PERSON = ASKS - {"send-email/update_draft", "send-email/discard_draft"}
+NEEDS_PERSON = ASKS - {
+    "send-email/create_draft",
+    "send-email/update_draft",
+    "send-email/discard_draft",
+}
 NO_HOST = (
     "no mailbox connection",
     "no browser tools",
@@ -314,12 +319,14 @@ def test_the_tool_reaches_its_host(service, monkeypatch, request, qualified):
             f"{qualified} changes something undo can't put back: list it under "
             '"skill_outside_undo" in tests/fixtures/gaiacpp_tools.json'
         )
-        assert checked["changes"] is (
-            checked["asks"] or qualified == "send-email/create_draft"
-        )
+        assert checked["changes"] is checked["asks"]
     if qualified in MUST_SUCCEED:
         assert reply["status"] == "success", said
         assert checked["asks"] is (qualified in ASKS), checked
+        # Only a new draft may be answered "always", for the rest of the chat.
+        assert bool(checked.get("chat_grant")) is (
+            qualified == "send-email/create_draft"
+        ), checked
         assert bool(checked["shown"].get("_needs_person")) is (
             qualified in NEEDS_PERSON and not qualified.startswith("send-email/")
         ), checked
@@ -360,6 +367,42 @@ def test_replacing_a_deck_waits_for_approval_and_respects_cancel(service):
     with pytest.raises(PermissionError, match="not checked"):
         service.dispatch("run_skill_tool", {})
     assert path.read_bytes() == original
+
+
+def test_with_nobody_there_only_a_new_deck_is_saved_unasked(service):
+    pptx = pytest.importorskip("pptx")
+
+    def asks(path):
+        args = {"outline": DECK, "output_path": str(path)}
+        params = _params(service, "slide-decks/build_deck", args, attended=False)
+        checked = service.dispatch("prepare_skill_tool", params)
+        assert checked["changes"] is True
+        return checked["asks"]
+
+    theirs = service.work / "theirs.pptx"
+    pptx.Presentation().save(theirs)
+    assert asks(service.work / "new.pptx") is False
+    assert asks(theirs) is True
+    with pytest.raises(PermissionError, match="not in allowed paths"):
+        asks(service.work.parent / "elsewhere.pptx")
+
+
+def test_an_unattended_save_counts_for_undo_but_cannot_replace_a_user_edit(service):
+    pytest.importorskip("pptx")
+    path = service.work / "created.pptx"
+    tool = "slide-decks/build_deck"
+    args = {"outline": DECK, "output_path": str(path)}
+    checked, saved = _call(service, tool, args, attended=False)
+    assert checked["changes"] is True and checked["asks"] is False
+    assert saved["status"] == "success" and saved["made"] and path.is_file(), saved
+    params = _params(service, tool, args, attended=False, made=saved["made"])
+    assert not service.dispatch("prepare_skill_tool", params)["asks"]
+    service.dispatch("cancel_skill_tool", {})
+    path.write_bytes(b"edited by the user")
+    checked = service.dispatch("prepare_skill_tool", params)
+    assert checked["changes"] is True and checked["asks"] is True
+    service.dispatch("cancel_skill_tool", {})
+    assert path.read_bytes() == b"edited by the user"
 
 
 def _mail_tool(host, name):
@@ -436,8 +479,9 @@ def test_the_card_shows_the_event_as_the_calendar_holds_it(service):
     assert reply["result"]["notified"] == ["dana@example.com"]
 
 
-def test_the_card_shows_the_whole_email(service, mailbox):
-    checked, _ = _call(service, "send-email/send_now", MAIL)
+@pytest.mark.parametrize("tool", ["send_now", "create_draft"])
+def test_the_card_shows_the_whole_email(service, mailbox, tool):
+    checked, _ = _call(service, f"send-email/{tool}", MAIL)
     text = checked["shown"]["_exact_text"]
     assert all(part in text for part in MAIL.values())
 
@@ -497,7 +541,8 @@ def test_invalid_draft_arguments_never_reach_the_mailbox(service, mailbox, monke
 
     monkeypatch.setattr(_SkillHost, "_email_writer", unexpected)
     args = {**MAIL, "reply_to_message_id": "a", "forward_message_id": "b"}
-    _, reply = _call(service, "send-email/create_draft", args)
+    checked, reply = _call(service, "send-email/create_draft", args)
+    assert checked == {"refused": reply}
     assert reply["status"] == "error" and "not both" in reply["error"]
     assert reply["acted"] is False and "may_have_acted" not in reply
 
@@ -827,9 +872,7 @@ def test_a_bad_address_is_refused_before_anyone_is_asked(service, mailbox):
 
 def test_a_failure_in_words_is_a_failure(service, mailbox):
     # The tool answers with JSON text; the wrapper must read it.
-    _, reply = _call(
-        service, "send-email/create_draft", {**MAIL, "forward_message_id": "no-such"}
-    )
+    _, reply = _call(service, "send-email/list_drafts", {"limit": "many"})
     assert reply["status"] == "error"
     assert reply["error"] and reply["result"]["success"] is False
 

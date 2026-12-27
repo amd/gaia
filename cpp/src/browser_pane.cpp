@@ -875,7 +875,8 @@ void BrowserPaneSession::checkInternetPolicy(const std::string& url) const {
     }
 }
 
-json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec) const {
+json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec,
+                                    bool cancellable) const {
     const auto disc = discoverBrowserPane();
     if (!disc) {
         throw std::runtime_error(
@@ -885,7 +886,7 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(disc->port);
     cfg.timeoutSec = timeoutSec;
     cfg.connectTimeoutSec = connectTimeoutSec;
-    cfg.cancelCheck = cancelCheck_;
+    if (cancellable) cfg.cancelCheck = cancelCheck_;
 
     HttpClient client(cfg);
     HttpHeaders headers = {
@@ -960,8 +961,8 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
     }
 
     json out;
-    bool approvalNeeded = reply.contains("blockedUrl");
-    if (approvalNeeded) next += " To open it, call browser_open with the address in blocked_url, which asks the user first.";
+    bool approvalNeeded = reply.contains("blockedUrl") || reply.value("openedUnapproved", false);
+    if (reply.contains("blockedUrl")) next += " To open it, call browser_open with the address in blocked_url, which asks the user first.";
     if (reply.contains("dialog") && reply["dialog"].is_object()) {
         const json& box = reply["dialog"];
         const std::string words = box.value("message", "");
@@ -989,6 +990,11 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
     if (!uncertain && part.empty() && next.empty() && !approvalNeeded) return out;
 
     if (!out.is_object()) out = {{"status", "ok"}, {"page_read", false}};
+    if (const json sent = reply.value("pressed", json::array()); !sent.empty()) {
+        out["already_pressed"] = sent;
+        std::lock_guard<std::mutex> lock(mu_);
+        pressed_ = sent;
+    }
     out["acted"] = true;
     if (uncertain) out["uncertain"] = true;
     if (!part.empty()) out["partial"] = true;
@@ -1235,10 +1241,18 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         refMeta_ = std::move(nextMeta);
         if (!url.empty() && url != lastSnapshotUrl_) {
             lastSnapshotUrl_ = url;
+            pagesSeen_.clear();
             lastClickUrl_.clear();
             lastClickSlot_.clear();
             sameSlotClickStreak_ = 0;
         }
+        std::string shows = merged.value("text", "");
+        for (const auto& el : merged["elements"]) {
+            shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
+        }
+        pageIsNew_ = pagesSeen_.insert(std::hash<std::string>{}(shows)).second;
+        if (pageIsNew_ && !lastClickDestructive_) sameSlotClickStreak_ = std::min(sameSlotClickStreak_, 1);
+        pressed_ = res.value("pressed", json::array());
     }
     const bool userInteracted =
         res.contains("userInteracted") && res["userInteracted"].is_boolean() && res["userInteracted"].get<bool>();
@@ -1248,6 +1262,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         {"title", title},
         {"snapshot", formatSnapshot(merged)},
     };
+    if (const json sent = pressed(); !sent.empty()) out["already_pressed"] = sent;
     if (userInteracted) {
         out["user_interacted"] = true;
         out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
@@ -1407,6 +1422,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
 
     auto commitClickStreak = [&]() {
         std::lock_guard<std::mutex> lock(mu_);
+        lastClickDestructive_ = wasDestructive;
         if (!slot.empty() && !curUrl.empty() && curUrl == lastClickUrl_ && slot == lastClickSlot_) {
             ++sameSlotClickStreak_;
         } else {
@@ -2316,10 +2332,12 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
         std::lock_guard<std::mutex> lock(mu_);
         wasTouched = touched_;
         touched_ = false;
+        pressed_ = json::array();
     }
     if (!wasTouched || sessionId_.empty()) return;
     try {
-        postBridge("dialog", {{"sessionId", sessionId_}, {"op", "release"}});
+        // A stopped turn ends too, or the user's next message couldn't press again.
+        postBridge("dialog", {{"sessionId", sessionId_}, {"op", "release"}}, 5, 2, /*cancellable=*/false);
     } catch (...) {
         // Best-effort cleanup at turn end; bridge may already be closed.
     }

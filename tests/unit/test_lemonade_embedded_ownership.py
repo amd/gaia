@@ -16,7 +16,6 @@ import sys
 import threading
 import time
 import urllib.error
-import urllib.request
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -786,6 +785,61 @@ class TestStartupExitMessage:
         assert "GLIBCXX_3.4.32' not found" in str(err.value)
         assert "0 errors" not in str(err.value)
 
+    @pytest.mark.parametrize("library", ["libssl.so.3", "libcrypto.so.3"])
+    @pytest.mark.parametrize("ostree", [False, True])
+    def test_fedora_45_names_the_missing_package(
+        self, manager, monkeypatch, tmp_path, library, ostree
+    ):
+        marker = tmp_path / "ostree-booted"
+        if ostree:
+            marker.touch()
+        monkeypatch.setattr(embedded_mod, "_OSTREE_BOOTED", marker)
+        monkeypatch.setattr(
+            embedded_mod.platform,
+            "freedesktop_os_release",
+            lambda: {"ID": "fedora", "VERSION_ID": "45"},
+        )
+        loader = (
+            f"/opt/lemond: error while loading shared libraries: {library}: "
+            "cannot open shared object file: No such file or directory"
+        )
+        self._exits_writing(manager, monkeypatch, loader.encode())
+        with pytest.raises(embedded_mod.FedoraOpenSSL3Missing) as err:
+            manager.start(port=50559)
+        first = str(err.value).splitlines()[0]
+        tool = "rpm-ostree" if ostree else "dnf"
+        assert f"sudo {tool} install openssl3-libs" in first
+        assert ("restart" in first.lower()) is ostree
+        assert ("dnf" in first) is not ostree
+        assert loader in str(err.value)
+        assert str(manager.log_path) in str(err.value)
+
+    @pytest.mark.parametrize(
+        "distro,version,library",
+        [
+            ("fedora", "44", "libssl.so.3"),
+            ("ubuntu", "24.04", "libcrypto.so.3"),
+            ("fedora", "45", "libssl.so.4"),
+        ],
+    )
+    def test_other_loader_failures_keep_their_own_error(
+        self, manager, monkeypatch, distro, version, library
+    ):
+        monkeypatch.setattr(
+            embedded_mod.platform,
+            "freedesktop_os_release",
+            lambda: {"ID": distro, "VERSION_ID": version},
+        )
+        loader = (
+            f"lemond: error while loading shared libraries: {library}: "
+            "cannot open shared object file: No such file or directory"
+        )
+        self._exits_writing(manager, monkeypatch, loader.encode())
+        with pytest.raises(embedded_mod.EmbeddedLemonadeExitedError) as err:
+            manager.start(port=50559)
+        assert loader in str(err.value)
+        assert "dnf" not in str(err.value)
+
     def test_a_frozen_linux_gaia_starts_lemond_without_its_bundle(
         self, manager, monkeypatch
     ):
@@ -828,7 +882,7 @@ class TestUnload:
             sent.append(request)
             return _Response()
 
-        monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _urlopen)
 
         assert manager.unload_models() is True
         (request,) = sent
@@ -840,8 +894,7 @@ class TestUnload:
 
     def test_nothing_running_sends_nothing(self, manager, monkeypatch):
         monkeypatch.setattr(
-            urllib.request,
-            "urlopen",
+            "gaia.llm.lemonade_embedded.urlopen",
             lambda *a, **k: pytest.fail("no server, no request"),
         )
         assert manager.unload_models() is False
@@ -862,7 +915,7 @@ class TestUnload:
                 )
             return io.BytesIO(b"{}")
 
-        monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _urlopen)
         assert manager.unload_models("SDXL-Turbo") is unloaded
         assert json.loads(sent[0].data) == {"model_name": "SDXL-Turbo"}
         assert sent[0].get_header("Content-type") == "application/json"
@@ -874,7 +927,7 @@ class TestUnload:
         def _refuse(request, timeout):
             raise urllib.error.URLError("connection reset")
 
-        monkeypatch.setattr(urllib.request, "urlopen", _refuse)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _refuse)
         with pytest.raises(EmbeddedLemonadeError, match="did not unload"):
             manager.unload_models()
 

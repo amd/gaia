@@ -776,6 +776,58 @@ TEST_F(CallGateTest, UnattendedAnswerDoesNotRun) {
     EXPECT_FALSE(ran);
 }
 
+TEST_F(ToolRegistryTest, AnMcpGrantIsChatOnlyAndNeverReloadedFromDisk) {
+    const std::string path =
+        std::filesystem::temp_directory_path().string() + "/gaia_test_mcp_chat_only";
+    auto store = std::make_shared<AllowedToolsStore>(path);
+    store->clearAll();
+    registry.setAllowedToolsStore(store);
+    int asked = 0;
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    const auto registerMcp = [](ToolRegistry& r) {
+        ToolInfo info;
+        info.name = "mcp_tide_tide_height";
+        info.description = "Connector tool";
+        info.policy = ToolPolicy::CONFIRM;
+        info.allowAlways = true;
+        info.mcpServer = "tide";
+        info.mcpToolName = "tide_height";
+        info.callback = [](const json&) -> json { return json{{"ran", true}}; };
+        r.registerTool(std::move(info));
+    };
+    registerMcp(registry);
+
+    EXPECT_EQ(registry.executeTool("mcp_tide_tide_height", json::object())["ran"], true);
+    EXPECT_EQ(asked, 1);
+    // The same chat is not asked again...
+    EXPECT_EQ(registry.executeTool("mcp_tide_tide_height", json::object())["ran"], true);
+    EXPECT_EQ(asked, 1);
+    // ...and it stays this chat's: the store lists it as a chat grant, never a
+    // permanent one, and a store reopened from the same file does not have it.
+    EXPECT_FALSE(store->isAlwaysAllowed("mcp:tide:tide_height"));
+    EXPECT_TRUE(store->isChatGrant("mcp:tide:tide_height"));
+    auto reopened = std::make_shared<AllowedToolsStore>(path);
+    EXPECT_FALSE(reopened->isChatGrant("mcp:tide:tide_height"));
+
+    // A fresh store from the same file, and a fresh registry, must ask again: a
+    // connector grant outlives no chat.
+    auto reloaded = std::make_shared<AllowedToolsStore>(path);
+    ToolRegistry next;
+    next.setAllowedToolsStore(reloaded);
+    int askedAgain = 0;
+    next.setConfirmCallback([&](const std::string&, const json&) {
+        ++askedAgain;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    registerMcp(next);
+    next.executeTool("mcp_tide_tide_height", json::object());
+    EXPECT_EQ(askedAgain, 1) << "a reloaded store carried an mcp: grant";
+    reloaded->clearAll();
+}
+
 // ---- A tool that checks its call before the card ----
 
 class ToolPreviewTest : public CallGateTest {
@@ -931,7 +983,7 @@ protected:
 TEST_F(ReservedArgsTest, EachReservedNameIsRefusedBeforeTheCard) {
     registerConnectorTool();
     for (const std::string name : {"_risk_note", "_scratch_dir", "_needs_person", "_rerun_question", "_exact_text",
-                                   "_resolved_file_path", "_script", "_site", "_shown"}) {
+                                   "_resolved_file_path", "_script", "_site", "_shown", "_grant", "_new_files"}) {
         json args = {{"text", "hi"}};
         args[name] = "value";
         expectRefused("mcp_notes_send", args, name);
@@ -989,7 +1041,7 @@ TEST_F(ReservedArgsTest, GaiasOwnNoteStillShowsOnTheCard) {
 TEST_F(ReservedArgsTest, ABuiltInToolRefusesEachReservedNameBeforeTheCard) {
     registerBuiltIn("bash_execute", {makeParam("command", ToolParamType::STRING, true)});
     for (const std::string name : {"_risk_note", "_scratch_dir", "_needs_person", "_rerun_question", "_exact_text",
-                                   "_resolved_file_path", "_script", "_site", "_shown"}) {
+                                   "_resolved_file_path", "_script", "_site", "_shown", "_grant", "_new_files"}) {
         json args = {{"command", "make"}};
         args[name] = "value";
         expectRefused("bash_execute", args, name, "bash_execute");
@@ -1023,10 +1075,12 @@ TEST_F(ReservedArgsTest, ASkillToolsOwnArgumentsAreCheckedToo) {
     registerBuiltIn("run_skill_tool", {makeParam("skill", ToolParamType::STRING, true),
                                        makeParam("tool", ToolParamType::STRING, true),
                                        makeParam("arguments", ToolParamType::OBJECT, true)});
-    const json inner = {{"to", "dana"}, {"_exact_text", "Hello"}};
-    for (const json& given : std::vector<json>{inner, json(inner.dump())}) {
-        expectRefused("run_skill_tool", {{"skill", "send-email"}, {"tool", "send_now"}, {"arguments", given}},
-                      "_exact_text", "run_skill_tool");
+    for (const std::string name : {"_exact_text", "_grant", "_new_files"}) {
+        const json inner = {{"to", "dana"}, {name, "Hello"}};
+        for (const json& given : std::vector<json>{inner, json(inner.dump())}) {
+            expectRefused("run_skill_tool", {{"skill", "send-email"}, {"tool", "send_now"}, {"arguments", given}},
+                          name, "run_skill_tool");
+        }
     }
     const json args = {{"skill", "send-email"}, {"tool", "send_now"}, {"arguments", {{"to", "dana"}}}};
     EXPECT_EQ(registry.executeTool("run_skill_tool", args).value("status", ""), "success");
@@ -1035,23 +1089,38 @@ TEST_F(ReservedArgsTest, ASkillToolsOwnArgumentsAreCheckedToo) {
 }
 
 TEST_F(ReservedArgsTest, WhatASkillsOwnCheckShowsStillReachesTheCard) {
+    ToolPreview preview;
     ToolInfo info;
     info.name = "run_skill_tool";
     info.policy = ToolPolicy::CONFIRM;
-    info.preview = [](const json&) {
-        ToolPreview preview;
-        preview.shown = json{{"_shown", {{"_exact_text", "To: dana"}, {"_needs_person", true}}}};
-        return preview;
-    };
+    info.preview = [&preview](const json&) { return preview; };
+    info.grantScope = [](const json& a) { return a.value("_grant", ""); };
     info.callback = [this](const json& a) -> json {
         toolArgs = a;
         return json{{"status", "success"}};
     };
     registry.registerTool(std::move(info));
     answer(ToolConfirmResult::ALLOW_ONCE);
+    preview.shown = {{"_shown", {{"_exact_text", "To: dana"}, {"_needs_person", true}}}};
     const json args = {{"skill", "send-email"}, {"tool", "send_now"}, {"arguments", json::object()}};
     EXPECT_EQ(registry.executeTool("run_skill_tool", args).value("status", ""), "success");
     ASSERT_TRUE(confirmArgs.contains("_shown"));
     EXPECT_EQ(confirmArgs["_shown"].value("_exact_text", ""), "To: dana");
     EXPECT_EQ(toolArgs, args);
+
+    auto grants = std::make_shared<AllowedToolsStore>("");
+    registry.setAllowedToolsStore(grants);
+    answer(ToolConfirmResult::ALWAYS_ALLOW);
+    preview.shown = {{"_grant", "send-email/create_draft"}, {"_shown", {{"_exact_text", "To: dana"}}}};
+    const json draft = {{"skill", "send-email"}, {"tool", "create_draft"}, {"arguments", json::object()}};
+    EXPECT_EQ(registry.executeTool("run_skill_tool", draft).value("status", ""), "success");
+    EXPECT_TRUE(grants->isAlwaysAllowed("run_skill_tool:send-email/create_draft"));
+    EXPECT_EQ(toolArgs, draft);
+
+    answer(ToolConfirmResult::ALLOW_ONCE);
+    preview.shown = {{"_shown", {{"_new_files", {"plan.pptx"}}}}};
+    const json deck = {{"skill", "slide-decks"}, {"tool", "build_deck"}, {"arguments", json::object()}};
+    EXPECT_EQ(registry.executeTool("run_skill_tool", deck).value("status", ""), "success");
+    EXPECT_EQ(confirmArgs.at("_shown").at("_new_files"), json::array({"plan.pptx"}));
+    EXPECT_EQ(toolArgs, deck);
 }

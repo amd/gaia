@@ -82,6 +82,7 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
     struct State {
         std::weak_ptr<SkillCall> checked;
         json uncertain = json::array();  // sends that may have gone out, for their next card
+        json made = json::object();      // files these tools created in this chat, and their hashes
     };
     auto state = std::make_shared<State>();
     ToolInfo tool;
@@ -92,21 +93,25 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
                        {"tool", ToolParamType::STRING, true, "Declared tool name without the skill prefix."},
                        {"arguments", ToolParamType::OBJECT, true, "Named parameters as a JSON object."}};
     tool.policy = ToolPolicy::CONFIRM;
-    tool.allowAlways = false;
+    // Only the check below sets _grant, for a starter tool that says "always" may cover it.
+    tool.grantScope = [](const json& args) { return args.value("_grant", ""); };
     tool.atomic = true;
     tool.preview = [state, python, context, cancelled, &skills](const json& args) {
         json params = skillCallParams(skills, context(), args);
         params["uncertain"] = state->uncertain;
+        params["made"] = state->made;
         auto call = std::make_shared<SkillCall>(python, cancelled);
         const json checked = call->request("prepare_skill_tool", params);
         ToolPreview preview;
         if (checked.contains("refused")) {
             preview.refused = checked["refused"];
             preview.refused->erase("uncertain");
+            preview.refused->erase("made");
             return preview;
         }
         preview.asks = checked.value("asks", true);
-        if (checked.value("changes", preview.asks))
+        const bool saves = checked.contains("shown") && !checked["shown"].value("_new_files", json::array()).empty();
+        if (checked.value("changes", preview.asks || saves))
             call->untracked = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
         if (checked.contains("shown")) {
             json shown = checked["shown"];
@@ -114,7 +119,11 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
                 preview.shown["_risk_note"] = shown["_risk_note"];
                 shown.erase("_risk_note");
             }
+            const bool personal = shown.value("_needs_person", false);
             preview.shown["_shown"] = std::move(shown);
+            if (checked.value("chat_grant", false) && !personal) {
+                preview.shown["_grant"] = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
+            }
         }
         state->checked = call;
         preview.held = call;
@@ -135,6 +144,10 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
         if (result.contains("uncertain")) {
             state->uncertain = result["uncertain"];
             result.erase("uncertain");
+        }
+        if (result.contains("made")) {
+            state->made = result["made"];
+            result.erase("made");
         }
         if (result.value("may_have_acted", false)) result["uncertain"] = true;
         result.erase("may_have_acted");

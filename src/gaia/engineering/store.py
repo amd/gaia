@@ -28,11 +28,10 @@ _ID = re.compile(r"[a-f0-9]{32}\Z")
 
 def default_root() -> Path:
     """An explicit test/profile root never aliases the normal engineering store."""
-    return (
-        Path(os.environ.get("GAIA_ENGINEERING_HOME", gaia_home() / "engineering"))
-        .expanduser()
-        .resolve()
-    )
+    override = os.environ.get("GAIA_ENGINEERING_HOME")
+    if override is not None:
+        return Path(override).expanduser().resolve()
+    return (gaia_home() / "engineering").resolve()
 
 
 def private_directory(path: Path) -> Path:
