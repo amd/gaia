@@ -16,7 +16,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional
 
-HARNESSES = ("gaia", "claude-code", "gaiacpp")
+# Explicit "gaia" runs the source checkout baseline for benchmark comparisons.
+# The product CLI maps that historical spelling to the native harness.
+DEFAULT_HARNESS = "gaiacpp"
+HARNESSES = ("gaia", "claude-code", DEFAULT_HARNESS)
 METERS = ("fireworks",)
 
 ENV_WORK_ROOT = "GAIA_BENCH_WORK_ROOT"
@@ -44,7 +47,7 @@ class BenchConfigError(ValueError):
 class BenchConfig:
     """Everything a run needs beyond the suite and the model."""
 
-    harness: str = "gaia"
+    harness: str = DEFAULT_HARNESS
     run_timeout_s: int = DEFAULT_RUN_TIMEOUT_S
     work_root: Path = Path(tempfile.gettempdir()) / "gaia-bench"
     #: A gateway someone already runs; ``None`` starts one for the run.
@@ -76,7 +79,7 @@ def _int(value: object, name: str, minimum: int) -> int:
 
 def resolve(
     *,
-    harness: str = "gaia",
+    harness: str = DEFAULT_HARNESS,
     run_timeout: Optional[int] = None,
     work_root: Optional[str] = None,
     gateway_url: Optional[str] = None,
@@ -108,10 +111,10 @@ def resolve(
             f"--fireworks-account or set {ENV_FIREWORKS_ACCOUNT} (the id in "
             "https://app.fireworks.ai/account/profile)."
         )
-    if research_command and harness != "gaia":
+    if research_command and harness not in ("gaia", "gaiacpp"):
         raise BenchConfigError(
-            "--research-command sends GAIA's /research command, which only the "
-            "gaia harness understands. Run the other harness without it."
+            "--research-command sends GAIA's /research command. "
+            "Use the gaiacpp harness or omit --research-command."
         )
     if fence and sys.platform != "darwin":
         raise BenchConfigError(

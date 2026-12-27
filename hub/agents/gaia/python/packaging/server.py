@@ -2,22 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Frozen-binary / dev-mode entrypoint for the GAIA flagship agent.
 
-A thin re-export of :mod:`gaiapy.server`, which is the single source of
-truth for the app wiring AND for the transport dispatch: running this module
-(so, running the frozen binary) serves HTTP on ``--serve``/``--host``/``--port``
-and the stdio JSONL wire on anything else. Kept as a separate top-level module
-because two launchers reach the sidecar by *module path* rather than by import:
-
-- the daemon's dev mode runs ``uvicorn server:app --app-dir <this dir>``
-  (``AgentSidecarSpec.dev_app_dir`` / ``dev_module``),
-- PyInstaller freezes this file as the binary entry.
-
-Both must therefore resolve a module-level ``app``. Because the frozen binary
-and a source ``uvicorn gaiapy.server:app`` share that one app object,
-they serve a byte-for-byte identical ``/v1/gaia/*`` contract.
-
-    GET /health   -> {"status": "ok", "service": "gaia-agent-gaia", "active_runs": 0}
-    GET /version  -> {"apiVersion": <wire contract>, "agentVersion": <package>}
+The frozen launcher forwards the HTTP and stdio transports through
+gaiapy.entry to gaiacpp. Only an explicit import as 'server:app' for
+legacy uvicorn development loads the Python ASGI app.
 
 A frozen build has no Python interpreter, so ``run_python`` re-launches this
 binary with ``--gaia-run-python-file <script>``. That argv runs the
@@ -53,26 +40,25 @@ avoid_wmi()
 from gaia.logger import configure  # noqa: E402
 
 configure()
-from gaiapy.server import (  # noqa: E402,F401  (re-exported for the freeze/daemon)
-    DEFAULT_HOST,
-    DEFAULT_PORT,
-    app,
-    build_app,
-    main,
-)
+if __name__ == "__main__":
+    from gaiapy.entry import main
 
-if __name__ != "__main__":
-    # The daemon's dev mode serves this module with `uvicorn server:app`,
-    # which never reaches main(), where the watch otherwise starts.
-    from gaia.sidecar import parent_watch
-
-    try:
-        parent_watch.start()
-    except ValueError as exc:  # one line, as main() prints it
-        raise SystemExit(f"gaia-agent: {exc}") from None
-
-if __name__ == "__main__":  # pragma: no cover
     from gaia.sidecar.bundle_freshness import keep_unpacked_bundle_fresh
 
     keep_unpacked_bundle_fresh()
     sys.exit(main())
+
+from gaiapy.server import (  # noqa: E402,F401
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    app,
+    build_app,
+)
+
+# Legacy uvicorn imports this module rather than executing the launcher.
+from gaia.sidecar import parent_watch  # noqa: E402
+
+try:
+    parent_watch.start()
+except ValueError as exc:
+    raise SystemExit(f"gaia-agent: {exc}") from None

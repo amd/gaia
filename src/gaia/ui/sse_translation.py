@@ -78,6 +78,7 @@ from gaia.agents.base.call_risk import (
     CODE_RISK_NOTE,
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    NEW_FILES_ARG,
     RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
@@ -94,6 +95,7 @@ from gaia.agents.base.tool_grants import (
     RESOLVED_PATH_ARG,
     SCRATCH_ARG,
     SITE_ARG,
+    is_mcp_tool_name,
 )
 from gaia.agents.base.untrusted_text import strip_untrusted_field_markers
 from gaia.agents.tools.plan_tools import PLAN_TOOL
@@ -130,6 +132,8 @@ SUMMARY_VIEW_KEYS = (
     "success",
     # The tool's own outcome word, e.g. "skipped" when a private chat saves nothing.
     "status",
+    # A memory write can learn that the entry is private only after it ran.
+    "sensitive",
     # A model the call needed and didn't find ("vision"), so the UI offers it.
     "needs_model",
     # Set on a "denied" call nobody answered, so it isn't shown as the user's no.
@@ -685,6 +689,10 @@ class CanonicalTranslator:
         tool_label = event.get("tool_label")
         if tool_label:
             canonical["tool_label"] = str(tool_label)
+        # Which connector an MCP call reaches, so a card names it instead of the raw id.
+        for field in MCP_TOOL_FIELDS:
+            if event.get(field):
+                canonical[field] = str(event[field])
         # A re-run of a call the user declined (#9855): what the card says, and
         # that only a person may answer it. A front-end shows the question as
         # the card's own text, so it is not left to the summary to carry.
@@ -707,7 +715,12 @@ class CanonicalTranslator:
         # never matches on a field the model did not send.
         prompt_context: Dict[str, Any] = {}
         folder = args.get("working_directory")
-        if folder and folder != call_args.get("working_directory"):
+        # A connector's tool receives no folder: the card must not suggest one was sent.
+        if (
+            folder
+            and not is_mcp_tool_name(tool)
+            and folder != call_args.get("working_directory")
+        ):
             prompt_context["working_directory"] = str(folder)
         if args.get(RISK_NOTE_ARG):
             prompt_context["risk_note"] = str(args[RISK_NOTE_ARG])
@@ -729,6 +742,9 @@ class CanonicalTranslator:
         # The script a file-running call runs, as read when the prompt was built.
         if isinstance(args.get(SCRIPT_ARG), dict):
             prompt_context["script"] = args[SCRIPT_ARG]
+        # Files a skill call may only add; Auto and workspace access go by them.
+        if args.get(NEW_FILES_ARG):
+            prompt_context["new_files"] = list(args[NEW_FILES_ARG])
         if prompt_context:
             canonical["prompt_context"] = prompt_context
         return [canonical]
@@ -896,7 +912,9 @@ def _project_trust_question(args: Dict[str, Any]) -> str:
     return (
         f"Trust {visible_strict(args['folder'])}? GAIA would put {shown} in the model's prompt "
         "as that project's instructions, now and every time you work in this "
-        "folder. They come from the folder, not from you."
+        "folder. The project provides these instructions. Trusting it also lets "
+        "new terminal sessions save ordinary files here without asking unless "
+        "you turn on Ask mode."
     )
 
 
@@ -974,6 +992,7 @@ PROMPT_ONLY_ARGS = frozenset(
         EXACT_TEXT_ARG,
         RESOLVED_PATH_ARG,
         NEEDS_PERSON_ARG,
+        NEW_FILES_ARG,
         RERUN_QUESTION_ARG,
         SCRIPT_ARG,
         SITE_ARG,

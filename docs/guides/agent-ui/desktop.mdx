@@ -125,7 +125,8 @@ The desktop app has a browser beside the chat, so you can read a page and talk t
 The shortcut works while you're typing in a page in the pane too.
 
 - **Tabs.** **+** opens a new tab, which lists the pages this chat opened recently.
-  Links that open a new window open as a new tab in the pane instead.
+  Links that open a new window open as a new tab in the pane instead. When GAIA's
+  own click opens one, it waits behind the page GAIA is using.
 - **Each chat has its own tabs.** Tabs you or GAIA open belong to the chat on
   screen, and a link that opens a new window stays in its page's chat.
   Switching chats shows that chat's tabs, where you left them; a new chat
@@ -253,6 +254,10 @@ browser tool result says which browser answered.
   "Open the gate" on http://localhost:5173*. The words in quotes are the page's
   own name for the button, so check the site after them. If GAIA can't tell
   what it would press, or the page has changed since it looked, the prompt says so.
+- **GAIA doesn't send the same thing twice.** After a press that sent
+  something, such as an order, it won't press the same button again while the
+  site hasn't answered or the page looks the same. If it can't tell whether the
+  order went through, it asks you. Your next message lets it press again.
 - **The GAIA window has to be open for clicks.** It can sit behind your other
   windows while GAIA works. If it is minimized or in the tray, a page may not
   get GAIA's clicks or typing; GAIA then stops after the first one and asks you

@@ -87,7 +87,23 @@ def _same_file(a: Path, b: Path) -> bool:
 
 def _load_working_dir_credentials(path: Path) -> None:
     """Keep the allowlisted credentials from *path*; name everything else."""
-    values = dotenv.dotenv_values(path)
+    key = str(path.resolve())
+    try:
+        values = dotenv.dotenv_values(path)
+    except (OSError, UnicodeDecodeError) as e:
+        # Any project's file, so it must not stop GAIA: PowerShell writes UTF-16.
+        if key in _reported_dotenv_files:
+            return
+        _reported_dotenv_files.add(key)
+        from gaia.logger import get_logger  # pylint: disable=import-outside-toplevel
+
+        get_logger(__name__).warning(
+            "Ignored %r, which can't be read as UTF-8 text: %s. "
+            "Save it as UTF-8 if GAIA should use it.",
+            str(path),
+            e,
+        )
+        return
     names = {_env_name(name): name for name in WORKING_DIR_CREDENTIALS}
     ignored = []
     invalid = 0
@@ -101,7 +117,6 @@ def _load_working_dir_credentials(path: Path) -> None:
             ignored.append(name)
         else:
             invalid += 1
-    key = str(path.resolve())
     if (ignored or invalid) and key not in _reported_dotenv_files:
         _reported_dotenv_files.add(key)
         # Names come from the file: list only plain identifiers, never raw text.
@@ -324,6 +339,38 @@ def _reuse_this_bundle(env: Dict[str, str]) -> Dict[str, str]:
 def _starts_with_bundle(path: str) -> bool:
     bundle = getattr(sys, "_MEIPASS", None)
     return bool(bundle) and path.split(":")[0] == bundle
+
+
+#: Set by git for hooks it runs; inherited, they would point every command
+#: here, and every attempt's, at the caller's real repository.
+_GIT_LOCAL_ENV = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+)
+
+
+def without_git_overrides(base: Mapping[str, str]) -> Dict[str, str]:
+    """Keep Git commands in a child workspace independent of the caller's repo."""
+    return {
+        name: value
+        for name, value in base.items()
+        if name.upper() not in _GIT_LOCAL_ENV
+        and not name.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
 
 
 def child_env(

@@ -43,7 +43,15 @@ def _ts(value: Optional[str]) -> Optional[str]:
 
 
 def _key(path: str) -> str:
+    # Undo records the resolved path, including junctions on Windows.
+    if os.path.isabs(path):
+        path = os.path.realpath(path)
     return os.path.normcase(os.path.normpath(path))
+
+
+def _file_order(item: Dict[str, Any]) -> tuple[bool, str, int]:
+    # Only show an undone write when the chat has no live change left for this path.
+    return item["state"] != "undone", item["created_at"] or "", item["message_id"] or 0
 
 
 def _item(
@@ -100,9 +108,17 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
 
     items: List[Dict[str, Any]] = []
     newest_file: Dict[str, Dict[str, Any]] = {}
+    seen_writes = set()
 
     def add_file(path: str, message_id: Optional[int], at: Optional[str]) -> None:
-        recorded = changes.pop((message_id, _key(path)), None)
+        key = _key(path)
+        # Two spellings in one turn share one undo record.
+        if (message_id, key) in seen_writes:
+            return
+        seen_writes.add((message_id, key))
+        recorded = changes.pop((message_id, key), None)
+        if recorded:
+            path = recorded["path"]
         item = _item(
             _file_kind(path),
             Path(path).name,
@@ -112,24 +128,25 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
             change=recorded["change"] if recorded else None,
             undone=bool(recorded and recorded["undone"]),
         )
-        # One row per file, at the latest turn that touched it.
-        current = newest_file.get(_key(path))
-        order = (item["created_at"] or "", item["message_id"] or 0)
-        if current is None or order >= (
-            current["created_at"] or "",
-            current["message_id"] or 0,
-        ):
-            newest_file[_key(path)] = item
+        current = newest_file.get(key)
+        if current is None or _file_order(item) >= _file_order(current):
+            newest_file[key] = item
 
     for answer in db.get_turn_summaries(session_id):
         mid, at, summary = answer["id"], answer["created_at"], answer["summary"]
-        for f in summary.get("files") or []:
-            add_file(f["path"], mid, at)
+        # Keep the media row and its undo state even when the file list
+        # also includes the same write or its cached original.
         for out in summary.get("outputs") or []:
+            undone = False
             if out["kind"] in ("image", "audio") and out.get("path"):
-                changes.pop((mid, _key(out["path"])), None)
+                key = (mid, _key(out["path"]))
+                recorded = changes.pop(key, None)
+                undone = bool(recorded and recorded["undone"])
+                seen_writes.add(key)
                 if out.get("copy_of"):
-                    changes.pop((mid, _key(out["copy_of"])), None)
+                    original = (mid, _key(out["copy_of"]))
+                    seen_writes.add(original)
+                    changes.pop(original, None)
             items.append(
                 _item(
                     out["kind"],
@@ -139,8 +156,11 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
                     message_id=mid,
                     created_at=at,
                     ref=out.get("ref"),
+                    undone=undone,
                 )
             )
+        for f in summary.get("files") or []:
+            add_file(f["path"], mid, at)
     # Files a turn changed that its summary doesn't list: deletions, and work
     # whose summary was not recorded.
     for (mid, _), recorded in list(changes.items()):
@@ -155,6 +175,14 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
             existing = newest_file.get(_key(path))
             if existing is None or existing["message_id"] is not None:
                 add_file(path, None, now_ts)
+    # An index points to the same file. Keep its write, with Open here and Undo.
+    items = [
+        item
+        for item in items
+        if item["kind"] != "document"
+        or not item["path"]
+        or _key(item["path"]) not in newest_file
+    ]
     items.extend(newest_file.values())
 
     items.sort(

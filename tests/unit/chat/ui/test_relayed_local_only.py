@@ -36,6 +36,9 @@ class _Proxy:
     def __init__(self):
         self.bodies: list = []
 
+    def capabilities(self):
+        return {}
+
     def init(self):
         return 200, {}
 

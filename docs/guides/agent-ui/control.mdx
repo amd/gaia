@@ -33,6 +33,8 @@ The gateway and Cloud move chat, and reading images when the selected hosted mod
 
 - **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.
 - **Type in the menu's search box** to filter every mode by model or provider name. Matching modes open on their own, and the search also finds Fireworks models the short list hides.
+- **Unavailable** marks an online model the provider still lists but couldn't serve. Press **Choose another model** under the failed reply to open the menu. The warning clears when that model answers again. A blocked message or a rate limit leaves the model unmarked.
+- If a reply says **This model isn't available**, press **Choose a model** to open the menu. If the latest reply failed on the ID you typed in **Settings → Advanced → Custom model ID**, **Clear custom model ID** removes that override. GAIA returns to your previous pick if you had one. If clearing would leave the same model selected, GAIA asks you to choose another one first. Neither button resends your message.
 - **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings → Models → Model provider**, to pull newly released models without restarting GAIA.
 - **A key that found no models gets a retry.** If a provider's model list doesn't arrive, the menu says the key may be wrong or the provider didn't answer, since GAIA can't tell which. Click the refresh icon beside the provider to ask again; if it still finds nothing, check the key under **Check your key**.
 - **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.
@@ -69,19 +71,17 @@ On this PC, GAIA offers the two ways to run a model it has tested: the graphics 
 
 ### What each model can do
 
-The smaller models GAIA picks for most PCs (Gemma 4 E4B, on the graphics chip or the NPU, and Qwen3.5 4B and 2B) leave out the features they haven't passed GAIA's tests with. Ask for one and GAIA says the model can't do it and that a larger model can; pick one in the model list.
+GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 2B. If a tool is missing, check the model list and the settings for that feature.
 
-| Feature | Large model (Qwen4) or a cloud model | Gemma 4 E4B, Qwen3.5 4B and 2B |
-|---|---|---|
-| Chat, documents, files, web, memory, reading pictures, skills | Yes | Yes |
-| Creating pictures | Yes | No |
-| Mail and calendar | Yes | No |
-| Tables you build up across a chat | Yes | No |
-| Installing skills from the skill library | Yes | No |
+| Task | What to check |
+|---|---|
+| Create pictures | On a smaller model, select an image model to enable image creation. |
+| Generate music or sound effects | Choose a larger chat model and set up audio generation. |
+| Read mail | Connect a mailbox and give GAIA read access. |
+| Install a skill | Use an interactive chat with web access and the skill service available. |
+| Save skill corrections | Choose a larger model and enable learning in a saved chat. |
 
-Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.
-
-Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music or read your mail on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Abilities → Skills**); see [Agent](/guides/agent-ui/settings).
+Smaller models can mix up tools. Check important answers against the source documents. For account and permission options, see [Settings](/guides/agent-ui/settings).
 
 ### The model in use
 
@@ -113,12 +113,12 @@ chat's session panel, where a smaller size checks the chat's history first; see
 off by default, so each model gets its full window where memory allows. A cap lowers
 a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
 so it uses less memory and resends less with each message. A model that is already loaded with a larger
-window isn't reloaded, but chats on it keep to the cap from the next message. The cap holds between messages
-and during a long task on both agent programs: older file contents and tool results are cleared to stay under
-it, and GAIA can read them again. When clearing isn't enough the request is still sent; on gaiacpp, the default,
-the chat also shows a warning with its size. It never takes a local
-model below its smallest window: the card says so when your cap is below it, and the
-model keeps that smallest window. A **Context size** you pick for one model wins over
+window stays loaded. GAIA applies the cap from your next message and during long tasks.
+As the chat fills up, gaiacpp clears older file contents and tool results to make room.
+It can read them again. If the request still exceeds the cap, GAIA sends it and shows a
+warning in the chat with the request size. When the cap falls below the smallest window
+a local model supports, the card tells you and the model
+keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
 
 Some models can think more or less before they answer. For those the card also
@@ -159,9 +159,8 @@ inside. While GAIA is answering, a mode or model you pick there applies to your
 next message. On most PCs, a local
 model you pick starts loading right away, and a banner counts the seconds; you
 can type meanwhile, and a message waits for the load. On a PC with under 24 GB
-of RAM, or when the GAIA agent runs as a Hub install, it loads with your first
-message instead. If the model can't load, for
-example because other apps hold the memory it needs, the banner says why and
+of RAM, it loads with your first message instead. If the model can't load,
+for example because other apps hold the memory it needs, the banner says why and
 offers **Try again**. A message you sent that couldn't go out goes back into
 the message box, so you can send it again once the model loads. The model pill
 at the bottom of the sidebar shows whether the model is loaded, warming up or
@@ -470,7 +469,7 @@ answers already in your chats.
 
 ## Permissions
 
-New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield under the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.
+New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield under the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**.
 
 <AccordionGroup>
 
@@ -486,18 +485,24 @@ The question appears above the message box with three answers:
   notes.md*), and so do a subfolder, a file whose real location is outside the
   folder, and a move out of it. For a folder this chat can't use yet, it covers
   new files there and the files you gave this answer on; opening or changing any
-  other file already there still asks
+  other file already there still asks. For a connector (MCP) tool it covers that
+  one tool in this chat, and **Keep for every chat** is not offered: the same
+  tool can do something different on its next call
 - **Deny**
 
 For files outside the chat's folders, the buttons say what they do instead (see
-**Several files in one question** below).
+**Several files in one question** below). A connector's question names the
+server (*Let GAIA use tide?*) and the line under it is the tool with the
+arguments the server receives (*tide height · harbour: Whitby*); **Details**
+lists exactly those arguments.
 
 Tick **Keep for every chat, even after GAIA restarts** above the buttons, and
 **Always allow** reads "…in every chat": that answer then covers the same
 action in every chat, today's and future ones, until you remove it. GAIA
 remembers the tick for the next question, so you set it once. It covers exactly
 what the button names (`gh issue list`, changes to files in one folder), never
-a whole tool, and is never offered where **Always allow** isn't. GAIA still
+a whole tool (except a connector's tool, which is this chat's only), and is
+never offered where **Always allow** isn't. GAIA still
 asks when it warns about a call, or when it asks again about one you declined.
 Answers for every chat are made on the PC running GAIA, not over mobile access.
 For a folder outside the chat's own, the answer covers this chat right away. A later
@@ -519,9 +524,17 @@ would defeat the reason for asking. Each of these asks every time:
 - sharing context with a coding app in developer mode.
 
 A line of several commands (`mkdir out && cp a out`) does get **Always allow**,
-for the programs it names (*Always allow running mkdir, cp commands*). For code
-of several lines the button reads *Always allow running this exact command in
-this chat*: it covers the command shown on the card, word for word, and nothing else.
+for the programs it names (*Always allow running mkdir, cp commands*).
+
+For a script or inline code, the button names the language (*Always allow running
+Python code in this chat*), so the next script runs without a question even though
+it is a different one. That lets GAIA read and change any file you can, not only
+this chat's folders, start other programs and use the internet, and the card says
+so. It lasts for this chat only: **Keep for
+every chat** isn't offered. It covers only that language: a line that also deletes
+something, prints a password or key, or runs a program GAIA can't name still asks,
+and a module such as `python -m pip install` has its own answer.
+
 Trusting a project folder asks once per folder: GAIA saves the answer, and
 `gaia trust list` and `gaia trust forget` show and undo it.
 
@@ -568,16 +581,14 @@ Downloads themselves, and system folders, the card offers only this once and
 
 <Accordion title="Ask before acting, Full access and Settings → Safety and privacy → Permissions">
 
-Pick **Full access** from the shield to stop these questions in a chat
-(you confirm once). It opens the shell too: `run_shell_command` runs any
-command, a delete or `git add` included, without asking, and Python code runs
-as written. With **Ask before acting**, a delete is not asked about but refused (the
-agent tells you the command to run yourself), so to have GAIA delete something,
-switch the chat to Full access first. A calendar change and an outgoing email
-still ask. Opening a step that ran without asking shows a small shield note
-inside it ("Full access: ran without asking"), instead of adding a separate
-line under each step. Older chats that listed a "didn't ask first" line under
-each step show that note inside the step instead.
+You can approve a file deletion in **Ask before acting**. Check the command
+and the file it names on the card. Choose **Allow once** to run it or **Deny**
+to leave the file in place. You can stay in **Ask before acting**.
+
+If you choose **Full access** from the shield and confirm, GAIA can change or
+delete files and run commands without asking each time. Sending an email,
+changing your calendar and installing a skill still need your approval.
+Open a step to see when it ran without asking.
 
 </Accordion>
 
@@ -602,6 +613,9 @@ question then says why it stopped.
   the action, never the tool output or the agent's replies, so text planted in
   a file or a web page can't talk it into a yes. When you asked for that exact
   action, it usually runs, though a delete may still get a question.
+- **Decks and workbooks.** A starter skill's new file in the chat's folder is
+  saved like any other file. Changing a deck or workbook GAIA didn't make in
+  this chat, or that changed since, still asks.
 - **Smaller models ask more.** On a small local model such as Qwen3.5-2B,
   Auto asks about some routine commands too. It errs toward asking, never
   toward running something risky.
@@ -609,8 +623,9 @@ question then says why it stopped.
   folder's instructions, installing or signing in to a tool's CLI, saving a
   skill, sharing with a coding app, erasing memory, anything GAIA's own checks
   would otherwise refuse, and an action too long for the check to read whole.
-- **When it can't check.** If the model isn't loaded, the check fails or the
+- **When it can't check.** If the model isn't loaded or stops, the check fails or the
   answer can't be read, GAIA asks and says why. A failed check is never a yes.
+  After a minute with no answer, GAIA asks you.
   The reason is shown in the app's language, and the model writes its own in
   the language you wrote in.
   A local chat is never checked by a cloud model.
@@ -633,25 +648,26 @@ questions inside the chat's folders only. Add at least one folder to the chat
 first; Workspace covers the folders listed in the session panel and follows
 you as you add or remove them.
 
-Workspace needs the **Full-featured** agent. With **Fast and light** in use it
-isn't listed; switch agents in **Settings → Models → Agent** to use it.
+On Linux, automatic commands require the GAIA workspace guard and bubblewrap.
+When the guard is unavailable, commands follow the usual approval rules.
+Each sandboxed command starts a new shell.
 
 Workspace and Auto stop different questions. Auto asks the chat's model about
 each action, wherever it reaches, and stops before risky ones. Workspace asks
 no model: inside the chat's folders the sandbox, not a check, keeps commands
 from writing anywhere else, and everything outside them asks as in Ask.
 
-- **File edits** in those folders run without asking, as under Accept edits in
-  the terminal UI. A file that runs code on its own (`.env`, anything under
+- **File edits** in those folders, and a starter skill's new files such as a
+  deck, run without asking, as under Accept edits in the terminal UI. A file that runs code on its own (`.env`, anything under
   `.git` or `.github`, a file in a folder on your `PATH`) still asks, and so
   does a file a loaded skill would then run.
 - **Shell commands** that start in those folders run without asking, inside a
   sandbox the operating system enforces, with no network: they can write only
   the chat's folders, the agent's scratch folder and a private `/tmp`, and in
-  those folders nothing that runs code on its own, the same files an edit
-  asks about: hidden files and folders (`.envrc`, `.vscode`, `.husky`,
-  `.github`), what git runs (`.git/hooks`, `.git/config`, a submodule's hooks)
-  and folders on your `PATH`. What a command creates at such a path is moved
+  those folders nothing that runs code on its own: hidden files and folders
+  (`.envrc`, `.vscode`, `.husky`, `.github`), what git runs (`.git/hooks`,
+  `.git/config`, a submodule's hooks), a project's `mcp_servers.json` and
+  folders on your `PATH`. What a command creates at such a path is moved
   out of the folder once it ends, into `~/.gaia/workspace-set-aside`, and the
   agent is told to ask you instead. Caches tools rebuild (`.pytest_cache`,
   `.next`, a folder marked `CACHEDIR.TAG`) and `node_modules` stay writable.
@@ -678,12 +694,10 @@ you later run or push from them yourself. Workspace is set per chat; new chats s
 or Full access. The activity shows one **Workspace** chip listing the actions
 that ran without a question.
 
-A Hub-installed GAIA, which runs as its own process, takes Workspace from
-agent contract 2.35. The chat's folders travel with each message, so the
-first command of a reply is already covered, and a folder you add while a
-reply is running reaches it from its next tool. An older agent, and the native
-(C++) agent, don't have Workspace yet: the shield refuses it and says how to
-get it (update GAIA, or switch to the Python agent in **Settings → Models → Agent**).
+The native agent supports [Workspace edits](/reference/harnesses#workspace-edits).
+On Linux, shell commands also need the workspace guard and its sandbox
+dependencies. If the shield reports an older agent contract, update GAIA
+and restart the chat.
 
 </Accordion>
 
@@ -707,26 +721,26 @@ access. Workspace isn't offered there, since it covers one chat's folders.
 Full access asks you to confirm a plain warning first; the others take
 one click. Full access sets the same `full_access` option as the TUI's
 `/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto
-yet and starts in Ask. The next new chat follows the choice right away, unless
+yet: it starts in [accept edits](/guides/tui#permission-modes), or in Ask when
+`ask_mode` is set. The next new chat follows the choice right away, unless
 you already picked a mode on the message box's shield for that chat. Chats
 already open keep their mode. It can only be changed on the PC running GAIA,
 not from a phone over mobile access.
 
 </Accordion>
 
-<Accordion title="Hub-installed GAIA">
+<Accordion title="How the GAIA agent applies permissions">
 
-A Hub-installed GAIA, which runs as its own process, follows the chat's mode
-too, from agent contract 2.14. It stops asking and its shell runs any
-command, the same as in the terminal UI. If the mode can't be
-passed on when a turn starts, that turn stops with an error, so it never runs
-with full access you turned off.
+The GAIA agent runs in a separate process and follows the chat's mode
+from agent contract 2.14. If the mode can't be passed on when a turn
+starts, that turn stops with an error, so it never runs with full access you
+turned off.
 
 From agent contract 2.26 it offers **Always allow** as well. Its grants are
 listed and revoked with the chat's own, and one the chat doesn't list (say,
 from before the Agent UI restarted) is revoked before the next reply runs.
-An answer kept for every chat is held by the Agent UI, not the agent, so it
-applies to a Hub-installed GAIA too.
+The Agent UI keeps answers saved for every chat and applies them to the
+agent as well.
 
 </Accordion>
 
@@ -750,10 +764,12 @@ Banners only appear for a chat you aren't looking at, so use **Send a test banne
 
 <Accordion title="Sounds, sleep and scheduled tasks">
 
-Each event can also play a sound and flash the taskbar when GAIA isn't focused. Alerts fire whether or not the
-notification panel is open, and never for the chat you're looking at. In the
-desktop app it also keeps the PC from idle-sleeping while a chat is working; on
-battery it lets the PC sleep below the level you choose (20% by default).
+Each event can also play a sound. Alerts fire even with the notification panel
+closed and never for the chat you're looking at.
+
+In the desktop app you can flash the taskbar when GAIA isn't focused. Under
+**Keep awake**, choose whether to keep the PC awake while a chat is working.
+On battery, the PC can sleep below the level you choose (20% by default).
 
 When several automations came due while the app was closed, you get one banner for all of them. Turning
 them off only stops the alert: the message is still in its chat or in **Notifications**.

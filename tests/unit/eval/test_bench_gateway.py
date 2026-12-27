@@ -122,6 +122,20 @@ def test_system_entries_inside_messages_survive_as_user_entries(upstream):
     assert sent["system"] == "top-level stays"
 
 
+@pytest.mark.parametrize("prefix", ["/v1", "/api/v1"])
+def test_native_gateway_respects_the_upstream_api_prefix(upstream, prefix):
+    root = gw.upstream_root(upstream)
+    with gw.Gateway(root + prefix + "/", UPSTREAM_KEY) as gateway:
+        reply = requests.post(
+            f"{gateway.url}{gateway.openai_prefix}/chat/completions",
+            json={"model": "m"},
+            timeout=30,
+        )
+        assert reply.ok
+        assert gateway.take_usage().calls == 1
+    assert _Upstream.seen[0]["path"] == prefix + "/chat/completions"
+
+
 def test_openai_calls_pass_through_untouched_and_decoded(upstream):
     body = {"model": "m", "messages": [{"role": "system", "content": "prompt"}]}
     with gw.Gateway(upstream, UPSTREAM_KEY) as gateway:

@@ -55,6 +55,8 @@ on:
       # installer/tui/wait_for_run_job.py imports it to retry gh calls.
       - 'util/gh_retry.py'
       - 'installer/tui/**'
+      - 'installer/nsis/**'
+      - 'installer/scripts/build-gaia-installer.ps1'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
       - '.github/workflows/windows_setup.yml'
@@ -123,6 +125,8 @@ on:
       # installer/tui/wait_for_run_job.py imports it to retry gh calls.
       - 'util/gh_retry.py'
       - 'installer/tui/**'
+      - 'installer/nsis/**'
+      - 'installer/scripts/build-gaia-installer.ps1'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
       - '.github/workflows/windows_setup.yml'
@@ -272,6 +276,10 @@ jobs:
       # streaming, the loopback control API, daemon polling — so this is where
       # its real bugs are.
       - name: Run tests (race)
+        # An inherited override must not mask a test's simulated installation.
+        # Keep incidental state out of the build user's real home too.
+        env:
+          GAIA_HOME: ${{ runner.temp }}/tui-gaia-home
         run: go test ./... -v -count=1 -race -timeout=15m
 
       - name: Vet
@@ -367,9 +375,8 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Main pushes hold each area at its baseline; a dispatch only reports.
+      # Warn on a PR before the same drop would fail the push to main.
       - name: Check coverage by area
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
         run: |
@@ -535,16 +542,38 @@ jobs:
           echo "resolved terminal-hub version: ${V}"
           echo "version=${V}" >> "$GITHUB_OUTPUT"
 
-  installers:
-    name: Installers
-    # `test` first: three OS runners packaging a binary whose unit tests are
-    # already red is a slow way to learn nothing.
+  # Build the binaries once, then test all three packaging paths independently.
+  # As in publish.yml, a timed-out Intel freeze must not cancel the other hosts.
+  installer-binaries:
+    name: Installer binaries
     needs: [test, installer-version]
     uses: ./.github/workflows/tui_installers.yml
     with:
       version: ${{ needs.installer-version.outputs.version }}
+      installers: false
       sidecar: stub
-      # A PR builds no gaiacpp; the stand-in keeps its packaging under test.
+      gaiacpp: stub
+
+  installers:
+    name: Installers
+    needs: [installer-binaries, installer-version]
+    uses: ./.github/workflows/tui_installers.yml
+    with:
+      version: ${{ needs.installer-version.outputs.version }}
+      platforms: 'darwin-arm64 linux-x64'
+      build_binaries: false
+      sidecar: stub
+      gaiacpp: stub
+
+  installers-intel:
+    name: Intel Mac installers
+    needs: [installer-binaries, installer-version]
+    uses: ./.github/workflows/tui_installers.yml
+    with:
+      version: ${{ needs.installer-version.outputs.version }}
+      platforms: darwin-x64
+      build_binaries: false
+      sidecar: stub
       gaiacpp: stub
 
   # The one Windows setup, on a clean runner, the same workflow the release
@@ -553,8 +582,8 @@ jobs:
   # build-installers.yml's to test. Bump it, and its SHA-256, after each release.
   windows-setup:
     name: Windows setup
-    needs: [installers, installer-version]
-    if: '!cancelled() && needs.installers.outputs.binaries_ok == ''true'''
+    needs: [installer-binaries, installer-version]
+    if: '!cancelled() && needs.installer-binaries.outputs.binaries_ok == ''true'''
     permissions:
       contents: read
       actions: read
@@ -570,7 +599,7 @@ jobs:
   # so this job runs whatever happened and judges each job against the scope.
   tui-result:
     name: TUI Build & Test Result
-    needs: [changes, core-ui, test, lint, build, size-check, installer-version, installers, windows-setup]
+    needs: [changes, core-ui, test, lint, build, size-check, installer-version, installer-binaries, installers, installers-intel, windows-setup]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
@@ -587,7 +616,7 @@ jobs:
             exit 1
           fi
           failed=0
-          for job in core-ui test lint build size-check installer-version installers windows-setup; do
+          for job in core-ui test lint build size-check installer-version installer-binaries installers installers-intel windows-setup; do
             result=$(jq -r --arg j "$job" '.[$j].result' <<<"$NEEDS")
             if [ "$job" = core-ui ]; then
               must_run=$([ "$FULL" = false ] && echo true || echo false)
@@ -601,4 +630,12 @@ jobs:
               failed=1
             fi
           done
+          if [ "$FULL" = true ]; then
+            for job in installers installers-intel; do
+              if ! jq -e --arg j "$job" '.[$j].outputs.installers_ok == "true"' <<<"$NEEDS" > /dev/null; then
+                echo "::error::$job did not complete its installer smoke tests."
+                failed=1
+              fi
+            done
+          fi
           exit "$failed"

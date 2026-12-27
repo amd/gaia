@@ -6,11 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -21,6 +23,59 @@ namespace gaia::detail {
 
 const char* pdfPasswordProtectedMessage() {
     return "it is password-protected. Open it in your PDF viewer and save an unlocked copy, then share that. Never guess or try passwords.";
+}
+
+std::string pdfReaderError(const std::string& reader, const ProcessResult& result, const std::string& program) {
+    if (result.cancelled) return "reading was cancelled. Try again when you're ready.";
+    if (result.timedOut) {
+        return reader + " timed out after " + std::to_string(kPdfReaderTimeoutMinutes) +
+               " minutes. Split the PDF into smaller files and try again.";
+    }
+    // A password error can follow a long list of warnings.
+    const std::string text = lowerAscii(result.stderr_output);
+    if (text.find("password") != std::string::npos || text.find("encrypted") != std::string::npos) {
+        return pdfPasswordProtectedMessage();
+    }
+    std::ostringstream why, cause;
+#ifdef _WIN32
+    const bool crashed = result.exitCode < -1;  // an NTSTATUS error, as in 0xC0000005
+    cause << "exit code 0x" << std::hex << std::uppercase << static_cast<std::uint32_t>(result.exitCode);
+#else
+    const std::string label = program.empty() ? reader : reader + " (" + program + ")";
+    if (!result.signal && result.exitCode == 126) {
+        // The shell found the program but could not run it.
+        return label + " couldn't be started (exit code 126). " +
+               (reader == "pdftotext" ? "Update or remove that program, then try again."
+                                      : "Restart GAIA and try again.");
+    }
+    // A shell reports a program ended by a signal as 128 plus its number.
+    const int sig = result.signal ? result.signal : std::max(0, result.exitCode - 128);
+    if (sig == SIGKILL || sig == SIGTERM || sig == SIGINT || sig == SIGHUP) {
+        // The signal alone cannot tell us whether this was memory pressure or a person.
+        return label + " was stopped (signal " + std::to_string(sig) +
+               "). Try again. If this keeps happening, split the PDF into smaller files.";
+    }
+    const bool crashed = sig != 0;
+    cause << "signal " << sig;
+#endif
+    if (crashed) {
+        // The PDF is not at fault, and a new copy would go to the same reader.
+        if (!program.empty()) {
+            return reader + " (" + program + ") crashed (" + cause.str() +
+                   "). Update or remove that program, then try again. Without it GAIA reads PDFs itself.";
+        }
+        why << reader << " crashed (" << cause.str() << ").";
+    } else if (result.exitCode == -1) {
+        return reader + " couldn't be started. Restart GAIA and try again.";
+    } else if (text.find("syntax error") != std::string::npos || text.find("not a readable pdf") != std::string::npos) {
+        return "the PDF looks damaged, so download a fresh copy or export it again.";
+    } else {
+        why << reader << " stopped unexpectedly (exit code " << result.exitCode << ").";
+    }
+    why << " Open the PDF in a viewer and save a new copy, then try again.";
+    // A reader may print private paths or document text. Keep its raw output
+    // out of direct tool replies as well as the attachment summary.
+    return why.str();
 }
 
 namespace {

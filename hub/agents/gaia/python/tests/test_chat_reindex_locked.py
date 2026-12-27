@@ -22,13 +22,13 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-import gaiapy.chat_agent as agent_module  # noqa: E402
-from gaiapy.chat_agent import ChatAgent  # noqa: E402
+import gaia_reference.chat_agent as agent_module  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent  # noqa: E402
 
 from gaia.utils import file_lock  # noqa: E402
 from gaia.utils.file_watcher import FileChangeHandler  # noqa: E402
 
-AGENT_LOGGER = "gaiapy.chat_agent"
+AGENT_LOGGER = "gaia_reference.chat_agent"
 LOCKED = {
     "success": False,
     "error": "Could not read report.txt: another program may have it open.",

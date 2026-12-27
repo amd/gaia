@@ -6,25 +6,22 @@
     Build the GAIA Windows installer from already-built binaries.
 
 .DESCRIPTION
-    Packages gaia-cli.exe and gaia-agent.exe into a single per-user .exe you
-    can hand to someone else (installer/nsis/gaia.nsi does the laying down).
-
-    It does NOT build the binaries — it packages them. Build them first:
-
-        cd tui; go build -o bin/gaia-cli.exe ./cmd/gaia
-        python hub/agents/gaia/python/packaging/freeze.py --onefile
-
-    Both binaries are verified to exist and to be real Windows executables
-    before makensis runs, so a missing or half-written input fails here with
-    the command that produces it, rather than shipping an installer that
-    installs nothing.
+    Packages the terminal, native agent and frozen GAIA core together.
+    Build them first following docs/deployment/shareable-build.mdx. Use
+    the standalone (statically linked) Windows build of gaiacpp.
 
 .PARAMETER TuiBinary
     Path to gaia-cli.exe. Defaults to tui\bin\gaia-cli.exe.
 
+.PARAMETER NativeBinary
+    Standalone gaiacpp.exe. Defaults to cpp\build\Release\gaiacpp.exe.
+
+.PARAMETER CoreDir
+    Frozen CLI directory containing gaia.exe and _internal. Defaults to
+    installer\core\dist\gaia.
+
 .PARAMETER AgentBinary
-    Path to the frozen gaia-agent.exe. Defaults to the one-file output of
-    freeze.py: hub\agents\gaia\python\packaging\dist\gaia-agent.exe.
+    Retired. Use -NativeBinary for the standalone native executable.
 
 .PARAMETER Version
     Version stamped into the installer. Defaults to __version__ in
@@ -42,7 +39,7 @@
 
 .EXAMPLE
     .\installer\scripts\build-gaia-installer.ps1 -Version 0.23.1-mybranch `
-        -AgentBinary C:\builds\gaia-agent.exe
+        -NativeBinary C:\builds\gaiacpp.exe -CoreDir C:\builds\gaia
 #>
 
 param(
@@ -50,7 +47,9 @@ param(
     [string]$AgentBinary,
     [string]$Version,
     [string]$OutputDir,
-    [string]$MakeNsis
+    [string]$MakeNsis,
+    [string]$NativeBinary,
+    [string]$CoreDir
 )
 
 $ErrorActionPreference = "Stop"
@@ -65,11 +64,16 @@ function Fail {
     exit 1
 }
 
+if ($AgentBinary) {
+    Fail "This installer ships gaiacpp directly. Replace -AgentBinary with -NativeBinary pointing to a standalone gaiacpp.exe."
+}
+
 $REPO_ROOT = (Resolve-Path "$PSScriptRoot\..\..").Path
 $NSIS_SCRIPT = Join-Path $REPO_ROOT "installer\nsis\gaia.nsi"
 
 if (-not $TuiBinary)   { $TuiBinary   = Join-Path $REPO_ROOT "tui\bin\gaia-cli.exe" }
-if (-not $AgentBinary) { $AgentBinary = Join-Path $REPO_ROOT "hub\agents\gaia\python\packaging\dist\gaia-agent.exe" }
+if (-not $NativeBinary) { $NativeBinary = Join-Path $REPO_ROOT "cpp\build\Release\gaiacpp.exe" }
+if (-not $CoreDir)      { $CoreDir      = Join-Path $REPO_ROOT "installer\core\dist\gaia" }
 if (-not $OutputDir)   { $OutputDir   = Join-Path $REPO_ROOT "dist\installer" }
 
 Write-Host ""
@@ -98,7 +102,9 @@ function Assert-Executable {
     # A frozen build that died mid-write, or a Git LFS pointer, is a file with
     # the right name and no MZ header. Catch it here rather than at install time
     # on someone else's machine.
-    $header = [System.IO.File]::ReadAllBytes($Path)[0..1]
+    $stream = [System.IO.File]::OpenRead($item.FullName)
+    try { $header = @($stream.ReadByte(), $stream.ReadByte()) }
+    finally { $stream.Dispose() }
     if ($header[0] -ne 0x4D -or $header[1] -ne 0x5A) {
         Fail "$Label at`n    $Path`nis not a Windows executable (no MZ header). Rebuild it:`n    $BuildCommand"
     }
@@ -108,12 +114,19 @@ function Assert-Executable {
 
 Assert-Executable -Path $TuiBinary -Label "gaia-cli.exe" `
     -BuildCommand "cd tui; go build -o bin/gaia-cli.exe ./cmd/gaia"
-Assert-Executable -Path $AgentBinary -Label "gaia-agent.exe" `
-    -BuildCommand "python hub/agents/gaia/python/packaging/freeze.py --onefile"
+Assert-Executable -Path $NativeBinary -Label "gaiacpp.exe" `
+    -BuildCommand "cmake --build cpp/build --config Release --target gaiacpp"
+Assert-Executable -Path (Join-Path $CoreDir "gaia.exe") -Label "gaia.exe" `
+    -BuildCommand "python installer/core/freeze.py"
+$internal = Join-Path $CoreDir "_internal"
+if (-not (Test-Path -LiteralPath $internal -PathType Container) -or
+    -not (Get-ChildItem -LiteralPath $internal -File -Recurse | Select-Object -First 1)) {
+    Fail "Missing or empty frozen runtime at $internal. Rebuild with python installer/core/freeze.py."
+}
 
 $TuiBinary = (Resolve-Path -LiteralPath $TuiBinary).Path
-$AgentBinary = (Resolve-Path -LiteralPath $AgentBinary).Path
-
+$NativeBinary = (Resolve-Path -LiteralPath $NativeBinary).Path
+$CoreDir = (Resolve-Path -LiteralPath $CoreDir).Path
 if (-not (Test-Path -LiteralPath $NSIS_SCRIPT -PathType Leaf)) {
     Fail "The installer script is missing at`n    $NSIS_SCRIPT`nThis script must be run from a full GAIA checkout."
 }
@@ -134,6 +147,10 @@ if (-not $Version) {
         Fail "No __version__ assignment found in $versionFile. Pass -Version explicitly."
     }
     $Version = $match.Matches[0].Groups[1].Value
+}
+
+if ($Version -notmatch '^\d+(?:\.\d+){0,3}(?:[-+][A-Za-z0-9_.+-]+)?$') {
+    Fail "Invalid installer version '$Version'. Use a version like 0.28.2 or 0.28.2-mybranch."
 }
 
 # VIProductVersion needs exactly four numeric parts, so a version with a
@@ -180,21 +197,55 @@ Write-Host "[4/4] Building installer..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
 $outFile = Join-Path $OutputDir "gaia-setup-$Version.exe"
-if (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile -Force }
 
-$nsisArgs = @(
-    "/V3",
-    "/DGAIA_VERSION=$Version",
-    "/DVERSION_4PART=$version4",
-    "/DTUI_BINARY=$TuiBinary",
-    "/DAGENT_BINARY=$AgentBinary",
-    "/DOUT_FILE=$outFile",
-    $NSIS_SCRIPT
-)
+# Stage just the standalone files. Check the engine outside its build
+# directory so the package cannot accidentally depend on adjacent DLLs.
+function Write-InstallRecord {
+    param([string]$Binary, [string]$Release, [string]$Record)
+    $digest = (Get-FileHash -LiteralPath $Binary -Algorithm SHA256).Hash.ToLowerInvariant()
+    $json = @{ version = $Release; sha256 = $digest } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($Record, $json, [System.Text.UTF8Encoding]::new($false))
+}
 
-& $MakeNsis $nsisArgs
-if ($LASTEXITCODE -ne 0) {
-    Fail "makensis failed with exit code $LASTEXITCODE. The output above names the line it stopped on."
+$stage = Join-Path ([System.IO.Path]::GetTempPath()) ("gaia-package-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+    $stagedEngine = Join-Path $stage "gaiacpp.exe"
+    Copy-Item -LiteralPath $NativeBinary -Destination $stagedEngine
+    $previousPath = $env:PATH
+    Push-Location -LiteralPath $stage
+    try {
+        $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
+        $stamp = & $stagedEngine --version
+        $status = $LASTEXITCODE
+    } finally {
+        $env:PATH = $previousPath
+        Pop-Location
+    }
+    if ($status -ne 0 -or "$stamp" -notmatch '^gaiacpp (\d+\.\d+\.\d+(?:-rc\.\d+)?)$') {
+        Fail "gaiacpp.exe must run standalone and print its version. Use the static Windows build."
+    }
+    Write-InstallRecord $stagedEngine $Matches[1] (Join-Path $stage "gaiacpp.install.json")
+
+    $nsisArgs = @(
+        "/V3",
+        "/DGAIA_VERSION=$Version",
+        "/DVERSION_4PART=$version4",
+        "/DTUI_BINARY=$TuiBinary",
+        "/DCORE_DIR=$CoreDir",
+        "/DSTAGE_DIR=$stage",
+        "/DOUT_FILE=$outFile"
+    )
+    if (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile -Force }
+    & $MakeNsis @nsisArgs $NSIS_SCRIPT
+    if ($LASTEXITCODE -ne 0) {
+        Fail "makensis failed with exit code $LASTEXITCODE. The output above names the line it stopped on."
+    }
+}
+finally {
+    # All staging files are flat and created by this invocation.
+    Get-ChildItem -LiteralPath $stage -File | Remove-Item -Force
+    Remove-Item -LiteralPath $stage
 }
 if (-not (Test-Path -LiteralPath $outFile -PathType Leaf)) {
     Fail "makensis reported success but $outFile was not written. Check the OutFile line in $NSIS_SCRIPT."
@@ -210,5 +261,5 @@ Write-Host "  $installerSize MB" -ForegroundColor Green
 Write-Host "========================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "Send that file. On the target machine it installs per-user (no" -ForegroundColor Gray
-Write-Host "admin rights), puts gaia-cli on PATH, and leaves Lemonade and the" -ForegroundColor Gray
+Write-Host "admin rights), puts gaia and gaia-cli on PATH, and leaves Lemonade and the" -ForegroundColor Gray
 Write-Host "models to 'gaia init'." -ForegroundColor Gray

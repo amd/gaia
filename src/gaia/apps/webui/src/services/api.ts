@@ -4,7 +4,7 @@
 /** API client for GAIA Agent UI backend. */
 
 import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, IndexJob, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
-import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
+import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse, SettingsUpdateRequest } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import { getApiBase } from '../utils/apiBase';
@@ -62,11 +62,11 @@ export async function getSettings(): Promise<Settings> {
     return apiFetch<Settings>('GET', '/settings');
 }
 
-export async function updateSettings(data: Partial<Settings>): Promise<Settings> {
+export async function updateSettings(data: Partial<Settings> & Pick<SettingsUpdateRequest, 'expected_custom_model'>): Promise<Settings> {
     return apiFetch<Settings>('PUT', '/settings', data);
 }
 
-/** Both agent programs: installed or not, their size, and any running gaiacpp download. */
+/** Native agent installation, size and any running download. */
 export async function getAgentPrograms(): Promise<AgentPrograms> {
     return apiFetch<AgentPrograms>('GET', '/agent-programs');
 }
@@ -273,12 +273,12 @@ export * from './connectorsApi';
 export const SESSION_PAGE_SIZE = 200;
 
 /** Every chat, newest first, fetched page by page so none past the first page go missing. */
-export async function listSessions(): Promise<{ sessions: Session[]; total: number }> {
+export async function listSessions(signal?: AbortSignal): Promise<{ sessions: Session[]; total: number }> {
     const byId = new Map<string, Session>();
     let total = 0;
     for (let offset = 0; ; offset += SESSION_PAGE_SIZE) {
         const page: { sessions: Session[]; total: number } = await apiFetch(
-            'GET', `/sessions?limit=${SESSION_PAGE_SIZE}&offset=${offset}`,
+            'GET', `/sessions?limit=${SESSION_PAGE_SIZE}&offset=${offset}`, undefined, undefined, signal,
         );
         total = page.total;
         // A chat updated between two page reads can shift into both; keep one.
@@ -800,7 +800,7 @@ export async function deleteDocument(id: string): Promise<void> {
 import type { IndexProgress } from '../utils/documentLibrary.core';
 export type { IndexProgress };
 
-export async function getDocumentStatus(id: string): Promise<{
+export async function getDocumentStatus(id: string, signal?: AbortSignal): Promise<{
     id: string;
     indexing_status: string;
     chunk_count: number;
@@ -808,7 +808,7 @@ export async function getDocumentStatus(id: string): Promise<{
     /** Null unless the document is being indexed right now. */
     progress: IndexProgress | null;
 }> {
-    return apiFetch('GET', `/documents/${id}/status`);
+    return apiFetch('GET', `/documents/${id}/status`, undefined, undefined, signal);
 }
 
 /**
@@ -1061,8 +1061,10 @@ export async function getTurnDiff(sessionId: string, turnId: string): Promise<{ 
     return apiFetch('GET', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/diff`);
 }
 
-export async function undoTurn(sessionId: string, turnId: string, force = false): Promise<UndoResult> {
-    return apiFetch('POST', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/undo`, { force });
+export async function undoTurn(sessionId: string, turnId: string, force = false, originalPaths: string[] = []): Promise<UndoResult> {
+    return apiFetch('POST', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/undo`, {
+        force, ...(originalPaths.length ? { original_paths: originalPaths } : {}),
+    });
 }
 
 export async function getUndoSettings(): Promise<UndoSettings> {

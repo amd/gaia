@@ -143,24 +143,16 @@ struct JsonEventOutputHandler::State {
     // Send the card for the open approval `id` and wait for its answer.
     ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args,
                             const std::string& riskNote, Agent* agent, const std::function<bool()>& stop) {
-        // "Always" is offered only where the grant is narrower than the tool; a chained line gets
-        // it only as the programs it names, as gaiacpp --stdio does.
-        const ToolInfo* info = agent ? agent->tools().findTool(tool) : nullptr;
-        const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
-        const bool chained = info && isShellTool(tool) && scope.rfind("cmd:", 0) != 0 &&
-                             judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-        // A note's grant could not cover what a later call carries, so "always" isn't offered.
         const std::optional<std::string> offered = grantOffer ? grantOffer(tool) : std::nullopt;
-        const std::string key = offered                                   ? *offered
-                                : info && !chained && riskNote.empty()    ? grantKeyOf(*info, args)
-                                                                          : "";
+        const ToolInfo* info = agent ? agent->tools().findTool(tool) : nullptr;
+        const std::string key = offered ? *offered : alwaysOffer(info, args, riskNote);
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
         const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +
                                   (riskNote.empty() ? "" : "\n\n" + visible(riskNote, Shown::Line));
         json event = {{"type", "needs_confirmation"},
                       {"run_id", ""},
-                      {"action", visible(tool, Shown::Name)},
+                      {"action", visible(cardCall(tool, args).tool, Shown::Name)},
                       {"summary", approvalSummary(tool, args, note) + notes},
                       {"confirm_id", id}};
         // The summary cuts long text; the terminal UI shows this copy and asks for it to be read to the end.
@@ -170,6 +162,11 @@ struct JsonEventOutputHandler::State {
         }
         if (tool != kPathAccessPrompt) event["risk"] = toolRisk(tool);
         if (!key.empty()) event["always_scope"] = grantLabel(key);
+        // Which connector an MCP tool belongs to, so a card can name it.
+        if (info && info->mcpServer) {
+            event["mcp_server"] = *info->mcpServer;
+            if (info->mcpToolName) event["mcp_tool"] = *info->mcpToolName;
+        }
 
         std::unique_lock<std::mutex> lock(m);
         event["run_id"] = runId;
@@ -389,7 +386,9 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     const std::string status = result.value("status", "success");
     if (status == "cancelled") {
         resetStream();  // text of a stopped answer not sent yet is dropped with it
-        emit({{"type", "final"}, {"answer", ""}});
+        json cancelled = {{"type", "final"}, {"answer", ""}};
+        if (options_.includeRunStatus) cancelled["status"] = status;
+        emit(cancelled);
         return;
     }
     flushTokens();
@@ -411,6 +410,12 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
         return;
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
+    if (options_.includeRunStatus) {
+        terminal["status"] = status;
+        if (result.contains("stop_reason") && result["stop_reason"].is_string()) {
+            terminal["stop_reason"] = result["stop_reason"];
+        }
+    }
     json usage = json::object();
     if (result.value("steps_taken", 0) > 0) usage["steps"] = result["steps_taken"];
     if (result.contains("usage") && result["usage"].is_object()) {
@@ -434,6 +439,10 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     if (result.value("cleared_tool_results", 0) > 0) {
         usage["cleared_tool_results"] = result["cleared_tool_results"];
         usage["cleared_tool_tokens"] = result.value("cleared_tool_tokens", 0L);
+    }
+    if (status == "error") {
+        terminal["failed"] = true;
+        if (result.contains("provider_error")) terminal["provider_error"] = result["provider_error"];
     }
     if (!usage.empty()) terminal["usage"] = usage;
     emit(terminal);
@@ -492,6 +501,7 @@ void JsonEventOutputHandler::printProcessingStart(const std::string& /*query*/,
     stepsLimit_ = maxSteps;
     toolsUsed_ = 0;
     currentTool_.clear();
+    ranTool_.clear();
     if (!stdio()) return;  // No event — matches Python SSEOutputHandler behavior.
     {
         std::lock_guard<std::mutex> lock(state_->m);
@@ -565,7 +575,7 @@ void JsonEventOutputHandler::printPlan(const json& plan, int currentStep) {
 // ---------------------------------------------------------------------------
 
 void JsonEventOutputHandler::printToolUsage(const std::string& toolName) {
-    currentTool_ = toolName;
+    currentTool_ = ranTool_ = toolName;
     ++toolsUsed_;
     if (stdio()) {
         flushTokens();
@@ -587,6 +597,9 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (currentTool_ == "update_plan") return;
         if (title == "Tool Args") {
+            if (currentTool_ == "call_tool" && data.is_object() && data.contains("name") && data["name"].is_string()) {
+                ranTool_ = data["name"].get<std::string>();
+            }
             json event = {{"type", "tool_call"}, {"tool", currentTool_},
                           {"args", data.is_object() ? data : json::object()}};
             const std::string narration = toolNarration(currentTool_, data);
@@ -596,8 +609,26 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
             json shown = data;
             const std::string dumped = dumps(data);
             if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
+            // Only the same data-only skill cards as the Agent UI's render map.
+            // Never let an arbitrary package nominate a media file to open.
+            if (currentTool_ == "run_skill_tool" && shown.is_object() && shown.value("status", "") == "success") {
+                const auto name = shown.value("skill_tool", "");
+                const bool calculator = name == "calculators/show_tip_calculator" ||
+                                        name == "calculators/show_loan_calculator";
+                const bool guide = name == "guides/show_recipe" || name == "guides/show_workout" ||
+                                   name == "guides/show_how_to" || name == "guides/show_checklist" ||
+                                   name == "guides/show_itinerary";
+                const auto& result = shown["result"];
+                if ((calculator || guide) && result.is_object() && result.contains("ok") && result["ok"] == true &&
+                    result.contains("data") && result["data"].is_object() && result["data"].contains("kind") &&
+                    result["data"]["kind"] == (calculator ? "calculator" : "guide")) {
+                    emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", result["data"]},
+                          {"render", result["data"]["kind"]}, {"preview", toolResultPreview(currentTool_, data)}});
+                    return;
+                }
+            }
             emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", shown},
-                  {"preview", toolResultPreview(currentTool_, data)}});
+                  {"preview", toolResultPreview(ranTool_, data)}});
         }
         return;
     }
@@ -656,6 +687,14 @@ void JsonEventOutputHandler::printToolProgress(const std::string& phase, const s
         return;
     }
     emit({{"type", "status"}, {"message", message}, {"phase", phase}});
+}
+
+void JsonEventOutputHandler::printStructuredProgress(const std::string& phase, const std::string& message,
+                                                     const json& fields) {
+    if (!stdio()) return printToolProgress(phase, message);
+    json event = fields;
+    event.update(json{{"type", "status"}, {"message", message}, {"phase", phase}});
+    emit(event);
 }
 
 void JsonEventOutputHandler::printToolOutput(const std::vector<std::string>& lines) {

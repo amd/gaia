@@ -715,6 +715,21 @@ def current_cancel_check() -> Optional[Callable[[], bool]]:
     return _retry_cancelled.get()
 
 
+@contextmanager
+def cancel_retries_when(stopped: Optional[Callable[[], bool]]) -> Iterator[None]:
+    """Let a nested request add a Stop signal without replacing the turn's."""
+    if stopped is None:
+        yield
+        return
+    parent = current_cancel_check()
+    check = (lambda: stopped() or parent()) if parent else stopped
+    token = _retry_cancelled.set(check)
+    try:
+        yield
+    finally:
+        _retry_cancelled.reset(token)
+
+
 def current_retry_listener() -> Optional[Callable[[RetryNotice], None]]:
     """The listener installed by :func:`model_retry_notices`, if any."""
     return _retry_listener.get()

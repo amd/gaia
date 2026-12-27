@@ -294,7 +294,9 @@ func TestTheComposerStopsGrowingAtItsCap(t *testing.T) {
 
 // Type-ahead nobody knows about might as well not exist.
 func TestTheStatusBarAdvertisesTypeAhead(t *testing.T) {
-	if out := ansi.Strip(newTestChat(t).View()); !strings.Contains(out, "keep typing") {
+	m := newTestChat(t)
+	m.width = 110 // at 80 the permission mode takes the room
+	if out := ansi.Strip(m.View()); !strings.Contains(out, "keep typing") {
 		t.Errorf("a busy TUI does not tell the user they can still type:\n%s", out)
 	}
 }

@@ -252,18 +252,6 @@ describe('Back from the Download step', () => {
         expect(counter()).toHaveTextContent(/^Step 1 of 5$/);
     });
 
-    it('names the cloud agent picker as part of Your setup', async () => {
-        render(<SetupScreen onReady={vi.fn()} />);
-        await toPlan();
-        const cloudCard = screen.getByRole('region', { name: 'Cloud model' });
-        fireEvent.click(cloudCard);
-        fireEvent.click(within(cloudCard).getByRole('button', { name: 'Change the agent' }));
-        await screen.findByRole('heading', { name: 'Choose your agent' });
-        expect(counter()).toHaveTextContent('Step 2 of 5 · Choose your agent');
-        back();
-        expect(await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ })).toBeInTheDocument();
-        expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
-    });
 });
 
 describe('the pieces on this PC failing', () => {
@@ -456,20 +444,6 @@ describe('the connect screens', () => {
         await screen.findByRole('heading', { name: heading });
     }
 
-    it('Change the agent from the gateway card comes back to the gateway', async () => {
-        mockedApi.listProviders.mockResolvedValue({ providers: [GATEWAY_UP], active: null, lemonade_error: null } as never);
-        render(<SetupScreen onReady={vi.fn()} />);
-        await toPlan();
-        fireEvent.click(await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' }));
-        const card = screen.getByRole('radio', { name: 'Use the AMD LLM Gateway' }).closest('section') as HTMLElement;
-        fireEvent.click(within(card).getByRole('button', { name: 'Change the agent' }));
-        await screen.findByRole('heading', { name: 'Choose your agent' });
-        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-        expect(await screen.findByRole('heading', { name: 'Connect the AMD LLM Gateway' })).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-        await screen.findByRole('heading', { name: /^(Your setup|Your best match is .+|You picked .+)$/ });
-        expect(screen.getByRole('radio', { name: 'Use the AMD LLM Gateway' })).toBeChecked();
-    });
 
     it.each([
         ['Back', () => fireEvent.click(screen.getByRole('button', { name: 'Back' }))],
@@ -498,7 +472,7 @@ describe('the connect screens', () => {
     it('names an agent built from this checkout on the plan', async () => {
         mockedApi.getAgentPrograms.mockResolvedValue({
             ...AGENT_PROGRAMS,
-            programs: AGENT_PROGRAMS.programs.map((p) => (p.id === 'gaiapy' ? { ...p, from_checkout: true } : p)),
+            programs: AGENT_PROGRAMS.programs.map((p) => (p.id === 'gaiacpp' ? { ...p, from_checkout: true } : p)),
         } as never);
         render(<SetupScreen onReady={vi.fn()} />);
         await toPlan();

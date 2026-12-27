@@ -5,6 +5,7 @@ package chat
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -474,6 +475,30 @@ func TestTwoWindowsDoNotShareOneResumeFile(t *testing.T) {
 	}
 	if last := got[len(got)-1].Content; strings.Contains(last, "after updating") || !strings.Contains(last, "saved ") {
 		t.Errorf("an hour-old save must say when it was made, not claim a fresh update: %q", last)
+	}
+}
+
+// Copying the folder, or a disk that keeps whole seconds, makes file times say nothing.
+func TestTheNewestResumeFileIsTheOneSavedLastNotTheNewestFile(t *testing.T) {
+	m := updateModel(t)
+	m.messages = append(m.messages, Message{Role: RoleUser, Content: "saved last"})
+	if err := m.saveForResume("v0.26.0"); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := resumeDir()
+	earlier := time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+	os.WriteFile(filepath.Join(dir, "1.json"), []byte(`{"from_version":"0.25.0","to_tag":"v0.26.0","saved_at":"`+earlier+
+		`","messages":[{"role":"user","content":"saved earlier"}]}`), 0o600)
+	same := time.Now()
+	for _, name := range []string{"1.json", fmt.Sprintf("%d.json", os.Getpid())} {
+		if err := os.Chtimes(filepath.Join(dir, name), same, same); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := TakeResumedConversation()
+	if err != nil || len(got) == 0 || got[0].Content != "saved last" {
+		t.Fatalf("restored = %+v, %v; want the conversation saved last", got, err)
 	}
 }
 

@@ -66,41 +66,34 @@ func isPrintableASCII(r rune) bool { return r >= 0x20 && r <= 0x7e }
 // wrap splits one row at word boundaries. Same result as upstream, but the
 // widths are carried along instead of measured again for every rune.
 func wrap(runes []rune, width int) [][]rune {
-	var (
-		lines     = [][]rune{{}}
-		word      []rune
-		row       int
-		rowWidth  int
-		wordWidth int
-		ascii     = true // word holds only printable ASCII, one cell each
-	)
-	push := func(spaces int) {
-		lines[row] = append(lines[row], word...)
-		lines[row] = append(lines[row], repeatSpaces(spaces)...)
-		rowWidth += wordWidth + spaces
-		word, wordWidth, ascii = word[:0], 0, true
-	}
+	// Cache one immutable copy of the input. Every display row is a slice of it.
+	text := make([]rune, len(runes)+1)
+	copy(text, runes)
+	text[len(runes)] = ' ' // cursor cell at the end of the final line
+	lines := make([][]rune, 0, len(runes)/max(1, width)+1)
+	var rowStart, wordStart, rowWidth, wordWidth int
+	ascii := true
 	newRow := func() {
-		row++
-		lines = append(lines, []rune{})
-		rowWidth = 0
+		lines = append(lines, text[rowStart:wordStart:wordStart])
+		rowStart, rowWidth = wordStart, 0
 	}
 
-	for _, r := range runes {
+	for i, r := range runes {
 		if unicode.IsSpace(r) {
+			text[i] = ' '
 			if rowWidth+wordWidth+1 > width {
 				newRow()
 			}
-			push(1)
+			rowWidth += wordWidth + 1
+			wordStart, wordWidth, ascii = i+1, 0, true
 			continue
 		}
-		word = append(word, r)
 		lastCharLen := 1
 		if ascii && isPrintableASCII(r) {
 			wordWidth++
 		} else {
 			ascii = false
-			wordWidth = uniseg.StringWidth(string(word))
+			wordWidth = uniseg.StringWidth(string(runes[wordStart : i+1]))
 			lastCharLen = rw.RuneWidth(r)
 		}
 		// If the last character is a double-width rune, then we may not be able to add it to this line
@@ -108,20 +101,16 @@ func wrap(runes []rune, width int) [][]rune {
 		if wordWidth+lastCharLen > width {
 			// If the current line has any content, let's move to the next
 			// line because the current word fills up the entire line.
-			if len(lines[row]) > 0 {
+			if wordStart > rowStart {
 				newRow()
 			}
-			push(0)
+			rowWidth += wordWidth
+			wordStart, wordWidth, ascii = i+1, 0, true
 		}
 	}
 
 	if rowWidth+wordWidth >= width {
 		newRow()
 	}
-	// We add an extra space at the end of the line to account for the
-	// trailing space at the end of the previous soft-wrapped lines so that
-	// behaviour when navigating is consistent and so that we don't need to
-	// continually add edges to handle the last line of the wrapped input.
-	push(1)
-	return lines
+	return append(lines, text[rowStart:])
 }

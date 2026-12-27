@@ -36,11 +36,12 @@ class AudioGenerationToolsMixin:
         from gaia.config import GAIA_CONFIG_DIR
 
         self.audio_gen_client = LemonadeClient(verbose=False)
-        self.audio_gen_output_dir = (
-            Path(output_dir or GAIA_CONFIG_DIR / "cache" / "audio" / "generations")
-            .expanduser()
-            .resolve()
+        output = (
+            Path(output_dir).expanduser()
+            if output_dir
+            else GAIA_CONFIG_DIR / "cache" / "audio" / "generations"
         )
+        self.audio_gen_output_dir = output.resolve()
         self.audio_gen_output_dir.mkdir(parents=True, exist_ok=True)
 
         @tool(atomic=True)

@@ -10,8 +10,6 @@ import (
 	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
-
-	"github.com/amd/gaia/tui/internal/catalog"
 )
 
 // A line is a command when it starts with "/" and then nothing or one word of
@@ -45,35 +43,6 @@ const (
 
 func isQuitCommand(query string) bool {
 	return query == quitCommand || query == exitCommand
-}
-
-// nativeLacks is what gaiacpp does not do yet, by the command that needs it.
-// Each entry is checked against cpp/agents/gaiacpp/stdio_server.cpp.
-var nativeLacks = map[string]string{
-	"/sessions":         "keep sessions",
-	skillsCommandPrefix: "list or add skills on command",
-	"/workspace":        "run commands in the workspace sandbox",
-}
-
-// nativeUnavailable is the refusal for a command gaiacpp cannot serve, or "".
-func (m ChatModel) nativeUnavailable(query string) string {
-	if !m.nativeAgent() {
-		return ""
-	}
-	word, ok := commandWord(query)
-	if !ok {
-		return ""
-	}
-	lack, ok := nativeLacks[word]
-	if !ok {
-		return ""
-	}
-	how := "Start gaia-cli with --agent-program gaiapy to use it."
-	if m.agentProgramHost {
-		how = "Type /agent gaiapy to switch."
-	}
-	return fmt.Sprintf("%s needs %s (the Python agent): gaiacpp, the %s agent this session runs, doesn't %s yet. %s",
-		word, catalog.HarnessLabel(catalog.PythonAgentChoice), catalog.HarnessLabel(catalog.NativeAgentBinary), lack, how)
 }
 
 // builtinCommandWord reports whether word is one of the TUI's own commands.

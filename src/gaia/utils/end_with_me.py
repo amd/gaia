@@ -107,6 +107,9 @@ def _join_job(pid: int) -> None:
     for child in psutil.Process(pid).children(recursive=True):
         try:
             _assign(child.pid)
+        except psutil.NoSuchProcess:
+            # A backend that already exited needs no lifetime guard.
+            continue
         except OSError as e:
             # One already in a job of its own can't join; the server still does.
             if child.is_running():
@@ -119,13 +122,22 @@ def _assign(pid: int) -> None:
     import ctypes
 
     kernel32, job = _job()
-    # PROCESS_SET_QUOTA | PROCESS_TERMINATE
-    process = kernel32.OpenProcess(0x0100 | 0x0001, False, pid)
+    # PROCESS_SET_QUOTA | PROCESS_TERMINATE | SYNCHRONIZE
+    process = kernel32.OpenProcess(0x0100 | 0x0001 | 0x00100000, False, pid)
     if not process:
-        raise ctypes.WinError(ctypes.get_last_error())
+        error = ctypes.get_last_error()
+        if error == 87 and pid > 0:  # ERROR_INVALID_PARAMETER for a vanished PID
+            raise psutil.NoSuchProcess(pid)
+        raise ctypes.WinError(error)
     try:
         if not kernel32.AssignProcessToJobObject(job, process):
-            raise ctypes.WinError(ctypes.get_last_error())
+            error = ctypes.get_last_error()
+            # The process may have exited since create_time(). Windows can
+            # still open it while Popen owns a handle, then deny assignment.
+            # Check that same object, as the PID might already be reused.
+            if kernel32.WaitForSingleObject(process, 0) == 0:  # WAIT_OBJECT_0
+                raise psutil.NoSuchProcess(pid)
+            raise ctypes.WinError(error)
     finally:
         kernel32.CloseHandle(process)
 
@@ -170,6 +182,8 @@ def _job():
     ]
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     job = kernel32.CreateJobObjectW(None, None)

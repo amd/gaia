@@ -209,8 +209,12 @@ AgentLoop
   chat of origin, and before #5711 a tick ran in whichever chat was most recent, not the goal's
 - A turn in a private chat never triggers a tick — **always, unconditionally**
 - No tick runs without approved pending goals (avoids pointless LLM calls)
-- A tick that fails marks the goals it was given `failed`, with the error in their progress
-  notes, and the loop goes idle — it never reruns the failure at once (#5840)
+- A tick that hits an error marks only the goal it worked on (the first) `failed`, with the
+  error in its progress notes; the others stay queued. When the model server can't be reached,
+  that goal stays queued too, with a note, and is tried again (#11869)
+- After either, no goal runs for 5 minutes, whatever wakes the loop (#5840, #11869)
+- Idle ticks that queue up while a run is under way are dropped, so they don't start the next
+  goals one after another (#11869)
 - Where the flagship runs as its own program (the desktop app's sidecar, or gaiacpp), a
   tick is relayed to it through the daemon and held to the "Background goals" chat's
   Internet switch and folders, as the in-process run is; a relayed agent too old to be
@@ -630,9 +634,9 @@ in history, preventing context window saturation from repeated ticks.
 
 | Limit | Default | Config key |
 |-------|---------|------------|
-| Seconds between idle ticks | 60 | `GAIA_AGENT_TICK_INTERVAL` |
+| Seconds between idle ticks | 60 | `GAIA_AGENT_TICK_INTERVAL` (positive whole number) |
 | Max autonomous ticks per hour | 30 | `GAIA_AGENT_HOURLY_LIMIT` |
-| Max seconds a single tick may run | 300 | `GAIA_AGENT_TICK_TIMEOUT` |
+| Max seconds a single tick may run | 300 | `GAIA_AGENT_TICK_TIMEOUT` (positive whole number) |
 | Min schedule interval | 30s | hardcoded |
 | Max schedule lookahead | 86400s | hardcoded |
 
