@@ -1,54 +1,92 @@
 ---
 title: "v0.28.3"
-description: "One native agent for desktop, terminal, command line and Python, better Word document search, and more reliable browser and memory tools."
+description: "One agent for every GAIA app, better Word and PowerPoint reading, and undo for deletes."
 ---
 
 # GAIA v0.28.3 Release Notes
 
 ## Summary
 
-- Desktop chat, the terminal UI, `gaia -p` and the Python client share the same native agent.
-- The Python client requires a core that ships the native session SDK.
-- Equations in Word files are read, instead of being dropped without a warning.
-- On a long reading job, GAIA no longer keeps a short digest of a cleared result that could stand in for the file.
-- The browser pane stops asking about pages it will refuse, and stops as soon as the answer is done.
-- Background memory checks compare a changed fact with its old value first.
+- The desktop app, terminal, command line, Slack, Discord and Python run the same agent.
+- Word and PowerPoint files are read with their equations, notes and tables.
+- GAIA no longer repeats an order it already placed in the browser.
+- A crash of the local model server no longer costs you the message or the reply so far.
+- Deleting a memory, goal or message can be undone.
+- 7 contributors merged 175 PRs and closed 66 issues since v0.28.2.
+
+## Breaking Changes
+
+- **The separate Python agent is retired** — a saved `gaiapy` choice now runs `gaiacpp`. (PR [#11111](https://github.com/amd/gaia/pull/11111))
+- **Python imports need matching versions** — `gaia-agent-gaia` 0.4.0 needs `amd-gaia` 0.28.3 or newer; see [how to upgrade](/reference/harnesses#upgrading-an-existing-installation). (PR [#11111](https://github.com/amd/gaia/pull/11111))
+- **Chats that used the Python agent no longer save facts on their own** — ask GAIA to remember what matters; chats find it by [keyword](/guides/memory). (PR [#11111](https://github.com/amd/gaia/pull/11111))
+- **Slack and Discord chats can't use your mailbox, Python skill tools or a live browser** — use the desktop app for those. (PR [#11111](https://github.com/amd/gaia/pull/11111))
 
 ## What's New
 
-- **One agent across clients** — Desktop, terminal and Python sessions use `gaiacpp` for the agent loop, tools and approval decisions. Each client still controls how it presents prompts and results.
-- **Native sessions from Python** — Use `from gaiapy import Session` with `gaia-agent-gaia` 0.4.0 and `amd-gaia` 0.28.3 or newer. See the [harness guide](/reference/harnesses) for setup and permission defaults.
-- **The line under an answer says what GAIA did for you** — such as "Created automation", with every step one click away, and a plain note about what Undo doesn't cover. (PR [#11577](https://github.com/amd/gaia/pull/11577))
+- **Every answer says what GAIA did for you** — such as "Created automation", and a note on what Undo doesn't cover. (PR [#11577](https://github.com/amd/gaia/pull/11577))
+- **Undo a deleted memory, goal or message** — for 6 seconds after you delete it. (PR [#11621](https://github.com/amd/gaia/pull/11621))
+- **"Always allow" covers the next Python script** — for the rest of that chat; the card says what that lets GAIA do. (PR [#11585](https://github.com/amd/gaia/pull/11585))
+- **Connector questions name the connector** — and offer "Always allow" for that tool in this chat. (PR [#11385](https://github.com/amd/gaia/pull/11385))
+- **Quit GAIA with Ctrl+Q or from Settings** — on Windows and Linux; it asks first if a reply would be lost. (PR [#11623](https://github.com/amd/gaia/pull/11623))
+- **`gaia -p --deny-gated` stops at the first tool that needs approval** — a plain `gaia -p` still has full access. (PR [#11111](https://github.com/amd/gaia/pull/11111))
+- **Use the agent from Python** — `from gaiapy import Session`; see the [guide](/reference/harnesses). (PR [#11111](https://github.com/amd/gaia/pull/11111))
 
 ## Bug Fixes
 
-- **Compatible installs** — Package managers and the Agent Hub now reject pairing the new Python client with GAIA 0.28.2, which lacks `gaia.gaiacpp_client`. ([#11590](https://github.com/amd/gaia/issues/11590))
-- **Equations in Word files are read** — in document search and the Python file read tools, written on one line such as `(a+b)/c`. (PR [#11593](https://github.com/amd/gaia/pull/11593))
-- **Cleared results no longer keep a digest on long reading jobs** — a cleared result says it was cleared, and the full output can be read again. (PR [#11501](https://github.com/amd/gaia/pull/11501))
-- **A changed fact reaches the memory check first** — close repeats of a fact no longer crowd out the update. (PR [#11599](https://github.com/amd/gaia/pull/11599))
+- **Word files keep their equations, footnotes and text boxes** — each is read next to the sentence it belongs to, and a damaged note no longer hides the rest of the file. (PRs [#11593](https://github.com/amd/gaia/pull/11593), [#11654](https://github.com/amd/gaia/pull/11654), [#11700](https://github.com/amd/gaia/pull/11700), [#11817](https://github.com/amd/gaia/pull/11817), [#11824](https://github.com/amd/gaia/pull/11824), [#11833](https://github.com/amd/gaia/pull/11833), [#11838](https://github.com/amd/gaia/pull/11838))
+- **GAIA doesn't place the same browser order twice** — it reads what the page really received, and won't press the same thing again until the page changes, the site returns an error or you ask. (PRs [#11748](https://github.com/amd/gaia/pull/11748), [#11800](https://github.com/amd/gaia/pull/11800), [#11820](https://github.com/amd/gaia/pull/11820))
+- **You get an answer when the local model server crashes on a message** — GAIA sends the message once more by itself; chat titles and Auto checks do the same. (PRs [#11798](https://github.com/amd/gaia/pull/11798), [#11826](https://github.com/amd/gaia/pull/11826))
+- **"Go on" continues a reply that was cut off** — GAIA remembers the text that had arrived. (PR [#11779](https://github.com/amd/gaia/pull/11779))
+- **Files dropped into Documents stay listed while they are read** — with progress and Cancel, also after a reload. (PR [#11795](https://github.com/amd/gaia/pull/11795))
+- **PowerPoint text next to an equation is read, and table rows stay whole** (PRs [#11702](https://github.com/amd/gaia/pull/11702), [#11834](https://github.com/amd/gaia/pull/11834))
+- **Excel files with dates can be analyzed** (PR [#11813](https://github.com/amd/gaia/pull/11813))
+- **Searching inside files ignores capital letters when nothing matches exactly** (PR [#11811](https://github.com/amd/gaia/pull/11811))
+- **GAIA finds your real Documents, Desktop and Downloads folders** — also when OneDrive has moved them. (PR [#11739](https://github.com/amd/gaia/pull/11739))
+- **A summary of a long document says which pages it covers** (PRs [#11749](https://github.com/amd/gaia/pull/11749), [#11808](https://github.com/amd/gaia/pull/11808))
+- **A model that is no longer available is explained** — a button opens the model menu, and access refusals and rate limits get their own message. (PRs [#11620](https://github.com/amd/gaia/pull/11620), [#11759](https://github.com/amd/gaia/pull/11759))
+- **A step is ticked only when the model says it is done** — until then the list can stay on its first step. (PR [#11645](https://github.com/amd/gaia/pull/11645))
+- **Switching a chat from Auto to Ask covers an action still being checked** (PR [#11754](https://github.com/amd/gaia/pull/11754))
+- **A new mailbox draft asks first** — it shows the recipients, subject and text; a new slide deck in the chat's folder no longer asks. (PR [#11680](https://github.com/amd/gaia/pull/11680))
+- **GAIA asks before changing a project's MCP server list** (PR [#11787](https://github.com/amd/gaia/pull/11787))
+- **Disconnect asks before it deletes a connector's sign-in** (PR [#11622](https://github.com/amd/gaia/pull/11622))
+- **A refused web search ends sooner** — a watched chat waits up to 90 seconds in total, then says that nothing was looked up. (PR [#11807](https://github.com/amd/gaia/pull/11807))
+- **GAIA works behind a company proxy** — it reaches its own servers directly, and streamed replies follow the proxy settings. (PRs [#11662](https://github.com/amd/gaia/pull/11662), [#11632](https://github.com/amd/gaia/pull/11632))
+- **Adding a model from Hugging Face doesn't depend on GitHub** — for the Lemonade version GAIA installs. (PR [#11637](https://github.com/amd/gaia/pull/11637))
+- **Setup works on Fedora 45** — the terminal package brings the OpenSSL 3 library the model server needs. (PR [#11610](https://github.com/amd/gaia/pull/11610))
+- **Setup warns when even the smallest model leaves too little memory** (PR [#11743](https://github.com/amd/gaia/pull/11743))
+- **The app keeps answering while a very large document is saved or read** (PR [#11615](https://github.com/amd/gaia/pull/11615))
 - **A new chat doesn't open with leftover files from other chats** — GAIA mentions them only when your request needs them. (PR [#11582](https://github.com/amd/gaia/pull/11582))
+- **Questions about the current chat are answered from it first** — before GAIA searches saved facts. (PR [#11712](https://github.com/amd/gaia/pull/11712))
+- **A changed fact reaches the memory check first** — close repeats of a fact no longer crowd out the update. (PR [#11599](https://github.com/amd/gaia/pull/11599))
+- **Facts about people with non-Latin names no longer overwrite each other** (PR [#11646](https://github.com/amd/gaia/pull/11646))
+- **Inbox triage says an empty "waiting on you" list isn't the whole answer** (PR [#11584](https://github.com/amd/gaia/pull/11584))
+- **Cleared results no longer keep a digest on long reading jobs** — a cleared result says so, and the full output can be read again. (PR [#11501](https://github.com/amd/gaia/pull/11501))
+- **A failed command prints one clear message** — for `gaia -p`, `gaia llm`, `gaia prompt` and `gaia chat -q`; the detail goes to `~/.gaia/gaia.log`. (PR [#11810](https://github.com/amd/gaia/pull/11810))
+- **`gaia chat --agent` prints the answer** (PR [#11679](https://github.com/amd/gaia/pull/11679))
+- **`gaia talk` reports a microphone that stops working** — instead of ending as if you had said stop. (PR [#11806](https://github.com/amd/gaia/pull/11806))
+- **Multi-line pastes stay in the terminal draft on Windows until Enter** — in terminals that mark a paste. (PR [#11606](https://github.com/amd/gaia/pull/11606))
+- **`gaia config set` says when a feature change needs a restart** (PR [#11725](https://github.com/amd/gaia/pull/11725))
+- **`gaia daemon stop` also stops the model server in a container** (PR [#11848](https://github.com/amd/gaia/pull/11848))
 - **GAIA doesn't ask to approve a page the browser pane refuses** (PR [#11583](https://github.com/amd/gaia/pull/11583))
 - **A click still counts when the pop-up it opened is blocked** (PR [#11595](https://github.com/amd/gaia/pull/11595))
 - **The browser pane's "GAIA is using this tab" strip ends with the answer** — and the chat footer keeps the model name on one line. (PR [#11581](https://github.com/amd/gaia/pull/11581))
 - **GAIA's cursor label stays inside the browser pane** (PR [#11575](https://github.com/amd/gaia/pull/11575))
-- **The desktop app and the browser use the same page security policy** (PR [#11596](https://github.com/amd/gaia/pull/11596))
-
-## Upgrading from the Python agent
-
-- A saved `gaiapy` selection now starts `gaiacpp`. Install the [Python client](/reference/harnesses#upgrading-an-existing-installation) separately for imports. The default `gaia -p` run has full access. Use `--deny-gated` to refuse tools that require approval.
-- Native chats recall saved facts by keyword. Ask GAIA to remember important facts. The automatic extraction used by Python agents with `MemoryMixin` does not run in native chat. The [Memory page](/guides/memory) can search by meaning with an embedding model.
-- Slack and Discord leave mailbox access, Python skill tools and live browser control disabled. Use desktop chat for those tasks.
-- On Intel Macs, the npm launcher needs a release pinned to an Intel engine from 0.28.3 or later. Check `npx @amd-gaia/gaia version` before starting a chat.
+- **Web and proxy addresses hide the whole sign-in part** — also when it contains an `@`. (PRs [#11768](https://github.com/amd/gaia/pull/11768), [#11850](https://github.com/amd/gaia/pull/11850))
+- **The desktop app and the browser use the same page policy** (PR [#11596](https://github.com/amd/gaia/pull/11596))
 
 ## Contributors
 
 Thanks to the community members who contributed to this release:
 
-- [@KrishnDhola](https://github.com/KrishnDhola) — equations in Word files. (PR [#11593](https://github.com/amd/gaia/pull/11593))
+- [@KrishnDhola](https://github.com/KrishnDhola) — equations, footnotes and text boxes in Word files, equations and tables in PowerPoint files, and testing of the native Word text box fix. (PRs [#11593](https://github.com/amd/gaia/pull/11593), [#11700](https://github.com/amd/gaia/pull/11700), [#11702](https://github.com/amd/gaia/pull/11702), [#11833](https://github.com/amd/gaia/pull/11833), [#11834](https://github.com/amd/gaia/pull/11834), [#11838](https://github.com/amd/gaia/pull/11838))
+- [@bniladridas](https://github.com/bniladridas) — clearer connector questions, a restart note for `gaia config set`, repeated category filters in evals, and docs fixes. (PRs [#11385](https://github.com/amd/gaia/pull/11385), [#11725](https://github.com/amd/gaia/pull/11725), [#11683](https://github.com/amd/gaia/pull/11683), [#11689](https://github.com/amd/gaia/pull/11689), [#11718](https://github.com/amd/gaia/pull/11718), [#11721](https://github.com/amd/gaia/pull/11721), [#11828](https://github.com/amd/gaia/pull/11828), [#11829](https://github.com/amd/gaia/pull/11829))
+- [@SynthReaper](https://github.com/SynthReaper) — cancelled work that stops, sign-ins hidden in web and proxy addresses, and two background service fixes. (PRs [#11766](https://github.com/amd/gaia/pull/11766), [#11768](https://github.com/amd/gaia/pull/11768), [#11850](https://github.com/amd/gaia/pull/11850), [#11855](https://github.com/amd/gaia/pull/11855), [#11857](https://github.com/amd/gaia/pull/11857))
 - [@theonlychant](https://github.com/theonlychant) — cleared results on long reading jobs. (PR [#11501](https://github.com/amd/gaia/pull/11501))
 - [@jeeva-m-21](https://github.com/jeeva-m-21) — fewer repeated pull request reviews. (PR [#11588](https://github.com/amd/gaia/pull/11588))
 - [@NullLabTests](https://github.com/NullLabTests) — an easier-to-copy build prompt on the website. (PR [#11578](https://github.com/amd/gaia/pull/11578))
 
 ## Full Changelog
 
-[Compare v0.28.2 with v0.28.3](https://github.com/amd/gaia/compare/v0.28.2...v0.28.3)
+**175 commits** since v0.28.2. The PR links above are the changelog.
+
+Full Changelog: [v0.28.2...v0.28.3](https://github.com/amd/gaia/compare/v0.28.2...v0.28.3)
