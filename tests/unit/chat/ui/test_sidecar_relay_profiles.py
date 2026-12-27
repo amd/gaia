@@ -100,7 +100,8 @@ def _registered_tool_names() -> set:
             if isinstance(target, ast.Attribute)
             else getattr(target, "id", None)
         )
-        return name == "tool"
+        # The file mixins use a host-aware wrapper around @tool.
+        return name in {"tool", "file_tool"}
 
     for root in roots:
         for path in (REPO_ROOT / root).rglob("*.py"):
@@ -170,6 +171,8 @@ class TestGaiaToolMapsAreReal:
         # multi-line one inside a register_*_tools closure, and a mixin's.
         for tool in (
             "read_file",
+            "write_file",
+            "edit_file",
             "search_web",
             "query_documents",
             "generate_image",
