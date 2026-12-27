@@ -1630,6 +1630,7 @@ def test_auth_fails_when_gaia_s_env_keeps_claude_on_another_token(monkeypatch, c
     err = capsys.readouterr().err
     assert f"{GATEWAY_ENV_VAR} from GAIA's environment" in err
     assert "different token" in err
+    assert "gaia prompt" in err and "gaia talk" in err and "Python SDK" in err
     assert "env-token" not in err and "new-token" not in err
 
 
@@ -1642,6 +1643,7 @@ def test_auth_no_remember_deletes_an_older_stored_token(monkeypatch, capsys):
     assert "Deleted the older token" in captured.out
     # Claude models now have no token rather than a stale one; that is said.
     assert "GAIA has none" in captured.err
+    assert "gaia prompt" in captured.err and "Python SDK" in captured.err
 
 
 def test_auth_no_remember_keeps_a_matching_stored_token(monkeypatch):

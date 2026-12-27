@@ -45,6 +45,10 @@ export interface GaiaNotification {
   changesScope?: string;
   /** The tool in plain words, e.g. "writing file". */
   toolLabel?: string;
+  /** The connector an MCP call reaches: its raw id, display label and the server's tool name. */
+  mcpServer?: string;
+  mcpServerLabel?: string;
+  mcpTool?: string;
   /** What the call does (read / write / execute / destructive), from the backend's call_risk. */
   risk?: string;
   /** The agent's own one-line description of the call, shown when no args came with it. */
