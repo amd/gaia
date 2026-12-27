@@ -823,6 +823,8 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
     _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
+#: An absolute path to a file; a title too long keeps only the file's name.
+_LONG_PATH_RE = _re.compile(r"(?<!\S)(?:[A-Za-z]:|~)?[\\/]\S*[\\/]([^\s\\/]+)")
 #: A first message at most this long can merely have opened the chat, so a
 #: topicless judgment on it may hand titling to the next turn. Longer first
 #: messages are pastes or real requests and keep their own title material.
@@ -1151,6 +1153,8 @@ def _title_from_question(user_msg: str) -> Optional[str]:
         if candidate is not None:
             text = candidate
     text = _mask_title_secrets(text, text)
+    if len(text) > _QUESTION_TITLE_MAX_CHARS:
+        text = _LONG_PATH_RE.sub(r"\1", text)
     if len(text) > _QUESTION_TITLE_MAX_CHARS:
         cut = text[:_QUESTION_TITLE_MAX_CHARS]
         text = (cut.rsplit(" ", 1)[0] or cut) + "…"

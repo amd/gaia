@@ -105,6 +105,29 @@ def test_a_draft_that_never_sent_keeps_the_draft_title(client):
     assert session["title"] == "New Task" and session["message_count"] == 0
 
 
+@pytest.mark.parametrize(
+    "message, title",
+    [
+        (
+            r"Summarise C:\Users\Maria\Documents\Projects\2026\House\costs-2026.pdf please",
+            "Summarise costs-2026.pdf please",
+        ),
+        (
+            r"لخص الملف C:\Users\Maria\Documents\Projekte\2026\Haushalt\تقرير-المبيعات.pdf",
+            "لخص الملف تقرير-المبيعات.pdf",
+        ),
+        (
+            "/home/maria/projects/shop/src/checkout/payment_handler.py has a bug",
+            "payment_handler.py has a bug",
+        ),
+        ("Fix /etc/hosts and either/or both", "Fix /etc/hosts and either/or both"),
+        ("![photo.jpg](/api/files/uploads/ab12_photo.jpg)", "photo.jpg"),
+    ],
+)
+def test_a_long_path_is_named_by_its_file(message, title):
+    assert ch._title_from_question(message) == title
+
+
 def test_an_attachment_link_is_named_by_its_file():
     assert (
         ch._title_from_question("[notes.pdf](/api/files/uploads/ab12_notes.pdf)")
@@ -357,6 +380,18 @@ def test_with_one_slot_the_users_own_words_name_the_chat(first, second, title):
         asked.assert_not_awaited()
 
     assert db.get_session(sid)["title"] == title
+
+
+def test_with_one_slot_a_typed_title_stays():
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    db.begin_turn(sid, "Hallo")
+    db.update_session(sid, title="Hallo", title_is_custom=True)
+
+    with _loaded("llamacpp", "--parallel 1"):
+        _retitle(db, sid, LOCAL_MODEL).assert_not_awaited()
+
+    assert db.get_session(sid)["title"] == "Hallo"
 
 
 def test_small_talk_stops_being_titled_after_a_while():
