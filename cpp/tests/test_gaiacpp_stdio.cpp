@@ -2710,7 +2710,10 @@ TEST_F(GaiacppStdio, AFolderTheUserOpensIsSeenByTheCommandChecksAtOnce) {
         }
     } scratch;
     fs::create_directories(scratch.dir);
-    std::ofstream(scratch.dir / "sales.csv") << "region,amount\nNorth,5\nSouth,7\n";
+    const auto sales = scratch.dir / "sales.csv";
+    std::ofstream(sales) << "region,amount\nNorth,5\nSouth,7\n";
+    // This is an existing input, even if the turn starts within one file clock tick.
+    fs::last_write_time(sales, fs::file_time_type::clock::now() - std::chrono::seconds(10));
     mock_.pushResponse(toolCall("bash_execute", {{"command", "ls " + scratch.dir.string()}}));
     mock_.pushResponse(toolCall(
         "bash_execute", {{"command", "python -c \"import pandas as pd; print(pd.read_csv('sales.csv').sum())\""}}));
