@@ -2780,11 +2780,18 @@ TEST_F(GaiacppSidecar, AlwaysOnALocalServerCoversTheNextRequestToIt) {
 
     card = runTurn(*this, port_, "run-web3", "chat-web", allowed, "deny");
     ASSERT_TRUE(card) << "a delete ran on the server's grant";
-    EXPECT_FALSE(card->contains("always_scope"));
-    EXPECT_EQ((*card)["no_always"], "delete");
+    // A gate warning takes precedence over a command-specific reason.
+    const auto expectWarning = [](const json& event) {
+        EXPECT_FALSE(event.contains("always_scope")) << event.dump();
+        EXPECT_EQ(event.at("no_always"), "warned") << event.dump();
+        const auto& context = event.at("prompt_context");
+        EXPECT_EQ(context.at("risk_reason"), "gate") << event.dump();
+        EXPECT_NE(context.value("risk_note", ""), "") << event.dump();
+    };
+    expectWarning(*card);
     card = runTurn(*this, port_, "run-web4", "chat-web", allowed, "deny");
     ASSERT_TRUE(card) << "GAIA's own service was reached unasked";
-    EXPECT_EQ((*card)["no_always"], "warned") << card->dump();
+    expectWarning(*card);
 }
 
 // A command the check can't read carries that warning as the card's risk note.
