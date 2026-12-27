@@ -171,7 +171,7 @@ def test_reindex_refreshes_word_text_from_an_older_reader(tmp_path, upload_copy)
         {
             "chunks": [old],
             "full_text": old,
-            "metadata": {"docx_reader": 0} if upload_copy else {},
+            "metadata": {"reader_version": 1} if upload_copy else {},
         },
     )
     # The UI indexes a fresh temporary copy, so the path changes on every retry.
