@@ -275,14 +275,13 @@ def _index_in_background(
         _cleanup_temp(source)
         raise
     doc_id = doc["id"]
-    if not source_is_temp and Path(doc["filepath"]) != source:
-        # The same content already has its own file; this copy would be an orphan.
-        _cleanup_temp(source)
-        source = Path(doc["filepath"])
+    if Path(doc["filepath"]) != source:
+        # The row has its own file. Read this checked copy, then drop it.
+        source_is_temp = True
     running = indexing_tasks.pop(doc_id, None)
     if running is not None:
         running.cancel()
-    db.update_document_status(doc_id, "indexing", last_error=None)
+    db.update_document_status(doc_id, "indexing", chunk_count=0, last_error=None)
     index_document = _server_mod()._index_document
 
     async def _run() -> None:

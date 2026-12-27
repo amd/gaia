@@ -265,10 +265,9 @@ class TestUploadIndexingFailure:
         data = resp.json()
         assert data["chunk_count"] == 5
 
-    def test_large_file_zero_chunks_sets_failed(self, home_tmp_dir, app, db):
+    def test_a_file_that_indexes_to_nothing_is_failed(self, home_tmp_dir, app, db):
         """Background indexing returning 0 chunks should set status='failed'."""
         doc_file = home_tmp_dir / "large.txt"
-        # Create a file larger than LARGE_FILE_THRESHOLD (5MB)
         doc_file.write_bytes(b"x" * (6 * 1024 * 1024))
 
         async def mock_index_zero(path, display_name=None, progress_key=None):
@@ -299,4 +298,4 @@ class TestUploadIndexingFailure:
         assert doc is not None
         assert doc["indexing_status"] == "failed"
         assert doc["chunk_count"] == 0
-        assert doc["last_error"] == "indexing produced 0 chunks"
+        assert doc["last_error"] == "GAIA found no text to read in this file."

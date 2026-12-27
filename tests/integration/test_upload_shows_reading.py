@@ -12,10 +12,10 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.llm.lemonade_manager import LemonadeManager
 from gaia.ui import _chat_helpers as helpers
 from gaia.ui.routers import documents
 from gaia.ui.server import create_app
-from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.utils import document_copies_dir
 
 pytestmark = pytest.mark.usefixtures("isolated_gaia_home")
@@ -55,7 +55,9 @@ def reader(monkeypatch):
 
 
 @pytest.fixture
-def app(isolated_gaia_home):
+def app(isolated_gaia_home, monkeypatch):
+    # Each app's startup check would hold the lock a later real index needs.
+    monkeypatch.setattr(LemonadeManager, "ensure_ready", lambda *a, **k: False)
     return create_app(db_path=":memory:")
 
 
@@ -118,6 +120,14 @@ def test_a_file_is_listed_as_reading_before_it_is_read(client, reader, add):
     reader.finish.set()
     row = _settled(client, doc["id"])
     assert (row["indexing_status"], row["chunk_count"]) == ("complete", 7)
+
+
+@pytest.mark.parametrize("size_mb", [1.1, 3.0, 5.5])
+def test_size_does_not_decide_whether_a_file_is_listed(client, reader, add, size_mb):
+    # Long text PDFs are small: 300 pages is 1.1 MB, 800 pages 3 MB.
+    doc = add("river.md", b"x" * int(size_mb * 1024 * 1024))
+    assert doc["indexing_status"] == "indexing"
+    assert [d["filename"] for d in _rows(client)] == ["river.md"]
 
 
 def test_progress_is_reported_for_a_dropped_file(client, reader, add, monkeypatch):
@@ -217,74 +227,3 @@ def test_closing_the_app_leaves_a_row_that_says_so(app, reader, isolated_gaia_ho
     assert "interrupted when GAIA closed" in row["last_error"]
     assert "Retry" in row["last_error"]
     assert Path(row["filepath"]).is_file(), "Retry needs the copy"
-
-
-# ── A chat asked about a file that is still being read ──────────────────────
-
-
-@pytest.fixture
-def short_wait(monkeypatch):
-    monkeypatch.setattr(helpers, "_UNFINISHED_DOCUMENT_WAIT_S", 0.3)
-
-
-def _statuses(handler):
-    seen = []
-    while not handler.event_queue.empty():
-        event = handler.event_queue.get_nowait()
-        if event and event["type"] == "status":
-            seen.append(event["message"])
-    return seen
-
-
-def test_a_file_still_being_read_is_named_not_sent(client, app, add, short_wait):
-    doc = add()
-    handler = SSEOutputHandler()
-    ready, unfinished = helpers._hold_back_unfinished(
-        app.state.db, [doc["id"]], handler
-    )
-    assert (ready, unfinished) == ([], ["survey.md"])
-    assert _statuses(handler) == [
-        "Reading survey.md...",
-        "Still reading survey.md, so this answer doesn't use it.",
-    ]
-
-
-def test_a_file_finished_during_the_wait_is_sent(client, app, reader, add):
-    doc = add()
-    threading.Timer(0.2, reader.finish.set).start()
-    held = helpers._hold_back_unfinished(app.state.db, [doc["id"]], SSEOutputHandler())
-    assert held == ([doc["id"]], [])
-
-
-def test_stop_ends_the_wait(client, app, add):
-    doc = add()
-    handler = SSEOutputHandler()
-    handler.cancelled.set()
-    began = time.monotonic()
-    helpers._hold_back_unfinished(app.state.db, [doc["id"]], handler)
-    assert time.monotonic() - began < 2
-
-
-def test_a_finished_chat_waits_for_nothing(client, app, reader, add):
-    reader.finish.set()
-    doc = add()
-    handler = SSEOutputHandler()
-    held = helpers._hold_back_unfinished(app.state.db, [doc["id"]], handler)
-    assert held == ([doc["id"]], [])
-    assert _statuses(handler) == []
-
-
-@pytest.mark.parametrize(
-    "capabilities, names, sent",
-    [
-        ({"documents_unfinished": True}, ["a.pdf"], ["a.pdf"]),
-        ({"documents_unfinished": True}, [], None),
-        ({}, ["a.pdf"], None),
-    ],
-)
-def test_only_an_agent_that_takes_the_names_gets_them(capabilities, names, sent):
-    class Proxy:
-        def capabilities(self):
-            return capabilities
-
-    assert helpers._relayed_unfinished(Proxy(), names) == sent

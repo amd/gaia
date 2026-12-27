@@ -196,9 +196,7 @@ The server exposes **two** document upload endpoints, each for a different sourc
 
 The blob endpoint exists because browser `File` objects never expose a filesystem path, and since Electron 32 `File.path` has been removed as well (see issue [#728](https://github.com/amd/gaia/issues/728)). It checks the size as it streams the upload (20 MiB maximum), hashes the content and promotes new copies into the managed directory with an atomic `os.replace`. Partial files and redundant copies are removed.
 
-Both routes index files over 5 MiB in the background. The upload returns 200 with an `indexing` row. The document ID identifies the task for progress and cancellation. An unreadable large upload becomes a `failed` row with `last_error` and `error_kind`. Its managed copy remains available for Retry. Dropping the same large file again starts a new attempt on a failed or cancelled row, while an active or completed row is returned unchanged.
-
-Uploads up to and including 5 MiB wait for indexing. An unreadable blob returns 422 and its copy is removed. A model server outage at either size keeps the copy for retry.
+Both routes then share one path. The document is listed as `indexing` and a background task reads it; the document ID identifies the task for progress and cancellation. The reply waits up to a second for the outcome, so a quick file answers finished and a long one answers `indexing`. File size plays no part, because a long text PDF can be small. A file that can't be read becomes a `failed` row with `last_error` and `error_kind`, and a managed copy remains for Retry. Adding the same content again starts a new attempt on a failed or cancelled row; an active or completed one is returned unchanged. Deleting a document stops its indexing.
 
 When a server-owned document is deleted (`DELETE /api/documents/{id}`), the on-disk file under `$GAIA_HOME/chat/documents/` (or, for a document uploaded before 0.27 whose copy hasn't moved yet, `$GAIA_HOME/documents/`) is also unlinked as a best-effort cleanup. User-owned files from `upload-path` are left untouched.
 
