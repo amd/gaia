@@ -10327,6 +10327,10 @@ TEST(GaiaAgentTest, AnActualOverflowAfterSavingKeepsTheOutcomeInTheNextTurn) {
         EXPECT_EQ(readText("totals.md"), "One order.");
         EXPECT_EQ(result["status"], "error");
         EXPECT_TRUE(result.value("context_full", false)) << result.dump();
+        // The chat retains the file it wrote. The host log only gets the reason.
+        ASSERT_TRUE(result.contains("failure_log"));
+        EXPECT_FALSE(result["failure_log"].get<std::string>().empty());
+        EXPECT_EQ(result["failure_log"].get<std::string>().find("totals.md"), std::string::npos);
         EXPECT_NE(result["result"].get<std::string>().find("totals.md"), std::string::npos);
         const auto history = agent.history();
         ASSERT_FALSE(history.empty());
@@ -11967,6 +11971,26 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
 }
 
+TEST(ToolAccess, OnlyTheseChangesMayBeAnsweredWithoutAPerson) {
+    // A mode or a saved "always" may answer these. Every other gated change waits for a person:
+    // name a tool here only when that is meant.
+    const std::set<std::string> answerable = {
+        "analyze_transcript", "bash_execute", "browser_browse", "browser_click", "browser_login", "browser_type",
+        "create_automation", "dictate_document", "edit_automation", "edit_image", "export_transcript", "file_edit",
+        "file_write", "forget", "forget_everything", "generate_3d_model", "generate_image", "generate_music",
+        "generate_sound_effect", "notify_desktop", "open_url", "pause_automation", "refine_transcript", "remember",
+        "remove_automation", "resume_automation", "text_to_speech", "transcribe_media", "update_memory",
+        "upscale_image", "wait_for_condition", "write_clipboard",
+    };
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
+    ASSERT_TRUE(in) << "tests/fixtures/gaiacpp_tools.json";
+    const json listed = json::parse(in);
+    std::set<std::string> found;
+    for (const auto& name : listed["gated"].get<std::set<std::string>>())
+        if (!readsOnly(name) && !needsPersonToApprove(name)) found.insert(name);
+    EXPECT_EQ(found, answerable);
+}
+
 TEST(ToolAccess, ABookmarkCallIsAReadOnlyWhenItLists) {
     EXPECT_TRUE(readsOnly("bookmark", json::object()));
     EXPECT_TRUE(readsOnly("bookmark", {{"action", "list"}}));
@@ -12004,6 +12028,17 @@ TEST(GaiaAgentTest, ASkillToolsCardIsItsOwn) {
     checked["_shown"] = {{"to", "dana@example.com"}, {"_exact_text", "To: dana@example.com\nHello"}, {"_needs_person", true}};
     EXPECT_EQ(cardCall("run_skill_tool", checked).tool, "send-email/send_now");
     EXPECT_EQ(cardCall("run_skill_tool", checked).args, checked["_shown"]);
+    // A path a call only reads is never named as a file it failed to save.
+    const json paths = {{"path", "in.pptx"}, {"deck_path", "deck.pptx"}};
+    EXPECT_EQ(savedFileOf({"file_write", paths}), "in.pptx");
+    EXPECT_EQ(savedFileOf({"file_read", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/export_slide_image", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/verify_deck", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", paths}), "deck.pptx");
+    json saved = paths;
+    saved["output_path"] = "new.pptx";
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", saved}), "new.pptx");
+    EXPECT_EQ(savedFileOf({"slide-decks/build_deck", saved}), "new.pptx");
     EXPECT_TRUE(needsPersonToApprove("run_skill_tool", checked));
     EXPECT_NE(approvalSummary("run_skill_tool", checked).find("Hello"), std::string::npos);
     checked["_shown"].erase("_needs_person");
@@ -13376,6 +13411,54 @@ struct ScopedSearchUrl {
     }
 };
 }  // namespace
+
+TEST(GaiaAgentTest, ARefusedSearchIsGivenUpSoonOnlyWhereSomeoneIsWatching) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    httplib::Server srv;
+    std::atomic<int> asked{0};
+    srv.Post("/s", [&](const httplib::Request&, httplib::Response& res) {
+        ++asked;
+        res.status = 202;
+        res.set_content("", "text/html");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread runner([&] { srv.listen_after_bind(); });
+    struct StopServer {
+        httplib::Server& s;
+        std::thread& t;
+        ~StopServer() { s.stop(); if (t.joinable()) t.join(); }
+    } stop{srv, runner};
+    ScopedSearchUrl env("http://127.0.0.1:" + std::to_string(port) + "/s");
+    AllowPrivateFetch allow;
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.unattended = true;  // full access answers approvals, but the person is still there
+    o.operatorApproved = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    bool nobody = false;
+    agent.setUnattendedCheck([&nobody] { return nobody; });
+    // Scheduled turns come between watched ones in the same chat.
+    for (const bool alone : {false, true, false}) {
+        SCOPED_TRACE(alone ? "nobody watching" : "someone watching");
+        nobody = alone;
+        asked = 0;
+        SkippedWaits::reset(true);
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"news\"}"}}]},"finish_reason":"tool_calls"}]})");
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"The search was refused."},"finish_reason":"stop"}]})");
+        agent.processQuery("any news?");
+        EXPECT_EQ(asked.load(), alone ? 5 : 2);
+    }
+}
 
 TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     struct SkippedWaits {

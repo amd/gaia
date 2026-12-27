@@ -2064,8 +2064,15 @@ json WebTools::doWebSearch(const json& args, SearchPatience& patience) {
                       ", so no results were read. It is rate-limiting automated searches." + tried +
                       " GAIA will not search again for about " + std::to_string(left) + " seconds." +
                       " Do not call web_search again now, even with other words; web_fetch on a URL you "
-                      "already know still works. Search can be tried again later."},
+                      "already know still works. Say in your answer, in one sentence, that the web search was "
+                      "refused, so nothing in it was looked up just now, and that asking again later can work."},
     };
+    // A search service the user set up and that failed too left a note.
+    if (fallbackNotes.empty() && !std::exchange(patience.keyOptionNamed, true)) {
+        err["error"] = err["error"].get<std::string>() +
+                       " Add once, briefly, that a Tavily or Brave Search key (Settings > Connectors, or "
+                       "TAVILY_API_KEY or BRAVE_API_KEY) avoids these refusals.";
+    }
     if (lastBlockStatus > 0) err["http_status"] = lastBlockStatus;
     err["retry_after_seconds"] = left;
     return withFallbackNotes(std::move(err));

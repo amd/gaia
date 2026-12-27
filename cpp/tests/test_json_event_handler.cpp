@@ -1489,6 +1489,8 @@ TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
     EXPECT_EQ(grantLabel("bash_execute:chat:mkdir, python"),
               "Run mkdir, python commands, which can read and change any file you can, start other programs and use the internet");
     EXPECT_EQ(grantLabel("mcp_tool:x"), "Use mcp_tool");
+    EXPECT_EQ(grantLabel("run_skill_tool:send-email/create_draft"), "new drafts in your mailbox");
+    EXPECT_EQ(grantLabel("run_skill_tool:slide-decks/update_deck_prefs"), "changes to your saved deck style");
     // A connector tool's chat-only grant names the tool and the server it came from.
     EXPECT_EQ(grantLabel("mcp:tide:tide_height"), "tide_height (tide)");
     EXPECT_EQ(grantLabel("mcp:tide"), "tide");

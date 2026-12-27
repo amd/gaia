@@ -49,6 +49,7 @@ from gaia.agents.base.tools import tool
 from gaia.logger import get_logger
 from gaia.skills import context as skill_context
 from gaia.skills.errors import SkillPermissionError
+from gaia.skills.saves import SavesFiles
 
 log = get_logger(__name__)
 
@@ -167,7 +168,15 @@ def series_from_workbook(
         return _error(str(e))
 
 
-@tool(timeout=600, display_label="Charting into workbook")
+def _workbook_to_save(args: Dict[str, Any]) -> List[Path]:
+    return [Path(os.path.expanduser(str(args["output_path"]).strip().strip('"')))]
+
+
+@tool(
+    timeout=600,
+    display_label="Charting into workbook",
+    preflight=SavesFiles("chart_into_workbook", _workbook_to_save),
+)
 def chart_into_workbook(
     output_path: str,
     file_path: str,
