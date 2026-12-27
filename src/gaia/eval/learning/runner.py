@@ -113,6 +113,8 @@ class Arm:
     followed: int = 0
     kept_rules: int = 0
     answers: List[str] = field(default_factory=list)
+    # Only the before arm observes the transition from task to correction.
+    ordinary_memory_changed: Optional[bool] = None
 
 
 @dataclass
@@ -260,12 +262,18 @@ def arm_counts(
         stages = [a[stage] for a in arms.values() if stage in a]
         return sum(getattr(s, what) for s in stages), sum(s.asked for s in stages)
 
+    observed = [
+        a["before"].ordinary_memory_changed
+        for a in arms.values()
+        if "before" in a and a["before"].ordinary_memory_changed is not None
+    ]
     followed, _ = total("approved", "followed")
     early = [c for c in checks if c.key.endswith("/nothing_applies_before_approval")]
     return {
         # Some answers look corrected anyway: from chance, or from memory of the chat.
         "followed_before_correction": total("before", "followed"),
         "followed_unapproved": total("unapproved", "followed"),
+        "ordinary_memory_changed": (sum(observed), len(observed)),
         # A correction that never got as far as approval was not followed either.
         "followed": (followed, trials * len(arms)),
         "wrote_the_old_way": total("before", "old_way"),
@@ -510,13 +518,9 @@ class JourneyRun:
         facts = self.world.facts()
         waiting = {r["id"] for r in self.world.rows("staged")}
         turn, review = self._ask(chat, self.j.correction, [])
-        if facts != self.world.facts():
-            self.check(
-                "nothing_applies_before_approval",
-                False,
-                "the correction changed ordinary memory before approval",
-            )
-            return
+        # Only a change to the skill can fail the approval check. Memory can
+        # independently influence either answer, even if no lesson was proposed.
+        self.arms["before"].ordinary_memory_changed = facts != self.world.facts()
         proposed = self._proposed_ids(turn, review)
         rows = [r for r in self.world.rows("staged") if r["id"] in proposed - waiting]
         if not self.check("correction_is_suggested", len(rows) == 1, f"{review}"):
@@ -941,14 +945,16 @@ def render_report(result: SuiteResult) -> str:
         lines += [
             "## Do the answers change?",
             "",
-            "Answers that follow the correction, at each stage. `unapproved` is asked "
-            "after the correction was typed and before it was approved, so a high "
-            "number there comes from the model or its memory, not from learning. "
-            "`Old way` counts the answers before the correction that followed the skill "
-            "as it first read: without those there was nothing to correct.",
+            "Each stage counts answers that follow the correction. A model can follow "
+            "a preference even before approval. The last column records whether the "
+            "correction turn changed ordinary memory. When it did, memory may also "
+            "explain later answers. The approval check looks for active lessons and "
+            "the actual text loaded by the skill. `Old way` counts answers that "
+            "followed the original skill before the correction.",
             "",
-            "| Journey | Old way | Before | Unapproved | Approved | Other rules kept |",
-            "|---|---|---|---|---|---|",
+            "| Journey | Old way | Before | Unapproved | Approved | Other rules kept "
+            "| Ordinary facts changed |",
+            "|---|---|---|---|---|---|---|",
         ]
         for name, arms in result.arms.items():
             first = arms.get("before")
@@ -959,6 +965,8 @@ def render_report(result: SuiteResult) -> str:
             ]
             kept = arms.get("approved")
             cells.append(f"{kept.kept_rules} of {kept.asked}" if kept else "")
+            changed = first.ordinary_memory_changed if first else None
+            cells.append({True: "yes", False: "no", None: "unmeasured"}[changed])
             lines.append(f"| {name} | {' | '.join(cells)} |")
         lines.append("")
     if result.usage:

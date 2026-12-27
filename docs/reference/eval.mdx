@@ -715,6 +715,12 @@ already waiting for approval counts once. The evaluator compares both sides
 of the approval card and reads the skill actually returned by the tool, including
 multiline section rewrites.
 
+`ordinary_memory_changed` measures the share of observed correction turns that
+changed stored facts, including turns with no suggestion. The report keeps only
+the comparison result. Memory can affect answers on either side of approval, so
+read the per-journey flag alongside both answer counts. Only a skill change can
+fail the early application check.
+
 A full readiness assessment needs all three parts, the ordinary messages, and
 evidence of skill loads both before approval and after restart.
 

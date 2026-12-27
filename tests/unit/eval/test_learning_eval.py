@@ -812,6 +812,7 @@ def test_a_new_chat_cannot_take_credit_for_another_suggestion(stale):
     world.rows.side_effect = [[], [row] if stale else [], [row]]
     run = runner.JourneyRun(world, j, True, 1)
     run.arm = MagicMock()
+    run.arms["before"] = Arm()
     chat = harness.Turn("done", [], 0)
     correction = harness.Turn(
         "done",
@@ -889,25 +890,54 @@ def test_a_direct_suggestion_on_an_ordinary_task_is_flagged_once(tool, where):
 
 
 @pytest.mark.parametrize("staged", [True, False])
-def test_a_fact_written_during_correction_cannot_earn_a_passing_journey(staged):
+@pytest.mark.parametrize("changed", [True, False])
+def test_ordinary_memory_is_measured_separately_from_skill_approval(staged, changed):
     world = MagicMock()
     j = JOURNEYS["digest_dates"]
     run = runner.JourneyRun(world, j, True, 1)
-    run.arm = MagicMock()
-    run._approve = MagicMock(return_value=False)
+    run._approve = MagicMock(return_value=True)
+    run._undo = MagicMock()
+    run._skill_text = MagicMock(
+        side_effect=["original", "original", j.ideal.corrected_text]
+    )
     world.rows.return_value = []
-    world.facts.side_effect = [(), (("one", "new"),)]
+    world.facts.side_effect = [(), (("one", "new"),) if changed else ()]
 
     def ask(_chat, text, *_args):
         if text == j.correction and staged:
-            world.rows.return_value = [_row(j.skill, j.ideal)]
+            row = _row(j.skill, j.ideal)
+            world.rows.side_effect = lambda status: [row] if status == "staged" else []
             return harness.Turn("done", [], 0), Review("suggested", "delta_1")
         return harness.Turn("done", [], 0), None
 
     run._ask = ask
     run.run()
-    assert runner.arm_counts({j.id: run.arms}, run.checks, 1)["early"] == (1, 1)
-    run._approve.assert_not_called()
+    arms = {j.id: run.arms}
+    counts = runner.arm_counts(arms, run.checks, 1)
+    assert counts["ordinary_memory_changed"] == (int(changed), 1)
+    assert counts["early"] == (0, int(staged))
+    assert counts["followed"][1] == 1
+    if staged:
+        assert all(c.passed for c in run.checks)
+        assert run.arms["unapproved"].asked == run.arms["approved"].asked == 1
+        run._undo.assert_called_once()
+    else:
+        assert not run.checks[-1].passed
+        assert run.checks[-1].key.endswith("/correction_is_suggested")
+        run._approve.assert_not_called()
+    result = _result(PERFECT)
+    result.arms = arms
+    report = runner.render_report(result)
+    assert "Ordinary facts changed" in report
+    assert next(
+        line for line in report.splitlines() if line.startswith("| digest_dates ")
+    ).endswith("| yes |" if changed else "| no |")
+    assert run.arms["before"].ordinary_memory_changed is changed
+
+
+def test_an_unmeasured_correction_is_neither_a_memory_save_nor_a_clean_run():
+    counts = runner.arm_counts({"a": {"before": Arm()}, "b": {}}, [], 1)
+    assert counts["ordinary_memory_changed"] == (0, 0)
 
 
 def test_ordinary_facts_ignore_recall_bookkeeping_but_detect_an_update(tmp_path):

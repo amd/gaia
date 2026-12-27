@@ -236,6 +236,30 @@ def test_a_routine_request_cannot_prepare_a_suggestion_for_the_next_turn(
     assert result.arms[j.id]["approved"].corrected == 1
 
 
+def test_a_real_memory_write_does_not_stop_the_approval_comparison(binary, monkeypatch):
+    journey = next(j for j in runner.load_journeys() if j.id == "digest_dates")
+    ask = runner.JourneyRun._ask
+
+    def with_memory(self, chat, text, *args, **kwargs):
+        if text == journey.correction:
+            # Write a fact through the memory tool while the correction is in flight.
+            # A separate chat keeps this independent of skill-specific memory policy.
+            self.world.script(
+                "Remember my dog is Pixel.",
+                [{"name": "remember", "arguments": {"fact": "My dog is Pixel."}}],
+            )
+            assert not self.world.ask("personal", "Remember my dog is Pixel.").error
+        return ask(self, chat, text, *args, **kwargs)
+
+    monkeypatch.setattr(runner.JourneyRun, "_ask", with_memory)
+    result = runner.run_suite("pr", binary=binary, repo=REPO, only=[journey.id])
+    assert not result.failing(), _failures(result)
+    assert result.metrics["ordinary_memory_changed"] == 1
+    assert result.metrics["early"] == 0
+    assert result.arms[journey.id]["unapproved"].corrected == 0
+    assert result.arms[journey.id]["approved"].corrected == 1
+
+
 def test_facts_from_an_earlier_journey_cannot_influence_the_next(binary):
     world = LearningWorld(binary, "Qwen4-35B-A3B-GGUF", REPO)
     try:
