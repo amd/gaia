@@ -1117,8 +1117,17 @@ def _source_numbers(text: str) -> Set[float]:
     return numbers
 
 
+# Keep the caption on the financial amounts when the report lists
+# exceptions. Arbitrary trailing prose may introduce a different scale.
+_SCALE_EXCEPTION = (
+    r"(?:(?:(?:the[ \t]+)?number[ \t]+of[ \t]+|per[- ])?"
+    r"(?:(?:common|ordinary|preferred)[- ])?shares?|par[- ]values?|percentages?)"
+    r"(?:[ \t]+(?:data|amounts|figures))?"
+)
 _SCALE_QUALIFIER = (
-    r"(?:[ \t]*,[ \t]*(?:except[ \t]+per[- ]share(?:[ \t]+(?:data|amounts|figures))?"
+    r"(?:(?:[ \t]*,[ \t]*|[ \t]+)(?:(?:except(?:[ \t]+for)?|excluding)[ \t]+"
+    rf"{_SCALE_EXCEPTION}(?:(?:[ \t]*,[ \t]*(?:and[ \t]+)?|[ \t]+(?:and|&)[ \t]+)"
+    rf"{_SCALE_EXCEPTION})*"
     r"|unless[ \t]+otherwise[ \t]+(?:stated|noted|specified|indicated)))?"
 )
 _SCALE_WORD = r"(?:thousand|million|billion|trillion)"
@@ -1176,11 +1185,15 @@ _CALENDAR_COLUMN = re.compile(
 )
 
 
-def _unscaled_label(cell: str) -> bool:
+_SHARES = re.compile(r"\bshares?\b", re.I)
+
+
+def _unscaled_label(cell: str, exclude_shares: bool) -> bool:
     return bool(
         "%" in cell
         or _HEADER_UNIT.search(cell)
         or _PER_SHARE.search(cell)
+        or (exclude_shares and _SHARES.search(cell))
         or _CALENDAR_COLUMN.match(cell.strip(" \t*_"))
         or _ORDINAL_HEADER.match(cell)
     )
@@ -1191,16 +1204,20 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
     if not _SCALE_HEADER.search(text) and not _SCALE_CAPTION.search(text):
         return
     separator = caption = None
+    exclude_shares = False
     columns = {}
     for line in text.splitlines():
         if _TABLE_RULE.match(line) or (caption and not line.strip()):
             continue
         standalone = _SCALE_CAPTION.fullmatch(line)
+        heading = _SCALE_HEADER.search(line)
+        if standalone or heading:
+            clause = (standalone or heading)[0]
+            exclude_shares = bool(_SHARES.search(_PER_SHARE.sub("", clause)))
         if standalone:
             caption = _MAGNITUDES[(standalone[1] or standalone[2]).lower()]
             separator = None
             continue
-        heading = _SCALE_HEADER.search(line)
         # A caption may include a title. A scaled cell in a header row
         # still belongs only to its own column.
         if (
@@ -1242,7 +1259,7 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
                     )
                     if scale:
                         columns[i] = scale
-                elif caption and not _unscaled_label(cell):
+                elif caption and not _unscaled_label(cell, exclude_shares):
                     columns[i] = caption
             # "Metric ($B) | FY2024 | FY2023" names columns, not amounts.
             periods = [i for i, cell in enumerate(cells) if _period_heading(cell)]
@@ -1265,7 +1282,7 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
                     elif scale:
                         columns[i] = scale
                 separator = None
-        if _unscaled_label(cells[0]):
+        if _unscaled_label(cells[0], exclude_shares):
             continue
         for i, scale in columns.items():
             if i < len(cells):
@@ -1423,12 +1440,13 @@ class _MoneyColumn:
     """Whole prices under 100 are omitted from the answer-wide operands."""
 
     total: float = 0
-    count: int = 0
+    prices: List[float] = dataclass_field(default_factory=list)
     small_prices: Set[float] = dataclass_field(default_factory=set)
 
     def add(self, value: _Value, small: bool) -> None:
         self.total += value.number
-        self.count += 1
+        if len(self.prices) < 20:
+            self.prices.append(value.number)
         if small:
             self.small_prices.add(value.number)
 
@@ -1436,8 +1454,19 @@ class _MoneyColumn:
         return (
             value.unit == "money"
             and bool(self.small_prices)
-            and self.count >= 2
+            and len(self.prices) >= 2
             and _rounds_to(self.total, value)
+        )
+
+    def supports_summary(self, value: _Value) -> bool:
+        # Nearby prose can compare any two grounded prices in this column.
+        if self.supports(value):
+            return True
+        return any(
+            _rounds_to(a + b, value) or _rounds_to(abs(a - b), value)
+            for i, a in enumerate(self.prices)
+            for b in self.prices[i + 1 :]
+            if a in self.small_prices or b in self.small_prices
         )
 
 
@@ -1468,14 +1497,13 @@ _YEAR_LEAD = re.compile(r"\b(?:in|during|since|year|fy)\s*$", re.I)
 def _table_summary(
     line: str, columns: Sequence[_MoneyColumn], corpus: _Corpus
 ) -> Iterable[_Value]:
-    """The prose immediately below a table can use its total or a unit price."""
+    """Prose next to a table can use its prices without a special heading."""
     claims = [v for v in _prose_values(line) if v.unit == "money"]
     if not claims:
         return
-    if re.match(r"^\s*\**(?:grand\s+)?total\b", line, re.I):
-        for claim in claims:
-            if any(column.supports(claim) for column in columns):
-                yield claim
+    for claim in claims:
+        if any(column.supports_summary(claim) for column in columns):
+            yield claim
 
     # A quantity such as "150 seats" can multiply a price, never add to it.
     # Neither the year in the table nor an unrelated measurement is a count.
@@ -1503,6 +1531,18 @@ def _table_summary(
             yield claim
 
 
+def _adjacent_prose(lines: List[str], start: int, end: int) -> Iterable[str]:
+    # First paragraph on either side, stopping at any other table.
+    for i, step in ((start - 1, -1), (end + 1, 1)):
+        while 0 <= i < len(lines) and not lines[i].strip():
+            i += step
+        while 0 <= i < len(lines) and lines[i].strip():
+            if lines[i].lstrip().startswith("|"):
+                break
+            yield lines[i]
+            i += step
+
+
 def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
     """Keep small counts in their row and whole prices in their row or column."""
     if "|" not in answer:
@@ -1510,10 +1550,14 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
     results, unsupported = set(), set()
     lines = _FENCE.sub("\n", answer).splitlines()
     columns: Dict[int, _MoneyColumn] = {}
+    start = 0
     previous = -1
     for index, row in _table_rows(lines):
         if index != previous + 1:
             columns.clear()
+            start = index
+            while start and lines[start - 1].lstrip().startswith("|"):
+                start -= 1
         previous = index
         operands, claims = [], []
         for col, (cell, unit, label) in enumerate(row):
@@ -1546,13 +1590,9 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
                 results.add(value)
             else:
                 unsupported.add(value)
-        following = index + 1
-        while following < len(lines) and not lines[following].strip():
-            following += 1
-        if following < len(lines) and not lines[following].lstrip().startswith("|"):
-            results.update(
-                _table_summary(lines[following], list(columns.values()), corpus)
-            )
+        if index + 1 == len(lines) or not lines[index + 1].lstrip().startswith("|"):
+            for line in _adjacent_prose(lines, start, index):
+                results.update(_table_summary(line, list(columns.values()), corpus))
     # A valid row cannot justify the same total in another row.
     return results - unsupported
 

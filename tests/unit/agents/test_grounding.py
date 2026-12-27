@@ -1843,6 +1843,37 @@ def test_prose_can_use_the_price_in_the_table_it_follows(text):
     assert content_findings(table + other + text, records)
 
 
+@pytest.mark.parametrize("price", ["85", "$85"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The total cost is $1,205.",
+        "- Total: $1,205",
+        "East cost $1,035 more than West.",
+        "East was more expensive.\nThe difference was **$1,035**.",
+    ],
+)
+def test_prose_on_either_side_can_compare_prices_from_one_column(price, text):
+    records = [_run_python("East cost 1120, West cost 85")]
+    table = f"| Region | Cost |\n|---|---|\n| East | $1,120 |\n| West | {price} |"
+    for answer in (text + "\n\n" + table, table + "\n\n" + text):
+        assert content_findings(answer, records) == []
+        wrong = answer.replace("1,035", "1,036").replace("1,205", "1,206")
+        assert content_findings(wrong, records)
+        assert content_findings(answer, [_run_python("East cost 1120")])
+
+
+def test_headerless_prices_cannot_explain_other_columns_or_other_tables():
+    records = [_run_python("East cost 1120, West cost 85, North cost 200")]
+    text = "East cost $1,035 more than West."
+    table = "| East | $1,120 |\n| West | $85 |"
+    assert content_findings(table + "\n\n" + text, records) == []
+    assert content_findings("| East | $1,120 | $85 |\n" + text, records)
+    other = "| North | $200 |"
+    assert content_findings(table + "\n\n" + other + "\n\n" + text, records)
+    assert content_findings(text + "\n\n" + other + "\n\n" + table, records)
+
+
 def test_a_quantity_that_looks_like_a_year_can_use_the_price_above():
     records = [_run_python("Pro costs $20 per seat. The request is for 2024 seats.")]
     answer = "| Plan | Price |\n|---|---|\n| Pro | $20 |\n\n2024 seats cost $40,480."
@@ -2133,6 +2164,36 @@ def test_space_before_the_percent_sign_keeps_the_ratio():
         content_findings("35 of 40 (87.5 %).\n\n| Rate |\n|---|\n| 87.5% |", records)
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "(In millions, except share and per share data)",
+        "Amounts (in millions, except shares and per-share amounts)",
+        "In millions, except number of shares, par value and per share data",
+        "In millions except for shares and per common share data",
+        "Income statement (in millions, excluding share and per-share figures)",
+    ],
+)
+def test_financial_captions_keep_exceptions_with_their_figures(caption):
+    source = (
+        f"{caption}\n\n| Metric | FY2024 |\n|---|---|\n"
+        "| Revenue | 26,044 |\n| Weighted average shares outstanding | 12,345 |\n"
+        "| Earnings per common share | 2.4 |"
+    )
+    records = [_run_python(source)]
+    assert content_findings("Revenue was $26,044 million.", records) == []
+    for amount in ("26,044 billion", "12,345 million", "2.4 million"):
+        assert content_findings(f"Revenue was ${amount}.", records)
+
+
+def test_only_per_share_exceptions_leave_share_counts_scaled():
+    table = "| Shares outstanding | 12,345 |"
+    source = "In millions, except per share amounts\n" + table
+    answer = table + "\n\nThere were 12,345 million shares."
+    assert content_findings(answer, [_run_python(source)]) == []
+    assert content_findings(answer.replace("million", "billion"), [_run_python(source)])
 
 
 def test_diluted_income_per_common_share_is_not_scaled():
