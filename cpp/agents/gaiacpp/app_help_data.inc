@@ -2881,7 +2881,7 @@ constexpr SectionEntry kSections[] = {
          "  skill, sharing with a coding app, erasing memory, anything GAIA's own checks\n"
          "  would otherwise refuse, and an action too long for the check to read whole.\n"
          "  Saving a file in the chat's own folder never asks because the file is long.\n"
-         "- **When it can't check.** If the model isn't loaded, the check fails or the\n"
+         "- **When it can't check.** If the model isn't loaded or stops, the check fails or the\n"
          "  answer can't be read, GAIA asks and says so; open **Details** on the card\n"
          "  for what went wrong. A failed check is never a yes.\n"
          "  The reason is shown in the app's language, and the model writes its own in\n"

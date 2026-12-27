@@ -190,6 +190,28 @@ def test_an_xlsx_is_read_sheet_by_sheet(read_file, tmp_path):
     assert "warning" not in result
 
 
+def test_xlsx_line_breaks_stay_inside_their_row(read_file, tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Orders"
+    sheet.append(["Quarterly\rreport"])
+    sheet.append(["Region", "Payment\r\nnotes", "Total"])
+    sheet.append(["North", "Late\nPaid", 40])
+    sheet.append(["South", "Check  code\tA", 0])
+    path = tmp_path / "orders.xlsx"
+    workbook.save(path)
+
+    result = read_file(str(path))
+    assert result["status"] == "success"
+    assert result["content"] == (
+        "[Sheet: Orders]\nQuarterly report\nRegion | Payment notes | Total\n"
+        "North | Late Paid | 40\nSouth | Check  code\tA | 0"
+    )
+    row = read_file(str(path), start_line=4, end_line=4)
+    assert row["content"] == "     4\tNorth | Late Paid | 40\n"
+
+
 def test_formulas_without_saved_values_are_flagged_not_silently_blank(
     read_file, tmp_path
 ):

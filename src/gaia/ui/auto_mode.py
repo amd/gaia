@@ -78,7 +78,7 @@ _USER_MESSAGES = 8
 _USER_MESSAGE_CHARS = 1500
 _ACTION_CHARS = 4000
 
-#: Each pass shares this budget with its own crash recovery.
+#: The check gives up after this long, and the call is asked about.
 CHECK_TIMEOUT_SECONDS = 60
 
 _RULES = """\
@@ -206,7 +206,7 @@ class AutoReviewer:
 
         *truncated* says the caller already cut the arguments short.
         *on_check* is called just before the model is asked, so the caller can
-        say GAIA is deciding; *stopped* prevents a resend or a second pass.
+        say GAIA is deciding; *stopped* ends the check.
         """
         args = args if isinstance(args, dict) else {}
         if tool in ALWAYS_ASKED_TOOLS:
@@ -382,7 +382,8 @@ def model_asker(model_id: str) -> AskModel:
     """Send a check to *model_id* the way a chat title is written.
 
     Through the model client, under the model lease, on the model's side slot
-    when it has one, with thinking off and one budget even after a restart.
+    when it has one, with thinking off. A model server that stops during the
+    check fails it at once, so the person is asked.
     """
     from gaia.daemon.broker_client import BrokerUnavailableError
     from gaia.llm.lemonade_client import (
@@ -411,6 +412,8 @@ def model_asker(model_id: str) -> AskModel:
                 cloud_max_tokens=max_tokens + 512,
                 temperature=0,
                 timeout=CHECK_TIMEOUT_SECONDS,
+                # A restart can outlast the check, and the person is waiting.
+                resend=False,
             )
         except (LemonadeClientError, BrokerUnavailableError, OSError) as exc:
             raise AutoCheckError(str(exc) or type(exc).__name__) from exc

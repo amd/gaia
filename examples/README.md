@@ -9,9 +9,8 @@ Small, runnable agents built on the GAIA SDK (`src/gaia`). Each file is one agen
 can read top to bottom and run with `python examples/<file>.py` once GAIA is installed
 (`uv pip install -e ".[dev]"`) and a model server is running (`gaia init`).
 
-They show the SDK, not the GAIA agent itself: the GAIA agent lives in
-[`hub/agents/gaia/python/gaiapy/`](../hub/agents/gaia/python/gaiapy/). See
-[The two harnesses](../docs/reference/harnesses.mdx).
+The flagship GAIA agent’s engine lives in [`cpp/agents/gaiacpp/`](../cpp/agents/gaiacpp/).
+To call it from Python, see [The GAIA engine and its Python client](../docs/reference/harnesses.mdx).
 
 | File | What it shows |
 |---|---|
