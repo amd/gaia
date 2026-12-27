@@ -2620,7 +2620,8 @@ TEST(GaiaAgentTest, DocumentSummaryDeadlineIncludesTheWaitForTheModel) {
 
 TEST(GaiaAgentTest, FirstAnswerReportsOnlyPartialDocumentCoverageStillMissingThisTurn) {
     for (const std::string mode : {"omitted", "split", "labelled", "some", "denial", "complete",
-                                   "retry", "other", "json"}) {
+                                   "retry", "other", "json", "only-json", "using-json", "source", "language",
+                                   "source-json", "note", "markdown", "passage"}) {
         SCOPED_TRACE(mode);
         Workdir w;
         bench::MockLlmServer mock;
@@ -2648,22 +2649,39 @@ TEST(GaiaAgentTest, FirstAnswerReportsOnlyPartialDocumentCoverageStillMissingThi
                 {{"file_path", mode == "other" ? "other.pdf" : "mixed.pdf"}, {"max_words_per_section", 20}}, "retry"));
             mock.pushResponse(answer("Both pages record the same deposit."));
         }
+        if (mode == "passage") {
+            mock.pushResponse(toolCallResponse("query_documents",
+                {{"query", "deposit"}, {"literal", true}, {"file", "mixed.pdf"}}, "passages"));
+        }
         std::string modelAnswer = "The deposit is forty dollars.";
         if (mode == "labelled") modelAnswer =
             "Partial summary. Covered pages 1. Skipped pages 4. Pages with no readable text 2-3, 5. Deposit $40.";
         if (mode == "some") modelAnswer = "Partial summary. Covered pages 1. Deposit $40.";
         if (mode == "denial") modelAnswer = "This is not a partial summary. Deposit $40.";
-        if (mode == "json") modelAnswer = R"({"deposit":40})";
+        if (mode == "note") modelAnswer = "Note: This is a partial summary. Covered pages 1. Deposit $40.";
+        if (mode == "markdown") modelAnswer = "**Note:** This is a partial summary. Covered pages 1. Deposit $40.";
+        const bool jsonOnly = mode == "json" || mode == "only-json" || mode == "using-json" || mode == "source-json";
+        if (jsonOnly) modelAnswer = R"({"deposit":40})";
         mock.pushResponse(answer(modelAnswer));
-        const auto result = agent.processQuery(mode == "json" ? "Summarize mixed.pdf. Respond in JSON."
-                                                              : "Summarize the whole document.");
+        std::string request = "Summarize the whole document.";
+        if (mode == "source" || mode == "source-json") request += " Answer only from the document.";
+        if (mode == "language") request += " Reply only in German.";
+        if (mode == "only-json") request += " Answer only in JSON.";
+        if (mode == "using-json") request += " Answer only using JSON.";
+        if (mode == "json" || mode == "source-json") request += " Respond in JSON.";
+        const auto result = agent.processQuery(request);
         const auto shown = result.value("result", "");
-        EXPECT_EQ(mock.receivedBodies().size(), secondCall ? 7u : 5u) << result.dump();
-        if (mode == "omitted" || mode == "split" || mode == "some" || mode == "denial" || mode == "other") {
+        const size_t expectedCalls = secondCall ? 7u : (mode == "passage" ? 6u : 5u);
+        EXPECT_EQ(mock.receivedBodies().size(), expectedCalls) << result.dump();
+        if (!jsonOnly && mode != "labelled" && mode != "complete" && mode != "retry") {
             EXPECT_NE(shown.find(modelAnswer), std::string::npos);
-            if (mode == "some") {
-                EXPECT_EQ(shown.find("This is a partial summary"), std::string::npos);
+            if (mode == "some" || mode == "note" || mode == "markdown") {
+                EXPECT_EQ(shown.find("This is a partial summary"), modelAnswer.find("This is a partial summary"));
+                EXPECT_EQ(shown.find("This is a partial summary"), shown.rfind("This is a partial summary"));
                 EXPECT_EQ(shown.find("Covered pages 1."), shown.rfind("Covered pages 1."));
+            } else if (mode == "passage") {
+                EXPECT_NE(shown.find("The document summary was partial."), std::string::npos) << shown;
+                EXPECT_EQ(shown.find("This is a partial summary"), std::string::npos);
             } else {
                 EXPECT_NE(shown.find("This is a partial summary"), std::string::npos) << shown;
             }

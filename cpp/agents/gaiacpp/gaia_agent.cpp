@@ -8116,6 +8116,17 @@ bool allowsAnswerDetail(const std::string& request) {
     return !std::regex_search(request, constrained);
 }
 
+bool allowsSummaryDetail(const std::string& request) {
+    if (allowsAnswerDetail(request)) return true;
+    // "Only" may limit the sources or language. Recheck the rest for a format
+    // instruction, including "only in JSON" and a separate "no explanation".
+    static const std::regex scope = detail::longTextRegex(
+        R"(\b(answer|reply|respond|return|say|output|print)\s+(?:only|just)\s+)"
+        R"(((?:from|based on|according to)\b|using\s+(?:the|this|that|these|my|information|facts|data)\b|)"
+        R"(in\s+[a-z]+(?=[,.!?;:]|$)))", std::regex::icase);
+    return allowsAnswerDetail(std::regex_replace(request, scope, "$1 $2"));
+}
+
 bool reportsSuiteTimeout(const std::string& answer) {
     static const std::regex stopped = detail::longTextRegex(
         R"((?:^|[.,:;!?\n])\s{0,16}(?:[-*] )?(?:(?:but|and)\s+)?(?:the\s+)?(?:(?:full|whole|entire|wider|broad(?:er)?)\s+)?)"
@@ -10493,19 +10504,25 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     }
     if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
     std::string out;
-    if (!turnPartialSummaries_.empty() && allowsAnswerDetail(turnRequest())) {
+    if (!turnPartialSummaries_.empty() && allowsSummaryDetail(turnRequest())) {
         static const std::regex partialLabel = detail::longTextRegex(
-            R"((?:^|[.!?\n])\s{0,16}[#* -]{0,8}(?:(?:(?:this|here) is (?:a )?)?partial summary|)"
+            R"((?:^|[.!?\n])\s{0,16}[#* -]{0,8}(?:note:[* \t]{0,8})?)"
+            R"((?:(?:(?:this|here) is (?:a )?)?partial summary|)"
             R"((?:(?:this|the) )?summary is partial)\b)", std::regex::icase);
         // One file's warning cannot account for a second file with the same page ranges.
         const auto summaries = std::count_if(seen.begin(), seen.end(), [](const CallSeen& call) {
             return call.name == "summarize_document" && call.succeeded;
         });
+        // A later passage lookup can answer a question without completing the summary.
+        const bool checkedPassages = std::any_of(seen.begin(), seen.end(), [](const CallSeen& call) {
+            return call.name == "query_documents" && call.succeeded;
+        });
         const bool labelled = summaries == 1 && std::regex_search(reviewed, partialLabel);
         const std::string shown = summaries == 1 ? detail::lowerAscii(reviewed) : "";
         for (const auto& [path, coverage] : turnPartialSummaries_) {
             const auto file = fs::u8path(path).filename().u8string();
-            std::string note = labelled ? "" : coverage.label;
+            std::string note;
+            if (!labelled) note = checkedPassages ? "The document summary was partial." : coverage.label;
             for (const auto& page : coverage.pages) {
                 if (shown.find(detail::lowerAscii(page)) != std::string::npos) continue;
                 if (!note.empty()) note += " ";
