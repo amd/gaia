@@ -5890,6 +5890,69 @@ TEST_F(GaiacppStdio, APrivateSaveStaysPrivateWhenRepeatedThroughCallTool) {
     EXPECT_TRUE(saved[0].sensitive);
 }
 
+TEST_F(GaiacppStdio, AMemoryUpdateShowsNoTextDirectlyOrThroughCallTool) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("My favourite tea is Zorbelline", "fact", "", "", true);
+    }
+    mock_.pushResponse(toolCall("update_memory", {{"id", id}, {"fact", "My favourite tea is Quillmint"}}));
+    json edit = {{"id", id}, {"fact", "My favourite tea is Brambleroot"}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "update_memory"}, {"arguments", edit}}));
+    edit["fact"] = "My favourite tea is Fennelwick";
+    mock_.pushResponse(toolCall("call_tool", {{"name", "update_memory"}, {"arguments", edit.dump()}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    // Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("update_memory", false);
+    });
+    ask("Update my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 3u);
+    ASSERT_EQ(count("tool_result"), 3u);
+    const std::string words[] = {"Quillmint", "Brambleroot", "Fennelwick"};
+    for (size_t i = 1; i <= 3; ++i) {
+        const auto call = waitFor("tool_call", i), result = waitFor("tool_result", i);
+        EXPECT_EQ(call.dump().find(words[i - 1]), std::string::npos) << call.dump();
+        EXPECT_EQ(result.dump().find(words[i - 1]), std::string::npos) << result.dump();
+        EXPECT_EQ((i == 1 ? call["args"] : call["args"]["arguments"])["fact"], "[private]") << call.dump();
+        EXPECT_EQ(result["data"]["status"], "success") << result.dump();
+    }
+    // The model still sees its own call as it made it.
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u);
+    EXPECT_NE(json(bodies[1]).dump().find("Quillmint"), std::string::npos);
+    const auto saved = MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true);
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved[0].content, "My favourite tea is Fennelwick");
+}
+
+TEST_F(GaiacppStdio, ASavedLinkWithALoginIsNotShownOnItsStepNorCalledPrivate) {
+    const std::string fact = "The team wiki is https://ana:h4rborlight@wiki.example.com/start";
+    mock_.pushResponse(toolCall("remember", {{"fact", fact}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ask("Remember where the team wiki is.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    const auto call = waitFor("tool_call"), result = waitFor("tool_result");
+    EXPECT_EQ(call["args"], (json{{"fact", "[redacted]"}})) << call.dump();
+    EXPECT_EQ(result["data"]["status"], "success") << result.dump();
+    EXPECT_EQ(result.dump().find("h4rborlight"), std::string::npos) << result.dump();
+    EXPECT_EQ(result.dump().find("private memory"), std::string::npos) << result.dump();
+    const auto saved = MemoryStore((work_ / "memory.db").string()).recall("wiki");
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved[0].content, fact);
+}
+
 // Full access means no prompt: changing a memory and opening a link run unasked. Without it each asks.
 TEST_F(GaiacppStdio, FullAccessChangesMemoriesAndOpensLinksWithoutAPrompt) {
     std::string kept, gone;

@@ -341,7 +341,7 @@ public:
         if (title == "Tool Args") {
             const json call = {{"type", "tool_call"}, {"tool", tool},
                                {"args", data.is_object() ? data : json::object()}};
-            const auto masked = agent_.privateRememberCall(call);
+            const auto masked = agent_.maskedMemoryCall(call);
             emit(masked ? *masked : call);
         } else if (title == "Tool Result") {
             emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},

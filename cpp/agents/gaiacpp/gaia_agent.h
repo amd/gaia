@@ -312,8 +312,8 @@ public:
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
 
-    /// An activity event with private save arguments masked, or nullopt to send the original.
-    std::optional<json> privateRememberCall(const json& event) const;
+    /// A memory save's or update's activity event with its text masked, or nullopt to send the original.
+    std::optional<json> maskedMemoryCall(const json& event) const;
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.

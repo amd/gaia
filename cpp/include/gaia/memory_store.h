@@ -74,6 +74,10 @@ public:
     /// Why `content` must not be stored (credential-shaped), or "".
     static std::string refusalFor(const std::string& content);
 
+    /// Whether a chat's step must not quote `content`. Wider than refusalFor: also a link that carries a
+    /// login or key, which may be saved and recalled.
+    static bool holdsCredential(const std::string& content);
+
     /// Stores a fact and returns its id. Throws std::invalid_argument for an
     /// unknown category, empty content, a credential-shaped content, domain or entity, content
     /// carrying model tool-call markup, or a due date that is not an ISO 8601 date.

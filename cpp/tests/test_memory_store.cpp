@@ -894,6 +894,41 @@ TEST(MemoryStoreTest, RecallKeepsAPublicRepositoryAddressWithALoginName) {
     EXPECT_EQ(found["memories"][0]["content"], fact);
 }
 
+TEST(MemoryStoreTest, ALinkWithALoginIsRecalledInFullButNotQuotedOnItsStep) {
+    const std::pair<std::string, std::string> links[] = {
+        {"The team wiki is https://ana:h4rborlight@wiki.example.com/start", "h4rborlight"},
+        {"The team wiki is https://files.example.com/wiki.pdf?sig=Zx81QmP47vTr", "Zx81QmP47vTr"},
+    };
+    for (const auto& [fact, hidden] : links) {
+        SCOPED_TRACE(fact);
+        MemoryStore m(":memory:");
+        ToolRegistry reg;
+        m.registerTools(reg);
+        reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+
+        // The second save carries an unknown category, whose result otherwise repeats the fact.
+        for (const json& call : {json{{"fact", fact}}, json{{"fact", fact}, {"category", "todo"}}}) {
+            const json saved = reg.executeTool("remember", call);
+            ASSERT_EQ(saved["status"], "success") << saved.dump();
+            EXPECT_FALSE(saved.contains("sensitive")) << saved.dump();
+            const std::string line = toolResultPreview("remember", saved);
+            EXPECT_EQ(line.find("private memory"), std::string::npos) << line;
+            EXPECT_EQ(line.find(hidden), std::string::npos) << line;
+        }
+
+        const json found = reg.executeTool("recall", json{{"query", "wiki"}});
+        ASSERT_EQ(found["count"], 1) << found.dump();
+        EXPECT_EQ(found["memories"][0]["content"], fact);
+        EXPECT_EQ(toolResultPreview("recall", found).find(hidden), std::string::npos);
+
+        const json changed =
+            reg.executeTool("update_memory", json{{"id", found["memories"][0]["id"]}, {"fact", fact + " for now"}});
+        ASSERT_EQ(changed["status"], "success") << changed.dump();
+        EXPECT_FALSE(changed.contains("sensitive")) << changed.dump();
+        EXPECT_EQ(toolResultPreview("update_memory", changed), "Updated the memory");
+    }
+}
+
 // The stored entry's private flag decides what a result may quote, not one call's arguments.
 TEST(MemoryStoreTest, APrivateMemoryStaysUnquotedWhenALaterCallDoesNotSayItIsPrivate) {
     MemoryStore m(":memory:");

@@ -489,6 +489,11 @@ std::string MemoryStore::refusalFor(const std::string& content) {
     return matched || looksLikeCredential(content) ? kCredentialNotStored : "";
 }
 
+bool MemoryStore::holdsCredential(const std::string& content) {
+    // A public repository address may include a login name without a password.
+    return !refusalFor(content).empty() || holdsCredentials(content);
+}
+
 std::string MemoryStore::normalizeDueAt(const std::string& iso) {
     static const std::regex shape(
         R"(^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,6})?)?)?(Z|[+-]\d{2}:?\d{2})?$)");
@@ -2294,13 +2299,8 @@ bool askedToKeepPrivate(const std::string& userText) {
     return std::regex_search(userText, pattern);
 }
 
-bool holdsCredential(const std::string& text) {
-    // A public repository address may include a login name without a password.
-    return !MemoryStore::refusalFor(text).empty() || holdsCredentials(text);
-}
-
 // Whether a tool result may quote a memory. The stored entry decides, never one call's arguments.
-bool mayQuote(const MemoryEntry& entry) { return !entry.sensitive && !holdsCredential(entry.content); }
+bool mayQuote(const MemoryEntry& entry) { return !entry.sensitive && !MemoryStore::holdsCredential(entry.content); }
 
 }  // namespace
 
@@ -2406,7 +2406,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             // Saving a private memory's words again keeps it private, whatever this call said.
             const auto saved = entryById(id);
             const bool quote = saved && mayQuote(*saved);
-            if (!quote) result["sensitive"] = true;
+            if (!saved || saved->sensitive) result["sensitive"] = true;
             if (!labelNote.empty()) {
                 result["message"] = "Saved. " + labelNote + (quote ? " Remembered: " + firstChars(fact, 80) : "");
                 result["ignored"] = {{"category", ignoredLabel}};
@@ -2465,7 +2465,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         for (const auto& e : this->recall(query, category, limit, showSensitive, countAsUse)) {
             json item = entryJson(e);
             // A credential saved before the write check existed is withheld whole.
-            if (holdsCredential(e.content)) item["content"] = kCredentialWithheld;
+            if (!refusalFor(e.content).empty()) item["content"] = kCredentialWithheld;
             items.push_back(std::move(item));
         }
         json found = {{"status", "success"}, {"memories", items}, {"count", items.size()}};
@@ -2511,7 +2511,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                 return {{"status", "error"}, {"error", "No memory with id " + id}};
             }
             const auto changed = entryById(id);
-            if (!changed || !mayQuote(*changed)) return {{"status", "success"}, {"sensitive", true}};
+            if (!changed || changed->sensitive) return {{"status", "success"}, {"sensitive", true}};
             return {{"status", "success"}};
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
