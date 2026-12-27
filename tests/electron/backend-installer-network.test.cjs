@@ -251,4 +251,18 @@ describe("_checkOneHost invalid proxy redaction", () => {
     expect(result.kind).toBe("connectivity");
     expect(result.message).toContain('invalid proxy URL "http://bad host:8080"');
   });
+
+  test.each([
+    ["http://alice:100%zz@127.0.0.1:9", ["alice", "100%zz"]],
+    ["http://al%zz:s3cr3tPw9@127.0.0.1:9", ["al%zz", "s3cr3tPw9"]],
+  ])("returns a credential-free warning on malformed percent-encoding: %s", async (proxy, leaks) => {
+    process.env.HTTPS_PROXY = proxy;
+    const result = await _checkOneHost("https://example.com/");
+    expect(result.ok).toBe(false);
+    expect(result.kind).toBe("connectivity");
+    expect(result.message).toContain("proxy credentials are not valid percent-encoding");
+    for (const part of leaks) {
+      expect(result.message).not.toContain(part);
+    }
+  });
 });

@@ -1,5 +1,5 @@
 {
-  "_comment": "Every tool gaiacpp can run, and those it asks approval for. cpp/tests checks its registry against this list; the Agent UI and TUI tests check each name has plain wording. \"outside_undo\" and \"skill_outside_undo\" are the tools the line \"Undo doesn't cover this\" can name.",
+  "_comment": "Every tool gaiacpp can run, and those it asks approval for. cpp/tests checks its registry against this list; the Agent UI and TUI tests check each name has plain wording. \"outside_undo\" and \"skill_outside_undo\" list tools flagged automatically. Older chats and tools that could not record a change can name others.",
   "tools": [
     "add_watch_directory",
     "analyze_data_file",
@@ -275,7 +275,6 @@
   },
   "outside_undo": [
     "add_watch_directory",
-    "analyze_transcript",
     "append_engineering_context",
     "approve_engineering_code",
     "bookmark",
@@ -288,21 +287,14 @@
     "capture_skill",
     "create_automation",
     "create_table",
-    "dictate_document",
     "dismiss_skill_suggestion",
     "drop_table",
     "edit_automation",
-    "edit_image",
-    "export_transcript",
     "forget",
     "forget_everything",
-    "generate_3d_model",
-    "generate_music",
-    "generate_sound_effect",
     "insert_data",
     "install_skill",
     "pause_automation",
-    "refine_transcript",
     "remember",
     "remember_skill_lesson",
     "remove_automation",
@@ -313,11 +305,8 @@
     "share_engineering_context",
     "sign_in_cli",
     "start_gaia_fix",
-    "text_to_speech",
-    "transcribe_media",
     "undo_skill_changes",
     "update_memory",
-    "upscale_image",
     "write_clipboard"
   ],
   "skill_outside_undo": [

@@ -21,7 +21,7 @@ from gaia.utils.document_formats import (
     UNSUPPORTED_DOCUMENTS,
     unsupported_document_message,
 )
-from gaia.utils.parsing import password_protected_message
+from gaia.utils.parsing import one_line, password_protected_message
 
 #: Extensions read_file extracts text from, and the file_type it reports.
 READABLE_DOCUMENTS = {
@@ -423,7 +423,7 @@ def _xlsx_text(path: str) -> Tuple[str, Dict[str, Any]]:
                 for value, cell in zip(row, cells_in):
                     if value is None and getattr(cell, "data_type", None) == "f":
                         uncomputed += 1
-                cells = ["" if cell is None else str(cell) for cell in row]
+                cells = ["" if cell is None else one_line(str(cell)) for cell in row]
                 while cells and not cells[-1].strip():
                     cells.pop()
                 if cells:

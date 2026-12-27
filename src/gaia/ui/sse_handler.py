@@ -4128,9 +4128,8 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
         # instead, when the payload carries a countable collection (#2804).
         return _count_summary(data) or _seen_text_summary(data) or str(status)
 
-    # Generic fallback - show more useful info
-    keys = list(data.keys())[:6]
-    return f"Result with keys: {', '.join(keys)}"
+    # Never the fields themselves: a person can't read them.
+    return _count_summary(data) or "Done"
 
 
 def _tool_description(tool_name: str) -> str:

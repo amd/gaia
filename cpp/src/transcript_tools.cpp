@@ -309,7 +309,7 @@ json run(const MediaToolsOptions& opts, const std::string& name, const json& arg
     checkOutput();
     const auto text = body.str();
     if (!raw && !refine) timing = nullptr;
-    saveNew(dest.u8string(), text, timing);
+    saveNew(dest.u8string(), text, timing, name, result);
     if (reused) result["reused_chunks"] = reused;
     if (published) {
         try {
