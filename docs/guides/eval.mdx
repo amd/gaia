@@ -120,8 +120,10 @@ Unlike unit tests that check individual functions, Agent Eval tests the **full s
     or with:
 
     ```bash
+    gaia_dir=${GAIA_HOME:-${GAIA_CONFIG_DIR:-$HOME/.gaia}}
+    token_file=${GAIA_UI_TOKEN_FILE:-$gaia_dir/agent-ui-token}
     curl -X PUT http://localhost:4200/api/memory/settings \
-      -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" \
+      -H "Authorization: Bearer $(cat "$token_file")" \
       -H 'X-Gaia-UI: 1' -H 'Content-Type: application/json' \
       -d '{"memory_enabled": true}'
     ```
@@ -413,10 +415,7 @@ gaia eval agent --output-format markdown
 | Run specific scenario | `--scenario` | all |
 | Run specific category | `--category` | all |
 
-**Typical costs:**
-- Single scenario: $0.02 -- $0.10
-- Full benchmark (all scenarios): $1.00 -- $5.00 (scenarios whose corpus files aren't on disk are skipped)
-- Architecture audit: $0.00 (no LLM calls)
+**Typical costs:** see [Typical Costs](/guides/eval-ci#typical-costs) in the CI/CD Integration guide for the per-scenario and full-benchmark figures, including the scenario count and model behind each one. Those dollar figures (for example the $24.59 baseline total and the $1.08 for the 12 RAG scenarios in the baseline, where the category has 16 now) are baseline model cost estimates (`cost_estimate.estimated_usd`), not actual metered spend; to budget a current run, use `claude_usage.total.cost_usd` from a recent `scorecard.json` of your own. The architecture audit costs $0.00 (no LLM calls).
 
 <Tip>
   Start with `--audit-only` (free) to understand expected failures, then run individual categories to control costs during development.

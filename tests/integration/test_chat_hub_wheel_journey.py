@@ -54,10 +54,9 @@ def test_clean_core_only_init_then_chat_journey(tmp_path, monkeypatch):
         check=True,
         timeout=300,
     )
-    # Check the private service protocol against the wheel before adding the
-    # wrapper. The same probe runs inside the frozen desktop distribution.
+    # Check the private service protocol before adding the wrapper or extras.
     services = Smoke(python, world.work)
-    services.native_services()
+    services.native_services(workbook=False)
     assert not services.failures, services.failures
 
     env = world.env(PYTHONPATH="", VIRTUAL_ENV=str(venv), GAIA_GAIACPP_PATH=str(binary))
@@ -147,6 +146,10 @@ def test_clean_core_only_init_then_chat_journey(tmp_path, monkeypatch):
         )
         run("gaia", "init", "--profile", "chat", "--skip-models", "--yes", "--remote")
         assert agent.is_file()
+        # Chat installs [rag], including openpyxl. Require the same dated
+        # workbook reply here as in the frozen desktop distribution.
+        services.native_services()
+        assert not services.failures, services.failures
         assert "Installed engine answered." in run(
             "gaia",
             "chat",

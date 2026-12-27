@@ -101,7 +101,7 @@ def turn(monkeypatch, tmp_path):
     monkeypatch.setattr(helpers, "_agent_registry", registry)
     monkeypatch.setattr(helpers, "_maybe_load_expected_model", lambda *a, **k: None)
     monkeypatch.setattr(
-        helpers, "_resolve_rag_paths", lambda _db, _ids: ([str(doc)], [])
+        helpers, "_resolve_rag_paths", lambda _db, _ids, **_kwargs: ([str(doc)], [])
     )
     helpers._agent_cache.clear()
     db = ChatDatabase(":memory:")

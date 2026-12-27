@@ -3,10 +3,12 @@
 
 /** The live status line under a question reads in the chosen language. */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason } from '../liveStatus';
+import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason, splitToolAction } from '../liveStatus';
 import { SEND_WAITING_NOTICE_TEXT } from '../../services/api';
 
 const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'), label));
@@ -55,8 +57,11 @@ describe('localizeLiveStatus', () => {
             'Connection lost. Reconnecting (attempt 2 of 3)…',
             'Waiting for GAIA to start this answer…',
             'The model server stopped. GAIA is restarting it…',
+            'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.',
             'Starting the model server…',
             'Reading page 4 of 12…',
+            'DuckDuckGo is limiting searches. Trying again in 45 s.',
+            'DuckDuckGo refuses quick searches. Searching in 12 s.',
             'Waiting for the GPU — 3rd in line',
             'Waiting for the GPU — 11th in line',
         ]) {
@@ -66,6 +71,19 @@ describe('localizeLiveStatus', () => {
 
     it('translates the reading line for Arabic', () => {
         expect(ar('Reading your request')).toBe('جارٍ قراءة طلبك (Reading your request)');
+    });
+
+    it('translates a wait for web search, in the words gaiacpp uses', () => {
+        const source = readFileSync(resolve(process.cwd(), '../../../../cpp/src/web_tools.cpp'), 'utf8');
+        expect(source).toContain('why + " in " + std::to_string(left) + " s."');
+        for (const why of ['DuckDuckGo is limiting searches. Trying again', 'DuckDuckGo refuses quick searches. Searching']) {
+            expect(source).toContain(`"${why}"`);
+            for (const lang of ['ar', 'de', 'es-419', 'pt-BR'] as const) {
+                const said = stripIsolates(localizeLiveStatus(translator(lang), `${why} in 45 s.`));
+                expect(said).toContain('45');
+                expect(said.startsWith(why)).toBe(false);
+            }
+        }
     });
 
     it('translates the model-server restart line for Arabic', () => {
@@ -184,6 +202,20 @@ describe('localizeLiveStatus', () => {
 
     it('recognises the lines the UI itself writes', () => {
         expect(ar(SEND_WAITING_NOTICE_TEXT)).toContain('بانتظار أن يبدأ GAIA');
+    });
+
+    it.each(['ar', 'de', 'es-419', 'pt-BR'])('translates document searches without a tool ID in %s', (locale) => {
+        const t = translator(locale);
+        expect(localizeNarration(t, 'Searching your documents')).toBe(t('tool.query_documents.active'));
+        const custom = 'Searching your documents for last week’s meeting';
+        expect(localizeNarration(t, custom)).toBe(custom);
+    });
+
+    it.each(['active', 'done'] as const)('splits the Arabic exact-text search label (%s) from its detail', (tense) => {
+        const t = translator('ar');
+        const label = t(`tool.search_indexed_chunks.${tense}`);
+        const detail = 'quarterly budget and forecast for the next fiscal year';
+        expect(splitToolAction(t, `${label}: ${detail}`)).toEqual([label, detail]);
     });
 
     it('localizes browser_wait_for_login narration with detail in Arabic', () => {

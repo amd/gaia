@@ -26,6 +26,7 @@ const { appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, i
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
+const { PressGuard } = require("./press-guard.cjs");
 const { AgentCursor, cursorLabels } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
 const chromeCookieImport = require("./chrome-cookie-import.cjs");
@@ -98,6 +99,19 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
   }))()`;
 }
 const LOAD_TIMEOUT_MS = 30000;
+/** How long a read waits for a page that is still arriving, before it reads what is there. */
+const READY_TIMEOUT_MS = 10000;
+/** How long a read waits for a loaded page's own scripts to put something on it. */
+const BLANK_WAIT_MS = 3000;
+const PAGE_SHOWS_SCRIPT = `(() => {
+  const body = document.body;
+  const shows = Boolean(body) && (
+    (body.innerText || "").trim() !== "" ||
+    body.querySelector("a[href],button,input,select,textarea,img,svg,canvas,video,iframe,frame,object,embed") !== null ||
+    [...body.querySelectorAll("*")].some((el) => el.shadowRoot)
+  );
+  return { state: document.readyState, shows };
+})()`;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
 const SHOT_TIMEOUT_MS = 20000;
@@ -231,6 +245,17 @@ function originOf(url) {
   } catch {
     return null;
   }
+}
+
+// The address bar changes before a load commits and title events can arrive
+// late. Send only the title paired with this URL by Chromium, never the
+// independently updated title still visible in the tab strip.
+function agentTabTitle(view, url) {
+  const wc = view?.webContents;
+  if (!wc || wc.isDestroyed() || !url || wc.getURL() !== url) return "";
+  const history = wc.navigationHistory;
+  const page = history.getEntryAtIndex(history.getActiveIndex());
+  return page?.url === url ? page.title : "";
 }
 
 function withTimeout(promise, ms, what) {
@@ -534,6 +559,7 @@ class PaneHost {
     this.deps = { ...deps, historyStore, importStatusStore };
     this.chromeImporter = deps.chromeImporter || chromeCookieImport;
     this.window = deps.window;
+    this.presses = new PressGuard();
     /** Every chat's tabs; each record's `chat` says whose. */
     /** @type {Map<TabId, { chat: ChatKey, state: TabState, view: Electron.WebContentsView | null }>} */
     this.tabs = new Map();
@@ -687,6 +713,7 @@ class PaneHost {
    */
   forgetChat(sessionId) {
     this.gone.add(sessionId);
+    this.presses.endTurn(sessionId);
     for (const tab of this.chatTabs(sessionId)) this.dropTab(tab);
     this.activeByChat.delete(sessionId);
     this.recency = this.recency.filter((c) => c !== sessionId);
@@ -1261,10 +1288,10 @@ class PaneHost {
     const active = this.activeByChat.get(sessionId) ?? null;
     const visible = this.chatTabs(sessionId).filter(({ state }) => state.control !== "private");
     return {
-      tabs: visible.map(({ state }) => ({
+      tabs: visible.map(({ state, view }) => ({
         id: state.id,
         url: state.url,
-        title: state.title,
+        title: agentTabTitle(view, state.url),
         active: state.id === active,
         openedBy: state.openedBy,
         control: state.control,
@@ -1496,7 +1523,7 @@ class PaneHost {
     return {
       tabId: tab.state.id,
       url: tab.state.url,
-      title: tab.state.title,
+      title: agentTabTitle(tab.view, tab.state.url),
       control: tab.state.control,
       pauseReason: tab.state.pauseReason,
       loginReason: tab.state.loginReason,
@@ -1637,6 +1664,29 @@ class PaneHost {
     });
   }
 
+  /** Wait until the page has something to read: one read too early looks like an empty page. */
+  async pageReady(wc) {
+    if (typeof wc.isLoadingMainFrame !== "function") return;
+    const start = Date.now();
+    while (!wc.isDestroyed()) {
+      const loading = wc.isLoadingMainFrame();
+      const left = start + (loading ? READY_TIMEOUT_MS : BLANK_WAIT_MS) - Date.now();
+      const main = wc.mainFrame;
+      const arrived = Boolean(main.url) && main.url !== "about:blank";
+      if (!loading && !arrived) return;
+      // A page that has only begun to arrive answers with nothing at all.
+      const page = arrived
+        ? await withTimeout(main.executeJavaScript(PAGE_SHOWS_SCRIPT, false), Math.max(left, 500), "Loading the page").catch(() => null)
+        : null;
+      if (page && page.shows && page.state !== "loading") return;
+      if (left <= 0) {
+        if (!loading || (page && page.shows)) return;
+        throw new BridgeError("timeout", "The page is still loading and shows nothing yet, so it was not read. That doesn't mean an earlier step failed. Call browser_snapshot again in a moment.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
   /** Wait briefly for a script redirect or SPA route render, and for its load if one starts. */
   async settle(wc) {
     let started = false;
@@ -1681,6 +1731,9 @@ class PaneHost {
       if (tab.cursor && tab.state.control === "shared") {
         tab.cursor.setStatus(label || cursorLabels(this.deps.locale).observing, { thinking: true, eyes: "read" }).catch(() => {});
       }
+      const ready = await this.raceDialog(tab, this.pageReady(wc));
+      if (ready.dialog) throw this.dialogError(ready.dialog, allowedOrigins);
+      this.requirePage(tab, allowedOrigins);
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
       const code = `(${script})(${JSON.stringify(args)})`;
@@ -1708,7 +1761,7 @@ class PaneHost {
       }
       const userInteracted = Boolean(tab.userTouchedSinceEval);
       tab.userTouchedSinceEval = false;
-      return { tabId: tab.state.id, url: wc.getURL(), frames: results, ...(userInteracted ? { userInteracted: true } : {}) };
+      return { tabId: tab.state.id, url: wc.getURL(), frames: results, pressed: this.presses.lines(sessionId, wc.getURL()), ...(userInteracted ? { userInteracted: true } : {}) };
     }, { acting: Boolean(label) });
   }
 
@@ -1902,6 +1955,22 @@ class PaneHost {
       tab,
       allowedOrigins,
       async () => {
+        const pressIn = frame || wc.focusedFrame || wc.mainFrame;
+        // The step itself refuses a key in an unapproved frame, so nothing there is read.
+        const readable = pressIn === wc.mainFrame || !isUnapprovedFrame(pressIn, allowedOrigins);
+        let press = null;
+        if (readable) {
+          const looking = this.presses.check(sessionId, pressIn, target && target.selector, action);
+          const looked = await this.raceDialog(tab, looking);
+          // The user can switch chats or take the tab back while the page answers.
+          this.requireSession(sessionId);
+          if (this.agentTab(sessionId, id) !== tab || this.requirePage(tab, allowedOrigins) !== wc) {
+            throw new BridgeError("not_actionable", "Nothing was pressed: the browser tab changed while reading the page.");
+          }
+          this.requireAgentInput(tab);
+          if (looked.dialog) throw this.dialogError(looked.dialog, allowedOrigins);
+          press = looked.value;
+        }
         const stop = { reason: null };
         const baseCtx = input.context(tab.cdp, stop);
         const { sent } = baseCtx;
@@ -1940,6 +2009,7 @@ class PaneHost {
                 }
               : null,
           };
+          if (press) this.presses.start(tab.cdp, press);
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
           done = await this.raceDialog(tab, withTimeout(acting, ACT_TIMEOUT_MS, "Acting on the page"));
           // The page waits on the box, so the rest of this action must never land after it is answered.
@@ -1950,6 +2020,8 @@ class PaneHost {
             if (!sent.did) throw this.dialogError(done.dialog, allowedOrigins);
           } else {
             await this.settle(wc);
+            if (press && tab.scope.opened.length) this.presses.opened(press, tab.scope.opened.map(({ url }) => url));
+            if (press) await this.raceDialog(tab, this.presses.settled(press));
             if (tab.cursor && tab.state.control === "shared") {
               tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
             }
@@ -1971,6 +2043,11 @@ class PaneHost {
           if (!done || done.dialog) tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
         const reply = this.actedReply(tab, wc, trouble);
+        const pressed = this.presses.lines(sessionId, reply.url);
+        if (pressed.length) reply.pressed = pressed;
+        if (press && !this.presses.failed(press) && (this.presses.waiting(press) || press.unchanged)) {
+          (reply.after ||= []).push(`${this.presses.line([press])} Read the page again before deciding that it failed; don't press it again.`);
+        }
         if (!sent.whole) reply.did = sent.did;
         // Input was sent, but Chromium did not acknowledge it. A failed
         // settle after perform resolved is different: the action finished.
@@ -1996,15 +2073,16 @@ class PaneHost {
     tab.scope.refused = null;
     const site = (url) => originOf(url) || "a page that is not a web address";
     const after = [];
+    let stranger = null;
     for (const { id, url } of opened) {
       const popup = this.tabs.get(id);
       const popupWc = popup && popup.view && popup.view.webContents;
       const shown = popupWc && !popupWc.isDestroyed() ? popupWc.getURL() : "";
       const now = originOf(shown) ? shown : url;
-      const stranger = [now, url].find((u) => !inScope(u, allowed));
+      stranger = [now, url].find((u) => !inScope(u, allowed));
       after.push(
         stranger
-          ? `It opened a new tab (${id}) on ${site(stranger)}, which the user hasn't approved, so nothing on it was read. GAIA is still on the tab it was using.`
+          ? `It opened a new tab (${id}) on ${site(stranger)}, which the user hasn't approved, so nothing on it was read. GAIA is still on the tab it was using. To read the new one, call browser_tabs with switch_to="${id}", then browser_snapshot, which asks the user first. Don't open the site's address instead: that is a different page.`
           : `It opened a new tab (${id}) on ${site(now)}. GAIA is still on the tab it was using; switch to the new one to read it.`
       );
     }
@@ -2016,13 +2094,14 @@ class PaneHost {
     const readable = inScope(url, allowed);
     if (gone) after.push("The tab closed.");
     else if (crashed) after.push("The page stopped working; it needs a reload.");
-    else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read.`);
+    else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read. To read it, call browser_snapshot, which asks the user first.`);
     else if (trouble && trouble.code === "timeout") after.push("The page was still busy when GAIA stopped waiting for it.");
     else if (trouble instanceof BridgeError && !["blocked_navigation", "dialog_open"].includes(trouble.code)) after.push(trouble.message);
     else if (trouble) after.push("GAIA could not check the page afterwards.");
     const reply = { tabId: tab.state.id, url: readable ? url : originOf(url) || "", title: readable && !gone ? wc.getTitle() : "" };
     if (after.length) reply.after = after;
     if (blocked) reply.blockedUrl = blocked;
+    if (stranger) reply.openedUnapproved = true;
     const { dialog } = tab.state;
     if (dialog) reply.dialog = this.scopedDialog(dialog, allowed);
     return reply;
@@ -2223,6 +2302,13 @@ class PaneHost {
       dismissed += 1;
     }
     return { dismissed };
+  }
+
+  /** The chat's agent finished its turn: what it pressed no longer stops a press the user asks for next. */
+  endTurn(sessionId) {
+    this.presses.endTurn(sessionId);
+    if (sessionId !== this.shown || this.gone.has(sessionId)) return { dismissed: 0 };
+    return this.releaseDialogs(sessionId);
   }
 
   /** Called by Electron when a page's beforeunload asks to stay; it must decide now. */
@@ -2503,7 +2589,7 @@ class PaneHost {
     const nav = tab.view.webContents.navigationHistory;
     const entries = nav.getAllEntries();
     // A page that never finished its first load has no entry yet; its address is all there is.
-    tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: tab.state.title }], index: 0 };
+    tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: "" }], index: 0 };
     if (tab.cursor) {
       tab.cursor.dispose().catch(() => {});
       tab.cursor = null;
@@ -2562,6 +2648,7 @@ class PaneHost {
     tab.view = view;
     const suspendedForAuth = Boolean(initialUrl && isAuthHostUrl(initialUrl));
     tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
+    this.presses.watch(tab.cdp);
     tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
     // Each navigation can swap the page's renderer, and the new one starts asleep.

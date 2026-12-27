@@ -86,7 +86,7 @@ export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: numbe
         return;
     }
     // Only the label: a thinking step's detail holds the reasoning so far.
-    if (lastStep && lastStep.type === 'thinking' && lastStep.active) {
+    if (lastStep && lastStep.type === 'thinking' && lastStep.active && status !== 'warning') {
         store.updateLastAgentStep({ label: msg || 'Thinking' });
         return;
     }

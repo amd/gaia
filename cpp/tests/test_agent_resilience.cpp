@@ -178,6 +178,181 @@ TEST(AgentResilience, TransientFailureIsRetried) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
+namespace {
+constexpr const char* kExtraLine = "\n\xE2\x80\x8B";
+constexpr const char* kWatchdog = "llama-server was unresponsive and has been reset by the backend watchdog. "
+                                  "The model will be reloaded automatically on retry.";
+std::string lastSent(const bench::MockLlmServer& mock, size_t request) {
+    return json::parse(mock.receivedBodies().at(request))["messages"].back()["content"].get<std::string>();
+}
+std::string streamedError(const json& error) { return "data: " + json{{"error", error}}.dump() + "\n\n"; }
+std::string streamedDelta(const json& delta, const char* finish = nullptr) {
+    json choice = {{"index", 0}, {"delta", delta}};
+    if (finish) choice["finish_reason"] = finish;
+    return "data: " + json{{"choices", json::array({choice})}}.dump() + "\n\n";
+}
+std::string streamedAnswer(const char* text) { return streamedDelta({{"content", text}}, "stop") + "data: [DONE]\n\n"; }
+AgentConfig streamingCfgFor(bench::MockLlmServer& mock) {
+    AgentConfig cfg = cfgFor(mock);
+    mock.enableSseStreaming(true);
+    cfg.streaming = true;
+    cfg.llmRetries = 5;
+    return cfg;
+}
+}  // namespace
+
+TEST(AgentResilience, ARequestThatKilledTheEngineIsResentOnceAtAnotherLength) {
+    for (const char* said : {kWatchdog,
+                             "Backend for model 'm' crashed before streaming started and could not be reloaded",
+                             "SSE stream failed: CURL error: Failure when receiving data from the peer"}) {
+        bench::MockLlmServer mock;
+        const AgentConfig cfg = streamingCfgFor(mock);
+        mock.pushSseStream(streamedError({{"message", said}}));
+        mock.pushSseStream(streamedAnswer("Hello!"));
+        mock.pushSseStream(streamedAnswer("Again."));
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!") << said;
+        EXPECT_EQ(agent.processQuery("and now?")["result"], "Again.");
+        ASSERT_EQ(mock.requestCount(), 3);
+        EXPECT_EQ(lastSent(mock, 1), lastSent(mock, 0) + kExtraLine) << "the same request would kill it again";
+        for (const auto& m : json::parse(mock.receivedBodies()[2])["messages"]) {
+            EXPECT_EQ(m["content"].get<std::string>().find(kExtraLine), std::string::npos) << "the chat keeps what was typed";
+        }
+        for (const auto& m : agent.history()) EXPECT_EQ(m.content.find(kExtraLine), std::string::npos) << m.content;
+    }
+}
+
+TEST(AgentResilience, TheExtraLineNeverTouchesAFileName) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    mock.pushSseStream(streamedError({{"message", kWatchdog}}));
+    mock.pushSseStream(streamedAnswer("Saved."));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("save it as notes.txt");
+    const std::string typed = "save it as notes.txt";
+    const std::string sent = lastSent(mock, 1);
+    ASSERT_NE(sent.find(typed), std::string::npos) << sent;
+    EXPECT_EQ(sent.substr(sent.find(typed) + typed.size(), 1), "\n");
+}
+
+TEST(AgentResilience, AReloadThatFailsOnceStillGetsTheLongerRequest) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    mock.pushSseStream(streamedError({{"message", kWatchdog}}));
+    mock.pushSseError(R"({"error":{"message":"Failed to load model"}})", 500);
+    mock.pushSseStream(streamedAnswer("Hello!"));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!");
+    ASSERT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(lastSent(mock, 1), lastSent(mock, 0) + kExtraLine);
+    EXPECT_EQ(lastSent(mock, 2), lastSent(mock, 1)) << "the first length would kill it again";
+}
+
+TEST(AgentResilience, ABusyServerDoesNotUseUpTheResendAfterACrash) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    mock.pushSseError(R"({"error":{"message":"busy"}})", 503);
+    mock.pushSseStream(streamedError({{"message", kWatchdog}}));
+    mock.pushSseStream(streamedAnswer("Hello!"));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!");
+    ASSERT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(lastSent(mock, 1), lastSent(mock, 0));
+    EXPECT_EQ(lastSent(mock, 2), lastSent(mock, 0) + kExtraLine);
+}
+
+TEST(AgentResilience, EveryRetryAfterADroppedConnectionIsLonger) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    for (int i = 0; i < 3; ++i) mock.pushDroppedSseStream("");
+    mock.pushSseStream(streamedAnswer("Hello!"));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!");
+    ASSERT_EQ(mock.requestCount(), 4);
+    for (size_t retry = 1; retry < 4; ++retry) EXPECT_EQ(lastSent(mock, retry), lastSent(mock, 0) + kExtraLine);
+}
+
+TEST(AgentResilience, AnEngineThatDiesAgainIsNotAskedAThirdTime) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(streamedError({{"message", kWatchdog}}));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
+TEST(AgentResilience, AnEngineReportedDeadWithAnHttpErrorAlsoGetsOneResend) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 5;
+    for (int i = 0; i < 4; ++i) mock.pushResponse(json{{"error", {{"message", kWatchdog}}}}.dump(), 500);
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
+TEST(AgentResilience, OnlyADeadEngineGetsTheLongerRequest) {
+    for (const json& error : {json{{"code", 400}, {"message", "bad grammar"}},
+                              json{{"code", 500}, {"message", "ErrorOutOfDeviceMemory: out of memory"}}}) {
+        bench::MockLlmServer mock;
+        const AgentConfig cfg = streamingCfgFor(mock);
+        mock.pushSseStream(streamedError(error));
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hi");
+        EXPECT_EQ(mock.requestCount(), 1) << r.dump();
+        EXPECT_NE(r.dump().find(error["message"].get<std::string>()), std::string::npos) << r.dump();
+    }
+}
+
+TEST(AgentResilience, NothingIsResentLongerOnceTheReplyHasBegun) {
+    for (const std::string& begun : {streamedDelta({{"content", "Once"}}), streamedDelta({{"reasoning_content", "Hmm"}})}) {
+        bench::MockLlmServer mock;
+        const AgentConfig cfg = streamingCfgFor(mock);
+        mock.pushSseStream(begun + streamedError({{"message", kWatchdog}}));
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("hi")["status"], "error");
+        EXPECT_EQ(mock.requestCount(), 1);
+    }
+}
+
+TEST(AgentResilience, StopWhileWaitingToResendSendsNothingMore) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    mock.pushSseStream(streamedError({{"message", kWatchdog}}));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::thread stop([&] {
+        while (mock.requestCount() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));  // into the pause before the resend
+        agent.requestCancel();
+    });
+    const json r = agent.processQuery("hi");
+    stop.join();
+    EXPECT_EQ(r["status"], "cancelled") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentResilience, ABusyServerIsSentTheSameRequestAgain) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"overloaded"})", 503);
+    mock.pushResponse(answer("recovered"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "recovered");
+    EXPECT_EQ(json::parse(mock.receivedBodies()[1])["messages"], json::parse(mock.receivedBodies()[0])["messages"]);
+}
+
 TEST(AgentResilience, A429RetryAfterIsHonouredAndCounted) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":"slow down"})", 429, "0");
@@ -2400,15 +2575,22 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     ResilienceAgent agent(cfgFor(mock));
     agent.initForTest();
     std::vector<std::string> kinds;
-    json toolLine;
+    json toolLine, errorLine;
     agent.setStepLogger([&](const json& step) {
         kinds.push_back(step.value("kind", ""));
         if (step.value("kind", "") == "tool") toolLine = step;
+        if (step.value("kind", "") == "llm_error") errorLine = step;
     });
     json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(errorLine["failure"], "the server answered with an error (HTTP 400)") << errorLine.dump();
+    EXPECT_NE(errorLine.value("error", "").find("bad request"), std::string::npos) << errorLine.dump();
+    EXPECT_EQ(r["failure_log"],
+              "Unable to complete task due to LLM error: the server answered with an error (HTTP 400)");
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
     EXPECT_EQ(toolLine["args"], R"({"a":1,"b":2})") << "the log shows what the tool was asked";
+    EXPECT_EQ(toolLine["arg_names"], json::array({"a", "b"}));
+    EXPECT_EQ(toolLine["args_bytes"], 13);
 }
 
 TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
@@ -2484,6 +2666,7 @@ TEST(AgentResilience, AFailedShellCommandIsAFailedStepButNotAToolError) {
         EXPECT_EQ(r["tool_errors"], c.ok ? 0 : 1) << c.outcome;
         ASSERT_EQ(agent.turnToolCalls().size(), 1u) << c.outcome;
         EXPECT_TRUE(agent.turnToolCalls()[0].succeeded) << c.outcome << ": the command ran";
+        EXPECT_EQ(steps[0].value("failure", ""), agent.turnToolCalls()[0].commandFailure) << c.outcome;
         // The model reads the exit code itself; a failed command is not a broken tool to recover from.
         EXPECT_EQ(r["status"], "success") << c.outcome << ": " << r.dump();
         const auto bodies = mock.receivedBodies();
@@ -3106,6 +3289,33 @@ struct WarningsConsole : SilentConsole {
     }
 };
 
+}  // namespace
+
+TEST(AgentResilience, AReloadAfterACrashIsSaidOnceAndPlainly) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    mock.pushSseStream(streamedError({{"message", kWatchdog}}));
+    mock.pushSseStream(streamedAnswer("Hello!"));
+    ResilienceAgent agent(cfg);
+    struct ReloadConsole : WarningsConsole {
+        using WarningsConsole::WarningsConsole;
+        void printWarning(const std::string& m) override { ADD_FAILURE() << "Unmarked warning: " << m; }
+        void printKeyedWarning(const std::string& m, const std::string& key, const json& params) override {
+            EXPECT_EQ(key, "live.modelReloading");
+            EXPECT_EQ(params, json::object());
+            WarningsConsole::printWarning(m);
+        }
+    };
+    std::vector<std::string> said;
+    agent.setOutputHandler(std::make_unique<ReloadConsole>(&said));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!");
+    EXPECT_EQ(said, std::vector<std::string>{"The model stopped working and is being loaded again. The request is "
+                                             "then sent once more; this can take a few minutes."});
+}
+
+namespace {
+
 std::string addCallSse() {
     json fields = json::object();
     fields["tool_calls"] = json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
@@ -3113,6 +3323,18 @@ std::string addCallSse() {
     return sse({delta(fields, "tool_calls")});
 }
 }  // namespace
+
+TEST(AgentResilience, AClosingAnswerIsAskedOnceFromAServerThatKeepsDying) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    mock.pushSseStream(addCallSse());
+    for (int i = 0; i < 6; ++i) mock.pushSseStream(streamedError({{"message", kWatchdog}}));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("add 1 and 2");
+    EXPECT_EQ(agent.executed, std::vector<std::string>{"add"});
+    EXPECT_EQ(mock.requestCount(), 4) << "the call, the step, its resend, one closing answer";
+}
 
 TEST(AgentStreaming, AProviderRefusalOnTheClosingCallExplainsWhyTheTurnFailed) {
     const struct { int status; std::string why, kind; } cases[] = {
@@ -3138,6 +3360,24 @@ TEST(AgentStreaming, AProviderRefusalOnTheClosingCallExplainsWhyTheTurnFailed) {
         const json refusal = {{"status_code", c.status}, {"model", cfg.modelId}};
         EXPECT_EQ(r.at("provider_error"), refusal);
     }
+}
+
+TEST(AgentStreaming, ARefusedClosingCallIsNotLoggedAsMalformedCalls) {
+    json half = json::object();
+    half["tool_calls"] = json::array({{{"index", 0}, {"id", "c2"}, {"type", "function"},
+                                       {"function", {{"name", "add"}, {"arguments", R"({"a":)"}}}}});
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(addCallSse());
+    for (int i = 0; i < 3; ++i) mock.pushSseStream(sse({delta(half, "tool_calls")}));
+    mock.pushSseStream(providerRefusalEvent(404));
+    ResilienceAgent agent(cloudCfg(mock, "fireworks.gpt-oss-120b"));
+    agent.initForTest();
+    const json r = agent.processQuery("add 1 and 2");
+    ASSERT_EQ(mock.requestCount(), 5) << r.dump();
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI doesn't offer gpt-oss-120b", 0), 0u) << r.dump();
+    EXPECT_EQ(r["failure_log"], r["result"]) << r.dump();
 }
 
 TEST(AgentStreaming, AProviderDropBeforeAnyTextIsRetriedAndTheTurnFinishes) {
@@ -3380,18 +3620,17 @@ TEST(AgentStreaming, AProviderDropAfterVisibleTextIsNotRetriedWhereSomeoneSawIt)
     EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
 }
 
-TEST(AgentStreaming, ALocalModelsBrokenStreamIsNotRetried) {
-    for (const std::string& broke : {kProviderDropEvent, std::string("data: {\"error\":{\"message\":\"CURL error: Timeout was reached\"}}\n\n")}) {
-        bench::MockLlmServer mock;
-        mock.enableSseStreaming(true);
-        mock.pushSseStream(broke);
-        AgentConfig cfg = cloudCfg(mock, kModel);
-        cfg.llmRetries = 2;
-        ResilienceAgent agent(cfg);
-        agent.initForTest();
-        EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
-        EXPECT_EQ(mock.requestCount(), 1);
-    }
+// A dead engine gets one resend; a slow one is not asked again.
+TEST(AgentStreaming, ALocalModelThatTimesOutIsNotRetried) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: {\"error\":{\"message\":\"CURL error: Timeout was reached\"}}\n\n");
+    AgentConfig cfg = cloudCfg(mock, kModel);
+    cfg.llmRetries = 2;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 // The closing request (here at the step limit) waits to retry too.
@@ -4746,12 +4985,15 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             EXPECT_NE(ask.find("by the task's own definition, command or tool"), std::string::npos) << ask;
             // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
             // tests replaced; and the last build must be of what is left.
-            EXPECT_NE(ask.find("remove them unless the task asks"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("Keep tests for behavior you added or fixed"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("Remove only throwaway scripts you created"), std::string::npos) << ask;
+            EXPECT_EQ(ask.find("remove them unless the task asks"), std::string::npos) << ask;
             EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
             EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
+            EXPECT_NE(ask.find("result itself in the user's requested format"), std::string::npos)
                 << "a reply of only \"it checks out\" would replace the answer: " << ask;
+            EXPECT_NE(ask.find("Include all requested detail"), std::string::npos) << ask;
         } else {
             EXPECT_EQ(r["result"], "Done.") << "someone watching checks it themselves";
             EXPECT_EQ(bodies.size(), 2u);
@@ -4904,8 +5146,7 @@ TEST(AgentHeadlessChecks, AOneCallLookupIsNotSentBack) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
-// Two calls are work to check, even when neither changed a file.
-TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
+TEST(AgentHeadlessChecks, TwoLookupsWithoutAFileChangeAreNotSentBack) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
     mock.pushResponse(call("c2", "add", R"({"a":2})"));
@@ -4915,8 +5156,8 @@ TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
     cfg.headless = true;
     LookupAgent agent(cfg);
     agent.initForTest();
-    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
-    EXPECT_EQ(mock.requestCount(), 4);
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done.");
+    EXPECT_EQ(mock.requestCount(), 3);
 }
 
 // Reading and shell tools, in a turn known to have changed no file.
@@ -5038,6 +5279,52 @@ TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
     EXPECT_LT(took, 6.0) << "the stream ran past the 4 s limit: " << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_EQ(r["result"], "Stopped for time.") << r.dump();
+}
+
+TEST(AgentHeadlessChecks, ATruncatedReviewKeepsTheCompleteAnswerInTheResultAndHistory) {
+    for (const bool closing : {false, true}) {
+        SCOPED_TRACE(closing);
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("The value is 3."));
+        if (closing) {
+            for (int i = 2; i <= 6; ++i) {
+                mock.pushResponse(call("c" + std::to_string(i), "add", json{{"a", i}}.dump()));
+            }
+        }
+        auto cut = json::parse(answerReply("The value is par"));
+        cut["choices"][0]["finish_reason"] = "length";
+        mock.pushResponse(cut.dump());
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 7;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto result = agent.processQuery("fix it");
+        EXPECT_EQ(result["result"], "The value is 3.") << result.dump();
+        EXPECT_EQ(result["status"], "success") << result.dump();
+        EXPECT_EQ(mock.requestCount(), closing ? 8 : 3);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().role, MessageRole::ASSISTANT);
+        EXPECT_EQ(history.back().content, "The value is 3.");
+    }
+}
+
+TEST(AgentHeadlessChecks, ATruncatedFirstAnswerCannotBecomeACompleteAnswer) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    auto cut = json::parse(answerReply("The value is par"));
+    cut["choices"][0]["finish_reason"] = "length";
+    mock.pushResponse(cut.dump());
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("fix it");
+    EXPECT_EQ(result["status"], "incomplete") << result.dump();
+    EXPECT_FALSE(result["caveats_only"].get<bool>());
+    EXPECT_EQ(mock.requestCount(), 2);
 }
 
 // The check before finishing ran out of steps: the answer it checked stands, and the turn is a
@@ -6307,6 +6594,19 @@ TEST(AgentResilience, MalformedCallsWithNothingFoundStillGiveUp) {
     EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
         << r.dump();
     EXPECT_EQ(mock.receivedBodies().size(), 3u);
+}
+
+TEST(AgentResilience, TheLogsReasonForMalformedCallsLeavesOutTheirArguments) {
+    bench::MockLlmServer mock;
+    mock.pushResponses(call("c1", "add", R"({"a":"zebra-quokka)"), 3);
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r["result"].get<std::string>().find("zebra-quokka"), std::string::npos) << r.dump();
+    EXPECT_EQ(r["failure_log"],
+              "Unable to complete task: the model sent malformed tool arguments three times in a row");
 }
 
 TEST(AgentResilience, AFailedClosingAnswerKeepsTheMalformedReport) {

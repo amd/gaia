@@ -9,7 +9,7 @@ import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
 import { drawMarkdown } from './render/drawMarkdown';
 import { flushSync } from 'react-dom';
-import { REMOTE_IMAGE_CLASS, SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, rehypeRemoteImageLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { REMOTE_IMAGE_CLASS, SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, rehypeRemoteImageLinks, rehypeWritingCursor, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { getApiBase } from '../utils/apiBase';
 import { AttachmentLink } from './AttachmentLink';
 import remarkGfm from 'remark-gfm';
@@ -30,6 +30,7 @@ import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
 import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
+import { hasConnectCard } from '../utils/connectAccountCard.core';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
@@ -773,6 +774,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     )}
                     {message.role === 'assistant'
                         && !isStreaming
+                        && !hasConnectCard({ cards: message.cards ?? cards })
                         && isAuthRequiredMessage(cleanedContent) && (
                         <EmailConnectCta content={cleanedContent} />
                     )}
@@ -1362,15 +1364,15 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
     }, [skills, file, keepIndent]);
     // A streaming reply changes every frame and a skill map is per-chat, so neither is kept.
     // Upload links carry the API base, which moves when the desktop app restarts the backend on a new port.
-    const cacheKey = isStreaming || skills ? null : `${getApiBase()}\n${file ? 'f' : '-'}${keepIndent ? 'k' : '-'}${markdown}`;
+    const cacheKey = isStreaming || showCursor || skills ? null : `${getApiBase()}\n${file ? 'f' : '-'}${keepIndent ? 'k' : '-'}${markdown}`;
     const tree = useMemo(() => parseMarkdown({
         remarkPlugins,
         disallowedElements: DISALLOWED,
-        rehypePlugins: REHYPE_PLUGINS,
+        rehypePlugins: showCursor ? [...REHYPE_PLUGINS, rehypeWritingCursor] : REHYPE_PLUGINS,
         urlTransform: safeUrlTransform,
         components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
         children: markdown,
-    }, cacheKey), [remarkPlugins, skills, markdown, cacheKey]);
+    }, cacheKey), [remarkPlugins, skills, markdown, cacheKey, showCursor]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 
@@ -1381,7 +1383,8 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
         <WrittenFilesContext.Provider value={writtenFiles}>
         <div className="md-content">
             {tree}
-            {showCursor && <span className="cursor" />}
+            {/* drawMarkdown shows unparseable text in a plain pre without running plugins. */}
+            {showCursor && tree.type === 'pre' && <span className="cursor" />}
         </div>
         </WrittenFilesContext.Provider>
         </CitationChatContext.Provider>

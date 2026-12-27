@@ -7,26 +7,40 @@ import type { Translate } from '../i18n/translator';
 import { placeInLine } from './chatAlerts.core';
 
 let toolActions: Map<string, MessageKey> | null = null;
+let toolActionKeys: MessageKey[] | null = null;
 
-/** The backend's own words for a tool where they differ from the UI's ("Searching the web" for "Searching web"). */
-export const TOOL_ACTION_ALIASES: Record<string, MessageKey> = {
-    'Searching the web': 'tool.search_web.active',
-};
+// Two tools may share their English words and have distinct translations.
+function allToolActionKeys(): MessageKey[] {
+    return toolActionKeys ??= (Object.keys(enMessages) as MessageKey[]).filter((key) =>
+        /^tool\..+\.active$/.test(key) && !enMessages[key].includes('{'));
+}
+
+/** A narration can name several tools. Without a tool ID the first matching label wins. */
+export const TOOL_ACTION_ALIASES = new Map<MessageKey, string>([
+    ['tool.search_web.active', 'Searching the web'],
+    ['tool.web_search.active', 'Searching the web'],
+    ['tool.query_documents.active', 'Searching your documents'],
+    ['tool.search_indexed_chunks.active', 'Searching your documents'],
+]);
 
 function toolActionMap(): Map<string, MessageKey> {
     if (!toolActions) {
-        toolActions = new Map(Object.entries(TOOL_ACTION_ALIASES));
-        for (const [key, english] of Object.entries(enMessages)) {
-            if (/^tool\..+\.active$/.test(key) && !english.includes('{') && !toolActions.has(english)) {
-                toolActions.set(english, key as MessageKey);
-            }
+        toolActions = new Map();
+        for (const [key, english] of TOOL_ACTION_ALIASES) {
+            if (!toolActions.has(english)) toolActions.set(english, key);
+        }
+        for (const key of allToolActionKeys()) {
+            const english = enMessages[key];
+            if (!toolActions.has(english)) toolActions.set(english, key);
         }
     }
     return toolActions;
 }
 
 /** The tool label a backend narration opens with ("Writing file"), from its English. */
-function toolAction(text: string): MessageKey | undefined {
+function toolAction(text: string, tool?: string): MessageKey | undefined {
+    const key = `tool.${tool}.active` as MessageKey;
+    if (tool && TOOL_ACTION_ALIASES.get(key) === text) return key;
     return toolActionMap().get(text);
 }
 
@@ -35,7 +49,7 @@ export function splitToolAction(t: Translate, line: string): [string, string] | 
     const m = /^(.+?): (.+)$/s.exec(line);
     if (!m) return null;
     const action = stripIsolates(m[1]);
-    for (const key of toolActionMap().values()) {
+    for (const key of allToolActionKeys()) {
         // A finished row opens with the past tense ("Deleted from memory").
         const done = key.replace(/\.active$/, '.done') as MessageKey;
         if (stripIsolates(t(key)) === action || (done in enMessages && stripIsolates(t(done)) === action)) {
@@ -56,11 +70,11 @@ function narrationParam(narration: string): Param {
 }
 
 /** A tool row's narration in the chosen language, its detail kept once and as sent. */
-export function localizeNarration(t: Translate, narration: string): string {
-    const whole = toolAction(narration);
+export function localizeNarration(t: Translate, narration: string, tool?: string): string {
+    const whole = toolAction(narration, tool);
     if (whole) return t(whole);
     const m = /^(.+?): (.+)$/s.exec(narration);
-    const key = m ? toolAction(m[1]) : undefined;
+    const key = m ? toolAction(m[1], tool) : undefined;
     return m && key ? t.bare('live.toolAction', { action: t(key), detail: m[2] }) : narration;
 }
 
@@ -157,6 +171,8 @@ const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Reconnecting to the model server…': 'live.reconnectingServer',
     'Waiting for GAIA to start this answer…': 'live.waitingStart',
     'The model server stopped. GAIA is restarting it…': 'live.serverRestarting',
+    'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.':
+        'live.modelReloading',
     'Starting the model server…': 'live.serverStarting',
 };
 
@@ -216,6 +232,11 @@ export function localizeLiveStatus(t: Translate, label: string): string {
     // A model id has no spaces, so "Downloading the embedding model …" is not one of these.
     m = /^Loading (\S+) into memory$/.exec(label);
     if (m) return t('live.loadingModel', { model: m[1] });
+    // `waitToSearch` in cpp/src/web_tools.cpp.
+    m = /^DuckDuckGo is limiting searches\. Trying again in (\d+) s\.$/.exec(label);
+    if (m) return t('live.searchLimited', { seconds: m[1] });
+    m = /^DuckDuckGo refuses quick searches\. Searching in (\d+) s\.$/.exec(label);
+    if (m) return t('live.searchSpaced', { seconds: m[1] });
     m = /^Reading page (\d+) of (\d+)…$/.exec(label);
     if (m) return t('live.readingPage', { page: m[1], total: m[2] });
     // `_queued_status_event` in _chat_helpers.py.

@@ -38,6 +38,8 @@ import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
 import type { AwaitingUser, Session } from '../types';
 import type { MessageKey } from '../i18n/registry';
+import { StatusEyes } from './StatusEyes';
+import { isIndexing } from '../utils/documentLibrary.core';
 import { getT, useT } from '../i18n/useT';
 import { CHAT_ICONS, type ChatHue, type ChatIconName } from '../utils/chatIcons';
 import type { SessionSearchResult } from '../types/api.gen';
@@ -749,12 +751,14 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     const pane = useSidebarWidth(collapse);
     const resizable = !phone && !isCollapsed;
 
+    const readingDocs = useChatStore((s) => s.documents.some((d) => isIndexing(d.indexing_status)));
+
     const nav = [
         { key: 'memory', hue: 'violet', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
         { key: 'usage', hue: 'teal', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
         { key: 'schedules', hue: 'sky', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
         { key: 'connectors', hue: 'moss', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
-        { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, on: showDocuments, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
+        { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, atWork: readingDocs ? t('docs.indexingLabel') : undefined, on: showDocuments, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
         { key: 'skills', hue: 'rose', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
 
@@ -816,18 +820,21 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                     <SquarePen size={18} className="duo" data-hue="accent" aria-hidden="true" />
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
                 </button>
-                {nav.map(({ key, hue, label, icon: Icon, on, onClick }) => (
+                {nav.map(({ key, hue, label, icon: Icon, atWork, on, onClick }) => (
                     <button
                         key={key}
                         type="button"
                         className={`sb-nav-item${on ? ' is-active' : ''}`}
                         onClick={onClick}
                         aria-current={on ? 'page' : undefined}
-                        aria-label={label}
-                        title={isCollapsed ? label : undefined}
+                        aria-label={atWork ? t.hint(label, atWork) : label}
+                        title={atWork ? t.hint(label, atWork) : isCollapsed ? label : undefined}
                     >
-                        <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />
-                        {!isCollapsed && <span>{label}</span>}
+                        {atWork && isCollapsed
+                            ? <StatusEyes act="read" />
+                            : <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />}
+                        {!isCollapsed && <span className="sb-nav-label">{label}</span>}
+                        {atWork && !isCollapsed && <StatusEyes act="read" />}
                     </button>
                 ))}
             </div>
