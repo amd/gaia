@@ -7294,6 +7294,35 @@ TEST_F(GaiacppSidecar, CallToolOnAFolderUsingToolTakesTheWorkingFolder) {
     EXPECT_GT(waited, 5.0) << "call_tool ran a folder-using tool without taking the working folder";
 }
 
+TEST_F(GaiacppSidecar, ARemoteModelServerDoesNotOfferLocalPreparation) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--base-url", "http://192.0.2.1:8787/v1"}));
+    for (const char* path : {"/version", "/v1/gaia/version"}) {
+        const auto reply = client().Get(path);
+        ASSERT_TRUE(reply && reply->status == 200);
+        const auto caps = json::parse(reply->body).at("capabilities");
+        EXPECT_FALSE(caps.contains("document_preparation_v1"));
+        EXPECT_FALSE(caps.contains("document_preparation_host"));
+    }
+}
+
+TEST_F(GaiacppSidecar, PreparationAdvertisementFollowsLocalServerStateWithoutStartingIt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+    const auto check = [&](bool eligible) {
+        const auto reply = client().Get("/v1/gaia/version");
+        ASSERT_TRUE(reply && reply->status == 200);
+        const auto caps = json::parse(reply->body).at("capabilities");
+        EXPECT_EQ(caps.contains("document_preparation_v1"), eligible);
+        EXPECT_EQ(caps.contains("document_preparation_host"), eligible);
+    };
+    check(false);
+    writeGaiaServer(mock().port(), "fixture-key");
+    check(true);
+    std::ofstream(root_ / "home" / "config.json") << R"({"lemonade_mode":"external"})";
+    check(false);
+    EXPECT_EQ(mock().modelsRequestCount(), 0);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
 TEST_F(GaiacppSidecar, EmptyStagingDirectoryWithoutAChatDatabaseDoesNotBlockOrdinaryAttachments) {
     fs::create_directories(root_ / "home" / "document-preparations");
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -7335,6 +7364,20 @@ protected:
                                       {"GAIA_SKILL_AUTOLOAD", std::string("0")}};
         for (const auto& [name, value] : overrides) env[name] = value;
         ASSERT_NO_FATAL_FAILURE(startSidecar(env, "", args));
+        const auto reply = client().Get("/v1/gaia/version");
+        ASSERT_TRUE(reply && reply->status == 200);
+        const auto capabilities = json::parse(reply->body).at("capabilities");
+        if (std::find(args.begin(), args.end(), "--no-documents") != args.end()) {
+            EXPECT_FALSE(capabilities.contains("document_preparation_v1"));
+            EXPECT_FALSE(capabilities.contains("document_preparation_host"));
+            return;
+        }
+        ASSERT_TRUE(capabilities.at("document_preparation_v1").get<bool>());
+        const auto host = capabilities.at("document_preparation_host").get<std::string>();
+        ASSERT_EQ(host.size(), 32u);
+        lease.replace(0, host.size(), host);
+        reference["lease"] = lease;
+        db->run("UPDATE copies SET lease = ?", lease);
     }
 
     json post(const std::string& action, int expected = 200) {
@@ -7374,9 +7417,24 @@ protected:
     fs::path file, copy;
     std::unique_ptr<gaia::Database> db;
     const std::string endpoint = "/v1/gaia/document-preparations/";
-    const std::string lease = std::string(64, 'a');
-    const json reference = {{"document_id", "document"}, {"revision", 17}, {"lease", lease}};
+    std::string lease = std::string(64, 'a');
+    json reference = {{"document_id", "document"}, {"revision", 17}, {"lease", lease}};
 };
+
+TEST_F(GaiacppPreparedDocument, RestartCannotClaimAnotherHostsPendingGrantEvenThroughAChat) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    lease[0] = lease[0] == 'a' ? 'b' : 'a';
+    reference["lease"] = lease;
+    db->run("UPDATE copies SET lease = ?", lease);
+    for (const auto* action : {"prepare", "status", "cancel"}) post(action, 404);
+    Turn stale(port_, turn("after-restart"));
+    ASSERT_TRUE(stale.waitDone()) << stale.describe();
+    ASSERT_TRUE(stale.events().back().value("failed", false)) << stale.describe();
+    EXPECT_NE(stale.events().back().value("answer", "").find("reindex"), std::string::npos) << stale.describe();
+    EXPECT_EQ(mock().modelsRequestCount(), 0);
+    EXPECT_EQ(mock().requestCount(), 0);
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
 
 TEST_F(GaiacppPreparedDocument, OnlyTheAuthenticatedExactGrantCanStartWorkAndACancelMayArriveFirst) {
     ASSERT_NO_FATAL_FAILURE(launch());
@@ -7399,7 +7457,7 @@ TEST_F(GaiacppPreparedDocument, OnlyTheAuthenticatedExactGrantCanStartWorkAndACa
     ASSERT_TRUE(oversized);
     EXPECT_EQ(oversized->status, 413);
     const json stale = {{"document_id", "wrong"}, {"revision", 18},
-                                          {"lease", std::string(64, 'b')}};
+                                          {"lease", lease.substr(0, 32) + std::string(32, 'b')}};
     for (const auto& [key, value] : stale.items()) {
         json wrong = reference;
         wrong[key] = value;
@@ -7645,6 +7703,8 @@ TEST_F(GaiacppPreparedDocument, RewritingAStateFileKeepsTheJobButChangingItsKeyE
     Turn second(port_, turn("after-rotation"));
     ASSERT_TRUE(second.waitDone()) << second.describe();
     EXPECT_TRUE(second.events().back().value("failed", false)) << second.describe();
+    EXPECT_NE(second.events().back().value("answer", "").find("reindex"), std::string::npos) << second.describe();
+    EXPECT_EQ(second.events().back().value("answer", "").find("add it again"), std::string::npos) << second.describe();
     EXPECT_EQ(post("prepare").at("state"), "expired");
     EXPECT_EQ(mock().embeddingRequests().size(), 1u);
     EXPECT_EQ(mock().requestCount(), 1);

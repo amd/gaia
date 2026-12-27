@@ -14,13 +14,14 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, FastAPI, Query
 from fastapi.responses import StreamingResponse
 from gaiapy import _api_models as models
 from gaiapy import caller_auth
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 AGENT_ID = "gaia"
 ARTIFACT_PATH = Path(__file__).resolve().parents[1] / "openapi.gaia.json"
@@ -99,7 +100,15 @@ class QueryFollowUpResponse(models.QueryFollowUpResponse):
 
 class Capabilities(models._Strict):
     # New capabilities may be advertised independently of the contract version.
-    model_config = {"extra": "allow"}
+    model_config = {
+        "extra": "allow",
+        "json_schema_extra": {
+            "dependentRequired": {
+                "document_preparation_v1": ["document_preparation_host"],
+                "document_preparation_host": ["document_preparation_v1"],
+            }
+        },
+    }
     one_shot_fields: List[str]
     vision_model: bool
     reasoning_effort: bool
@@ -110,6 +119,45 @@ class Capabilities(models._Strict):
     ]
     turns_complete: bool
     end_session: bool
+    document_preparation_v1: Literal[True] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description="This sidecar can prepare a desktop library upload for attached chats.",
+    )
+    document_preparation_host: (
+        Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | SkipJsonSchema[None]
+    ) = Field(
+        default_factory=lambda: None,
+        description="Identifies this process. A different value invalidates existing preparation leases.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_preparation_host(cls, data):
+        # Older hosts omit both keys. Never coerce 1 to a capability flag.
+        if (
+            isinstance(data, dict)
+            and (
+                "document_preparation_v1" in data or "document_preparation_host" in data
+            )
+            and (
+                data.get("document_preparation_v1") is not True
+                or not isinstance(data.get("document_preparation_host"), str)
+            )
+        ):
+            raise ValueError(
+                "Document preparation requires the host marker and capability together"
+            )
+        return data
+
+    @model_serializer(mode="wrap")
+    def _omit_unadvertised_controls(self, handler):
+        # An older or restricted sidecar omits these keys entirely. Other
+        # controls such as workspace_commands_ask can legitimately be null.
+        result = handler(self)
+        if self.document_preparation_v1 is None:
+            result.pop("document_preparation_v1", None)
+            result.pop("document_preparation_host", None)
+        return result
 
 
 class HarnessSettings(models._Strict):

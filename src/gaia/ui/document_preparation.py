@@ -183,6 +183,8 @@ class UploadSnapshot:
     lease: str
     original: Path
     info: os.stat_result
+    digest: str
+    reindex: bool = field(default=False, init=False)
     _can_publish: bool = field(default=False, init=False)
 
     def reserve_task(self, conn: sqlite3.Connection, doc_id: str) -> None:
@@ -204,6 +206,16 @@ class UploadSnapshot:
         ).fetchone()
         self._can_publish = row is not None and row["document_id"] == doc_id
         return row is not None
+
+    def begin_reindex(self, conn: sqlite3.Connection, doc_id: str) -> None:
+        """The file may have changed. Commit its new hash only with a successful read."""
+        if not conn.execute(
+            """UPDATE native_document_copies SET pending_id = ?, document_id = ?
+               WHERE revision = ? AND lease = ? AND expires_at IS NULL""",
+            (doc_id, doc_id, self.revision, self.lease),
+        ).rowcount:
+            raise UploadChanged("The document changed while being read. Retry it.")
+        self.reindex = True
 
     def bind(self, conn: sqlite3.Connection, doc_id: str, status: str) -> None:
         if status == "indexing":
@@ -246,7 +258,11 @@ class DocumentPreparations:
         self,
         transaction: Callable[[], ContextManager[sqlite3.Connection]],
         ready: Callable[[PreparationGrant], None],
+        host: str = "",
     ):
+        if host and not re.fullmatch("[0-9a-f]{32}", host):
+            raise ValueError("Invalid preparation host.")
+        self._host = host
         self._transaction = transaction
         self._ready = ready
         self._issuer = secrets.token_hex(16)
@@ -254,6 +270,7 @@ class DocumentPreparations:
         self._initialized = False
         self._closed = False
         self.enabled = True
+        self.cleanup_pending = False
 
     def _private_directory(self) -> bool:
         info = self._root.lstat()
@@ -263,6 +280,41 @@ class DocumentPreparations:
             and self._root.resolve(strict=True) == self._root
             and (os.name == "nt" or not info.st_mode & 0o077)
         )
+
+    @staticmethod
+    def _at_capacity(conn: sqlite3.Connection, size: int) -> bool:
+        # An expiry notice without a file no longer consumes a staging slot.
+        count, used = conn.execute(
+            """SELECT COUNT(*), COALESCE(SUM(CASE WHEN snapshot IS NOT NULL
+               THEN file_size END), 0) FROM native_document_copies
+               WHERE expires_at IS NULL OR expires_at > 0 OR snapshot IS NOT NULL"""
+        ).fetchone()
+        return count >= _MAX_COPIES or used + size > _MAX_BYTES
+
+    def reindex_blocked(self, doc_id: str, *, copy_size: int | None = None) -> bool:
+        """Protect a live grant or a pending read while the queue is full.
+
+        Omit copy_size when the dispatcher already denied a slot. A document
+        without a grant keeps its ordinary Python reindex in either case.
+        """
+        if copy_size is not None and copy_size > _MAX_BYTES:
+            return False
+        with self._transaction() as conn:
+            # A fresh process can see a full library on its first upload.
+            return (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'view' AND name = 'native_document_grants_v1'"
+                ).fetchone()
+                is not None
+                and (copy_size is None or self._at_capacity(conn, copy_size))
+                and conn.execute(
+                    """SELECT 1 FROM native_document_grants_v1 WHERE document_id = ?
+                       UNION ALL SELECT 1 FROM native_document_copies
+                       WHERE pending_id = ? AND expires_at IS NULL""",
+                    (doc_id, doc_id),
+                ).fetchone()
+                is not None
+            )
 
     def stage(
         self, fd: int, path: Path, info: os.stat_result, digest: str
@@ -298,7 +350,11 @@ class DocumentPreparations:
         except OSError:
             logger.warning("Private document preparation storage is unavailable.")
             return None
-        lease = secrets.token_hex(32)
+        # The relay can reconnect after a restart. Bind a fresh private
+        # nonce to the negotiated process, including for early chat joins.
+        lease = (
+            self._host + secrets.token_hex(16) if self._host else secrets.token_hex(32)
+        )
         copy = self._root / (secrets.token_hex(16) + path.suffix)
         with ExitStack() as rollback:
             with self._transaction() as conn:
@@ -306,11 +362,7 @@ class DocumentPreparations:
                     for statement in _SCHEMA:
                         conn.execute(statement)
                 self._reap(conn)
-                count, used = conn.execute(
-                    """SELECT COUNT(*), COALESCE(SUM(CASE WHEN snapshot IS NOT NULL
-                       THEN file_size END), 0) FROM native_document_copies"""
-                ).fetchone()
-                if count >= _MAX_COPIES or used + info.st_size > _MAX_BYTES:
+                if self._at_capacity(conn, info.st_size):
                     return None
                 flags = (
                     os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
@@ -343,7 +395,7 @@ class DocumentPreparations:
                 ).lastrowid
             rollback.pop_all()
         self._initialized = True
-        upload = UploadSnapshot(self, copy, revision, lease, path, info)
+        upload = UploadSnapshot(self, copy, revision, lease, path, info, digest)
         try:
             try:
                 copy_upload(fd, out, info.st_size, digest)
@@ -367,7 +419,7 @@ class DocumentPreparations:
             ).fetchone()
             if not row:
                 conn.execute(
-                    """UPDATE native_document_copies SET expires_at = 0
+                    """UPDATE native_document_copies SET expires_at = 0, document_id = NULL
                        WHERE revision = ? AND lease = ? AND issuer = ?""",
                     (revision, lease, self._issuer),
                 )
@@ -396,9 +448,17 @@ class DocumentPreparations:
         with self._transaction() as conn:
             conn.execute(
                 """UPDATE native_document_copies SET source_closed = 1,
-                       expires_at = CASE WHEN ? THEN 0 ELSE expires_at END
+                       expires_at = CASE WHEN ? THEN 0 ELSE expires_at END,
+                       document_id = CASE WHEN ? THEN NULL ELSE document_id END
                    WHERE revision = ? AND lease = ? AND issuer = ? AND document_id = ?""",
-                (cancel, grant.revision, grant.lease, self._issuer, grant.document_id),
+                (
+                    cancel,
+                    cancel,
+                    grant.revision,
+                    grant.lease,
+                    self._issuer,
+                    grant.document_id,
+                ),
             )
             self._reap(conn)
 
@@ -427,6 +487,7 @@ class DocumentPreparations:
                 self._reap(conn)
 
     def _reap(self, conn: sqlite3.Connection) -> None:
+        self.cleanup_pending = False
         for row in conn.execute(
             """SELECT *, expires_at <= CAST(strftime('%s','now') AS INTEGER) AS expired
                FROM native_document_copies"""
@@ -435,10 +496,16 @@ class DocumentPreparations:
             expired = row["expires_at"] is not None and (
                 row["expired"] or not row["document_id"]
             )
-            if expired or owner_is_gone(row["owner"]):
+            abandoned = owner_is_gone(row["owner"])
+            if expired or abandoned:
+                # Any issuer may reclaim the file first. Keep only the expired
+                # job's association until its live owner observes the timeout.
+                # Replacement, Stop, deletion and owner death all clear it.
                 conn.execute(
-                    "UPDATE native_document_copies SET expires_at = 0 WHERE revision = ?",
-                    (revision,),
+                    """UPDATE native_document_copies SET expires_at = 0,
+                           document_id = CASE WHEN ? THEN NULL ELSE document_id END
+                       WHERE revision = ?""",
+                    (abandoned, revision),
                 )
             elif not row["source_closed"] or not row["snapshot"]:
                 continue
@@ -447,15 +514,15 @@ class DocumentPreparations:
                     self._remove(row["snapshot"], row["snapshot_id"])
                 except OSError:
                     # Keep charging it against the limits and retry on the next pass.
+                    self.cleanup_pending = True
                     logger.warning("Could not retire a document preparation copy yet.")
                     continue
             conn.execute(
                 "UPDATE native_document_copies SET snapshot = NULL WHERE revision = ?",
                 (revision,),
             )
-        conn.execute(
-            "DELETE FROM native_document_copies WHERE expires_at = 0 AND snapshot IS NULL"
-        )
+        conn.execute("""DELETE FROM native_document_copies WHERE expires_at = 0
+               AND snapshot IS NULL AND document_id IS NULL""")
 
     def _remove(self, name: str, identity: str) -> None:
         """Never enumerate or delete by user path. Keep live reader pins intact."""

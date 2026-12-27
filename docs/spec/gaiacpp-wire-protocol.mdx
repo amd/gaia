@@ -253,11 +253,22 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET /v1/gaia/skills` | Installed skills |
 | `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. Posting counts as using the chat: of the 256 idle chats kept, the ones with events waiting are forgotten last. See §5.7 of the flagship contract |
 
-**Library preparation.** These private sidecar routes are available for native
-integration testing. The sidecar does not advertise them to app clients yet.
+**Library preparation.** The supported desktop role advertises
+`capabilities.document_preparation_v1` and a new 32-character lowercase
+hexadecimal `capabilities.document_preparation_host` each time the process
+starts. A configured local model endpoint or running managed server is required.
+Discovery reads local settings and runtime state without calling a model host.
+This marker identifies the reader. It grants no access. The private
+desktop backend can attach to an already running, authenticated native GAIA
+agent with Document search on. The desktop does not activate this integration
+until progress and cancellation are available there.
+
 Send a JSON object of at most 1,024 bytes containing exactly `document_id`,
 a positive integer `revision` and the opaque `lease` from an active desktop upload.
-Keep the lease inside the backend. It never belongs in a URL, chat or tool call.
+The app forms the lease from the host marker followed by 32 fresh random
+hexadecimal characters. A different host cannot claim it even through a
+foreground chat. Keep the lease inside the backend. It never belongs in a
+URL, chat or tool call.
 The sidecar obtains the approved file and its checked copy from the local library.
 
 - `prepare` starts or joins the exact upload. It returns 202 while the source
@@ -272,10 +283,18 @@ The sidecar obtains the approved file and its checked copy from the local librar
   `stage` names the current operation. When measurable, `done` and `total`
   count units in that stage. Release the app copy only after confirming
   closure for this lease and host. A timeout or 404 does not confirm closure.
+  After an uncertain submission, poll `status` for that reference. A receipt
+  from another revision cannot release the copy. A withdrawn or expired
+  grant goes through the library's cleanup once the reader releases its pin.
 - Expect 403 for an unsupported policy, 404 for an unknown reference, 409
   when a running local server is required, 413 or 422 for an invalid request,
   429 at capacity and 503 when verification cannot finish. A change of
   provider expires the previous jobs. Retire the old lease before retrying.
+
+The current lease lasts five minutes from Python indexing completion, including
+pauses. A terminal failure remains visible until that lease expires or the
+user withdraws or retries the exact revision. An explicit retry stages a
+fresh copy and issues a new lease. Never replay a timed-out submission.
 
 An interactive desktop chat can join through its existing `documents` list.
 The current session must be attached to the same revision and the registered

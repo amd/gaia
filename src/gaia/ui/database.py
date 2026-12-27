@@ -896,13 +896,15 @@ class ChatDatabase:
                 agent_id == "gaia"
                 and harness == "gaiacpp"
                 and capabilities.get("document_preparation_v1") is True
-                and self._shared_document_db()
+                and self.shares_document_library()
             ):
                 self.document_preparations = DocumentPreparations(
-                    self._document_write, ready
+                    self._document_write,
+                    ready,
+                    capabilities.get("document_preparation_host", ""),
                 )
 
-    def _shared_document_db(self) -> bool:
+    def shares_document_library(self) -> bool:
         """Only the fixed database in the same local runtime profile as the sidecar."""
         path = Path(self._db_path)
         try:
@@ -916,6 +918,30 @@ class ChatDatabase:
         except OSError:
             logger.warning("Could not verify this library for native preparation.")
             return False
+
+    def current_preparation(self, grant: PreparationGrant) -> bool:
+        """A fresh, read-only check. Never hold this lock across a sidecar call."""
+        with self._lock:
+            return (
+                self._conn.execute(
+                    """SELECT 1 FROM native_document_grants_v1
+                   WHERE document_id = ? AND revision = ? AND lease = ?""",
+                    (grant.document_id, grant.revision, grant.lease),
+                ).fetchone()
+                is not None
+            )
+
+    def take_preparation_timeout(self, grant: PreparationGrant) -> bool:
+        """Acknowledge one deadline, even if another upload already swept the file."""
+        with self._document_write() as conn:
+            return bool(
+                conn.execute(
+                    """UPDATE native_document_copies SET document_id = NULL, expires_at = 0
+                       WHERE document_id = ? AND revision = ? AND lease = ?
+                         AND expires_at <= CAST(strftime('%s','now') AS INTEGER)""",
+                    (grant.document_id, grant.revision, grant.lease),
+                ).rowcount
+            )
 
     @contextmanager
     def _document_write(self):
@@ -2807,6 +2833,38 @@ class ChatDatabase:
 
     # ── Document Status ────────────────────────────────────────────
 
+    def begin_document_reindex(
+        self,
+        doc_id: str,
+        previous_hash: str,
+        snapshot: UploadSnapshot,
+        expected: PreparationGrant | None = None,
+    ) -> bool:
+        """Replace the old grant and claim this attempt in a single transaction."""
+        with self._document_write() as conn:
+            if expected and (
+                expected.document_id != doc_id or not self.current_preparation(expected)
+            ):
+                return False
+            updated = conn.execute(
+                """UPDATE documents SET indexing_status = 'indexing',
+                       indexing_owner = ?, chunk_count = 0, last_error = NULL,
+                       error_kind = NULL, last_accessed_at = ?
+                   WHERE id = ? AND filepath = ? AND file_hash = ?
+                     AND indexing_status NOT IN ('indexing', 'pending')""",
+                (
+                    current_owner(),
+                    self._now(),
+                    doc_id,
+                    str(snapshot.original),
+                    previous_hash,
+                ),
+            )
+            if not updated.rowcount:
+                return False
+            snapshot.begin_reindex(conn, doc_id)
+            return True
+
     def update_document_status(
         self,
         doc_id: str,
@@ -2850,6 +2908,23 @@ class ChatDatabase:
             # Successful indexing always clears any prior error message.
             # For other statuses, only write last_error when explicitly passed.
             if status == "complete":
+                if snapshot and snapshot.reindex:
+                    parts.extend(
+                        (
+                            "file_hash = ?",
+                            "file_size = ?",
+                            "file_mtime = ?",
+                            "indexed_at = ?",
+                        )
+                    )
+                    params.extend(
+                        (
+                            snapshot.digest,
+                            snapshot.info.st_size,
+                            snapshot.info.st_mtime,
+                            self._now(),
+                        )
+                    )
                 parts.append("last_error = ?")
                 params.append(None)
                 parts.append("error_kind = ?")

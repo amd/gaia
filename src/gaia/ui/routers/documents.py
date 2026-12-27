@@ -20,10 +20,11 @@ import sys
 import tempfile
 import unicodedata
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Tuple
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
@@ -38,6 +39,8 @@ from .._chat_helpers import (
 from ..database import ChatDatabase, is_waiting_hash
 from ..dependencies import get_db, get_index_jobs, get_indexing_tasks, get_upload_locks
 from ..document_preparation import (
+    DocumentPreparations,
+    PreparationGrant,
     UploadChanged,
     UploadSnapshot,
     copy_upload,
@@ -55,7 +58,7 @@ from ..models import (
     SkippedReason,
     WireModel,
 )
-from ..security import refuse_on_device_listener
+from ..security import from_local_pc, refuse_on_device_listener
 from ..session_environment import path_error_reason
 from ..utils import (
     ALLOWED_EXTENSIONS,
@@ -379,6 +382,17 @@ async def list_documents(db: ChatDatabase = Depends(get_db)):
     )
 
 
+async def _preparation_owner(
+    db: ChatDatabase, caller: Request | None
+) -> DocumentPreparations | None:
+    if caller is None:
+        return db.document_preparations
+    if not from_local_pc(caller):
+        return None
+    dispatch = getattr(caller.app.state, "document_dispatch", None)
+    return await dispatch.for_upload(db) if dispatch else None
+
+
 @router.post(
     "/api/documents/upload-path",
     response_model=DocumentResponse,
@@ -392,6 +406,7 @@ async def upload_by_path(
     db: ChatDatabase = Depends(get_db),
     indexing_tasks: dict = Depends(get_indexing_tasks),
     upload_locks: dict = Depends(get_upload_locks),
+    caller: Request = None,
 ):
     """Index a document by file path (for Electron/local use).
 
@@ -427,6 +442,7 @@ async def upload_by_path(
     lock = upload_locks.setdefault(str(resolved), asyncio.Lock())
 
     async with lock:
+        owner = await _preparation_owner(db, caller)
         # Atomic open with O_NOFOLLOW + fstat validation (no TOCTOU window)
         with safe_open_document(request.filepath) as (fd, file_stat, safe_filepath):
             file_size = file_stat.st_size
@@ -436,7 +452,6 @@ async def upload_by_path(
             if existing:
                 return doc_to_response(existing)
             # One process-controlled file, even if two readers need it.
-            owner = db.document_preparations
             try:
                 snapshot = (
                     owner.stage(fd, safe_filepath, file_stat, file_hash)
@@ -758,6 +773,7 @@ async def cancel_indexing(
 async def reindex_document(
     doc_id: str,
     db: ChatDatabase = Depends(get_db),
+    caller: Request = None,
 ):
     """Re-run the RAG indexing pipeline for a document.
 
@@ -778,6 +794,12 @@ async def reindex_document(
         )
     if not _is_server_owned(filepath):
         _refuse_secret(Path(filepath))
+        if not is_waiting_hash(doc.get("file_hash")):
+            owner = await _preparation_owner(db, caller)
+            if owner:
+                updated = await _prepare_reindex(db, doc, owner, caller)
+                if updated is not None:
+                    return updated
 
     db.update_document_status(doc_id, "indexing", last_error=None)
 
@@ -847,6 +869,125 @@ async def reindex_document(
     if updated is None:
         raise HTTPException(
             status_code=404, detail="Document was deleted during reindex"
+        )
+    return doc_to_response(updated)
+
+
+async def retry_preparation(
+    db: ChatDatabase, caller: Request, doc_id: str, revision: int
+):
+    """Private desktop Retry. A stale card cannot retarget a newer preparation."""
+    refuse_documents_when_off()
+    owner = await _preparation_owner(db, caller)
+    if owner:
+        target = caller.app.state.document_dispatch.retry_target(doc_id, revision)
+        doc = db.get_document(doc_id)
+        if target and doc and not _is_server_owned(doc["filepath"]):
+            _refuse_secret(Path(doc["filepath"]))
+            updated = await _prepare_reindex(db, doc, owner, caller, target)
+            if updated is not None:
+                return updated
+    raise HTTPException(
+        status_code=409,
+        detail="Cannot retry this preparation. Refresh Documents and reindex the file.",
+    )
+
+
+async def _prepare_reindex(
+    db: ChatDatabase,
+    doc: dict,
+    owner: DocumentPreparations,
+    caller: Request | None,
+    expected: PreparationGrant | None = None,
+):
+    dispatch = caller.app.state.document_dispatch if caller else None
+    slot = dispatch.reserve_reindex(doc["id"]) if dispatch else nullcontext(True)
+    with slot as available:
+        if not available:
+            if expected or owner.reindex_blocked(doc["id"]):
+                raise _preparation_busy()
+            return None
+        with safe_open_document(doc["filepath"]) as (fd, info, path):
+            try:
+                snapshot = owner.stage(fd, path, info, compute_file_hash_from_fd(fd))
+            except UploadChanged as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not snapshot:
+            if owner.reindex_blocked(doc["id"], copy_size=info.st_size):
+                raise _preparation_busy()
+            return None
+        try:
+            return await _reindex_snapshot(db, doc, snapshot, expected)
+        finally:
+            snapshot.finished()
+
+
+def _preparation_busy() -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail="Document preparation is full. Wait a few minutes and try again.",
+    )
+
+
+async def _reindex_snapshot(
+    db: ChatDatabase,
+    doc: dict,
+    snapshot: UploadSnapshot,
+    expected: PreparationGrant | None,
+):
+    """Read one checked copy and publish only if this attempt still owns the row."""
+    from gaia.rag.sdk import name_file_for_user
+
+    doc_id = doc["id"]
+    name = doc.get("filename") or snapshot.original.name
+    if not db.begin_document_reindex(doc_id, doc["file_hash"], snapshot, expected):
+        raise HTTPException(
+            status_code=409,
+            detail="The document changed. Refresh Documents and try again.",
+        )
+    try:
+        count = await _server_mod()._index_document(
+            snapshot.path, display_name=name, progress_key=doc_id, private_copy=True
+        )
+        if not count:
+            raise ValueError(_NO_TEXT)
+        settled = db.update_document_status(
+            doc_id, "complete", chunk_count=count, snapshot=snapshot
+        )
+    except asyncio.CancelledError:
+        db.update_document_status(doc_id, "cancelled", snapshot=snapshot)
+        raise
+    except Exception as exc:
+        reason = name_file_for_user(_failure_text(exc), str(snapshot.path), name)
+        kind = _failure_kind(exc)
+        duplicate = isinstance(
+            exc, sqlite3.IntegrityError
+        ) and "documents.file_hash" in str(exc)
+        if duplicate:
+            reason = "This file matches another document already in the library."
+        db.update_document_status(
+            doc_id, "failed", last_error=reason, error_kind=kind, snapshot=snapshot
+        )
+        logger.error("Reindex failed for %s: %s", name, reason)
+        if kind == "embedder_missing":
+            raise HTTPException(
+                status_code=409, detail={"status": kind, "message": reason}
+            ) from None
+        if duplicate:
+            raise HTTPException(status_code=409, detail=reason) from None
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not reindex {name}. Check Documents for details.",
+        ) from None
+    updated = db.get_document(doc_id)
+    if updated is None:
+        raise HTTPException(
+            status_code=404, detail="Document was deleted during reindex"
+        )
+    if not settled:
+        raise HTTPException(
+            status_code=409,
+            detail="The document changed. Refresh Documents and try again.",
         )
     return doc_to_response(updated)
 

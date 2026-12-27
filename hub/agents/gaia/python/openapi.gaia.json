@@ -95,9 +95,29 @@
       },
       "Capabilities": {
         "additionalProperties": true,
+        "dependentRequired": {
+          "document_preparation_host": [
+            "document_preparation_v1"
+          ],
+          "document_preparation_v1": [
+            "document_preparation_host"
+          ]
+        },
         "properties": {
           "ctx_size": {
             "title": "Ctx Size",
+            "type": "boolean"
+          },
+          "document_preparation_host": {
+            "description": "Identifies this process. A different value invalidates existing preparation leases.",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Document Preparation Host",
+            "type": "string"
+          },
+          "document_preparation_v1": {
+            "const": true,
+            "description": "This sidecar can prepare a desktop library upload for attached chats.",
+            "title": "Document Preparation V1",
             "type": "boolean"
           },
           "end_session": {

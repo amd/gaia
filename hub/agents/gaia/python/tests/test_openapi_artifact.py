@@ -119,6 +119,21 @@ def test_preparation_routes_name_all_actions_and_keep_the_lease_private(spec):
         assert schema["properties"]["revision"]["maximum"] == 2**63 - 1
 
 
+def test_preparation_capabilities_are_optional_and_advertised_together(spec):
+    capabilities = spec["components"]["schemas"]["Capabilities"]
+    flag = "document_preparation_v1"
+    instance = "document_preparation_host"
+    assert not {flag, instance}.intersection(capabilities["required"])
+    assert capabilities["dependentRequired"] == {flag: [instance], instance: [flag]}
+    properties = capabilities["properties"]
+    assert properties[instance]["type"] == "string"
+    assert properties[instance]["pattern"] == "^[0-9a-f]{32}$"
+    assert properties[flag]["type"] == "boolean"
+    assert properties[flag]["const"] is True
+    for name in (flag, instance):
+        assert "default" not in properties[name]
+
+
 def test_native_action_groups_expand_only_literal_choices():
     source = (
         'server_.Post(R"(/v1/gaia/jobs/(start|pause|stop))", handler);\n'
@@ -290,6 +305,28 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
             **fields,
         )
         assert model.model_validate(body).model_dump() == body
+        prepared = dict(
+            capabilities,
+            document_preparation_v1=True,
+            document_preparation_host="0a" * 16,
+        )
+        enabled = dict(body, capabilities=prepared)
+        assert model.model_validate(enabled).model_dump() == enabled
+        for pair in (
+            {"document_preparation_v1": True},
+            {"document_preparation_host": "0a" * 16},
+            {"document_preparation_v1": 1, "document_preparation_host": "0a" * 16},
+            {"document_preparation_v1": True, "document_preparation_host": None},
+            {"document_preparation_v1": None, "document_preparation_host": None},
+        ):
+            with pytest.raises(ValueError, match="host marker"):
+                model.model_validate(
+                    dict(body, capabilities=dict(capabilities, **pair))
+                )
+        with pytest.raises(ValueError, match="document_preparation_host"):
+            model.model_validate(
+                dict(body, capabilities=dict(prepared, document_preparation_host="aa"))
+            )
         content = spec["paths"][path]["get"]["responses"]["200"]["content"]
         assert content["application/json"]["schema"]["$ref"].endswith(
             "/" + model.__name__

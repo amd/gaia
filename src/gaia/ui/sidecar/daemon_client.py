@@ -143,12 +143,13 @@ def running_program(agent_id: str) -> Optional[str]:
     return entry.get("program") if entry is not None else None
 
 
-def _list_agents(inst: DaemonInstance):
+def _list_agents(inst: DaemonInstance, *, timeout=_STOP_TIMEOUT):
     try:
         r = requests.get(
             f"{inst.base_url}/daemon/v1/agents",
             headers={"Authorization": f"Bearer {inst.token}"},
-            timeout=_STOP_TIMEOUT,
+            timeout=timeout,
+            allow_redirects=False,
             proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
@@ -165,24 +166,29 @@ def _list_agents(inst: DaemonInstance):
     return r
 
 
-def running_handle(agent_id: str) -> Optional[SidecarHandle]:
+def running_handle(
+    agent_id: str, *, program: str | None = None, timeout: float | None = None
+) -> Optional[SidecarHandle]:
     """A handle routed through the daemon's relay if it lists *agent_id* running.
 
     For work that only matters to a sidecar already up (ending one of its
     sessions). It never starts, stops or restarts anything: no ``ensure``, which
     would start a stopped agent or restart one on the wrong Lemonade under
     other chats' turns. The relay answers 503 if the agent exits meanwhile.
+    When requested, check the program in the same list entry as the PID.
+    Optional background work can use a short deadline without a second probe.
     Blocking.
     """
     try:
-        inst = attach()
+        inst = attach(timeout=timeout, patient=False) if timeout else attach()
     except DaemonError as e:
         raise _wrap_daemon_error(e) from e
     if inst is None:
         return None
     _check_agents_floor(inst)
-    entry = _running_entry(_list_agents(inst), agent_id, inst.base_url)
-    if entry is None:
+    listing = _list_agents(inst, timeout=timeout) if timeout else _list_agents(inst)
+    entry = _running_entry(listing, agent_id, inst.base_url)
+    if entry is None or (program is not None and entry.get("program") != program):
         return None
     # The daemon token, not the sidecar's: the relay swaps in the sidecar bearer.
     return SidecarHandle(

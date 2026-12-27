@@ -16,12 +16,22 @@ using Owner = detail::DocumentOwner;
 using State = detail::DocumentCoordinator::State;
 namespace library = detail::library_document;
 using Selection = std::map<std::string, library::Row>;
+inline constexpr auto retry = " In Documents, reindex the file or remove it from this chat, then send your question again.";
+
+inline std::string retryLibrary() { return std::string("Cannot verify this library document.") + retry; }
 
 // Only the default desktop role has a known background policy. A library
 // grant is independent of any one chat's workspace or approval cards.
 inline bool supported(const SidecarOptions& options) {
     return !options.noDocuments && options.allowedTools.empty() && options.disallowedTools.empty() &&
            options.skillSet.empty() && options.skillManifest.empty() && !paths::isSet("GAIA_ALLOWED_PATHS");
+}
+
+// The relay can reconnect to a different process at the same URL. The
+// non-secret prefix identifies the intended reader even if a turn arrives
+// before prepare. Library authorization still requires the entire grant.
+inline bool forHost(const Owner::Reference& ref, const std::string& host) {
+    return ref.lease.compare(0, host.size(), host) == 0;
 }
 
 // An in-place edit can restore size and mtime. A changed metadata stamp
@@ -66,7 +76,7 @@ inline json progress(const Owner::Status& status) {
 
 // One short-lived reader for this turn's selection, no open transaction.
 // Do not open the library for clients that have never opted into uploads.
-inline Selection select(const std::string& session, const std::vector<std::string>& paths) {
+inline Selection select(const std::string& session, const std::vector<std::string>& paths, const std::string& host) {
     Selection selected;
     if (paths.empty()) return selected;
     const auto root = std::filesystem::u8path(gaia::paths::gaiaHome());
@@ -83,7 +93,10 @@ inline Selection select(const std::string& session, const std::vector<std::strin
     auto reader = std::make_shared<library::Reader>();
     for (const auto& path : paths) {
         if (CommandCancelScope::requested()) throw std::runtime_error("Document preparation cancelled.");
-        if (auto row = library::read(nullptr, session, path, reader)) selected.emplace(path, std::move(*row));
+        if (auto row = library::read(nullptr, session, path, reader)) {
+            library::require(forHost(row->ref, host));
+            selected.emplace(path, std::move(*row));
+        }
     }
     return selected;
 }

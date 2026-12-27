@@ -1055,13 +1055,31 @@ private:
         o.documentsOff = opts_.noDocuments;
     }
 
+    // The default port is a guess. Only an explicit local endpoint or a
+    // running managed server can opt in, without a network probe or startup.
+    static bool localDocumentServer(const ModelServer& server) {
+        return server.origin.source != ServerSource::Default && server.origin.source != ServerSource::GaiaStopped &&
+               isLoopbackUrl(server.baseUrl);
+    }
+
+    bool advertisesPreparation() const {
+        if (!sidecar_documents::supported(opts_)) return false;
+        try {
+            return localDocumentServer(modelServer());
+        } catch (const std::exception&) {
+            // A broken server configuration must not break the daemon's
+            // version handshake. The regular setup request diagnoses it.
+            return false;
+        }
+    }
+
     // No model request on a status check or timer. Settings may have
     // changed while a turn waited, even if the model name did not.
     bool documentServerCurrent(uint64_t id, const AgentConfig* agent = nullptr,
                                const detail::DocumentProvider* candidate = nullptr) {
         if ((!id && !candidate) || stopLearning_) return false;
         const auto latest = modelServer();
-        if (!isLoopbackUrl(latest.baseUrl) || latest.origin.source == ServerSource::GaiaStopped) return false;
+        if (!localDocumentServer(latest)) return false;
         AgentConfig cfg;
         latest.configure(cfg, opts_.ctxSize);
         GaiaAgent::Options options;
@@ -1112,6 +1130,7 @@ private:
         if (req.body.size() > 1024) return sendDetail(res, 413, "Document request too large.");
         const auto ref = docs::request(req.body);
         if (!ref) return sendDetail(res, 422, "Expected a document ID, revision and lease.");
+        if (!docs::forHost(*ref, documentHost_)) return sendDetail(res, 404, "No matching document preparation.");
         const std::string action = req.matches[1];
         try {
             auto status = preparations_.poll(*ref, action == "cancel");
@@ -1125,7 +1144,7 @@ private:
                     return sendJson(res, 200, docs::progress({ref->revision, {docs::State::Expired, ""}, true}));
                 }
                 auto server = modelServer();  // Background work never starts a stopped server.
-                if (!isLoopbackUrl(server.baseUrl) || server.origin.source == ServerSource::GaiaStopped)
+                if (!localDocumentServer(server))
                     return sendDetail(res, 409, "Document preparation requires a running local server.");
                 LemonadeClient probe(server.baseUrl);
                 probe.setApiKey(server.apiKey);
@@ -2169,10 +2188,17 @@ private:
         }
     }
 
-    static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
-                                         {"reasoning_effort", true}, {"ctx_size", true},
-                                         {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
-                                         {"document_status", true}, {"turns_complete", true}, {"end_session", true}}; }
+    json capabilities() const {
+        json result = {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
+                       {"reasoning_effort", true}, {"ctx_size", true},
+                       {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
+                       {"document_status", true}, {"turns_complete", true}, {"end_session", true}};
+        if (advertisesPreparation()) {
+            result["document_preparation_v1"] = true;
+            result["document_preparation_host"] = documentHost_;
+        }
+        return result;
+    }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -2686,9 +2712,9 @@ private:
                     !s->memoryPrivate->load() && sidecar_documents::supported(opts_) && !documents.empty()) {
                     const CommandCancelScope stopSelection([run] { return run->cancelled.load(); });
                     try {
-                        selected = sidecar_documents::select(s->id, documents);
+                        selected = sidecar_documents::select(s->id, documents, documentHost_);
                     } catch (const std::exception&) {
-                        throw UnreadableAttachment(detail::library_document::unavailable);
+                        throw UnreadableAttachment(sidecar_documents::retryLibrary());
                     }
                 }
                 // An omitted list inherits the prior selection. Without its
@@ -2733,7 +2759,7 @@ private:
                     try {
                         documentGeneration = bindDocuments(server);
                     } catch (const std::exception&) {
-                        throw UnreadableAttachment(detail::library_document::unavailable);
+                        throw UnreadableAttachment(sidecar_documents::retryLibrary());
                     }
                 }
                 // Hold folderMu_ only for setup that reads or changes fs::current_path
@@ -3317,7 +3343,7 @@ private:
             } catch (const std::exception&) {
                 if (auto* docs = s.agent->documents()) docs->removeFile(file);
                 s.indexed.erase(file);
-                throw UnreadableAttachment(library::unavailable);
+                throw UnreadableAttachment(sidecar_documents::retryLibrary());
             }
         }
     }
@@ -3476,6 +3502,8 @@ private:
                 r["failed"][0].is_object()) {
                 err = r["failed"][0].value("error", "");
             }
+            if (managed != selected.end() && err == detail::library_document::unavailable)
+                err = "Cannot verify this library document.";
             if (err.empty()) err = "Could not index " + name + ".";
             std::string missingProgram;
             if (r.contains("failed") && r["failed"].is_array()) {
@@ -3512,7 +3540,7 @@ private:
             failed.push_back({{"document", name}, {"file", d}, {"error", err}});
             // A selected upload failed its reader or admission checks. Never
             // have the model retry it as an ordinary file on this turn.
-            if (managed != selected.end() && unreadable.empty()) unreadable = err;
+            if (managed != selected.end() && unreadable.empty()) unreadable = err + sidecar_documents::retry;
         }
         if (indexed.empty() && failed.empty()) return "";
         noteDocuments();
@@ -3763,6 +3791,7 @@ private:
     }
 
     SidecarOptions opts_;
+    const std::string documentHost_ = randomHex(32);  // public instance marker, never a bearer
     sidecar_documents::Owner preparations_{
         [](const std::string& file) { return Workspace({file}).checkPath(file); },
         {}, sidecar_documents::Owner::Lifetime::AppLease};
