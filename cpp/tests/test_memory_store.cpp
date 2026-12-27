@@ -455,6 +455,7 @@ TEST(MemoryStoreTest, AnUnknownOrProfileCategoryIsSavedAsAFact) {
         "remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}, {"sensitive", true}});
     ASSERT_EQ(hidden["status"], "success") << hidden.dump();
     EXPECT_EQ(hidden.dump().find("therapist"), std::string::npos) << hidden.dump();
+    EXPECT_EQ(toolResultPreview("remember", hidden), "Saved a private memory");
     const json repeated = reg.executeTool(
         "remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}});
     ASSERT_EQ(repeated["status"], "success") << repeated.dump();
@@ -876,6 +877,36 @@ TEST(MemoryStoreTest, Tools) {
     json bad = reg.executeTool("remember", json{{"fact", "token: ghp_aaaaaaaaaaaaaaaaaaaaaaaa"}});
     EXPECT_EQ(bad["status"], "skipped");
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
+}
+
+// The stored entry's private flag decides what a result may quote, not one call's arguments.
+TEST(MemoryStoreTest, APrivateMemoryStaysUnquotedWhenALaterCallDoesNotSayItIsPrivate) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string id = m.remember("Seeing a therapist on Tuesdays", "fact", "", "", true);
+
+    const json again =
+        reg.executeTool("remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}});
+    ASSERT_EQ(again["status"], "success") << again.dump();
+    ASSERT_EQ(again["id"], id) << "the same words are the same entry";
+    EXPECT_EQ(again.dump().find("therapist"), std::string::npos) << again.dump();
+    EXPECT_EQ(toolResultPreview("remember", again), "Saved a private memory");
+
+    const json changed = reg.executeTool("update_memory", json{{"id", id}, {"fact", "Seeing a therapist on Fridays"}});
+    ASSERT_EQ(changed["status"], "success") << changed.dump();
+    EXPECT_EQ(changed.dump().find("therapist"), std::string::npos) << changed.dump();
+    EXPECT_EQ(toolResultPreview("update_memory", changed), "Updated a private memory");
+
+    const json open = reg.executeTool("remember", json{{"fact", "Prefers window seats on trains"}});
+    EXPECT_FALSE(open.contains("sensitive")) << open.dump();
+    EXPECT_EQ(toolResultPreview("remember", open), "Saved to memory");
+    const json moved =
+        reg.executeTool("update_memory", json{{"id", open["id"]}, {"fact", "Prefers aisle seats on trains"}});
+    EXPECT_EQ(toolResultPreview("update_memory", moved), "Updated the memory");
+    EXPECT_EQ(toolResultPreview("update_memory", json{{"status", "success"}, {"message", "Changed: a -> b"}}),
+              "Changed: a -> b");
 }
 
 // forget says which memory went, so the Agent UI can name it; a private one's text never leaves the store.

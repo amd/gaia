@@ -2294,6 +2294,13 @@ bool askedToKeepPrivate(const std::string& userText) {
     return std::regex_search(userText, pattern);
 }
 
+bool holdsCredential(const std::string& text) {
+    return !MemoryStore::refusalFor(text).empty() || redactCredentials(text) != text;
+}
+
+// Whether a tool result may quote a memory. The stored entry decides, never one call's arguments.
+bool mayQuote(const MemoryEntry& entry) { return !entry.sensitive && !holdsCredential(entry.content); }
+
 }  // namespace
 
 void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText,
@@ -2395,11 +2402,12 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                                                   sensitive, a.value("due_at", ""), asksToChangeMemory(request),
                                                   &replaced);
             json result = {{"status", "success"}, {"id", id}};
+            // Saving a private memory's words again keeps it private, whatever this call said.
+            const auto saved = entryById(id);
+            const bool quote = saved && mayQuote(*saved);
+            if (!quote) result["sensitive"] = true;
             if (!labelNote.empty()) {
-                // A repeated fact keeps its original privacy even when the caller omits the flag.
-                const auto stored = entryById(id);
-                const bool hidden = sensitive || !stored || stored->sensitive;
-                result["message"] = "Saved. " + labelNote + (hidden ? "" : " Remembered: " + firstChars(fact, 80));
+                result["message"] = "Saved. " + labelNote + (quote ? " Remembered: " + firstChars(fact, 80) : "");
                 result["ignored"] = {{"category", ignoredLabel}};
             }
             if (!replaced.empty()) {
@@ -2408,7 +2416,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                 for (const auto& e : replaced) {
                     json item = {{"id", e.id}};
                     // A private entry's text stays out of the result and its logs.
-                    if (e.sensitive || !refusalFor(e.content).empty()) item["sensitive"] = true;
+                    if (!mayQuote(e)) item["sensitive"] = true;
                     else {
                         item["content"] = e.content;
                         named += (named.empty() ? "" : "; ") + firstChars(e.content, 80);
@@ -2456,7 +2464,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         for (const auto& e : this->recall(query, category, limit, showSensitive, countAsUse)) {
             json item = entryJson(e);
             // A credential saved before the write check existed is withheld whole.
-            if (!refusalFor(e.content).empty()) item["content"] = kCredentialWithheld;
+            if (holdsCredential(e.content)) item["content"] = kCredentialWithheld;
             items.push_back(std::move(item));
         }
         json found = {{"status", "success"}, {"memories", items}, {"count", items.size()}};
@@ -2501,6 +2509,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             if (!this->update(id, fact)) {
                 return {{"status", "error"}, {"error", "No memory with id " + id}};
             }
+            const auto changed = entryById(id);
+            if (!changed || !mayQuote(*changed)) return {{"status", "success"}, {"sensitive", true}};
             return {{"status", "success"}};
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
@@ -2520,11 +2530,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             const auto gone = this->forget(a.value("id", ""));
             if (!gone) return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
             // The Agent UI names what went; a private or credential-like memory's text stays out of the result and its logs.
-            const std::string& text = gone->content;
-            if (gone->sensitive || !refusalFor(text).empty() || redactCredentials(text) != text) {
-                return {{"status", "success"}, {"sensitive", true}};
-            }
-            return {{"status", "success"}, {"erased", text}};
+            if (!mayQuote(*gone)) return {{"status", "success"}, {"sensitive", true}};
+            return {{"status", "success"}, {"erased", gone->content}};
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }

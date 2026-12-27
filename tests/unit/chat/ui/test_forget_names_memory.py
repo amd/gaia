@@ -8,9 +8,11 @@ what was removed. A sensitive memory's text is never sent, only that it was one.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from gaia.ui.event_narration import forget_result_narration
+from gaia.ui.event_narration import memory_result_narration
 from gaia.ui.sidecar import relay
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
 from gaia.ui.sse_handler import SSEOutputHandler
@@ -118,9 +120,59 @@ def test_the_python_agents_forget_result_names_it_too(data, narration):
 
 
 def test_only_forget_results_are_renamed():
-    assert forget_result_narration("remember", {"erased": "x"}) is None
-    assert forget_result_narration("forget", "Deleted") is None
-    assert forget_result_narration("forget", {"erased": "  "}) is None
+    assert memory_result_narration("remember", {"erased": "x"}) is None
+    assert memory_result_narration("forget", "Deleted") is None
+    assert memory_result_narration("forget", {"erased": "  "}) is None
+
+
+# The words a person reads for each write to a private memory.
+PRIVATE_LINES = {
+    "remember": "Saved a private memory",
+    "update_memory": "Updated a private memory",
+    "forget": "Forgot a private memory",
+}
+
+
+@pytest.mark.parametrize("tool, line", PRIVATE_LINES.items())
+@pytest.mark.parametrize("relayed", [True, False], ids=["gaiacpp", "gaiapy"])
+def test_the_stored_flag_hides_a_memory_the_call_did_not_call_private(
+    tool, line, relayed
+):
+    """The call showed its text before anyone knew; the result takes it off."""
+    text = "Seeing a therapist on Tuesdays"
+    args = {"id": GAIACPP_ID} if tool == "forget" else {"fact": text}
+    data = {"status": "success", "sensitive": True, "message": f"Remembered: {text}"}
+    handler = SSEOutputHandler()
+    if relayed:
+        call = {"type": "tool_call", "tool": tool, "args": args}
+        done = {"type": "tool_result", "tool": tool, "data": data, "preview": text}
+        for event in (call, done):
+            relay._dispatch_one(handler, event, GAIA_PROFILE)
+    else:
+        handler.print_tool_usage(tool)
+        handler.pretty_print_json(args, title="Arguments")
+        handler.pretty_print_json(data, title="Result")
+    result = next(e for e in _drain(handler) if e["type"] == "tool_result")
+    assert result["summary"] == line
+    assert "therapist" not in str(result)
+    if tool != "forget":
+        assert "[private]" in result["detail"] and ":" not in result["narration"]
+
+
+def test_the_agent_ui_translates_the_same_sentences():
+    """It finds them by their English text, so the two must match."""
+    root = Path(__file__).resolve().parents[4]
+    english = root / "src/gaia/apps/webui/src/i18n/locales/en.ts"
+    text = english.read_text(encoding="utf-8")
+    for tool, line in PRIVATE_LINES.items():
+        assert f"'tool.{tool}.resultPrivate': '{line}'" in text
+
+
+def test_an_ordinary_memory_result_is_left_alone():
+    _, result = _relayed_forget(
+        {"status": "success", "erased": "Likes sencha"}, preview="Forgot: Likes sencha"
+    )
+    assert "Likes sencha" in result["summary"] and "detail" not in result
 
 
 @pytest.mark.asyncio
