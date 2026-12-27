@@ -1,0 +1,52 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""One disposable profile per native repair, test or preview process."""
+
+from __future__ import annotations
+
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from gaia.env import child_env
+
+# In particular, never inherit key stores, account tokens, proxies, a custom
+# model URL, Git configuration overrides, PYTHONPATH or an existing GAIA home.
+_OS = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE"}
+
+
+@contextmanager
+def isolated_profile(*, cloud_model=False):
+    """Keep runtime state outside both the source tree and the user's profile.
+
+    This limits inherited configuration. Executing candidate code still
+    requires the person's permission and is not an OS sandbox.
+    """
+    with tempfile.TemporaryDirectory(prefix="gaia-dev-") as tmp:
+        home = Path(tmp)
+        if not cloud_model:
+            (home / "policy.json").write_text(
+                '{"network_policy":"local_ai_only"}', encoding="utf-8"
+            )
+        env = {k: v for k, v in child_env().items() if k.upper() in _OS}
+        env.update(
+            HOME=tmp,
+            USERPROFILE=tmp,
+            LOCALAPPDATA=tmp,
+            APPDATA=tmp,
+            XDG_CONFIG_HOME=tmp,
+            XDG_CACHE_HOME=tmp,
+            TEMP=tmp,
+            TMP=tmp,
+            TMPDIR=tmp,
+            GAIA_HOME=str(home / "gaia"),
+            GAIA_NO_DOTENV="1",
+            GAIA_DEVELOPER_MODE="0",
+            GAIA_POLICY_FILE=str(home / "policy.json"),
+            PYTHONUTF8="1",
+            PYTHONDONTWRITEBYTECODE="1",
+            PYTHONNOUSERSITE="1",
+            PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+            GIT_TERMINAL_PROMPT="0",
+        )
+        yield env

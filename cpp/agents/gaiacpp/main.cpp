@@ -55,6 +55,7 @@
 #include "bash_tools.h"
 #include "delegation.h"
 #include "embedded_skills.h"
+#include "engineering_tools.h"
 #include "gaia/shell_audit.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
@@ -155,6 +156,7 @@ struct Cli {
     bool continueLast = false;                       // --continue
     std::string jsonSchema;                          // --json-schema FILE|JSON
     bool noSessionPersistence = false;               // --no-session-persistence
+    bool repairWorktree = false;
     std::string outputFormat = "text";
     bool quiet = false;  // -p --quiet: no step trace on stderr, only the record/answer
     std::string model;
@@ -693,6 +695,7 @@ Cli parseArgs(int argc, char** argv) {
             cli.resumeGiven = true;
         } else if (a == "--continue") cli.continueLast = true;
         else if (a == "--no-session-persistence") cli.noSessionPersistence = true;
+        else if (a == "--repair-worktree") cli.repairWorktree = true;
         else if (a == "--json-schema") cli.jsonSchema = need(i, a);
         else if (a == "--output-format") cli.outputFormat = need(i, a);
         else if (a == "--quiet") cli.quiet = true;
@@ -808,6 +811,26 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--trace") cli.trace = true;
         else if (a == "--debug") cli.debug = true;
         else usageError("unknown argument '" + a + "'");
+    }
+    if (cli.repairWorktree) {
+        std::error_code ec;
+        if (gaia::getEnvVar("GAIA_DEVELOPER_MODE") != "1" || cli.mode != Cli::Mode::Print ||
+            cli.provider != "fireworks" || !gaia::developerModel("fireworks." + cli.model) ||
+            !cli.baseUrl.empty() || cli.useClaude || cli.fullAccess || cli.skipPermissions ||
+            !cli.allowDirs.empty() || cli.resumeGiven || cli.continueLast || !cli.mcpConfig.empty() ||
+            !cli.allowedTools.empty() || !cli.configFile.empty() || !cli.promptFile.empty() ||
+            cli.appendSystemPrompt || !cli.appendSystemPromptFile.empty() || !cli.jsonSchema.empty() ||
+            !cli.apiKeyEnv.empty() || cli.apiKeyHeader ||
+            !fs::is_regular_file(fs::symlink_status(".git", ec))) {
+            usageError("A repair worker requires Developer mode and an isolated DeepSeek run on Fireworks.");
+        }
+        applyBare(cli);
+        cli.acceptEdits = true;
+        cli.noSessionPersistence = true;
+        cli.noWeb = true;
+        cli.noMedia = true;
+        cli.maxHelpers = 0;
+        cli.allowedTools = {"file_search", "file_read", "file_edit", "file_write", "list_files"};
     }
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
@@ -1143,6 +1166,7 @@ void applySettingsFileSwitches(Cli& cli) {
 // The settings file as a JSON object, or null when there is none; `file` receives its path.
 // A "skillManifest" in it is read from the file's own folder.
 gaia::json readSettingsFile(const Cli& cli, fs::path& file) {
+    if (cli.repairWorktree) return nullptr;
     file = cli.configFile.empty() ? defaultConfigPath() : fs::path(cli.configFile);
     std::error_code ec;
     if (file.empty() || (cli.configFile.empty() && !fs::exists(file, ec))) return nullptr;
@@ -2402,6 +2426,10 @@ int runPrint(const Cli& cli) {
 
     const Settings settings = buildSettings(cli);
     // The flag beats the settings file. Passed on as written, as the prompt is.
+    if (cli.repairWorktree && (settings.cfg.baseUrl != kFireworksUrl ||
+                               !gaia::developerModel("fireworks." + settings.cfg.modelId))) {
+        usageError("A repair worker can only contact the selected Fireworks model.");
+    }
     std::string appendSystemPrompt = settings.appendSystemPrompt;
     if (cli.appendSystemPrompt) {
         appendSystemPrompt = *cli.appendSystemPrompt;
@@ -2437,6 +2465,8 @@ int runPrint(const Cli& cli) {
     }
     const bool approved = !cli.denyGated && (cli.skipPermissions || !cli.acceptEdits);
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    options.repairWorktree = cli.repairWorktree;
+    if (options.repairWorktree) options.scratchDir = false;
     options.operatorApproved = approved;
     options.searchPatience = gaia::SearchPatience::kDefault;  // nobody is there to ask again
     // Nothing narrowed the folders (--allow-dir, GAIA_ALLOWED_PATHS), so the run has full access.
@@ -2472,7 +2502,7 @@ int runPrint(const Cli& cli) {
     agent.setUnattendedRemedy(cli.denyGated ? "This run denies gated tools (--deny-gated)."
                                            : "Run gaiacpp again without --accept-edits to allow it.");
     if (cli.preApproveTools && !approved && !cli.denyGated) agent.setPreApproval([] { return true; });
-    {
+    if (!cli.repairWorktree) {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
         try { connectMcpServers(agent, settings, cli.noWeb); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);

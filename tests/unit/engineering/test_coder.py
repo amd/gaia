@@ -3,6 +3,7 @@
 """`gaia engineering fix`: a worktree from the running commit, and one coder run in it."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,6 +26,13 @@ def _git(repo: Path, *args: str) -> str:
 @pytest.fixture(autouse=True)
 def _private_config(monkeypatch, tmp_path):
     monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+    monkeypatch.setenv("GAIA_PRIVATE_TOKEN", "private-value")
+    monkeypatch.setenv("GH_TOKEN", "private-value")
+    monkeypatch.setenv("GAIA_BASE_URL", "private-value")
+    monkeypatch.setattr(coder, "find_gaiacpp", lambda: Path("/bin/gaiacpp"))
+    monkeypatch.setattr(coder.preflight, "fireworks_key", lambda: "fireworks-test")
 
 
 @pytest.fixture
@@ -67,7 +75,15 @@ class FakeCoder:
         (worktree / "test_app.py").write_text("def test_value(): pass\n")
         stdout = self.stdout
         if stdout is None:
-            stdout = json.dumps({"type": "result", "result": "Fixed VALUE."})
+            stdout = json.dumps(
+                {
+                    "type": "result",
+                    "result": "Fixed VALUE.",
+                    "model": coder.NATIVE_MODEL,
+                    "status": "success",
+                    "is_error": False,
+                }
+            )
         return subprocess.CompletedProcess(argv, self.returncode, stdout, "")
 
 
@@ -81,10 +97,10 @@ def test_the_fix_runs_in_its_own_worktree_at_the_running_commit(repo, tmp_path):
     )
     worktree = Path(result.worktree)
     assert worktree.parent == (tmp_path / "fixes").resolve()
-    assert worktree.name.startswith("the-value-is-wrong-it-should-")
+    assert re.fullmatch("[0-9a-f]{32}", worktree.name)
     assert result.base_commit == _git(repo, "rev-parse", "HEAD")
     assert _git(worktree, "symbolic-ref", "--short", "HEAD") == result.branch
-    assert result.branch.startswith("gaia/fix-the-value-is-wrong")
+    assert result.branch == "gaia/fix-" + worktree.name
     assert result.changed_files == ["app.py", "test_app.py"]
     assert result.answer == "Fixed VALUE."
     # The checkout the user runs from is untouched.
@@ -101,17 +117,23 @@ def test_gaia_is_asked_headless_on_deepseek_inside_the_worktree(repo, tmp_path):
     ((argv, kwargs),) = run.calls
     assert kwargs["cwd"] == result.worktree
     flags = argv[argv.index("-p") :]
-    assert flags[0] == "-p" and "The value is wrong." in flags[1]
-    assert result.worktree in flags[1]
-    assert flags[2:4] == ["--harness", "gaiacpp"]
-    assert flags[4:6] == ["--model", DEEPSEEK]
+    assert flags[:4] == ["-p", "--repair-worktree", "--provider", "fireworks"]
+    assert flags[4:6] == [
+        "--model",
+        "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+    ]
     assert flags[6:8] == ["--output-format", "json"]
-    # Full access, as the eval measured it: guarded, it cannot run the tests.
-    assert "--full-access" in flags
+    assert "The value is wrong." in kwargs["input"]
+    assert result.worktree not in kwargs["input"]
+    assert "The value" not in str(argv)
+    assert "--full-access" not in flags
+    assert flags[flags.index("--effort") + 1] == "low"
     assert flags[flags.index("--time-limit") + 1] == "1800"
-    # Never a hand-off of its own.
-    assert kwargs["env"]["GAIA_DEVELOPER_MODE"] == "0"
-    assert kwargs["timeout"] == 1860
+    assert kwargs["env"]["GAIA_DEVELOPER_MODE"] == "1"
+    assert kwargs["env"]["FIREWORKS_API_KEY"] == "fireworks-test"
+    assert not Path(kwargs["env"]["HOME"]).exists()
+    assert "private-value" not in kwargs["env"].values()
+    assert kwargs["timeout"] == 1815
     assert (result.coder, result.model) == ("gaia", DEEPSEEK)
 
 
@@ -205,7 +227,7 @@ def test_a_failed_coder_is_reported_as_failed(repo, tmp_path):
         "x is wrong", repo=repo, worktrees_dir=tmp_path / "f", runner=run
     )
     assert result.exit_code == 1
-    assert result.answer == "the model backend is unreachable"
+    assert "did not return a result" in result.answer
     assert "did not finish cleanly (exit 1)" in "\n".join(coder.describe(result))
 
 
@@ -262,7 +284,7 @@ def test_a_coder_that_commits_is_still_seen_and_called_out(repo, tmp_path):
         "x is wrong", repo=repo, worktrees_dir=tmp_path / "f", runner=committing
     )
     assert result.changed_files == ["app.py"]
-    assert result.committed
+    assert result.committed and result.exit_code
     assert "though it was told not to" in "\n".join(coder.describe(result))
 
 
@@ -299,3 +321,78 @@ def test_local_only_refuses_claude_code_before_a_worktree_is_made(
             "x", coder="claude-code", repo=repo, worktrees_dir=tmp_path / "f"
         )
     assert not (tmp_path / "f").exists()
+
+
+def test_managed_repairs_share_only_the_cache_and_do_not_reuse_paths(
+    tmp_path, repo, monkeypatch
+):
+    from gaia.engineering.service import EngineeringService
+
+    service = EngineeringService(tmp_path / "profile", developer_mode=True)
+    service.repository.remote = repo.as_uri()
+    monkeypatch.setattr(
+        coder, "running_checkout", lambda: pytest.fail("inspected user's install")
+    )
+    a, b = [
+        coder.start_fix("Synthetic example", service=service, runner=FakeCoder())
+        for _ in range(2)
+    ]
+    assert a.fix_id and b.fix_id and a.fix_id != b.fix_id
+    assert Path(a.worktree) == service.repository.root / "worktrees" / a.fix_id
+    assert a.branch == "gaia/engineering-" + a.fix_id
+    assert a.base_commit == b.base_commit == _git(repo, "rev-parse", "HEAD")
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(Path(b.worktree), "rev-parse", "--is-shallow-repository") == "true"
+
+
+def test_worker_gates_before_creating_any_files(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "0")
+    with pytest.raises(PermissionError):
+        coder.start_fix(
+            "test", explicit=True, repo=repo, worktrees_dir=tmp_path / "not-made"
+        )
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: True)
+    with pytest.raises(coder.CoderError, match="Local only"):
+        coder.start_fix("test", repo=repo, worktrees_dir=tmp_path / "not-made")
+    assert not (tmp_path / "not-made").exists()
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "not a record",
+        '{"is_error":true,"result":"fixed"}',
+        '{"status":"success","result":"done"}',
+    ],
+)
+def test_worker_cannot_claim_success_without_a_native_result(repo, tmp_path, stdout):
+    result = coder.start_fix(
+        "test",
+        repo=repo,
+        worktrees_dir=tmp_path / "edits",
+        runner=FakeCoder(stdout=stdout),
+    )
+    assert result.exit_code == 1
+
+
+def test_worker_cannot_claim_success_without_an_edit(repo, tmp_path):
+    def no_edit(argv, **kwargs):
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            json.dumps(
+                dict(
+                    result="fixed",
+                    model=coder.NATIVE_MODEL,
+                    status="success",
+                    is_error=False,
+                )
+            ),
+            "",
+        )
+
+    result = coder.start_fix(
+        "test", repo=repo, worktrees_dir=tmp_path / "edits", runner=no_edit
+    )
+    assert result.exit_code == 1 and not result.changed_files

@@ -1,37 +1,27 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Run a coding agent on GAIA's own source, in a worktree of its own.
-
-``start_fix`` is what developer mode's "fix this" comes down to: a git worktree
-cut from the commit the user is running, and one headless coding run inside
-it. Two coders can do the run:
-
-- ``gaia``: the flagship itself (``gaia -p``) on a model that passed the
-  developer-mode gate (:mod:`gaia.developer_mode`).
-- ``claude-code``: ``claude -p``, for the work the eval shows GAIA cannot yet do.
-
-Nothing here touches the checkout the user runs from. The coder runs with the
-user's own permissions and is only told to stay in the worktree and not to
-commit or push; the result says what changed and whether it committed.
-Applying the fix is a separate step.
-"""
+"""Edit an isolated worktree with GAIA. Tests and publication are host actions."""
 
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
-import sys
 import uuid
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
 
 from gaia import developer_mode
-from gaia.env import child_env
+from gaia.engineering import preflight
+from gaia.engineering.isolation import isolated_profile
+from gaia.engineering.service import EngineeringService
+from gaia.env import child_env, without_git_overrides
 from gaia.frozen import is_frozen
+from gaia.gaiacpp_client import find_gaiacpp
 from gaia.llm.local_only import CloudDisabledError, assert_provider_permitted
+from gaia.utils.terminal import windows_hidden_popen_kwargs
 
 GAIA = developer_mode.CODER_GAIA
 CLAUDE_CODE = developer_mode.CODER_CLAUDE_CODE
@@ -40,6 +30,9 @@ DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 DEFAULT_TIME_LIMIT_S = 1800
 GIT_TIMEOUT_S = 120
 BRANCH_PREFIX = "gaia/fix-"
+NATIVE_MODEL = (
+    "accounts/fireworks/models/" + developer_mode.RECOMMENDED_MODEL.split(".", 1)[1]
+)
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -56,6 +49,11 @@ class FixResult:
     coder: str
     model: str
     exit_code: int
+    fix_id: str = ""
+    duration_s: float = 0
+    steps: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
     timed_out: bool = False
     changed_files: List[str] = field(default_factory=list)
     answer: str = ""
@@ -96,7 +94,8 @@ def _git(repo: Path, *args: str) -> str:
             stdin=subprocess.DEVNULL,
             timeout=GIT_TIMEOUT_S,
             check=False,
-            env=child_env(),
+            env=without_git_overrides(child_env({"GIT_TERMINAL_PROMPT": "0"})),
+            **windows_hidden_popen_kwargs(),
         )
     except subprocess.TimeoutExpired as exc:
         raise CoderError(
@@ -109,18 +108,12 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def slug(problem: str) -> str:
-    """A short branch-safe name for the fix, from the problem's first words."""
-    words = re.findall(r"[a-z0-9]+", problem.lower())[:6]
-    return "-".join(words)[:40].strip("-") or "fix"
-
-
-def create_worktree(repo: Path, worktrees_dir: Path, problem: str) -> FixResult:
+def create_worktree(repo: Path, worktrees_dir: Path) -> FixResult:
     """A new worktree of *repo* at its current commit, on a branch of its own."""
     repo = repo.resolve()
     top = Path(_git(repo, "rev-parse", "--show-toplevel")).resolve()
     commit = _git(top, "rev-parse", "HEAD")
-    name = f"{slug(problem)}-{uuid.uuid4().hex[:8]}"
+    name = uuid.uuid4().hex
     path = worktrees_dir.expanduser().resolve() / name
     if top in path.parents or path == top:
         raise CoderError(
@@ -140,19 +133,20 @@ def create_worktree(repo: Path, worktrees_dir: Path, problem: str) -> FixResult:
     )
 
 
-def brief(problem: str, worktree: Path) -> str:
+def brief(problem: str) -> str:
     return (
-        f"You are working in {worktree}, a git worktree of GAIA's source code "
-        "made for this one fix. The problem to fix:\n\n"
+        "Repair the following behavior in this GAIA source worktree:\n\n"
         f"{problem.strip()}\n\n"
-        "Find the code responsible and fix it. Add or update the tests that "
-        "cover it and run them. Do not commit, push, or change anything outside "
-        "this folder. Finish with a short summary of what was wrong, what you "
-        "changed, and which tests you ran."
+        "Make a focused implementation change and add a regression test. "
+        "If the task names files, read them directly in parallel and work only in the named files. "
+        "For a small change aim for 2 reads and 2 edits. Avoid unrelated exploration. "
+        "Check assertions and literal error messages against the implementation before finishing. "
+        "Never echo malformed settings, secrets, private text or local paths. "
+        "Leave edits uncommitted. The host will independently run tests. Reply in at most 60 words."
     )
 
 
-def gaia_command(prompt: str, model: str, time_limit_s: int) -> List[str]:
+def gaia_command(model: str, time_limit_s: int) -> List[str]:
     if not developer_mode.is_developer_model(model):
         raise CoderError(
             f"GAIA fixes its own code only on {developer_mode.REQUIRED_MODEL_LABEL}, "
@@ -161,21 +155,19 @@ def gaia_command(prompt: str, model: str, time_limit_s: int) -> List[str]:
         )
     # The developer models are cloud models; refuse before a worktree exists.
     assert_provider_permitted("Fireworks")
-    launcher = [sys.executable] if is_frozen() else [sys.executable, "-m", "gaia.cli"]
     return [
-        *launcher,
+        str(find_gaiacpp()),
         "-p",
-        prompt,
-        "--harness",
-        "gaiacpp",
+        "--repair-worktree",
+        "--provider",
+        "fireworks",
         "--model",
-        model,
+        NATIVE_MODEL,
         "--output-format",
         "json",
-        # Guarded, GAIA's shell refuses test runners, and a fix it cannot test
-        # is a guess. This is the reach `claude -p` gets here, and the one the
-        # gaia-fixes eval measured.
-        "--full-access",
+        "--quiet",
+        "--effort",
+        "low",
         "--time-limit",
         str(time_limit_s),
     ]
@@ -216,23 +208,36 @@ def coder_command(
             chosen = model or developer_mode.saved_coder_model()
         except ValueError as exc:
             raise CoderError(str(exc)) from exc
-        return gaia_command(prompt, chosen, time_limit_s), chosen
+        return gaia_command(chosen, time_limit_s), chosen
     if coder == CLAUDE_CODE:
         chosen = model or DEFAULT_CLAUDE_MODEL
         return claude_code_command(prompt, chosen), chosen
     raise CoderError(f"Unknown coder {coder!r}. Choose one of: {', '.join(CODERS)}.")
 
 
-def _answer(stdout: str) -> str:
-    """The coder's closing text: both print one JSON record with ``result``."""
-    for line in reversed(stdout.strip().splitlines()):
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(record, dict) and isinstance(record.get("result"), str):
-            return record["result"]
-    return stdout.strip()[-4000:]
+def _read_result(result: FixResult, proc: subprocess.CompletedProcess) -> None:
+    result.exit_code = proc.returncode
+    try:
+        record = json.loads(proc.stdout)
+    except ValueError:
+        record = None
+    if not isinstance(record, dict) or not isinstance(record.get("result"), str):
+        result.exit_code = result.exit_code or 1
+        result.answer = "The coder did not return a result. Check the installed version and provider."
+        return
+    result.answer = record["result"]
+    if result.coder == GAIA:
+        if (
+            record.get("is_error") is not False
+            or record.get("status") != "success"
+            or record.get("model") != NATIVE_MODEL
+            or record.get("step_limit_reached")
+        ):
+            result.exit_code = result.exit_code or 1
+        result.duration_s = float(record.get("duration_s", 0))
+        result.steps = int(record.get("num_steps", 0))
+        result.input_tokens = int(record.get("input_tokens", 0))
+        result.output_tokens = int(record.get("output_tokens", 0))
 
 
 def changed_files(worktree: Path, base: str) -> List[str]:
@@ -251,11 +256,12 @@ def start_fix(
     worktrees_dir: Optional[Path] = None,
     time_limit_s: int = DEFAULT_TIME_LIMIT_S,
     runner: Runner = subprocess.run,
+    service: Optional[EngineeringService] = None,
+    fix_id: Optional[str] = None,
+    explicit: bool = False,
 ) -> FixResult:
-    """Cut a worktree from the running commit and run *coder* on *problem* in it.
-
-    With no *coder*, the one saved on the Developer screen does the work.
-    """
+    """Run a public-source task. A manual --repo run cannot be published by GAIA."""
+    developer_mode.require(explicit=explicit)
     if coder is None:
         try:
             coder = developer_mode.saved_coder()
@@ -267,46 +273,76 @@ def start_fix(
         raise CoderError(
             f"--time-limit must be a positive number of seconds, got {time_limit_s}."
         )
-    source = repo or running_checkout()
-    if worktrees_dir is None:
-        worktrees_dir = Path.home() / "gaia-fixes"
-    # Refused before anything is created: a coder that cannot run leaves no worktree.
+    if not repo and worktrees_dir:
+        raise CoderError(
+            "Use --worktrees-dir with --repo, or set --root to move the managed cache."
+        )
+    # Refuse invalid configurations before checking out 10,000+ files.
     try:
-        coder_command(coder, "", model, time_limit_s)
+        argv, chosen = coder_command(coder, brief(problem), model, time_limit_s)
+        key = preflight.fireworks_key() if coder == GAIA else None
     except CloudDisabledError as exc:
         raise CoderError(str(exc)) from exc
-    result = create_worktree(source, worktrees_dir, problem)
-    worktree = Path(result.worktree)
-    argv, chosen = coder_command(coder, brief(problem, worktree), model, time_limit_s)
-    result.coder, result.model = coder, chosen
-    try:
-        proc = runner(
-            argv,
-            cwd=str(worktree),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            timeout=time_limit_s + 60,
-            check=False,
-            # The coder works on the code; it does not hand work on again.
-            env=child_env(
-                extra={developer_mode.ENV_VAR: "0"}, relaunch_self=coder == GAIA
-            ),
+    if repo:
+        result = create_worktree(repo, worktrees_dir or Path.home() / "gaia-fixes")
+    else:
+        repository = (service or EngineeringService(developer_mode=True)).repository
+        job = fix_id or uuid.uuid4().hex
+        base = repository.ensure_clone()["head"]
+        info = repository.create_worktree(job, base)
+        result = FixResult(
+            info["path"],
+            info["branch"],
+            info["base_commit"],
+            coder,
+            chosen,
+            0,
+            fix_id=job,
         )
+        if result.base_commit != base or _git(
+            Path(result.worktree), "status", "--porcelain", "--ignored"
+        ):
+            raise CoderError("A repair must start from a fresh, clean worktree.")
+    result.coder, result.model = coder, chosen
+    worktree = Path(result.worktree)
+    try:
+        with (
+            isolated_profile(cloud_model=True)
+            if coder == GAIA
+            else nullcontext(child_env({developer_mode.ENV_VAR: "0"}))
+        ) as env:
+            if coder == GAIA:
+                env.update(FIREWORKS_API_KEY=key, GAIA_DEVELOPER_MODE="1")
+            developer_mode.require(explicit=explicit)
+            assert_provider_permitted(
+                "Fireworks" if coder == GAIA else "the Claude Code CLI"
+            )
+            proc = runner(
+                argv,
+                cwd=str(worktree),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                input=brief(problem) if coder == GAIA else "",
+                timeout=time_limit_s + 15,
+                check=False,
+                env=env,
+                **windows_hidden_popen_kwargs(),
+            )
     except subprocess.TimeoutExpired:
         result.exit_code, result.timed_out = 1, True
         result.answer = f"The coder did not finish within {time_limit_s}s."
     except OSError as exc:
         raise CoderError(
-            f"Could not start {argv[0]}: {exc}. The empty worktree is at {worktree}."
+            "Could not start the coder. Check the developer prerequisites."
         ) from exc
     else:
-        result.exit_code = proc.returncode
-        result.answer = _answer(proc.stdout) or proc.stderr.strip()[-2000:]
+        _read_result(result, proc)
     result.changed_files = changed_files(worktree, result.base_commit)
     result.committed = _git(worktree, "rev-parse", "HEAD") != result.base_commit
+    if not result.changed_files or result.committed:
+        result.exit_code = result.exit_code or 1
     return result
 
 
@@ -338,8 +374,7 @@ def describe(result: FixResult) -> Sequence[str]:
     else:
         lines.append(f"Review it with: git -C {result.worktree} diff")
     lines.append(
-        "GAIA applied nothing to the copy you are running. The coder worked with "
-        "your permissions and was told to stay in that folder and not to push; "
-        "check the branch before you merge it."
+        "GAIA applied nothing to the copy you are running. Review the changes and run "
+        "independent checks before trying or publishing a fix."
     )
     return lines

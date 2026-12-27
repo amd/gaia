@@ -12,6 +12,45 @@
 
 namespace gaia {
 
+bool repairFileRequest(const std::string& tool, const json& args) {
+    if (tool != "file_search" && tool != "file_read" && tool != "file_edit" &&
+        tool != "file_write" && tool != "list_files") return false;
+    if (!args.is_object()) return false;
+    for (const char* key : {"path", "pattern", "directory"}) {
+        if (!args.contains(key)) continue;
+        if (!args[key].is_string()) return false;
+        auto path = args[key].get<std::string>();
+        std::replace(path.begin(), path.end(), '\\', '/');
+        if (path.find(':') != std::string::npos || path.find('\0') != std::string::npos ||
+            path.find_first_of("/~") == 0) return false;
+        std::filesystem::path walked;
+        for (const auto& part : std::filesystem::u8path(path)) {
+            const auto name = detail::lowerAscii(part.u8string());
+            if (name.empty() || name == ".") continue;
+            if (name.back() == '.' || name.back() == ' ' || name == ".git" || name.rfind(".env", 0) == 0)
+                return false;
+            walked /= part;
+            std::error_code ec;
+            if (std::filesystem::is_symlink(walked, ec)) return false;
+        }
+    }
+    return true;
+}
+
+// File tools return absolute paths, including in failure messages. Keep the local profile out of requests.
+void makeRepairPathsRelative(json& result, const std::string& root) {
+    if (root.empty()) return;
+    if (result.is_structured()) {
+        for (auto& part : result) makeRepairPathsRelative(part, root);
+    } else if (result.is_string()) {
+        auto& value = result.get_ref<std::string&>();
+        for (const auto& path : {root, std::filesystem::u8path(root).generic_u8string()}) {
+            size_t pos = 0;
+            while ((pos = value.find(path, pos)) != std::string::npos) value.replace(pos++, path.size(), ".");
+        }
+    }
+}
+
 bool developerModel(std::string model) {
     model = detail::lowerAscii(detail::trim(model));
     return model == "fireworks.deepseek-v4p1-flash-1214" ||

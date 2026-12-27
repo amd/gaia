@@ -178,6 +178,25 @@ TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
     EXPECT_FALSE(tools.hasTool("start_gaia_fix"));
 }
 
+TEST(EngineeringTools, RepairReadsSourceOnlyAndReturnsRelativePaths) {
+    EXPECT_TRUE(repairFileRequest("file_read", {{"path", "src/gaia/example.py"}}));
+    EXPECT_TRUE(repairFileRequest("file_search", {{"path", "."}, {"pattern", "**/*.md"}}));
+    for (const auto& path : {"/other", "../outside", "C:\\private", "~/.config", ".git", ".GIT/config",
+                             "work/../.git", "src\\.env", "\\\\server\\share"}) {
+        EXPECT_FALSE(repairFileRequest("file_search", {{"pattern", path}})) << path;
+        EXPECT_FALSE(repairFileRequest("file_edit", {{"path", path}})) << path;
+    }
+    EXPECT_FALSE(repairFileRequest("bash_execute", {{"command", "git status"}}));
+    EXPECT_FALSE(repairFileRequest("start_gaia_fix", {{"problem", "again"}}));
+    EXPECT_FALSE(repairFileRequest("read_email", json::object()));
+    json result = {{"matches", json::array({{{"path", "/private/user/work/src/test.py"}, {"line", 7}}})},
+                   {"error", "Could not read /private/user/work. In /private/user/work."}};
+    makeRepairPathsRelative(result, "/private/user/work");
+    EXPECT_EQ(result["matches"][0]["path"], "./src/test.py");
+    EXPECT_EQ(result["matches"][0]["line"], 7);
+    EXPECT_EQ(result.dump().find("private"), std::string::npos);
+}
+
 TEST(EngineeringTools, ApprovalCoversThePreparedJobOnceAndRechecksTheModel) {
     ToolRegistry tools;
     std::string model = "fireworks.deepseek-v4p1-flash-1214";

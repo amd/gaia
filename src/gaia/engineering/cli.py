@@ -52,12 +52,14 @@ def add_parser(subparsers) -> None:
         "claude-opus-5-5 for claude-code)",
     )
     fix.add_argument(
-        "--repo", type=Path, help="A GAIA clone to fix (default: the one running)"
+        "--repo",
+        type=Path,
+        help="A GAIA clone to fix (default: a separate cache of official main)",
     )
     fix.add_argument(
         "--worktrees-dir",
         type=Path,
-        help="Where fix worktrees are made (default: ~/gaia-fixes)",
+        help="Worktree folder for an explicit --repo (default: ~/gaia-fixes)",
     )
     fix.add_argument(
         "--time-limit",
@@ -87,6 +89,8 @@ def _fix(args) -> None:
     from gaia.engineering import coder
 
     developer_mode.require(explicit=args.developer_mode)
+    from gaia.engineering.service import EngineeringService
+
     result = coder.start_fix(
         args.problem,
         coder=args.coder,
@@ -94,13 +98,21 @@ def _fix(args) -> None:
         repo=args.repo,
         worktrees_dir=args.worktrees_dir,
         time_limit_s=args.time_limit,
+        service=(
+            EngineeringService(args.root, developer_mode=True)
+            if not args.repo
+            else None
+        ),
+        explicit=args.developer_mode,
     )
     if args.json:
         print(json.dumps(result.as_dict(), indent=2, ensure_ascii=False))
-        return
-    print("\n".join(coder.describe(result)))
-    if result.answer:
-        print("\n" + result.answer)
+    else:
+        print("\n".join(coder.describe(result)))
+        if result.answer:
+            print("\n" + result.answer)
+    if result.exit_code:
+        raise SystemExit(1)
 
 
 def run(args) -> None:

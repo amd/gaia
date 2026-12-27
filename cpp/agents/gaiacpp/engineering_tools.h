@@ -8,6 +8,8 @@
 namespace gaia {
 
 bool developerModel(std::string model);
+bool repairFileRequest(const std::string& tool, const json& args);
+void makeRepairPathsRelative(json& result, const std::string& root);
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled);
 using EngineeringRequest = std::function<json(const std::string&, const json&)>;
 std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
