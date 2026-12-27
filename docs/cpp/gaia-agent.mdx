@@ -86,6 +86,33 @@ Use `-p --output-format json --verbose` to include conversation messages and too
 
 Use `--index PATH` to read a document or folder before the first question, or `--watch DIR` to update the index before every turn. Both options can be repeated in interactive and print mode. Add a folder with `--allow-dir` if it lies outside the current file scope. A watch lasts for the process lifetime.
 
+## Differences from the Python agent
+
+`gaiapy` and `gaia-agent` are aliases for the same launcher. Tool calls and
+`--allowed-tools` lists use native names. For example, replace `read_file`
+with `file_read` and pass a `path`. Replace `search_web` with `web_search` and
+pass a `query`. To port `run_python`, give `bash_execute` a shell `command`
+that runs the script. The host needs a Python interpreter and the
+[shell approval rules](#where-the-agent-may-work) apply. See the
+[tool migration table](https://github.com/amd/gaia/blob/main/hub/agents/gaia/CAPABILITY_MATRIX.md#migrating-historical-tool-calls)
+for other names and parameters.
+
+With GAIA installed, `gaia chat --list-tools` shows a fresh session's tools.
+In a Python `Session`, call `session.get_tools_info()` between turns to see
+which parameters each tool accepts and whether it normally asks for approval.
+GAIA checks permissions again when the tool runs. The model can find tools
+with `search_tools` and invoke them through `call_tool`. Some tools also need
+a host feature or service. For example, `request_user_input` requires an
+`on_question` callback in Python, and `search_documentation` needs a connected
+[Context7 server](/reference/harnesses#library-documentation).
+
+For models that support reasoning effort, replace the `set_reasoning_effort`
+tool call with the `gaiacpp` launch option `--effort LEVEL` (also spelled
+`--reasoning-effort`). For independent drafts, use `gaia -p "task" --attempts N`.
+Multiple attempts cannot be combined with `--time-limit`. See
+[moving existing workflows](/reference/harnesses#moving-existing-workflows)
+for more examples.
+
 ## Choosing the model endpoint
 
 `gaiacpp` talks to any OpenAI-compatible endpoint. Settings apply in this order, each overriding the one before:
