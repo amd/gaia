@@ -36,7 +36,7 @@ const PALETTE_NAME: Record<PaletteId, MessageKey> = {
 
 export function GeneralSettings() {
     const t = useT();
-    const locale = useChatStore((s) => s.locale);
+    const locale = useChatStore((s) => s.pendingLocale ?? s.locale);
     const setLocale = useChatStore((s) => s.setLocale);
     const pref = useChatStore((s) => s.themePreference);
     const setPref = useChatStore((s) => s.setThemePreference);

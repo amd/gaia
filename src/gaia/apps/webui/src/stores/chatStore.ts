@@ -423,6 +423,8 @@ interface ChatState {
     setThemePreference: (pref: ThemePreference) => void;
     /** Interface language, a code registered in src/i18n/registry.ts. */
     locale: string;
+    /** Selected while messages load. Only the pickers show this language before it is ready. */
+    pendingLocale: string | null;
     setLocale: (code: string) => void;
     /** The language that couldn't be loaded, until the notice is dismissed or another one is picked. */
     failedLocale: string | null;
@@ -895,27 +897,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set({ theme });
     },
     locale: readLocale(),
+    pendingLocale: null,
     failedLocale: null,
     setFailedLocale: (code) => set({ failedLocale: code }),
     setLocale: (code) => {
         // Only the newest pick counts: an earlier one may finish loading after it.
         const pick = ++localePick;
-        set({ failedLocale: null });
         const apply = () => {
             applyLocale(code);
             syncTitleBar();
             writePref(LOCALE_KEY, code);
-            set({ locale: code });
+            set({ locale: code, pendingLocale: null, failedLocale: null });
         };
         if (isLocaleLoaded(code)) apply();
-        else
+        else {
+            set({ pendingLocale: code, failedLocale: null });
             loadLocale(code).then(
                 () => { if (pick === localePick) apply(); },
                 (e: unknown) => {
                     log.system.error(`Couldn't load the "${code}" interface language; staying in ${get().locale}.`, e);
-                    if (pick === localePick) set({ failedLocale: code });
+                    if (pick === localePick) set({ pendingLocale: null, failedLocale: code });
                 },
             );
+        }
     },
     chatIcons: readPref('gaia-chat-icons', 'true') !== 'false',
     setChatIcons: (chatIcons) => {

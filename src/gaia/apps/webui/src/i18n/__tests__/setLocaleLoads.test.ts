@@ -21,6 +21,7 @@ describe('picking a language the window has not loaded', () => {
         await vi.waitFor(() => expect(useChatStore.getState().locale).toBe('ar'));
 
         expect(registry.isLocaleLoaded('ar')).toBe(true);
+        expect(useChatStore.getState().pendingLocale).toBeNull();
         expect(document.documentElement.dir).toBe('rtl');
         expect(localStorage.getItem('gaia-chat-locale')).toBe('ar');
         useChatStore.getState().setLocale('en');
@@ -62,6 +63,7 @@ describe('picking a language the window has not loaded', () => {
         store.getState().setLocale('ar');
         fail(new Error('gone after an update'));
         await vi.waitFor(() => expect(store.getState().failedLocale).toBe('ar'));
+        expect(store.getState().pendingLocale).toBeNull();
         expect(store.getState().locale).toBe('en');
         expect(localStorage.getItem('gaia-chat-locale')).toBe('en');
 

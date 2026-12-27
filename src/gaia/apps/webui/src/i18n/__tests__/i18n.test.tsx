@@ -12,6 +12,7 @@ import { translator, useT } from '../useT';
 import { readLocale, useChatStore } from '../../stores/chatStore';
 import { readsAs } from '../../test/readsAs';
 import { GeneralSettings } from '../../components/settings/GeneralSettings';
+import { LanguagePicker } from '../../components/setup/LanguagePicker';
 
 const EN_KEYS = Object.keys(enMessages).sort();
 const ar =(key: MessageKey, params?: Parameters<typeof translate>[2]) => stripIsolates(translate('ar', key, params));
@@ -218,6 +219,46 @@ describe('useT and the language setting', () => {
         expect(screen.getByLabelText(readsAs('اللغة (Language)'))).toHaveValue('ar');
         expect(screen.getByRole('heading', { name: readsAs('عام (General)') })).toBeInTheDocument();
         expect(screen.getByText(readsAs('أردوازي (Slate)'))).toBeInTheDocument();
+    });
+
+    describe.each([
+        { place: 'Settings', Picker: GeneralSettings },
+        { place: 'Setup', Picker: LanguagePicker },
+    ])('$place language picker', ({ Picker }) => {
+        afterEach(() => { vi.restoreAllMocks(); });
+
+        it.each(['loads', 'fails'])('can switch back to English before Arabic %s', async (outcome) => {
+            useChatStore.getState().setLocale('en');
+            // The test setup preloads all translations. Hold just this request.
+            const registry = await import('../registry');
+            let finish!: () => void;
+            let fail!: (error: Error) => void;
+            const loading = new Promise<void>((resolve, reject) => {
+                finish = resolve;
+                fail = reject;
+            });
+            vi.spyOn(registry, 'isLocaleLoaded').mockReturnValueOnce(false);
+            vi.spyOn(registry, 'loadLocale').mockReturnValueOnce(loading);
+            render(<Picker />);
+            const select = screen.getByRole('combobox', { name: 'Language' });
+            await userEvent.selectOptions(select, 'ar');
+            // A native select won't fire another change if English is still selected.
+            expect(select).toHaveValue('ar');
+            expect(useChatStore.getState().locale).toBe('en');
+            expect(document.documentElement.dir).toBe('ltr');
+            expect(localStorage.getItem('gaia-chat-locale')).toBe('en');
+
+            await userEvent.selectOptions(select, 'en');
+            expect(select).toHaveValue('en');
+            await act(async () => {
+                if (outcome === 'loads') finish();
+                else fail(new Error('missing language file'));
+            });
+            expect(select).toHaveValue('en');
+            expect(useChatStore.getState()).toMatchObject({ locale: 'en', failedLocale: null });
+            expect(document.documentElement.dir).toBe('ltr');
+            expect(localStorage.getItem('gaia-chat-locale')).toBe('en');
+        });
     });
 
     it('names every palette in English exactly as the palette list does', () => {

@@ -1,10 +1,29 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { createContext, useContext, useState, type PropsWithChildren, type RefCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { getLocaleMeta, localeOptionLabel } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { useChatStore } from '../stores/chatStore';
+
+const NoticeTarget = createContext<RefCallback<HTMLDivElement> | null>(null);
+
+/** Keep Dismiss in the focus trap only while Settings is actually mounted. */
+export function SettingsLocaleTarget() {
+    return <div ref={useContext(NoticeTarget)} />;
+}
+
+export function LocaleNotices({ children }: PropsWithChildren) {
+    const [target, setTarget] = useState<HTMLDivElement | null>(null);
+    return (
+        <NoticeTarget.Provider value={setTarget}>
+            {children}
+            {target ? createPortal(<LocaleLoadError />, target) : <LocaleLoadError />}
+        </NoticeTarget.Provider>
+    );
+}
 
 /** Says that a language couldn't be loaded, at startup or from any language picker. */
 export function LocaleLoadError() {
