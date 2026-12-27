@@ -59,6 +59,10 @@ ALLOWED = {
         "llm/surface_hints.py",
         "run `gaia daemon start`",
     ): "swapped before the app shows it",
+    (
+        "llm/surface_hints.py",
+        "run `gaia repair memory`",
+    ): "swapped before the app shows it",
     ("llm/gateway.py", "gaia gateway auth --no-remember"): "`gaia gateway auth`",
     ("llm/gateway.py", "Pass one to `gaia gateway auth`"): "`gaia gateway auth`",
     ("llm/gateway.py", "Pick another with `gaia gateway models`"): "CLI callers only",
@@ -67,7 +71,6 @@ ALLOWED = {
     ("llm/gateway.py", "which means the gateway rejected it"): "log line",
     ("ui/setup_runner.py", "gaia init --profile gaia"): "argv",
     ("ui/setup_runner.py", "gaia init (pid"): "log line",
-    ("ui/setup_runner.py", "gaia init --check --json` printed"): "names the step",
     ("ui/routers/chat.py", "gaia eval agent"): "an env var only the eval sets",
     ("ui/routers/sessions.py", "gaia hub install"): "an agent id the app never lists",
     ("ui/security.py", "gaia eval agent"): "an override only the eval sends",
@@ -315,3 +318,39 @@ def test_the_app_swaps_gaiacpp_server_start_sentence():
     )
     assert surface_hints.AGENT_UI_SERVER_RESTART_HINT in shown
     assert not COMMAND.search(shown)
+
+
+@pytest.mark.parametrize(
+    "advice",
+    [
+        "Run `gaia init` to set GAIA up, or pass --base-url (or set LEMONADE_BASE_URL) to a model server that is running.",
+        "Run `gaia init` to set GAIA up, or pass --base-url with a Lemonade server's /api/v1 address.",
+        "Run `gaia daemon restart`, then try again.",
+        "Run `gaia daemon restart` to restart GAIA's model server, then try again.",
+    ],
+)
+def test_native_server_remedies_in_the_app_keep_the_diagnosis(advice):
+    from gaia.ui.sidecar.relay import _augment_error_detail
+
+    detail = _augment_error_detail(f"Server reported HTTP 503. {advice}")
+    assert detail.startswith("Server reported HTTP 503.")
+    assert "Settings > Models > Setup" in detail or "Quit GAIA" in detail
+    assert "gaia " not in detail and "--base-url" not in detail
+
+
+def test_a_damaged_memory_file_points_at_the_memory_page():
+    """gaiacpp and gaiapy name `gaia repair memory`; the app names its button."""
+    from gaia.home_repair import DamagedMemoryError
+    from gaia.ui.sidecar.relay import _augment_error_detail
+
+    source = (REPO / "cpp/agents/gaiacpp/gaia_agent.cpp").read_text(encoding="utf-8")
+    joined = re.sub(r'"\s*\n\s*"', "", source)
+    assert surface_hints.MEMORY_REPAIR_HINT in joined
+    assert "GAIA's memory file is damaged: " in joined
+
+    said = str(DamagedMemoryError("C:/home/.gaia/memory.db"))
+    assert said.startswith("GAIA's memory file is damaged: C:/home/.gaia/memory.db.")
+    assert "`gaia repair memory`" in said
+    shown = _augment_error_detail(said)
+    assert shown == surface_wording(said, "agent_ui")
+    assert "`" not in shown and "press Repair memory" in shown

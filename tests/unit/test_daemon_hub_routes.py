@@ -830,8 +830,9 @@ def test_install_arriving_during_an_uninstall_is_refused(monkeypatch, install_ro
     assert not any(ARTIFACT_NAME in c for c in fetcher.calls)
 
     release.set()
-    t.join(5)
-    assert result["code"] == 200
+    t.join(30)
+    assert not t.is_alive(), "the uninstall had not finished 30 s after it was released"
+    assert result.get("code") == 200, result
 
 
 def test_a_runner_that_cannot_start_releases_the_slot(monkeypatch, install_root):

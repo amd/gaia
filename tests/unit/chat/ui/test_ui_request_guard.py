@@ -142,6 +142,9 @@ def _all_api_routes(app):
                     materialised = True
             if materialised:
                 continue
+            # FastAPI 0.168.5 lists a bare wrapper until the route is first served.
+            if not hasattr(route, "methods"):
+                route = getattr(route, "original_route", route)
             path, methods = getattr(route, "path", None), getattr(
                 route, "methods", None
             )

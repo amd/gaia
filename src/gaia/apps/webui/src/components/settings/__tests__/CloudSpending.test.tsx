@@ -169,7 +169,7 @@ describe('SpendingLimit', () => {
     });
 });
 
-describe('Settings › Model', () => {
+describe('Settings › Models › Model provider', () => {
     it('shows Fireworks prices before it is connected', async () => {
         mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, fireworks()], active: LOCAL_ACTIVE, lemonade_error: null });
         mockedApi.listProviderModels.mockResolvedValue({ provider: 'local', models: [] });

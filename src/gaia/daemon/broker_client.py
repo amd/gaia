@@ -40,6 +40,7 @@ import contextvars
 import json
 import math
 import os
+import secrets
 import threading
 import time
 from contextlib import contextmanager
@@ -57,6 +58,7 @@ from gaia.daemon.constants import (
     LEASE_WAIT_LIMIT_ENV_VAR,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -406,6 +408,14 @@ def current_wait_limit() -> Tuple[Optional[float], Optional[str]]:
     return limit, LEASE_WAIT_LIMIT_ENV_VAR
 
 
+_SHARE_TOKEN = secrets.token_urlsafe(12)
+
+
+def _share_key() -> str:
+    """Names this process to the broker, so only its own requests share a lease."""
+    return f"{os.getpid()}-{_SHARE_TOKEN}"
+
+
 def wait_limit_hint(source: Optional[str]) -> str:
     """How to wait longer, for a wait that hit its limit."""
     if source is None:
@@ -424,6 +434,7 @@ def acquire_lease(
     request_timeout: float = 310.0,
     on_update: Optional[Callable[[dict], None]] = None,
     max_hold_s: Optional[float] = None,
+    shares: int = 1,
 ) -> dict:
     """Acquire a model-slot lease from the broker. Blocks until granted.
 
@@ -438,7 +449,9 @@ def acquire_lease(
     this context's :func:`lease_cancel_scope` ends the wait. *request_timeout*
     bounds the wait for a daemon too old to stream its queue. *max_hold_s* is
     the longest the caller's work under the lease can take; the broker takes
-    the lease back from a holder still renewing past it.
+    the lease back from a holder still renewing past it. *shares* above one
+    lets this process's requests for *model* hold the slot side by side, up to
+    that many; a daemon from before sharing grants them one at a time.
 
     The lease *holder* label is not a client input: the broker derives it from
     the authenticated caller (agent_id for a sidecar, ``"host"`` otherwise), so
@@ -461,11 +474,19 @@ def acquire_lease(
         payload["timeout"] = wait_limit
     if max_hold_s is not None:
         payload["max_hold_s"] = max_hold_s
+    if shares > 1:
+        payload["shares"] = shares
+        payload["share_key"] = _share_key()
     headers = {"Authorization": f"{AUTH_SCHEME} {_credential()}"}
     unreachable = f"could not reach the model-slot broker at {url} to lease '{model}'"
     try:
         r = requests.post(
-            url, json=payload, headers=headers, timeout=request_timeout, stream=True
+            url,
+            json=payload,
+            headers=headers,
+            timeout=request_timeout,
+            stream=True,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise BrokerUnavailableError(
@@ -572,7 +593,9 @@ def renew_lease(
     url = f"{_broker_base()}{HOST_API_PREFIX}/models/lease/{lease_id}/renew"
     headers = {"Authorization": f"{AUTH_SCHEME} {_credential()}"}
     try:
-        r = requests.post(url, headers=headers, timeout=request_timeout)
+        r = requests.post(
+            url, headers=headers, timeout=request_timeout, proxies=proxies_for(url)
+        )
     except requests.exceptions.RequestException as e:
         logger.warning(
             "broker client: could not renew lease %s at %s: %s. It is reclaimed "
@@ -650,7 +673,9 @@ def release_lease(lease_id: str, *, request_timeout: float = 10.0) -> None:
     url = f"{_broker_base()}{HOST_API_PREFIX}/models/lease/{lease_id}/release"
     headers = {"Authorization": f"{AUTH_SCHEME} {_credential()}"}
     try:
-        r = requests.post(url, headers=headers, timeout=request_timeout)
+        r = requests.post(
+            url, headers=headers, timeout=request_timeout, proxies=proxies_for(url)
+        )
     except requests.exceptions.RequestException as e:
         logger.warning(
             "broker client: failed to release lease %s at %s: %s. The broker's "
@@ -691,7 +716,7 @@ _STALE_ATTACH_STATUSES = (401, 403)
 
 
 def _acquire_with_reattach(
-    model: str, priority: Optional[str], on_update=None, max_hold_s=None
+    model: str, priority: Optional[str], on_update=None, max_hold_s=None, shares=1
 ) -> Optional[dict]:
     """Acquire a lease, re-discovering the daemon once if a stale one is cached.
 
@@ -712,7 +737,11 @@ def _acquire_with_reattach(
 
     try:
         return acquire_lease(
-            model, priority=priority, on_update=on_update, max_hold_s=max_hold_s
+            model,
+            priority=priority,
+            on_update=on_update,
+            max_hold_s=max_hold_s,
+            shares=shares,
         )
     except BrokerUnavailableError as e:
         if e.status_code == 404:
@@ -748,7 +777,11 @@ def _acquire_with_reattach(
         if not attach_broker_env():
             raise
         return acquire_lease(
-            model, priority=priority, on_update=on_update, max_hold_s=max_hold_s
+            model,
+            priority=priority,
+            on_update=on_update,
+            max_hold_s=max_hold_s,
+            shares=shares,
         )
 
 
@@ -829,6 +862,7 @@ def model_lease(
     priority: Optional[str] = None,
     on_wait=None,
     max_hold_s: Optional[float] = None,
+    shares: int = 1,
 ) -> Iterator[Optional[dict]]:
     """Hold a model-slot lease for the duration of the ``with`` block.
 
@@ -848,7 +882,9 @@ def model_lease(
     status while it waits. Every queue update also reaches this context's
     :func:`lease_wait_listener`. While the lease is held it is renewed in the
     background, so a long request keeps the slot up to *max_hold_s* (its call
-    budget; the broker's fixed TTL without one).
+    budget; the broker's fixed TTL without one). With *shares* above one, this
+    process's other requests for *model* may hold the slot alongside, up to
+    that many (see :func:`acquire_lease`).
     """
     # Discover lazily, at the moment of the load, rather than once at process
     # start: a daemon can come up *after* a long-lived host process (the UI
@@ -898,7 +934,7 @@ def model_lease(
         notify_wait({"event": "queued", "scope": "daemon", **status})
 
     lease = _acquire_with_reattach(
-        model, priority, on_update=_queued, max_hold_s=max_hold_s
+        model, priority, on_update=_queued, max_hold_s=max_hold_s, shares=shares
     )
     if lease is None:  # daemon has no broker — proceed unbrokered (warned above)
         yield None

@@ -34,6 +34,18 @@ export interface DocumentContent {
     read_only_reason: 'encoding' | 'hard_link' | null;
 }
 
+export interface DocumentPreview {
+    path: string;
+    /** `ok`, `gone`, or the reason the document can't be shown. */
+    status: string;
+    /** At most the file's first 2 KB. */
+    text: string;
+}
+
+export interface DocumentPreviews {
+    items: DocumentPreview[];
+}
+
 export interface DocumentSaved {
     path: string;
     version: string;

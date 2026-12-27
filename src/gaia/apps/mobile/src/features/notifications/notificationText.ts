@@ -13,6 +13,7 @@ export const FILTER_LABELS: Record<NotificationType, MessageKey> = {
     security_alert: 'notifications.filter.security',
     status_change: 'notifications.filter.status',
     info: 'notifications.filter.info',
+    automation: 'settings.section.automations',
 };
 
 /** The web's relative time: "just now", "5m ago", "3h ago", "2d ago", then a short date. */

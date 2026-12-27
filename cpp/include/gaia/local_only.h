@@ -39,6 +39,9 @@ GAIA_API bool localOnly();
 /// Whether Lemonade runs a model with this recipe on this machine ("llamacpp", "flm", ...).
 GAIA_API bool isLocalRecipe(const std::string& recipe);
 
+/// The company behind `baseUrl` when it is a provider's own cloud address, else "".
+GAIA_API std::string cloudServerName(const std::string& baseUrl);
+
 /// Under Local only, why a chat with `model` at `baseUrl` must not be sent; "" when it may be.
 /// A Lemonade server (a URL ending in /api/v1) is asked through `recipesOf`, which returns the
 /// catalog recipe of every entry `model` names and may throw when the catalog can't be read;

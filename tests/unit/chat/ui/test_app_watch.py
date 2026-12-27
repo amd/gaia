@@ -10,6 +10,7 @@ import time
 import psutil
 import pytest
 
+from gaia.daemon.instance import pid_alive
 from gaia.ui import app_watch
 
 _SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
@@ -141,3 +142,44 @@ def test_stops_its_own_children_but_not_a_shared_server(monkeypatch):
                 pass
         parent.kill()
         parent.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the cost is Windows-only")
+def test_the_watch_never_reads_a_status_on_windows(sleeper, monkeypatch):
+    """psutil's status() there lists every thread on the PC, every two seconds."""
+    asked, checks = [], []
+    checked, gone, stop = threading.Event(), threading.Event(), threading.Event()
+    real = psutil.Process.create_time
+
+    def create_time(self):
+        checks.append(1)
+        if len(checks) > 3:
+            checked.set()
+        return real(self)
+
+    monkeypatch.setattr(psutil.Process, "create_time", create_time)
+    monkeypatch.setattr(psutil.Process, "status", lambda self: asked.append(self.pid))
+    app_watch.watch_app(sleeper.pid, gone.set, poll_seconds=0.02, stop=stop)
+    try:
+        assert checked.wait(10)
+        assert not asked and not gone.is_set()
+    finally:
+        stop.set()
+
+
+def test_an_exited_process_its_parent_still_holds_is_not_alive(sleeper):
+    """An open handle on Windows, a zombie on Linux and macOS."""
+    assert pid_alive(sleeper.pid)
+    sleeper.kill()
+    # Not wait()ed for, so it stays a zombie where those exist.
+    assert _wait_until(lambda: not pid_alive(sleeper.pid))
+
+
+def test_the_watch_fires_for_an_app_nobody_reaped(sleeper):
+    gone, stop = threading.Event(), threading.Event()
+    app_watch.watch_app(sleeper.pid, gone.set, poll_seconds=0.05, stop=stop)
+    try:
+        sleeper.kill()
+        assert gone.wait(5)
+    finally:
+        stop.set()

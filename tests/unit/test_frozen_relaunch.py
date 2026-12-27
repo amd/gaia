@@ -64,3 +64,40 @@ def test_a_module_exit_status_reaches_the_caller(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         frozen.dispatch(["-m", "gaia.cli"])
     assert exc.value.code == 3
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "gaia.media_service",
+        "gaia.data_service",
+        "gaia.mail_service",
+        "gaia.skill_service",
+    ],
+)
+def test_core_dispatches_only_supported_native_services(monkeypatch, module):
+    calls = []
+    monkeypatch.setattr(sys, "argv", ["gaia"])
+    monkeypatch.setattr(
+        frozen.runpy, "run_module", lambda name, **_: calls.append(name)
+    )
+    assert frozen.dispatch(["-I", "-B", "-m", module]) == 0
+    assert frozen.dispatch(["-I", "-B", "-m", "gaia.cli"]) == 2
+    assert frozen.dispatch(["-I", "-B", "-m", "os"]) == 2
+    assert calls == [module]
+    assert sys.argv == [module]
+
+
+def test_only_core_bundle_advertises_native_service_host(monkeypatch):
+    from gaia.daemon.sidecars.native_launch import helper_env
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(frozen, "core_executable", None)
+    assert "GAIA_DATA_PYTHON" not in helper_env()
+    assert "GAIA_MAIL_PYTHON" not in helper_env()
+    assert "GAIA_SKILL_PYTHON" not in helper_env()
+    monkeypatch.setattr(frozen, "core_executable", sys.executable)
+    assert helper_env()["GAIA_DATA_PYTHON"] == sys.executable
+    assert helper_env()["GAIA_MAIL_PYTHON"] == sys.executable
+    assert helper_env()["GAIA_SKILL_PYTHON"] == sys.executable
+    assert "GAIA_WORKSPACE_PYTHON" not in helper_env()

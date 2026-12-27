@@ -14,6 +14,14 @@ const USER_SCROLL_MS = 500;
 const SCROLL_UP_KEYS = new Set(['PageUp', 'ArrowUp', 'Home']);
 const SCROLL_DOWN_KEYS = new Set(['PageDown', 'ArrowDown', 'End']);
 
+const TOGGLE_EVENT = 'gaia:content-toggle';
+type TogglePhase = 'opening' | 'opened' | 'closing' | 'closed';
+
+/** Tell the list *el* sits in that the reader is unfolding or folding it, so following doesn't pull it away. */
+export function announceToggle(el: HTMLElement, phase: TogglePhase): void {
+    el.dispatchEvent(new CustomEvent<TogglePhase>(TOGGLE_EVENT, { detail: phase, bubbles: true }));
+}
+
 export interface FollowScroll {
     /** True while the reader is scrolling, so an auto-follow scroll must wait. */
     userScrolling: () => boolean;
@@ -131,6 +139,27 @@ export function useFollowScroll(
         observer.observe(el);
         return () => observer.disconnect();
     }, [scrollRef, followRef, userScrolling]);
+
+    // Something unfolded is what the reader is looking at: hold it still until they are back at the end.
+    useEffect(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        const onToggle = (e: Event) => {
+            const phase = (e as CustomEvent<TogglePhase>).detail;
+            if (phase === 'opening') followRef.current = false;
+            if (phase === 'opening' || phase === 'closing') {
+                // The browser may anchor to something below, and push what was pressed off the top.
+                el.dataset.toggling = '';
+                return;
+            }
+            requestAnimationFrame(() => { delete el.dataset.toggling; });
+            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (dist <= (phase === 'closed' ? NEAR_BOTTOM_PX : AT_BOTTOM_PX)) followRef.current = true;
+            onDistance(dist);
+        };
+        el.addEventListener(TOGGLE_EVENT, onToggle);
+        return () => el.removeEventListener(TOGGLE_EVENT, onToggle);
+    }, [scrollRef, followRef, onDistance]);
 
     return { userScrolling, clearUserScroll, listProps: { onScroll, onWheel, onTouchMove: markUserScroll, onPointerDown } };
 }

@@ -9,11 +9,12 @@ fix commit that corrects it and adds the test proving it.
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from gaia.eval import flagship_tasks as ft
-from gaia.eval.bench import gaiafix, therock
+from gaia.eval.bench import gaiafix, harness, therock
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
@@ -198,6 +199,64 @@ def test_a_test_file_the_fix_does_not_have_is_an_error(upstream, checkout):
     block = {**upstream["block"], "tests": ["tests/test_missing.py"]}
     with pytest.raises(gaiafix.GaiaFixError, match="has no test file"):
         gaiafix.grade(checkout, upstream["url"], block)
+
+
+@pytest.mark.parametrize(
+    "skip",
+    [
+        'import pytest\n\npytest.importorskip("a_package_nobody_has")\n',
+        'import pytest\n\npytestmark = pytest.mark.skip("needs a_package_nobody_has")\n',
+    ],
+    ids=["whole module, exit 5", "each test, exit 0"],
+)
+def test_tests_that_were_all_skipped_measure_nothing(upstream, checkout, skip):
+    test = checkout / "tests" / "test_calc.py"
+    test.write_text(skip + TEST)
+    with pytest.raises(gaiafix.TestsDidNotRun, match="a_package_nobody_has"):
+        gaiafix.run_tests(checkout, upstream["block"]["tests"])
+
+
+def test_a_run_whose_tests_were_skipped_is_not_measured(
+    upstream, checkout, tmp_path, monkeypatch
+):
+    (checkout / "calc.py").write_text(FIXED)
+    ran = harness.AgentRun(transcript={"conversation": []}, conversation=[], error="")
+    monkeypatch.setattr(ft, "prepare_workdir", lambda *_a: (checkout, checkout))
+    monkeypatch.setattr(ft, "_agent_step", lambda *_a: ran)
+    monkeypatch.setattr(ft, "_record", lambda *_a: None)
+    monkeypatch.setattr(ft, "_task_cost", lambda *_a: None)
+
+    def skipped(*_a):
+        raise gaiafix.TestsDidNotRun("the fix's tests did not run on this PC: x")
+
+    monkeypatch.setattr(ft, "score", skipped)
+    written = []
+    ctx = SimpleNamespace(
+        gateway=None,
+        scrubber=SimpleNamespace(
+            write_json=lambda path, _d: written.append(path.name),
+            write_text=lambda path, _t: written.append(path.name),
+        ),
+        config=SimpleNamespace(
+            harness=harness.GAIA,
+            work_root=tmp_path / "root",
+            therock_url="",
+            gaia_url=upstream["url"],
+        ),
+    )
+    result = ft.run_task(_task(upstream["block"]), "m", tmp_path / "out", ctx)
+    assert not result.passed
+    assert result.error_kind == "unavailable"
+    assert "did not run on this PC" in result.why
+    assert "transcript.json" in written
+
+
+def test_one_skipped_test_beside_a_passing_one_still_passes(upstream, checkout):
+    (checkout / "calc.py").write_text(FIXED)
+    (checkout / "tests" / "test_calc.py").write_text(
+        TEST + "\n\ndef test_other_os():\n    import pytest\n\n    pytest.skip('mac')\n"
+    )
+    assert gaiafix.run_tests(checkout, upstream["block"]["tests"])[0]
 
 
 def test_score_fails_a_run_that_changed_nothing_without_running_tests(

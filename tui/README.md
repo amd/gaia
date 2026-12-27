@@ -93,20 +93,18 @@ gaia-cli
 
 That opens on a splash frame (the GAIA mascot), then a readiness gate, then
 chat. The gate checks the few things that would otherwise make the agent fail —
-is `gaia-agent` on this machine, is the local model server running, are the
+is `gaiacpp` on this machine, is the local model server running, are the
 models downloaded. Anything not ready is shown with the exact command that
 fixes it, and `f` runs the fix that can be automated (downloading the models)
 without leaving the terminal.
 
-If `gaia-agent` itself is missing, the gate stops there and points you at the
-installer — there is no in-TUI download for the agent binary.
+The flagship always runs `gaiacpp`. An old `flagship_agent: gaiapy` setting
+also starts the native engine. Type `/agent` to inspect the running program.
+Set `GAIA_TUI_AGENT` to a path to use a specific build for one launch.
 
-The TUI runs the native agent, `gaiacpp`, where a GAIA release builds it
-(Windows x64, Linux x64, Apple silicon), else `gaia-agent`; `/agent gaiapy` or
-`/agent gaiacpp` switches, and the header shows `(Fast and light)` while gaiacpp
-answers. `GAIA_TUI_AGENT=gaiacpp`
-(or `gaia-agent`, or a path) picks one for a launch; see the
-[developer manual](https://amd-gaia.ai/docs/reference/tui-dev#which-agent-program-runs).
+If the engine is missing or fails verification, the TUI offers to download
+a verified release build where available. On other platforms supply a local
+build with `GAIA_GAIACPP_PATH`.
 
 The first start after an update to a final release opens the chat with a short
 "Updated to vX.Y.Z" note: a few lines from the release notes (one group per release
@@ -203,7 +201,7 @@ other clients of that server. Each provider lists a ★ **Recommended** group
 first. For Fireworks that group is the models that scored best on GAIA's
 agent benchmark, ranked and labelled with why
 (`fireworks.hy4-flash` — best quality, cheapest;
-`fireworks.deepseek-v4p1-flash` — fastest;
+`fireworks.deepseek-v4p1-flash-1214` — fastest;
 `fireworks.glm-5p3-flash` — fast and low-cost), whenever your account
 exposes them. AMD Gateway accepts your organization's HTTPS endpoint and
 authentication header, and selects DeepSeek V4.1 Flash when nothing is chosen.
@@ -218,53 +216,17 @@ the active provider; remote chat sends conversation history to that provider.
 Embeddings remain on Lemonade. Cloud setup skips downloading a local chat model.
 See [AI providers](https://amd-gaia.ai/docs/guides/ai-providers) for key handling and recovery.
 
-## Testing the harness against Claude
+## Switching models and resuming a chat
 
-`--use-claude` runs an agent on Anthropic's Claude API instead of the local
-model. It exists so that when something goes wrong you can tell *which* thing
-went wrong: on a known-good model, a bad answer is the harness's fault, not the
-model's.
+Use `/model` to list models and `/model <id>` to change the model for
+the current conversation. The native engine uses models available through
+Lemonade. It refuses the direct Anthropic options `--use-claude` and
+`--claude-model`.
 
-```bash
-gaia-cli run gaia --query "..." --use-claude
-gaia-cli run gaia --use-claude --claude-model claude-haiku-4-5
-```
-
-**This sends your conversation off the machine**, which is the one thing GAIA
-otherwise never does — so the chat header names the exact model in use
-(`claude · haiku-4.5`) for as long as the mode is on, colored to mark it
-remote, and the launch says so in the transcript. It needs `ANTHROPIC_API_KEY`
-set (a repo-root `.env` works too).
-
-`--claude-model` takes one of `claude-opus-5`, `claude-sonnet-5`,
-`claude-haiku-4-5`, `claude-fable-5` — there is no date suffix. Anything else
-is refused at the command line, with the accepted ids, rather than forwarded to
-Anthropic to come back a 404 mid-turn.
-
-**A Claude session does not start the local backend at all.** First-boot setup
-is skipped, so `LemonadeServer.exe` is never launched and the first answer is
-not held behind an install. The transcript says so, and says what it costs:
-retrieval, memory and the code index still embed through Lemonade (Anthropic
-has no embeddings API), so those need `gaia init --skip-chat-model`, or
-`/setup` in the composer, before they work.
-
-Paths that cannot honour the flag say so instead of quietly ignoring it: the
-daemon transport refuses it, `--claude-model` without `--use-claude` refuses,
-and `chat --subprocess` tells you to put the flag in the command line you own.
-
-**Switching models mid-session:** the gaia agent also takes `/model` in the
-chat composer — `/model` alone lists every switchable id (the curated Claude
-5 family, downloaded local models, and discovered Fireworks/AMD models), and `/model <id>`
-swaps the live client without losing conversation history or loaded skills.
-Typing the space in `/model ` turns the slash palette into a model picker, so
-the Claude ids are pickable rather than remembered; local ids stay behind bare
-`/model`, since only the agent knows what this machine has downloaded.
-
-An unknown id, a missing credential, or an unreachable Lemonade Server all
-refuse the switch with an actionable message and leave the session on
-whichever model was already working. Backends never swap themselves: a local
-switch with Lemonade down is refused with both ways forward (start the server,
-or name a Claude id), never silently answered somewhere else.
+Use `/sessions` in chat or `gaia-cli --resume` at startup to reopen
+a saved chat. A current gaiacpp can read sessions created with the previous
+Python agent. If the installed engine predates session support, update GAIA
+before reopening a session.
 
 A switch the agent confirmed also survives the agent process restarting. If it
 crashes or you hard-stop it (Esc twice), your next message starts a new process

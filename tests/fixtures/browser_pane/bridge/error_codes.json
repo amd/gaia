@@ -26,6 +26,7 @@
     "unauthorized",
     "unknown_op",
     "unsupported",
-    "user_active"
+    "user_active",
+    "window_hidden"
   ]
 }

@@ -1,0 +1,31 @@
+{
+  "description": "What `gaiacpp acp` speaks of the Agent Client Protocol, version 1. cpp/tests/test_gaiacpp_acp.cpp checks the server against this file; docs/spec/gaiacpp-wire-protocol.mdx describes it.",
+  "protocol_version": 1,
+  "methods": [
+    "initialize",
+    "authenticate",
+    "session/new",
+    "session/prompt",
+    "session/cancel",
+    "session/set_config_option",
+    "session/set_model"
+  ],
+  "agent_requests": ["session/request_permission"],
+  "session_updates": [
+    "agent_message_chunk",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "config_option_update"
+  ],
+  "stop_reasons": ["end_turn", "cancelled"],
+  "tool_statuses": ["pending", "in_progress", "completed", "failed"],
+  "tool_kinds": ["read", "edit", "delete", "move", "search", "execute", "fetch", "other"],
+  "permission_options": {
+    "allow": "allow_once",
+    "always": "allow_always",
+    "deny": "reject_once"
+  },
+  "prompt_content": ["text", "resource_link", "resource"],
+  "mcp_transports": ["stdio", "http"]
+}

@@ -278,6 +278,15 @@ describe('ArtifactPane', () => {
         expect(screen.queryByText(/stopped before it finished/)).toBeNull();
     });
 
+    it('scrolls the tab of a newly opened file into view', async () => {
+        await openPlan();
+        const scrolled = vi.mocked(HTMLElement.prototype.scrollIntoView);
+        scrolled.mockClear();
+        act(() => useArtifactStore.getState().show(CHAT, '/home/me/notes/budget.md'));
+        const tab = screen.getByRole('button', { name: 'budget.md' }).closest('.dp-tab');
+        await waitFor(() => expect(scrolled.mock.contexts).toContain(tab));
+    });
+
     it('closes for good in this chat when the user closes it', async () => {
         await openPlan();
         fireEvent.click(screen.getByRole('button', { name: 'Close document' }));

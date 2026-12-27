@@ -25,6 +25,7 @@ flag and keeps the text it returned. While the flag is off, no web call is exami
 Once it is on, a model-initiated outbound call asks first when its payload holds that
 text. The payload is the URL (host labels, path segments, query keys and values,
 fragment), a search query, text typed into a page, or an MCP tool's string arguments.
+A `browser_batch` call is judged by its steps, in order, as if each were its own call. Its one approval card names every place private text would go.
 
 What counts as holding private text:
 

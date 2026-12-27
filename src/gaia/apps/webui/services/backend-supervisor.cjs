@@ -3,9 +3,10 @@
 
 /**
  * Restarts GAIA's backend when it exits or stops answering: after a growing wait,
- * at most `maxRestarts` times in `windowMs`, then it stops and waits for the
- * user's Restart GAIA (restartNow), which also restarts a backend still
- * reported running but hung. No Electron imports, so it unit-tests.
+ * at most `maxRestarts` times in `windowMs` (or in one outage, however long),
+ * then it stops and waits for the user's Restart GAIA (restartNow), which also
+ * restarts a backend still reported running but hung. No Electron imports, so
+ * it unit-tests.
  *
  * State, as sent to the renderer:
  *   status        "running" | "restarting" | "stopped"
@@ -15,6 +16,7 @@
  *   nextAttemptAt when the next try starts, or null while one is starting
  *   lastExit      { code, signal } of the last exit
  *   lastError     why the last start failed, if it did
+ *   damagedFile   the damaged file that keeps it from starting (damaged-file.cjs), or null
  */
 
 "use strict";
@@ -28,7 +30,8 @@ const DEFAULTS = Object.freeze({
 /**
  * @param {object} deps
  * @param {() => Promise<{port: number}>} deps.start spawns the backend and resolves once it answers;
- *   it rejects with an error carrying `terminal: true` when no retry can succeed
+ *   it rejects with an error carrying `terminal: true` when no retry can succeed, and
+ *   `damagedFile` when that is why
  * @param {(state: object) => void} deps.onState called with every new state
  * @param {(state: object) => void} [deps.onStopped] called once each time restarts run out
  */
@@ -55,7 +58,7 @@ function createBackendSupervisor({
   let timer = null;
   let starting = false;
   let stopped = false;
-  let state = { status: "running", port: null, since: null, attempt: 0, nextAttemptAt: null, lastExit: null, lastError: null };
+  let state = { status: "running", port: null, since: null, attempt: 0, nextAttemptAt: null, lastExit: null, lastError: null, damagedFile: null };
 
   function emit(next) {
     state = { ...state, ...next, maxRestarts };
@@ -84,7 +87,7 @@ function createBackendSupervisor({
           const lastError = err && err.message ? err.message : String(err);
           // A retry can't fix it (the program is missing): stop now, with no crash dialog.
           if (err && err.terminal) {
-            emit({ status: "stopped", nextAttemptAt: null, lastError });
+            emit({ status: "stopped", nextAttemptAt: null, lastError, damagedFile: err.damagedFile || null });
             return;
           }
           schedule({ lastError });
@@ -94,7 +97,9 @@ function createBackendSupervisor({
 
   function schedule(extra) {
     const t = now();
-    history = history.filter((at) => t - at < windowMs);
+    // Tries age out only once the backend has answered again: slow failures
+    // would otherwise outlast the window and retry forever.
+    if (state.status === "running") history = history.filter((at) => t - at < windowMs);
     const outage = state.status === "running" ? { since: t, attempt: 0 } : {};
     if (history.length >= maxRestarts) {
       const wasStopped = state.status === "stopped";
@@ -120,6 +125,13 @@ function createBackendSupervisor({
     failedToStart(error) {
       if (stopped) return;
       emit({ status: "stopped", port: null, since: now(), attempt: 0, nextAttemptAt: null, lastError: error });
+    },
+
+    /** The first backend exited over a damaged file: no retry can succeed, so wait for the user. */
+    damaged(damagedFile) {
+      // One found during a restart is that start()'s own failure.
+      if (stopped || starting) return;
+      emit({ status: "stopped", port: null, since: now(), nextAttemptAt: null, lastError: damagedFile.reason, damagedFile });
     },
 
     /** The backend exited on its own. Returns what happens next. */
@@ -156,7 +168,7 @@ function createBackendSupervisor({
       // A restart from running starts a new outage: stamp it so the banner's
       // timer counts from here, as the crash path does. From stopped, the
       // outage began when the backend gave up, so keep that time.
-      emit({ status: "restarting", attempt: 1, ...(state.status === "running" ? { since: now() } : {}) });
+      emit({ status: "restarting", attempt: 1, damagedFile: null, ...(state.status === "running" ? { since: now() } : {}) });
       attemptStart();
     },
 

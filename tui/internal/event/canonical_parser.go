@@ -30,6 +30,15 @@ const AgentStoppedBeforeAnswerDetail = "GAIA stopped unexpectedly before it coul
 // yields CanonicalMalformedEvent. Callers render whatever comes back and keep
 // reading; only `final` / `error` end a run.
 func ParseCanonicalEvent(data []byte) interface{} {
+	return parseCanonical(data, true)
+}
+
+// ParseCanonicalStdioEvent only accepts fields that the child can act on.
+func ParseCanonicalStdioEvent(data []byte) interface{} {
+	return parseCanonical(data, false)
+}
+
+func parseCanonical(data []byte, http bool) interface{} {
 	var probe struct {
 		Type string `json:"type"`
 	}
@@ -56,7 +65,19 @@ func ParseCanonicalEvent(data []byte) interface{} {
 	case CanonicalTypeToolResult:
 		return decodeCanonical[CanonicalToolResultEvent](data, probe.Type)
 	case CanonicalTypeNeedsConfirmation:
-		return decodeCanonical[CanonicalNeedsConfirmationEvent](data, probe.Type)
+		if !http {
+			return decodeCanonical[CanonicalNeedsConfirmationEvent](data, probe.Type)
+		}
+		type httpConfirmation struct {
+			CanonicalNeedsConfirmationEvent
+			ChangesScope string `json:"changes_scope"`
+		}
+		decoded := decodeCanonical[httpConfirmation](data, probe.Type)
+		if e, ok := decoded.(httpConfirmation); ok {
+			e.CanonicalNeedsConfirmationEvent.ChangesScope = e.ChangesScope
+			return e.CanonicalNeedsConfirmationEvent
+		}
+		return decoded
 	case CanonicalTypeNeedsInput:
 		return decodeCanonical[CanonicalNeedsInputEvent](data, probe.Type)
 	case CanonicalTypeFinal:

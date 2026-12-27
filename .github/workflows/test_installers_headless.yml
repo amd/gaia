@@ -347,7 +347,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: env.SETUP_PHASE == 'true'
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
       - name: Run the journey
         env:
           TITLE: ${{ matrix.title }}
@@ -467,7 +467,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: env.SETUP_PHASE == 'true'
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
       # Host prerequisites a user would already have, installed before the
       # timed phases: a display for the desktop app, and FUSE for an AppImage.
       - name: Prepare the runner

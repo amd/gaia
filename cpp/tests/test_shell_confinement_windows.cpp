@@ -555,6 +555,38 @@ TEST(ShellConfinementWindows, AFullPathTarNamesTheBareNameAsTheAlternative) {
     fs::remove_all(base, ec);
 }
 
+// In Git Bash /n is drive N:. Division in inline code names no drive; a quoted drive, a drive
+// after } and a longer path after ) still do (#11295).
+TEST(ShellConfinementWindows, DivisionInInlineCodeIsNotADrive) {
+    const fs::path base = freshBase("gaia-win-division");
+    const fs::path ws = base / "ws";
+    fs::create_directories(ws);
+    fs::create_directories(base / "outside");
+    gaia::Workspace workspace({ws.u8string()});
+    const auto judge = [&](const std::string& command) {
+        return gaia::judgeShellCommand(command, ws.u8string(), {}, &workspace);
+    };
+    for (const char* divides : {"python -c \"d=b'abc'; n=len(d); print((sum(1 for b in d if 32<=b<127)/n))\"",
+                                "python -c \"xs=[4]; n=2; print(xs[0]/n)\"", "node -e \"const n=2; console.log((4)/n)\""}) {
+        EXPECT_TRUE(judge(divides).outsideWord.empty()) << divides << ": " << judge(divides).outsideWord;
+    }
+    // The outside folder as Git Bash spells it: /c/Users/... for C:\Users\...
+    const std::string real = forwardSlashes(fs::canonical(base / "outside").u8string());
+    const std::string out = "/" + std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(real[0])))) +
+                            real.substr(2);
+    for (const std::string& names : {std::string("python -c \"print(open('/n').read())\""),
+                                     std::string("python -c \"f(1); open('/n')\""),
+                                     std::string("python -c \"x=1 ;print(open( '/n'))\""),
+                                     std::string("python -c \"d='x'; print(open(f'{d}/n').read())\""),
+                                     std::string("node -e 'const d=\"x\"; require(\"fs\").readdirSync(`${d}/n`)'"),
+                                     "python -c \"print(open(str(p)" + out + "))\"",
+                                     "python -c \"print(xs[0]" + out + ")\""}) {
+        EXPECT_FALSE(judge(names).outsideWord.empty()) << names;
+    }
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
 // certutil -hashfile stays refused, and the hint names sha256sum as a Git Bash command, true
 // whether the shell is Git Bash or cmd.exe (#9998 review). The guard text is platform
 // independent; this pins it under the Windows judge paths.

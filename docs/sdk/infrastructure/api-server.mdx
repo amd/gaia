@@ -50,6 +50,10 @@ Each request gets a fresh agent, loaded with the conversation the client sent:
 - **Sampling** — `temperature`, `top_p`, and `max_tokens` apply to every model
   call the agent makes while answering, so `max_tokens` caps each call, not
   the whole answer. Omit them to keep the agent's defaults.
+- **Reasoning** — the server uses the thinking level saved for the model or,
+  for hosted models, the [cloud reasoning setting](/guides/llm-gateway#reasoning).
+  The default `off` leaves the choice to the provider. An explicit
+  `GAIA_REASONING_EFFORT` on the server takes precedence.
 
 ### CORS
 
@@ -252,7 +256,9 @@ If the client disconnects mid-stream, the agent is told to stop and quits at
 its next step instead of finishing the turn. If the agent fails after streaming
 has started, the stream ends with an
 `{"error": {"message": ..., "type": "server_error"}}` chunk and then
-`data: [DONE]`, since the HTTP status has already been sent.
+`data: [DONE]`, since the HTTP status has already been sent. If the agent itself
+reports the failure (for example, the model can't be reached), its explanation is
+streamed as the answer.
 
 <Note>
   The stop takes effect at the agent's next step or tool, so a model call that

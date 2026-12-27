@@ -11,7 +11,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -31,6 +30,7 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/theme"
+	"github.com/amd/gaia/tui/third_party/textarea"
 )
 
 // eventMsg and doneMsg carry the channel they came from. Bubble Tea cannot
@@ -151,6 +151,7 @@ type ChatModel struct {
 	updateCheckOnLaunch bool
 
 	providerPanel *providers.Model
+	missingModels map[string]bool
 	// modelSetup is /models, /gpu or first-run setup. It outlives its screen
 	// while a /models download runs in the background; modelSetupOpen is
 	// whether it is on screen.
@@ -261,6 +262,8 @@ type ChatModel struct {
 	// skillCommands are the installed skills the agent reported; the "/"
 	// palette lists each as /<name>, which the agent runs on that skill.
 	skillCommands []event.SkillCommand
+	skillReview   *skillLinkReview
+	skillPending  *skillLinkRequest
 
 	width  int
 	height int
@@ -419,6 +422,7 @@ type ChatModel struct {
 	// first must render nothing, the second must render a warning.
 	lemonadeKnown   bool
 	lemonadeUp      bool
+	lemonadeStatus  string
 	lemonadeVersion string
 	lemonadeBaseURL string
 	// lastImagePath is the newest image the agent created this session, for
@@ -442,6 +446,8 @@ type ChatModel struct {
 	modelRemote  bool
 	// plan is the running turn's plan checklist (plan.go).
 	plan livePlan
+	// stageCall is true while the legacy stream is inside an update_plan call.
+	stageCall bool
 	// ctxMeter is how full the model's context is (context.go).
 	ctxMeter contextMeter
 	// starters are the first screen's suggestions (suggestions.go); suggests
@@ -592,7 +598,7 @@ func NewChatModel(c client.AgentClient, agentName string, initialQuery string) C
 	ti := textarea.New()
 	ti.Placeholder = "Ask anything — Enter to send, Alt+Enter for a new line"
 	ti.Focus()
-	ti.CharLimit = 4096
+	ti.CharLimit = 0 // a message is never cut
 	ti.SetHeight(1)
 	ti.ShowLineNumbers = false
 	// The default "┃ " prompt sits beside the block cursor and reads as a second one.
@@ -1131,11 +1137,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// composer must not stay hostage to a cancel that will never see its
 		// happy-path settlement message (the guards in handleKey key off
 		// this alongside m.streaming).
+		m.keepUnfinishedTurn()
 		m.settleTurn()
-		m.question = nil
-		m.confirmation = nil
 		m.err = msg.err
-		m.commitWork()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(msg.err.Error()),
@@ -1321,6 +1325,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setReportedSkills(msg.skills)
 		m.updateViewport()
 		return m, nil
+
+	case skillLinkMsg:
+		return m.showSkillLink(msg)
 
 	case skillsCommandListedMsg:
 		return m.showListedSkills(msg)
@@ -1509,15 +1516,6 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m = updated
 		}
 	}
-
-	// Windows Terminal over ConPTY never wraps a paste in the markers above at
-	// all — it types the clipboard text out a character at a time, newlines
-	// included, so a multi-line paste arrives as ordinary keystrokes with a real
-	// Enter between the lines (microsoft/terminal#395, zellij-org/zellij#4885).
-	// There is deliberately no timing heuristic to catch that: "this Enter came
-	// too fast to be a person" also fires for a fast typist and for every
-	// programmatic driver, including this TUI's own control API. Ctrl+V reads the
-	// clipboard directly and is the multi-line paste path on such terminals.
 
 	if msg.Type == tea.KeyEsc && m.warming && !m.warmHidden {
 		return m.hideWarmUpStage()
@@ -1879,9 +1877,6 @@ func (m *ChatModel) restoreToComposer(text string) {
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	query = normalizeCommand(query)
-	if why := m.nativeUnavailable(query); why != "" {
-		return m.refuseCommand(why)
-	}
 	if isQuitCommand(query) {
 		return m, tea.Quit
 	}
@@ -1983,10 +1978,7 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 			m.updateViewport()
 			return m, nil
 		}
-		panel := providers.New(m.lemonadeBaseURL, m.width, m.height).WithCurrent(providerOfBackend(m.modelBackend)).WithCurrentModel(m.modelID)
-		m.providerPanel = &panel
-		m.palette.open = false
-		return m, panel.Init()
+		return m.openModelPicker()
 
 	case "/agents":
 		if m.hubClient == nil {
@@ -2207,6 +2199,7 @@ func (m ChatModel) startTurn(query string) (tea.Model, tea.Cmd) {
 	m.userWait, m.userWaitStart = 0, time.Time{}
 	m.goalFresh = false
 	m.plan = livePlan{}
+	m.stageCall = false
 	m.updateViewport()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2369,6 +2362,11 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 
 	case event.ToolStartEvent:
 		m.stashNarration()
+		// update_plan's events up to the next call are the checklist, not a step.
+		m.stageCall = e.Tool == planTool
+		if m.stageCall {
+			break
+		}
 		m.activity = append(m.activity, ActivityItem{
 			Kind:    "tool",
 			Tool:    e.Tool,
@@ -2379,6 +2377,10 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		})
 
 	case event.ToolArgsEvent:
+		if m.stageCall {
+			m.showStages(e.Args)
+			break
+		}
 		if len(m.activity) > 0 {
 			last := &m.activity[len(m.activity)-1]
 			if last.Kind == "tool" {
@@ -2396,6 +2398,9 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		}
 
 	case event.ToolResultEvent:
+		if m.stageCall {
+			break
+		}
 		summary := e.Summary
 		if summary == "" {
 			summary = e.Title
@@ -2423,6 +2428,10 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		}
 
 	case event.ToolEndEvent:
+		if m.stageCall {
+			m.stageCall = false
+			break
+		}
 		if len(m.activity) > 0 {
 			last := &m.activity[len(m.activity)-1]
 			if last.Kind == "tool" && !last.Done {
@@ -2496,7 +2505,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		return m, waitForEvent(m.events)
 
 	case event.AgentErrorEvent:
-		m.commitWork()
+		m.keepUnfinishedTurn()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(e.Content),
@@ -2508,7 +2517,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case event.ErrorEvent:
-		m.commitWork()
+		m.keepUnfinishedTurn()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(e.Content),
@@ -2532,9 +2541,19 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 	return m, waitForEvent(m.events)
 }
 
+// keepUnfinishedTurn commits what a failed turn had already shown — its steps
+// and the text streamed so far — and closes any prompt it left open.
+func (m *ChatModel) keepUnfinishedTurn() {
+	m.resolveConfirmationOnTurnEnd()
+	m.question = nil
+	m.commitWork()
+	m.flushBuffer()
+}
+
 func (m *ChatModel) flushBuffer() {
-	content := m.buffer
-	if content == "" {
+	content := withoutThinking(m.buffer)
+	if strings.TrimSpace(content) == "" {
+		m.buffer = ""
 		return
 	}
 	rendered := components.RenderMarkdown(content)
@@ -3068,7 +3087,12 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		indent := strings.Repeat(" ", displayWidth(prefix))
 		body := msg.Content
 		if m.width > 0 {
-			body = components.WrapText(body, m.answerWidth()-displayWidth(prefix))
+			// Cached: every redraw comes through here, and a pasted log is long.
+			if wrap := m.answerWidth() - displayWidth(prefix); msg.renderedWrap != wrap {
+				msg.Rendered = components.WrapText(body, wrap)
+				msg.renderedWrap = wrap
+			}
+			body = msg.Rendered
 		}
 		return userStyle.Render(prefix + strings.ReplaceAll(body, "\n", "\n"+indent))
 

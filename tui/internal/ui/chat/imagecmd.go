@@ -173,7 +173,7 @@ var forcedFeatureTier = func() string {
 }
 
 // chatModelImageNote warns when the chat model is too small to be offered
-// image creation, as Settings › Image creation does. An unreadable setup
+// image creation, as Settings › Models › Image creation does. An unreadable setup
 // catalog leaves the note out; the settings still show and save.
 func chatModelImageNote(api setupapi.API, chatModel string) string {
 	// The Developer screen can force every tool onto a small model.

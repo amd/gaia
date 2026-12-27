@@ -13,11 +13,13 @@ const { EventEmitter } = require("events");
 const { BrowserWindow, WebContentsView, ipcMain } = require("electron");
 
 const WEBUI = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui");
-const { PaneHost, PANE_PARTITION, toViewBounds } = require(path.join(WEBUI, "services/browser-pane/pane-host.cjs"));
+const { PaneHost, PANE_PARTITION, groupSignedInSites, toViewBounds } = require(path.join(WEBUI, "services/browser-pane/pane-host.cjs"));
 const {
   attachTabPolicy,
+  chromeUserAgent,
   classifyNavigation,
   installSessionPolicy,
+  isOAuthPopupUrl,
 } = require(path.join(WEBUI, "services/browser-pane/navigation-policy.cjs"));
 const { CHANNELS, createBrowserPaneService, fileRecentStore } = require(path.join(WEBUI, "services/browser-pane/ipc.cjs"));
 const { resolveDevQaMode } = require(path.join(WEBUI, "services/dev-qa-mode.cjs"));
@@ -507,6 +509,361 @@ describe("navigation policy", () => {
     handler({ url: "chrome://gpu" });
     expect(openTab).not.toHaveBeenCalled();
     expect(onBlocked).toHaveBeenCalledWith("chrome://gpu", expect.stringMatching(/http and https/));
+  });
+
+  test("chromeUserAgent strips Electron and GAIA product tokens and installSessionPolicy applies it", () => {
+    const raw =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) gaia-agent-ui/0.20.0 Chrome/130.0.0.0 Electron/33.2.0 Safari/537.36";
+    expect(chromeUserAgent(raw)).toBe(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    );
+    expect(chromeUserAgent("GAIA/1.0 electron/31.0 Chrome/128.0")).toBe("Chrome/128.0");
+
+    const ses = fakeSession();
+    ses.getUserAgent = jest.fn(() => raw);
+    ses.setUserAgent = jest.fn();
+    installSessionPolicy(ses, {
+      blockedPorts: () => [BACKEND_PORT],
+      onPermissionDenied: jest.fn(),
+      savePathFor: (name) => path.join("/dl", name),
+    });
+    expect(ses.setUserAgent).toHaveBeenCalledWith(chromeUserAgent(raw));
+  });
+
+  test.each([
+    ["https://accounts.google.com/o/oauth2/v2/auth", true],
+    ["https://appleid.apple.com/auth/authorize", true],
+    ["https://login.microsoftonline.com/common/oauth2/v2.0/authorize", true],
+    ["https://login.live.com/oauth20_authorize.srf", true],
+    ["https://github.com/login/oauth/authorize?client_id=1", true],
+    ["https://gitlab.com/oauth/authorize?client_id=1", true],
+    ["https://acme.auth0.com/u/login", true],
+    ["https://acme.okta.com/login/login.htm", true],
+    ["https://bright-fox.clerk.accounts.dev/sign-in", true],
+    ["https://accounts.shopify.com/lookup", true],
+    ["https://app.example.com/auth/google", true],
+    ["https://app.example.com/sso/saml", true],
+    ["http://accounts.google.com/o/oauth2/v2/auth", false],
+    ["https://github.com/amd/gaia", false],
+    ["https://example.com/pricing", false],
+    ["not a url", false],
+  ])("isOAuthPopupUrl(%s) -> %s", (url, expected) => {
+    expect(isOAuthPopupUrl(url)).toBe(expected);
+  });
+
+  test("OAuth popups open as real sandboxed child windows on user click, and did-create-window guards them", () => {
+    const { host, last } = makeHost();
+    const id = host.openTab("https://app.example.com/");
+    const wc = viewOf(host, id).webContents;
+    const beforeTabs = last().tabs.length;
+
+    wc.emit("input-event", {}, { type: "mouseDown" });
+    const result = wc.windowOpenHandler({ url: "https://accounts.google.com/o/oauth2/v2/auth" });
+    expect(result).toEqual({
+      action: "allow",
+      overrideBrowserWindowOptions: {
+        width: 520,
+        height: 680,
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition: PANE_PARTITION,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      },
+    });
+    expect(last().tabs).toHaveLength(beforeTabs);
+
+    const childWc = new EventEmitter();
+    childWc.setWindowOpenHandler = jest.fn();
+    wc.emit("did-create-window", { webContents: childWc });
+    expect(childWc.setWindowOpenHandler).toHaveBeenCalledTimes(1);
+    expect(childWc.setWindowOpenHandler.mock.calls[0][0]({ url: "https://other.example/" })).toEqual({ action: "deny" });
+
+    const blockedNav = { url: `http://localhost:${BACKEND_PORT}/api`, preventDefault: jest.fn() };
+    childWc.emit("will-navigate", blockedNav, blockedNav.url);
+    expect(blockedNav.preventDefault).toHaveBeenCalled();
+
+    const blockedRedirect = { url: "file:///etc/passwd", preventDefault: jest.fn() };
+    childWc.emit("will-redirect", blockedRedirect, blockedRedirect.url);
+    expect(blockedRedirect.preventDefault).toHaveBeenCalled();
+
+    const allowedNav = { url: "https://app.example.com/callback", preventDefault: jest.fn() };
+    childWc.emit("will-navigate", allowedNav, allowedNav.url);
+    expect(allowedNav.preventDefault).not.toHaveBeenCalled();
+  });
+
+  test("OAuth popup falls back to a pane tab during an agent op or without a real user gesture", () => {
+    const { host, last } = makeHost();
+    const id = host.openTab("https://app.example.com/");
+    const tab = host.tabs.get(id);
+    const wc = tab.view.webContents;
+
+    // Agent gesture (dispatching) does not set userGestureAt.
+    tab.dispatching = true;
+    wc.emit("input-event", {}, { type: "mouseDown" });
+    tab.dispatching = false;
+    expect(wc.windowOpenHandler({ url: "https://accounts.google.com/o/oauth2/v2/auth" })).toEqual({ action: "deny" });
+    expect(last().tabs.map((t) => t.url)).toContain("https://accounts.google.com/o/oauth2/v2/auth");
+  });
+});
+
+describe("signed-in sites", () => {
+  test("groupSignedInSites normalizes domains, drops loopback and expired cookies, and chooses best URLs", () => {
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    const past = Math.floor(Date.now() / 1000) - 60;
+    const cookies = [
+      { domain: ".posthog.com", name: "a", expirationDate: future },
+      { domain: "us.posthog.com", name: "b", expirationDate: future },
+      { domain: "us.posthog.com", name: "c" },
+      { domain: "app.example.co.uk", name: "d", expirationDate: future },
+      { domain: ".github.com", name: "session", expirationDate: future },
+      { domain: "expired.com", name: "old", expirationDate: past },
+      { domain: "localhost", name: "dev" },
+      { domain: "127.0.0.1", name: "dev2" },
+      { domain: "::1", name: "dev3" },
+      { domain: "", name: "empty" },
+    ];
+    const recent = [
+      { url: "https://github.com/amd/gaia", title: "GAIA" },
+      { url: "http://example.co.uk/insecure", title: "HTTP" },
+    ];
+    expect(groupSignedInSites(cookies, recent)).toEqual([
+      { site: "github.com", url: "https://github.com/amd/gaia", cookieCount: 1 },
+      { site: "posthog.com", url: "https://us.posthog.com", cookieCount: 3 },
+      { site: "example.co.uk", url: "https://app.example.co.uk", cookieCount: 1 },
+    ]);
+  });
+
+  test("listSignedInSites and signOutSite remove matching cookies and site storage via PaneHost and IPC", async () => {
+    let store = [
+      { domain: ".posthog.com", name: "session_id", path: "/", secure: true },
+      { domain: "us.posthog.com", name: "us_session", path: "/app", secure: false },
+      { domain: ".github.com", name: "gh_sess", path: "/", secure: true },
+    ];
+    const ses = fakeSession();
+    ses.cookies = {
+      get: jest.fn(async () => store.slice()),
+      remove: jest.fn(async (url, name) => {
+        const host = new URL(url).hostname;
+        store = store.filter((c) => !(c.name === name && c.domain.replace(/^\./, "") === host));
+      }),
+    };
+
+    const window = new BrowserWindow();
+    const userDataDir = fs.mkdtempSync(path.join(require("os").tmpdir(), "pane-sites-"));
+    const service = createBrowserPaneService({
+      ipcMain,
+      session: ses,
+      shell: { openExternal: jest.fn(() => Promise.resolve()) },
+      userDataDir,
+      savePathFor: (name) => path.join("/dl", name),
+      blockedPorts: () => [BACKEND_PORT],
+      devServers: { list: () => [], stop: jest.fn() },
+    });
+    service.attach(window);
+    const invoke = (channel, sender, ...args) => ipcMain._handlers.get(channel)({ sender }, ...args);
+
+    const before = await invoke(CHANNELS.listSignedInSites, window.webContents);
+    expect(before).toEqual([
+      { site: "posthog.com", url: "https://us.posthog.com", cookieCount: 2 },
+      { site: "github.com", url: "https://github.com", cookieCount: 1 },
+    ]);
+
+    const after = await invoke(CHANNELS.signOutSite, window.webContents, "posthog.com");
+    expect(ses.cookies.remove).toHaveBeenCalledWith("https://posthog.com/", "session_id");
+    expect(ses.cookies.remove).toHaveBeenCalledWith("http://us.posthog.com/app", "us_session");
+    expect(ses.clearStorageData).toHaveBeenCalledWith({ origin: "https://posthog.com" });
+    expect(ses.clearStorageData).toHaveBeenCalledWith({ origin: "https://us.posthog.com" });
+    expect(after).toEqual([{ site: "github.com", url: "https://github.com", cookieCount: 1 }]);
+
+    expect(() => invoke(CHANNELS.signOutSite, window.webContents, "")).toThrow(/site must be/);
+  });
+
+  test("groupSignedInSites filters pre-auth/tracking/bot-mitigation cookies, strips auth paths, and separates multi-tenant hosts", () => {
+    const cookies = [
+      // Pre-auth, consent, tracking, CSRF, bot-mitigation cookies must be ignored.
+      { domain: ".google.com", name: "NID" },
+      { domain: ".google.com", name: "AEC" },
+      { domain: ".google.com", name: "SOCS" },
+      { domain: "accounts.google.com", name: "__Host-GAPS" },
+      { domain: ".example.com", name: "_ga" },
+      { domain: ".example.com", name: "_ga_ABC123" },
+      { domain: ".example.com", name: "_gid" },
+      { domain: ".example.com", name: "__cf_bm" },
+      { domain: ".example.com", name: "cf_clearance" },
+      { domain: ".example.com", name: "csrftoken" },
+      { domain: ".anonymous-gh.example", name: "logged_in", value: "no" },
+      // Genuine authenticated cookies remain.
+      { domain: ".github.com", name: "user_session" },
+      { domain: "alice.github.io", name: "app_session" },
+      { domain: "bob.github.io", name: "app_session" },
+      { domain: "one.vercel.app", name: "session_id" },
+      { domain: "two.netlify.app", name: "auth_token" },
+      { domain: "three.pages.dev", name: "sid" },
+      { domain: "four.appspot.com", name: "sid" },
+      { domain: ".acme.com", name: "sid" },
+    ];
+    const recent = [
+      { url: "https://github.com/login?return_to=%2Fsettings", title: "Sign in" },
+      { url: "https://app.acme.com/oauth2/callback?code=1", title: "OAuth" },
+      { url: "https://accounts.google.com/v3/signin/rejected", title: "Rejected" },
+    ];
+    expect(groupSignedInSites(cookies, recent)).toEqual([
+      { site: "github.com", url: "https://github.com", cookieCount: 1 },
+      { site: "acme.com", url: "https://app.acme.com", cookieCount: 1 },
+      { site: "alice.github.io", url: "https://alice.github.io", cookieCount: 1 },
+      { site: "bob.github.io", url: "https://bob.github.io", cookieCount: 1 },
+      { site: "four.appspot.com", url: "https://four.appspot.com", cookieCount: 1 },
+      { site: "one.vercel.app", url: "https://one.vercel.app", cookieCount: 1 },
+      { site: "three.pages.dev", url: "https://three.pages.dev", cookieCount: 1 },
+      { site: "two.netlify.app", url: "https://two.netlify.app", cookieCount: 1 },
+    ]);
+
+    // A rejected Google host with even an unfamiliar non-session cookie on accounts.google.com is still excluded.
+    expect(
+      groupSignedInSites(
+        [{ domain: "accounts.google.com", name: "PREAUTH_UNKNOWN" }],
+        [{ url: "https://accounts.google.com/v3/signin/rejected", title: "Rejected" }]
+      )
+    ).toEqual([]);
+  });
+
+  test("groupSignedInSites excludes unauthenticated GitHub /login and PostHog analytics/CSRF cookies", () => {
+    // Visiting https://github.com/login without logging in sets _octo, _device_id, _gh_sess, logged_in=no.
+    expect(
+      groupSignedInSites(
+        [
+          { domain: ".github.com", name: "_octo", value: "GH1.1.123" },
+          { domain: "github.com", name: "_device_id", value: "abc" },
+          { domain: "github.com", name: "_gh_sess", value: "preauth-sess" },
+          { domain: ".github.com", name: "logged_in", value: "no" },
+          // Visiting https://us.posthog.com/login sets ph_* and posthog_csrftoken.
+          { domain: ".posthog.com", name: "ph_sTMFPsFhdP1Ssg_posthog", value: "anon" },
+          { domain: "us.posthog.com", name: "posthog_csrftoken", value: "csrf" },
+          { domain: "app.example.com", name: "x-csrf-token", value: "csrf2" },
+          { domain: "app.example.com", name: "app_csrf_token", value: "csrf3" },
+          // Explicit logged_in=false or logged_in=0 also blocks pre-auth session cookies.
+          { domain: "other.example.com", name: "pre_sess", value: "1" },
+          { domain: ".other.example.com", name: "logged_in", value: "false" },
+          { domain: "third.example.com", name: "pre_sess", value: "1" },
+          { domain: "third.example.com", name: "logged_in", value: "0" },
+        ],
+        [
+          { url: "https://github.com/login", title: "Sign in to GitHub" },
+          { url: "https://us.posthog.com/login", title: "Login" },
+        ]
+      )
+    ).toEqual([]);
+
+    // When an authenticated GitHub session cookie is present, github.com is kept (non-auth cookies still excluded).
+    expect(
+      groupSignedInSites([
+        { domain: ".github.com", name: "_octo", value: "GH1.1.123" },
+        { domain: "github.com", name: "_device_id", value: "abc" },
+        { domain: "github.com", name: "_gh_sess", value: "sess" },
+        { domain: ".github.com", name: "logged_in", value: "no" },
+        { domain: ".github.com", name: "user_session", value: "auth-token" },
+        { domain: ".github.com", name: "dotcom_user", value: "octocat" },
+      ])
+    ).toEqual([{ site: "github.com", url: "https://github.com", cookieCount: 3 }]);
+  });
+
+  test("groupSignedInSites excludes NextAuth/Auth.js and XSRF pre-auth cookies and strips underscore/extensioned auth paths", () => {
+    expect(
+      groupSignedInSites([
+        { domain: "app.example.com", name: "__Host-next-auth.csrf-token", value: "csrf" },
+        { domain: "app.example.com", name: "__Secure-next-auth.callback-url", value: "https://app.example.com" },
+        { domain: "authjs.example.com", name: "__Host-authjs.csrf-token", value: "csrf" },
+        { domain: "authjs.example.com", name: "__Secure-authjs.callback-url", value: "https://authjs.example.com" },
+        { domain: "xsrf-lower.example.com", name: "xsrf_token", value: "abc" },
+        { domain: "xsrf-upper.example.com", name: "XSRF_TOKEN", value: "def" },
+      ])
+    ).toEqual([]);
+
+    expect(
+      groupSignedInSites(
+        [
+          { domain: "rails.example.com", name: "_app_session", value: "1" },
+          { domain: "php.example.org", name: "PHPSESSID", value: "2" },
+          { domain: "next.example.net", name: "__Host-next-auth.csrf-token", value: "csrf" },
+          { domain: "next.example.net", name: "__Secure-next-auth.session-token", value: "sess" },
+        ],
+        [
+          { url: "https://rails.example.com/users/sign_in", title: "Sign in" },
+          { url: "https://php.example.org/login.php?next=%2F", title: "Login" },
+        ]
+      )
+    ).toEqual([
+      { site: "example.com", url: "https://rails.example.com", cookieCount: 1 },
+      { site: "example.org", url: "https://php.example.org", cookieCount: 1 },
+      { site: "example.net", url: "https://next.example.net", cookieCount: 1 },
+    ]);
+  });
+
+  test("signOutSite reloads matching open tabs and cookie/data changes push live refresh events over IPC", async () => {
+    jest.useFakeTimers();
+    try {
+      let store = [
+        { domain: ".github.com", name: "user_session", path: "/", secure: true },
+        { domain: ".example.com", name: "sid", path: "/", secure: true },
+      ];
+      const cookiesEmitter = new EventEmitter();
+      cookiesEmitter.get = jest.fn(async () => store.slice());
+      cookiesEmitter.remove = jest.fn(async (url, name) => {
+        const host = new URL(url).hostname;
+        store = store.filter((c) => !(c.name === name && c.domain.replace(/^\./, "") === host));
+      });
+      const ses = fakeSession();
+      ses.cookies = cookiesEmitter;
+
+      const window = new BrowserWindow();
+      const userDataDir = fs.mkdtempSync(path.join(require("os").tmpdir(), "pane-live-sites-"));
+      const service = createBrowserPaneService({
+        ipcMain,
+        session: ses,
+        shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        userDataDir,
+        savePathFor: (name) => path.join("/dl", name),
+        blockedPorts: () => [BACKEND_PORT],
+        devServers: { list: () => [], stop: jest.fn() },
+      });
+      const host = service.attach(window);
+      const ghTab = host.openTab("https://github.com/amd/gaia");
+      const otherTab = host.openTab("https://example.com/");
+      const ghWc = host.tabs.get(ghTab).view.webContents;
+      const otherWc = host.tabs.get(otherTab).view.webContents;
+
+      window.webContents.send.mockClear();
+      await host.signOutSite("github.com");
+      expect(ghWc.reload).toHaveBeenCalledTimes(1);
+      expect(otherWc.reload).not.toHaveBeenCalled();
+      expect(window.webContents.send).toHaveBeenCalledWith(CHANNELS.signedInSitesChanged, undefined);
+
+      // Debounced cookie change pushes signedInSitesChanged once.
+      window.webContents.send.mockClear();
+      cookiesEmitter.emit("changed");
+      cookiesEmitter.emit("changed");
+      expect(window.webContents.send).not.toHaveBeenCalledWith(CHANNELS.signedInSitesChanged, undefined);
+      jest.advanceTimersByTime(300);
+      expect(window.webContents.send).toHaveBeenCalledWith(CHANNELS.signedInSitesChanged, undefined);
+      expect(window.webContents.send.mock.calls.filter(([ch]) => ch === CHANNELS.signedInSitesChanged)).toHaveLength(1);
+
+      // clearBrowsingData also pushes signedInSitesChanged immediately.
+      window.webContents.send.mockClear();
+      await host.clearBrowsingData();
+      expect(window.webContents.send).toHaveBeenCalledWith(CHANNELS.signedInSitesChanged, undefined);
+
+      // dispose() unregisters the cookie listener.
+      host.dispose();
+      window.webContents.send.mockClear();
+      cookiesEmitter.emit("changed");
+      jest.advanceTimersByTime(300);
+      expect(window.webContents.send).not.toHaveBeenCalledWith(CHANNELS.signedInSitesChanged, undefined);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

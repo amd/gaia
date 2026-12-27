@@ -14,6 +14,8 @@ vi.mock('../GeneralSettings', () => ({
     GeneralSettings: () => <button type="button">Last in pane</button>,
 }));
 
+vi.mock('../AboutSettings', () => ({ AboutSettings: () => null }));
+
 beforeEach(() => {
     useChatStore.setState({ settingsSection: 'general' });
 });

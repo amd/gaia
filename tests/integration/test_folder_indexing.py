@@ -40,8 +40,10 @@ def app():
 
 @pytest.fixture
 def client(app):
-    """Create test client for the app."""
-    return TestClient(app)
+    """Create test client for the app, with a loop that outlives each request."""
+    # A folder job runs on between requests, so the client keeps its portal.
+    with TestClient(app) as c:
+        yield c
 
 
 @pytest.fixture
@@ -68,6 +70,24 @@ def temp_folder(isolated_gaia_home):
     return folder
 
 
+def _index_folder(client, payload: dict, timeout_s: float = 30.0):
+    """Start a folder job and wait for it to end; a refused start returns as is.
+
+    The final job report has the same counts the one-shot response had.
+    """
+    resp = client.post("/api/documents/index-folder", json=payload)
+    if resp.status_code != 200:
+        return resp
+    job_id = resp.json()["job_id"]
+    deadline = time.monotonic() + timeout_s
+    while resp.json()["state"] == "running":
+        assert time.monotonic() < deadline, f"folder job {job_id} did not end"
+        time.sleep(0.05)
+        resp = client.get(f"/api/documents/index-jobs/{job_id}")
+        assert resp.status_code == 200, resp.text
+    return resp
+
+
 def _create_file(folder: Path, name: str, content: str = "test content") -> Path:
     """Helper: create a file with the given name and content."""
     filepath = folder / name
@@ -89,9 +109,8 @@ class TestFolderIndexing:
         _create_file(temp_folder, "notes.md", "# Notes\nSome notes")
         _create_file(temp_folder, "data.csv", "a,b,c\n1,2,3")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -120,9 +139,8 @@ class TestFolderIndexing:
         (temp_folder / "sub").mkdir()
         (temp_folder / "sub" / "logo.PNG").write_bytes(b"\x89PNG\r\n\x1a\n")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": True},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": True}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -139,9 +157,8 @@ class TestFolderIndexing:
         _create_file(temp_folder, "sub1/nested.md", "nested file")
         _create_file(temp_folder, "sub1/sub2/deep.py", "print('deep')")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": True},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": True}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -159,9 +176,8 @@ class TestFolderIndexing:
         _create_file(temp_folder, "top.txt", "top level")
         _create_file(temp_folder, "sub/nested.md", "nested file")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -182,9 +198,8 @@ class TestFolderIndexing:
         _create_file(temp_folder, "song.mp3", "audio data")
         _create_file(temp_folder, "photo.png", "image data")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -213,9 +228,8 @@ class TestFolderIndexing:
         _create_file(temp_folder, ".DS_Store", "desktop settings")
         _create_file(temp_folder, "Thumbs.db", "thumbnail cache")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": True},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": True}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -238,9 +252,8 @@ class TestFolderIndexing:
         link_path = temp_folder / "link.txt"
         link_path.symlink_to(real_file)
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -253,9 +266,8 @@ class TestFolderIndexing:
     @patch("gaia.ui.server._index_document", new_callable=AsyncMock, return_value=5)
     def test_index_folder_empty_folder(self, mock_index, client, temp_folder):
         """Empty folder returns indexed=0, failed=0, empty documents list."""
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": True},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": True}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -269,10 +281,7 @@ class TestFolderIndexing:
     def test_index_folder_nonexistent_path(self, client, temp_folder):
         """A nonexistent folder path should return 404."""
         fake_path = str(temp_folder / "does_not_exist_xyz")
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": fake_path},
-        )
+        resp = _index_folder(client, {"folder_path": fake_path})
         assert resp.status_code == 404
         assert "not found" in resp.json()["detail"].lower()
 
@@ -281,19 +290,13 @@ class TestFolderIndexing:
         """Passing a file path (not a directory) should return 400."""
         filepath = _create_file(temp_folder, "just_a_file.txt", "content")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(filepath)},
-        )
+        resp = _index_folder(client, {"folder_path": str(filepath)})
         assert resp.status_code == 400
         assert "not a directory" in resp.json()["detail"].lower()
 
     def test_index_folder_null_byte_path(self, client):
         """Paths containing null bytes should be rejected with 400."""
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": "/home/user\x00/evil"},
-        )
+        resp = _index_folder(client, {"folder_path": "/home/user\x00/evil"})
         assert resp.status_code == 400
         assert "invalid" in resp.json()["detail"].lower()
 
@@ -303,10 +306,7 @@ class TestFolderIndexing:
         outside_path = (
             "C:\\Windows\\System32" if platform.system() == "Windows" else "/tmp"
         )
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": outside_path},
-        )
+        resp = _index_folder(client, {"folder_path": outside_path})
         assert resp.status_code == 403
         assert "outside them" in resp.json()["detail"]
 
@@ -320,7 +320,7 @@ class TestFolderIndexing:
         # Succeed for .txt and .md, fail for .csv
         call_count = 0
 
-        async def _side_effect(filepath):
+        async def _side_effect(filepath, **_kwargs):
             nonlocal call_count
             call_count += 1
             if filepath.suffix == ".csv":
@@ -329,9 +329,8 @@ class TestFolderIndexing:
 
         mock_index.side_effect = _side_effect
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -352,9 +351,8 @@ class TestFolderIndexing:
         for i in range(3):
             _create_file(temp_folder, f"binary_{i}.exe", "MZ")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -372,9 +370,8 @@ class TestFolderIndexing:
         """Indexed documents should be queryable via GET /api/documents."""
         _create_file(temp_folder, "persist_test.txt", "persistence check")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         assert resp.json()["indexed"] == 1
@@ -392,9 +389,9 @@ class TestFolderIndexing:
         _create_file(temp_folder, "top.txt", "top")
         _create_file(temp_folder, "deep/nested.md", "nested")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder)},
+        resp = _index_folder(
+            client,
+            {"folder_path": str(temp_folder)},
             # No "recursive" key -- should default to True
         )
         assert resp.status_code == 200
@@ -411,9 +408,8 @@ class TestFolderIndexing:
         for ext in extensions:
             _create_file(temp_folder, f"file{ext}", f"content for {ext}")
 
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -742,9 +738,8 @@ class TestDocumentLifecycleE2E:
             _create_file(temp_folder, name, f"content of {name}")
 
         # Index folder
-        resp = client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
+        resp = _index_folder(
+            client, {"folder_path": str(temp_folder), "recursive": False}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -811,10 +806,7 @@ class TestDocumentLifecycleE2E:
         _create_file(temp_folder, "sized2.txt", "b" * 200)
 
         # Index both files
-        client.post(
-            "/api/documents/index-folder",
-            json={"folder_path": str(temp_folder), "recursive": False},
-        )
+        _index_folder(client, {"folder_path": str(temp_folder), "recursive": False})
 
         list_resp = client.get("/api/documents")
         assert list_resp.status_code == 200

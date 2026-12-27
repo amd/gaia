@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pencil, Plus, Trash2, Undo2, Eye } from 'lucide-react';
 import * as memoryApi from '../services/memoryApi';
+import { MemoryDamaged, MemoryRepaired, type MemoryRepair } from './MemoryDamaged';
 import { ref } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { log } from '../utils/logger';
@@ -41,6 +42,8 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
     const t = useT();
     const [items, setItems] = useState<AboutYouItem[] | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
+    const [damagedPath, setDamagedPath] = useState<string | null>(null);
+    const [repair, setRepair] = useState<MemoryRepair | null>(null);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [draft, setDraft] = useState('');
     const [draftDue, setDraftDue] = useState('');
@@ -102,6 +105,23 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
     }, []);
 
     useEffect(() => { load(); }, [load, reloadKey]);
+
+    // Asked even when the list loads: a damaged page may hold only some of it.
+    useEffect(() => {
+        let live = true;
+        memoryApi.getMemoryHealth()?.then(
+            (health) => { if (live) setDamagedPath(health?.damaged ? health.path : null); },
+            (err) => log.system.warn('Failed to check the memory file', err),
+        );
+        return () => { live = false; };
+    }, [reloadKey]);
+
+    const repaired = useCallback((done: MemoryRepair) => {
+        setRepair(done);
+        setDamagedPath(null);
+        void load();
+        onChanged();
+    }, [load, onChanged]);
 
     const showMore = useCallback(async () => {
         setLoadingMore(true);
@@ -224,7 +244,10 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
             <h2 className="mem-about-title">{t('mem.about.title')}</h2>
             <p className="mem-about-intro">{t('mem.about.intro')}</p>
 
-            <form
+            {damagedPath && <MemoryDamaged path={damagedPath} onRepaired={repaired} />}
+            {repair && <MemoryRepaired repair={repair} />}
+
+            {!damagedPath && <form
                 className="mem-about-add"
                 onSubmit={e => { e.preventDefault(); add(); }}
             >
@@ -262,7 +285,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                 >
                     <Plus size={14} /> {t('mem.about.add')}
                 </button>
-            </form>
+            </form>}
 
             {forgotten.map(entry => {
                 const { item, count } = entry;
@@ -283,7 +306,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                 );
             })}
 
-            {loadError ? (
+            {loadError ? (damagedPath ? null :
                 <div className="mem-about-empty">
                     <p>{t('mem.about.loadFailed', { error: loadError })}</p>
                     <button className="btn-secondary" onClick={() => load()}>{t('mem.about.retry')}</button>

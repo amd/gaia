@@ -67,6 +67,7 @@ def _paths(body):
 def test_default_is_internet_on_and_the_computed_scope(client, session_id):
     body = client.get(f"/api/sessions/{session_id}/environment").json()
     assert body["internet"] is True
+    assert body["internet_enforced"] is True
     assert body["removed"] == []
     assert body["enforced"] is True
     sources = {f["source"] for f in body["folders"]}
@@ -213,6 +214,7 @@ def test_internet_off_persists_and_applies_to_the_next_turn(client, session_id):
         f"/api/sessions/{session_id}/environment/internet", json={"on": False}
     ).json()
     assert body["internet"] is False
+    assert body["internet_enforced"] is True
     agent = SimpleNamespace(path_validator=None, internet_off=False)
     session_environment.apply_environment(agent, session_id, client.app.state.db)
     assert agent.internet_off is True

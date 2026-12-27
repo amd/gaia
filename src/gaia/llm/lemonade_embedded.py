@@ -53,10 +53,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from gaia import home as home_mod
 from gaia.env import child_env
+from gaia.home import runtime_home as gaia_home
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
+from gaia.this_pc import urlopen
 from gaia.utils.archive import ArchiveError, safe_extract
 from gaia.utils.file_lock import replace_retrying
 from gaia.utils.process_tree import taskkill_exe
@@ -200,6 +201,10 @@ class EmbeddedLemonadeNotAnswering(EmbeddedLemonadeError):
     or stopped, so asking again later may find it back."""
 
 
+class EmbeddedLemonadeOwnedElsewhere(EmbeddedLemonadeError):
+    """Another running GAIA daemon owns the server, so it was left running."""
+
+
 class EmbeddedLemonadeExitedError(EmbeddedLemonadeError):
     """lemond quit during start, not over its port: often damaged files."""
 
@@ -272,9 +277,7 @@ def answers_liveness(host: str, port: int, timeout: float = 1.0) -> bool:
         True when the route returns lemond's ``{"status": "ok"}``.
     """
     try:
-        with urllib.request.urlopen(
-            f"http://{host}:{port}{_LIVE_PATH}", timeout=timeout
-        ) as response:
+        with urlopen(f"http://{host}:{port}{_LIVE_PATH}", timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8")) == {"status": "ok"}
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -547,21 +550,6 @@ def vulkan_workarounds() -> Dict[str, str]:
             )
             return {"GGML_VK_DISABLE_COOPMAT": "1"}
     return {}
-
-
-def gaia_home() -> Path:
-    """Return GAIA's state directory.
-
-    The fallback is :func:`gaia.home.default_gaia_home`, so relocating the
-    default moves this lookup too.
-
-    Returns:
-        ``$GAIA_HOME`` when set, otherwise the shared ``~/.gaia`` default.
-    """
-    override = os.environ.get("GAIA_HOME")
-    if override:
-        return Path(os.path.expandvars(os.path.expanduser(override))).resolve()
-    return home_mod.default_gaia_home()
 
 
 def is_gaias_to_start(embedded: "EmbeddedLemonade") -> bool:
@@ -1097,7 +1085,7 @@ class EmbeddedLemonade:
         log.info("Downloading %s", url)
         request = urllib.request.Request(url, headers={"User-Agent": "GAIA/1.0"})
         try:
-            with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:
+            with urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response:
                 total = int(response.headers.get("content-length", 0))
                 done = 0
                 with open(dest, "wb") as handle:
@@ -1402,7 +1390,7 @@ class EmbeddedLemonade:
             headers={"Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError):
             return None
@@ -1627,7 +1615,8 @@ class EmbeddedLemonade:
                 proc = psutil.Process(pid)
                 if proc.name().lower() not in names:
                     continue
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+            # SystemError: macOS psutil reading a process as it exits.
+            except (psutil.NoSuchProcess, psutil.AccessDenied, SystemError):
                 continue
             try:
                 exe = proc.exe()
@@ -2380,28 +2369,35 @@ class EmbeddedLemonade:
         if recorded is None or recorded.get("pid") == process.pid:
             self._clear_state()
 
-    def stop(self, timeout: float = _STOP_TIMEOUT) -> bool:
+    def stop(
+        self, timeout: float = _STOP_TIMEOUT, allow_live_owner: bool = False
+    ) -> bool:
         """Stop the recorded instance and its inference backends.
 
         Reaches a daemon that has stopped answering as well as a healthy one,
         so a stalled server can still be cleaned up. The pid is only signalled
         after :meth:`_identify` confirms it is GAIA's lemond, so a recycled
-        pid -- or a user's own Lemonade -- is never killed by mistake.
+        pid -- or a user's own Lemonade -- is never killed by mistake. Nor is
+        one another running GAIA daemon owns, or one in a GAIA home whose
+        daemon lock another process holds.
 
         Args:
             timeout: Seconds to wait for the daemon to exit.
+            allow_live_owner: Stop it even while its owner daemon runs; only
+                for a restart that hands it straight back to that owner.
 
         Returns:
             True if an instance was stopped, False if none was running.
 
         Raises:
+            EmbeddedLemonadeOwnedElsewhere: Another running daemon owns it.
             EmbeddedLemonadeError: The process would not terminate, or the
                 recorded pid could not be confirmed as GAIA's server.
         """
         with self._instance_lock():
-            return self._stop_locked(timeout)
+            return self._stop_locked(timeout, allow_live_owner)
 
-    def _stop_locked(self, timeout: float) -> bool:
+    def _stop_locked(self, timeout: float, allow_live_owner: bool = False) -> bool:
         current = self.status()
         state = self._read_state()
         if state is None or not (current.running or current.unresponsive_pid):
@@ -2409,6 +2405,15 @@ class EmbeddedLemonade:
             return False
 
         pid = int(state["pid"])
+        if not allow_live_owner:
+            from gaia.daemon.singleton import stop_refusal
+
+            refusal = stop_refusal(
+                self.root.parent, pid, current.owner_pid, current.owner_started
+            )
+            if refusal is not None:
+                log.warning("Not stopping embedded Lemonade: %s", refusal)
+                raise EmbeddedLemonadeOwnedElsewhere(refusal)
         port = int(state["port"])
         api_key = state["api_key"]
         identity = self._identify(pid, port, api_key)
@@ -2568,7 +2573,7 @@ class EmbeddedLemonade:
             request.add_header("Content-Type", "application/json")
         what = name or "its models"
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 response.read()
         except (urllib.error.URLError, OSError) as e:
             if name and getattr(e, "code", None) == 404:
@@ -2659,7 +2664,7 @@ class EmbeddedLemonade:
             headers={"Authorization": f"Bearer {api_key}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urlopen(request, timeout=30) as response:
                 info = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise EmbeddedLemonadeError(

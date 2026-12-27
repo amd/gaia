@@ -86,13 +86,44 @@ def test_real_injection_uses_truststore_context(fresh_tls, monkeypatch):
         assert ssl.SSLContext is original
 
 
-def test_gaia_cli_injects_before_parsing(monkeypatch):
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["stats"],
+        ["engineering", "status", "job"],
+        [],
+        ["--ui"],
+        ["--ui", "--cli"],
+    ],
+    ids=" ".join,
+)
+def test_gaia_cli_injects_before_running_a_command(monkeypatch, argv):
     import gaia.cli as cli
 
+    monkeypatch.setattr(cli, "apply_login_path", lambda: None)
     monkeypatch.setattr(cli, "use_os_trust_store", mock.Mock(side_effect=_Stop))
-    monkeypatch.setattr(cli, "build_parser", mock.Mock(side_effect=AssertionError))
     with pytest.raises(_Stop):
-        cli.main()
+        cli.main(argv)
+
+
+@pytest.mark.parametrize("argv", [["-p", "hi"], ["--cli"]], ids=" ".join)
+@pytest.mark.parametrize("name", ["gaiacpp", "gaiapy"])
+def test_a_native_run_injects_before_reaching_the_model_server(monkeypatch, argv, name):
+    """`gaia -p` and `gaia --cli` start gaiacpp without it when no server is needed."""
+    from gaia import cli, harness_cli
+
+    monkeypatch.setattr(cli, "apply_login_path", lambda: None)
+    monkeypatch.setattr(
+        cli, "use_os_trust_store", mock.Mock(side_effect=AssertionError)
+    )
+    monkeypatch.setattr(harness_cli, "resolve_gaiacpp", lambda: "gaiacpp")
+
+    monkeypatch.setattr(tls, "use_os_trust_store", mock.Mock(side_effect=_Stop))
+    monkeypatch.setattr(
+        cli, "initialize_lemonade_for_agent", mock.Mock(side_effect=AssertionError)
+    )
+    with pytest.raises(_Stop):
+        cli.main([*argv, "--harness", name])
 
 
 @pytest.mark.parametrize(
@@ -108,6 +139,13 @@ def test_process_entry_points_inject(monkeypatch, module_name, entry):
     monkeypatch.setattr(tls, "use_os_trust_store", mock.Mock(side_effect=_Stop))
     with pytest.raises(_Stop):
         getattr(module, entry)()
+    if module_name == "gaia.daemon.server":
+        from gaia.daemon import singleton
+
+        # A failed start that kept the GAIA home's lock reads as a running
+        # daemon to every later start in this process.
+        assert singleton._held is None
+        assert not singleton.held_elsewhere()
 
 
 @pytest.mark.parametrize("module_name", ["gaiapy.entry"])

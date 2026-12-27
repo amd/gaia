@@ -203,6 +203,17 @@ class TestSplitEntriesAtPages:
             {"chunk_id": 1, "content": text, "page": 3}
         ]
 
+    def test_a_page_opening_with_a_heading_still_splits(self):
+        text = "[Page 1]\nIntro. [Page 2]\n### Badge renewal\nThe passphrase."
+        entries = split_entries_at_pages([self._entry(text, page=1)])
+        assert [e["page"] for e in entries] == [1, 2]
+        assert entries[1]["content"].startswith("[Page 2]\n### Badge renewal")
+
+    def test_an_image_label_does_not_split(self):
+        text = "Body [Page 3] ### \U0001f5bc\ufe0f IMAGE 1\n\nchart text"
+        entries = split_entries_at_pages([self._entry(text, page=3)])
+        assert [e["page"] for e in entries] == [3]
+
     def test_a_chunk_with_no_page_is_left_alone(self):
         entry = {"chunk_id": 1, "content": "a note quoting [Page 9] of a book"}
         assert split_entries_at_pages([entry]) == [entry]

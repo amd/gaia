@@ -49,7 +49,7 @@ describe('Everything coming to this PC', () => {
         const run = runStatus([failed], { components: { server: 'done', backend: 'done' } });
         const plan = P();
         render(<DownloadContents plan={{ ...plan, components: plan.components!.map((c) => (c.id === 'agent' ? { ...c, installed: false } : c)) }} run={run} />);
-        expect(row('GAIA assistant')).toHaveTextContent('Waits for the models above; retry or skip them first');
+        expect(row('GAIA assistant')).toHaveTextContent('Waits for the models; retry or skip them first');
     });
 
     it('during a run shows each state from the run', () => {

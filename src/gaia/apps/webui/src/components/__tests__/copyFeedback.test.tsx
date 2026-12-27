@@ -38,7 +38,7 @@ afterEach(() => {
 
 function openCommandOutput(shown: AgentStep[] = steps): void {
     render(<AgentActivity steps={shown} isActive={false} />);
-    fireEvent.click(screen.getByRole('button', { name: /Ran command, wrote file/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Ran 1 command, wrote 1 file/ }));
     fireEvent.click(screen.getByRole('button', { name: /Ran command$/ }));
 }
 

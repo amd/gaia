@@ -33,6 +33,7 @@ from gaia.llm.providers.lemonade import (
     LemonadeProvider,
     LemonadeReplyStalledError,
     LemonadeStreamCutOffError,
+    LemonadeToolCallFloodError,
 )
 from gaia.llm.retry import StreamStalledError
 
@@ -1141,3 +1142,179 @@ def test_a_network_share_is_never_read_back(tmp_path):
         _AGENT, ledger, "write_file", {"file_path": "x", "content": "y"}
     )
     ledger.read_by_framework.assert_not_called()
+
+
+# --------------------------------------------------------------------------
+# A looping model that keeps starting tool calls (gaiacpp #10972 parity)
+# --------------------------------------------------------------------------
+
+_CAPPED_TOOLS = [{"type": "function", "function": {"name": "run_python"}}]
+
+
+def _indexed_fragments(n, index=None):
+    """*n* delta frames, each beginning a distinct tool call (or the same one)."""
+    return [
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": index if index is not None else i,
+                                "id": f"c{i}",
+                                "function": {"name": "run_python", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        for i in range(n)
+    ]
+
+
+def _capped_provider_stream(chunks, cap):
+    with patch("gaia.llm.providers.lemonade.LemonadeClient") as backend:
+        backend.return_value.chat_completions.return_value = iter(chunks)
+        provider = LemonadeProvider(model="Gemma-4-E4B-it-GGUF")
+        provider.max_tool_calls_per_reply = cap
+        return list(
+            provider.chat(
+                messages=[{"role": "user", "content": "go"}],
+                stream=True,
+                tools=_CAPPED_TOOLS,
+            )
+        )
+
+
+def test_a_reply_that_keeps_beginning_calls_is_cut_off_at_the_cap():
+    with pytest.raises(LemonadeToolCallFloodError) as caught:
+        _capped_provider_stream(_indexed_fragments(49), 48)
+    assert caught.value.limit == 48
+    assert "none of them ran" in caught.value.user_message
+
+
+def test_without_a_cap_every_streamed_call_is_kept():
+    chunks = _indexed_fragments(49) + [_FINISH]
+    out = "".join(_capped_provider_stream(chunks, 0))
+    envelope = json.loads(out[out.index('{"__tool_calls__"') :])
+    assert len(envelope["__tool_calls__"]) == 49
+
+
+def test_repeated_fragments_of_one_call_do_not_trip_the_cap():
+    # gaiacpp counts distinct calls by index, not fragments: 60 frames of call 0.
+    chunks = _indexed_fragments(60, index=0) + [_FINISH]
+    out = "".join(_capped_provider_stream(chunks, 48))
+    envelope = json.loads(out[out.index('{"__tool_calls__"') :])
+    assert len(envelope["__tool_calls__"]) == 1
+
+
+def _flood(limit=48):
+    return ["Let me build it.", LemonadeToolCallFloodError(limit)]
+
+
+def test_a_flooded_reply_is_requested_again_with_the_cap_stated(agent):
+    sent = []
+    replies = [
+        _flood(),
+        [json.dumps(call("write_file", file_path="a.md", content="real\n"))],
+        [json.dumps({"answer": "Wrote a.md."})],
+    ]
+
+    def stream(messages, *a, **kw):
+        sent.append([dict(m) for m in messages])
+        reply = replies.pop(0)
+        for piece in reply:
+            if isinstance(piece, BaseException):
+                raise piece
+            yield AgentResponse(text=piece, is_complete=False)
+        yield AgentResponse(text="", is_complete=True, stats={}, finish_reason="stop")
+
+    agent.streaming = True
+    agent.chat = MagicMock()
+    agent.chat.send_messages_stream.side_effect = stream
+    result = agent.process_query("Write a.md with the word real.")
+
+    assert len(sent) == 3
+    assert result["status"] == "success"
+    notes = [
+        m
+        for m in sent[1]
+        if m.get("role") == "user" and "tool calls" in str(m.get("content"))
+    ]
+    assert notes, sent[1]
+    assert "at most 24 tool calls" in notes[0]["content"]
+    assert agent.writes == [("a.md", "real\n")]
+
+
+def test_three_floods_in_a_row_end_the_turn_failed(agent):
+    calls = _streams(agent, _flood(), _flood(), _flood(), _flood())
+    result = agent.process_query("Write a.md.")
+    assert len(calls) == 3
+    assert result["status"] == "failed"
+    assert "three replies in a row" in result["result"]
+
+
+def test_a_batch_over_the_completed_cap_runs_24_and_says_so(agent):
+    many = {
+        "__tool_calls__": [
+            {
+                "id": f"c{i}",
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "arguments": json.dumps({"file_path": f"f{i}.md", "content": "x"}),
+                },
+            }
+            for i in range(25)
+        ]
+    }
+    sent = script(agent, json.dumps(many), {"answer": "done"})
+    result = agent.process_query("Write 25 files.")
+    assert result["status"] == "success"
+    assert len(agent.writes) == 24
+    assert any(
+        "Only the first 24 of your 25 tool calls ran" in str(m.get("content"))
+        for m in sent[1]
+    ), sent[1]
+
+
+def test_the_flood_counter_is_given_back_by_a_clean_reply(agent):
+    """The three-flood limit counts consecutive floods, as gaiacpp's streak does."""
+    calls = _streams(
+        agent,
+        _flood(),
+        call("write_file", file_path="a.md", content="real\n"),
+        _flood(),
+        _flood(),
+        {"answer": "Wrote a.md."},
+    )
+    result = agent.process_query("Write a.md with the word real.")
+    assert len(calls) == 5
+    assert result["status"] == "success"
+    assert agent.writes == [("a.md", "real\n")]
+
+
+def test_a_capped_batch_records_no_call_without_a_result(agent):
+    """Saved history pairs up: the dropped 25th call is nowhere in it."""
+    many = {
+        "__tool_calls__": [
+            {
+                "id": f"c{i}",
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "arguments": json.dumps({"file_path": f"f{i}.md", "content": "x"}),
+                },
+            }
+            for i in range(25)
+        ]
+    }
+    sent = script(agent, json.dumps(many), {"answer": "done"})
+    agent.process_query("Write 25 files.")
+    history = sent[1]
+    assistant = next(m for m in history if m.get("tool_calls"))
+    recorded = [c["id"] for c in assistant["tool_calls"]]
+    answered = [m.get("tool_call_id") for m in history if m.get("role") == "tool"]
+    assert recorded == [f"c{i}" for i in range(24)]
+    assert sorted(answered) == sorted(recorded)

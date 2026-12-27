@@ -339,9 +339,11 @@ def test_an_edit_in_the_workspace_runs_unasked_and_says_so(workspace):
     events = _events(handler)
     assert agent.wrote == [str(workspace / "notes.md")]
     assert not [e for e in events if e.get("type") == "permission_request"]
-    assert any(
-        "Workspace access is on" in str(e.get("message")) for e in events
-    ), events
+    notice = next(
+        e for e in events if "Workspace access is on" in str(e.get("message"))
+    )
+    assert notice["status"] == "warning"
+    assert "auto_approved" not in notice
 
 
 @pytest.mark.parametrize("rel", [".env", ".git/config", ".github/workflows/ci.yml"])

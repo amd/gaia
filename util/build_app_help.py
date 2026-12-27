@@ -44,6 +44,7 @@ CASE_TOPICS: Tuple[str, ...] = (
     "local only",
     "schedule a task every morning",
     "show resource usage",
+    "make the text bigger",
     "xyzzy frobnicate",
 )
 CASE_SURFACES: Tuple[str, ...] = ("agent_ui", "tui", "cli")

@@ -84,6 +84,16 @@ def test_review_prompts_never_tell_the_model_to_post(claude, job):
     )
 
 
+def test_review_depth_and_delta(claude):
+    jobs = claude["jobs"]
+    assert "--effort high" in jobs["pr-review"]["with"]["claude_args"]
+    for job in REVIEW_JOBS:
+        assert "counterexample check" in jobs[job]["with"]["prompt"]
+    prompt = jobs["pr-rereview"]["with"]["prompt"]
+    assert "reviewed-sha" in prompt and "ancestor of HEAD" in prompt
+    assert "full PR diff" in prompt
+
+
 def test_runner_posts_and_is_gated_on_comment_file(runner):
     steps = runner["jobs"]["run"]["steps"]
     post = next((s for s in steps if s.get("name") == "Post Claude's comment"), None)
@@ -224,6 +234,426 @@ def test_posting_defers_to_the_named_outage_step(runner):
     post = _step(runner, lambda n: n == "Post Claude's comment")
     assert "not_started|no_output" in post["run"]
     assert post["env"]["HARNESS_STATUS"] == "${{ steps.harness.outputs.status }}"
+
+
+def _run_verdict_body(runner, step, tmp_path, extra_env):
+    """Execute a named verdict step body with the job env it relies on."""
+    script = tmp_path / "verdict.sh"
+    script.write_text(step["run"], encoding="utf-8", newline="\n")
+    env = {
+        "PATH": os.environ["PATH"],
+        "QUOTA_RE": runner["jobs"]["run"]["env"]["QUOTA_RE"],
+        "TURNS": "1",
+        "COST": "0",
+        "MODELS": "claude-opus-5",
+        "DETAIL": "",
+        "KIND": "review",
+        "TARGET": "PR #1",
+        "RUN_URL": "https://example.invalid/run",
+    }
+    env.update(extra_env)
+    env = {key: value for key, value in env.items() if value is not None}
+    return subprocess.run(
+        [BASH, script.as_posix()], env=env, capture_output=True, text=True, check=False
+    )
+
+
+@needs_shell
+def test_not_started_fails_every_caller_regardless_of_require_comment(
+    runner, claude, tmp_path
+):
+    """Never-started is a harness outage on every lane, not legitimate silence.
+
+    pr-review passes require_comment true and the other claude-run.yml
+    callers pass false or omit it. The old gate let those lanes warn and
+    exit 0 on the same refusal payload, so a green check did not mean
+    the model ran.
+    """
+    caller_values = {
+        str(job["with"].get("require_comment", False)).lower()
+        for job in claude["jobs"].values()
+        if job.get("uses") == "./.github/workflows/claude-run.yml"
+    }
+    assert caller_values == {"true", "false"}
+    step = _step(runner, lambda n: "never reached a model" in n)
+    for value in sorted(caller_values):
+        proc = _run_verdict_body(runner, step, tmp_path, {"REQUIRE_COMMENT": value})
+        assert proc.returncode == 1, proc.stdout + proc.stderr
+        assert "::error" in proc.stdout
+        assert "NEVER RAN" in proc.stdout
+    assert "REQUIRE_COMMENT" not in step.get("env", {})
+    assert "REQUIRE_COMMENT" not in step["run"]
+
+
+@needs_shell
+@pytest.mark.parametrize("require_comment", ["true", "false"])
+def test_no_output_fails_every_lane(runner, tmp_path, require_comment):
+    """A re-review that never ran went green for 3.5 days of fork PRs (#8570)."""
+    step = _step(runner, lambda n: "crashed before starting" in n)
+    proc = _run_verdict_body(
+        runner, step, tmp_path, {"REQUIRE_COMMENT": require_comment}
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "::error" in proc.stdout
+    assert "REQUIRE_COMMENT" not in step["run"]
+
+
+@needs_shell
+def test_no_output_names_a_spent_api_budget(runner, tmp_path):
+    step = _step(runner, lambda n: "crashed before starting" in n)
+    proc = _run_verdict_body(
+        runner, step, tmp_path, {"RATE_LIMITED": "true", "RESET": "14:05:00"}
+    )
+    assert proc.returncode == 1
+    assert "GitHub API budget was spent" in proc.stdout
+    assert "14:05:00" in proc.stdout
+    assert "ENOENT" not in proc.stdout
+
+
+# --- A GitHub API rate limit is waited out, not retried into (#8570) ---------------
+
+FAKE_GH_LIMITS = """#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$1 $2" in
+  "api graphql") printf "%s" "$FAKE_ISSUE" ;;
+  "api --paginate") printf "%s" "$FAKE_COMMENTS" ;;
+  "api rate_limit") [ -n "$FAKE_RATE_FAIL" ] && exit 1; printf "%s" "$FAKE_RESET" ;;
+  "api repos/"*) printf "%s" "$FAKE_PERMISSION" ;;
+  "pr comment"|"issue comment")
+    n=$(cat "$TRIES" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$TRIES"
+    if [ "$n" -le "$FAKE_LIMITED_TRIES" ]; then
+      echo "$FAKE_POST_ERROR" >&2; exit 1
+    fi ;;
+esac
+"""
+
+
+def _run_with_fake_gh(step, tmp_path, extra_env):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in (
+        ("gh", FAKE_GH_LIMITS),
+        ("sleep", '#!/bin/sh\necho "$1" >> "$SLEEPS"\n'),
+    ):
+        (bin_dir / name).write_text(body, encoding="utf-8", newline="\n")
+        (bin_dir / name).chmod(0o755)
+    script = tmp_path / "step.sh"
+    script.write_text(step["run"], encoding="utf-8", newline="\n")
+    out = tmp_path / "gh_output"
+    out.write_text("", encoding="utf-8")
+    step_env = {k: v for k, v in step.get("env", {}).items() if "${{" not in str(v)}
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GH_LOG": str(tmp_path / "gh.log"),
+        "TRIES": str(tmp_path / "tries"),
+        "SLEEPS": str(tmp_path / "sleeps"),
+        "GITHUB_OUTPUT": str(out),
+        "FAKE_RESET": "",
+        "FAKE_RATE_FAIL": "",
+        "FAKE_LIMITED_TRIES": "0",
+        "FAKE_POST_ERROR": "HTTP 403: API rate limit exceeded for installation",
+        "FAKE_COMMENTS": "[[]]",
+        **step_env,
+        **extra_env,
+    }
+    proc = subprocess.run(
+        [BASH, script.as_posix()], env=env, capture_output=True, text=True, check=False
+    )
+    sleeps = tmp_path / "sleeps"
+    values = dict(
+        line.split("=", 1)
+        for line in out.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    return proc, values, sleeps.read_text().split() if sleeps.exists() else []
+
+
+def test_the_post_retry_reads_the_graphql_budget(runner):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    assert "graphql" in post["run"]
+
+
+def test_attempt_2_waits_for_the_rate_limit_check(runner):
+    ids = [s.get("id") for s in runner["jobs"]["run"]["steps"]]
+    assert ids.index("a1") < ids.index("ratewait") < ids.index("a2")
+    wait, a2 = _by_id(runner, "ratewait"), _by_id(runner, "a2")
+    assert a2["if"] == wait["if"] + " && steps.ratewait.outputs.retry == 'true'"
+    assert "rate_limit" in wait["run"] and "graphql" in wait["run"]
+
+
+@needs_shell
+def test_a_spent_budget_is_waited_out_before_attempt_2(runner, tmp_path):
+    import time
+
+    reset = int(time.time()) + 600
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"), tmp_path, {"FAKE_RESET": str(reset)}
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert values["rate_limited"] == "true" and values["retry"] == "true"
+    assert 595 <= int(sleeps[0]) <= 606
+    assert "budget spent" in proc.stdout
+
+
+@needs_shell
+def test_a_full_hour_with_the_pad_still_allows_attempt_2(runner, tmp_path):
+    import time
+
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"),
+        tmp_path,
+        {"FAKE_RESET": str(int(time.time()) + 3600)},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert values["retry"] == "true"
+    assert int(sleeps[0]) >= 3600
+
+
+@needs_shell
+def test_a_reset_past_the_bound_skips_attempt_2(runner, tmp_path):
+    import time
+
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"),
+        tmp_path,
+        {"FAKE_RESET": str(int(time.time()) + 600), "MAX_WAIT_SECONDS": "60"},
+    )
+    assert proc.returncode == 0
+    assert values["rate_limited"] == "true" and values["retry"] == "false"
+    assert not sleeps
+
+
+@needs_shell
+@pytest.mark.parametrize("rate_fail", ["", "1"], ids=["budget-left", "unreadable"])
+def test_no_spent_budget_still_backs_off_for_a_secondary_limit(
+    runner, tmp_path, rate_fail
+):
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"), tmp_path, {"FAKE_RATE_FAIL": rate_fail}
+    )
+    assert proc.returncode == 0
+    assert values == {"rate_limited": "false", "retry": "true"}
+    assert sleeps == ["60"]
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "permission,allowed", [("read", "false"), ("none", "false"), ("write", "true")]
+)
+def test_a_commenter_without_write_access_is_a_named_skip(
+    runner, tmp_path, permission, allowed
+):
+    """The action FAILS such a run with no log, which used to read as a crash."""
+    proc, values, _ = _run_with_fake_gh(
+        _by_id(runner, "actor"),
+        tmp_path,
+        {"FAKE_PERMISSION": permission, "ACTOR": "someone", "REPO": "amd/gaia"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert values["allowed"] == allowed
+
+
+def test_the_permission_skip_replaces_the_crash_verdict(runner):
+    check = _by_id(runner, "actor")
+    assert check["if"] == (
+        "inputs.allowed_non_write_users == '' && !endsWith(github.actor, '[bot]')"
+    )
+    assert _by_id(runner, "a1")["if"] == "steps.actor.outputs.allowed != 'false'"
+    skip = _step(runner, lambda n: "has no write access" in n)
+    assert "steps.actor.outputs.allowed == 'false'" in skip["if"]
+    assert "exit 1" not in skip["run"]
+    crash = _step(runner, lambda n: "crashed before starting" in n)
+    assert "steps.actor.outputs.allowed != 'false'" in crash["if"]
+
+
+@needs_shell
+def test_a_clean_skip_by_the_action_is_named_not_blamed_on_a_crash(runner, tmp_path):
+    step = _step(runner, lambda n: "crashed before starting" in n)
+    proc = _run_verdict_body(runner, step, tmp_path, {"A1_OUTCOME": "success"})
+    assert proc.returncode == 1
+    assert "skipped by the action" in proc.stdout
+    assert "allow_fork_prs" in proc.stdout
+    assert "ENOENT" not in proc.stdout and "budget was spent" not in proc.stdout
+
+
+def _post_env(tmp_path, **extra):
+    comment = tmp_path / "review.md"
+    comment.write_text("**Verdict: Approve**\n", encoding="utf-8")
+    return {
+        "COMMENT_FILE": comment.as_posix(),
+        "REQUIRE_COMMENT": "true",
+        "HARNESS_STATUS": "ok",
+        "REVIEWED_SHA": "abc123",
+        "IS_PR": "true",
+        "COMMENT_MARKER": "",
+        "NUMBER": "7",
+        "RUN_URL": "https://example.invalid/run",
+        **extra,
+    }
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "opening, login, body, posts",
+    [
+        (True, "github-actions[bot]", "<!-- gaia-issue-opening -->", False),
+        (True, "reporter", "<!-- gaia-issue-opening -->", True),
+        (True, "github-actions[bot]", "<!-- gaia-claude-reply -->", True),
+        (False, "github-actions[bot]", "<!-- gaia-issue-opening -->", True),
+    ],
+)
+def test_an_opening_replay_cannot_double_post_or_silence_a_followup(
+    runner, tmp_path, opening, login, body, posts
+):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    issue = {"state": "OPEN", "closedByPullRequestsReferences": {"nodes": []}}
+    env = _post_env(
+        tmp_path,
+        NUMBER="11592",
+        OPENING_ISSUE=str(opening).lower(),
+        IS_PR="false",
+        REVIEWED_SHA="",
+        COMMENT_MARKER="<!-- gaia-claude-reply -->",
+        FAKE_ISSUE=json.dumps({"data": {"repository": {"issue": issue}}}),
+        FAKE_COMMENTS=json.dumps([[], [{"user": {"login": login}, "body": body}]]),
+    )
+    proc, _, _ = _run_with_fake_gh(post, tmp_path, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    log = (tmp_path / "gh.log").read_text()
+    assert ("issue comment 11592" in log) == posts
+    if posts:
+        sent = (tmp_path / "review.md").read_text()
+        assert ("<!-- gaia-issue-opening -->" in sent) == opening
+        assert "<!-- gaia-claude-reply -->" in sent
+
+
+@needs_shell
+def test_opening_reply_stops_if_comment_history_is_unavailable(runner, tmp_path):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    issue = {"state": "OPEN", "closedByPullRequestsReferences": {"nodes": []}}
+    env = _post_env(
+        tmp_path,
+        NUMBER="11592",
+        OPENING_ISSUE="true",
+        IS_PR="false",
+        REVIEWED_SHA="",
+        FAKE_ISSUE=json.dumps({"data": {"repository": {"issue": issue}}}),
+        FAKE_COMMENTS="",
+    )
+    proc, _, _ = _run_with_fake_gh(post, tmp_path, env)
+    assert proc.returncode != 0
+    assert "issue comment 11592" not in (tmp_path / "gh.log").read_text()
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "state, opening, posts",
+    [("OPEN", True, False), ("MERGED", True, True), ("OPEN", False, True)],
+)
+def test_issue_11592_closing_pr_only_suppresses_opening_reply(
+    runner, tmp_path, state, opening, posts
+):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    pr = {"state": state, "url": "https://github.com/amd/gaia/pull/11593"}
+    issue = {"state": "OPEN", "closedByPullRequestsReferences": {"nodes": [pr]}}
+    env = _post_env(
+        tmp_path,
+        NUMBER="11592",
+        OPENING_ISSUE=str(opening).lower(),
+        IS_PR="false",
+        REVIEWED_SHA="",
+        FAKE_ISSUE=json.dumps({"data": {"repository": {"issue": issue}}}),
+    )
+    proc, _, _ = _run_with_fake_gh(post, tmp_path, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    log = (tmp_path / "gh.log").read_text()
+    assert ("api graphql -F number=11592" in log) == opening
+    assert ("issue comment 11592" in log) == posts
+
+
+@needs_shell
+def test_a_rate_limited_post_is_retried_until_it_lands(runner, tmp_path):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    proc, _, sleeps = _run_with_fake_gh(
+        post, tmp_path, _post_env(tmp_path, FAKE_LIMITED_TRIES="2")
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (tmp_path / "tries").read_text().strip() == "3"
+    assert sleeps == ["60", "120"]
+    assert "Posted" in proc.stdout
+
+
+@needs_shell
+def test_a_post_rate_limited_on_every_try_fails_loudly(runner, tmp_path):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    proc, _, _ = _run_with_fake_gh(
+        post, tmp_path, _post_env(tmp_path, FAKE_LIMITED_TRIES="9")
+    )
+    assert proc.returncode == 1
+    assert (tmp_path / "tries").read_text().strip() == "4"
+    assert "::error title=Rate limited posting" in proc.stdout
+
+
+@needs_shell
+def test_a_post_that_fails_otherwise_is_not_retried(runner, tmp_path):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    proc, _, sleeps = _run_with_fake_gh(
+        post,
+        tmp_path,
+        _post_env(
+            tmp_path, FAKE_LIMITED_TRIES="9", FAKE_POST_ERROR="HTTP 404: Not Found"
+        ),
+    )
+    assert proc.returncode == 1
+    assert (tmp_path / "tries").read_text().strip() == "1"
+    assert not sleeps
+
+
+@needs_shell
+@pytest.mark.parametrize("require_comment", ["true", "false"])
+def test_errored_after_starting_is_not_failed_by_the_startup_verdict(
+    runner, tmp_path, require_comment
+):
+    """A run that reached the model already started, so this verdict warns only."""
+    step = _step(runner, lambda n: "errored after reaching" in n)
+    proc = _run_verdict_body(
+        runner, step, tmp_path, {"REQUIRE_COMMENT": require_comment}
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "::warning" in proc.stdout
+    assert "REACHED the model" in proc.stdout
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "harness_status,needle",
+    [
+        ("ok", "silence is a valid outcome"),
+        ("not_started", "named step below"),
+    ],
+)
+def test_posting_passes_legitimate_silence_and_defers_outages(
+    runner, tmp_path, harness_status, needle
+):
+    """Completed-run silence passes here; a never-started run fails at its named step."""
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    proc = _run_verdict_body(
+        runner,
+        post,
+        tmp_path,
+        {
+            "COMMENT_FILE": (tmp_path / "missing.md").as_posix(),
+            "REQUIRE_COMMENT": "false",
+            "HARNESS_STATUS": harness_status,
+            "REVIEWED_SHA": "",
+            "IS_PR": "true",
+            "COMMENT_MARKER": "",
+            "NUMBER": "1",
+        },
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert needle in proc.stdout
+    assert "::error" not in proc.stdout
 
 
 @needs_shell
@@ -373,7 +803,7 @@ def _run_classify(classify, tmp_path, log):
 
 # --- a review written by a model the job did not pin must not pass as a review ---
 
-_ARGS = "--max-turns 100\n--model claude-opus-5-5\n--allowedTools Read,Bash\n"
+_ARGS = "--max-turns 100\n--model claude-opus-5-6\n--allowedTools Read,Bash\n"
 
 
 def _ok_step(runner):
@@ -400,14 +830,14 @@ def test_every_claude_run_caller_pins_a_model(claude):
 @pytest.mark.parametrize(
     "args,models,ok",
     [
-        (_ARGS, "claude-haiku-4-5-20251001,claude-opus-5-5", True),
-        (_ARGS, "claude-opus-5-5[1m]", True),
+        (_ARGS, "claude-haiku-4-5-20251001,claude-opus-5-6", True),
+        (_ARGS, "claude-opus-5-6[1m]", True),
         # The CLI substituted another model: a review exists, but not the pinned one's.
         (_ARGS, "claude-haiku-4-5-20251001,claude-sonnet-4-6", False),
         # A shared prefix is not a match.
-        (_ARGS, "claude-opus-5-50", False),
+        (_ARGS, "claude-opus-5-60", False),
         (_ARGS, "", False),
-        ("--max-turns 3\n", "claude-opus-5-5", False),
+        ("--max-turns 3\n", "claude-opus-5-6", False),
     ],
 )
 def test_the_ok_verdict_requires_the_pinned_model(runner, tmp_path, args, models, ok):

@@ -59,11 +59,7 @@ type Recommendation struct {
 // fails when a figure here drifts from it.
 var RecommendedModels = []Recommendation{
 	{ID: "fireworks.hy4-flash", Note: "best quality, cheapest"},
-	{
-		ID:       "fireworks.deepseek-v4p1-flash",
-		Note:     "fastest",
-		Evidence: "14/14 tasks · quality 4.92/5 · $0.10 per 14-task run",
-	},
+	{ID: "fireworks.deepseek-v4p1-flash-1214", Note: "fastest"},
 	{
 		ID:       "fireworks.glm-5p3-flash",
 		Note:     "fast and low-cost",
@@ -80,8 +76,6 @@ var EvidenceSource = map[string]struct {
 	// from amd/gaia#4335, "What it measures today (14 everyday tasks, harness × model)",
 	// row "GLM-5.3 Flash · glm-5p3-flash | GAIA | 3 | 14/14 | 4.89 | … | 7:04 | $0.09"
 	"fireworks.glm-5p3-flash": {"14/14", "4.89", "$0.09"},
-	// same table, row "DeepSeek V4.1 Flash · deepseek-v4p1-flash | GAIA | 3 | 14/14 | 4.92 | … | 5:39 | $0.10"
-	"fireworks.deepseek-v4p1-flash": {"14/14", "4.92", "$0.10"},
 }
 
 func TopRecommendation() Recommendation { return RecommendedModels[0] }
@@ -284,7 +278,9 @@ func (c *Client) request(ctx context.Context, method, path string, data any, res
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return ErrUnreachable
+		// Keep the transport's own words: a refused connection, a bad
+		// address and a timeout are different problems to chase.
+		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -334,13 +330,31 @@ func (c *Client) Providers(ctx context.Context) ([]Provider, error) {
 }
 func (c *Client) Models(ctx context.Context, provider string) ([]Model, error) {
 	var reply struct {
-		Data []Model `json:"data"`
+		Data []struct {
+			Model
+			Downloaded *bool  `json:"downloaded"`
+			Owner      string `json:"owned_by"`
+			Meta       struct {
+				Context int `json:"n_ctx"`
+			} `json:"meta"`
+		} `json:"data"`
 	}
 	if err := c.request(ctx, "GET", "/models?show_all=true", nil, &reply); err != nil {
 		return nil, err
 	}
 	var out []Model
-	for _, m := range reply.Data {
+	for _, entry := range reply.Data {
+		m := entry.Model
+		if entry.Downloaded != nil {
+			m.Downloaded = *entry.Downloaded
+		} else if entry.Owner == "llamacpp" && entry.Meta.Context > 0 {
+			// A standalone llama.cpp server describes its loaded model instead
+			// of reporting Lemonade's download state. Explicit false still wins.
+			m.Downloaded = true
+			if m.ContextLength == 0 {
+				m.ContextLength = entry.Meta.Context
+			}
+		}
 		labeledChat, other := false, false
 		for _, label := range m.Labels {
 			switch label {

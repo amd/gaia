@@ -32,7 +32,7 @@ You need:
 
 <Tabs>
   <Tab title="GAIA app">
-    1. Open **Settings → Messaging → Discord**.
+    1. Open **Settings → Connectors → Messaging → Discord**.
     2. **Create your bot.** Click **Open Discord Developer Portal** and sign in with your
        Discord account if asked. Click **New Application**, name it *GAIA*, and click
        **Create**. Then click **Bot** in the left menu, click **Reset Token**, and click
@@ -93,7 +93,9 @@ Message your bot the way you'd talk to GAIA on your PC:
 A few things that help:
 
 - **Files go both ways.** Attach a file and GAIA can read it. When GAIA makes a file, takes a
-  screenshot or generates an image, it sends it back in the chat. You can also ask for any
+  screenshot or generates audio or an image, it can send the result back in the chat.
+  Enabled media tools ask for approval each time. For dictation, only the audio is attached.
+  Save the output in an allowed upload folder. You can also ask for any
   file on the PC: "send me my resume from Documents". GAIA sends other files from the PC
   only when you ask for one, unless it runs with Full access. Files over 10 MB, key or password
   files, and anything in a hidden or app-settings folder (where apps keep sign-ins) stay on
@@ -110,10 +112,14 @@ A few things that help:
 - **Send *help*** for a short list of what you can say.
 - **After GAIA restarts** (the PC rebooted, or you pressed Stop and Start) it begins a new
   conversation, and says so under its first answer.
+- **If GAIA crashes mid-answer** it tells you. Send your message again and it starts a new
+  conversation. After three restarts in a day it asks you to stop and start it in
+  **Settings → Connectors → Messaging**.
 
 ## GAIA asks before it changes anything
 
-Reading your files and looking things up don't need your OK. Before GAIA changes something,
+Reading the files you send it and looking things up don't need your OK. GAIA asks once
+before it opens a folder it hasn't been given. Before GAIA changes something,
 such as running a program, saving or deleting a file, or posting on GitHub, it sends you the
 exact action with buttons:
 
@@ -142,7 +148,7 @@ GAIA can message you on its own. Just ask:
 
 GAIA confirms each one before it sets it up. To see or change them later, ask "what are you
 watching?", "pause the summaries", or "stop the 5pm reminder". On the PC, **Settings →
-Automations** in the GAIA app lists your reminders, summaries, alerts and triggers, and
+Abilities → Automations** in the GAIA app lists your reminders, summaries, alerts and triggers, and
 pauses, resumes or removes one. GitHub watches are changed by asking. See
 [Automations](/guides/automations) for more examples.
 
@@ -156,7 +162,7 @@ pauses, resumes or removes one. GitHub watches are changed by asking. See
 
 ## Stopping, pausing and disconnecting
 
-All of these are in **Settings → Messaging → Discord** (or type `/discord` in the terminal
+All of these are in **Settings → Connectors → Messaging → Discord** (or type `/discord` in the terminal
 app):
 
 - **Stop** pauses GAIA on Discord, and it stays off until you press **Start**, even after

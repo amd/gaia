@@ -12,9 +12,9 @@ afterEach(() => {
 });
 
 describe('Settings > General colors', () => {
-    it('keeps the warm gray default and switches to a palette in one click, remembered', () => {
+    it('keeps the slate default and switches to a palette in one click, remembered', () => {
         render(<GeneralSettings />);
-        expect(screen.getByRole('radio', { name: /Warm gray/ })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('radio', { name: /Slate/ })).toHaveAttribute('aria-checked', 'true');
         expect(document.documentElement.dataset.palette).toBeUndefined();
 
         fireEvent.click(screen.getByRole('radio', { name: /Blue marble/ }));
@@ -31,7 +31,7 @@ describe('Settings > General colors', () => {
         expect(document.documentElement.style.getPropertyValue('--accent-solid')).not.toBe('');
         expect(JSON.parse(localStorage.getItem('gaia-chat-custom-colors') ?? '{}').accent).toBe('#E91E63');
 
-        fireEvent.click(screen.getByRole('radio', { name: /Warm gray/ }));
+        fireEvent.click(screen.getByRole('radio', { name: /Slate/ }));
         expect(document.documentElement.style.getPropertyValue('--accent-solid')).toBe('');
     });
 });

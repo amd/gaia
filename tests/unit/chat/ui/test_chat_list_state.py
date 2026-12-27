@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from gaia.ui import _chat_helpers as helpers
 from gaia.ui.database import ChatDatabase, session_kind_for_title
 from gaia.ui.routers import chat
+from gaia.ui.run_activity import RunActivity
 from gaia.ui.run_manager import RunManager
 from gaia.ui.server import create_app
 from gaia.ui.sse_handler import SSEOutputHandler
@@ -322,9 +323,9 @@ async def test_active_runs_name_the_chats_waiting_on_the_user():
     asking, working, starting = SSEOutputHandler(), SSEOutputHandler(), None
     asking._confirm_id = "c1"
     manager._runs = {
-        "a": SimpleNamespace(handler=asking),
-        "b": SimpleNamespace(handler=working),
-        "c": SimpleNamespace(handler=starting),
+        "a": SimpleNamespace(handler=asking, activity=RunActivity()),
+        "b": SimpleNamespace(handler=working, activity=RunActivity()),
+        "c": SimpleNamespace(handler=starting, activity=RunActivity()),
     }
     with patch.object(chat, "run_manager", manager):
         active = await chat.list_active_runs()

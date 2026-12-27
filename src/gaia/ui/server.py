@@ -32,13 +32,15 @@ from typing import Optional
 from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.convertors import PathConvertor, register_url_convertor
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from gaia.agents.install_hints import agent_wheel_failed_message
 from gaia.client_hangups import quiet_client_hangups
 from gaia.config import GaiaConfigError, UnsafeGaiaHomeError
+from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.ports import AGENT_UI_PORT
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
@@ -58,7 +60,6 @@ from ._chat_helpers import (
     WORKING_DIR_ENV,
     WorkingDirEnvError,
     env_working_dir,
-    writing_tool_registry,
 )
 from .agent_loop import agent_loop
 from .csp import content_security_policy
@@ -68,7 +69,7 @@ from .database import ChatDatabase
 from .devices.access import DeviceAccess
 from .document_copies import move_library_files_out_of_shared_folder
 from .document_monitor import DocumentMonitor
-from .memory_settings import memory_enabled
+from .index_jobs import IndexJobs
 from .restart_recovery import (
     INTERRUPTED_INDEXING_ERROR,
     recover_interrupted_work,
@@ -220,7 +221,7 @@ def _flagship_missing_message(registry) -> str:
     return (
         "The GAIA agent is not installed, so the scheduled task could not run"
         + (f" (it failed to load: {reason})" if reason else "")
-        + ". Open Settings > Setup and press Run setup again, then re-run the "
+        + ". Open Settings > Models > Setup and press Run setup again, then re-run the "
         "scheduled task."
     )
 
@@ -233,8 +234,7 @@ def _run_scheduled_prompt(
 ) -> str:
     """Run one scheduled prompt through a fresh GAIA agent; returns the answer.
 
-    Uses the same agent a chat would: the daemon sidecar when the flagship is
-    installed as one (a desktop install), else the in-process package.
+    Scheduled runs use the same native sidecar as foreground chats.
 
     Setting *cancel_event* stops the agent at its next step; *console*
     (an ``SSEOutputHandler`` in background mode) reports whether a tool is
@@ -242,7 +242,6 @@ def _run_scheduled_prompt(
     """
     from gaia.ui._chat_helpers import (
         _agent_type_unknown,
-        _should_relay_to_sidecar,
         get_agent_registry,
     )
 
@@ -255,66 +254,12 @@ def _run_scheduled_prompt(
         )
     if _agent_type_unknown(_SCHEDULED_AGENT, registry):
         raise RuntimeError(_flagship_missing_message(registry))
-    if _should_relay_to_sidecar(_SCHEDULED_AGENT, registry):
-        return _relay_scheduled_prompt(db, prompt, cancel_event, console)
-
-    try:
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-    except ModuleNotFoundError as e:
-        if (e.name or "").partition(".")[0] != "gaiapy":
-            raise RuntimeError(_scheduled_import_error(e)) from e
-        raise RuntimeError(_flagship_missing_message(registry)) from e
-    except ImportError as e:
-        raise RuntimeError(_scheduled_import_error(e)) from e
-
-    # Nobody is watching a scheduled run, so confirmation-gated tools
-    # (shell, file writes) are denied here — same posture as an
-    # autonomous background tick (#2210).
-    config = GaiaAgentConfig(
-        model_id=_scheduled_model(db),
-        max_steps=_SCHEDULED_MAX_STEPS,
-        silent_mode=True,
-        debug=False,
-        memory_incognito=not memory_enabled(db),
-    )
-    with writing_tool_registry():
-        agent = GaiaAgent(config)
-    agent._incognito_reason = "memory_off"
-    agent._cancel_event = cancel_event
-    if console is not None:
-        agent.console = console
-    try:
-        result = agent.process_query(prompt)
-    finally:
-        from gaia.agents.base.memory import drain_memory_extraction
-
-        # Save the run's memories now: a queued save would keep the agent alive.
-        drain_memory_extraction(agent)
-        try:
-            agent.close()
-        except Exception as exc:  # noqa: BLE001 — logged; the run's own result stands
-            logger.warning("Scheduled run: closing its agent failed: %s", exc)
-    if isinstance(result, dict):
-        val = result.get("result")
-        answer = val if val is not None else result.get("answer", "")
-        if result.get("model_failed"):
-            raise RuntimeError(str(answer or "The GAIA agent's run failed."))
-        return answer
-    return str(result) if result else ""
+    return _relay_scheduled_prompt(db, prompt, cancel_event, console)
 
 
 def _scheduled_model(db: ChatDatabase) -> Optional[str]:
     """The model a new chat would run: the user's pick, else the agent default."""
     return (db.get_setting("custom_model") or "").strip() or None
-
-
-def _scheduled_import_error(error: ImportError) -> str:
-    return agent_wheel_failed_message(
-        "The GAIA agent is not installed",
-        "gaia-agent-gaia",
-        error,
-        next_step="Then re-run the scheduled task.",
-    )
 
 
 def _relay_scheduled_prompt(
@@ -325,8 +270,7 @@ def _relay_scheduled_prompt(
 ) -> str:
     """Relay one scheduled prompt to the flagship's daemon sidecar.
 
-    The chat relay, run fresh each time (no history, no sidecar session) as
-    the in-process run is. Its events are read back off *console*: the answer
+    Each run starts fresh, without chat history or a sidecar session. Its events are read back off *console*: the answer
     is returned, and an error the relay reported is raised.
     """
     from gaia.ui._chat_helpers import _memory_mode, relay_one_prompt
@@ -466,6 +410,8 @@ def create_app(
     # Background indexing: track running tasks by document ID
     # so we can report status and cancel them.
     indexing_tasks: dict = {}  # doc_id -> asyncio.Task
+    # Folders being added to the library, file by file.
+    index_jobs = IndexJobs()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -483,8 +429,8 @@ def create_app(
         try:
             harness_router_mod.settle(free_models=False)
         except (GaiaConfigError, ValueError) as e:
-            # Settings › Features reports the same error where it can be fixed.
-            logger.error("Could not apply Settings › Features at startup: %s", e)
+            # Settings › Abilities reports the same error where it can be fixed.
+            logger.error("Could not apply Settings › Abilities at startup: %s", e)
 
         # ── Boot-time initialization via DispatchQueue ──────────────────
         # Replaces the previous fire-and-forget asyncio.create_task() calls
@@ -592,6 +538,14 @@ def create_app(
         _sched_timeout = float(os.environ.get("GAIA_SCHEDULE_TIMEOUT", "300"))
         scheduled_runs = _ScheduledRuns(db, _sched_timeout)
 
+        def _tunnel_blocks_runs() -> bool:
+            """Whether a public tunnel is up, which holds back runs nobody watches."""
+            tunnel = getattr(app.state, "tunnel", None)
+            allow_tunnel = os.environ.get(
+                "GAIA_AUTONOMOUS_ALLOW_TUNNEL", ""
+            ).lower() in ("1", "true", "yes")
+            return bool(tunnel and tunnel.active and not allow_tunnel)
+
         async def _schedule_executor(prompt: str) -> str:
             """Execute a scheduled prompt through a fresh GAIA (flagship) agent.
 
@@ -600,11 +554,7 @@ def create_app(
             interactive sessions (SSE/doc plumbing); background runs are
             fresh-context by design.
             """
-            tunnel = getattr(app.state, "tunnel", None)
-            allow_tunnel = os.environ.get(
-                "GAIA_AUTONOMOUS_ALLOW_TUNNEL", ""
-            ).lower() in ("1", "true", "yes")
-            if tunnel and tunnel.active and not allow_tunnel:
+            if _tunnel_blocks_runs():
                 raise RuntimeError(
                     "Scheduled run suspended: public tunnel is active. "
                     "Stop the tunnel or set GAIA_AUTONOMOUS_ALLOW_TUNNEL=1."
@@ -616,6 +566,15 @@ def create_app(
         app.state.scheduler = scheduler
         await scheduler.start()
         logger.info("Task scheduler started (timeout=%ss)", _sched_timeout)
+
+        # What automations have to say reaches the user in the app, with or
+        # without Discord; their prompts run the way scheduled tasks do.
+        from gaia.ui.automation_delivery import AutomationDelivery
+
+        automation_delivery = AutomationDelivery(
+            db, scheduled_runs.run, turns_held=_tunnel_blocks_runs
+        )
+        automation_delivery.start()
 
         # Start document file monitor for auto re-indexing
         monitor = DocumentMonitor(
@@ -694,6 +653,7 @@ def create_app(
         # ngrok is its own process: left running, it keeps the public URL open.
         await tunnel.stop()
         logger.info("Mobile access tunnel stopped")
+        await automation_delivery.stop()
         await scheduler.shutdown()
         logger.info("Task scheduler stopped")
         await agent_loop.stop()
@@ -713,7 +673,13 @@ def create_app(
         pending = dict(indexing_tasks)
         for task in pending.values():
             task.cancel()
-        await asyncio.gather(*pending.values(), return_exceptions=True)
+        # A folder job stops after the file it is on; what it added stays, and
+        # the next start marks the files it hadn't finished interrupted.
+        running_jobs = index_jobs.running()
+        job_tasks = [job.task for job in running_jobs if job.task is not None]
+        for job in running_jobs:
+            job.cancel(closing=True)
+        await asyncio.gather(*pending.values(), *job_tasks, return_exceptions=True)
         # Closing GAIA isn't the user's Cancel: keep the interrupted reason and Retry.
         for doc_id in pending:
             db.update_document_status(
@@ -771,6 +737,7 @@ def create_app(
     app.state.ui_api_token = api_token.load_or_create_token()
     app.state.launch_codes = api_token.LaunchCodes()
     app.state.indexing_tasks = indexing_tasks
+    app.state.index_jobs = index_jobs
     app.state.max_indexed_files = int(os.environ.get("GAIA_MAX_INDEXED_FILES", "0"))
 
     # Initialize tunnel manager for mobile access
@@ -803,8 +770,39 @@ def create_app(
         logger.error("%s %s: %s", request.method, request.url.path, exc)
         return JSONResponse(status_code=500, content={"detail": str(exc)})
 
+    def _disk_full_response(request: Request, exc: Exception) -> JSONResponse:
+        drive = full_drive(exc)
+        logger.error(
+            "%s %s failed: the disk is full (%s): %s",
+            request.method,
+            request.url.path,
+            drive,
+            exc,
+            exc_info=exc,
+        )
+        return JSONResponse(
+            status_code=507,
+            content={
+                "detail": {
+                    "status": DISK_FULL,
+                    "message": disk_full_message(drive),
+                    "drive": drive,
+                }
+            },
+            media_type="application/json; charset=utf-8",
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_exception_handler(request: Request, exc: StarletteHTTPException):
+        # A route may have wrapped the full disk in its own generic error.
+        if is_disk_full(exc):
+            return _disk_full_response(request, exc)
+        return await http_exception_handler(request, exc)
+
     @app.exception_handler(Exception)
     async def _global_exception_handler(request: Request, exc: Exception):
+        if is_disk_full(exc):
+            return _disk_full_response(request, exc)
         logger.error(
             "Unhandled exception on %s %s: %s\n%s",
             request.method,

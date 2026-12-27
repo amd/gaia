@@ -88,8 +88,10 @@ on:
 
 # Cancel in-progress runs when a new run is triggered
 concurrency:
+  # Queued runs wait for their turn instead of being cancelled by a newer
+  # push to the same ref, while different refs keep separate groups.
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -99,7 +101,7 @@ jobs:
     name: Test Agent SDK on Windows (Lemonade Integration)
     # Runs on the AMD Ryzen DevLab Dispatch ephemeral pool via the devlab-dispatch label.
     runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
     # The slowest of the last 100 green runs took 3.7 min (tests 86 s, Lemonade
     # start 115 s). Every step carries its own cap so a hang fails at a NAMED step;
     # the job cap sits above their sum (75) and only catches runner-level stalls (#3339).

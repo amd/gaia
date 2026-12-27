@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -109,5 +110,19 @@ GAIA_API bool isCompactModel(const std::string& modelId);
 /// Tools a compact model is not offered: each has a shell or file-tool
 /// equivalent, and their schemas cost every step.
 GAIA_API const std::vector<std::string>& compactWithheldTools();
+
+using ToolAvailable = std::function<bool(const std::string&)>;
+
+/// Why gaiacpp can't run a skill that requires `toolsRequired`, as the model is to tell the
+/// user, or "" when it can. `compact` is the model's feature tier; `imageModelSet` gives a
+/// compact model the image tools back, as the agent does.
+GAIA_API std::string skillUnavailableReason(const std::string& skillName,
+                                            const std::vector<std::string>& toolsRequired,
+                                            const std::string& modelId, bool compact,
+                                            bool imageModelSet, const ToolAvailable& available = {});
+
+/// Describe only capabilities missing from the current session.
+GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact,
+                                               bool imageModelSet, const ToolAvailable& available);
 
 } // namespace gaia

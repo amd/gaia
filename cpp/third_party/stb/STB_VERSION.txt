@@ -1,0 +1,6 @@
+STB_VERSION=stb_image 2.34, stb_image_write 1.19 (nothings/stb 2186693)
+UPSTREAM_URL=https://github.com/nothings/stb/archive/21866938dc8288aec83f31bb02e655a0d3847cd7.zip
+UPSTREAM_SHA256=29989d2654989c2212bbecfe689c36f54a77b383d02fdf647c90ea6c1ebca396
+UPSTREAM_COMMIT=21866938dc8288aec83f31bb02e655a0d3847cd7
+LICENSE=public-domain-or-MIT
+VENDORED_FILES=stb_image.h stb_image_write.h

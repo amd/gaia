@@ -69,16 +69,16 @@ graph TB
     User --> Agent
     Agent --> Plan
 
-    Plan --> Shell1("mcp_windows_Shell<br/>Get-CimInstance (Memory)")
-    Plan --> Shell2("mcp_windows_Shell<br/>Get-PSDrive (Disk)")
-    Plan --> Shell3("mcp_windows_Shell<br/>Get-WmiObject (CPU)")
+    Plan --> Shell1("mcp_windows_PowerShell<br/>Get-CimInstance (Memory)")
+    Plan --> Shell2("mcp_windows_PowerShell<br/>Get-PSDrive (Disk)")
+    Plan --> Shell3("mcp_windows_PowerShell<br/>Get-WmiObject (CPU)")
 
     Shell1 --> Format("LLM formats report")
     Shell2 --> Format
     Shell3 --> Format
 
-    Format --> Clipboard("mcp_windows_Shell<br/>Set-Clipboard")
-    Clipboard --> Notepad("mcp_windows_Shell<br/>Start-Process notepad")
+    Format --> Clipboard("mcp_windows_PowerShell<br/>Set-Clipboard")
+    Clipboard --> Notepad("mcp_windows_PowerShell<br/>Start-Process notepad")
     Notepad --> Paste("mcp_windows_Shortcut<br/>ctrl+v")
 
     style User fill:#2d2d2d,stroke:#E2A33E,stroke-width:2px,color:#fff
@@ -97,10 +97,10 @@ graph TB
 
 **Execution Flow:**
 1. **Agent** receives query and plans tool calls
-2. **mcp_windows_Shell** executes PowerShell commands for CPU, memory, disk
+2. **mcp_windows_PowerShell** executes PowerShell commands for CPU, memory, disk
 3. **LLM** analyzes metrics and formats a plain-text health report
-4. **mcp_windows_Shell** copies report to clipboard (Set-Clipboard)
-5. **mcp_windows_Shell** creates a new empty temp file and opens it in Notepad, so the report is never appended to a document that was already open
+4. **mcp_windows_PowerShell** copies report to clipboard (Set-Clipboard)
+5. **mcp_windows_PowerShell** creates a new empty temp file and opens it in Notepad, so the report is never appended to a document that was already open
 6. **mcp_windows_Shortcut** pastes with ctrl+v
 
 All reasoning and tool selection is handled by the LLM — the agent decides what to collect and how to present it.

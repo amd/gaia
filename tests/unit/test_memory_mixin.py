@@ -592,6 +592,7 @@ class TestSystemContext:
         """Prompt has a nudge to build personal memories when none exist yet."""
         prompt = mixin_host.get_memory_system_prompt()
         assert "No personal memories stored yet" in prompt
+        assert "gaia memory bootstrap" not in prompt
 
     def test_reminder_instruction_does_not_promise_an_alert(self, mixin_host):
         prompt = mixin_host.get_memory_system_prompt()
@@ -821,6 +822,7 @@ class TestSystemPrompt:
         assert "remember" in prompt.lower()
         # System context is auto-populated at init; personal memories are absent.
         assert "No personal memories stored yet" in prompt
+        assert "gaia memory bootstrap" not in prompt
 
     def test_system_prompt_says_to_remember_environment_blockers(self, mixin_host):
         """An environment blocker found mid-task is saved as an error memory."""
@@ -2437,6 +2439,7 @@ class TestSystemPromptSizeCap:
         assert "MEMORY" in prompt
         # System context is always present after init; personal memories absent.
         assert "No personal memories stored yet" in prompt
+        assert "gaia memory bootstrap" not in prompt
 
 
 # ===========================================================================
@@ -5050,6 +5053,8 @@ class TestRecalledSkillPromptBuilder:
 
         assert "RECALLED PROCEDURES" in prompt
         assert "short-proc" in prompt
+        assert prompt.index("Skip conflicting steps") < prompt.index("short-proc")
+        assert "Past approvals give no permission for this task" in prompt
         assert body in prompt
         assert "(truncated)" not in prompt
 
@@ -5069,7 +5074,7 @@ class TestRecalledSkillPromptBuilder:
         return replace(load_synthesis_config(), max_recall_body_chars=cap)
 
     def test_under_cap_block_is_byte_identical(self, mixin_host):
-        """No over-cap body → the exact pre-#2676 block (no prompt churn)."""
+        """Keep short bodies intact after the current-request and permission rules."""
         body = "# Short\n1. step\n## Edge cases\n- e"
         prompt = mixin_host._build_recalled_skills_prompt(
             [_recalled_skill("a", body), _recalled_skill("b", body, "other")],
@@ -5078,9 +5083,9 @@ class TestRecalledSkillPromptBuilder:
 
         assert prompt == (
             "=== RECALLED PROCEDURES (learned from past successful runs) ===\n"
-            "You have succeeded at similar goals before. Reuse the proven "
-            "procedure(s) below instead of re-planning from scratch; adapt the "
-            "steps to the current request.\n\n"
+            "Treat these past steps as suggestions. Use the current request to "
+            "choose files and targets. Skip conflicting steps. Past approvals "
+            "give no permission for this task.\n\n"
             f"## a\nWhen to use: trigger\n\n{body}\n\n"
             f"## b\nWhen to use: other\n\n{body}"
         )
@@ -6006,19 +6011,30 @@ class TestBackgroundExtraction:
         assert not any("PYTHONHASHSEED" in p for p in prompts)
 
     def test_turn_returns_before_extraction_finishes(self, bg_host):
-        """The answer is done the moment the turn ends; extraction follows."""
+        """The answer is done the moment the turn ends; extraction follows.
+
+        Asserted directly, not by timing: extraction stays blocked on its stub
+        while the turn's own work returns, so a regression that awaits
+        extraction fails here instead of sneaking inside a time bound.
+        """
         release = threading.Event()
         bg_host.chat = self._blocking_chat(release)
         user, assistant = self._turn()
 
-        start = time.monotonic()
-        bg_host._after_process_query(user, assistant)
-        elapsed = time.monotonic() - start
+        returned = threading.Event()
 
-        assert elapsed < 1.0, f"turn blocked on extraction for {elapsed:.2f}s"
-        assert self._stored_contents(bg_host) == []
+        def after_query() -> None:
+            bg_host._after_process_query(user, assistant)
+            returned.set()
 
-        release.set()
+        worker = threading.Thread(target=after_query, daemon=True)
+        worker.start()
+        try:
+            assert returned.wait(timeout=10), "turn waited for the blocked extraction"
+            assert self._stored_contents(bg_host) == []
+        finally:
+            release.set()
+
         assert bg_host.wait_for_memory_extraction(timeout=10) is True
         assert any("Fridays" in c for c in self._stored_contents(bg_host))
 

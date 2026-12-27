@@ -22,18 +22,27 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFileSync } = require("child_process");
+const { gaiaHome } = require("./gaia-home.cjs");
+const { envSecrets, redact } = require("./log-redaction.cjs");
 const { killProcessTree } = require("./process-tree.cjs");
 
 const BACKEND_KILL_GRACE_MS = 3000;
 const BACKEND_FORCE_WAIT_MS = 1000;
 
-/**
- * Resolve the GAIA home directory lazily so tests can point it elsewhere
- * via the `GAIA_HOME_OVERRIDE` env var without re-requiring the module.
- */
-function gaiaHome() {
-  return process.env.GAIA_HOME_OVERRIDE || path.join(os.homedir(), ".gaia");
-}
+/** Most of one log a bundle holds; a longer one keeps its end. */
+const MAX_LOG_BYTES = 50 * 1024 * 1024;
+
+/** The desktop app's own files, which stay in ~/.gaia whatever GAIA_HOME says. */
+const APP_LOGS = ["electron-install.log", "electron-install.log.prev", "electron-main.log"];
+const APP_STATE = ["electron-install-state.json"];
+
+/** The backend's files, in GAIA's home. */
+const BACKEND_LOGS = [
+  "gaia.log",
+  // Fatal-crash stacks from the backend (src/gaia/ui/fault_log.py), and its rotated copy.
+  "logs/backend-faults.log",
+  "logs/backend-faults.log.1",
+];
 
 /**
  * Ask the kernel for a free TCP port by binding to port 0, reading the
@@ -65,7 +74,7 @@ function findFreePort() {
  * short-circuit via `exitCode` so PID reuse can never hit us) or a raw
  * pid (the orphan cleanup and tests). Safe to call with nullish.
  */
-async function killBackend(procOrPid, logger) {
+async function killBackend(procOrPid, logger, { tableTimeoutMs } = {}) {
   const log = (logger && logger.log) || console.log;
   const logError = (logger && logger.error) || console.error;
   if (!procOrPid) return { killed: [], survivors: [], verified: true };
@@ -79,80 +88,105 @@ async function killBackend(procOrPid, logger) {
     log,
     logError,
     label: "backend",
+    tableTimeoutMs,
   });
 }
 
+/** GAIA's own Lemonade key, from the state file Python reads it from. */
+function embeddedLemonadeKey(logError) {
+  const file = path.join(gaiaHome(), "lemonade", "state.json");
+  if (!fs.existsSync(file)) return [];
+  let state;
+  try {
+    state = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    logError(`[port-manager] ${file} is unreadable (${err.message}); its key is masked only by its shape`);
+    return [];
+  }
+  return typeof state?.api_key === "string" ? [state.api_key.trim()] : [];
+}
+
+/** The end of `file` as text, starting on a whole line when it was cut. */
+function readLogTail(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const { size } = fs.fstatSync(fd);
+    const start = Math.max(0, size - MAX_LOG_BYTES);
+    const buf = Buffer.alloc(size - start);
+    const text = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, start));
+    return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
- * Write a diagnostics bundle (.tar.gz) containing the known log/state
- * files under ~/.gaia. Prefers shell-out to `tar` (standard on every
- * Linux distro and macOS); falls back to a best-effort concatenated
- * text blob if `tar` is missing (very rare — mostly Windows from node,
- * where this code path isn't the primary route anyway).
+ * Write a diagnostics bundle (.tgz) of the desktop app's and the backend's
+ * logs, each with its credentials masked as `gaia diagnostics` masks them.
+ * Without a working `tar`, writes the same masked text as one .txt file.
  *
- * Returns the absolute path of the written bundle.
+ * Returns the absolute path of the written bundle. Throws, writing nothing,
+ * when there is no log to save or one could not be masked.
  */
 async function writeDiagnosticsBundle(destPath, logger) {
   const logError = (logger && logger.error) || console.error;
+  const appDir = path.join(os.homedir(), ".gaia");
+  const backendDir = gaiaHome();
   if (!destPath) {
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    destPath = path.join(gaiaHome(), `diagnostics-${ts}.tgz`);
+    destPath = path.join(appDir, `diagnostics-${ts}.tgz`);
   }
 
+  const under = (dir) => (name) => ({ name, file: path.join(dir, name) });
+  const exists = ({ file }) => fs.existsSync(file);
+  const logs = [...APP_LOGS.map(under(appDir)), ...BACKEND_LOGS.map(under(backendDir))].filter(exists);
+  if (logs.length === 0) {
+    const folders = [...new Set([appDir, backendDir])].join(" or ");
+    throw new Error(`no GAIA logs were found in ${folders}`);
+  }
+
+  const secrets = [...envSecrets(), ...embeddedLemonadeKey(logError)];
+  const unreadable = [];
+  const entries = [...logs, ...APP_STATE.map(under(appDir)).filter(exists)].map(({ name, file }) => {
+    let raw;
+    try {
+      raw = readLogTail(file);
+    } catch (err) {
+      unreadable.push(name);
+      logError(`[port-manager] could not read ${file}: ${err.message}`);
+      raw = `(could not read ${name}: ${err.message})\n`;
+    }
+    return { name, text: redact(raw, secrets) };
+  });
+  if (logs.every(({ name }) => unreadable.includes(name))) {
+    throw new Error(`GAIA's logs could not be read: ${unreadable.join(", ")}`);
+  }
+
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-diagnostics-"));
   try {
-    fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  } catch {
-    // ignore — best effort
-  }
-
-  const candidates = [
-    "electron-install.log",
-    "electron-install.log.prev",
-    "gaia.log",
-    "electron-main.log",
-    "electron-install-state.json",
-    // Fatal-crash stacks from the backend (src/gaia/ui/fault_log.py), and its rotated copy.
-    "logs/backend-faults.log",
-    "logs/backend-faults.log.1",
-  ];
-
-  const present = candidates.filter((rel) =>
-    fs.existsSync(path.join(gaiaHome(), rel))
-  );
-
-  if (present.length === 0) {
-    // Still write an empty marker so the caller's "here is the file"
-    // message doesn't point at vapor.
-    fs.writeFileSync(destPath, "");
-    return destPath;
-  }
-
-  try {
+    for (const { name, text } of entries) {
+      const staged = path.join(staging, name);
+      fs.mkdirSync(path.dirname(staged), { recursive: true });
+      fs.writeFileSync(staged, text);
+    }
     // -C so paths inside the archive are relative (no /home/... leakage).
-    execFileSync("tar", ["-czf", destPath, "-C", gaiaHome(), ...present], {
+    execFileSync("tar", ["-czf", destPath, "-C", staging, ...entries.map((e) => e.name)], {
       stdio: ["ignore", "ignore", "pipe"],
       timeout: 10000,
     });
     return destPath;
   } catch (err) {
-    // Fallback: concatenate the text files into a single blob. This is
-    // NOT a tar archive; rename so we don't lie about the format.
+    fs.rmSync(destPath, { force: true });
+    // Not a tar archive, so not named like one.
     const fallback = destPath.replace(/\.tgz$/, ".txt");
-    const chunks = [];
-    for (const rel of present) {
-      const abs = path.join(gaiaHome(), rel);
-      try {
-        chunks.push(`==== ${rel} ====\n`);
-        chunks.push(fs.readFileSync(abs, "utf8"));
-        chunks.push("\n");
-      } catch (readErr) {
-        chunks.push(`(could not read ${rel}: ${readErr.message})\n`);
-      }
-    }
-    fs.writeFileSync(fallback, chunks.join(""));
+    fs.writeFileSync(fallback, entries.map(({ name, text }) => `==== ${name} ====\n${text}\n`).join(""));
     logError(
       `[port-manager] tar unavailable (${err.message}); wrote plain-text bundle to ${fallback}`
     );
     return fallback;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -167,8 +201,8 @@ class PortManager {
     return findFreePort();
   }
 
-  killBackend(procOrPid) {
-    return killBackend(procOrPid, this.logger);
+  killBackend(procOrPid, opts) {
+    return killBackend(procOrPid, this.logger, opts);
   }
 
   writeDiagnosticsBundle(destPath) {

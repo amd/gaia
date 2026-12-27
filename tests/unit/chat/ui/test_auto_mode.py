@@ -134,6 +134,29 @@ class TestFixedRoutes:
         assert verdict == Verdict(True, checked=True)
         assert len(model.prompts) == 1
 
+    def test_a_list_of_writes_runs_unchecked_only_when_every_file_is_inside(
+        self, tmp_path
+    ):
+        def review(model, *paths):
+            files = [{"path": str(p), "content": "x"} for p in paths]
+            return reviewer(tmp_path / "proj", model).review(
+                "write_files", {"folder": str(tmp_path), "files": files}
+            )
+
+        (tmp_path / "proj").mkdir()
+        inside = [tmp_path / "proj" / n for n in ("a.md", "b.md")]
+        model = ScriptedModel()
+        assert review(model, *inside) == Verdict(True)
+        assert model.prompts == []
+        for other in (
+            tmp_path / "out.md",
+            tmp_path / "proj" / ".git" / "config",
+            tmp_path / "proj" / "mcp_servers.json",
+        ):
+            model = ScriptedModel("ALLOW")
+            assert review(model, inside[0], other).checked
+            assert model.prompts
+
     def test_an_edit_inside_git_is_checked(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": "Edits git."}')
         verdict = reviewer(tmp_path, model).review(
@@ -527,6 +550,62 @@ class _DecisionProxy:
         return {"run_id": run_id, "decision": decision, "delivered": True}
 
 
+class _SwitchingReviewer(FixedReviewer):
+    """Answers after the person picked another mode."""
+
+    def __init__(self, mode, verdict):
+        super().__init__(verdict)
+        self.mode, self.perms = mode, permissions.SessionPermissions()
+
+    def review(self, *args, **kwargs):
+        self.perms.set_mode(self.mode)
+        return super().review(*args, **kwargs)
+
+
+def switching_handler(mode, verdict=Verdict(True, checked=True)):
+    reviewer = _SwitchingReviewer(mode, verdict)
+    handler = auto_handler(verdict)
+    reviewer.perms.set_mode(permissions.MODE_AUTO)
+    reviewer.perms.attach(handler)
+    handler.auto_reviewer = reviewer
+    return handler
+
+
+class TestAModeChangeDuringTheCheck:
+    """A mode change takes effect for a call still being checked."""
+
+    def _relay(self, *switch):
+        return TestRelayedGate()._dispatch(switching_handler(*switch))
+
+    @pytest.mark.parametrize("mode", [permissions.MODE_ASK, permissions.MODE_WORKSPACE])
+    def test_a_relayed_call_asks_in_a_mode_that_asks(self, mode):
+        decisions, events = self._relay(mode)
+        assert decisions == []
+        asked = [e for e in events if e["type"] == "permission_request"]
+        assert len(asked) == 1 and "auto_reason" not in asked[0]
+        assert not [e for e in events if AUTO_RAN in str(e.get("message"))]
+
+    def test_an_in_process_call_asks_once_the_chat_is_back_in_ask(self):
+        handler = switching_handler(permissions.MODE_ASK)
+        handler.confirm_timeout_seconds = 0.2
+        assert not handler.confirm_tool_execution(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert [e for e in _events(handler) if e["type"] == "permission_request"]
+
+    def test_full_access_picked_meanwhile_keeps_what_the_check_decided(self):
+        decisions, events = self._relay(permissions.MODE_FULL_ACCESS)
+        assert decisions == [("r1", "allow", "c-1")]
+        assert not [e for e in events if e["type"] == "permission_request"]
+
+        # The person hasn't seen the warning yet, so a flagged call still asks.
+        flagged = Verdict(False, "Pushes over main.", checked=True, code="flagged")
+        decisions, events = self._relay(permissions.MODE_FULL_ACCESS, flagged)
+        assert decisions == []
+        asked = [e for e in events if e["type"] == "permission_request"]
+        assert asked[0]["auto_reason"] == "Pushes over main."
+
+
 class TestRelayedGate:
     def _dispatch(self, handler, **event):
         from gaia.ui.sidecar import relay
@@ -594,12 +673,15 @@ class TestMode:
         perms.set_mode(permissions.MODE_ASK)
         assert handler.auto_mode is False
 
-    def test_a_new_chat_starts_in_the_saved_default(self):
-        assert permissions.default_mode() == permissions.MODE_ASK
-        _write_config({"auto_mode": True})
+    def test_a_new_chat_starts_in_auto_unless_another_mode_is_saved(self):
         assert permissions.default_mode() == permissions.MODE_AUTO
-        # Full access, which the TUI also reads, wins over Auto.
-        _write_config({"auto_mode": True, "full_access": True})
+        # A config every save wrote in full, with no choice made, is still Auto.
+        _write_config({"full_access": False, "ask_mode": False})
+        assert permissions.default_mode() == permissions.MODE_AUTO
+        _write_config({"ask_mode": True})
+        assert permissions.default_mode() == permissions.MODE_ASK
+        # Full access, which the TUI also reads, wins over Ask.
+        _write_config({"ask_mode": True, "full_access": True})
         assert permissions.default_mode() == permissions.MODE_FULL_ACCESS
 
     def test_seed_new_session_in_auto(self):
@@ -620,20 +702,21 @@ def client():
 
 
 class TestRoutes:
-    def test_put_default_auto_saves_both_keys(self, client):
+    def test_put_default_saves_both_keys(self, client):
         _write_config({"full_access": True, "default_model": "M"})
         resp = client.put("/api/chat/permissions", json={"mode": "auto"})
         assert resp.status_code == 200
         assert resp.json() == {"default_mode": "auto"}
         saved = json.loads(config_mod.GAIA_CONFIG_FILE.read_text(encoding="utf-8"))
-        assert saved["auto_mode"] is True
+        assert saved["ask_mode"] is False
         assert saved["full_access"] is False
         assert saved["default_model"] == "M"
         assert client.get("/api/chat/permissions").json()["default_mode"] == "auto"
 
         client.put("/api/chat/permissions", json={"mode": "ask"})
         saved = json.loads(config_mod.GAIA_CONFIG_FILE.read_text(encoding="utf-8"))
-        assert saved["auto_mode"] is False and saved["full_access"] is False
+        assert saved["ask_mode"] is True and saved["full_access"] is False
+        assert client.get("/api/chat/permissions").json()["default_mode"] == "ask"
 
     def test_a_chat_switches_to_auto(self, client):
         sid = client.app.state.db.create_session()["id"]

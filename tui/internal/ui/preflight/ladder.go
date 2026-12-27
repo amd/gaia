@@ -392,7 +392,7 @@ func detailSuffix(body string) string {
 	if body == "" {
 		return ""
 	}
-	// Rune-wise: these bodies carry `Settings → Connections` and em dashes, and a
+	// Rune-wise: these bodies carry `Settings → Connectors` and em dashes, and a
 	// byte cut through one of those renders as mojibake.
 	return "It said: " + clip(body, 240)
 }

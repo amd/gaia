@@ -248,10 +248,10 @@ def _collected(paths: Dict[str, str]) -> _PdhQuery:
 _ADAPTER_MEM_RE = re.compile(r"^luid_(0x[0-9a-fA-F]+_0x[0-9a-fA-F]+)_phys_\d+$")
 
 
-def dedicated_in_use(
+def in_use_per_gpu(
     adapters: Iterable[Adapter], readings: Iterable[Tuple[str, float]]
 ) -> Tuple[Tuple[str, float], ...]:
-    """``(GPU name, GB of its own memory in use)`` from the counter's *readings*."""
+    """``(GPU name, GB in use)`` from a ``GPU Adapter Memory`` counter's *readings*."""
     used: Dict[str, float] = {}
     for instance, value in readings:
         match = _ADAPTER_MEM_RE.match(instance)
@@ -263,10 +263,20 @@ def dedicated_in_use(
     )
 
 
-def gpu_memory_in_use() -> Tuple[Tuple[str, float], ...]:
-    """``(GPU name, GB of its own memory in use)`` for each GPU, by every program."""
-    query = _collected({"dedicated": r"\GPU Adapter Memory(*)\Dedicated Usage"})
+def _per_gpu(name: str, counter: str) -> Tuple[Tuple[str, float], ...]:
+    query = _collected({name: rf"\GPU Adapter Memory(*)\{counter}"})
     try:
-        return dedicated_in_use(windows_adapters(), query.array("dedicated"))
+        return in_use_per_gpu(windows_adapters(), query.array(name))
     finally:
         query.close()
+
+
+def gpu_memory_in_use() -> Tuple[Tuple[str, float], ...]:
+    """``(GPU name, GB of its own memory in use)`` for each GPU, by every program."""
+    return _per_gpu("dedicated", "Dedicated Usage")
+
+
+def gpu_shared_memory_in_use() -> Tuple[Tuple[str, float], ...]:
+    """``(GPU name, GB of shared system RAM in use)`` for each GPU, by every
+    program: Task Manager's "Shared GPU memory"."""
+    return _per_gpu("shared", "Shared Usage")

@@ -1,7 +1,6 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import type { ReactElement } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../../../services/api';
@@ -21,24 +20,16 @@ const RUN = runStatus([], {
     },
 });
 
-/** Renders the logs with "Having trouble?" opened, as a user looking for them would. */
-function renderOpen(ui: ReactElement) {
-    render(ui);
-    fireEvent.click(screen.getByRole('button', { name: 'Having trouble?' }));
-}
-
 describe('setup logs', () => {
-    it('keeps the logs and the report behind one quiet Having trouble?', () => {
-        render(<StageLogs run={RUN} />);
-        expect(screen.getByRole('button', { name: 'Having trouble?' })).toHaveAttribute('aria-expanded', 'false');
-        expect(screen.queryByRole('button', { name: 'Checks log' })).toBeNull();
-        expect(screen.queryByRole('button', { name: 'Save a troubleshooting report' })).toBeNull();
+    it('draws nothing until it is opened', () => {
+        const { container } = render(<StageLogs run={RUN} open={false} />);
+        expect(container).toBeEmptyDOMElement();
     });
 
-    it('opens Having trouble? by itself when a step fails', () => {
-        const { rerender } = render(<StageLogs run={RUN} />);
-        rerender(<StageLogs run={RUN} failed />);
-        expect(screen.getByRole('button', { name: 'Having trouble?' })).toHaveAttribute('aria-expanded', 'true');
+    it('shows the logs and the report once open', () => {
+        render(<StageLogs run={RUN} open />);
+        expect(screen.getByRole('region', { name: 'Setup logs' })).toHaveAttribute('id', 'setup-help');
+        expect(screen.getByRole('button', { name: 'Checks log' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Save a troubleshooting report' })).toBeEnabled();
     });
 
@@ -80,7 +71,7 @@ describe('setup logs', () => {
     });
 
     it('lists each stage that has a log, collapsed until asked for', () => {
-        renderOpen(<StageLogs run={RUN} />);
+        render(<StageLogs run={RUN} open />);
         expect(screen.getByRole('button', { name: 'Checks log' })).toHaveAttribute('aria-expanded', 'false');
         expect(screen.getByRole('button', { name: 'Download log' })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Test log' })).toBeNull();
@@ -91,13 +82,13 @@ describe('setup logs', () => {
     });
 
     it('shows what the checks saw before any run printed a line', () => {
-        renderOpen(<StageLogs run={null} before={{ check: ['Found your Lemonade v2026.44.1 at http://localhost:13305/api/v1', 'Waiting for you to choose which Lemonade GAIA uses'] }} />);
+        render(<StageLogs run={null} before={{ check: ['Found your Lemonade v2026.44.1 at http://localhost:13305/api/v1', 'Waiting for you to choose which Lemonade GAIA uses'] }} open />);
         fireEvent.click(screen.getByRole('button', { name: 'Checks log' }));
         expect(screen.getByText(/Waiting for you to choose/)).toBeInTheDocument();
     });
 
     it('offers the report even before anything ran', () => {
-        renderOpen(<StageLogs run={null} />);
+        render(<StageLogs run={null} open />);
         expect(screen.getByRole('button', { name: 'Save a troubleshooting report' })).toBeEnabled();
     });
 
@@ -105,7 +96,7 @@ describe('setup logs', () => {
         mocked.createSetupReport.mockResolvedValue({ name: 'diagnostics-20261102-091500.tgz', path: 'C:\\Users\\you\\.gaia\\diagnostics-20261102-091500.tgz', size_bytes: 2_400_000 });
         mocked.fetchSetupReport.mockResolvedValue(new Blob(['x']));
         const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-        renderOpen(<StageLogs run={RUN} />);
+        render(<StageLogs run={RUN} open />);
         await act(async () => {
             fireEvent.click(screen.getByRole('button', { name: 'Save a troubleshooting report' }));
         });
@@ -118,7 +109,7 @@ describe('setup logs', () => {
 
     it('says why the report could not be saved', async () => {
         mocked.createSetupReport.mockRejectedValue(new Error('disk full'));
-        renderOpen(<StageLogs run={RUN} />);
+        render(<StageLogs run={RUN} open />);
         await act(async () => {
             fireEvent.click(screen.getByRole('button', { name: 'Save a troubleshooting report' }));
         });

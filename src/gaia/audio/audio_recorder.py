@@ -308,7 +308,9 @@ class AudioRecorder:
     def stop_recording(self):
         """Stop recording and transcription."""
         self.log.debug("Stopping recording...")
-        self._stop_requested = True
+        # Every thread calls this on its way out; cleaning up is not a request to stop.
+        if self.mic_error is None:
+            self._stop_requested = True
         self.is_recording = False
         if self.record_thread:
             self.log.debug("Waiting for record thread to finish...")

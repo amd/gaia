@@ -77,7 +77,7 @@ def _choices() -> List[Dict[str, Any]]:
     try:
         catalog = client.list_models(show_all=True)
         # Leaves out an engine this server's machine can't run (TheNoise on Windows).
-        system_info = client.get_system_info(timeout=15)
+        system_info = client.get_hardware_info(first_wait=15)
     except LemonadeClientError as e:
         raise HTTPException(
             status_code=503,

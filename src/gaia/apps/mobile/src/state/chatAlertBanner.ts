@@ -3,13 +3,13 @@
 
 import { create } from 'zustand';
 
-import type { AlertEvent } from '@webui/utils/alertSettings.core';
+import type { ChatAlertEvent } from '@webui/utils/alertSettings.core';
 
 import type { NoticeTone } from '@/ui';
 
 export interface ChatAlertBanner {
     sessionId: string;
-    event: AlertEvent;
+    event: ChatAlertEvent;
     tone: NoticeTone;
     title: string;
     message: string;

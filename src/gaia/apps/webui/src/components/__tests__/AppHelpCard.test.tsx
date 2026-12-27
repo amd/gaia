@@ -128,7 +128,7 @@ describe('settings the chat may not switch', () => {
         expect(screen.queryByRole('switch')).toBeNull();
         expect(screen.queryByRole('checkbox')).toBeNull();
         expect(screen.queryByRole('radio')).toBeNull();
-        expect(button('Open Settings › Permissions')).toBeDefined();
+        expect(button('Open Settings › Safety and privacy')).toBeDefined();
     });
 
     it('alone, show the invalid-payload card', () => {
@@ -146,7 +146,7 @@ describe('settings the chat may not switch', () => {
 describe('open buttons', () => {
     it('jump to a single setting', () => {
         show({ open: 'settings.permissions.full_access' });
-        fireEvent.click(button('Open Settings › Permissions')!);
+        fireEvent.click(button('Open Settings › Safety and privacy')!);
         expect(useChatStore.getState().settingsJump).toEqual({
             section: 'permissions',
             target: '[data-settings-target="full-access-default"]',
@@ -165,6 +165,13 @@ describe('open buttons', () => {
         show({ open: 'settings.memory' });
         fireEvent.click(button('Open Settings › Memory')!);
         expect(useChatStore.getState().settingsSection).toBe('memory');
+        expect(useChatStore.getState().settingsJump).toBeNull();
+    });
+
+    it('opens Browser settings from the help card', () => {
+        show({ open: 'settings.browser' });
+        fireEvent.click(button('Open Settings › Browser')!);
+        expect(useChatStore.getState().settingsSection).toBe('browser');
         expect(useChatStore.getState().settingsJump).toBeNull();
     });
 

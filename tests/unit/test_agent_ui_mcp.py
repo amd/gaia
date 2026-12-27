@@ -258,6 +258,38 @@ class TestErrorEnvelopeCallers:
         assert url.endswith("/api/documents/upload-path")
         assert post.call_args.kwargs["timeout"] >= 600
 
+    def _index(self, replies, **kwargs):
+        pytest.importorskip("mcp")
+        tool = self._build_server()._tool_manager._tools["index_document"].fn
+        with (
+            patch("gaia.mcp.servers.agent_ui_mcp._api", side_effect=replies) as api,
+            patch("gaia.mcp.servers.agent_ui_mcp.INDEX_DOCUMENT_POLL_S", 0),
+        ):
+            return tool(filepath="/tmp/big.pdf", **kwargs), api
+
+    def test_index_document_waits_for_a_file_still_being_read(self):
+        """The server lists a long file at once; the caller asks about it next."""
+        reading = {"id": "doc-1", "indexing_status": "indexing", "chunk_count": 0}
+        done = {"id": "doc-1", "indexing_status": "complete", "chunk_count": 6110}
+        result, api = self._index(
+            [reading, {"documents": [reading]}, {"documents": [done]}, {}],
+            session_id="sess-1",
+        )
+        assert result["chunk_count"] == 6110
+        assert result["linked_to_session"] == "sess-1"
+        assert [c.args[2] for c in api.call_args_list] == [
+            "/documents/upload-path",
+            "/documents",
+            "/documents",
+            "/sessions/sess-1/documents",
+        ]
+
+    def test_index_document_says_when_the_file_was_removed_meanwhile(self):
+        reading = {"id": "doc-1", "indexing_status": "indexing", "chunk_count": 0}
+        result, _ = self._index([reading, {"documents": []}])
+        assert result["status"] == "error"
+        assert "removed" in result["detail"]
+
 
 class TestStreamChatRequest:
     """What /api/chat/send is sent."""
@@ -267,7 +299,9 @@ class TestStreamChatRequest:
         """Patch requests.post to capture the json payload and end the stream."""
         captured = {}
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             captured["payload"] = json
             captured["headers"] = headers
             resp = MagicMock()
@@ -304,7 +338,9 @@ class TestStreamChatEventLog:
     def _run(events):
         from gaia.mcp.servers.agent_ui_mcp import _stream_chat
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             resp = MagicMock()
             resp.raise_for_status.return_value = None
             lines = [f"data: {json_module.dumps(e)}" for e in events]
@@ -358,7 +394,9 @@ class TestStreamChatFailedTurn:
     def _run(events):
         from gaia.mcp.servers.agent_ui_mcp import _stream_chat
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             resp = MagicMock()
             resp.raise_for_status.return_value = None
             lines = [f"data: {json_module.dumps(e)}" for e in events]

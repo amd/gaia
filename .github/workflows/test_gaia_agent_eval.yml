@@ -113,6 +113,9 @@ on:
       ANTHROPIC_API_KEY:
         description: 'Judge/driver credential — REQUIRED; absent → the preflight fails the run before any eval spend, never a skip. (Declared optional only so `secrets: inherit` call sites need not name it.)'
         required: false
+      HUGGINGFACE_ACCESS_TOKEN:
+        description: 'Model downloads.'
+        required: false
 
 concurrency:
   # PER-INVOCATION SUPERSEDING — NOT a serial slot (see the header).
@@ -195,18 +198,22 @@ env:
   VENV_GAIA: ${{ github.workspace }}\.venv\Scripts\gaia.exe
 
 jobs:
+  native:
+    uses: ./.github/workflows/build_eval_gaiacpp.yml
+
   gaia-eval:
+    needs: native
     name: gaia_* judged categories vs committed baselines
     # Fork PRs and drafts never reach the lab pool; `ready_for_ci` is the
     # repo-wide escape hatch for a draft that does want CI; `skip-gaia-eval`
     # is the opt-OUT for a provably behavior-neutral gaia PR. Kept
     # flat-indented: an `if:` folded scalar must fold to a single line.
     if: >-
-      github.event_name != 'pull_request' ||
+      success() && (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.pull_request.draft == false ||
       contains(github.event.pull_request.labels.*.name, 'ready_for_ci')) &&
-      !contains(github.event.pull_request.labels.*.name, 'skip-gaia-eval'))
+      !contains(github.event.pull_request.labels.*.name, 'skip-gaia-eval')))
     # `Windows` is load-bearing: every step is PowerShell + LemonadeServer.exe.
     runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
     defaults:
@@ -245,6 +252,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Load this run's native agent
+        id: native
+        uses: ./.github/actions/load-eval-gaiacpp
 
       # The Claude model drives every scenario as well as judging it, so it must
       # be the one the committed flagship baseline was captured under: its
@@ -320,7 +331,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the eval's scenario driver)
         uses: ./.github/actions/install-claude-cli

@@ -54,18 +54,18 @@ The GAIA VSCode extension integrates GAIA agents as selectable language models i
     Installs Lemonade Server and pulls the model. `gaia daemon` starts and supervises it, and sizes the context window from your machine's device profile.
   </Step>
 
-  <Step title="Install Node.js v20.19.x">
+  <Step title="Install Node.js 26+">
     Required for building the VSCode extension
 
     <Tabs>
       <Tab title="Windows">
-        Download and install from [nodejs.org](https://nodejs.org/en/download) (select Windows Installer for v20.x LTS)
+        Download and install from [nodejs.org](https://nodejs.org/en/download) (select Windows Installer for v26.x LTS)
 
         Verify installation:
         ```bash
         node --version
         ```
-        Should show v20.x.x
+        Should show v26.x.x
       </Tab>
 
       <Tab title="Linux">
@@ -74,13 +74,13 @@ The GAIA VSCode extension integrates GAIA agents as selectable language models i
         # Using nvm
         curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash
         source ~/.bashrc
-        nvm install 20
-        nvm use 20
+        nvm install 26
+        nvm use 26
         ```
 
         Or using NodeSource repository (Debian/Ubuntu):
         ```bash
-        curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+        curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
         sudo apt-get install -y nodejs
         ```
 
@@ -109,6 +109,7 @@ Follow these steps in order:
 
 <Steps>
   <Step title="Start the GAIA API Server">
+    Install the matching native engine once with `gaia agent-program download`, then start the server.
     ```bash
     gaia api start
     ```
@@ -225,7 +226,7 @@ VSCode language model provider.
     **Symptoms**: Model picker doesn't show GAIA models
 
     **Solutions**:
-    - The picker should list `gaia`. If it is empty, check that the `gaia-agent-gaia` package is installed — the server logs the import error it hit
+    - The picker should list `gaia`. If the API reports a missing or incompatible engine, run `gaia agent-program download` and restart the API server.
     - Check the model server is up: `gaia daemon status`. If no daemon is running, `gaia daemon start`
     - The API server needs to be running before selecting models
     - Check the GAIA output channel for error messages (View > Output > GAIA)
@@ -316,7 +317,7 @@ src/vscode/gaia/
 
 ### Setup Development Environment
 
-<Warning>Node.js v20.19.x is required. See [Prerequisites](#prerequisites) for installation instructions</Warning>
+<Warning>Node.js 26+ is required. See [Prerequisites](#prerequisites) for installation instructions</Warning>
 
 <Steps>
   <Step title="Install Dependencies">
@@ -409,10 +410,10 @@ src/vscode/gaia/
 The extension communicates with the GAIA API server (see [API documentation](/reference/api)):
 
 #### GET /v1/models
-Returns list of available GAIA models with metadata.
+Returns list of available GAIA models with metadata. The extension passes the server's `max_input_tokens` and `max_output_tokens` on to VS Code, so the size of a request follows the model GAIA runs.
 
 #### POST /v1/chat/completions
-Sends chat requests. Supports streaming via Server-Sent Events (SSE).
+Sends chat requests. Supports streaming via Server-Sent Events (SSE). Status lines get an icon based on the chunk's `gaia_event`; answer text is shown as written. If GAIA fails partway, the chat shows its error message.
 
 ### Building for Distribution
 
@@ -547,7 +548,7 @@ When making changes to the extension:
 | **Port** | None | 8080 |
 | **Exposes** | GAIA's tools | Agents as "models" |
 | **Model Picker** | ❌ No; VS Code's model calls the tools | ✅ Yes |
-| **What runs** | One 11 to 19 MB binary, about 10 MB of memory while idle | `gaia api start` from a source install of GAIA |
+| **What runs** | One 11 to 19 MB binary, about 10 MB of memory while idle | `gaia api start` with a matching gaiacpp engine |
 | **Setup** | One `.vscode/mcp.json` entry | Install extension, start the API server |
 | **Best For** | Agent mode with local tools | Language model provider workflow |
 

@@ -21,9 +21,11 @@ export function useTweened(value: number, ms = 150): number {
             return;
         }
         const start = from.current;
-        const began = performance.now();
+        // Set by the first frame: its timestamp can be earlier than performance.now().
+        let began: number | undefined;
         let frame = 0;
         const step = (now: number) => {
+            began ??= now;
             const k = Math.min(1, (now - began) / ms);
             const eased = 1 - (1 - k) ** 3;
             const next = start + (value - start) * eased;

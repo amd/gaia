@@ -9,12 +9,14 @@
  */
 
 import { useMemo } from 'react';
-import { consolidateSteps, type PlanItemStatus } from '../AgentActivity';
+import { consolidateSteps, stagesOf, withoutStageLists, type PlanItemStatus } from '../AgentActivity';
+import { isErrorContent, SERVER_CANCELLED_TEXT, turnEnding } from '../MessageBubble';
 import { railState, turnHasDetails } from '../SideRail';
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
 import { useSessionPanelStore, type PanelSectionId } from '../../stores/sessionPanelStore';
 import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
+import { commandArg } from '../../utils/commandArg';
 import type { AgentStep, CommandOutput, Document, Message, Schedule } from '../../types';
 import type { ScopeEntry } from '../../types/sessionPanel';
 
@@ -51,20 +53,27 @@ export interface SessionFocus {
     commands: RanCommand[];
     /** The chat is writing or building code: it changed code files, loaded a coding skill, or ran a developer tool. */
     coding: boolean;
-    /** The latest answer has sources, files or data movements to report, and no turn is running. */
+    /** The latest answer has sources or data movements to report, and no turn is running. */
     showAnswer: boolean;
 }
 
 const CODING_SKILLS = /^(coding|code|git|github)/i;
 
+export function fileKey(path: string): string {
+    // The same Windows path can arrive with different case and separators.
+    return /^(?:[a-z]:[\\/]|\\\\)/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
+}
+
 export function sameFile(a: string, b: string): boolean {
-    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
-    return norm(a) === norm(b);
+    return fileKey(a) === fileKey(b);
 }
 
 /** The latest plan among *steps* and how far it got; *running* says whether its turn is still going. */
-function planOf(steps: AgentStep[], running: boolean): LivePlan | null {
-    const rows = consolidateSteps(steps, running);
+function planOf(steps: AgentStep[], running: boolean, stoppedShort = false): LivePlan | null {
+    const stages = stagesOf(steps, running, stoppedShort);
+    if (stages) return { steps: stages.texts, statuses: stages.statuses };
+    // A stage list the transcript doesn't draw (one stage, or no work done under it) is no plan here either.
+    const rows = consolidateSteps(withoutStageLists(steps), running);
     for (let i = rows.length - 1; i >= 0; i--) {
         const row = rows[i];
         if (row.type !== 'plan' || !row.planSteps || row.planSteps.length === 0) continue;
@@ -89,7 +98,10 @@ export function livePlan(steps: AgentStep[]): LivePlan | null {
 export function finishedPlan(messages: Message[]): LivePlan | null {
     const last = messages[messages.length - 1];
     if (!last || last.role !== 'assistant') return null;
-    const plan = planOf(last.agentSteps ?? [], false);
+    const stopState = last.stopState ?? (last.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined);
+    const failed = last.failed === true || last.stalled === true || isErrorContent(last.content);
+    const endedShort = turnEnding(last.content, stopState, failed) !== undefined;
+    const plan = planOf(last.agentSteps ?? [], false, endedShort);
     return plan ? { ...plan, finished: true } : null;
 }
 
@@ -161,23 +173,10 @@ export interface RanCommand {
 
 const SHELL_TOOL = 'run_shell_command';
 
-/**
- * The shell tool's arguments, as a step shows them: `key: value` joined by
- * ", " for one or two, by newlines for more, in whatever order the model sent.
- */
-const COMMAND_ARG = /(?:^|,[ \t]*|\n)[ \t]*command:[ \t]?/;
-/** Where the command's value ends: the next argument. A timeout (Fast and light's is in ms) is a number, so a script line about one is not it. */
-const NEXT_ARG = /(?:,[ \t]*|\n)[ \t]*(?:working_directory:[ \t]|timeout(?:_ms)?:[ \t]?\d+[ \t]*(?:,|\n|$))/;
-
 /** The command line of a shell step: its output's own record, else the argument the step was shown with. */
 function commandLine(step: AgentStep): string | null {
     if (step.commandOutput?.command) return step.commandOutput.command;
-    const detail = step.detail ?? '';
-    const start = COMMAND_ARG.exec(detail);
-    if (!start) return null;
-    const value = detail.slice(start.index + start[0].length);
-    const end = NEXT_ARG.exec(value);
-    return (end ? value.slice(0, end.index) : value).trim() || null;
+    return commandArg(step.detail ?? '');
 }
 
 function commandState(step: AgentStep): CommandState {

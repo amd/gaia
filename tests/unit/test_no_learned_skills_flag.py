@@ -1,9 +1,4 @@
-"""`gaia chat --no-learned-skills` reaches ``Agent._learned_skills_enabled``.
-
-Argparse accepting the flag proves nothing — the flag was documented for months
-while no code read it. These tests drive the real ``chat`` handler with a stub
-chat wheel and assert the attribute the render path actually consults.
-"""
+"""The native chat and Python SDK both honor learned skill settings."""
 
 import sys
 import types
@@ -13,80 +8,6 @@ import pytest
 
 from gaia.agents.base.agent import Agent
 from gaia.cli import build_parser, run_cli
-
-
-class _StubChatAgent:
-    """Stands in for the gaia-agent-gaia wheel's GaiaAgent.
-
-    Inherits the flag's default from the core base ``Agent`` rather than
-    restating it, so the test fails if that default ever flips.
-    """
-
-    _learned_skills_enabled = Agent._learned_skills_enabled
-
-    def __init__(self, config):
-        self.config = config
-        self.current_session = object()
-        self.listed = False
-
-    def _ensure_tool_loader_reset(self):
-        pass  # a session already exists
-
-    def list_tools(self, verbose=False):
-        self.listed = True
-
-    def stop_watching(self):
-        pass
-
-
-@pytest.fixture
-def stub_chat_wheel(monkeypatch):
-    """Install fake agent wheels so the handler runs without a model."""
-    built = []
-
-    class _Config:
-        def __init__(self, **kwargs):
-            self.__dict__.update(kwargs)
-
-    class _Agent(_StubChatAgent):
-        def __init__(self, config):
-            super().__init__(config)
-            built.append(self)
-
-    agent_mod = types.ModuleType("gaiapy.agent")
-    agent_mod.GaiaAgent = _Agent
-    agent_mod.GaiaAgentConfig = _Config
-    app_mod = types.ModuleType("gaiapy.interactive")
-    app_mod.interactive_mode = lambda agent: None
-
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", agent_mod)
-    monkeypatch.setitem(sys.modules, "gaiapy.interactive", app_mod)
-    return built
-
-
-# ``run_cli`` goes through ``asyncio.run``, whose Windows self-pipe trips the
-# unit-test socket guard. The stub wheel below is what keeps these tests off the
-# network — no real client is ever constructed.
-needs_event_loop = pytest.mark.allow_network
-
-
-def _run_chat(**overrides):
-    """Invoke the real ``chat`` action, stopping right after agent construction.
-
-    ``model`` and ``device`` are explicit so device resolution never probes
-    Lemonade; ``list_tools`` makes the handler return before any inference.
-    """
-    kwargs = {
-        "model": "stub-model",
-        "device": "cpu",
-        "base_url": "http://stub.invalid/api/v1",
-        "no_lemonade_check": True,
-        "list_tools": True,
-        "debug": False,
-    }
-    kwargs.update(overrides)
-    run_cli("chat", **kwargs)
 
 
 def test_parser_accepts_flag():
@@ -99,37 +20,21 @@ def test_parser_default_is_off():
     assert args.no_learned_skills is False
 
 
-@needs_event_loop
-def test_flag_disables_learned_skills_on_the_agent(stub_chat_wheel):
-    _run_chat(no_learned_skills=True)
+@pytest.mark.allow_network
+@pytest.mark.parametrize("disabled", [True, False])
+def test_flag_reaches_the_native_chat(monkeypatch, tmp_path, disabled):
+    from gaia import harness_cli
 
-    assert len(stub_chat_wheel) == 1
-    agent = stub_chat_wheel[0]
-    assert agent._learned_skills_enabled is False
-    assert agent.listed is True
-
-
-@needs_event_loop
-def test_without_flag_learned_skills_stay_enabled(stub_chat_wheel):
-    _run_chat()
-
-    assert len(stub_chat_wheel) == 1
-    assert stub_chat_wheel[0]._learned_skills_enabled is True
+    monkeypatch.setattr(harness_cli, "resolve_gaiacpp", lambda: tmp_path / "gaiacpp")
+    with patch.object(harness_cli, "run_program", return_value=0) as launch:
+        assert run_cli("chat", no_lemonade_check=True, no_learned_skills=disabled) == 0
+    assert ("--no-learned-skills" in launch.call_args.args[0]) is disabled
 
 
-@needs_event_loop
-def test_render_path_honours_the_disabled_flag(stub_chat_wheel):
-    """The attribute the flag sets is the one the render path gates on.
-
-    The agent is otherwise fully learnable — memory store present, not
-    incognito — so ``_learned_skills_enabled`` is the only thing that can turn
-    the overlay off. Without this, the flag could land on a misspelled
-    attribute and every other assertion here would still pass.
-    """
+def test_render_path_honours_the_disabled_flag():
     from gaia.agents.base.agent import effective_skill_body
 
-    _run_chat(no_learned_skills=True)
-    agent = stub_chat_wheel[0]
+    agent = types.SimpleNamespace(_learned_skills_enabled=False)
     agent._memory_store = object()
     agent._incognito = False
     agent.learned_skills_enabled = types.MethodType(Agent.learned_skills_enabled, agent)
@@ -157,19 +62,10 @@ def test_ui_combination_fails_loudly(capsys, monkeypatch):
     assert "--no-learned-skills" in capsys.readouterr().err
 
 
-@needs_event_loop
-def test_the_env_var_reaches_agents_no_cli_flag_can(stub_chat_wheel, monkeypatch):
-    """``GAIA_NO_LEARNED_SKILLS`` is the off-switch for the agent that learns.
-
-    ``--no-learned-skills`` only exists on ``gaia chat``. The flagship — the
-    only agent that registers ``remember_skill_lesson`` — also runs as a
-    daemon sidecar and behind the UI server, where no chat flag reaches it. The env var is read at call time so
-    it also holds for an agent constructed before it was set.
-    """
+def test_the_env_var_reaches_agents_no_cli_flag_can(monkeypatch):
     from gaia.agents.base.agent import effective_skill_body
 
-    _run_chat()
-    agent = stub_chat_wheel[0]
+    agent = types.SimpleNamespace(_learned_skills_enabled=Agent._learned_skills_enabled)
     agent._memory_store = object()
     agent._incognito = False
     agent.learned_skills_enabled = types.MethodType(Agent.learned_skills_enabled, agent)

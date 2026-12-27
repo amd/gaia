@@ -1253,7 +1253,32 @@ class TestMissingFileDoesNotSearchWholePC:
         assert "quarterly_report.txt" not in out
         assert "No files found" in out
 
-    def test_chat_agent_prompt_forbids_unasked_broad_search(self):
+    def test_native_session_only_grants_the_requested_search_folder(
+        self, tmp_path, monkeypatch
+    ):
+        from gaia.gaiacpp_client import GaiaAgentConfig
+
+        workspace = tmp_path / "project"
+        workspace.mkdir()
+        (tmp_path / "Documents").mkdir()
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
+        monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **kw: kw)
+
+        launch = GaiaAgentConfig(allowed_paths=[workspace]).session()
+
+        root = str(workspace.resolve())
+        assert launch["env"]["GAIA_ALLOWED_PATHS"] == root
+        args = launch["args"]
+        assert [args[i + 1] for i, arg in enumerate(args) if arg == "--allow-dir"] == [
+            root
+        ]
+        assert "--full-access" not in args
+
+    def test_reference_prompt_forbids_unasked_broad_search(self):
+        # The native prompt is exercised in C++ by GaiaAgentTest.
+        # The checkout-only baseline must retain the same search boundary.
         repo_root = Path(__file__).resolve().parents[2]
         chat_agent_src = (
             repo_root
@@ -1261,7 +1286,7 @@ class TestMissingFileDoesNotSearchWholePC:
             / "agents"
             / "gaia"
             / "python"
-            / "gaiapy"
+            / "gaia_reference"
             / "chat_agent.py"
         ).read_text(encoding="utf-8")
 

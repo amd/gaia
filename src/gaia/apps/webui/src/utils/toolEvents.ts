@@ -3,11 +3,16 @@
 
 import { useNotificationStore } from '../stores/notificationStore';
 import type { GaiaNotification } from '../types/agent';
-import type { StreamEvent } from '../types';
+import type { AgentStep, StreamEvent } from '../types';
 import { getT } from '../i18n/useT';
-import { knownPermissionPrompt, permissionRequestNotification, policyAlertNotification as buildPolicyAlert } from './toolEvents.core';
+import { knownPermissionPrompt, permissionRequestNotification, policyAlertNotification as buildPolicyAlert, toolResultUpdates as buildToolResultUpdates } from './toolEvents.core';
 
-export { denial, toolResultUpdates } from './toolEvents.core';
+export { denial } from './toolEvents.core';
+
+/** What a `tool_result` adds to the tool step it finishes, clearing any live command output. */
+export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
+    return { ...buildToolResultUpdates(event), liveOutput: undefined };
+}
 
 /** Raise the prompt for a `permission_request`, or bring back the one a re-attach replays. */
 export function showPermissionRequest(event: StreamEvent, sessionId: string): void {

@@ -101,6 +101,9 @@ type ErrorEvent struct {
 type AgentErrorEvent struct {
 	Type    string `json:"type"`
 	Content string `json:"content"`
+	// Output is what a dead agent process last logged. Kept apart from Content
+	// so a transcript never fills with it.
+	Output string `json:"-"`
 }
 
 // PlanEvent — multi-step plan

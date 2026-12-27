@@ -10,15 +10,17 @@
  *
  * Status: { phase: 'running'|'failed', stage, percent, message, error }
  * percent is null when the stage has none to report. error, when failed:
- * { stage, reason, message, logTail, previousVersion, lockedBy }; reason is
+ * { stage, reason, message, logTail, previousVersion, lockedBy, damagedFile }; reason is
  * one of FAILURE_REASONS or null, previousVersion is the version an update can
  * go back to, or null, and lockedBy names the programs holding GAIA's files
  * after a 'locked' failure on Windows (lock-holders.cjs), or is null.
+ * damagedFile is the damaged settings file that stopped it (damaged-file.cjs), or null.
  */
 
 "use strict";
 
 const defaultLockHolders = require("./lock-holders.cjs");
+const { DAMAGED_EXIT, parseDamagedFile } = require("./damaged-file.cjs");
 
 // Keep these in sync with preload.cjs.
 const IPC_PROGRESS_EVENT = "install:progress";
@@ -178,6 +180,7 @@ function createEngineInstall({
             logTail: logTailOrWhy(),
             previousVersion: previousVersion(),
             lockedBy,
+            damagedFile: err.code === DAMAGED_EXIT ? parseDamagedFile(err.stderr) : null,
           },
         });
         onFailed(err);
@@ -201,6 +204,8 @@ function createEngineInstall({
 
   return {
     run,
+    /** The damaged file a failed install is waiting on, or null. */
+    damagedFile: () => (wakeForRetry && status.error?.damagedFile) || null,
     /** The install is done and the backend process is coming up. */
     starting: () => publish({ stage: STARTING_STAGE, percent: null, message: "" }),
     /**

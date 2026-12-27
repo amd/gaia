@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent  # noqa: E402
 
 from gaia.utils.file_watcher import FileChangeHandler  # noqa: E402
 

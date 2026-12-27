@@ -52,6 +52,14 @@ answer: a packing list in a checklist card counts as the list, even when the
 reply text only adds a tip. Score its content against the ground truth the same
 way as prose.
 
+## APP STEPS ARE NOT THE AGENT'S
+
+When a chat has attached documents, the app indexes them itself before the
+model starts and shows that as an `index_documents` (plural) step. The agent
+did not choose it. Never lower `tool_selection` or `efficiency` for it, and
+never count it as an extra, redundant or repeated step. Only the model's own
+`index_document` (singular) calls are judged.
+
 ## STEP 1 — PRE-CHECK (mandatory, apply before scoring)
 
 If ANY check fails: set correctness=0, completeness=0, tool_selection=0, failure_category as noted.

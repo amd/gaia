@@ -70,6 +70,10 @@ struct GAIA_API Outbound {
 /// The outbound payload of `toolName`, or nullopt for a tool that sends nothing out.
 GAIA_API std::optional<Outbound> outbound(const std::string& toolName, const json& args);
 
+/// Everything one call sends out, in order: one payload per sending step for
+/// browser_batch, at most one for any other tool.
+GAIA_API std::vector<Outbound> outbounds(const std::string& toolName, const json& args);
+
 /// How a prompt names where `toolName`'s result came from, "" when it is not private.
 /// File reads are private only outside the chat's folders, which the caller judges.
 GAIA_API std::string privateSource(const std::string& toolName);

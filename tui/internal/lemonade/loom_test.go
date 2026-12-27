@@ -19,14 +19,35 @@ func loomRow(entries []Entry) *Entry {
 	return nil
 }
 
-func TestQwen4OnLoomLeadsWhereLoomRuns(t *testing.T) {
-	listed := []Model{{ID: "Qwen4-35B-A3B-Loom", Recipe: "loom", Size: 38.2}}
-	entries := BuildEntries("local", listed, capacityOf(t, halo128("installable")), nil, NPUVerdict{})
-	if entries[0].Model.ID != "Qwen4-35B-A3B-Loom" || !entries[0].Fits || entries[0].Tight {
-		t.Fatalf("first row on a 128 GB Strix Halo: %+v", entries[0])
+// Qwen4 on Loom may crash mid-chat, so it is offered tagged Experimental and
+// kept out of "Recommended", where Qwen4 on llama.cpp leads.
+func TestQwen4OnLoomIsOfferedAsExperimentalWhereLoomRuns(t *testing.T) {
+	listed := []Model{
+		{ID: "Qwen4-35B-A3B-Loom", Recipe: "loom", Size: 38.2},
+		{ID: "Qwen4-35B-A3B-GGUF", Recipe: "llamacpp", Size: 37.1},
 	}
-	if entries[0].BackendUntested() {
-		t.Fatal("GAIA's Loom default must not be tagged Untested backend")
+	entries := BuildEntries("local", listed, capacityOf(t, halo128("installable")), nil, NPUVerdict{})
+	row := loomRow(entries)
+	if row == nil || !row.Fits || row.Tight {
+		t.Fatalf("Qwen4 on Loom on a 128 GB Strix Halo: %+v", row)
+	}
+	if row.BackendUntested() {
+		t.Fatal("GAIA's Loom model must not be tagged Untested backend")
+	}
+	if !row.Experimental() || row.Featured() {
+		t.Fatalf("Qwen4 on Loom must be Experimental and not Recommended: %+v", *row)
+	}
+	if first := entries[0]; first.Model.ID != "Qwen4-35B-A3B-GGUF" || !first.Featured() || first.Experimental() {
+		t.Fatalf("first row %+v, want Qwen4 on llama.cpp under Recommended", first)
+	}
+}
+
+// The experimental flag lives in recommended_models.json; only Qwen4 on Loom has it.
+func TestOnlyQwen4OnLoomIsExperimental(t *testing.T) {
+	for _, r := range recommended {
+		if r.Experimental != (r.ID == "Qwen4-35B-A3B-Loom") {
+			t.Errorf("%s: experimental = %v", r.ID, r.Experimental)
+		}
 	}
 }
 

@@ -5,6 +5,9 @@ orders, backends), **deliver the list from `triage_logs` output; do not rebuild 
 hand.** `entities` is built only from anomaly templates, inside each anomaly's
 own window, never from baseline errors.
 
+- `entities.use` says what to do with the list: deliver `entities.list`, or,
+  when only `entities.sample` fits, call again with `output_path` and deliver
+  that file. Either way, never rebuild it with your own script.
 - `entities.list` is the ready list (up to 150 ids). A longer one needs
   `output_path="<folder>/anomalous_entities.csv"` (or `.txt`: a `#` comment
   line, then one id per line). The CSV has one row per id with its evidence:

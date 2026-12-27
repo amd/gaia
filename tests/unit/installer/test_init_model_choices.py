@@ -154,6 +154,7 @@ def lemonade(monkeypatch, tmp_path):
     """Point init and the setup plan at a :class:`FakeLemonade`."""
     # These tests exercise model selection; keep the independent flagship
     # installation prerequisite satisfied unless a readiness test opts into it.
+    monkeypatch.setattr("gaia.installer.init_command._native_agent_ready", lambda: True)
     monkeypatch.setattr(InitCommand, "_is_hub_agent_available", lambda *_: True)
     store = tmp_path / "hub"
     store.mkdir()
@@ -624,8 +625,7 @@ def test_the_chat_model_line_counts_the_memory_kept_for_other_apps(monkeypatch):
     )
 
 
-def test_an_8gb_laptop_hears_the_2b_is_the_smallest_and_shares_memory(monkeypatch):
-    """With nothing left for models, the line must not read as "it doesn't fit"."""
+def test_an_8gb_laptop_hears_the_risk_and_cloud_option(monkeypatch):
     from gaia.installer import init_command
     from gaia.llm.model_fit import MachineCapacity
 
@@ -644,11 +644,10 @@ def test_an_8gb_laptop_hears_the_2b_is_the_smallest_and_shares_memory(monkeypatc
     said = []
     monkeypatch.setattr(cmd, "_print", lambda text, *a, **k: said.append(text))
     cmd._chat_model(object())
-    assert said[0] == (
-        f"   Chat model: {TINY_DEFAULT_MODEL_NAME}, the smallest model GAIA offers. "
-        "It shares memory with your other apps: this PC has 0 GB for models "
-        "once 10 GB is kept for other apps (AMD iGPU)"
-    )
+    assert TINY_DEFAULT_MODEL_NAME in said[0]
+    assert "0 GB for models" in said[0]
+    assert "may slow down" in said[0]
+    assert "cloud model" in said[0]
 
 
 def _laptop16(monkeypatch):
@@ -967,13 +966,14 @@ def test_a_user_prefixed_retired_default_moves_too(lemonade, home):
 @pytest.mark.parametrize(
     "loom_downloaded, want, replaces",
     [
-        # The pick here is Qwen4's Loom build, and the move still happens.
-        (False, LOOM_DEFAULT_MODEL_NAME, RETIRED_LARGE_DEFAULT_MODEL_NAME),
+        # Loom runs here, but the experimental build is never the pick: the
+        # move goes to Qwen4 on llama.cpp.
+        (False, LARGE_DEFAULT_MODEL_NAME, RETIRED_LARGE_DEFAULT_MODEL_NAME),
         # Either Qwen4 build on disk means the move has happened already.
         (True, RETIRED_LARGE_DEFAULT_MODEL_NAME, None),
     ],
 )
-def test_a_saved_retired_default_moves_to_qwen4_on_loom_where_loom_is_the_pick(
+def test_a_saved_retired_default_moves_to_qwen4_where_loom_runs(
     lemonade, home, monkeypatch, loom_downloaded, want, replaces
 ):
     from gaia.installer.init_command import resolve_init_chat_model
@@ -1053,8 +1053,8 @@ def test_the_setup_plan_offers_the_move_as_the_hardwares_pick(lemonade, home):
 
 
 def _halo_on_loom(lemonade, monkeypatch, install_error=None, downloaded=()):
-    """A cold 128 GB Strix Halo whose pick is Qwen4 on Loom, its engine not
-    yet installed. *install_error* is what Lemonade's ``/install`` raises."""
+    """A cold 128 GB Strix Halo where Qwen4 on Loom runs and fits, its engine
+    not yet installed. *install_error* is what Lemonade's ``/install`` raises."""
     loom = (LOOM_DEFAULT_MODEL_NAME, 38.2, ["vision"], "loom")
     fake = lemonade(extra=[loom], downloaded=downloaded)
     backend = {"state": "installable"}
@@ -1104,42 +1104,36 @@ def _said(monkeypatch):
     return said
 
 
-def test_loom_engine_installs_before_qwen4_on_loom_downloads(lemonade, monkeypatch):
+def test_loom_engine_installs_before_qwen4_on_loom_downloads(
+    lemonade, home, monkeypatch
+):
     fake, events = _halo_on_loom(lemonade, monkeypatch)
+    _saved(home, default_model=LOOM_DEFAULT_MODEL_NAME)
     assert _download(InitCommand(profile="gaia", yes=True))
     assert events[0] == ("install", "loom:hrx")
     assert ("pull", LOOM_DEFAULT_MODEL_NAME) in events
     assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
 
 
+def test_where_loom_runs_and_fits_setup_picks_qwen4_on_llamacpp(lemonade, monkeypatch):
+    """Qwen4 on Loom is experimental: the pick passes over it and says why."""
+    fake, events = _halo_on_loom(lemonade, monkeypatch)
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    assert cmd._chat_choice.model_id == LARGE_DEFAULT_MODEL_NAME
+    assert not cmd._chat_choice.user_set
+    assert LOOM_DEFAULT_MODEL_NAME not in _pulled(fake)
+    assert ("install", "loom:hrx") not in events
+    assert any(
+        m == LOOM_DEFAULT_MODEL_NAME and why.startswith("experimental")
+        for m, why in cmd._chat_choice.skipped
+    )
+
+
 GITHUB_403 = (
     "No published SHA-256 for ROCm/hrx-system@v0.3.0/"
     "hrx_loom-0.3.0-py3-none-win_amd64.whl on GitHub (HTTP 403)"
 )
-
-
-def test_a_refused_loom_install_on_gaias_pick_says_so_and_uses_the_next_model(
-    lemonade, monkeypatch
-):
-    fake, events = _halo_on_loom(lemonade, monkeypatch, install_error=GITHUB_403)
-    said = _said(monkeypatch)
-    cmd = InitCommand(profile="gaia", yes=True)
-    assert _download(cmd)
-    # Nothing of the Loom build downloaded; the same model on llama.cpp did.
-    assert LOOM_DEFAULT_MODEL_NAME not in _pulled(fake)
-    assert LARGE_DEFAULT_MODEL_NAME in _pulled(fake)
-    assert events[0] == ("install", "loom:hrx")
-    assert cmd._chat_choice.model_id == LARGE_DEFAULT_MODEL_NAME
-    assert any(
-        m == LOOM_DEFAULT_MODEL_NAME and "HTTP 403" in why
-        for m, why in cmd._chat_choice.skipped
-    )
-    # Told, not silent: what failed, why, what it uses instead, how to retry.
-    assert len(said) == 1
-    warning = said[0]
-    assert "HTTP 403" in warning and "nothing was downloaded" in warning
-    assert f"Using {LARGE_DEFAULT_MODEL_NAME} instead" in warning
-    assert f"gaia init --use-model {LOOM_DEFAULT_MODEL_NAME}" in warning
 
 
 def test_a_refused_loom_install_on_the_users_choice_stops_without_switching(
@@ -1158,7 +1152,7 @@ def test_a_refused_loom_install_on_the_users_choice_stops_without_switching(
 
 
 def test_a_downloaded_loom_model_is_not_swapped_for_a_failed_install(
-    lemonade, monkeypatch
+    lemonade, home, monkeypatch
 ):
     fake, events = _halo_on_loom(
         lemonade,
@@ -1166,8 +1160,167 @@ def test_a_downloaded_loom_model_is_not_swapped_for_a_failed_install(
         install_error=GITHUB_403,
         downloaded=[LOOM_DEFAULT_MODEL_NAME],
     )
+    _saved(home, default_model=LOOM_DEFAULT_MODEL_NAME)
     cmd = InitCommand(profile="gaia", yes=True)
     assert _download(cmd)
     assert cmd._chat_choice.model_id == LOOM_DEFAULT_MODEL_NAME
     assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
     assert ("install", "loom:hrx") not in events
+
+
+# ── --use-model before the server exists (#11199) ───────────────────────────
+
+
+@pytest.fixture
+def clean_pc(lemonade, monkeypatch):
+    """A PC whose server only answers once init has started it."""
+
+    def use(**kwargs):
+        fake = lemonade(**kwargs)
+        up = []
+        monkeypatch.setattr(sp, "_client", lambda url: fake if up else None)
+        monkeypatch.setattr(InitCommand, "_choose_lemonade", lambda self: True)
+        monkeypatch.setattr(
+            InitCommand, "_ensure_lemonade_ready", lambda self: up.append(1) or True
+        )
+        monkeypatch.setattr(
+            InitCommand, "_ensure_llamacpp_backend", lambda self: up == [1]
+        )
+        monkeypatch.setattr(InitCommand, "_enable_npu_if_present", lambda self: None)
+        monkeypatch.setattr(InitCommand, "_install_pip_extras", lambda self: True)
+        monkeypatch.setattr(InitCommand, "_verify_setup", lambda self: True)
+        monkeypatch.setattr(InitCommand, "_print_completion", lambda self: True)
+        monkeypatch.setattr(InitCommand, "_ensure_profile_agent", lambda self: None)
+        return fake
+
+    return use
+
+
+def _gaia_init(monkeypatch, *flags):
+    from gaia import cli
+
+    monkeypatch.setattr(
+        "sys.argv", ["gaia", "init", "--yes", "--skip-webui-build", *flags]
+    )
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    return stop.value.code
+
+
+def test_use_model_starts_the_server_before_checking_the_fit(
+    clean_pc, monkeypatch, home
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", TINY_DEFAULT_MODEL_NAME) == 0
+    assert TINY_DEFAULT_MODEL_NAME in _pulled(fake)
+    assert DEFAULT_MODEL_NAME not in _pulled(fake)
+    assert _config(home)["default_model"] == TINY_DEFAULT_MODEL_NAME
+
+
+def test_use_model_that_does_not_fit_is_refused_once_the_server_is_up(
+    clean_pc, monkeypatch, home, capsys
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", LARGE_DEFAULT_MODEL_NAME) == 4
+    err = capsys.readouterr().err
+    assert "may not run on this PC" in err and "--acknowledge-no-fit" in err
+    assert fake.pulls == []
+    assert "default_model" not in _config(home)
+
+
+def test_use_model_that_does_not_fit_is_saved_once_acknowledged(
+    clean_pc, monkeypatch, home
+):
+    clean_pc()
+    flags = ("--use-model", LARGE_DEFAULT_MODEL_NAME, "--acknowledge-no-fit")
+    assert _gaia_init(monkeypatch, "--server-only", *flags) == 0
+    assert _config(home)["default_model"] == LARGE_DEFAULT_MODEL_NAME
+
+
+def test_use_model_nobody_has_exits_2_and_downloads_nothing(
+    clean_pc, monkeypatch, capsys
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", "no-such-model") == 2
+    assert "is not a chat model GAIA knows" in capsys.readouterr().err
+    assert fake.pulls == []
+
+
+def test_server_only_still_saves_the_model_choice(clean_pc, monkeypatch, home):
+    fake = clean_pc()
+    flags = ("--server-only", "--use-model", TINY_DEFAULT_MODEL_NAME)
+    assert _gaia_init(monkeypatch, *flags) == 0
+    assert fake.pulls == []
+    assert _config(home)["default_model"] == TINY_DEFAULT_MODEL_NAME
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_only_an_installed_skipped_embedder_counts_in_init(
+    lemonade, home, monkeypatch, installed
+):
+    from gaia.installer.init_command import _floor_without_room, resolve_init_chat_model
+
+    fake = lemonade(vram_gb=2, downloaded=[EMBEDDER] if installed else [])
+    info = fake.get_system_info()
+    info["Physical Memory"] = "16 GB"
+    info["OS Version"] = "Windows 11 Pro"
+    info["devices"]["amd_igpu"]["virtual_mem_gb"] = 7
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: info)
+    _saved(home, harness_mode="full", skipped_models=[DEFAULT_EMBEDDING_MODEL])
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert _floor_without_room(fake, choice) is installed
+
+
+def test_plan_warns_about_a_tight_pick_before_any_download(
+    lemonade, monkeypatch, capsys
+):
+    fake = lemonade(vram_gb=2)
+    info = fake.get_system_info()
+    info["Physical Memory"] = "12 GB"
+    info["OS Version"] = "Windows 11 Pro"
+    info["devices"]["amd_igpu"]["virtual_mem_gb"] = 5
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: info)
+    assert _gaia_init(monkeypatch, "--plan") == 0
+    plan = capsys.readouterr().out
+    assert TINY_DEFAULT_MODEL_NAME in plan
+    assert "Leaves your other apps little memory" in plan
+    assert "gaia init --skip-models" in plan and "cloud model" in plan
+    assert not fake.pulls
+
+
+def test_plan_with_use_model_names_the_command_that_starts_the_server(
+    clean_pc, monkeypatch, capsys
+):
+    """--plan changes nothing, so it can't start the server itself."""
+    clean_pc()
+    assert _gaia_init(monkeypatch, "--plan", "--use-model", DEFAULT_MODEL_NAME) == 2
+    assert "gaia init --server-only" in capsys.readouterr().err
+
+
+def test_ctrl_c_is_not_held_up_by_a_silent_download(lemonade, monkeypatch):
+    """Windows can't interrupt a blocked socket read, and Lemonade can send
+    nothing for two minutes, so the read must not run on the main thread."""
+    import threading
+    from types import SimpleNamespace
+
+    fake = lemonade(downloaded=[EMBEDDER])
+    readers = []
+
+    class Response(SimpleNamespace):
+        def iter_lines(self):
+            readers.append(threading.current_thread())
+            yield b"event: complete"
+            yield b'data: {"percent": 100}'
+
+    monkeypatch.setattr(
+        fake,
+        "pull_model_stream",
+        LemonadeClient.pull_model_stream.__get__(fake),
+    )
+    monkeypatch.setattr(
+        lemonade_client.requests,
+        "post",
+        lambda *a, **k: Response(status_code=200, close=lambda: None, raw=None),
+    )
+    assert _download(InitCommand(profile="gaia", yes=True))
+    assert readers and threading.main_thread() not in readers

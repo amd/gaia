@@ -58,10 +58,6 @@ PAIR_FAILURE_REASONS = get_args(PairFailureReason)
 ListenerErrorCode = Literal[
     "port_in_use", "unsafe_folder", "certificate", "start_failed"
 ]
-LISTENER_ERROR_CODES = get_args(ListenerErrorCode)
-#: Why the PC can't show a pairing code: the listener is off, or the PC has
-#: no home-network address to put in it.
-PairingErrorCode = Literal["listener_off", "no_home_network"]
 
 #: What the PC's windows hear on ``/api/sessions/events`` when a device pairs,
 #: and the only actions that notification offers: allowing happens in the
@@ -82,7 +78,6 @@ LAST_SEEN_WRITE_SECONDS = 60
 
 #: Platforms a device may report, and the states a paired device is in.
 DevicePlatform = Literal["ios", "ipados", "android"]
-DEVICE_PLATFORMS = get_args(DevicePlatform)
 DeviceStatus = Literal["pending", "allowed"]
 #: Longest device name kept, after control and bidi characters are removed.
 DEVICE_NAME_MAX = 64

@@ -117,3 +117,23 @@ func TestAnUnmaskedAddressFromThePingIsKept(t *testing.T) {
 		t.Errorf("the reported address was replaced: %q", next.lemonadeBaseURL)
 	}
 }
+
+// Each reason reads as its own problem: a rejected key, a bad address or a
+// busy server is not a stopped one.
+func TestADownServerNamesItsReason(t *testing.T) {
+	cases := map[string]string{
+		"bad-address":   "address",
+		"unauthorized":  "key",
+		"server-error":  "server error",
+		"not-running":   "not running",
+		"unresponsive":  "not responding",
+		"":              "down",
+		"something-new": "down",
+	}
+	for status, want := range cases {
+		got := strings.ToLower(chipFor(ChatModel{lemonadeKnown: true, lemonadeUp: false, lemonadeStatus: status}))
+		if !strings.Contains(got, want) {
+			t.Errorf("status %q rendered %q, want it to contain %q", status, got, want)
+		}
+	}
+}

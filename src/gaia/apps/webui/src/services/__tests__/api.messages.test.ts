@@ -44,17 +44,23 @@ describe('complete transcript retrieval', () => {
         expect(requests[0].searchParams.get('offset')).toBe('0');
     });
 
-    it.each([0, 1, 100, 101, 205])('loads all %i messages in order with metadata intact', async (count) => {
+    it('reads a chat of up to 1,000 messages in one request, so it opens without waiting for a page after a page', async () => {
+        const requests = serveTranscript(transcript(1000));
+        expect((await getMessages('long-chat')).messages).toHaveLength(1000);
+        expect(requests).toHaveLength(1);
+    });
+
+    it.each([0, 1, 1000, 1001, 2050])('loads all %i messages in order with metadata intact', async (count) => {
         const messages = transcript(count);
         const requests = serveTranscript(messages);
         expect(await getMessages('long-chat')).toEqual({ messages, total: count });
-        expect(requests).toHaveLength(Math.max(1, Math.ceil(count / 100)));
+        expect(requests).toHaveLength(Math.max(1, Math.ceil(count / 1000)));
         expect(requests.map((url) => Number(url.searchParams.get('offset') || 0)))
-            .toEqual(Array.from({ length: requests.length }, (_, index) => index * 100));
+            .toEqual(Array.from({ length: requests.length }, (_, index) => index * 1000));
     });
 
     it('bounds a retrieval to the initial count when new messages arrive during paging', async () => {
-        const messages = transcript(250);
+        const messages = transcript(2500);
         const requests: URL[] = [];
         vi.stubGlobal('fetch', vi.fn(async (input: string) => {
             const url = new URL(input, 'http://localhost');
@@ -63,12 +69,12 @@ describe('complete transcript retrieval', () => {
             const limit = Number(url.searchParams.get('limit') || 100);
             return jsonResponse({
                 messages: messages.slice(offset, offset + limit),
-                total: requests.length === 1 ? 150 : 250,
+                total: requests.length === 1 ? 1500 : 2500,
             });
         }));
-        expect(await getMessages('long-chat')).toEqual({ messages: messages.slice(0, 150), total: 150 });
+        expect(await getMessages('long-chat')).toEqual({ messages: messages.slice(0, 1500), total: 1500 });
         expect(requests).toHaveLength(2);
-        expect(requests[1].searchParams.get('limit')).toBe('50');
+        expect(requests[1].searchParams.get('limit')).toBe('500');
     });
 
     it('surfaces a later page failure instead of returning a partial transcript', async () => {

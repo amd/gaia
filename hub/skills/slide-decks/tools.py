@@ -84,8 +84,6 @@ def _image_engine() -> Any:
 
 #: LibreOffice's first start builds its profile; a long deck takes a while.
 RENDER_TIMEOUT_S = 240
-#: Longest LibreOffice profile path that stays clear of the Windows path limit.
-MAX_PROFILE_PATH = 120
 _SKILL_DIR = Path(__file__).resolve().parent
 
 #: The smallest call that builds a deck, quoted in errors that have no other way on.
@@ -900,14 +898,6 @@ def _renderer():
         copy = copy_to_temp(deck, "d.pptx")
         out_dir = temp_dir("o")
         profile = temp_dir("p")
-        if len(str(profile)) > MAX_PROFILE_PATH:
-            # LibreOffice crashes (rather than erroring) when the paths inside
-            # its profile pass the Windows path limit.
-            raise RuntimeError(
-                f"the temporary folder path is {len(str(profile))} characters, too "
-                f"long for LibreOffice (limit {MAX_PROFILE_PATH}); move GAIA_HOME "
-                "to a shorter path to enable rendering"
-            )
         proc = run_program(
             "soffice",
             [

@@ -16,7 +16,6 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import sys
@@ -27,6 +26,12 @@ from gaia.connectors.errors import (
     ConfigurationError,
     ConnectorsError,
 )
+
+
+def _run_async(coro):
+    import asyncio
+
+    return asyncio.run(coro)
 
 
 def add_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -609,7 +614,7 @@ def _handle_connect(args: argparse.Namespace) -> int:
         result = await complete_authorization(info["flow_id"])
         return result
 
-    result = asyncio.run(_run())
+    result = _run_async(_run())
     msg = _connected_message(args, result)
     if grant_agent:
         from gaia.connectors.grants import list_agent_grants
@@ -685,7 +690,7 @@ def _handle_connect_device(
         return result
 
     try:
-        result = asyncio.run(_run())
+        result = _run_async(_run())
     except ConnectorsError as e:
         sys.stderr.write(f"gaia connectors connect --device: {e}\n")
         return 1
@@ -740,7 +745,7 @@ def _handle_configure(args: argparse.Namespace) -> int:
         return await configure(args.connector_id, config)
 
     try:
-        result = asyncio.run(_run())
+        result = _run_async(_run())
     except KeyError:
         sys.stderr.write(
             f"gaia connectors configure: unknown connector {args.connector_id!r}\n"
@@ -842,7 +847,7 @@ def _handle_test(args: argparse.Namespace) -> int:
         return await health_check(args.connector_id)
 
     try:
-        result = asyncio.run(_run())
+        result = _run_async(_run())
     except KeyError:
         sys.stderr.write(
             f"gaia connectors test: unknown connector {args.connector_id!r}\n"
@@ -851,6 +856,27 @@ def _handle_test(args: argparse.Namespace) -> int:
 
     ok = result.get("ok", False)
     detail = result.get("detail", "")
+    if result.get("reason") == "settings_changed":
+        from gaia.connectors.registry import REGISTRY
+
+        spec = REGISTRY.get(args.connector_id)
+        if spec.mcp_mint:
+            detail += (
+                " Do not disconnect or replace the key. GAIA may have the only copy."
+                " If you saved a copy, paste the same key in Settings > Connectors"
+                " and choose Save. Otherwise, turn off chat access and get help"
+                " restoring just the launch settings."
+            )
+        elif spec.mcp_env_keys:
+            detail += (
+                " To restore the catalog settings, enter your credentials again"
+                " in Settings > Connectors and choose Save."
+            )
+        else:
+            detail += (
+                " Back up any custom settings, then run"
+                f" `gaia connectors configure {spec.id}` to restore the catalog settings."
+            )
     status = "OK" if ok else "FAIL"
     sys.stdout.write(f"{args.connector_id}: {status}  {detail}\n")
     return 0 if ok else 1
@@ -875,7 +901,7 @@ def _handle_disconnect(args: argparse.Namespace) -> int:
             all_accounts=getattr(args, "all_accounts", False),
         )
 
-    result = asyncio.run(_run())
+    result = _run_async(_run())
 
     # #2591: report the provider-side revoke outcome honestly instead of a
     # bare "Disconnected" that implies GAIA's app access was actually

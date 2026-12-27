@@ -58,11 +58,11 @@ func TestWriteLastModelRoundTripsAndKeepsOtherKeys(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"profile":"npu","full_access":true,"future_key":[1,2]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteLastModel("fireworks", "fireworks.deepseek-v4p1-flash"); err != nil {
+	if _, err := WriteLastModel("fireworks", "fireworks.deepseek-v4p1-flash-1214"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readLastModel(probeWith(path))
-	if err != nil || got.Provider != "fireworks" || got.Model != "fireworks.deepseek-v4p1-flash" {
+	if err != nil || got.Provider != "fireworks" || got.Model != "fireworks.deepseek-v4p1-flash-1214" {
 		t.Fatalf("round trip = %+v, %v", got, err)
 	}
 	raw, _ := os.ReadFile(path)
