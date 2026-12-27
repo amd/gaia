@@ -87,6 +87,10 @@ using ModelGate =
 /// it is none of those. Read from the exception's type and HTTP status, never its text.
 GAIA_API std::string errorKindOf(const std::exception& e);
 
+/// A model call's failure in a few fixed words, with the HTTP status when there is one ("the server answered
+/// with an error (HTTP 400)"), for a log: never the server's own text.
+GAIA_API std::string failureForLog(const std::exception& e);
+
 /// Why a bash_execute command failed, or nullopt when it didn't or `tool` is another tool: a
 /// non-zero exit (unless the result marks it expected_exit, as grep's 1 for no match), the time
 /// limit, or a stop. The same rule as the Agent UI's tool_result_failed.
@@ -439,6 +443,9 @@ public:
     /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).
     /// "" for any other failure.
     std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
+
+    /// Whether the server lists cfg's model as one that runs on it, not in a cloud. False when it can't be told.
+    bool isListedAsLocal(const AgentConfig& cfg);
 
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
@@ -1056,6 +1063,7 @@ private:
         bool toolCalling = false;
         bool propsChecked = false;
         bool cloud = false;
+        bool local = false;
         std::string cloudProvider;
         int contextWindow = 0;  // catalogContextWindow of the entry, 0 = none listed
     };

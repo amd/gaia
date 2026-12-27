@@ -3085,6 +3085,9 @@ class SSEOutputHandler(OutputHandler):
             "args": tool_args,
             "confirm_id": confirm_id,
         }
+        # Which connector an MCP tool belongs to, so the card can name it
+        # rather than repeat the packed registry id.
+        request.update(_mcp_identity(tool_name))
         if call_args is not None and call_args != tool_args:
             request["call_args"] = call_args
         if rerun_question is not None:
@@ -4121,9 +4124,8 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
         # instead, when the payload carries a countable collection (#2804).
         return _count_summary(data) or _seen_text_summary(data) or str(status)
 
-    # Generic fallback - show more useful info
-    keys = list(data.keys())[:6]
-    return f"Result with keys: {', '.join(keys)}"
+    # Never the fields themselves: a person can't read them.
+    return _count_summary(data) or "Done"
 
 
 def _tool_description(tool_name: str) -> str:

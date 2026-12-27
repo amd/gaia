@@ -292,10 +292,12 @@ export interface SetupRunStatus {
     model_failed?: boolean;
     /** Each piece besides the models, by id. */
     components?: Record<string, 'active' | 'done' | 'failed'>;
-    /** Why a failed piece failed, when setup knows: `transient` may pass on Retry;
+    /** `fedora_openssl3` means the server needs the OpenSSL 3 compatibility package.
+     *  `fedora_openssl3_ostree` means installing it requires rpm-ostree and a restart.
+     *  `transient` may pass on Retry;
      *  `no_release` is a GAIA release with no gaiacpp to download;
      *  `custom_build` is a GAIA built from source, which has none either. */
-    component_kinds?: Record<string, 'transient' | 'no_release' | 'custom_build' | 'other'>;
+    component_kinds?: Record<string, 'transient' | 'no_release' | 'custom_build' | 'fedora_openssl3' | 'fedora_openssl3_ostree' | 'other'>;
     tests?: SetupTest[];
     /** The run only starts the model server; models are chosen and pulled after. */
     server_only?: boolean;

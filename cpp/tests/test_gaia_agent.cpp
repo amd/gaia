@@ -1933,6 +1933,8 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
         auto cfg = cfgFor(mock);
         cfg.headless = true;
         cfg.maxSteps = 32;
+        // The smallest window GAIA gives a model. The default leaves no room, and the context reminder comes last.
+        cfg.contextSize = 32768;
         GaiaAgent agent(cfg, optionsFor(w));
         // A bare .env is only guarded if it exists. Refuse the exact first
         // command even in clean test directories and let the retry run.
@@ -2446,6 +2448,8 @@ TEST(GaiaAgentTest, CheckRequestedWeekStartEvenWhenOnlyAScriptNamedTheTable) {
     runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
     runner.callback = [&](const json&) {
         std::ofstream(report) << "week_start,total\n2024-01-02,4\n";
+        // Windows stamps a file with the last clock tick, up to 15.6 ms before the command started.
+        fs::last_write_time(report, fs::file_time_type::clock::now() - std::chrono::milliseconds(15));
         return json{{"status", "success"}, {"exit_code", 0}, {"stdout", "Created sales.csv"}, {"stderr", ""}};
     };
     agent.toolRegistry().registerTool(std::move(runner));
@@ -4119,6 +4123,117 @@ TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
     const std::string name = "caf\xC3\xA9 notes";
     EXPECT_NE(system.find("Working directory: " + folder.u8string()), std::string::npos);
     EXPECT_NE(system.find(name), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ThePromptSaysWhereEachOfTheUsersFoldersIs) {
+    Workdir w;
+    const fs::path home = w.path / "home", moved = w.path / "OneDrive" / "Dokumente";
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+    fs::create_directories(home / "Documents");
+    fs::create_directories(home / "Downloads");
+    fs::create_directories(home / ".config");
+    fs::create_directories(moved);
+    std::string documents = (home / "Documents").u8string();
+#ifndef _WIN32
+    std::ofstream(home / ".config" / "user-dirs.dirs")
+        << "# written by the desktop\nXDG_DOCUMENTS_DIR=\"" << moved.string() << "\"\nXDG_DESKTOP_DIR=\"$HOME/\"\n";
+    documents = moved.u8string();
+#endif
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","recipe":"llamacpp"}]})");
+    mock.pushResponse(answer("ok"));
+    {
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "Qwen4-35B-A3B-GGUF";
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("hello");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    EXPECT_NE(system.find("The user's folders: Documents = " + documents + "; Desktop = none; Downloads = " +
+                          (home / "Downloads").u8string() + "; Pictures = none. "),
+              std::string::npos)
+        << system;
+}
+
+TEST(GaiaAgentTest, OnlyALocalModelIsToldWhatAMovedFolderIsCalled) {
+    Workdir w;
+    const fs::path home = w.path / "home", company = home / "OneDrive - Contoso";
+    testsupport::EnvGuard homeEnv("HOME"), profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"Local-GGUF","recipe":"llamacpp"},{"id":"venice.big","recipe":"cloud",)"
+                       R"("cloud_provider":"venice"},{"id":"mystery","recipe":"collection.router"}]})");
+    auto options = optionsFor(w);
+    options.userFolders = {{"Documents", company / "Documents"},
+                           {"Desktop", home / "OneDrive" / "Desktop"},
+                           {"Downloads", home / "Elsewhere"},
+                           {"Pictures", w.path / "Contoso share"}};
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Local-GGUF";
+    GaiaAgent agent(cfg, options);
+    const auto promptWith = [&](const std::string& model) {
+        AgentConfig next = agent.config();
+        next.modelId = model;
+        agent.setConfig(next);
+        mock.pushResponse(answer("ok"));
+        agent.processQuery("hello");
+        return json::parse(mock.receivedBodies().back())["messages"][0]["content"].get<std::string>();
+    };
+    const auto expectTold = [&](const std::string& prompt) {
+        EXPECT_NE(prompt.find("Documents = " + (company / "Documents").u8string()), std::string::npos) << prompt;
+    };
+    const std::string local = promptWith("Local-GGUF");
+    expectTold(local);
+    EXPECT_EQ(local.find("If it says moved"), std::string::npos);
+    // The hybrid setting resolves to one of these before the agent sees it; an unlisted model may be a cloud one.
+    for (const char* model : {"venice.big", "amd.DeepSeek-V4.1-Flash", "fireworks.big", "mystery", "unlisted"}) {
+        const std::string prompt = promptWith(model);
+        EXPECT_EQ(prompt.find("Contoso"), std::string::npos) << model << prompt;
+        EXPECT_NE(prompt.find("Documents = moved; Desktop = " + (home / "OneDrive" / "Desktop").u8string() +
+                              "; Downloads = moved; Pictures = moved. "),
+                  std::string::npos)
+            << model << prompt;
+        EXPECT_NE(prompt.find("If it says moved, ask them for its path; don't search for it."), std::string::npos);
+    }
+    expectTold(promptWith("Local-GGUF"));
+}
+
+TEST(GaiaAgentTest, TheUsersFoldersAreLookedUpOncePerTurn) {
+    Workdir w;
+    const fs::path home = w.path / "home";
+    testsupport::EnvGuard homeEnv("HOME"), profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+    fs::create_directories(home / "Documents");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("remove_documents", json::object()));
+    mock.pushResponse(answer("ok"));
+    mock.pushResponse(answer("ok"));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ToolInfo remove;
+    remove.name = "remove_documents";
+    remove.description = "Remove the Documents folder.";
+    remove.policy = ToolPolicy::ALLOW;
+    remove.callback = [&](const json&) {
+        fs::remove(home / "Documents");
+        return json{{"status", "success"}};
+    };
+    agent.toolRegistry().registerTool(std::move(remove));
+    agent.processQuery("go");
+    agent.processQuery("again");
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    const auto told = [&](size_t request) {
+        const std::string prompt = json::parse(mock.receivedBodies()[request])["messages"][0]["content"];
+        return prompt.find("Documents = " + (home / "Documents").u8string()) != std::string::npos;
+    };
+    EXPECT_TRUE(told(0));
+    EXPECT_TRUE(told(1));
+    EXPECT_FALSE(told(2));
 }
 
 TEST(GaiaAgentTest, ThePromptListsTheWorkingFolderTwoLevelsDeep) {
@@ -8122,30 +8237,157 @@ TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) 
     auto options = optionsFor(w);
     options.shell = std::make_shared<ShellSession>(w.path.string());
     GaiaAgent agent(cfg, options);
-    agent.applyLaunchConfig({"reset_shell_session"});
+    agent.applyLaunchConfig({"list_tables"});
     agent.processQuery("Hello.");
     const auto first = json::parse(mock.receivedBodies().back());
     const auto tools = toolNamesIn(first);
-    for (const auto* name : {"search_tools", "call_tool", "query_documents", "file_read", "bash_execute"}) {
+    for (const auto* name : {"search_tools", "call_tool", "query_documents", "file_read", "bash_execute",
+                             "index_document", "list_indexed_documents", "list_automations", "wait_for_condition",
+                             "get_shell_state", "reset_shell_session", "get_index_status", "clear_code_index"}) {
         EXPECT_TRUE(has(tools, name)) << name;
     }
-    for (const auto* name : {"get_shell_state", "reset_shell_session", "list_indexed_documents", "index_document"}) {
+    for (const auto* name : {"get_system_info", "list_tables", "generate_image"}) {
         EXPECT_FALSE(has(tools, name)) << name;
     }
     EXPECT_NE(first["messages"][0]["content"].get<std::string>().find("call_tool"), std::string::npos);
     auto call = [&](const std::string& name) {
         return agent.toolRegistry().executeTool("call_tool", {{"name", name}, {"arguments", json::object()}});
     };
-    EXPECT_EQ(call("get_shell_state").value("status", ""), "success");
-    EXPECT_TRUE(call("reset_shell_session").contains("error"));
+    EXPECT_FALSE(call("get_system_info").contains("error"));
+    EXPECT_TRUE(call("list_tables").contains("error"));
     agent.processQuery("List indexed documents.");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["tools"], first["tools"]);
 }
 
-TEST(GaiaAgentTest, DynamicToolsOfferDocumentToolsForAttachedOrNamedDocuments) {
+// A tool that only reads and needs no arguments is what answers a plain question ("what reminders do I
+// have?"). Left out of the first request, a small model says it can't help instead of searching for it.
+TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
+    // Held back anyway, and the sent tool that covers the question.
+    std::map<std::string, std::string> coveredBy = {
+        {"list_files", "file_search"},
+        {"get_system_info", "bash_execute"},
+        {"skill_status", "list_skills"},
+        // Only of use in data, picture or sound work, which starts with a skill.
+        {"list_tables", "load_skill"},
+        {"list_sd_models", "load_skill"},
+        {"get_generation_history", "load_skill"},
+        {"list_audio_generation_models", "load_skill"},
+        // Desktop only, and named in the request that needs them.
+        {"list_windows", "search_tools"},
+        {"read_clipboard", "search_tools"},
+        {"take_screenshot", "search_tools"},
+    };
+    // Mail is optional. Register its tools without starting a helper or reading any mail.
+    const std::map<std::string, std::vector<std::string>> mailSearches = {
+        {"connected mailbox", {"list_connected_mailboxes", "check_mailbox_access", "list_mail_folders"}},
+        {"inbox", {"list_inbox", "list_waiting_on_you"}},
+    };
+    for (const auto& [query, names] : mailSearches) {
+        for (const auto& name : names) {
+            if (name != "list_inbox") coveredBy.emplace(name, "list_inbox");
+        }
+    }
+
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), prefs("GAIA_CONFIG_FILE"), fast("GAIA_FAST");
+    testsupport::EnvGuard helper("GAIA_MAIL_PYTHON"), mode("GAIA_DYNAMIC_TOOLS");
+    gaiaHome.set(home.str());
+    prefs.set((home.path() / "config.json").u8string());
+    fast.set("0");
+    helper.set((home.path() / "unused-interpreter").u8string());
+    mode.set("1");
+    fs::create_directories(home.path() / "connectors");
+    std::ofstream(home.path() / "connectors" / "grants.json")
+        << R"({"google": {"installed:gaia": ["https://www.googleapis.com/auth/gmail.readonly"]}})";
+    // load_skill needs at least one skill, even on a clean runner.
+    const auto skill = home.path() / "skills" / "table-review";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md") << "---\nname: table-review\ndescription: Review a table.\n---\n\nCheck the rows.\n";
+    const std::map<std::string, std::string> models = {{"full", "Qwen3-8B-GGUF"}, {"compact", "Gemma-4-E4B-it-GGUF"}};
+    for (const auto& [tier, model] : models) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.modelId = model;
+        ASSERT_EQ(cfg.compactFeatures(), tier == "compact");
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        o.webTools = true;
+        o.screenshots = true;
+        o.desktop = true;
+        o.shell = std::make_shared<ShellSession>(w.path.string());
+        GaiaAgent agent(cfg, o);
+        agent.processQuery("Hello.");
+        ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
+        const auto sent = toolNamesIn(json::parse(mock.receivedBodies().front()));
+        ASSERT_TRUE(has(sent, "load_skill")) << model;
+        if (tier == "full") {
+            ASSERT_TRUE(has(sent, "call_tool"));
+            for (const auto& [query, names] : mailSearches) {
+                const auto result = agent.toolRegistry().executeTool("search_tools", {{"query", query}});
+                ASSERT_EQ(result.value("status", ""), "success") << result;
+                const auto found = result.at("tools").get<std::vector<std::string>>();
+                for (const auto& name : names) EXPECT_TRUE(has(found, name)) << name << " missing from " << result;
+            }
+        }
+        size_t checked = 0;
+        for (const auto& [name, tool] : agent.toolRegistry().allTools()) {
+            const bool needsArguments = std::any_of(tool.parameters.begin(), tool.parameters.end(),
+                                                    [](const ToolParameter& p) { return p.required; });
+            if (!tool.enabled || needsArguments || !readsOnly(name)) continue;
+            ++checked;
+            const auto other = coveredBy.find(name);
+            if (other == coveredBy.end()) {
+                EXPECT_TRUE(has(sent, name)) << tier << ": " << name << " answers a plain question but is held back. Add it "
+                                             << "to kCritical in gaia_agent.cpp, or name the sent tool that covers it here.";
+            } else {
+                EXPECT_TRUE(has(sent, other->second)) << tier << ": " << name << " relies on " << other->second;
+            }
+        }
+        EXPECT_GT(checked, 5u) << tier;
+    }
+}
+
+TEST(GaiaAgentTest, TheInboxIsSentOnlyWithAGaiaReadGrant) {
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set(home.path.u8string());
+    testsupport::EnvGuard mail("GAIA_MAIL_PYTHON");
+    mail.set((home.path / "unused-interpreter").u8string());
+    fs::create_directories(home.path / "connectors");
+    const auto inboxSent = [&](const std::string& grants) {
+        std::ofstream(home.path / "connectors" / "grants.json") << grants;
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("Hello.");
+        EXPECT_TRUE(agent.toolRegistry().hasTool("list_inbox"));
+        return has(toolNamesIn(json::parse(mock.receivedBodies().back())), "list_inbox");
+    };
+    EXPECT_TRUE(inboxSent(R"({"microsoft": {"installed:gaia": ["https://graph.microsoft.com/Mail.Read"]}})"));
+    EXPECT_TRUE(inboxSent(R"({"microsoft": {"installed:gaia": ["https://graph.microsoft.com/Mail.ReadWrite"]}})"));
+    EXPECT_TRUE(inboxSent(R"({"google": {"installed:gaia": ["https://www.googleapis.com/auth/gmail.modify"]}})"));
+    for (const char* none : {"{}", "not json", R"({"google": {"installed:gaia": []}})",
+                             R"({"microsoft": {"installed:gaia": ["https://graph.microsoft.com/Mail.ReadBasic"]}})",
+                             R"({"google": {"installed:gaia": ["https://graph.microsoft.com/Mail.Read"]}})",
+                             R"({"google": {"installed:gaia": "https://www.googleapis.com/auth/gmail.readonly"}})",
+                             R"({"google": {"installed:gaia": ["https://www.googleapis.com/auth/calendar.readonly"]}})",
+                             R"({"google": {"custom:0123:other": ["https://www.googleapis.com/auth/gmail.readonly"]}})"}) {
+        EXPECT_FALSE(inboxSent(none)) << none;
+    }
+}
+
+TEST(GaiaAgentTest, DynamicToolsOfferTheSummaryToolForAttachedOrNamedDocuments) {
     Workdir w;
     bench::MockLlmServer mock;
-    mock.pushResponses(answer("It is about bicycles."), 3);
+    mock.pushResponses(answer("It is about bicycles."), 5);
     std::ofstream(w.path / "unrelated.csv") << "quarter,revenue";
     EXPECT_EQ(GaiaAgent::namedFiles("Check book.epub."), (std::vector<std::string>{"book.epub"}));
     testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
@@ -8163,10 +8405,13 @@ TEST(GaiaAgentTest, DynamicToolsOfferDocumentToolsForAttachedOrNamedDocuments) {
         agent.applyLaunchConfig({"summarize_document"});
         agent.processQuery(request);
         const auto tools = toolNamesIn(json::parse(mock.receivedBodies().back()));
-        EXPECT_TRUE(has(tools, "index_document"));
         EXPECT_TRUE(has(tools, "query_documents"));
-        EXPECT_TRUE(has(tools, "list_indexed_documents"));
-        EXPECT_FALSE(has(tools, "summarize_document"));
+        EXPECT_FALSE(has(tools, "summarize_document")) << "switched off at launch";
+    }
+    for (const auto& [request, offered] : std::map<std::string, bool>{{"What is book.epub about?", true}, {"Hello.", false}}) {
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery(request);
+        EXPECT_EQ(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "summarize_document"), offered) << request;
     }
 }
 
@@ -11468,6 +11713,36 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
 }
 
+TEST(ToolAccess, PublishedMediaAndTranscriptsRecordTheirOwnFileChanges) {
+    for (const char* name : {"edit_image", "upscale_image", "generate_3d_model", "generate_music",
+                             "generate_sound_effect", "text_to_speech", "dictate_document", "transcribe_media",
+                             "refine_transcript", "analyze_transcript", "export_transcript"}) {
+        ASSERT_TRUE(toolAccess(name)) << name;
+        EXPECT_TRUE(GaiaAgent::recordsOwnFileChanges(name)) << name;
+    }
+    EXPECT_FALSE(GaiaAgent::recordsOwnFileChanges("custom_writer"));
+}
+
+TEST(ToolAccess, OnlyTheseChangesMayBeAnsweredWithoutAPerson) {
+    // A mode or a saved "always" may answer these. Every other gated change waits for a person:
+    // name a tool here only when that is meant.
+    const std::set<std::string> answerable = {
+        "analyze_transcript", "bash_execute", "browser_browse", "browser_click", "browser_login", "browser_type",
+        "create_automation", "dictate_document", "edit_automation", "edit_image", "export_transcript", "file_edit",
+        "file_write", "forget", "forget_everything", "generate_3d_model", "generate_image", "generate_music",
+        "generate_sound_effect", "notify_desktop", "open_url", "pause_automation", "refine_transcript", "remember",
+        "remove_automation", "resume_automation", "text_to_speech", "transcribe_media", "update_memory",
+        "upscale_image", "wait_for_condition", "write_clipboard",
+    };
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
+    ASSERT_TRUE(in) << "tests/fixtures/gaiacpp_tools.json";
+    const json listed = json::parse(in);
+    std::set<std::string> found;
+    for (const auto& name : listed["gated"].get<std::set<std::string>>())
+        if (!readsOnly(name) && !needsPersonToApprove(name)) found.insert(name);
+    EXPECT_EQ(found, answerable);
+}
+
 TEST(ToolAccess, ABookmarkCallIsAReadOnlyWhenItLists) {
     EXPECT_TRUE(readsOnly("bookmark", json::object()));
     EXPECT_TRUE(readsOnly("bookmark", {{"action", "list"}}));
@@ -11488,8 +11763,10 @@ TEST(GaiaAgentTest, AScheduledRunReadsMailAndAnOfflineOneSaysWhy) {
     auto& tools = agent.toolRegistry();
     ASSERT_TRUE(tools.hasTool("list_inbox"));
     // Reaching the mail service is the proof: only starting it fails here.
-    EXPECT_NE(tools.executeTool("list_inbox", json::object()).dump().find("Cannot start GAIA tool service"),
-              std::string::npos);
+    const auto failure = tools.executeTool("list_inbox", json::object()).dump();
+    EXPECT_NE(failure.find("GAIA couldn't start its helper program"), std::string::npos) << failure;
+    EXPECT_NE(failure.find("did not run"), std::string::npos) << failure;
+    EXPECT_EQ(failure.find("may already have succeeded"), std::string::npos) << failure;
     options.internetOff->store(true);
     EXPECT_NE(tools.executeTool("list_inbox", json::object()).dump().find("needs the internet"), std::string::npos);
 }
@@ -11503,6 +11780,17 @@ TEST(GaiaAgentTest, ASkillToolsCardIsItsOwn) {
     checked["_shown"] = {{"to", "dana@example.com"}, {"_exact_text", "To: dana@example.com\nHello"}, {"_needs_person", true}};
     EXPECT_EQ(cardCall("run_skill_tool", checked).tool, "send-email/send_now");
     EXPECT_EQ(cardCall("run_skill_tool", checked).args, checked["_shown"]);
+    // A path a call only reads is never named as a file it failed to save.
+    const json paths = {{"path", "in.pptx"}, {"deck_path", "deck.pptx"}};
+    EXPECT_EQ(savedFileOf({"file_write", paths}), "in.pptx");
+    EXPECT_EQ(savedFileOf({"file_read", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/export_slide_image", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/verify_deck", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", paths}), "deck.pptx");
+    json saved = paths;
+    saved["output_path"] = "new.pptx";
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", saved}), "new.pptx");
+    EXPECT_EQ(savedFileOf({"slide-decks/build_deck", saved}), "new.pptx");
     EXPECT_TRUE(needsPersonToApprove("run_skill_tool", checked));
     EXPECT_NE(approvalSummary("run_skill_tool", checked).find("Hello"), std::string::npos);
     checked["_shown"].erase("_needs_person");
@@ -12761,7 +13049,63 @@ struct ScopedSearchUrl {
 };
 }  // namespace
 
+TEST(GaiaAgentTest, ARefusedSearchIsGivenUpSoonOnlyWhereSomeoneIsWatching) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    httplib::Server srv;
+    std::atomic<int> asked{0};
+    srv.Post("/s", [&](const httplib::Request&, httplib::Response& res) {
+        ++asked;
+        res.status = 202;
+        res.set_content("", "text/html");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread runner([&] { srv.listen_after_bind(); });
+    struct StopServer {
+        httplib::Server& s;
+        std::thread& t;
+        ~StopServer() { s.stop(); if (t.joinable()) t.join(); }
+    } stop{srv, runner};
+    ScopedSearchUrl env("http://127.0.0.1:" + std::to_string(port) + "/s");
+    AllowPrivateFetch allow;
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.unattended = true;  // full access answers approvals, but the person is still there
+    o.operatorApproved = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    bool nobody = false;
+    agent.setUnattendedCheck([&nobody] { return nobody; });
+    // Scheduled turns come between watched ones in the same chat.
+    for (const bool alone : {false, true, false}) {
+        SCOPED_TRACE(alone ? "nobody watching" : "someone watching");
+        nobody = alone;
+        asked = 0;
+        SkippedWaits::reset(true);
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"news\"}"}}]},"finish_reason":"tool_calls"}]})");
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"The search was refused."},"finish_reason":"stop"}]})");
+        agent.processQuery("any news?");
+        EXPECT_EQ(asked.load(), alone ? 5 : 2);
+    }
+}
+
 TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
     httplib::Server srv;
     std::string lastBody;
     std::atomic<int> hits{0};

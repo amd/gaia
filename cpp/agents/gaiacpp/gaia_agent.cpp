@@ -26,6 +26,7 @@
 #include <gaia/context_eviction.h>
 #include <gaia/file_changes.h>
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
@@ -48,7 +49,6 @@
 #include "auto_approve.h"
 #include "bash_tools.h"
 #include "cli_setup.h"
-#include "mail_tools.h"
 #include "standalone_browser.h"
 #include "desktop_tools.h"
 #include "directory_listing.h"
@@ -68,6 +68,7 @@
 #include "wait_condition.h"
 #include "text_regex.h"
 #include "text_util.h"
+#include "user_folders.h"
 #include "settings.h"
 #include "shell_words.h"
 
@@ -1498,7 +1499,7 @@ void GaiaAgent::registerTools() {
     }
     // The connector's read grant authorizes these, so a scheduled run reads mail as a chat does.
     if (!fastMode() && !options_.webOff) {
-        clearMail_ = registerMailTools(toolRegistry(), [this] {
+        mail_ = registerMailTools(toolRegistry(), [this] {
             if (options_.internetOff && options_.internetOff->load())
                 throw std::runtime_error("Reading mail needs the internet, which is off for this chat");
             return json{{"turn", turnCount_}, {"surface", appSurface()}};
@@ -2233,17 +2234,21 @@ void GaiaAgent::registerTools() {
     // Hold back every tool outside the critical set: it costs no prompt room
     // until the run's first turn picks it in or the model reaches it through
     // call_tool. The sent list is then fixed for the run, so the prompt cache
-    // behind it survives every step.
+    // behind it survives every step. A small model rarely goes looking, so a tool
+    // that answers an ordinary question belongs in the critical set.
     if (!fastMode() && dynamicToolsEnabled()) {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
             "search_tools", "call_tool", "list_skills", "load_skill",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch", "analyze_image",
-            "query_documents", "index_codebase", "search_code", "env_inspect",
+            "index_document", "query_documents", "list_indexed_documents",
+            "index_codebase", "search_code", "get_index_status", "clear_code_index", "env_inspect",
+            "get_shell_state", "reset_shell_session", "wait_for_condition",
             "git_status", "git_diff", "git_log", "git_show",
             "recall", "remember", "search_past_conversations",
             "update_memory", "forget", "forget_everything",
+            "list_automations",
             // Only registered when a pane or a standalone browser is available.
             "browser_open", "browser_browse", "browser_snapshot",
         };
@@ -2261,6 +2266,7 @@ void GaiaAgent::registerTools() {
         for (const auto& [name, tool] : toolRegistry().allTools()) {
             if (!tool.enabled || !tool.listed || kCritical.count(name)) continue;
             if (clearBrowser_ && name == "browser_click") continue;
+            if (name == "list_inbox" && hasInboxReadGrant()) continue;
             if (options_.documentsOff && kDocumentsOff.count(name)) continue;
             if (toolRegistry().setListed(name, false)) heldBackTools_.push_back(name);
         }
@@ -3568,6 +3574,28 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     }
 }
 
+std::string GaiaAgent::describeUserFolders() {
+    const fs::path home = fs::u8path(userHomeFolder());
+    if (home.empty() || fastMode()) return {};
+    std::optional<bool> local;
+    bool untold = false;
+    std::string line;
+    for (const auto& [name, folder] : options_.userFolders.empty() ? detail::namedUserFolders(home) : options_.userFolders) {
+        line += (line.empty() ? "- The user's folders: " : "; ") + name + " = ";
+        if (folder.empty()) {
+            line += "none";
+        } else if (detail::pathSaysMore(name, folder, home) && !(local ? *local : *(local = isListedAsLocal(config())))) {
+            line += "moved";
+            untold = true;
+        } else {
+            line += folder.u8string();
+        }
+    }
+    line += ". When they name one, use that path, not the home folder or a similarly named working directory.";
+    if (untold) line += " If it says moved, ask them for its path; don't search for it.";
+    return line + "\n";
+}
+
 void GaiaAgent::requireIndexAccess() const {
     if (!docs_ || options_.documentsOff || !featureAvailable("index_document") ||
         tools().findTool("index_document")->policy != ToolPolicy::ALLOW) {
@@ -3733,15 +3761,21 @@ bool mentionsDocument(const std::string& request) {
 }  // namespace
 
 void GaiaAgent::onTurnStart() {
+    // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
+    std::string folders = describeUserFolders();
+    bool foldersChanged = false;
     timedOutSuiteFolders_.clear();
     turnPartialSummaries_.clear();
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
         pendingGuardRemovals_.clear();
+        foldersChanged = folders != userFolders_;
+        userFolders_ = std::move(folders);
         pendingShellCheck_.reset();
         lastShellChange_ = 0;
     }
+    if (foldersChanged) rebuildSystemPrompt();
     // Pick the run's starting set once, from its first request, before anything
     // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
     // run finds mid-task is reached through call_tool, so the sent list (and
@@ -3755,10 +3789,10 @@ void GaiaAgent::onTurnStart() {
         }
         // A document can be attached before the first question. In that case
         // "summarize it" should work without spending a turn discovering the
-        // document tools. Keep the same list for subsequent turns.
+        // tool. Keep the same list for subsequent turns.
         if (docs_ && !options_.documentsOff && !heldBackTools_.empty() &&
             (!docs_->files().empty() || mentionsDocument(turnRequest()))) {
-            offerListedTools({"index_document", "summarize_document", "list_indexed_documents"});
+            offerListedTools({"summarize_document"});
         } else if (!picked.empty()) {
             rebuildSystemPrompt();
         }
@@ -3790,7 +3824,9 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
-    if (searchPatience_) searchPatience_->refill();
+    if (searchPatience_) {
+        searchPatience_->refill(unattendedCheck_ && unattendedCheck_() ? SearchPatience::kDefault : options_.searchPatience);
+    }
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
@@ -3993,6 +4029,50 @@ bool GaiaAgent::savedPreferenceWantsShort() const {
     return false;
 }
 
+std::string GaiaAgent::capabilityNote() const {
+    // A general introduction needs live access facts. A task or a quoted question does not.
+    static const std::regex question(
+        R"(\s*(?:(?:hi|hello|hey)(?: there)?[\s,.!]+)?(?:gaia[\s,.!]+)?)"
+        R"((?:what (?:else )?can you (?:do(?: for me)?|help(?: me)? with)|how can you help(?: me)?|)"
+        R"(what are your (?:abilities|capabilities)|what are you capable of))"
+        R"((?: (?:here|now|right now|today|in this chat))?[\s?!.]*)", std::regex::icase);
+    const auto request = history_summary::userWords(turnRequest());
+    if (request.size() > 512 || !std::regex_match(request, question)) return {};
+
+    const bool online = !options_.webOff && !(options_.internetOff && options_.internetOff->load());
+    std::string note = "\nDescribe only what works in this chat. Answer directly without tools. "
+                       "A listed tool or installed skill does not imply a connected account.";
+    if (online && mail_.readable && featureAvailable("list_connected_mailboxes") &&
+        featureAvailable("list_inbox") && featureAvailable("read_email")) {
+        try {
+            if (mail_.readable()) {
+                note += " Include reading the connected inbox. This verifies read access only.";
+            } else {
+                note += " Do not offer inbox access. It requires a connected mailbox with a read grant.";
+                if (appSurface() == "agent_ui") {
+                    note += " If asked about setup, use Settings > Connectors.";
+                } else if (appSurface() == "tui") {
+                    note += " If asked about setup, use Settings > Connectors in the GAIA desktop app.";
+                } else {
+                    note += " If asked about setup, use `gaia connectors connect google --grant-agent installed:gaia` or "
+                            "`gaia connectors connect microsoft --grant-agent installed:gaia`.";
+                }
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "gaiacpp: could not check mailbox access: " << e.what() << std::endl;
+            note += " Do not offer inbox access. The mailbox access check failed.";
+        }
+    } else {
+        note += " Do not offer inbox access in this chat.";
+    }
+    const bool prices = online && skills_ && skills_->skills().count("price-watch") &&
+                        skills_->offered(skills_->skills().at("price-watch")) &&
+                        (skills_->isLoaded("price-watch") || featureAvailable("load_skill")) &&
+                        featureAvailable("web_fetch") && featureAvailable("recall") && featureAvailable("remember");
+    return note + (prices ? " Price tracking is available on request, with no automatic alerts implied."
+                          : " Do not offer price tracking in this chat.");
+}
+
 std::string GaiaAgent::turnContext() const {
     // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();
@@ -4014,6 +4094,7 @@ std::string GaiaAgent::turnContext() const {
     if (!documents.empty()) context += "\n" + documents;
     if (fastMode()) return context;
     context += skillMatchNote_;
+    context += capabilityNote();
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     if (turnRequest().size() <= 4096 && !asksForNoAction(turnRequest())) {
@@ -4066,10 +4147,9 @@ std::string GaiaAgent::systemContext() const {
         out << " (GAIA's own folder for files it saves; it is not the user's Document library)";
     }
     out << "\n";
-    if (const std::string home = userHomeFolder(); !home.empty()) {
-        out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
-            << ". When the user names one of them, use its full path there, not the working directory, even "
-               "when that has a similar name.\n";
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        out << userFolders_;
     }
     // No date here: it goes with each turn (turnContext), or every chat would be read again after midnight.
     if (!options_.fullAccess) {
@@ -10604,7 +10684,7 @@ std::string GaiaAgent::factToKeep(const std::string& request) {
         if (longWords == 0 || fromUser * 2 < longWords) return "";
         return fact;
     } catch (const std::exception& e) {
-        std::cerr << "gaiacpp: could not work out what to remember: " << e.what() << std::endl;
+        std::cerr << "gaiacpp: could not work out what to remember: " << failureForLog(e) << std::endl;
         return "";
     }
 }
@@ -10755,14 +10835,19 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     return false;
 }
 
-std::set<std::string> GaiaAgent::untrackedFileTools() const {
-    std::set<std::string> names;
-    // These tools record their actual changes or note untracked work themselves.
+bool GaiaAgent::recordsOwnFileChanges(const std::string& tool) {
     static const std::set<std::string> tracked = {
         "file_write", "file_edit", "bash_execute", "download_file", "install_cli",
-        "take_screenshot", "generate_image", "wait_for_condition"};
+        "take_screenshot", "generate_image", "edit_image", "upscale_image", "generate_3d_model",
+        "generate_music", "generate_sound_effect", "text_to_speech", "dictate_document",
+        "transcribe_media", "refine_transcript", "analyze_transcript", "export_transcript", "wait_for_condition"};
+    return tracked.count(tool) != 0;
+}
+
+std::set<std::string> GaiaAgent::untrackedFileTools() const {
+    std::set<std::string> names;
     for (const auto& c : turnToolCalls()) {
-        if (!c.executed || tracked.count(c.name)) continue;
+        if (!c.executed || recordsOwnFileChanges(c.name)) continue;
         const auto* info = tools().findTool(c.name);
         if (info && info->mcpServer) continue;
         if (mayChangeFiles({{c.name, c.args, c.output, c.succeeded}})) names.insert(c.name);
@@ -11502,9 +11587,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 const bool generated = !ec && std::any_of(calls.begin(), calls.end(), [&](const auto& c) {
                     if (!c.succeeded || c.name != "bash_execute" || !c.args.is_object() ||
                         c.started == fs::file_time_type::min()) return false;
-                    // Linux can timestamp a write on the preceding clock tick.
+                    // A write can carry the preceding clock tick: up to 10 ms on Linux, 15.6 ms on Windows.
                     // Keep that tolerance local to this output check.
-                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(10))) return false;
+                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(20))) return false;
                     const auto cmd = c.args.value("command", "");
                     return !cmd.empty() && !isReadOnlyShellCommand(cmd);
                 });
@@ -11950,7 +12035,11 @@ ToolInfo GaiaAgent::browserBrowseTool() {
             return "";
         }
     };
-    info.callback = [this](const json& args) { return runBrowserBrowse(args); };
+    info.callback = [this](const json& args) {
+        json result = runBrowserBrowse(args);
+        if (const json sent = browserPane_->pressed(); !sent.empty()) result["already_pressed"] = sent;
+        return result;
+    };
     return info;
 }
 
@@ -12665,7 +12754,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 consecutiveScrollsOnPage = 0;
                 lastScrollUrl.clear();
             }
-            if (lastUrl != clickCountUrl) {
+            if (lastUrl != clickCountUrl || (browserPane_->pageIsNew() && !isDestructiveBrowserLabel(actionLabel))) {
                 clickCountUrl = lastUrl;
                 sameUrlSlotClicks.clear();
                 sameUrlLabelClicks.clear();
