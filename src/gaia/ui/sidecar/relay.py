@@ -77,6 +77,7 @@ from gaia.ui.sidecar.native_tools import (
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
+    skill_tool_result,
     unwrap_call_tool,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
@@ -903,7 +904,9 @@ def _dispatch_one(
         if render and render != "media":
             out["render"] = render
         # gaiacpp sends a card inside its raw result, as the tool returned it.
-        elif (connect := chat_connect_card(data, success)) is not None:
+        elif (
+            connect := chat_connect_card(skill_tool_result(ran_tool, data), success)
+        ) is not None:
             out["summary"] = connect["display_message"]
             out["render"] = CONNECT_CARD_KIND
             out["data"] = connect

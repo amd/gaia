@@ -271,12 +271,12 @@ def test_a_card_offering_an_account_mail_and_calendar_never_use_is_no_card(
     assert connect_card_in(json.dumps(result)) is None
 
 
-def _relayed(data):
+def _relayed(data, tool="list_inbox"):
     """The chat's event for one gaiacpp tool result: raw, with no ``render``."""
     handler = SSEOutputHandler()
     relay._dispatch_one(
         handler,
-        {"type": "tool_call", "tool": "call_tool", "args": {"name": "list_inbox"}},
+        {"type": "tool_call", "tool": "call_tool", "args": {"name": tool}},
     )
     _drain(handler)
     relay._dispatch_one(
@@ -294,6 +294,22 @@ def test_a_gaiacpp_result_draws_the_same_card_as_the_python_agent():
     direct = _tool_result_event(json.dumps(result))
     assert event["data"] == direct["data"]
     assert event["summary"] == direct["summary"]
+
+
+def test_a_skill_tools_card_is_found_inside_its_wrapper():
+    """Calendar, drafts and sending reach the app through ``run_skill_tool``."""
+    inner = json.loads(_failed_result())
+    wrapped = {
+        "status": "error",
+        "skill_tool": "calendar/list_calendar_events",
+        "result": inner,
+        "error": inner["error"],
+    }
+    event = _relayed(wrapped, tool="run_skill_tool")
+    assert event["render"] == CONNECT_CARD_KIND
+    assert event["data"] == _relayed(inner)["data"]
+    # Another tool's nested data is not a tool result, so it draws nothing.
+    assert "render" not in _relayed(wrapped, tool="web_fetch")
 
 
 @pytest.mark.parametrize(
