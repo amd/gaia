@@ -972,6 +972,16 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 cells.resize(col + 1);
             }
             budget.parsed(value.size());
+            // A line break within a cell is a space. A CRLF pair is a single break.
+            if (value.find_first_of("\r\n") != std::string::npos) {
+                size_t n = 0;
+                for (size_t i = 0; i < value.size(); ++i) {
+                    const char c = value[i];
+                    if (c == '\r' && i + 1 < value.size() && value[i + 1] == '\n') ++i;
+                    value[n++] = c == '\r' || c == '\n' ? ' ' : c;
+                }
+                value.resize(n);
+            }
             cells[col] = std::move(value);
         }
         if (hasAnyText) rows.push_back(std::move(cells));
