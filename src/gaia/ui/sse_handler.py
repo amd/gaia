@@ -70,10 +70,12 @@ from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
-    forget_result_narration,
     format_count,
     grant_phrase,
     is_private_memory_write,
+    memory_result_narration,
+    private_memory_detail,
+    private_memory_summary,
     sanitize_memory_args,
     sanitize_memory_result,
     step_reason,
@@ -1383,11 +1385,14 @@ class SSEOutputHandler(OutputHandler):
         # fence-injection hack, #1000, removed here).
         render_card = self._render_card_payload(data)
 
-        if self._last_tool_sensitive:
-            data = sanitize_memory_result(self._last_tool_name, data)
+        was_private = self._last_tool_sensitive
+        private_summary = private_memory_summary(
+            self._last_tool_name, data, was_private
+        )
+        data = sanitize_memory_result(self._last_tool_name, data, was_private)
 
         # For tool results, provide a detailed summary
-        summary = _summarize_tool_result(data)
+        summary = private_summary or _summarize_tool_result(data)
         success = not tool_result_failed(data)
         latency_ms = self.record_tool_result(data, success)
         event = {
@@ -1398,10 +1403,16 @@ class SSEOutputHandler(OutputHandler):
             "summary": summary,
             "success": success,
         }
-        # The row names the memory forget removed, which its arguments only identify.
-        finished = forget_result_narration(self._last_tool_name, data)
+        # Only the result says which memory forget removed, or that one is private.
+        finished = memory_result_narration(self._last_tool_name, data)
         if finished:
             event["narration"] = finished
+        if masked := private_memory_detail(self._last_tool_name, data):
+            event["detail"] = _format_tool_args(self._last_tool_name, masked)
+        # A relayed write needs the stored flag too. Masking an edit's
+        # arguments as a precaution doesn't make the stored entry private.
+        if success and private_summary and data.get("sensitive") is True:
+            event["sensitive"] = True
         # A relayed result is reduced to this event, and a "skipped" save
         # must not reach the chat's Outputs as made.
         if isinstance(data, dict) and isinstance(data.get("status"), str):

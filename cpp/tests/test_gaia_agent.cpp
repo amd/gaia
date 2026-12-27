@@ -9394,6 +9394,26 @@ TEST(GaiaAgentTest, AFileNameHoldingShellSyntaxMustBeQuoted) {
     EXPECT_NE(GaiaAgent::unquotedHostileName("cat ./Report (1).csv", names), "");
 }
 
+TEST(GaiaAgentTest, ReadingAWorkbookAsTextNamesTheToolThatReadsIt) {
+    Workdir w;
+    std::ofstream(w.path / "receipts.XLSX", std::ios::binary) << std::string("PK\x03\x04\0\0\x08\0", 8);
+    const json args = {{"path", (w.path / "receipts.XLSX").string()}};
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard helper("GAIA_DATA_PYTHON");
+    for (const bool full : {false, true}) {
+        for (const bool canAnalyze : {false, true}) {
+            if (canAnalyze) testsupport::setEnv("GAIA_DATA_PYTHON", (w.path / "python.exe").string());
+            else testsupport::unsetEnv("GAIA_DATA_PYTHON");
+            auto options = optionsFor(w);
+            options.fullAccess = full;
+            GaiaAgent agent(cfgFor(mock), options);
+            const auto error = agent.toolRegistry().executeTool("file_read", args).value("error", "");
+            EXPECT_NE(error.find("not a text file"), std::string::npos) << error;
+            EXPECT_EQ(error.find("Use analyze_data_file") != std::string::npos, canAnalyze) << error;
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ReadingABinaryOrEmptyFileSaysSo) {
     Workdir w;
     std::string bytes;
