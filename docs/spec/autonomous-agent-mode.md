@@ -634,9 +634,9 @@ in history, preventing context window saturation from repeated ticks.
 
 | Limit | Default | Config key |
 |-------|---------|------------|
-| Seconds between idle ticks | 60 | `GAIA_AGENT_TICK_INTERVAL` |
+| Seconds between idle ticks | 60 | `GAIA_AGENT_TICK_INTERVAL` (positive whole number) |
 | Max autonomous ticks per hour | 30 | `GAIA_AGENT_HOURLY_LIMIT` |
-| Max seconds a single tick may run | 300 | `GAIA_AGENT_TICK_TIMEOUT` |
+| Max seconds a single tick may run | 300 | `GAIA_AGENT_TICK_TIMEOUT` (positive whole number) |
 | Min schedule interval | 30s | hardcoded |
 | Max schedule lookahead | 86400s | hardcoded |
 
