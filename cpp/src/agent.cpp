@@ -48,6 +48,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace gaia {
 
@@ -1113,6 +1114,20 @@ bool relayedConnectionDrop(const std::exception& e) {
     return fault && fault->said == kReplyProviderClosed;
 }
 
+/// Whether the model's engine died under the request or its connection dropped. Lemonade says so in
+/// words, inside a stream that began with HTTP 200; every other failure keeps its own message.
+bool engineDied(const std::exception& e) {
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    if (http && http->transport() == TransportFailure::Dropped) return true;
+    const std::string text = detail::lowerAscii(relayedText(e));
+    return text.find("backend watchdog") != std::string::npos ||
+           text.find("crashed before streaming") != std::string::npos || relayedConnectionDrop(e);
+}
+
+constexpr const char* kEngineReloads =
+    "The model stopped working and is being loaded again. The request is then sent once more; "
+    "this can take a few minutes.";
+
 /// Why a reply broke off, for the user. The address and socket error belong in the log.
 std::string replyCutCause(const std::exception& e, const std::string& baseUrl) {
     const auto* http = dynamic_cast<const HttpError*>(&e);
@@ -2096,6 +2111,25 @@ bool filledTheWindow(const UsageStats& usage, const AgentConfig& cfg, long windo
            used >= window - window / 50;
 }
 
+// The same request, a little longer. A graphics driver can crash the model server on a prompt of one
+// exact length, so the same request sent again would crash it again. The addition has a line of its own,
+// where the model can't take it for part of a name.
+std::vector<Message> lengthened(std::vector<Message> messages) {
+    constexpr const char* kExtra = "\n\xE2\x80\x8B";  // zero-width space: chat templates trim a bare newline
+    if (messages.empty()) return messages;
+    Message& last = messages.back();
+    if (!last.parts) {
+        last.content += kExtra;
+    } else {
+        for (auto part = last.parts->rbegin(); part != last.parts->rend(); ++part) {
+            if (part->kind != ContentPart::Kind::TEXT) continue;
+            part->text += kExtra;
+            break;
+        }
+    }
+    return messages;
+}
+
 // Shorten the model's own long replies, oldest first, keeping the newest message whole.
 size_t trimLongReplies(std::vector<Message>& messages) {
     constexpr size_t kKeepHead = 600, kKeepTail = 300, kLong = 1500;
@@ -2340,10 +2374,16 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         if (paidBy_) paidBy_->addTokens(spent);
         discardedUsage_ += usage;
     };
+    bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
+    bool reloaded = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
-            LlmResult r = callLlm(messages, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
+            // Keep the ordinary request by reference. Only a crash retry needs a copy.
+            const auto send = [&](const std::vector<Message>& request) {
+                return callLlm(request, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
+            };
+            LlmResult r = sendLonger ? send(lengthened(messages)) : send(messages);
             // Asking again with the history as it is would leave the reply no more room than this one had.
             // Text someone watched arrive stands; so does a call that came through whole.
             const bool wholeCall = std::any_of(r.toolCalls.begin(), r.toolCalls.end(), [](const auto& call) {
@@ -2518,29 +2558,37 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                         : partial->byProvider ? partial->cause
                                                               : std::string();
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
-            const bool transient = refusal == WindowRefusal::SharedPool || isTransientLlmFailure(e) ||
+            // Only a model on this PC, before anything of the reply arrived.
+            const bool died = refusal == WindowRefusal::None && !partial && !(cfg.streaming && firstPieceAt_) &&
+                              engineDied(e) && isLoopbackUrl(cfg.baseUrl) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
+            const bool transient = refusal == WindowRefusal::SharedPool || died || isTransientLlmFailure(e) ||
                                    (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
                 throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
+            // Lemonade loads a dead engine again before it answers; a dropped connection may need no reload.
+            const bool reloads = died && !(http && http->transport() == TransportFailure::Dropped);
             // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
             const int allowed = fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
-            if (attempt >= allowed) {
+            // An engine that dies again at another length would only be reloaded to die once more.
+            if (reloads ? reloaded || cfg.llmRetries < 1 : attempt >= allowed) {
                 throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
-            ++attempt;
+            if (reloads) reloaded = true;
+            else ++attempt;
             ++turnLlmRetries_;
+            if (died) sendLonger = true;
             std::optional<int> retryAfter;
             if (http && (http->status() == 429 || http->status() == 503)) {
                 retryAfter = retry::retryAfterSeconds(http->retryAfter(), std::time(nullptr));
             }
-            int waitMs = retry::retryWaitMs(attempt, retryAfter, randomFraction());
+            int waitMs = retry::retryWaitMs(std::max(attempt, 1), retryAfter, randomFraction());
             // Under a time limit the wait is cut to a quarter of the time left, and with under 3 s
             // left no retry is made: the backoff alone (2, 4, 8, 16, 30 s) once ran a 45 s task to
             // 106 s while its closing answer kept failing. A step's time left is counted to its
@@ -2554,13 +2602,17 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 }
                 waitMs = std::min(waitMs, std::max(1000, static_cast<int>(left * 1000 / 4)));
             }
-            if (!dropped.empty() && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
-            console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
-                                                    : dropped + " Retry ") +
-                                   std::to_string(attempt) + "/" +
-                                   std::to_string(allowed) + " in " +
-                                   std::to_string((waitMs + 999) / 1000) + "s" +
-                                   (retryAfter ? " (Retry-After)" : ""));
+            if ((reloads || !dropped.empty()) && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
+            if (reloads) {
+                console_->printKeyedWarning(kEngineReloads, "live.modelReloading", json::object());
+            } else {
+                console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
+                                                        : dropped + " Retry ") +
+                                       std::to_string(attempt) + "/" +
+                                       std::to_string(allowed) + " in " +
+                                       std::to_string((waitMs + 999) / 1000) + "s" +
+                                       (retryAfter ? " (Retry-After)" : ""));
+            }
             // Woken by the clock, not by counting naps: a runner that oversleeps each nap (macOS
             // timer coalescing) turned a 2.5 s wait into 4 s.
             const auto wakeAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
@@ -6131,7 +6183,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (cut && !closing) cutReply(e);
             console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
             if (closing) {
-                connectionLost = relayedFault(e) != nullptr;
+                connectionLost = relayedFault(e) != nullptr || engineDied(e);
                 stopReason = "error";
                 break;
             }
@@ -6781,7 +6833,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // After a reply that used the whole limit, a full-size second try costs minutes more.
                 AgentConfig closingCfg = shortNext ? shortCfg : cfg;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
-                if (!droppedBy.empty()) closingCfg.llmRetries = 0;  // the step used up the retries
+                if (!droppedBy.empty() || connectionLost) closingCfg.llmRetries = 0;  // the step used up the retries
                 // After thinks that ran on, the wrap-up is short and is not stopped part-way: it is all
                 // that is left of the turn.
                 if (endedBy == "budget" || endedBy == "limit") {

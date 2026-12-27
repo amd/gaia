@@ -547,6 +547,7 @@ const messages: Messages = {
     'live.reconnectingStream': 'انقطع الاتصال. جارٍ إعادة الاتصال (المحاولة {attempt} من {max})…',
     'live.waitingStart': 'بانتظار أن يبدأ GAIA هذه الإجابة…',
     'live.serverRestarting': 'توقف خادم النموذج. يعيد GAIA تشغيله…',
+    'live.modelReloading': 'توقف النموذج عن العمل ويجري تحميله من جديد. بعد ذلك يُرسل الطلب مرة أخرى؛ قد يستغرق ذلك بضع دقائق.',
     'live.serverStarting': 'جارٍ تشغيل خادم النموذج…',
     'live.fullAccessAuto': 'الوصول الكامل مفعّل، لذا لم يسأل GAIA أولًا. {action}',
     'live.acceptEditsAuto': 'قبول التعديلات مفعّل، لذا لم يسأل GAIA أولًا. {action}',
