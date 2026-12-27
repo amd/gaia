@@ -4700,7 +4700,7 @@ def _handle_eval_tasks(args):
         try:
             model = args.model or resolve_default_chat_model()
         except (GaiaConfigError, HybridConfigError) as exc:
-            print(f"❌ {exc}")
+            print(f"❌ {_cli_wording(exc)}")
             sys.exit(2)
         only = [t.strip() for t in (args.tasks or "").split(",") if t.strip()]
         instances = [i.strip() for i in (args.instances or "").split(",") if i.strip()]
