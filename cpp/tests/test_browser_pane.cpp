@@ -286,9 +286,6 @@ TEST(BrowserPanePhase1Test, ScriptsIncludeHrefShadowDomAndNoiseTrimming) {
     EXPECT_NE(snapJs.find("mailto:"), std::string::npos);
     EXPECT_NE(snapJs.find("180"), std::string::npos);
 
-    // Repetitive identical-label button cap.
-    EXPECT_NE(snapJs.find("buttonLabelCounts"), std::string::npos);
-
     // A dropdown says what is chosen, so a choice that worked doesn't read as one that didn't.
     EXPECT_NE(snapJs.find("el.selectedOptions"), std::string::npos);
 
@@ -376,7 +373,7 @@ TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
     EXPECT_EQ(gaia::compactBrowserSnapshots(msgs), 0u);
 }
 
-TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAndBatch) {
+TEST(BrowserPanePhase1Test, HrefUnifiedGrantDestructiveGuardScrollAndBatch) {
     const std::string token = "phase1-token-456";
     std::mutex reqMu;
     std::vector<std::pair<std::string, gaia::json>> calls;
@@ -438,7 +435,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e3"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e4"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e5"}, {"role", "button"}, {"name", "Upvote"}},
-                             {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
+                             {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}, {"context", "Article Delta"}},
                              {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
                              {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}},
@@ -489,13 +486,13 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_EQ(confirmCalls, 1);
     EXPECT_TRUE(store->isAlwaysAllowed("browser_site:site:https://example.com"));
 
-    // Verify href rendering + empty chrome skipped + duplicate Upvote capped at 3.
+    // Verify href rendering + empty chrome skipped + every same-named button listed.
     const std::string snap = openRes.value("snapshot", "");
     EXPECT_NE(snap.find("[g1e1] link \"Article Alpha\" -> https://example.com/post/1"), std::string::npos);
     EXPECT_EQ(snap.find("[g1e2]"), std::string::npos);
     EXPECT_NE(snap.find("[g1e3] button \"Upvote\""), std::string::npos);
     EXPECT_NE(snap.find("[g1e5] button \"Upvote\""), std::string::npos);
-    EXPECT_EQ(snap.find("[g1e6]"), std::string::npos);
+    EXPECT_NE(snap.find("[g1e6] button \"Upvote\" in \"Article Delta\""), std::string::npos);
 
     // Non-destructive click & type auto-approved by unified browser_site grant (confirmCalls stays 1).
     auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});

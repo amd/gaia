@@ -189,64 +189,78 @@ constexpr const char* kSnapshotJs = R"JS(
     'textbox', 'password', 'checkbox', 'radio', 'select',
     'combobox', 'searchbox', 'switch', 'file', 'range', 'color', 'date', 'time',
   ]);
-  const elements = [];
-  const buttonLabelCounts = Object.create(null);
-  const seenLinkKey = new Map();
+  const hrefOf = (el) => {
+    if (el.tagName !== 'A') return '';
+    const rawHref = (el.getAttribute('href') || '').trim();
+    const rawLower = rawHref.toLowerCase();
+    if (!rawHref || rawHref.startsWith('#') || rawLower.startsWith('javascript:') || rawLower.startsWith('mailto:')) return '';
+    const resolved = (el.href || '').trim();
+    const resLower = resolved.toLowerCase();
+    return resLower.startsWith('javascript:') || resLower.startsWith('mailto:') ? '' : resolved.slice(0, 180);
+  };
+  const inView = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
+  };
+  const found = [];
+  const sameNamed = new Map();
+  const seenLinks = new Map();
   let truncated = false;
-  let n = 0;
   for (const el of collect(document, [])) {
     if (!visible(el)) continue;
+    const seen = inView(el);
+    if (!seen && found.length >= 10 * maxElements) { truncated = true; continue; }
     const role = roleOf(el);
     const name = nameOf(el);
-    const tag = el.tagName.toLowerCase();
-    let href = '';
-    if (tag === 'a') {
-      const rawHref = (el.getAttribute('href') || '').trim();
-      const rawLower = rawHref.toLowerCase();
-      if (rawHref && !rawHref.startsWith('#') &&
-          !rawLower.startsWith('javascript:') && !rawLower.startsWith('mailto:')) {
-        const resolved = (el.href || '').trim();
-        const resLower = resolved.toLowerCase();
-        if (resolved && !resLower.startsWith('javascript:') && !resLower.startsWith('mailto:')) {
-          href = resolved.slice(0, 180);
-        }
-      }
-    }
+    const href = hrefOf(el);
     if (role === 'link' && !name) continue;
     if (!name && !href && !INPUT_ROLES.has(role)) continue;
-    if ((role === 'button' || role === 'clickable') && name) {
-      const key = name.toLowerCase();
-      const count = (buttonLabelCounts[key] || 0) + 1;
-      buttonLabelCounts[key] = count;
-      if (count > 3) continue;
-    }
-    if (role === 'link' && name && href) {
+    if (role === 'link' && href) {
       const linkKey = name.toLowerCase() + '\0' + href;
       const r = el.getBoundingClientRect();
       const area = Math.max(1, r.width * r.height);
-      const prev = seenLinkKey.get(linkKey);
+      const prev = seenLinks.get(linkKey);
       if (prev) {
-        if (area < prev.area) {
-          prev.el.removeAttribute(attr);
-          el.setAttribute(attr, prev.ref);
-          prev.el = el;
-          prev.area = area;
-        }
+        if (area < prev.area) { prev.el = el; prev.area = area; }
+        prev.seen = prev.seen || seen;
         continue;
       }
-      if (elements.length >= maxElements) { truncated = true; break; }
-      const ref = 'g' + gen + 'e' + (++n);
-      el.setAttribute(attr, ref);
-      const rec = { ref, role, name, href };
-      if (isDisabled(el)) rec.disabled = true;
-      elements.push(rec);
-      seenLinkKey.set(linkKey, { el, ref, area });
+      const link = { el, role, name, href, area, seen, same: [] };
+      seenLinks.set(linkKey, link);
+      found.push(link);
       continue;
     }
-    if (elements.length >= maxElements) { truncated = true; break; }
-    const ref = 'g' + gen + 'e' + (++n);
+    const key = role + '\0' + name.toLowerCase();
+    if (!sameNamed.has(key)) sameNamed.set(key, []);
+    const same = sameNamed.get(key);
+    const item = { el, role, name, href, seen, same, repeat: (role === 'button' || role === 'clickable') && same.length >= 3 };
+    same.push(item);
+    found.push(item);
+  }
+  // Room goes to what is on screen, then the rest, then the fourth and later button of one name.
+  const rank = (item) => (item.seen ? 0 : item.repeat ? 2 : 1);
+  const chosen = new Set([0, 1, 2].flatMap((r) => found.filter((item) => rank(item) === r)).slice(0, maxElements));
+  if (chosen.size < found.length) truncated = true;
+  // The words around one of several same-named controls, up to where the next one begins.
+  const contextOf = (item) => {
+    if (item.same.length < 2) return '';
+    for (let up = item.el.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (item.same.some((other) => other !== item && up.contains(other.el))) return '';
+      const around = squash(up.innerText);
+      if (around && around.toLowerCase() !== item.name.toLowerCase()) return around.slice(0, maxNameChars);
+    }
+    return '';
+  };
+  const elements = [];
+  for (const item of found) {
+    if (!chosen.has(item)) continue;
+    const { el, role, name, href } = item;
+    const tag = el.tagName.toLowerCase();
+    const ref = 'g' + gen + 'e' + (elements.length + 1);
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
+    const context = contextOf(item);
+    if (context) rec.context = context;
     if (href) rec.href = href;
     if (isDisabled(el)) rec.disabled = true;
     if (el.checked || el.getAttribute('aria-checked') === 'true') rec.checked = true;
@@ -1142,7 +1156,6 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     }
 
     std::map<std::string, RefMeta> nextMeta;
-    std::map<std::string, int> buttonLabelCounts;
     static const std::set<std::string> kInputRoles = {
         "textbox", "password", "checkbox", "radio", "select",
         "combobox", "searchbox", "switch", "file", "range", "color", "date", "time",
@@ -1153,10 +1166,6 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         const std::string name = detail::trimAllSpace(el.value("name", ""));
         const std::string href = detail::trimAllSpace(el.value("href", ""));
         if (name.empty() && href.empty() && kInputRoles.count(role) == 0) return false;
-        if ((role == "button" || role == "clickable") && !name.empty()) {
-            const std::string key = detail::lowerAscii(name);
-            if (++buttonLabelCounts[key] > 3) return false;
-        }
         return true;
     };
 
@@ -1173,6 +1182,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     "",
+                    el.value("context", ""),
                 };
             }
             filteredElements.push_back(el);
@@ -1200,6 +1210,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     frameOrigin,
+                    el.value("context", ""),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1252,6 +1263,7 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             body << "[" << el.value("ref", "") << "] " << el.value("role", "element");
             const std::string name = el.value("name", "");
             if (!name.empty()) body << " \"" << name << "\"";
+            if (const std::string context = el.value("context", ""); !context.empty()) body << " in \"" << context << "\"";
             const std::string href = el.value("href", "");
             if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
@@ -1272,7 +1284,7 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             if (el.value("disabled", false)) body << " (disabled)";
             body << "\n";
         }
-        if (merged.value("truncated", false)) body << "(more elements omitted)\n";
+        if (merged.value("truncated", false)) body << "(more elements omitted; scroll to where they are to list them)\n";
         body << "\n";
     }
     const std::string text = merged.value("text", "");
@@ -1294,7 +1306,7 @@ std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLock
 
 std::string BrowserPaneSession::findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const {
     auto isCandidateAllowed = [&](const RefMeta& cand) -> bool {
-        if (cand.frameId != target.frameId) return false;
+        if (cand.frameId != target.frameId || cand.context != target.context) return false;
         if (!wasDestructive && cand.role != "link" && isDestructiveBrowserLabel(cand.label)) {
             return false;
         }
@@ -2024,6 +2036,12 @@ std::string BrowserPaneSession::roleForRef(const std::string& ref) const {
     return meta ? meta->role : std::string();
 }
 
+std::string BrowserPaneSession::contextForRef(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto meta = lookupRefMetaLocked(ref);
+    return meta ? meta->context : std::string();
+}
+
 bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
     if (ref.empty()) return false;
     std::optional<RefMeta> meta;
@@ -2063,7 +2081,8 @@ std::string BrowserPaneSession::actSummary(const std::string& tool, const json& 
     } else {
         const std::string role = roleForCard(meta->role);
         const bool named = !detail::trimAllSpace(meta->label).empty();
-        const std::string what = role + (named ? " " + quotedForCard(meta->label) : " with no name");
+        const std::string what = role + (named ? " " + quotedForCard(meta->label) : " with no name") +
+                                 (meta->context.empty() ? "" : " in " + quotedForCard(meta->context));
         const std::string article = named ? "the " : (role == "item" || role == "option") ? "an " : "a ";
         target = current ? article + what
                          : "what was " + article + what + " (the page has changed since)";

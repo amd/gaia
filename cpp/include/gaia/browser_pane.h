@@ -140,6 +140,9 @@ public:
     /// Role for a ref from the latest snapshot (lowercased, empty if unknown).
     std::string roleForRef(const std::string& ref) const;
 
+    /// The words around a ref that shares its label with others on the page, or "".
+    std::string contextForRef(const std::string& ref) const;
+
     /// True if clicking `ref` should require fresh confirmation (destructive button/action, never a navigation link).
     bool isDestructiveRef(const std::string& ref) const;
 
@@ -181,6 +184,7 @@ private:
         std::string role;
         std::string href;
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        std::string context;      // the words around it, when others on the page have its label
     };
 
     json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,

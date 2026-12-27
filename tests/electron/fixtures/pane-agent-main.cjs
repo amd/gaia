@@ -89,6 +89,13 @@ app.whenReady().then(async () => {
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
   });
+  // 200 products, each with the same button, and one that is only found by its row.
+  const storePort = await listen((_req, res) => {
+    const rows = Array.from({ length: 200 }, (_, i) => `<li>Product ${i + 1} <b>$${i + 1}</b><button onclick="cart.textContent += ' got-${i + 1}'">Add to cart</button></li>`);
+    res.setHeader("Content-Type", "text/html").end(
+      `<!doctype html><title>Store</title><p id="cart" style="position:fixed;top:0;right:0">Cart:</p><ul>${rows.join("")}</ul><a href="/help">Help</a>`
+    );
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -196,7 +203,13 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed })}`);
+  const store = { page: (await turn(["browser_open", { url: `http://127.0.0.1:${storePort}/` }])).said.join() };
+  const add = (page, product) => new RegExp(`(g\\d+e\\d+)\\W+button\\W+Add to cart\\W+in\\W+Product ${product} `).exec(page)?.[1];
+  store.sixth = (await turn(["browser_click", { ref: add(store.page, 6) }])).said.join();
+  store.end = (await turn(["browser_scroll", { pages: 7 }], ["browser_scroll", { pages: 7 }])).said.at(-1);
+  store.last = (await turn(["browser_click", { ref: add(store.end, 200) }])).said.join();
+  store.cart = await pane.getHost().shownTab().view.webContents.executeJavaScript("cart.textContent");
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, store })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {
