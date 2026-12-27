@@ -96,6 +96,38 @@ def test_a_failed_tick_does_not_rerun_on_the_next_message(loop, monkeypatch):
     assert "model server went away" in failed.progress_notes
 
 
+def test_a_failed_tick_leaves_the_goals_it_never_worked_on_queued(loop, monkeypatch):
+    store = GoalStore()
+    worked_on, *siblings = [
+        store.create_goal(f"{p} goal", "Do it", source="user", priority=p)
+        for p in ("high", "medium", "low")
+    ]
+    working = []
+
+    def relay(handler, prompt, **kwargs):
+        working.append(prompt)
+        if len(working) == 1:
+            raise RuntimeError("model server went away")
+        handler.loop_state_directive = {"directive": "idle", "goal_outcome": "done"}
+        return "Done."
+
+    _sidecar_flagship(monkeypatch, relay)
+    _run_followup(loop)
+
+    assert len(working) == 1
+    assert GoalStore().get_goal(worked_on.id).status == "failed"
+    for goal in siblings:
+        untouched = GoalStore().get_goal(goal.id)
+        assert untouched.status == "queued"
+        assert not untouched.progress_notes
+
+    # The next message picks up the next goal, with no one queueing it again.
+    _run_followup(loop)
+    assert worked_on.title not in working[1]
+    assert GoalStore().get_goal(siblings[0].id).status == "completed"
+    assert GoalStore().get_goal(siblings[1].id).status == "queued"
+
+
 def test_a_failure_keeps_the_progress_an_earlier_run_recorded(loop, monkeypatch):
     goal = _queued_goal()
     GoalStore().update_goal_status(

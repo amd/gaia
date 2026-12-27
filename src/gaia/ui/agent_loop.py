@@ -715,9 +715,9 @@ class AgentLoop:
             self._settle_goal(goals[0], {"reason": timed_out}, None)
             return LoopDirective("idle", reason="tick timed out")
         if result_holder["error"]:
-            # The goals are still actionable, so continuing would rerun the
-            # failure at once until the hourly budget is gone.
-            self._fail_goals(goals[:3], result_holder["error"])
+            # Only the first goal ran; siblings stay queued. Idle, not continue:
+            # one outage would otherwise fail them all back to back.
+            self._fail_goals(goals[:1], result_holder["error"])
             return LoopDirective("idle", reason="tick failed")
 
         d = sse_handler.loop_state_directive or {}

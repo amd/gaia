@@ -209,8 +209,9 @@ AgentLoop
   chat of origin, and before #5711 a tick ran in whichever chat was most recent, not the goal's
 - A turn in a private chat never triggers a tick — **always, unconditionally**
 - No tick runs without approved pending goals (avoids pointless LLM calls)
-- A tick that fails marks the goals it was given `failed`, with the error in their progress
-  notes, and the loop goes idle — it never reruns the failure at once (#5840)
+- A tick that fails marks only the goal it worked on (the first) `failed`, with the error in
+  its progress notes; the others stay queued for a later tick. The loop goes idle — it never
+  reruns the failure at once (#5840)
 - Where the flagship runs as its own program (the desktop app's sidecar, or gaiacpp), a
   tick is relayed to it through the daemon and held to the "Background goals" chat's
   Internet switch and folders, as the in-process run is; a relayed agent too old to be
