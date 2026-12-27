@@ -671,13 +671,15 @@ struct AgentConfig {
     int maxToolResultChars = 16000;
 
     /// Tell the model how many steps remain as the budget runs low, and ask
-    /// for a tool-free closing answer when it runs out.
+    /// for a tool-free closing answer when it runs out. Also enable the coding
+    /// plan and first-edit reminder on long coding assignments.
     bool stepBudgetNotices = true;
 
-    /// Run budget for one processQuery() turn; 0 = no limit. Tokens are input plus output,
-    /// summed over the turn's model calls (helpers' calls included), checked before each
-    /// model call; the reply that crosses the budget still has its tool calls run. Seconds
-    /// count from the turn's start and also end a model call or command in flight. A trip
+    /// Run budget for one processQuery() turn. Zero means unlimited. Tokens are input plus output,
+    /// summed over the turn's model calls (helpers included) and checked before each model call.
+    /// Ordinary replies that reach the limit still run their tool calls. A closing file batch
+    /// requires budget remaining after its proposal. Seconds count from the turn's start and
+    /// also end a model call or command in flight. A trip
     /// ends the turn with status "incomplete" and stop_reason "token_limit_reached" or
     /// "time_limit_reached"; each turn starts with the whole budget again.
     long long maxTurnTokens = 0;
