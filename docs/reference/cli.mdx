@@ -115,7 +115,8 @@ alone does not approve such a fetch.
 **Another model server.** On `gaiacpp`, a run that names a model server other
 than GAIA's own starts nothing of GAIA's: no background service, and no check
 of the address. That is a `--base-url` that isn't GAIA's own server,
-`GAIA_BASE_URL` in the environment, a `baseUrl` (or a `provider` other than
+`GAIA_BASE_URL` in the environment (or `GAIA_CPP_BASE_URL` when the current
+name is unset), a `baseUrl` (or a `provider` other than
 `lemonade`) in the `--config` settings file, or `--provider` with anything but
 `lemonade`. `gaiacpp` reaches that server itself and says so when it doesn't
 answer, so any OpenAI-compatible endpoint works. This includes a Lemonade
