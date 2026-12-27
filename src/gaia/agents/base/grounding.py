@@ -918,14 +918,14 @@ def _cell_value(cell: str, column_unit: Optional[str] = None) -> Optional[_Value
     return None  # counts, week numbers, ordinals: too common to judge
 
 
-def _table_values(lines: List[str]) -> List[_Value]:
-    values: List[_Value] = []
+def _table_rows(lines: List[str]) -> Iterable[List[Tuple[str, Optional[str]]]]:
+    """Data cells and their column units, without headers or assigned ordinals."""
     header: Optional[List[str]] = None
     for index, line in enumerate(lines):
         if not line.strip().startswith("|"):
             header = None
             continue
-        cells = [c for c in line.strip().strip("|").split("|")]
+        cells = line.strip().removeprefix("|").removesuffix("|").split("|")
         if _TABLE_RULE.match(line):
             continue
         if header is None:
@@ -934,14 +934,13 @@ def _table_values(lines: List[str]) -> List[_Value]:
                 header = cells
                 continue
             header = []
+        row = []
         for col, cell in enumerate(cells):
             if col < len(header) and _ORDINAL_HEADER.match(header[col]):
                 continue
             unit = _HEADER_UNIT.search(header[col]) if col < len(header) else None
-            value = _cell_value(cell, _unit(unit.group(1)) if unit else None)
-            if value is not None:
-                values.append(value)
-    return values
+            row.append((cell, _unit(unit.group(1)) if unit else None))
+        yield row
 
 
 def _prose_values(text: str) -> List[_Value]:
@@ -1035,7 +1034,11 @@ def _tables_and_prose(answer: str) -> "tuple[List[_Value], str]":
     text = _FENCE.sub(data_block, answer or "")
     text = re.sub(r"`[^`\n]*`", " ", text)
     lines = text.splitlines()
-    values.extend(_table_values(lines))
+    for row in _table_rows(lines):
+        for cell, unit in row:
+            value = _cell_value(cell, unit)
+            if value is not None:
+                values.append(value)
     prose = "\n".join(line for line in lines if not line.strip().startswith("|"))
     return values, prose
 
@@ -1086,25 +1089,33 @@ def _source_numbers(text: str) -> Set[float]:
 #: An explicit scale in "Revenue ($B)" or "Sales (millions)". A bare (B) is bytes.
 _SCALE_HEADER = re.compile(
     r"[(\[]\s*(?:in\s+)?"
-    rf"(?:(?:(?:US|C|A)?[$€£¥]|{_MONEY_SUFFIX})\s*([a-z]+?)s?|"
+    rf"(?:(?:(?:US|C|A)?[$€£¥]|{_MONEY_SUFFIX})\s*(?:in\s+)?([a-z]+?)s?|"
     r"(thousand|million|billion|trillion|bn)s?)\s*[)\]]",
     re.I,
 )
 
 
 def _scaled_column_amounts(text: str) -> Iterable[float]:
-    """Scale only the number beside a row label or under its own column heading."""
+    """Apply a scale to its row, column or captioned table only."""
     if not _SCALE_HEADER.search(text):
         return
-    separator = None
+    separator = caption = None
     columns = {}
     for line in text.splitlines():
         if _TABLE_RULE.match(line):
             continue
         heading = _SCALE_HEADER.search(line)
-        if heading:
+        if heading and heading[0] == line.strip():
+            caption = _MAGNITUDES.get((heading[1] or heading[2]).lower())
+            separator = None
+            continue
+        if heading or caption:
             separator = next((s for s in ("|", "\t", ":", ",") if s in line), None)
-            if separator == "," and _PURE_VALUE.match(line[heading.end() :].strip()):
+            if (
+                heading
+                and separator == ","
+                and _PURE_VALUE.match(line[heading.end() :].strip())
+            ):
                 # "Revenue ($B) 1,293.5" has a grouping comma, not a second column.
                 separator = None
             columns = {}
@@ -1118,20 +1129,48 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
                 line = line.strip().removeprefix("|").removesuffix("|")
             cells = line.split(separator)
         else:
-            separator = None
+            separator = caption = None
             continue
-        if heading:
+        if heading or caption:
             for i, cell in enumerate(cells):
                 header = _SCALE_HEADER.search(cell)
                 if header:
                     scale = _MAGNITUDES.get((header[1] or header[2]).lower())
                     if scale:
                         columns[i] = scale
+                elif (
+                    caption
+                    and not _HEADER_UNIT.search(cell)
+                    and cell.strip().lower() not in ("year", "date", "fy")
+                ):
+                    columns[i] = caption
+            # "Metric ($B) | 2024 | 2023" names columns, not amounts.
+            years = [
+                i
+                for i, cell in enumerate(cells)
+                if re.fullmatch(r"(?:19|20)\d{2}", cell.strip())
+            ]
+            label_scale = caption or columns.get(0)
+            caption = None
+            if 0 in years:
+                columns.pop(0, None)  # the year may instead label each row
+            elif label_scale and years and separator in ("|", ",", "\t"):
+                columns = {i: label_scale for i in years}
+                continue
             if not any(_PURE_VALUE.match(cell) for cell in cells):
                 continue
-            # A row label such as "Revenue ($B) | 293.5" ends on this line.
-            columns = {i + 1: scale for i, scale in columns.items()}
-            separator = None
+            if heading:
+                # A row label covers successive amounts up to the next label.
+                labels, columns = columns, {}
+                scale = None
+                for i, cell in enumerate(cells):
+                    if not _PURE_VALUE.match(cell):
+                        scale = labels.get(i)
+                    elif scale:
+                        columns[i] = scale
+                separator = None
+        if _HEADER_UNIT.search(cells[0]):
+            continue
         for i, scale in columns.items():
             if i < len(cells):
                 amount = _PURE_VALUE.match(cells[i])
@@ -1237,25 +1276,67 @@ def _rounds_to(number: float, value: _Value) -> bool:
     return math.isfinite(number) and abs(number - value.number) <= half + 1e-9
 
 
-def _derived(value: _Value, operands: Sequence[Set[float]]) -> bool:
+def _derived(
+    value: _Value,
+    operands: Sequence[Set[float]],
+    *,
+    same_row: bool = False,
+    percent: bool = False,
+) -> bool:
     """*value* is one arithmetic step from two grounded values the answer shows.
 
     Each set is one shown value and the evidence numbers it rounds. Pairing
     a value with its own source would ground its double, its half, 1 and 100%.
+    Distinct cells in a row can explicitly repeat a count (e.g. 3 of 3).
     """
     for i, left in enumerate(operands):
         for right in operands[i + 1 :]:
-            if left & right:
+            if not same_row and left & right:
                 continue
             for a in left:
                 for b in right:
-                    results = [a + b, abs(a - b), a * b, (a + b) / 2]
+                    results = [] if percent else [a + b, abs(a - b), a * b, (a + b) / 2]
                     for x, y in ((a, b), (b, a)):
                         if y:
-                            results += [x / y, 100 * x / y]
+                            results.append(100 * x / y)
+                            if not percent:
+                                results.append(x / y)
                     if any(_rounds_to(r, value) for r in results):
                         return True
     return False
+
+
+def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
+    """Include evidenced small counts only in calculations within their row."""
+    if "|" not in answer:
+        return set()
+    results, unsupported = set(), set()
+    for row in _table_rows(_FENCE.sub("\n", answer).splitlines()):
+        operands, claims = [], []
+        has_count = False
+        for cell, unit in row:
+            match = _PURE_VALUE.match(cell)
+            if not match:
+                continue
+            value = _value(match[1], _unit(match[2]) or unit)
+            if not value.decimals and abs(value.number) < 100 and not match[2]:
+                # Counts must be exact. A price of 3.12 cannot supply a quantity of 3.
+                if value.number in corpus.numbers:
+                    operands.append({value.number})
+                    has_count = True
+            elif corpus.holds(value):
+                operands.append({value.number})
+            else:
+                claims.append((value, match[2] == "%"))
+        for value, percent in claims:
+            if has_count and _derived(
+                value, operands[:20], same_row=True, percent=percent
+            ):
+                results.add(value)
+            else:
+                unsupported.add(value)
+    # A valid row cannot justify the same total in another row.
+    return results - unsupported
 
 
 def _total_of(value: _Value, grounded: Sequence[_Value]) -> bool:
@@ -1286,7 +1367,7 @@ _OPERAND = re.compile(rf"{_GROUPED.pattern}|{_PLAIN.pattern}")
 _CALCULATION = re.compile(
     rf"[ \t]*(?:(?:{_UNIT})[ \t]*)?"
     r"(?:(?:[^\W\d_]+[ \t]+){0,2}(?P<product>[*@×]|x|times|multiplied by|at)"
-    r"|(?P<op>[+/÷−-]|divided by|plus|minus))[ \t]*"
+    r"|(?P<op>[+/÷−-]|divided by|plus|minus|of))[ \t]*"
     rf"(?:(?P<currency>{_CURRENCY})[ \t]*)?",
     re.I,
 )
@@ -1330,9 +1411,11 @@ def _arithmetic_evidence(
                         or text[left.start() - 1] == "\n"
                     ):
                         results.append(a * b)
-                elif symbol in ("/", "÷", "divided by"):
+                elif symbol in ("/", "÷", "divided by", "of"):
                     if b:
                         results.append(a / b)
+                        if symbol == "of":
+                            results.append(100 * a / b)
                 elif symbol in ("-", "−", "minus"):
                     results.append(a - b)
                 else:
@@ -1347,14 +1430,11 @@ def content_findings(
     """Values the answer presents that no tool output or message holds.
 
     *context* is everything else the model was given this turn — the request
-    and earlier messages. A value one arithmetic step from two grounded
-    numbers the answer also states, prose included, is grounded (a total, a
-    difference, an average of two, a ratio) — computed from the shown numbers
-    and from the evidence values they round, so a ratio worked out wrong is
-    still a finding. After a computation that failed, decimals in prose count
-    too: the model has done the arithmetic itself. Silent when no tool ran: an
-    answer from knowledge has nothing to be grounded in, and the look check
-    owns that case.
+    and earlier messages. Two grounded figures can support a single step of
+    arithmetic, using their displayed values or the evidence they round.
+    Small bare counts contribute only to an explicit calculation or to other
+    values in their own table row. After a failed computation, decimals in
+    prose count too. The look check handles turns where no tool ran.
     """
     if not any(_ran(r) for r in records):
         return []
@@ -1365,6 +1445,7 @@ def content_findings(
     corpus = _Corpus("\n\n".join([context] + [evidence_text(r) for r in records]))
     grounded = [v for v in values if corpus.holds(v)]
     stated, calculated = _arithmetic_evidence(answer, corpus)
+    row_results = _row_calculations(answer, corpus)
     by_value: Dict[float, Set[float]] = {}
     for v in grounded + stated:
         if v.number is not None and len(by_value) < 20:
@@ -1384,6 +1465,7 @@ def content_findings(
         v.text
         for v in values
         if v not in grounded
+        and v not in row_results
         and not written.holds(v)
         and not (
             v.number is not None

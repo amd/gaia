@@ -1577,6 +1577,94 @@ def test_a_long_gap_before_prose_does_not_stall_the_calculation_check():
     assert time.perf_counter() - started < 1.0
 
 
+@pytest.mark.parametrize(
+    "source, row, wrong",
+    [
+        ("12 widgets at $5.25", "| Widget | 12 | $5.25 | $63.00 |", "$64.00"),
+        ("35 passed, 40 total", "| unit | 35 | 40 | 87.5% |", "75.0%"),
+    ],
+)
+def test_grounded_counts_support_arithmetic_in_the_same_row(source, row, wrong):
+    records = [_run_python(source)]
+    assert content_findings(row, records) == []
+    cells = row.strip("|").split("|")
+    assert content_findings(row.replace(cells[-1], wrong), records)
+    assert content_findings(row, [_run_python(cells[2])])
+    # The same numbers in separate rows cannot justify the answer.
+    split = f"| Other | {cells[1]} | | |\n" + row.replace(cells[1], " ")
+    assert content_findings(split, records)
+
+
+def test_row_totals_must_hold_in_every_row_where_they_appear():
+    assert (
+        content_findings("| unit | 3 | 3 | 100.0% |", [_run_python("3 passed of 3")])
+        == []
+    )
+    records = [_run_python("12 widgets at $5.25 plus 2 spares")]
+    rows = "| A | 12 | $5.25 | $63.00 |\n| B | 2 | $5.25 | $63.00 |"
+    assert content_findings(rows, records)
+
+
+def test_a_row_number_or_a_count_in_prose_is_not_a_quantity_cell():
+    records = [_run_python("12 widgets at $5.25")]
+    assert content_findings("| Widget | 12 tests | $5.25 | $63.00 |", records)
+    assert content_findings(
+        "| Rank | Price | Total |\n|---|---|---|\n| 12 | $5.25 | $63.00 |", records
+    )
+
+
+def test_a_count_of_a_total_supports_only_the_stated_ratio():
+    records = [_run_python("3 failed out of 8 runs")]
+    answer = "3 of 8 failed (37.5%).\n\n| Runs |\n|---|\n| 37.5% |"
+    assert content_findings(answer, records) == []
+    assert content_findings(answer.replace("37.5%", "24.0%"), records)
+    assert content_findings(answer, [_run_python("8 runs")])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(In millions)\n| Revenue | 26,044 |",
+        "(In millions)\n| 2024 | 26,044 |",
+        "($ in millions)\n| Revenue | 26,044 |",
+        "Revenue ($ in millions) | 26,044",
+        "| Revenue ($ in millions) | Cache (MB) |\n|---|---|\n| 26,044 | 123 |",
+    ],
+)
+def test_a_table_scale_can_be_a_caption_or_follow_a_currency(source):
+    records = [_run_python(source)]
+    assert content_findings("Revenue was $26,044 million.", records) == []
+    assert content_findings("Revenue was $26,044 billion.", records)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "| Metric ($B) | 2024 | 2023 |\n|---|---|---|\n| Revenue | 293.5 | 281.7 |",
+        "Metric ($B),2024,2023\nRevenue,293.5,281.7",
+        "Revenue ($B) | 281.7 | 293.5",
+    ],
+)
+def test_row_scales_cover_all_years_but_never_the_year_labels(source):
+    records = [_run_python(source)]
+    assert content_findings("Revenue was $293.5B and $281.7B.", records) == []
+    assert content_findings("Revenue was $2,024B.", records)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(In millions)\n| Cache (MB) | 26,044 |",
+        "(In millions)\n| Revenue | Cache (MB) |\n|---|---|\n| 1.5 | 26,044 |",
+        "(In millions)\nUnrelated text\n| Revenue | 26,044 |",
+        "(In millions)\n\n| Revenue | 26,044 |",
+        "Revenue ($M) | 4.2 | Cache (MB) | 26,044",
+    ],
+)
+def test_a_financial_scale_stops_at_unrelated_labels_or_tables(source):
+    assert content_findings("Revenue was $26,044 million.", [_run_python(source)])
+
+
 def test_a_column_scale_does_not_carry_over_to_another_tool_result():
     report = _rec(
         "fetch_page", {}, "| Year | Revenue ($B) |\n|---|---|\n| 2026 | 4.2 |"
