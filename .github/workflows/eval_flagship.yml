@@ -1208,6 +1208,11 @@ jobs:
           if ($env:EVAL_CATEGORIES -match 'gaia_skills_tasks') { $want += @('SDXL-Turbo', 'ACE-Step-Music') }
           $base = $env:LEMONADE_BASE_URL.TrimEnd('/') -replace '/api/v1$', ''
           foreach ($model in $want) {
+            if ($model -eq 'ACE-Step-Music') {
+              # Lemonade 2026.52 hides the model until its engine is installed.
+              & $env:VENV_PY -c "from gaia.llm.lemonade_client import LemonadeClient; LemonadeClient().ensure_recipe_backend('ACE-Step-Music', 'acestep')"
+              if ($LASTEXITCODE -ne 0) { throw "Could not prepare the acestep backend for $model. See the Lemonade error above." }
+            }
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $body = @{ model_name = $model } | ConvertTo-Json
             try {

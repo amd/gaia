@@ -134,6 +134,13 @@ def test_resolve_interval_rejects_nonpositive(monkeypatch):
         resolve_interval()
 
 
+@pytest.mark.parametrize("raw", ["nan", "inf", "Infinity", "-inf", "1e10"])
+def test_resolve_interval_rejects_nonfinite_and_oversized(monkeypatch, raw):
+    monkeypatch.setenv("GAIA_DAEMON_FORWARD_REFRESH_INTERVAL", raw)
+    with pytest.raises(ValueError):
+        resolve_interval()
+
+
 def test_resolve_interval_default_when_unset(monkeypatch):
     monkeypatch.delenv("GAIA_DAEMON_FORWARD_REFRESH_INTERVAL", raising=False)
     assert resolve_interval() == DEFAULT_REFRESH_INTERVAL

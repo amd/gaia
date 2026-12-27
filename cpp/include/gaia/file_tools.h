@@ -61,8 +61,12 @@ GAIA_API std::string programExtensions();
 GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::string& pathList,
                               const std::string& pathext);
 
-/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH,
-/// or on Windows a file that shadows a program on PATH. The one rule for "always" folder
+/// Whether `path` names a folder's own MCP server list, however Windows may spell the name: GAIA starts the
+/// programs it lists.
+GAIA_API bool listsMcpServers(const std::filesystem::path& path);
+
+/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH, an MCP
+/// server list, or on Windows a file that shadows a program on PATH. The one rule for "always" folder
 /// grants and for accept-edits.
 GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 
@@ -228,6 +232,9 @@ public:
     /// The returned content_hash anchors later edits; see FileStateTracker.
     /// On error: {"error": string}
     static ToolInfo fileRead();
+    /// `otherReader` says how the host reads a binary file with this lower-case extension
+    /// (".xlsx"); empty when it has no tool for it.
+    static ToolInfo fileRead(std::function<std::string(const std::string& ext)> otherReader);
 
     /// file_write: Write content to a file (creates parent dirs).
     /// Args: {"path": string, "content": string, "append"?: bool, "new_line"?: bool}
@@ -314,7 +321,7 @@ public:
 
 private:
     // Implementation callbacks
-    static json doFileRead(const json& args);
+    static json doFileRead(const json& args, const std::function<std::string(const std::string&)>& otherReader);
     static json doFileWrite(const json& args, bool createOnly);
     static json doFileEdit(const json& args);
     static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);

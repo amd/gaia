@@ -57,7 +57,8 @@
 # installer/headless/known_failures.json (issue + output signature). It shows as
 # "known #N" in the table instead of failing the run, and fails it again as soon
 # as it stops reproducing, so the entry goes away with the fix. Its issue must
-# carry a release milestone that has not shipped yet, or the summary fails.
+# carry a release milestone that has not shipped yet, or the summary fails (not
+# checked on a PR).
 #
 # Triggers:
 #   workflow_dispatch  any release; the default (also used by PRs) is the newest
@@ -600,8 +601,9 @@ jobs:
           --known installer/headless/known_failures.json
           --thresholds installer/install_time_thresholds.json --out install-timings.json
       # #5527's entry kept the .deb rows green through three releases as its milestone slipped.
+      # Not on a PR: it reads the live API, whose quota every run here shares, and the tag run gates it.
       - name: Known failures are still scheduled
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-

@@ -972,6 +972,16 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 cells.resize(col + 1);
             }
             budget.parsed(value.size());
+            // A line break within a cell is a space. A CRLF pair is a single break.
+            if (value.find_first_of("\r\n") != std::string::npos) {
+                size_t n = 0;
+                for (size_t i = 0; i < value.size(); ++i) {
+                    const char c = value[i];
+                    if (c == '\r' && i + 1 < value.size() && value[i + 1] == '\n') ++i;
+                    value[n++] = c == '\r' || c == '\n' ? ' ' : c;
+                }
+                value.resize(n);
+            }
             cells[col] = std::move(value);
         }
         if (hasAnyText) rows.push_back(std::move(cells));
@@ -1160,6 +1170,23 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
     return pages;
 }
 
+// A table row is one line of text, so a line break in a cell must not end it.
+std::string cellOnOneLine(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    bool space = false;
+    for (const char c : text) {
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            space = !out.empty();
+            continue;
+        }
+        if (space) out += ' ';
+        space = false;
+        out += c;
+    }
+    return out;
+}
+
 std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
     std::vector<std::string> lines;
     XmlTag tag;
@@ -1211,6 +1238,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
                         if (!para.empty()) cellText += (cellText.empty() ? "" : " ") + para;
                         pPos = afterP;
                     }
+                    cellText = cellOnOneLine(cellText);
                     if (!cellText.empty()) rowLine += (rowLine.empty() ? "" : " | ") + cellText;
                 }
                 if (!rowLine.empty()) lines.push_back(std::move(rowLine));
@@ -1616,11 +1644,22 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
     struct Block {
         std::string_view kind;
         std::string text;
+        char separator = '\n';  // Blocks within a table cell stay in its row.
+        std::string after{};  // Text boxes and notes follow the sentence in reference order.
         bool hasCell = false;
         bool hasText = false;
         bool deleted = false;
-        std::string noteKey;             // the note this block holds
-        std::vector<std::string> notes;  // the notes this paragraph refers to
+        std::string noteKey{};
+
+        void appendBlock(std::string& out, std::string&& value) const {
+            if (value.empty()) return;
+            if (out.empty()) {
+                out = std::move(value);
+            } else {
+                out += separator;
+                out += value;
+            }
+        }
     };
     std::vector<Block> blocks(1);
     OfficeEquation equation;
@@ -1640,7 +1679,7 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
             if (std::any_of(blocks.begin(), blocks.end(), [](const Block& b) { return b.deleted; })) continue;
             std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", noteId);
             budget.parsed(line.size());
-            if (!line.empty()) blocks.back().notes.push_back(std::move(line));
+            blocks.back().appendBlock(blocks.back().after, std::move(line));
             continue;
         }
         // Inserted runs can contain ordinary Word text inside an equation.
@@ -1658,10 +1697,10 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
         }
         if (kind != WordTag::Word || equation.active()) continue;
         const bool note = root != "document" && (tag.local == "footnote" || tag.local == "endnote");
-        if (note || tag.local == "p" || tag.local == "tr" || tag.local == "tc") {
+        if (note || tag.local == "p" || tag.local == "tr" || tag.local == "tc" || tag.local == "txbxContent") {
             if (!tag.closing) {
                 if (blocks.size() >= 128) invalid();
-                blocks.push_back({tag.local, {}});
+                blocks.push_back({tag.local, {}, tag.local == "tc" ? ' ' : blocks.back().separator});
                 if (note && !noteId.empty() && tag.local == root.substr(0, root.size() - 1))
                     blocks.back().noteKey = std::string(tag.local) + " " + noteId;
                 if (!tag.selfClosing) continue;
@@ -1670,7 +1709,7 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
             auto part = std::move(blocks.back());
             blocks.pop_back();
             auto& parent = blocks.back();
-            budget.parsed(part.text.size());
+            budget.parsed(part.text.size() + part.after.size());
             if (note) {
                 if (part.noteKey.empty()) continue;
                 // On one line, so that it stays apart from the text and in its table row.
@@ -1682,24 +1721,21 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
                 if (!inserted.second) inserted.first->second = "[not readable: more than one note has this id]";
             } else if (part.kind == "tc") {
                 if (parent.kind != "tr") invalid();
+                part.text = cellOnOneLine(part.text);
                 if (parent.hasCell) parent.text += " | ";
                 parent.hasCell = true;
                 parent.hasText = parent.hasText || !part.text.empty();
                 parent.text += part.text;
             } else {
                 if (part.kind == "tr" && (part.deleted || !part.hasText)) continue;
-                if (part.kind == "p") part.text = detail::trim(part.text);
-                if (parent.kind == "p") {  // a text box: its notes follow the paragraph it sits in
-                    std::move(part.notes.begin(), part.notes.end(), std::back_inserter(parent.notes));
-                } else {
-                    for (const auto& line : part.notes) {
-                        if (!part.text.empty()) part.text += parent.kind == "tc" ? ' ' : '\n';
-                        part.text += line;
-                    }
+                if (part.kind == "p") {
+                    part.text = detail::trim(part.text);
+                    part.appendBlock(part.text, std::move(part.after));
                 }
-                if (part.text.empty()) continue;
-                if (!parent.text.empty() && parent.kind != "p") parent.text += parent.kind == "tc" ? ' ' : '\n';
-                parent.text += part.text;
+                // Keep the runs on either side of a drawing together. A nested
+                // paragraph without a text box is still inline content.
+                if (parent.kind == "p" && part.kind != "txbxContent") parent.text += part.text;
+                else parent.appendBlock(parent.kind == "p" ? parent.after : parent.text, std::move(part.text));
             }
             continue;
         }

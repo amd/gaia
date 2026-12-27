@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.daemons import TIED_TO_THIS_RUN
 from tests.integration.harness_contract.world import REPO, gaiacpp_binary
 
 pytestmark = pytest.mark.integration
@@ -134,6 +135,7 @@ def _scratch_env(home: Path, binary: Path) -> dict:
         PYTHONPATH=str(REPO / "src"),
         PYTHONIOENCODING="utf-8",
         TEST_GATEWAY_KEY=KEY,
+        **TIED_TO_THIS_RUN,
     )
     return env
 
