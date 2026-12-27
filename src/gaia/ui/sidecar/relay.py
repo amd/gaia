@@ -51,6 +51,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND, chat_connect_card
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
@@ -901,7 +902,11 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
-        # gaiacpp sends app_help's card inside its raw result, as the tool returned it.
+        # gaiacpp sends a card inside its raw result, as the tool returned it.
+        elif (connect := chat_connect_card(data, success)) is not None:
+            out["summary"] = connect["display_message"]
+            out["render"] = CONNECT_CARD_KIND
+            out["data"] = connect
         elif tool == APP_HELP_TOOL and (app_card := app_card_in(data)):
             app_card = {
                 **app_card,
