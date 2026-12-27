@@ -40,6 +40,7 @@
 #include "gaia/process.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/ticking_program.h"
 #include "support/wait_until.h"
 
 #ifdef _WIN32
@@ -4826,6 +4827,49 @@ TEST_F(GaiacppStdioBinary, ABackgroundProcessDoesNotHoldTheHostsPipesOpen) {
     EXPECT_TRUE(eof) << "the background process kept the agent's stdout open";
     // Gone before the folder is removed.
     child->waitStdoutEof(std::chrono::seconds(10));
+}
+
+TEST_F(GaiacppStdioBinary, ATerminalQueryLeavesItsServerRunningAfterTheAgentExits) {
+    bench::MockLlmServer mock;
+    const fs::path beat = dir_ / "work" / "query";
+    struct StopGuard {
+        const fs::path& beat;
+        ~StopGuard() { testsupport::stopTicking(beat); }
+    } stop{beat};
+    const std::string start = testsupport::startTicking("query", !BashTools::detectShell().empty());
+    mock.pushResponse(toolCall("bash_execute", {{"command", start}}));
+    mock.pushResponse(answer("started"));
+    auto child = spawn(mock.baseUrl(), {"--stdio-one-shot", "--full-access"});
+    child->send(json{{"gaia_query", "start the server"}}.dump());
+    ASSERT_TRUE(waitEvent(child->out, isTerminal).is_object()) << seen(*child);
+    child->closeStdin();
+    ASSERT_TRUE(child->waitExit(kWait)) << seen(*child);
+    EXPECT_EQ(child->exitCode(), 0);
+    EXPECT_TRUE(testsupport::stillTicking(beat)) << "it ended with the query";
+}
+
+// A server a chat started went on for ever, holding its port and its folder.
+TEST_F(GaiacppStdioBinary, AServerLeftRunningEndsWithTheAgentHoweverItEnds) {
+    for (const bool killed : {false, true}) {
+        bench::MockLlmServer mock;
+        const fs::path beat = dir_ / "work" / (killed ? "killed" : "quit");
+        const std::string start = testsupport::startTicking(beat.filename().string(), !BashTools::detectShell().empty());
+        mock.pushResponse(toolCall("bash_execute", {{"command", start}}));
+        mock.pushResponse(answer("started"));
+        mock.pushResponse(answer("hello"));
+        auto child = spawn(mock.baseUrl(), {"--full-access"});
+        for (size_t turn = 1; turn <= 2; ++turn) {
+            child->send(json{{"gaia_query", turn == 1 ? "start the server" : "hello"}}.dump());
+            ASSERT_TRUE(waitEvent(child->out, isTerminal, turn).is_object()) << seen(*child);
+            EXPECT_TRUE(testsupport::stillTicking(beat)) << "it ended with answer " << turn;
+        }
+        if (!killed) {
+            child->closeStdin();
+            ASSERT_TRUE(child->waitExit(kWait)) << seen(*child);
+        }
+        child.reset();  // kills the agent if it is still running
+        EXPECT_FALSE(testsupport::stillTicking(beat)) << "it outlived the agent, killed: " << killed;
+    }
 }
 
 TEST_F(GaiacppStdioBinary, CancelStopsAStreamedReplyAtOnceOverPipes) {

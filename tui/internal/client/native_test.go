@@ -607,6 +607,39 @@ func TestNativeQuestionsNeedALiveHostAndSupportingBinary(t *testing.T) {
 	}
 }
 
+func TestOnlyTerminalQueriesLeaveBackgroundProgramsRunning(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+	old := gaiacppKnownFlags
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	for _, supported := range []bool{true, false} {
+		gaiacppKnownFlags = func(string) (map[string]bool, error) {
+			return map[string]bool{"--stdio-one-shot": supported, "--stdio-questions": true}, nil
+		}
+		for _, opts := range []ForAgentOptions{
+			{Model: "m", OneShot: true},
+			{Model: "m", OneShot: true, FullAccess: true},
+			{Model: "m", Interactive: true},
+			{Model: "m"},
+		} {
+			c, err := ForAgent(nativeAgent(t), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := c.(*SubprocessClient).args
+			c.Close()
+			assertGaiacppAccepts(t, args)
+			if !slices.Contains(args, "--stdio") || slices.Contains(args, "--api-request") ||
+				slices.Contains(args, "--stdio-one-shot") != (opts.OneShot && supported) ||
+				slices.Contains(args, "--stdio-questions") != opts.Interactive ||
+				slices.Contains(args, FullAccessFlag) != opts.FullAccess {
+				t.Fatalf("oneShot=%v interactive=%v fullAccess=%v supported=%v argv=%v",
+					opts.OneShot, opts.Interactive, opts.FullAccess, supported, args)
+			}
+		}
+	}
+}
+
 func TestNativeQuestionReplyIsBoundToOneRequest(t *testing.T) {
 	c, stdin := startedWithRecorder()
 	c.native = true

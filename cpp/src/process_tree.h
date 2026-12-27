@@ -3,13 +3,39 @@
 
 #pragma once
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include "win_utf8.h"
+
+namespace gaia {
+
+/// A job whose processes, and all they start, end when its last handle closes, so also when this
+/// process ends in any way. Null when Windows refuses; GetLastError() says why.
+HANDLE killOnCloseJob();
+
+}  // namespace gaia
+
+#else
 
 #include <sys/types.h>
 
+#include <string>
 #include <vector>
 
 namespace gaia {
+
+namespace detail {
+
+/// The fields of /proc/<pid>/stat used to identify a process or a finished program.
+struct ProcStat {
+    pid_t pid = 0;
+    pid_t ppid = 0;
+    unsigned long long startTime = 0;
+    bool zombie = false;
+};
+
+bool parseProcStat(pid_t pid, const std::string& line, ProcStat& out);
+
+}  // namespace detail
 
 /// A running process, with its start time so a recycled pid is never mistaken for it.
 struct ProcessId {

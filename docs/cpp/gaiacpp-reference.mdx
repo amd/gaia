@@ -162,6 +162,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--workspace` | `--stdio` | Allow eligible project edits and, with the GAIA guard and bubblewrap on Linux, sandboxed commands. Cannot be combined with full access |
 | `--deny-gated` | `-p` | Refuses all tools that need approval, including file edits. Cannot be combined with automatic approvals or full access |
 | `--api-request` | `--stdio` | Reads one structured API request from stdin. Requires a session without a history file or permission overrides |
+| `--stdio-one-shot` | `--stdio` | Leaves background programs running after a terminal `--query` finishes. Incompatible with `--api-request` and `--stdio-questions` |
 | `--stdio-questions` | `--stdio` | Allows a live host to answer clarification questions through `question_answer`. Unavailable with `--api-request` or messaging |
 | `--dev` | `--stdio` | Step-by-step `status` events and debug lines on stderr |
 

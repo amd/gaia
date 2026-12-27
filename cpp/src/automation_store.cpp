@@ -42,6 +42,7 @@
 #include <sys/stat.h>
 #include <windows.h>
 
+#include "process_tree.h"
 #include "win_utf8.h"
 #else
 #include <csignal>
@@ -951,11 +952,8 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
         return {false, "`" + command + "` could not start: failed to open NUL"};
     }
 
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
-        if (job) CloseHandle(job);
+    HANDLE job = killOnCloseJob();
+    if (!job) {
         CloseHandle(nulIn);
         CloseHandle(outR);
         CloseHandle(outW);

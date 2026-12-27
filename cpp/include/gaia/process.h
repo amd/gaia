@@ -289,6 +289,20 @@ public:
     /// Forget every environment change and return to the starting directory.
     void reset();
 
+    /// From the next command on, a windowless program left in the background ends with this session, or
+    /// with this process. Off by default: a one-shot run leaves the server it was asked to start.
+    void endBackgroundPrograms();
+
+    /// On POSIX retire watchers of finished programs. On Windows judge programs that were still
+    /// starting. Until then they end with the session, but not if this process is killed.
+    void reviewBackgroundPrograms();
+
+    /// Whether it may still hold a program left in the background.
+    bool hasBackgroundPrograms() const;
+
+    /// It ends its background programs and has run no command, so whatever an earlier shell left has ended.
+    bool endsBackgroundProgramsUnused() const;
+
     /// Process-wide default session, so a stateless tool callback can still
     /// participate in one continuous shell.
     static ShellSession& shared();

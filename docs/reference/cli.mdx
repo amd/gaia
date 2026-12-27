@@ -4309,7 +4309,13 @@ gaia-cli run gaia --query "how many unread?" > answer.txt 2> progress.log
 echo $?   # 0
 ```
 
-It never waits on something that is not there. Before the query is sent, a
+On Linux and macOS, a server started in the background by
+`gaia-cli run gaia --query` or `gaia-cli chat --agent gaia --query` keeps
+running after the answer.
+On Windows, the terminal UI closes its process tree when it exits, including
+programs with their own windows.
+
+The query never waits on something that is not there. Before the query is sent, a
 one-shot over the daemon transport (the agents the background service supervises)
 runs the same readiness check the interactive launch's gate runs — background
 service, sidecar, local model server and model — and if

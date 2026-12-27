@@ -31,6 +31,8 @@ type ForAgentOptions struct {
 	// leaves it false so an agent that needs an answer says so and stops,
 	// instead of parking until the question times out.
 	Interactive bool
+	// OneShot is a --query run. Its background programs have no chat to end with.
+	OneShot bool
 	// FullAccess bypasses ordinary approval prompts. Actions requiring a fresh
 	// decision still ask. The UI shows this mode on every frame while enabled.
 	FullAccess bool
@@ -199,7 +201,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			}
 			flags, leftOn := catalog.GaiacppFlags(setup), []string(nil)
 			var known map[string]bool
-			if len(flags) > 0 || opts.HistoryFile != "" || opts.Interactive {
+			if len(flags) > 0 || opts.HistoryFile != "" || opts.Interactive || opts.OneShot {
 				known, err = gaiacppKnownFlags(bin)
 				if err != nil {
 					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
@@ -209,6 +211,9 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			args = append(append([]string{}, args...), flags...)
 			if opts.Interactive && known["--stdio-questions"] {
 				args = append(args, "--stdio-questions")
+			}
+			if opts.OneShot && !opts.Interactive && known["--stdio-one-shot"] {
+				args = append(args, "--stdio-one-shot")
 			}
 			if opts.HistoryFile != "" {
 				switch {

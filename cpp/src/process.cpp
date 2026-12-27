@@ -18,6 +18,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -54,6 +55,7 @@
 #   endif
 #   ifdef __APPLE__
 #       include <crt_externs.h>
+#       include <sys/sysctl.h>
 #   else
 extern char** environ;
 #   endif
@@ -80,6 +82,47 @@ using OutputObserver = std::function<void(const std::string&)>;
 
 // The output observer of the CommandOutputScope alive on this thread, if any.
 thread_local const OutputObserver* t_output = nullptr;
+
+/// What one session's commands left running in the background. Each ends with this object, or with
+/// this process however that ends. A program with a window or console of its own is the user's, and
+/// so is one that can't be judged: neither is touched.
+class BackgroundPrograms {
+public:
+    ~BackgroundPrograms();
+    BackgroundPrograms& operator=(BackgroundPrograms&&) = delete;  // and so no copy either
+    bool empty() const { return kept_.empty(); }
+
+#ifdef _WIN32
+    /// Takes `job` when the ended `shell` left something running in it.
+    bool keep(HANDLE job, HANDLE shell);
+    /// Judges them again: a program is on no console, or on its own, only once it has started up.
+    void look();
+
+private:
+    struct Kept {
+        HANDLE job;         // all of them
+        HANDLE ours;        // those judged so far: they end when this process does
+        ULONG_PTR console;  // the shell's
+    };
+#else
+    /// `group` is the process group of a command that has ended.
+    void keep(pid_t group);
+    void look(std::unique_lock<std::mutex>& session);
+
+private:
+    void reap();
+    std::chrono::steady_clock::time_point nextReview_{};
+    struct Kept {
+        pid_t watcher;
+        pid_t group;
+        int hold;  // EOF ends the group. A byte retires the watcher alone.
+    };
+#endif
+    std::vector<Kept> kept_;
+};
+
+// Set while a ShellSession that ends its background programs runs a command on this thread.
+thread_local BackgroundPrograms* t_background = nullptr;
 
 constexpr auto kOutputTick = std::chrono::milliseconds(100);
 
@@ -380,6 +423,99 @@ std::vector<std::string> childEnvironment(const std::map<std::string, std::strin
 
 #ifdef _WIN32
 
+// Closing `job` no longer ends what is in it.
+void letGo(HANDLE job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+}
+
+// The console `process` is attached to, also after it ended; 0 for none, or when Windows won't say.
+ULONG_PTR consoleOf(HANDLE process) {
+    using Query = LONG(NTAPI*)(HANDLE, int, PVOID, ULONG, PULONG);
+    static const auto query = reinterpret_cast<Query>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess")));
+    constexpr int kProcessConsoleHostProcess = 49;
+    ULONG_PTR host = 0;
+    if (!query || query(process, kProcessConsoleHostProcess, &host, sizeof(host), nullptr) < 0) return 0;
+    return host & ~static_cast<ULONG_PTR>(3);  // the low bits are flags
+}
+
+bool showsAWindow(DWORD pid) {
+    std::pair<DWORD, bool> look{pid, false};
+    EnumWindows(
+        [](HWND window, LPARAM p) -> BOOL {
+            auto& seen = *reinterpret_cast<std::pair<DWORD, bool>*>(p);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            seen.second = owner == seen.first && IsWindowVisible(window);
+            return !seen.second;
+        },
+        reinterpret_cast<LPARAM>(&look));
+    return look.second;
+}
+
+// Hands `each` every process in `job` that runs unseen on `console`, until a pass finds none new.
+void eachUnseen(HANDLE job, ULONG_PTR console, const std::function<void(HANDLE)>& each) {
+    std::set<ULONG_PTR> seen;
+    for (bool more = true; more;) {
+        more = false;
+        std::vector<ULONG_PTR> list(1024);  // two counts in the first 8 bytes, then the pids
+        const DWORD bytes = static_cast<DWORD>(list.size() * sizeof(ULONG_PTR));
+        auto* pids = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(list.data());
+        if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, pids, bytes, nullptr) &&
+            GetLastError() != ERROR_MORE_DATA) {
+            return;
+        }
+        for (DWORD i = 0; i < pids->NumberOfProcessIdsInList; ++i) {
+            const ULONG_PTR pid = pids->ProcessIdList[i];
+            if (!seen.insert(pid).second) continue;
+            more = true;
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_TERMINATE,
+                                         FALSE, static_cast<DWORD>(pid));
+            if (!process) continue;
+            if (consoleOf(process) == console && !showsAWindow(static_cast<DWORD>(pid))) each(process);
+            CloseHandle(process);
+        }
+    }
+}
+
+bool isEmpty(HANDLE job) {
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION now{};
+    return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &now, sizeof(now), nullptr) &&
+           now.ActiveProcesses == 0;
+}
+
+bool BackgroundPrograms::keep(HANDLE job, HANDLE shell) {
+    const ULONG_PTR console = isEmpty(job) ? 0 : consoleOf(shell);
+    HANDLE ours = console ? killOnCloseJob() : nullptr;
+    if (ours) kept_.push_back({job, ours, console});
+    look();
+    return ours != nullptr;
+}
+
+void BackgroundPrograms::look() {
+    for (auto k = kept_.begin(); k != kept_.end();) {
+        if (!isEmpty(k->job)) {
+            eachUnseen(k->job, k->console, [&](HANDLE process) { AssignProcessToJobObject(k->ours, process); });
+            ++k;
+            continue;
+        }
+        CloseHandle(k->ours);
+        CloseHandle(k->job);
+        k = kept_.erase(k);
+    }
+}
+
+BackgroundPrograms::~BackgroundPrograms() {
+    for (const Kept& k : kept_) {
+        // One at a time: a server may since have opened a browser, which stays.
+        eachUnseen(k.job, k.console, [](HANDLE process) { TerminateProcess(process, 1); });
+        letGo(k.ours);
+        CloseHandle(k.ours);
+        CloseHandle(k.job);
+    }
+}
+
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
                              size_t maxOutputBytes,
@@ -449,13 +585,9 @@ ProcessResult runWithTimeout(const std::string& command,
 
     // A job holds the command and everything it starts, so a timeout ends the
     // whole tree, and so does this process dying while the command runs.
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
-    ZeroMemory(&limits, sizeof(limits));
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+    HANDLE job = killOnCloseJob();
+    if (!job) {
         const DWORD code = GetLastError();
-        if (job) CloseHandle(job);
         DeleteProcThreadAttributeList(six.lpAttributeList);
         CloseHandle(nulIn);
         return failed("Failed to create a job for the command", code);
@@ -588,11 +720,11 @@ ProcessResult runWithTimeout(const std::string& command,
         DWORD exitCodeDw = 0;
         GetExitCodeProcess(pi.hProcess, &exitCodeDw);
         result.exitCode = static_cast<int>(exitCodeDw);
-        // The command ended on its own: what it left running in the background stays.
-        limits.BasicLimitInformation.LimitFlags = 0;
-        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        // The command ended on its own: what it left running in the background stays, for its session to end.
+        letGo(job);
+        if (t_background && t_background->keep(job, pi.hProcess)) job = nullptr;
     }
-    CloseHandle(job);
+    if (job) CloseHandle(job);
 
     // The pipes end when the last writer closes them. A background process the
     // command left behind may still hold them, so the wait for it is bounded.
@@ -819,6 +951,8 @@ ProcessResult runWithTimeout(const std::string& command,
         }
     }
 
+    if (processFinished && t_background) t_background->keep(pid);
+
     // The child may exit between the nonblocking reads and waitpid.
     // Observers (including the GitHub device-code prompt) need the last
     // bytes of both pipes just as much as the captured result does.
@@ -847,6 +981,19 @@ ProcessResult runWithTimeout(const std::string& command,
 #endif  // _WIN32
 
 }  // anonymous namespace
+
+#ifdef _WIN32
+HANDLE killOnCloseJob() {
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return job;
+    const DWORD code = GetLastError();
+    CloseHandle(job);
+    SetLastError(code);
+    return nullptr;
+}
+#endif
 
 CommandCancelScope::CommandCancelScope(std::function<bool()> cancelled)
     : check_(std::move(cancelled)), previous_(t_cancelled) {
@@ -1282,6 +1429,8 @@ std::wstring reservedNulFile(const std::wstring& dir) {
 
 struct ShellSession::Impl {
     mutable std::mutex mutex;
+    std::optional<BackgroundPrograms> background;  ///< see endBackgroundPrograms()
+    bool ran = false;                              ///< a command has run
     std::string startCwd;
     std::string cwd;
     std::string shell;
@@ -1604,6 +1753,12 @@ ProcessResult ShellSession::run(const std::string& command,
     const bool nulBefore = !reservedNulFile(dirBefore).empty();
     if (impl_->posixScript) script = rewriteCmdNullRedirects(command);
 #endif
+    struct Keeping {
+        BackgroundPrograms* before = t_background;
+        ~Keeping() { t_background = before; }
+    } keeping;
+    t_background = impl_->background ? &*impl_->background : nullptr;
+    impl_->ran = true;
     result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
                               maxTailBytes, state, &baseline);
     // Each command starts a new shell. Compare its final environment with its
@@ -1736,6 +1891,31 @@ void ShellSession::reset() {
     impl_->cwd = impl_->startCwd;
     impl_->overrides.clear();
     impl_->unset.clear();
+}
+
+void ShellSession::endBackgroundPrograms() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->background) impl_->background.emplace();
+}
+
+void ShellSession::reviewBackgroundPrograms() {
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    if (!impl_->background) return;
+#ifdef _WIN32
+    impl_->background->look();
+#else
+    impl_->background->look(lock);
+#endif
+}
+
+bool ShellSession::hasBackgroundPrograms() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->background && !impl_->background->empty();
+}
+
+bool ShellSession::endsBackgroundProgramsUnused() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->background && !impl_->ran;
 }
 
 #ifdef _WIN32
@@ -1930,29 +2110,33 @@ MachineLock::~MachineLock() {
 #ifndef _WIN32
 namespace gaia {
 
+bool detail::parseProcStat(pid_t pid, const std::string& line, ProcStat& out) {
+    const size_t close = line.rfind(')');
+    if (close == std::string::npos) return false;
+    std::istringstream rest(line.substr(close + 1));
+    std::string state, field;
+    long ppid = 0;
+    if (!(rest >> state >> ppid) || state.size() != 1) return false;
+    bool singleThread = false;
+    for (int i = 5; i < 22; ++i) {
+        if (!(rest >> field)) return false;
+        // A dead thread-group leader can still have live worker threads.
+        if (i == 20) singleThread = field == "1";
+    }
+    unsigned long long start = 0;
+    if (!(rest >> start)) return false;
+    out = {pid, static_cast<pid_t>(ppid), start, state == "Z" && singleThread};
+    return true;
+}
+
 namespace {
 
-struct ProcStat {
-    pid_t pid = 0;
-    pid_t ppid = 0;
-    unsigned long long startTime = 0;
-};
+using detail::ProcStat;
 
 bool readProcStat(pid_t pid, ProcStat& out) {
     std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
     std::string line;
-    if (!std::getline(in, line)) return false;
-    const size_t close = line.rfind(')');
-    if (close == std::string::npos) return false;
-    std::istringstream rest(line.substr(close + 1));
-    std::string field;
-    long ppid = 0;
-    rest >> field >> ppid;  // state, ppid
-    for (int i = 0; i < 17 && (rest >> field); ++i) {}
-    unsigned long long start = 0;
-    if (!(rest >> start)) return false;
-    out = {pid, static_cast<pid_t>(ppid), start};
-    return true;
+    return std::getline(in, line) && detail::parseProcStat(pid, line, out);
 }
 
 }  // namespace
@@ -2006,6 +2190,163 @@ void killProcessTree(pid_t root) {
     killProcesses(seen);
     ::kill(-root, SIGKILL);  // the whole group; all there is where /proc is missing
     ::kill(root, SIGKILL);
+}
+
+namespace {
+
+// Whether `pid` has a display library loaded, or can't be looked into.
+bool mayShowAWindow(pid_t pid) {
+    std::ifstream maps("/proc/" + std::to_string(pid) + "/maps");
+    std::string line;
+    if (!std::getline(maps, line)) return true;
+    do {
+        for (const char* library : {"/libX11", "/libxcb.", "/libwayland-client"}) {
+            if (line.find(library) != std::string::npos) return true;
+        }
+    } while (std::getline(maps, line));
+    return false;
+}
+
+// SIGKILLs every process in this one's group, except those that may show a window.
+void endOwnGroup() {
+#ifdef __linux__
+    std::set<pid_t> seen{::getpid()};
+    for (bool more = true; more;) {
+        more = false;
+        DIR* dir = ::opendir("/proc");
+        if (!dir) return;
+        while (const dirent* entry = ::readdir(dir)) {
+            const pid_t pid = static_cast<pid_t>(std::strtol(entry->d_name, nullptr, 10));
+            if (pid <= 0 || ::getpgid(pid) != ::getpgrp() || !seen.insert(pid).second) continue;
+            more = true;
+            if (!mayShowAWindow(pid)) ::kill(pid, SIGKILL);
+        }
+        ::closedir(dir);
+    }
+#else
+    ::kill(0, SIGKILL);  // an app started with `open` is launchd's child, so not in the group
+#endif
+}
+
+}  // namespace
+
+void BackgroundPrograms::reap() {
+    kept_.erase(std::remove_if(kept_.begin(), kept_.end(), [](const Kept& k) {
+        const pid_t done = ::waitpid(k.watcher, nullptr, WNOHANG);
+        if (done != k.watcher && !(done < 0 && errno == ECHILD)) return false;
+        if (k.hold >= 0) ::close(k.hold);
+        return true;
+    }), kept_.end());
+}
+
+void BackgroundPrograms::look(std::unique_lock<std::mutex>& session) {
+    reap();
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    if (kept_.empty() || now < nextReview_) return;
+    nextReview_ = now + std::chrono::seconds(1);
+    struct Candidate {
+        pid_t watcher;
+        bool alone = false;
+    };
+    std::map<pid_t, Candidate> groups;
+    for (const Kept& k : kept_) {
+        if (k.hold >= 0) groups.emplace(k.group, Candidate{k.watcher});
+    }
+    if (groups.empty()) return;
+
+    // One bounded check for the whole turn, outside the session lock. An incomplete
+    // scan cannot prove a group is empty. A later turn can check again.
+    session.unlock();
+    const auto deadline = Clock::now() + std::chrono::milliseconds(10);
+#ifdef __linux__
+    DIR* dir = ::opendir("/proc");
+    if (!dir) return;
+    bool complete = false;
+    while (!groups.empty() && Clock::now() < deadline) {
+        errno = 0;
+        const dirent* entry = ::readdir(dir);
+        if (!entry) {
+            complete = errno == 0;
+            break;
+        }
+        const pid_t pid = static_cast<pid_t>(std::strtol(entry->d_name, nullptr, 10));
+        if (pid <= 0) continue;
+        const pid_t group = ::getpgid(pid);
+        if (group < 0 && errno != ESRCH) break;
+        const auto it = groups.find(group);
+        if (it == groups.end()) continue;
+        if (it->second.watcher == pid) {
+            it->second.alone = true;
+        } else {
+            // A container's init may never reap a finished program. Keep watching
+            // a live group member or one whose state cannot be read.
+            ProcStat member;
+            if (!readProcStat(pid, member) || !member.zombie) groups.erase(it);
+        }
+    }
+    ::closedir(dir);
+    if (!complete) return;
+#elif defined(__APPLE__)
+    for (auto& [group, candidate] : groups) {
+        if (Clock::now() >= deadline) break;
+        int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group};
+        struct kinfo_proc members[2]{};
+        size_t size = sizeof(members);
+        candidate.alone = ::sysctl(mib, 4, members, &size, nullptr, 0) == 0 &&
+                          size == sizeof(members[0]) && members[0].kp_proc.p_pid == candidate.watcher;
+    }
+#endif
+    if (!session.try_lock()) return;
+    for (Kept& k : kept_) {
+        const auto it = groups.find(k.group);
+        if (k.hold < 0 || it == groups.end() || !it->second.alone || it->second.watcher != k.watcher) continue;
+        // This is the only byte ever sent down the empty pipe. The watcher exits
+        // without signalling anything, even if the process list has since changed.
+        if (writeAllNoSigpipe(k.hold, "x", 1)) {
+            ::close(k.hold);
+            k.hold = -1;
+        }
+    }
+}
+
+void BackgroundPrograms::keep(pid_t group) {
+    reap();
+    int hold[2];
+    if (::kill(-group, 0) != 0 || ::pipe(hold) != 0) return;
+    for (int fd : hold) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    long maxFd = ::sysconf(_SC_OPEN_MAX);
+    if (maxFd < 0 || maxFd > 65536) maxFd = 65536;
+    // The watcher outlives this process, so the group ends even when this one is killed. It allocates after
+    // fork(), which glibc and macOS (all we ship for) allow with other threads running.
+    const pid_t watcher = ::fork();
+    if (watcher == 0) {
+        for (int sig : {SIGTERM, SIGINT, SIGHUP, SIGPIPE}) ::signal(sig, SIG_IGN);
+        for (int fd = 0; fd < maxFd; ++fd) {
+            if (fd != hold[0]) ::close(fd);
+        }
+        if (::setpgid(0, group) != 0) ::_exit(0);  // the group is already gone
+        char byte;
+        ssize_t n;
+        do {
+            n = ::read(hold[0], &byte, 1);
+        } while (n < 0 && errno == EINTR);
+        if (n == 0) endOwnGroup();
+        ::_exit(0);
+    }
+    ::close(hold[0]);
+    if (watcher < 0) ::close(hold[1]);
+    else kept_.push_back({watcher, group, hold[1]});
+}
+
+BackgroundPrograms::~BackgroundPrograms() {
+    // Notify every group before waiting for any one watcher.
+    for (const Kept& k : kept_) {
+        if (k.hold >= 0) ::close(k.hold);
+    }
+    for (const Kept& k : kept_) {
+        while (::waitpid(k.watcher, nullptr, 0) < 0 && errno == EINTR) {}
+    }
 }
 
 bool writeAllNoSigpipe(int fd, const char* data, size_t size) {

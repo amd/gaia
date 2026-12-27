@@ -625,12 +625,8 @@ struct StdioTransport::Impl {
         // Wide: the command line and a resolved path (npm under C:\Users\Jürgen) are UTF-8, not the code page.
         std::wstring wideCmd = detail::widen(mutableCmd);
         // Killing the server must also end what it started, as process.cpp does for commands.
-        job = CreateJobObjectW(nullptr, nullptr);
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
-        ZeroMemory(&limits, sizeof(limits));
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        BOOL ok = job != nullptr &&
-                  SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        job = killOnCloseJob();
+        BOOL ok = job != nullptr;
         if (ok) {
             // Suspended so it joins the job before it can start anything.
             ok = CreateProcessW(

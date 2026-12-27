@@ -3553,6 +3553,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    (options_.shell ? *options_.shell : BashTools::defaultSession()).reviewBackgroundPrograms();
     if (code_ && isCancelled()) code_->cancelBackground();
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
@@ -4022,6 +4023,10 @@ std::tm GaiaAgent::turnLocalTime() const {
     return local;
 }
 
+const char* const kBackgroundEndedNote =
+    "The shell that ran this chat's earlier commands has ended. Any server or other windowless program they left "
+    "running in the background ended with it, so don't say one is still running.";
+
 // Worded and matched as the Python harness does (gaiapy/agent.py); advice_requests.json pins the two.
 const char* const kAdviceNote =
     "The user is asking for advice. Unless they want short answers, give a full, considered answer, not a "
@@ -4126,6 +4131,19 @@ std::string GaiaAgent::capabilityNote() const {
                           : " Do not offer price tracking in this chat.");
 }
 
+bool GaiaAgent::backgroundProgramsEnded() const {
+    if (!(options_.shell ? *options_.shell : BashTools::defaultSession()).endsBackgroundProgramsUnused()) return false;
+    const auto past = history();
+    for (auto m = past.rbegin(); m != past.rend(); ++m) {
+        // The note is saved with the turn it was given in.
+        if (m->role == MessageRole::USER && m->content.find(kBackgroundEndedNote) != std::string::npos) return false;
+        for (const auto& call : m->toolCalls) {
+            if (isShellTool(call.name)) return true;
+        }
+    }
+    return false;
+}
+
 std::string GaiaAgent::turnContext() const {
     // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();
@@ -4145,6 +4163,7 @@ std::string GaiaAgent::turnContext() const {
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
     if (!documents.empty()) context += "\n" + documents;
+    if (backgroundProgramsEnded()) context += std::string("\n") + kBackgroundEndedNote;
     if (fastMode()) return context;
     context += skillMatchNote_;
     context += capabilityNote();
