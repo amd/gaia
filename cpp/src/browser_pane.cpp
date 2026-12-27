@@ -275,6 +275,10 @@ constexpr const char* kSnapshotJs = R"JS(
   // What scrolled: the page, or the largest box in it, as SCROLL_JS in input.cjs picks it.
   const scroller = () => {
     if (window.scrollY > 0) return document.body;
+    // The page scrolls before any box in it, so a scrolled box is only a sidebar.
+    const root = document.documentElement;
+    const locked = [root, document.body].some((el) => /hidden|clip/.test(window.getComputedStyle(el).overflowY));
+    if (!locked && root.scrollHeight > window.innerHeight + 1) return null;
     let box = null;
     for (const el of document.querySelectorAll('*')) {
       if (el.scrollHeight <= el.clientHeight || el.clientHeight <= window.innerHeight / 2) continue;
@@ -292,8 +296,10 @@ constexpr const char* kSnapshotJs = R"JS(
       const r = range.getBoundingClientRect();
       return r.height > 0 && r.bottom <= 0;
     };
-    const below = { text: '', max: maxTextChars, last: null };
-    const pinned = { text: '', max: 1000, last: null };
+    const maxPinnedChars = 1000;
+    // Room for the spaces at both ends, which are trimmed.
+    const below = { text: '', max: maxTextChars + 2, last: null };
+    const pinned = { text: '', max: maxPinnedChars + 2, last: null };
     const add = (into, node) => {
       if (into.text.length > into.max || !node.data.trim()) return;
       range.selectNodeContents(node);
@@ -311,7 +317,7 @@ constexpr const char* kSnapshotJs = R"JS(
       }
       const last = into.last;
       const joined = last && Math.abs(last.top - r.top) < last.height && Math.abs(r.left - last.right) < 1;
-      into.text += (joined ? '' : ' ') + node.data.slice(from, from + 2 * maxTextChars);
+      into.text = (into.text + (joined ? '' : ' ') + node.data.slice(from)).replace(/\s+/g, ' ');
       into.last = r;
     };
     const walk = (node, into) => {
@@ -331,7 +337,9 @@ constexpr const char* kSnapshotJs = R"JS(
     const text = squash(below.text);
     page.text = text.slice(0, maxTextChars);
     page.text_truncated = text.length > maxTextChars;
-    page.pinned_text = squash(pinned.text).slice(0, pinned.max);
+    const pinnedText = squash(pinned.text);
+    page.pinned_text = pinnedText.slice(0, maxPinnedChars);
+    page.pinned_truncated = pinnedText.length > maxPinnedChars;
   }
   return page;
 }
@@ -1345,6 +1353,7 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
         if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
         if (const std::string pinned = merged.value("pinned_text", ""); !pinned.empty()) {
             body << "\n\nText that stays on screen:\n" << pinned;
+            if (merged.value("pinned_truncated", false)) body << "\n(text truncated)";
         }
     } else if (!text.empty()) {
         body << "Page text:\n" << text;
