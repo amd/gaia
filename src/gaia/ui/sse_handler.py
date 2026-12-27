@@ -81,7 +81,7 @@ from gaia.ui.event_narration import (
     unasked_notice,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
-from gaia.ui.run_activity import AUTO_CHECKED_PHASE
+from gaia.ui.run_activity import AUTO_CHECK_PHASE, AUTO_CHECKED_PHASE
 from gaia.ui.sidecar.native_tools import changes_label
 from gaia.ui.turn_summary import TurnLedger, search_hits
 from gaia.upload_names import display_file_name, upload_original_name
@@ -3216,7 +3216,7 @@ class SSEOutputHandler(OutputHandler):
         def on_check() -> None:
             nonlocal checking
             checking = True
-            self.report_phase("auto_check", "Checking whether this needs your OK…")
+            self.report_phase(AUTO_CHECK_PHASE, "Checking whether this needs your OK…")
 
         try:
             verdict = reviewer.review(

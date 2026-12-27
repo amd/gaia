@@ -20,6 +20,7 @@ from gaia.ui.event_narration import derive_narration, step_reason
 # A row has room for a few words; the rest never leaves the server.
 _MAX_TEXT = 200
 
+AUTO_CHECK_PHASE = "auto_check"
 # Ends Auto's "Checking whether this needs your OK…": the step under way is the call again.
 AUTO_CHECKED_PHASE = "auto_checked"
 

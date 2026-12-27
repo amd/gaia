@@ -91,6 +91,25 @@ describe('a call Auto checks before it runs', () => {
         expect(line([call, check, decided])).toBe('Checking folder sizes');
         expect(stepsFromEvents([call, check, decided], t)).toHaveLength(1);
     });
+
+    it('keeps the Auto notice in the timeline while the live line names each running call', () => {
+        const notice = event({ type: 'status', status: 'warning', message: "Auto mode is on, so GAIA didn't ask first. Checking folder sizes" });
+        const events: StreamEvent[] = [];
+        for (let n = 1; n <= 2; n++) {
+            events.push(call, check);
+            expect(line(events)).toBe(check.message);
+            events.push(decided, notice);
+            expect(line(events)).toBe(call.narration);
+            const steps = stepsFromEvents(events, t);
+            expect(steps).toHaveLength(2 * n);
+            expect(steps.at(-2)).toMatchObject({ type: 'tool', active: true });
+            expect(steps.at(-1)).toMatchObject({ type: 'status', label: notice.message, success: false });
+            events.push(event({ type: 'tool_result', success: true, summary: 'Done' }));
+            expect(line(events)).toBeNull();
+        }
+        const warning = event({ type: 'status', status: 'warning', message: 'No folders found' });
+        expect(line([warning])).toBe(warning.message);
+    });
 });
 
 describe('the steps filter', () => {

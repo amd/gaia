@@ -30,6 +30,9 @@ export function liveStatusLine(
             const step = agentEventToStep(event, { current: 0 }, t);
             return step ? step.narration || step.label : null;
         }
+        // Auto records a warning immediately after deciding to run a call.
+        // Keep it in the timeline while the live line names the running tool.
+        if (event.type === 'status' && event.status === 'warning' && !event.phase && events[i - 1]?.phase === AUTO_CHECKED_PHASE) continue;
         if (event.phase === AUTO_CHECKED_PHASE) autoDecided = true;
         if (autoDecided && isAutoCheck(event)) continue;
         if (event.type !== 'status' || state.answering || isProgressTick(event) || event.message?.startsWith('Agent: ')) continue;
