@@ -949,11 +949,18 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
     if (reply.contains("blockedUrl")) next += " To open it, call browser_open with the address in blocked_url, which asks the user first.";
     if (reply.contains("dialog") && reply["dialog"].is_object()) {
         const json& box = reply["dialog"];
-        if (box.value("type", "") == "beforeunload" && stayOnUnsavedPage()) {
-            json out = takeSnapshot("Observing page...");
+        if (box.value("type", "") == "beforeunload") {
+            json out = {{"status", "ok"}, {"page_read", false}};
+            next += " The page has changes that aren't saved, so GAIA stayed on it. To go to another address, call "
+                    "browser_open, which opens it in a new tab and keeps this page.";
+            try {
+                stayOnUnsavedPage();
+                out = takeSnapshot("Observing page...");
+            } catch (const std::exception& e) {
+                next += std::string(" GAIA could not read the page afterwards: ") + e.what();
+            }
             out["acted"] = true;
-            out["message"] = did + " The page has changes that aren't saved, so GAIA stayed on it. To go to another "
-                                   "address, call browser_open, which opens it in a new tab and keeps this page.";
+            out["message"] = did + next;
             return out;
         }
         const std::string words = box.value("message", "");

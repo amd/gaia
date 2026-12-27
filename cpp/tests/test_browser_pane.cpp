@@ -3926,6 +3926,20 @@ TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndO
     EXPECT_EQ(rig.acts, 5);
 }
 
+TEST(BrowserPaneActOnceTest, AClickAnUnsavedPageHeldUpIsStillReportedAsDone) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.actReply = {{"dialog", {{"type", "beforeunload"}, {"openedBy", "agent"}, {"message", "Leave?"}}},
+                    {"after", gaia::json::array({"It opened a new tab (tab-9)."})}};
+    rig.readError = {"timeout", "Busy"};
+    const auto res = rig.run("browser_click", {{"ref", "g1e3"}});
+    EXPECT_EQ(res.value("status", ""), "ok") << res;
+    EXPECT_TRUE(res.value("acted", false));
+    for (const char* says : {"The click was done", "aren't saved", "tab-9"}) {
+        EXPECT_NE(res.value("message", "").find(says), std::string::npos) << res;
+    }
+}
+
 TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {
     RefusalRig rig;
     rig.button = "Place order";
