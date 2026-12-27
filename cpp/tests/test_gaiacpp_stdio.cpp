@@ -767,6 +767,9 @@ TEST_F(GaiacppStdio, ApiRequestRejectsInvalidSamplingBeforeCallingTheModel) {
 }
 
 TEST_F(GaiacppStdio, ToolCatalogAppliesModelLimitsEvenBeforeTheFirstQuestion) {
+    // Mail is registered only when the launcher supplies a helper. Listing never starts it.
+    testsupport::EnvGuard helper("GAIA_MAIL_PYTHON");
+    helper.set((work_ / "unused-interpreter").u8string());
     Start s;
     s.model = "Gemma-4-E4B-it-GGUF";
     s.webTools = true;

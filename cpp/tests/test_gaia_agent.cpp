@@ -7959,12 +7959,12 @@ TEST(GaiaAgentTest, ProjectContextFollowsTheModelAndTheTrustedRepository) {
     auto cfg = cfgFor(mock);
     cfg.modelId = "Qwen3-8B-GGUF";
     GaiaAgent agent(cfg, options);
-    auto ask = [&](const std::string& model, bool present) {
+    auto ask = [&](const std::string& model, bool present, bool learning) {
         SCOPED_TRACE(model);
         agent.setModel(model);
         agent.processQuery("Hello.");
-        EXPECT_EQ(agent.learningAllowed(), !present);
-        EXPECT_EQ(agent.tools().isEnabled("remember_skill_lesson"), !present);
+        EXPECT_EQ(agent.learningAllowed(), learning);
+        EXPECT_EQ(agent.tools().isEnabled("remember_skill_lesson"), learning);
         const auto body = json::parse(mock.receivedBodies().back());
         const std::string prompt = body["messages"][0]["content"];
         for (const auto* text : {"==== PROJECT INSTRUCTIONS ====", "First custom instruction.",
@@ -7973,13 +7973,14 @@ TEST(GaiaAgentTest, ProjectContextFollowsTheModelAndTheTrustedRepository) {
         }
         EXPECT_EQ(prompt.find("Private project skill body."), std::string::npos);
     };
-    ask("user.Claude-3.7-Sonnet-Reasoning-Gemma3-12B-GGUF", false);
-    ask("amd.Claude-Opus-5", true);
-    ask("Gemma-4-E4B-it-GGUF", false);
-    ask("us.anthropic.claude-sonnet-4", true);
-    ask("anthropic/claude-sonnet-4", true);
+    ask("user.Claude-3.7-Sonnet-Reasoning-Gemma3-12B-GGUF", false, true);
+    ask("amd.Claude-Opus-5", true, false);
+    // A compact model cannot save lessons even without project instructions.
+    ask("Gemma-4-E4B-it-GGUF", false, false);
+    ask("us.anthropic.claude-sonnet-4", true, false);
+    ask("anthropic/claude-sonnet-4", true, false);
     std::ofstream(store) << json{{project.u8string(), {{"decision", "declined"}}}}.dump();
-    ask("anthropic/claude-sonnet-4", false);
+    ask("anthropic/claude-sonnet-4", false, true);
 }
 
 TEST(GaiaAgentTest, ProjectContextRegistersProjectSkillToolsBeforeLaunchFilters) {
@@ -8311,13 +8312,27 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
 }
 
 TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
+    testsupport::EnvGuard mailHelper("GAIA_MAIL_PYTHON");
+    mailHelper.clear();  // Only the stub below should register search_email.
     Workdir w;
     bench::MockLlmServer mock;
     GaiaAgent::Options o = optionsFor(w);
     o.webTools = true;
     AgentConfig c = cfgFor(mock);
+    c.modelId = "Qwen3-8B-GGUF";  // Gemma would disable the mail read.
     c.nativeToolCalls = NativeToolCalls::Always;
     GaiaAgent agent(c, o);
+    // Keep the real search parameters and policy, but never go online if the gate regresses.
+    auto& registry = agent.toolRegistry();
+    const auto* search = registry.findTool("web_search");
+    ASSERT_NE(search, nullptr);
+    ToolInfo offline = *search;
+    offline.callback = [](const json&) {
+        ADD_FAILURE() << "A denied web search must never run.";
+        return json{{"status", "error"}, {"error", "Unexpected search"}};
+    };
+    ASSERT_TRUE(registry.removeTool("web_search"));
+    registry.registerTool(std::move(offline));
     // A private-source tool (search_email is labelled "your mail" in
     // egress::privateSource) held back from the sent list, so the model can
     // only reach it through call_tool.
@@ -8373,11 +8388,14 @@ struct BatchRun {
 
 // One turn that reads mail, then sends `steps` as one browser_batch call.
 BatchRun runBatchAfterMail(const json& steps, bool fullAccess, const std::string& request = "Tidy up the festival notes") {
+    testsupport::EnvGuard mailHelper("GAIA_MAIL_PYTHON");
+    mailHelper.clear();
     Workdir w;
     bench::MockLlmServer mock;
     GaiaAgent::Options o = optionsFor(w);
     o.fullAccess = fullAccess;
     AgentConfig c = cfgFor(mock);
+    c.modelId = "Qwen3-8B-GGUF";  // Mail must be available in either permission mode.
     c.nativeToolCalls = NativeToolCalls::Always;
     GaiaAgent agent(c, o);
     BatchRun run;
@@ -8626,8 +8644,8 @@ TEST(GaiaAgentTest, ASmallModelIsToldWhichPartsItIsntOfferedAndGetsThemBackOnALa
     EXPECT_FALSE(has(onGemma.tools, "generate_image"));
     EXPECT_NE(onGemma.prompt.find("no helper agents on this model"), std::string::npos);
     EXPECT_FALSE(has(onGemma.tools, "delegate_task"));
-    EXPECT_NE(onGemma.prompt.find("Gemma-4-E4B-it-GGUF, isn't offered creating pictures: that needs a "
-                                "larger model"),
+    EXPECT_NE(onGemma.prompt.find("Gemma-4-E4B-it-GGUF, isn't offered creating pictures, reading email: "
+                                  "that needs a larger model"),
               std::string::npos)
         << onGemma.prompt;
     EXPECT_EQ(onGemma.prompt.find("## Image generation"), std::string::npos);

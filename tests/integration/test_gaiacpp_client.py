@@ -3225,6 +3225,7 @@ def test_tool_catalog_tracks_model_limits_before_each_turn(pc):
         (True, ["--no-memory"], False, True, False),
         (True, [], True, True, False),
         (True, ["--no-web"], False, False, False),
+        (True, ["--no-email"], False, False, True),
         (True, ["--disallowed-tools", "list_inbox"], False, False, True),
     ],
 )
@@ -3256,12 +3257,10 @@ def test_native_capability_summary_uses_this_chats_access(
         [
             common["binary"],
             "--model",
-            MODEL,
+            FULL_MODEL,  # Test access controls with a model that offers mail.
             "--base-url",
             env["LEMONADE_BASE_URL"],
             "--show-prompts",
-            # Small models are not offered mail by default.
-            "--all-features",
             *flags,
             "-p",
             "Hi, what can you do?",
@@ -3327,9 +3326,9 @@ def test_native_mail_reads_an_enabled_mailbox_without_a_second_prompt(
         turn = agent.ask("inspect the test inbox", timeout=120)
     assert not asked
     assert "Tulip Shipment" in turn.answer, turn.answer
-    common["args"].append("--no-web")
-    with Session(**common) as agent:
-        assert "list_inbox" not in agent.get_tools_info()
+    for switch in ("--no-web", "--no-email"):
+        with Session(**dict(common, args=[*common["args"], switch])) as agent:
+            assert "list_inbox" not in agent.get_tools_info()
 
 
 @pytest.mark.parametrize("decision", ["deny", "allow"])
