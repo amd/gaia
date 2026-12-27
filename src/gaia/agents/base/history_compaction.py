@@ -256,7 +256,7 @@ def with_summary(
         if isinstance(content, str):
             framed: Any = block + content
         else:
-            framed = [{"type": "text", "text": block.rstrip("\n")}, *content]
+            framed = [{"type": "text", "text": block}, *content]
         copy = list(turn)
         copy[index] = {**turn[index], "content": framed}
         return [*turns[:at], copy, *turns[at + 1 :]]
@@ -969,6 +969,56 @@ def _keep_from(turns: List[List[Dict[str, Any]]], start: int, goal: float) -> in
     return keep
 
 
+def _resize_source(turn: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep removable document results out of persistent resize summaries.
+
+    Native replay can revoke a read when a file leaves the chat. Once a
+    passage has become free-form notes, it cannot be removed individually.
+    Preserve the actual conversation, including the user's questions and
+    GAIA's replies, and leave the original transcript and its hashes alone.
+    """
+    from gaia.agents.base.history import _RECORDED_RESULT_PREFIX, DOCUMENT_TOOLS
+
+    protected = DOCUMENT_TOOLS | {"read_tool_output"}
+    reads = {
+        call["id"]
+        for msg in turn
+        for call in msg.get("tool_calls") or []
+        if call.get("id") and (call.get("function") or {}).get("name") in protected
+    }
+    source = []
+    for msg in turn:
+        if msg.get("role") == "tool" and (
+            msg.get("name") in protected or msg.get("tool_call_id") in reads
+        ):
+            continue
+        text = msg.get("content")
+        if msg.get("role") == "user" and isinstance(text, str):
+            if any(
+                text.startswith(prefix)
+                and text[len(prefix) :].partition("]")[0] in protected
+                for prefix in (_RECORDED_RESULT_PREFIX, "[Result from ")
+            ):
+                continue
+        source.append(msg)
+    return source
+
+
+def _resize_keys(turns: List[List[Dict[str, Any]]]) -> List[str]:
+    """A legacy fold may quote removable results, even after a detach.
+
+    Version only prefixes covering such results. A fresh, filtered resize
+    hashes all the original bytes, including omitted values. An edit still
+    invalidates the fold, and refitting retains the versioned key.
+    """
+    keys = chain_keys(turns)
+    for i, turn in enumerate(turns):
+        if len(_resize_source(turn)) != len(turn):
+            keys[i:] = ["resize-v1:" + key for key in keys[i:]]
+            break
+    return keys
+
+
 def _fold(
     agent: Any,
     turns: List[List[Dict[str, Any]]],
@@ -977,6 +1027,8 @@ def _fold(
     budget: int,
     store: SummaryStore,
     cancel: Optional[threading.Event] = None,
+    *,
+    resizing: bool = False,
 ) -> Optional[SummaryRecord]:
     """Fold the turns past *record* that leave the view over half the budget."""
     cap = summary_cap(budget)
@@ -985,7 +1037,8 @@ def _fold(
     if keep <= start:
         return None
     folded = turns[start:keep]
-    requests, notes = _summarize(agent, record, folded, cap, cancel)
+    source = [_resize_source(t) for t in folded] if resizing else folded
+    requests, notes = _summarize(agent, record, source, cap, cancel)
     model = getattr(getattr(agent, "chat", None), "effective_model", None) or ""
     new = SummaryRecord(
         boundary=keep,
@@ -1219,16 +1272,27 @@ def summary_cost(record: SummaryRecord) -> int:
     return _block_cost(record)
 
 
-def replayed_cost(scope: str, turns: List[List[Dict[str, Any]]]) -> int:
-    """Tokens of history the next turn replays; a stored summary counts for what it covers.
+def saved_resize_summary(
+    scope: str,
+    turns: List[List[Dict[str, Any]]],
+    *,
+    native: bool = True,
+) -> Optional[SummaryRecord]:
+    """Read a matching summary without folding or starting a model."""
+    if not turns or not compaction_enabled():
+        return None
+    records = SummaryStore(scope).records()
+    if not records:
+        return None
+    return matching(records, _resize_keys(turns) if native else chain_keys(turns))
 
-    *turns* is the chat's whole transcript. With summaries off, every turn counts.
-    """
+
+def replayed_cost(
+    scope: str, turns: List[List[Dict[str, Any]]], *, native: bool = False
+) -> int:
+    """Cost of the original transcript after any matching saved prefix."""
     turns = [strip_summary(t) for t in turns]
-    if not compaction_enabled():
-        return _cost(turns)
-    record = matching(SummaryStore(scope).records(), chain_keys(turns))
-    return _view_cost(turns, record)
+    return _view_cost(turns, saved_resize_summary(scope, turns, native=native))
 
 
 @dataclass(frozen=True)
@@ -1247,6 +1311,8 @@ def compact_now(
     turns: List[List[Dict[str, Any]]],
     budget: int,
     cancel: Optional[threading.Event] = None,
+    *,
+    native: bool = False,
 ) -> Compacted:
     """Fold *agent*'s chat now so its history fits *budget*, as its next turn would.
 
@@ -1270,14 +1336,16 @@ def compact_now(
     turns = [strip_summary(t) for t in turns]
     with _holding(scope, cancel):
         store = SummaryStore(scope)
-        chain = chain_keys(turns)
+        chain = _resize_keys(turns) if native else chain_keys(turns)
         record = matching(store.records(), chain)
         if record is not None and _block_cost(record) > budget // 4:
             record = _refit(record, budget, store)
         before = _view_cost(turns, record)
         folded = 0
         if before > budget * FOLD_FRACTION:
-            new = _fold(agent, turns, chain, record, budget, store, cancel)
+            new = _fold(
+                agent, turns, chain, record, budget, store, cancel, resizing=native
+            )
             if new is not None:
                 folded = new.boundary - (record.boundary if record else 0)
                 record = new

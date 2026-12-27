@@ -3,12 +3,15 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/approval_text.h>
 #include <gaia/media_tools.h>
 #include <gaia/tool_registry.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <thread>
 
@@ -21,21 +24,59 @@ namespace fs = std::filesystem;
 
 namespace {
 
+std::string meshFixture() {
+    // A GLB 2.0 header followed by one aligned JSON chunk.
+    std::string body = R"({"asset":{"version":"2.0"}})";
+    while (body.size() % 4) body.push_back(' ');
+    const auto word = [](size_t v) { return std::string(1, static_cast<char>(v)) + std::string(3, '\0'); };
+    return "glTF" + word(2) + word(20 + body.size()) + word(body.size()) + "JSON" + body;
+}
+
 struct MediaServer {
     httplib::Server srv;
     std::thread t;
     int port = 0;
-    std::string lastModel, lastFileName, lastFileType, lastAuth;
+    std::string lastModel, lastFileName, lastFileType, lastAuth, lastFormat;
     size_t lastFileSize = 0;
-    MediaServer() {
-        srv.Post("/api/v1/audio/transcriptions", [this](const httplib::Request& req, httplib::Response& res) {
+    std::atomic<int> meshPosts{0};
+    std::atomic<bool> releaseMesh{false};
+    MediaServer(std::string catalog = "", std::string response = R"({"text":"hello from the meeting"})",
+                std::string mesh = "") {
+        srv.Get("/api/v1/models", [catalog](const httplib::Request&, httplib::Response& res) {
+            res.set_content(catalog, "application/json");
+        });
+        srv.Post("/api/v1/audio/transcriptions", [this, response](const httplib::Request& req, httplib::Response& res) {
             lastAuth = req.get_header_value("Authorization");
             lastModel = req.form.get_field("model");
+            lastFormat = req.form.get_field("response_format");
             const auto f = req.form.get_file("file");
             lastFileName = f.filename;
             lastFileType = f.content_type;
             lastFileSize = f.content.size();
-            res.set_content(R"({"text":"hello from the meeting"})", "application/json");
+            res.set_content(response, "application/json");
+        });
+        srv.Post("/api/v1/3d/generations", [this, mesh](const httplib::Request& req, httplib::Response& res) {
+            ++meshPosts;
+            EXPECT_EQ(req.get_header_value("Authorization"), "Bearer test-key");
+            const auto request = json::parse(req.body);
+            EXPECT_EQ(request["model"], "TRELLIS-3D");
+            EXPECT_EQ(request["resolution"], 512);
+            EXPECT_EQ(request["bg_removal"], "threshold");
+            EXPECT_EQ(request["seed"], 42);
+            EXPECT_EQ(request["image"], "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a8kAAAAASUVORK5CYII=");
+            if (mesh == "interrupted") {
+                EXPECT_TRUE(testsupport::waitUntil([this] { return releaseMesh.load(); }, "mesh cancellation"));
+            }
+            if (mesh == "unauthorized") {
+                res.status = 401;
+                res.set_content("reflected test-key", "text/plain");
+                return;
+            }
+            auto reply = meshFixture();
+            if (mesh == "truncated") reply.pop_back();
+            if (mesh == "corrupt") reply[20] = 'x';
+            if (mesh == "old") reply[reply.find("2.0")] = '1';
+            res.set_content(reply, "model/gltf-binary");
         });
         srv.Post("/api/v1/images/generations", [this](const httplib::Request& req, httplib::Response& res) {
             lastModel = json::parse(req.body).value("model", "");
@@ -73,6 +114,513 @@ TEST(MediaToolsTest, RegisteredOnlyWhenConfigured) {
     MediaTools::registerAll(reg, MediaToolsOptions{});
     EXPECT_FALSE(reg.hasTool("transcribe_audio"));
     EXPECT_FALSE(reg.hasTool("generate_image"));
+    EXPECT_FALSE(reg.hasTool("get_generation_history"));
+    EXPECT_FALSE(reg.hasTool("generate_music"));
+    EXPECT_FALSE(reg.hasTool("text_to_speech"));
+    EXPECT_FALSE(reg.hasTool("generate_sound_effect"));
+    EXPECT_FALSE(reg.hasTool("list_audio_generation_models"));
+}
+
+TEST(MediaToolsTest, OnlyApprovedInstalledLocalMeshModelsReceiveTheImage) {
+    testsupport::ScopedHome home;
+    const auto source = home.path() / "sample.png";
+    const auto out = home.path() / "models";
+    const auto png = MediaTools::base64Decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a8kAAAAASUVORK5CYII=");
+    std::ofstream(source, std::ios::binary) << png;
+    const auto args = json{{"image_path", "~/sample.png"}};
+    for (const std::string mode : {"off", "no-images", "deny", "blocked", "missing", "unknown", "remote", "hosted",
+                                   "wrong-type", "provider", "ambiguous", "cancelled", "cancel-on-acquire", "unauthorized",
+                                   "truncated", "corrupt", "old", "interrupted", "local"}) {
+        SCOPED_TRACE(mode);
+        const json entry = {{"id", mode == "unknown" ? "other" : "TRELLIS-3D"}, {"downloaded", mode != "missing"},
+                            {"labels", mode == "wrong-type" ? json::array({"chat"}) : json::array({"3d"})},
+                            {"recipe", mode == "hosted" ? "cloud" : mode == "wrong-type" ? "llamacpp" : "trellis"}};
+        auto catalog = json::array({entry});
+        if (mode == "provider") catalog[0]["cloud_provider"] = "hosted";
+        if (mode == "ambiguous") {
+            catalog.push_back({{"id", "TRELLIS-3D"}, {"downloaded", true}, {"recipe", "cloud"}, {"labels", {"3d"}}});
+        }
+        MediaServer server(json{{"data", catalog}}.dump(), "{}", mode);
+        ToolRegistry tools;
+        MediaToolsOptions o;
+        o.enable3dTools = mode != "off";
+        o.enableImageTools = mode != "no-images";
+        o.chatEndpoint = [&] {
+            return MediaEndpoint{mode == "remote" ? "https://example.invalid" : server.url(), "test-key"};
+        };
+        o.imageOutputDir = [&] { return out.u8string(); };
+        o.checkDocument = [&](const std::string& file) -> std::string {
+            EXPECT_EQ(fs::u8path(file), source);
+            return mode == "blocked" ? "not granted" : "";
+        };
+        auto slot = std::make_shared<int>(0);
+        bool cancelled = false;
+        o.cancelled = [&] {
+            if (cancelled) return true;
+            if (mode != "interrupted" || !server.meshPosts.load()) return false;
+            EXPECT_GT(slot.use_count(), 1);
+            return true;
+        };
+        o.holdModel = [&](const std::string& id) -> std::shared_ptr<void> {
+            EXPECT_EQ(id, "TRELLIS-3D");
+            cancelled = mode == "cancel-on-acquire";
+            return mode == "cancelled" ? nullptr : slot;
+        };
+        MediaTools::registerAll(tools, o);
+        if (mode == "off" || mode == "no-images") {
+            EXPECT_FALSE(tools.hasTool("generate_3d_model"));
+            continue;
+        }
+        int approvals = 0;
+        tools.setConfirmCallback([&](const std::string& name, const json& input) {
+            ++approvals;
+            EXPECT_EQ(name, "generate_3d_model");
+            EXPECT_EQ(input.at("image_path"), "~/sample.png");
+            return mode == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto result = tools.executeTool("generate_3d_model", args);
+        server.releaseMesh = true;
+        EXPECT_TRUE(testsupport::waitUntil([&] { return slot.use_count() == 1; }, "mesh model release"));
+        EXPECT_EQ(approvals, 1);
+        EXPECT_EQ(result.dump().find("test-key"), std::string::npos);
+        const bool sent = mode == "local" || mode == "unauthorized" || mode == "truncated" ||
+                          mode == "corrupt" || mode == "old" || mode == "interrupted";
+        EXPECT_EQ(server.meshPosts.load(), sent ? 1 : 0);
+        if (mode != "local") {
+            EXPECT_EQ(result["status"], mode == "deny" ? "denied" : "error") << result;
+            EXPECT_FALSE(fs::exists(out));
+            if (mode == "unauthorized") EXPECT_NE(result.dump().find("LEMONADE_API_KEY"), std::string::npos);
+            continue;
+        }
+        ASSERT_EQ(result["status"], "success") << result;
+        EXPECT_EQ(result["format"], "glb");
+        const auto target = fs::u8path(result.at("model_path").get<std::string>());
+        EXPECT_EQ(target.parent_path(), fs::canonical(out));
+        EXPECT_EQ(target.extension(), ".glb");
+        std::ifstream input(target, std::ios::binary);
+        const std::string saved{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        EXPECT_EQ(saved, meshFixture());
+        EXPECT_EQ(result["bytes"], saved.size());
+        // The reported path is canonical. macOS can spell its parent
+        // /private/var even when the temporary directory starts with /var.
+        size_t entries = 0;
+        for (const auto& file : fs::directory_iterator(fs::canonical(out))) {
+            EXPECT_EQ(file.path(), target);
+            ++entries;
+        }
+        EXPECT_EQ(entries, 1u);
+        for (const auto& bad : {json{{"resolution", 513}}, json{{"seed", 1.5}}, json{{"bg_removal", "anything"}}}) {
+            auto changed = args;
+            changed.update(bad);
+            EXPECT_EQ(tools.executeTool("generate_3d_model", changed)["status"], "error");
+        }
+        EXPECT_EQ(server.meshPosts.load(), 1);
+    }
+}
+
+TEST(MediaToolsTest, LocalTranscriptionChecksTheModelBeforeSendingAnyRecording) {
+    Dir d;
+    std::ofstream(d.path / "speech.wav", std::ios::binary) << "recording";
+    const std::string model = "Whisper-Large-v3-Turbo";
+    for (const std::string mode : {"remote", "hosted", "missing", "cancelled", "local"}) {
+        const json entry = {{"id", model}, {"downloaded", mode != "missing"}, {"labels", {"transcription"}},
+                            {"recipe", mode == "hosted" ? "cloud" : "whispercpp"}};
+        MediaServer server(json{{"data", json::array({entry})}}.dump());
+        ToolRegistry reg;
+        MediaToolsOptions o;
+        o.transcribeModel = model;
+        o.localTranscription = true;
+        o.chatEndpoint = [&] { return MediaEndpoint{mode == "remote" ? "https://example.invalid" : server.url(), ""}; };
+        o.holdModel = [&](const std::string& requested) -> std::shared_ptr<void> {
+            EXPECT_EQ(requested, model);
+            return mode == "cancelled" ? nullptr : std::make_shared<int>(0);
+        };
+        MediaTools::registerAll(reg, o);
+        json r = reg.executeTool("transcribe_audio", json{{"path", (d.path / "speech.wav").string()}});
+        EXPECT_EQ(r["status"], mode == "local" ? "success" : "error") << mode << r.dump();
+        EXPECT_EQ(server.lastFileSize, mode == "local" ? 9u : 0u) << mode;
+        if (mode == "remote") EXPECT_NE(r.dump().find("local Lemonade"), std::string::npos);
+    }
+}
+
+TEST(MediaToolsTest, MissingTranscriptIsNotReportedAsSuccess) {
+    MediaServer server("", "{}");
+    Dir d;
+    std::ofstream(d.path / "speech.wav", std::ios::binary) << "recording";
+    ToolRegistry reg;
+    MediaToolsOptions o;
+    o.transcribeModel = "Whisper-Base";
+    o.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    MediaTools::registerAll(reg, o);
+    auto result = reg.executeTool("transcribe_audio", json{{"path", (d.path / "speech.wav").string()}});
+    EXPECT_EQ(result["status"], "error") << result.dump();
+    EXPECT_NE(result.dump().find("text"), std::string::npos);
+}
+
+TEST(MediaToolsTest, LongRecordingsUseDecodedWindowsAndPreserveSourceTimes) {
+    MediaServer server("", R"({"segments":[{"start":0.125,"end":0.75,"text":"Speech."}]})");
+    Dir d;
+    const auto source = d.path / "long.wav";
+    std::ofstream(source, std::ios::binary).put('a');
+    fs::resize_file(source, 101u * 1024 * 1024);
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int reads = 0;
+    opts.decodeAudio = [&](const std::string& path, uint64_t size, int count, bool required) {
+        EXPECT_EQ(count, 2);
+        EXPECT_TRUE(required);
+        EXPECT_TRUE(fs::equivalent(fs::u8path(path), source));
+        EXPECT_EQ(size, fs::file_size(source));
+        MediaToolsOptions::AudioStream stream;
+        stream.read = [&] { return ++reads <= 2 ? std::string(32000, '\0') : std::string(); };
+        stream.speakerSpans = [&] {
+            EXPECT_EQ(reads, 3);
+            return json::array({{{"start", 0}, {"end", 1}, {"speaker", "A"}},
+                                {{"start", 1}, {"end", 2}, {"speaker", "B"}}});
+        };
+        return stream;
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = reg.executeTool("transcribe_media", {{"file_path", source.u8string()}, {"speakers", 2}});
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(reads, 3);
+    EXPECT_EQ(server.lastFileSize, 32044u);
+    EXPECT_EQ(server.lastFileType, "audio/wav");
+    EXPECT_EQ(server.lastFileName, "chunk.wav");
+    std::ifstream timing(d.path / "long.txt.timing.json");
+    auto recorded = json::parse(timing);
+    EXPECT_EQ(recorded["duration"], 2);
+    EXPECT_EQ(result["speaker_spans"], 2);
+    EXPECT_EQ(recorded["segments"][0]["speaker"], "A");
+    EXPECT_EQ(recorded["segments"][1]["speaker"], "B");
+    EXPECT_EQ(recorded["segments"][1]["start"], 1.125);
+    EXPECT_EQ(recorded["segments"][1]["end"], 1.75);
+}
+
+TEST(MediaToolsTest, RetryReusesValidatedSpeechUntilBothFilesArePublished) {
+    MediaServer server("", R"({"segments":[{"start":0,"end":0.5,"text":"Spoken."}]})");
+    Dir d;
+    const auto source = d.path / "meeting.mkv";
+    std::ofstream(source) << "fixture";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int part = 0, writes = 0;
+    bool stop = true, cleared = false;
+    json recovered;
+    opts.decodeAudio = [&](const std::string&, uint64_t, int, bool) {
+        part = 0;
+        MediaToolsOptions::AudioStream stream;
+        stream.read = [&] {
+            if (++part == 2 && stop) throw std::runtime_error("interrupted");
+            return part <= 2 ? std::string(32000, 'a') : std::string();
+        };
+        stream.checkpoint = [&](const std::string& method, const json& params) -> json {
+            if (method == "resume_audio") {
+                EXPECT_EQ(params.at("model"), "Whisper-Base");
+                EXPECT_EQ(params.at("language"), "es");
+                return part == 1 ? recovered : json(nullptr);
+            }
+            if (method == "save_audio") {
+                ++writes;
+                if (part == 1) recovered = params;
+            } else {
+                EXPECT_EQ(method, "clear_audio");
+                EXPECT_TRUE(fs::exists(d.path / "meeting.txt"));
+                EXPECT_TRUE(fs::exists(d.path / "meeting.txt.timing.json"));
+                cleared = true;
+            }
+            return nullptr;
+        };
+        return stream;
+    };
+    ToolRegistry registry;
+    MediaTools::registerAll(registry, opts);
+    registry.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json args = {{"file_path", source.u8string()}, {"language", "es"}};
+    EXPECT_EQ(registry.executeTool("transcribe_media", args)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "meeting.txt"));
+    EXPECT_FALSE(cleared);
+    ASSERT_EQ(writes, 1);
+    stop = false;
+    const auto result = registry.executeTool("transcribe_media", args);
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(result.at("reused_chunks"), 1);
+    EXPECT_EQ(writes, 2);
+    EXPECT_TRUE(cleared);
+    std::ifstream timing(d.path / "meeting.txt.timing.json");
+    const auto saved = json::parse(timing);
+    EXPECT_EQ(saved.at("segments").at(1).at("start"), 1);
+}
+
+TEST(MediaToolsTest, DecoderFailureAndWorkspaceRefusalDoNotPublishPartialTranscripts) {
+    MediaServer server("", R"({"segments":[{"start":0,"end":0.75,"text":"Speech."}]})");
+    Dir d;
+    const auto source = d.path / "movie.mkv";
+    std::ofstream(source) << "recording";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int reads = 0;
+    bool denied = true;
+    opts.checkDocument = [&](const std::string&) { return denied ? "outside workspace" : ""; };
+    opts.decodeAudio = [&](const std::string&, uint64_t, int, bool) {
+        MediaToolsOptions::AudioStream stream;
+        stream.read = [&] {
+            if (++reads > 1) throw std::runtime_error("bad recording");
+            return std::string(32000, '\0');
+        };
+        return stream;
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    auto run = [&] { return reg.executeTool("transcribe_media", {{"file_path", source.u8string()}}); };
+    EXPECT_EQ(run()["status"], "error");
+    EXPECT_EQ(reads, 0);
+    denied = false;
+    const auto failed = run();
+    EXPECT_NE(failed.dump().find("bad recording"), std::string::npos) << failed;
+    EXPECT_EQ(reads, 2);
+    EXPECT_FALSE(fs::exists(d.path / "movie.txt"));
+    EXPECT_FALSE(fs::exists(d.path / "movie.txt.timing.json"));
+}
+
+TEST(MediaToolsTest, PublicRecordingNeedsApprovalAndOnlyWritesTheLocalDestination) {
+    MediaServer server("", R"({"segments":[{"start":0,"end":0.75,"text":"Speech."}]})");
+    Dir d;
+    const std::string link = "https://example.org/track.mp3?q=private";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int downloads = 0;
+    opts.decodeAudio = [&](const std::string& url, uint64_t, int, bool required) {
+        EXPECT_TRUE(required);
+        EXPECT_EQ(url, link);
+        ++downloads;
+        MediaToolsOptions::AudioStream stream;
+        stream.downloadedBytes = 12345;
+        stream.read = [first = true]() mutable {
+            if (!first) return std::string();
+            first = false;
+            return std::string(32000, '\0');
+        };
+        return stream;
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    auto run = [&] {
+        return reg.executeTool("transcribe_media", {{"file_path", link}, {"output_path", (d.path / "talk.txt").u8string()}});
+    };
+    ToolRegistry declined;
+    MediaTools::registerAll(declined, opts);
+    declined.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(declined.executeTool("transcribe_media", {{"file_path", link}})["status"], "denied");
+    EXPECT_EQ(downloads, 0);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = run();
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(downloads, 1);
+    std::ifstream input(d.path / "talk.txt.timing.json");
+    const auto timing = json::parse(input);
+    EXPECT_EQ(timing["source"]["size"], 12345);
+    EXPECT_EQ(timing.dump().find("private"), std::string::npos);
+    EXPECT_EQ(server.lastFileName, "chunk.wav");
+    EXPECT_EQ(run()["status"], "error");
+    EXPECT_EQ(downloads, 1);
+}
+
+TEST(MediaToolsTest, SpeakerCountControlsSeparationAndDoesNotSilentlyIgnoreMissingModels) {
+    MediaServer server("", R"({"segments":[{"start":0,"end":1,"text":"Speech."}]})");
+    Dir d;
+    const auto source = d.path / "talk.wav";
+    std::ofstream(source) << "recording";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int calls = 0;
+    opts.decodeAudio = [&](const std::string&, uint64_t, int, bool required) {
+        EXPECT_FALSE(required);
+        ++calls;
+        MediaToolsOptions::AudioStream stream;
+        stream.notice = "Missing speaker models";
+        return stream;
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    auto run = [&](int n) {
+        return reg.executeTool("transcribe_media", {{"file_path", source.u8string()}, {"speakers", n},
+            {"output_path", (d.path / (std::to_string(n) + ".txt")).u8string()}});
+    };
+    EXPECT_EQ(run(-1)["status"], "error");
+    EXPECT_EQ(run(1)["status"], "success");
+    EXPECT_EQ(calls, 0);
+    EXPECT_EQ(run(2)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "2.txt"));
+    EXPECT_EQ(run(0)["speaker_notice"], "Missing speaker models");
+    EXPECT_EQ(calls, 2);
+}
+
+TEST(MediaToolsTest, TimedRecordingRefinesExportsAndAnalyzesUsingOriginalTimestamps) {
+    MediaServer server("", R"({"segments":[{"start":0.125,"end":2.5,"text":"First."},{"start":3601,"end":3603,"text":"Next."}]})");
+    Dir d;
+    std::ofstream(d.path / "speech.mp4") << "recording";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    std::vector<json> progress;
+    opts.recordingProgress = [&](const std::string& phase, const std::string&, const json& fields) {
+        progress.push_back(fields);
+        progress.back()["phase"] = phase;
+    };
+    opts.transcriptReply = [](const std::string&, const std::string& input) {
+        const auto request = json::parse(input);
+        EXPECT_EQ(request["segments"].size(), 2u);
+        if (request.contains("request")) {
+            EXPECT_EQ(request["fields"][0], "owner");
+            return R"({"items":[{"first":1,"last":1,"title":"Next step","fields":{"owner":"Jo"}}]})";
+        }
+        return R"({"segments":[{"speaker":"Lee","text":"First."},{"speaker":"Jo","text":"Next!"}]})";
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    int confirmations = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++confirmations;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    auto read = [&](const std::string& name) {
+        std::ifstream file(d.path / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto raw = reg.executeTool("transcribe_media", {{"file_path", (d.path / "speech.mp4").u8string()}});
+    ASSERT_EQ(raw["status"], "success") << raw;
+    EXPECT_EQ(server.lastFormat, "verbose_json");
+    EXPECT_EQ(read("speech.txt"), "First.\nNext.\n");
+    EXPECT_EQ(json::parse(read("speech.txt.timing.json"))["source"]["name"], "speech.mp4");
+    const auto refined = reg.executeTool("refine_transcript", {{"transcript_path", raw["transcript_path"]}});
+    ASSERT_EQ(refined["status"], "success") << refined;
+    EXPECT_EQ(read("speech.transcript.md"), "[00:00] Lee: First.\n[01:00:01] Jo: Next!\n");
+    const json path = {{"transcript_path", refined["refined_path"]}};
+    for (const auto* format : {"srt", "vtt", "txt"}) {
+        auto args = path;
+        args["format"] = format;
+        const auto result = reg.executeTool("export_transcript", args);
+        EXPECT_EQ(result["cues"], 2) << result;
+    }
+    EXPECT_EQ(read("speech.srt"), "1\n00:00:00,125 --> 00:00:02,500\nLee: First.\n\n2\n01:00:01,000 --> 01:00:03,000\nJo: Next!\n");
+    EXPECT_EQ(read("speech.vtt"), "WEBVTT\n\n00:00:00.125 --> 00:00:02.500\nLee: First.\n\n01:00:01.000 --> 01:00:03.000\nJo: Next!\n");
+    EXPECT_EQ(read("speech.timestamped.txt"), read("speech.transcript.md"));
+    auto args = path;
+    args["request"] = "Find every next step";
+    args["fields"] = {"owner"};
+    const auto report = reg.executeTool("analyze_transcript", args);
+    ASSERT_EQ(report["item_count"], 1) << report;
+    EXPECT_NE(read("speech.analysis.md").find("01:00:01 - 01:00:03"), std::string::npos);
+    EXPECT_NE(read("speech.analysis.md").find("**owner:** Jo"), std::string::npos);
+    EXPECT_EQ(confirmations, 6);
+    ASSERT_GE(progress.size(), 5u);
+    const auto& found = progress.at(progress.size() - 2);
+    EXPECT_EQ(found.at("phase"), "recording_found");
+    EXPECT_EQ(found.at("section"), 1);
+    EXPECT_EQ(found.at("sections"), 1);
+    EXPECT_EQ(found.at("items")[0]["title"], "Next step");
+    EXPECT_EQ(found.at("items")[0]["seconds"], 3601);
+    EXPECT_EQ(found.at("items")[0]["start"], "01:00:01");
+    EXPECT_EQ(progress.back()["stage"], 5);
+    EXPECT_EQ(progress.back()["percent"], 100);
+    EXPECT_EQ(progress.back()["state"], 1);
+}
+
+TEST(MediaToolsTest, TimedTranscriptRejectsBadTimingsAndChecksInputSidecarAndDestination) {
+    Dir d;
+    const auto src = d.path / "old.txt";
+    const auto side = d.path / "old.txt.timing.json";
+    const auto dest = d.path / "old.srt";
+    std::ofstream(src) << "Speech";
+    const json path = {{"transcript_path", src.u8string()}};
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    fs::path refused;
+    opts.checkPath = [&](const std::string& p) { return fs::u8path(p) == refused ? "Blocked" : ""; };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    EXPECT_EQ(reg.executeTool("export_transcript", path)["status"], "error");
+    std::ofstream(side) << R"({"segments":[{"start":12,"end":4,"text":"Speech"}]})";
+    EXPECT_EQ(reg.executeTool("export_transcript", path)["status"], "error");
+    std::ofstream(side) << R"({"segments":[{"start":0,"end":4,"text":"Speech"}]})";
+    for (const auto& p : {src, side, dest}) {
+        refused = p;
+        EXPECT_EQ(reg.executeTool("export_transcript", path)["error"], "Blocked");
+        EXPECT_FALSE(fs::exists(dest));
+    }
+    refused.clear();
+    std::ofstream(dest) << "keep";
+    EXPECT_EQ(reg.executeTool("export_transcript", path)["status"], "error");
+    EXPECT_EQ(fs::file_size(dest), 4u);
+}
+
+TEST(MediaToolsTest, RefinementPreservesAcousticLabelsAndRefusesPartialResults) {
+    Dir d;
+    std::ofstream(d.path / "talk.txt") << "One. Two.";
+    std::ofstream(d.path / "talk.txt.timing.json")
+        << R"({"segments":[{"start":0,"end":4,"text":"One."},{"start":4,"end":8,"text":"Two."}],)"
+        << R"("speakers":[{"start":0,"end":3,"speaker":"A"},{"start":3,"end":8,"speaker":"B"}]})";
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    bool partial = true;
+    opts.transcriptReply = [&](const std::string&, const std::string& request) {
+        auto segments = json::parse(request).at("segments");
+        EXPECT_EQ(segments[0]["speaker"], "A");
+        EXPECT_EQ(segments[1]["speaker"], "B");
+        if (partial) return std::string(R"({"segments":[]})");
+        segments[0]["speaker"] = "Unexpected";
+        return json{{"segments", segments}}.dump();
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    json args = {{"transcript_path", (d.path / "talk.txt").u8string()}};
+    EXPECT_EQ(reg.executeTool("refine_transcript", args)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "talk.transcript.md"));
+    partial = false;
+    const auto result = reg.executeTool("refine_transcript", args);
+    EXPECT_EQ(result["speakers"], json::array({"A", "B"})) << result;
+    args["output_path"] = (d.path / "AGENTS.md").u8string();
+    EXPECT_EQ(reg.executeTool("refine_transcript", args)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "AGENTS.md"));
+}
+
+TEST(MediaToolsTest, AnalysisVisitsAllWindowsAndRejectsInvalidModelPositions) {
+    Dir d;
+    std::ofstream(d.path / "talk.txt") << "Talk";
+    json rows = json::array();
+    for (int i = 0; i < 70; ++i) rows.push_back({{"start", i}, {"end", i + 1}, {"text", "Words"}});
+    std::ofstream(d.path / "talk.txt.timing.json") << json{{"segments", rows}};
+    int seen = 0;
+    bool invalid = true;
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    opts.transcriptReply = [&](const std::string&, const std::string& request) {
+        seen += static_cast<int>(json::parse(request)["segments"].size());
+        return invalid ? R"({"items":[{"first":0,"last":998,"title":"Bad"}]})" : R"({"items":[]})";
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json args = {{"transcript_path", (d.path / "talk.txt").u8string()}, {"request", "Topics"}};
+    EXPECT_EQ(reg.executeTool("analyze_transcript", args)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "talk.analysis.md"));
+    invalid = false;
+    seen = 0;
+    EXPECT_EQ(reg.executeTool("analyze_transcript", args)["status"], "success");
+    EXPECT_EQ(seen, 70);
 }
 
 TEST(MediaToolsTest, TranscribeUploadsTheFileAsMultipart) {
@@ -124,9 +672,16 @@ TEST(MediaToolsTest, APathInTheHomeFolderIsJudgedAndOpenedThere) {
         return std::string("Refused");
     });
     shot.callback(json{{"output_path", "~/shot.png"}});
-    ASSERT_EQ(judged.size(), 3u);
-    const char* const names[] = {"standup.wav", "cat.png", "shot.png"};
-    for (size_t i = 0; i < 3; ++i) EXPECT_EQ(fs::u8path(judged[i]), home.path() / names[i]);
+    // On macOS the temporary home often starts at /var, a symlink to
+    // /private/var. The reader must also check a distinct resolved target.
+    const auto audio = home.path() / "standup.wav";
+    const auto resolved = fs::canonical(audio);
+    std::vector<fs::path> expected{audio};
+    if (resolved != audio) expected.push_back(resolved);
+    expected.push_back(home.path() / "cat.png");
+    expected.push_back(home.path() / "shot.png");
+    ASSERT_EQ(judged.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) EXPECT_EQ(fs::u8path(judged[i]), expected[i]);
 }
 
 TEST(MediaToolsTest, GenerateImageWritesTheDecodedPng) {
@@ -246,6 +801,7 @@ struct ImageMockServer {
     int port = 0;
     std::string lastAuth;
     json lastRequest;
+    std::atomic<int> transformCalls{0};
     int generateCalls = 0;
     int generateStatus = 200;
     std::string generateBody = std::string(R"({"data":[{"b64_json":")") + kTinyPngB64 + R"("}]})";
@@ -271,6 +827,24 @@ struct ImageMockServer {
             lastAuth = req.get_header_value("Authorization");
             res.set_content(modelsBody.dump(), "application/json");
         });
+        srv.Post("/api/v1/images/edits", [this](const httplib::Request& req, httplib::Response& res) {
+            const auto file = req.form.get_file("image");
+            lastAuth = req.get_header_value("Authorization");
+            lastRequest = {{"filename", file.filename}, {"type", file.content_type},
+                           {"image", file.content == MediaTools::base64Decode(kTinyPngB64)}};
+            for (const auto* key : {"model", "prompt", "response_format", "size", "n"})
+                lastRequest[key] = req.form.get_field(key);
+            ++transformCalls;
+            res.status = generateStatus;
+            res.set_content(generateBody, "application/json");
+        });
+        srv.Post("/api/v1/images/upscale", [this](const httplib::Request& req, httplib::Response& res) {
+            lastAuth = req.get_header_value("Authorization");
+            lastRequest = json::parse(req.body, nullptr, false);
+            ++transformCalls;
+            res.status = generateStatus;
+            res.set_content(generateBody, "application/json");
+        });
         srv.Post("/api/v1/images/generations", [this](const httplib::Request& req, httplib::Response& res) {
             ++generateCalls;
             lastAuth = req.get_header_value("Authorization");
@@ -288,6 +862,311 @@ struct ImageMockServer {
     }
     std::string url() const { return "http://127.0.0.1:" + std::to_string(port) + "/api/v1"; }
 };
+
+}  // namespace
+
+namespace {
+
+class AudioGenerationTest : public ::testing::Test {
+protected:
+    Dir home;
+    ScopedEnvVar root{"GAIA_HOME", home.path.u8string()};
+    ScopedEnvVar config{"GAIA_CONFIG_DIR", ""};
+    ScopedEnvVar configFile{"GAIA_CONFIG_FILE", ""};
+    httplib::Server server;
+    std::thread worker;
+    ToolRegistry tools;
+    std::string wav = std::string("RIFF") + std::string(4, '\0') + "WAVE" + std::string(40, '\0');
+    std::string contentType = "audio/wav";
+    json sent;
+    std::string passage;
+    bool voiceInstalled = true;
+    bool changeRate = false;
+    int speechStatus = 200;
+    std::string speechBytes = std::string(48000, 'A');
+    std::string speechType = "audio/l16;rate=24000";
+    std::string auth;
+    bool cancel = false;
+    std::atomic<int> requests{0};
+    fs::path competing;
+    std::shared_ptr<int> slot = std::make_shared<int>(0);
+
+    void SetUp() override {
+        server.Get("/api/v1/models", [this](const httplib::Request& req, httplib::Response& res) {
+            if (req.get_param_value("show_all") == "true") {
+                const json voice = {{"id", "kokoro-v1"}, {"labels", {"tts"}}, {"downloaded", voiceInstalled}};
+                res.set_content(json{{"data", json::array({voice})}}.dump(), "application/json");
+                return;
+            }
+            res.set_content(R"({"data":[
+                {"id":"ACE-Step-Music","recipe":"acestep","labels":["audio-generation"]},
+                {"id":"ThinkSound-SFX","recipe":"thinksound","labels":["audio-generation"]},
+                {"id":"other","recipe":"openmoss","labels":["audio-generation"]},
+                {"id":"missing","recipe":"acestep","labels":["audio-generation"],"downloaded":false},
+                {"id":"text","recipe":"llamacpp","labels":["llm"]}]})", "application/json");
+        });
+        server.Post("/api/v1/audio/speech", [this](const httplib::Request& req, httplib::Response& res) {
+            ++requests;
+            sent = json::parse(req.body);
+            auth = req.get_header_value("Authorization");
+            EXPECT_GT(slot.use_count(), 1);
+            res.status = speechStatus;
+            res.set_content(speechBytes, changeRate && requests > 1 ? "audio/l16;rate=16000" : speechType);
+        });
+        server.Post("/api/v1/audio/generations", [this](const httplib::Request& req, httplib::Response& res) {
+            ++requests;
+            sent = json::parse(req.body);
+            auth = req.get_header_value("Authorization");
+            EXPECT_GT(slot.use_count(), 1);
+            for (const auto& entry : fs::directory_iterator(home.path / "cache" / "audio" / "generations")) {
+                if (entry.path().extension() == ".wav") EXPECT_GT(entry.file_size(), 0u);
+            }
+            if (!competing.empty()) std::ofstream(competing) << "other";
+            res.set_content(wav, contentType);
+        });
+        const int port = server.bind_to_any_port("127.0.0.1");
+        ASSERT_GT(port, 0);
+        worker = std::thread([this] { server.listen_after_bind(); });
+        server.wait_until_ready();
+        MediaToolsOptions opts;
+        opts.enableAudioGeneration = true;
+        opts.chatEndpoint = [port] { return MediaEndpoint{"http://127.0.0.1:" + std::to_string(port) + "/api/v1", "key"}; };
+        opts.checkPath = [this](const std::string& p) {
+            return fs::u8path(p).parent_path() == home.path ? "" : "Outside allowed folders";
+        };
+        opts.holdModel = [this](const std::string&) { return cancel ? nullptr : slot; };
+        opts.rewriteForListening = [this](const std::string& text) {
+            passage = text;
+            return "The total is 42.";
+        };
+        MediaTools::registerAll(tools, opts);
+    }
+
+    void TearDown() override {
+        server.stop();
+        if (worker.joinable()) worker.join();
+    }
+
+    void approve() {
+        tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    }
+};
+
+#if defined(_WIN32) || defined(__linux__)
+TEST_F(AudioGenerationTest, DictatesAsWrittenOnlyAfterApprovalAndRejectsBadSelections) {
+    const auto source = home.path / "report.txt";
+    std::ofstream(source) << "The total is 42.";
+    json args = {{"file_path", source.u8string()}, {"audio_format", "wav"}};
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "denied");
+    EXPECT_EQ(requests, 0);
+    tools.forgetDeclinedCalls();
+    approve();
+    auto result = tools.executeTool("dictate_document", args);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["form"], "as_written");
+    EXPECT_EQ(result["size_bytes"], 48044);
+    EXPECT_EQ(sent["input"], "The total is 42.");
+    EXPECT_TRUE(passage.empty());
+    args["pages"] = "2-4";
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
+    args.erase("pages");
+    args["file_path"] = (home.path.parent_path() / "private.txt").u8string();
+    EXPECT_NE(tools.executeTool("dictate_document", args).value("error", "").find("Outside"), std::string::npos);
+    args["file_path"] = source.u8string();
+    std::ofstream(source) << std::string(120001, 'a');
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
+    EXPECT_EQ(requests, 1);
+}
+
+TEST_F(AudioGenerationTest, DictationRewritesTablesAndReportsOmittedFigures) {
+    approve();
+    const auto source = home.path / "report.md";
+    const auto script = home.path / "report.script.md";
+    std::ofstream(source) << "|Year|Total|\n|2025|42|";
+    json args = {{"file_path", source.u8string()}, {"audio_format", "wav"}, {"output_path", home.path.u8string()}};
+    voiceInstalled = false;
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
+    EXPECT_TRUE(passage.empty());
+    voiceInstalled = true;
+    auto result = tools.executeTool("dictate_document", args);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["form"], "listening");
+    EXPECT_NE(passage.find("2025"), std::string::npos);
+    EXPECT_EQ(sent["input"], "The total is 42.");
+    EXPECT_EQ(result["saved_to"], (home.path / "report.wav").u8string());
+    EXPECT_EQ(result["script_path"], script.u8string());
+    EXPECT_NE(result.value("figures_left_out", "").find("2025"), std::string::npos);
+    EXPECT_EQ(result.value("figures_left_out", "").find("42"), std::string::npos);
+    std::ifstream input(script);
+    EXPECT_EQ(std::string((std::istreambuf_iterator<char>(input)), {}), "The total is 42.");
+    args["output_path"] = (home.path / "report.mp3").u8string();
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
+    EXPECT_EQ(requests, 1);
+}
+
+TEST_F(AudioGenerationTest, SpeechJoinsUtf8ChunksWithSavedSettingsInOnePlayableWave) {
+    std::ofstream(home.path / "config.json") << R"({"read_aloud_voice":"bf_emma","read_aloud_speed":125})";
+    const auto first = std::string(1799, 'a') + "\xe2\x82\xac";
+    auto result = tools.executeTool("text_to_speech", {{"text", first + " last."}});
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["chunks"], 2);
+    EXPECT_EQ(requests, 2);
+    EXPECT_EQ(auth, "Bearer key");
+    EXPECT_EQ(sent, (json{{"input", "last."}, {"model", "kokoro-v1"}, {"response_format", "pcm"},
+                          {"voice", "bf_emma"}, {"speed", 1.25}}));
+    EXPECT_EQ(result["duration_seconds"], 2);
+    std::ifstream input(fs::u8path(result.at("audio_path").get<std::string>()), std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    ASSERT_EQ(bytes.size(), 96044u);
+    EXPECT_EQ(bytes.substr(0, 4), "RIFF");
+    EXPECT_EQ(bytes.substr(8, 8), "WAVEfmt ");
+    EXPECT_EQ(bytes.substr(24, 4), std::string("\xc0\x5d\x00\x00", 4));
+    EXPECT_EQ(bytes.substr(40, 4), std::string("\x00\x77\x01\x00", 4));
+    EXPECT_EQ(bytes.substr(44), speechBytes + speechBytes);
+}
+
+TEST_F(AudioGenerationTest, SpeechMp3CopyNeedsApprovalAndPreservesExistingFiles) {
+    const auto out = home.path / "voice.mp3";
+    json args = {{"text", "Hello"}, {"output_path", out.u8string()}, {"voice", "am_michael"}, {"speed", 0.75}};
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(tools.executeTool("text_to_speech", args)["status"], "denied");
+    EXPECT_EQ(requests, 0);
+    approve();
+    args["text"] = std::string(1801, 'b');
+    const std::string frame = std::string("\xff\xfb\x90\x00", 4) + std::string(413, 'm');
+    speechBytes = std::string("ID3") + std::string(7, '\0') + frame + "TAG" + std::string(125, '\0');
+    speechType = "audio/mpeg";
+    auto result = tools.executeTool("text_to_speech", args);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["saved_to"], out.u8string());
+    EXPECT_EQ(result["format"], "mp3");
+    EXPECT_EQ(sent["response_format"], "mp3");
+    EXPECT_EQ(sent["voice"], "am_michael");
+    std::ifstream input(out, std::ios::binary);
+    EXPECT_EQ(std::string((std::istreambuf_iterator<char>(input)), {}), frame + frame);
+    EXPECT_EQ(tools.executeTool("text_to_speech", args)["status"], "error");
+    EXPECT_EQ(requests, 2);
+}
+
+TEST_F(AudioGenerationTest, SpeechRefusesMissingModelsInvalidSettingsAndRemoteEndpoints) {
+    approve();
+    for (const json& args : std::vector<json>{{{"text", " "}}, {{"text", "ok"}, {"voice", "bogus"}},
+             {{"text", "ok"}, {"speed", 2.01}}, {{"text", "ok"}, {"output_path", "test.exe"}},
+             {{"text", "ok"}, {"output_path", (home.path.parent_path() / "outside.wav").u8string()}}})
+        EXPECT_EQ(tools.executeTool("text_to_speech", args)["status"], "error") << args;
+    cancel = true;
+    EXPECT_EQ(tools.executeTool("text_to_speech", {{"text", "cancel"}})["status"], "error");
+    cancel = false;
+    voiceInstalled = false;
+    EXPECT_EQ(tools.executeTool("text_to_speech", {{"text", "missing"}})["status"], "error");
+    EXPECT_EQ(requests, 0);
+    ToolRegistry other;
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    opts.chatEndpoint = [] { return MediaEndpoint{"https://example.invalid/api/v1", "secret"}; };
+    MediaTools::registerAll(other, opts);
+    auto refused = other.executeTool("text_to_speech", {{"text", "private"}});
+    EXPECT_NE(refused.value("error", "").find("local Lemonade"), std::string::npos);
+}
+
+TEST_F(AudioGenerationTest, InvalidSpeechNeverPublishesPartialFilesOrLeaksServerErrors) {
+    approve();
+    auto fails = [&](const std::string& text, const std::string& ext) {
+        auto result = tools.executeTool("text_to_speech", {{"text", text},
+            {"output_path", (home.path / ("copy." + ext)).u8string()}});
+        EXPECT_EQ(result.value("status", ""), "error") << result;
+        EXPECT_EQ(result.dump().find("secret"), std::string::npos);
+        EXPECT_TRUE(fs::is_empty(home.path / "cache" / "audio" / "generations"));
+        EXPECT_FALSE(fs::exists(home.path / ("copy." + ext)));
+    };
+    changeRate = true;
+    fails(std::string(1801, 'x'), "wav");
+    changeRate = false;
+    speechBytes = "odd";
+    fails("hello", "wav");
+    speechBytes = "xx";
+    fails("one two three four five six seven eight nine ten", "wav");
+    speechType = "audio/mpeg";
+    speechBytes = std::string("\xff\xfb\x90\x00", 4);
+    fails("hello", "mp3");
+    speechStatus = 401;
+    speechBytes = "secret";
+    fails("private", "wav");
+}
+#endif
+
+TEST_F(AudioGenerationTest, FiltersModelsAndGeneratesMusicWithoutDownloading) {
+    auto list = tools.executeTool("list_audio_generation_models", json::object());
+    ASSERT_EQ(list.at("models").size(), 3u);
+    const auto result = tools.executeTool("generate_music",
+        {{"prompt", "strings"}, {"duration", 4.5}, {"steps", 5}, {"lyrics", "hello"}, {"vocal_language", "en"}});
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(sent.at("model"), "ACE-Step-Music");
+    EXPECT_EQ(sent.at("lyrics"), "hello");
+    EXPECT_EQ(sent.at("vocal_language"), "en");
+    EXPECT_EQ(sent.at("duration"), 4.5);
+    EXPECT_EQ(sent.at("response_format"), "wav");
+    EXPECT_EQ(auth, "Bearer key");
+    EXPECT_EQ(slot.use_count(), 1);
+    const auto path = fs::u8path(result.at("audio_path").get<std::string>());
+    EXPECT_EQ(path.parent_path(), fs::canonical(home.path / "cache" / "audio" / "generations"));
+    EXPECT_EQ(fs::file_size(path), wav.size());
+}
+
+TEST_F(AudioGenerationTest, RefusesUnsupportedRecipesArgumentsAndCancelledCallsBeforeGeneration) {
+    for (const auto& args : {json{{"model", "missing"}}, json{{"model", "other"}}, json{{"duration", -1}},
+                             json{{"cfg", 1}}, json{{"steps", 0}}}) {
+        auto a = args;
+        a["prompt"] = "music";
+        EXPECT_EQ(tools.executeTool("generate_music", a)["status"], "error");
+    }
+    EXPECT_EQ(tools.executeTool("generate_sound_effect", {{"model", "other"}, {"cfg", 2}, {"prompt", "thud"}})["status"], "error");
+    cancel = true;
+    EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "stop"}})["status"], "error");
+    EXPECT_EQ(requests.load(), 0);
+}
+
+TEST_F(AudioGenerationTest, ConfinesAndExclusivelyCreatesApprovedCopies) {
+    const auto path = home.path / "note.wav";
+    const json args = {{"prompt", "rain"}, {"save_to", path.u8string()}, {"cfg", 2.1}, {"seed", 5}};
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(tools.executeTool("generate_sound_effect", args)["status"], "denied");
+    EXPECT_EQ(requests.load(), 0);
+    approve();
+    EXPECT_TRUE(tools.executeTool("generate_sound_effect", args).value("already_declined", false));
+    tools.forgetDeclinedCalls();  // new conversation
+    for (const std::string& bad : {std::string("relative.wav"), (home.path.parent_path() / "outside.wav").u8string()}) {
+        EXPECT_EQ(tools.executeTool("generate_sound_effect", {{"prompt", "rain"}, {"save_to", bad}})["status"], "error");
+    }
+    EXPECT_EQ(requests.load(), 0);
+    const auto result = tools.executeTool("generate_sound_effect", args);
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(result.at("saved_to"), path.u8string());
+    EXPECT_EQ(sent.at("model"), "ThinkSound-SFX");
+    EXPECT_EQ(sent.at("cfg"), 2.1);
+    EXPECT_EQ(sent.at("seed"), 5);
+    EXPECT_FALSE(sent.contains("save_to"));
+    EXPECT_EQ(fs::file_size(path), wav.size());
+    EXPECT_EQ(tools.executeTool("generate_sound_effect", args)["status"], "error");
+    EXPECT_EQ(requests.load(), 1);
+    competing = home.path / "race.wav";
+    auto raced = tools.executeTool("generate_music", {{"prompt", "harp"}, {"save_to", competing.u8string()}});
+    EXPECT_TRUE(raced.contains("copy_not_saved")) << raced;
+    EXPECT_TRUE(fs::is_regular_file(fs::u8path(raced.at("audio_path").get<std::string>())));
+    EXPECT_EQ(fs::file_size(competing), 5u);
+}
+
+TEST_F(AudioGenerationTest, RejectsBrokenResponsesAndCleansTheCache) {
+    contentType = "application/json";
+    EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "test"}})["status"], "error");
+    contentType = "audio/wav";
+    wav.resize(18);
+    EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "test"}})["status"], "error");
+    wav.assign(50, 'x');
+    EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "test"}})["status"], "error");
+    EXPECT_TRUE(fs::is_empty(home.path / "cache" / "audio" / "generations"));
+}
 
 }  // namespace
 
@@ -317,7 +1196,8 @@ TEST(MediaToolsTest, GenerateImageReadsConfigDefaultsSavesPngAndSupportsOverride
     MediaToolsOptions o;
     o.enableImageTools = true;
     o.chatEndpoint = [&s] { return MediaEndpoint{s.url(), "lemon-secret"}; };
-    MediaTools::registerAll(reg, o);
+    std::function<void()> clearImages;
+    MediaTools::registerAll(reg, o, clearImages);
     ASSERT_TRUE(reg.hasTool("generate_image"));
     ASSERT_TRUE(reg.hasTool("list_sd_models"));
 
@@ -350,6 +1230,160 @@ TEST(MediaToolsTest, GenerateImageReadsConfigDefaultsSavesPngAndSupportsOverride
     EXPECT_EQ(s.lastRequest["size"], "768x768");
     EXPECT_EQ(s.lastRequest["steps"], 6);
     EXPECT_EQ(s.lastRequest["seed"], 42);
+
+    EXPECT_EQ(reg.executeTool("generate_image", json{{"prompt", ""}})["status"], "error");
+    const auto all = reg.executeTool("get_generation_history", json::object());
+    EXPECT_EQ(all.at("total_generations"), 2);
+    EXPECT_EQ(all.at("showing"), 2);
+    EXPECT_EQ(all.at("generations").at(0).at("image_path"), saved);
+    const auto last = reg.executeTool("get_generation_history", json{{"limit", 1}});
+    EXPECT_EQ(last.at("total_generations"), 2);
+    EXPECT_EQ(last.at("showing"), 1);
+    EXPECT_EQ(last.at("generations").at(0).at("seed"), 42);
+    EXPECT_TRUE(last.at("generations").at(0).contains("created_at"));
+    EXPECT_TRUE(reg.executeTool("get_generation_history", json{{"limit", -1}}).contains("error"));
+
+    ToolRegistry other;
+    MediaTools::registerAll(other, o);
+    EXPECT_EQ(other.executeTool("get_generation_history", json::object())["total_generations"], 0);
+    ASSERT_TRUE(clearImages);
+    clearImages();
+    EXPECT_EQ(reg.executeTool("get_generation_history", json::object())["total_generations"], 0);
+    EXPECT_TRUE(fs::is_regular_file(savedPath));
+}
+
+TEST(MediaToolsTest, ImageEditingRespectsLocalModelsPermissionsAndBatchIntegrity) {
+    testsupport::ScopedHome home;
+    const auto source = home.path() / "photo.png";
+    const auto out = home.path() / "outputs";
+    const auto png = MediaTools::base64Decode(kTinyPngB64);
+    std::ofstream(source, std::ios::binary) << png;
+    const auto read = [](const fs::path& file) {
+        std::ifstream stream(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream), {});
+    };
+    ImageMockServer server;
+    auto& models = server.modelsBody["data"];
+    models.at(1)["downloaded"] = true;
+    auto& editor = models.back();
+    editor["downloaded"] = true;
+    bool remote = false, blocked = true, approved = false, cancel = false;
+    MediaToolsOptions options;
+    options.chatEndpoint = [&] {
+        return MediaEndpoint{remote ? "https://example.invalid/api/v1" : server.url(), "test-key"};
+    };
+    options.imageOutputDir = [&] { return out.u8string(); };
+    options.checkDocument = [&](const std::string& path) {
+        EXPECT_EQ(fs::u8path(path), source);
+        return blocked ? "read scope denied" : "";
+    };
+    options.enableImageTools = true;
+    ToolRegistry defaults;
+    MediaTools::registerAll(defaults, options);
+    EXPECT_FALSE(defaults.hasTool("edit_image"));
+    EXPECT_FALSE(defaults.hasTool("upscale_image"));
+    options.enableImageEditing = true;
+    options.enableImageTools = false;
+    ToolRegistry disabled;
+    MediaTools::registerAll(disabled, options);
+    EXPECT_FALSE(disabled.hasTool("edit_image"));
+    EXPECT_FALSE(disabled.hasTool("upscale_image"));
+
+    options.enableImageTools = true;
+    options.cancelled = [&] { return cancel; };
+    ToolRegistry tools;
+    std::function<void()> clear;
+    MediaTools::registerAll(tools, options, clear);
+    int approvals = 0;
+    tools.setConfirmCallback([&](const std::string& name, const json&) {
+        ++approvals;
+        EXPECT_TRUE(name == "edit_image" || name == "upscale_image");
+        return approved ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    const json upscale = {{"image_path", "~/photo.png"}};
+    const json edit = {{"image_path", "~/photo.png"}, {"prompt", "lighten the sky"}, {"size", "512x512"}, {"n", 2}};
+    const auto summary = approvalSummary("edit_image", edit);
+    for (const auto* piece : {"photo.png", "Flux-2-Klein-4B", "2 edited images", "lighten the sky"})
+        EXPECT_NE(summary.find(piece), std::string::npos) << summary;
+    EXPECT_NE(approvalSummary("upscale_image", upscale).find("RealESRGAN-x4plus"), std::string::npos);
+    const auto rejected = [&](const json& args) {
+        const auto result = tools.executeTool("edit_image", args);
+        EXPECT_TRUE(result.contains("error")) << result;
+        EXPECT_EQ(server.transformCalls.load(), 0);
+    };
+    rejected(edit);
+    EXPECT_EQ(approvals, 1);
+    approved = true;
+    tools.forgetDeclinedCalls();
+    rejected(edit);
+    blocked = false;
+    for (const json& change : std::vector<json>{{{"n", 0}}, {{"n", true}}, {{"n", 11}}, {{"size", "-1x2"}},
+                                                {{"size", "8192x8192"}}, {{"prompt", " "}}, {{"model", "RealESRGAN-x4plus"}},
+                                                {{"model", "not-installed"}}}) {
+        auto args = edit;
+        args.update(change);
+        rejected(args);
+    }
+    remote = true;
+    rejected(edit);
+    remote = false;
+    editor["cloud_provider"] = "hosted";
+    rejected(edit);
+    editor["cloud_provider"] = nullptr;
+    models.at(1)["cloud_provider"] = "hosted";
+    EXPECT_TRUE(tools.executeTool("upscale_image", upscale).contains("error"));
+    EXPECT_EQ(server.transformCalls.load(), 0);
+    models.at(1)["cloud_provider"] = "";
+    editor["recipe"] = "cloud";
+    rejected(edit);
+    editor["recipe"] = "sd-cpp";
+    editor["downloaded"] = false;
+    rejected(edit);
+    editor["downloaded"] = true;
+    cancel = true;
+    rejected(edit);
+    cancel = false;
+    EXPECT_FALSE(fs::exists(out));
+
+    const auto callsBefore = approvals;
+    const auto upscaled = tools.executeTool("upscale_image", upscale);
+    ASSERT_EQ(upscaled.at("status"), "success") << upscaled;
+    EXPECT_EQ(server.transformCalls.load(), 1);
+    EXPECT_EQ(server.lastRequest, (json{{"image", kTinyPngB64}, {"model", "RealESRGAN-x4plus"}}));
+    EXPECT_EQ(server.lastAuth, "Bearer test-key");
+    const auto first = fs::u8path(upscaled.at("image_path").get<std::string>());
+    EXPECT_EQ(read(first), png);
+    EXPECT_NE(first, source);
+
+    json reply = {{"data", json::array({{{"b64_json", kTinyPngB64}}, {{"b64_json", "bm90IGFuIGltYWdl"}}})}};
+    server.generateBody = reply.dump();
+    const auto broken = tools.executeTool("edit_image", edit);
+    EXPECT_TRUE(broken.contains("error")) << broken;
+    EXPECT_EQ(std::distance(fs::directory_iterator(out), fs::directory_iterator{}), 1);
+    EXPECT_EQ(tools.executeTool("get_generation_history", json::object())["total_generations"], 1);
+    reply["data"][1]["b64_json"] = kTinyPngB64;
+    server.generateBody = reply.dump();
+    const auto edited = tools.executeTool("edit_image", edit);
+    ASSERT_EQ(edited.at("status"), "success") << edited;
+    EXPECT_EQ(approvals, callsBefore + 3);
+    EXPECT_EQ(server.transformCalls.load(), 3);
+    EXPECT_EQ(server.lastAuth, "Bearer test-key");
+    EXPECT_EQ(server.lastRequest, (json{{"model", "Flux-2-Klein-4B"}, {"prompt", "lighten the sky"},
+                                        {"image", true}, {"filename", "image.png"}, {"type", "image/png"},
+                                        {"size", "512x512"}, {"n", "2"}, {"response_format", "b64_json"}}));
+    ASSERT_EQ(edited.at("count"), 2);
+    ASSERT_EQ(edited.at("image_paths").size(), 2u);
+    EXPECT_NE(edited.at("image_paths")[0], edited.at("image_paths")[1]);
+    for (const auto& name : edited.at("image_paths")) {
+        const auto file = fs::u8path(name.get<std::string>());
+        EXPECT_EQ(file.parent_path(), fs::canonical(out));
+        EXPECT_EQ(read(file), png);
+    }
+    EXPECT_EQ(read(source), png);
+    EXPECT_EQ(tools.executeTool("get_generation_history", json::object())["total_generations"], 2);
+    clear();
+    EXPECT_EQ(tools.executeTool("get_generation_history", json::object())["total_generations"], 0);
+    EXPECT_EQ(read(first), png);
 }
 
 TEST(MediaToolsTest, GenerateImageFailsLoudlyOnMissingModelHttpErrorsBadBase64AndTraversal) {

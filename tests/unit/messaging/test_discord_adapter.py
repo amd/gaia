@@ -702,6 +702,24 @@ def test_a_written_file_is_uploaded_only_from_an_upload_root(tmp_path):
     assert uploads == [inside.resolve()]
 
 
+@pytest.mark.parametrize("result", [{"error": "denied"}, {"truncated": True}, None])
+def test_an_unconfirmed_native_edit_never_uploads_the_original(tmp_path, result):
+    path = tmp_path / "kept.md"
+    path.write_text("original")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    ad.handle_message(message(clock, "edit it"))
+    turn = ad._agent().turns[-1]
+    ad._on_agent_event(
+        {"type": "tool_call", "tool": "file_edit", "args": {"path": str(path)}},
+        turn,
+    )
+    ad._on_agent_event(
+        {"type": "tool_result", "tool": "file_edit", "data": result}, turn
+    )
+    assert not [m for m in ad.transport.sent if m["file_path"]]
+
+
 def test_the_agents_scratch_files_are_not_sent(tmp_path, monkeypatch):
     """A smoke-test log the agent wrote for itself is not a deliverable."""
     import tempfile

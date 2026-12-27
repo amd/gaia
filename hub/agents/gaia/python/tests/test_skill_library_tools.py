@@ -43,7 +43,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig  # noqa: E402
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig  # noqa: E402
 
 from gaia.agents.base.history import (  # noqa: E402
     MEMORY_CONTEXT_FOOTER,

@@ -56,7 +56,7 @@ def server(tmp_path, monkeypatch):
 @pytest.fixture
 def npu_chat(server, tmp_path):
     """A flagship in a chat that started on Gemma's NPU build."""
-    from gaiapy.session_registry import build_session_agent, close_agent
+    from gaia_reference.session_registry import build_session_agent, close_agent
 
     agent = build_session_agent(model_id=NPU, allowed_paths=[str(tmp_path / "work")])
     yield agent
@@ -64,7 +64,7 @@ def npu_chat(server, tmp_path):
 
 
 def test_a_chat_moved_to_the_gpu_reads_images_and_answers_there(npu_chat, server):
-    from gaiapy import stdio
+    from gaia_reference import stdio
 
     assert npu_chat.vlm_model == NPU, "the NPU Gemma reads images with itself"
 
@@ -87,7 +87,7 @@ def test_a_chat_moved_to_the_gpu_reads_images_and_answers_there(npu_chat, server
 
 
 def test_a_chat_moved_to_the_npu_gemma_reads_images_with_it(npu_chat):
-    from gaiapy import stdio
+    from gaia_reference import stdio
 
     stdio.switch_model(npu_chat, GPU)
     stdio.switch_model(npu_chat, NPU)
@@ -99,7 +99,7 @@ def test_a_chat_moved_to_the_npu_gemma_reads_images_with_it(npu_chat):
 
 
 def test_a_chat_moved_to_a_text_only_npu_model_stops_reading_images(npu_chat):
-    from gaiapy import stdio
+    from gaia_reference import stdio
 
     stdio.switch_model(npu_chat, GPU)
     stdio.switch_model(npu_chat, TEXT_NPU)
@@ -111,7 +111,7 @@ def test_a_chat_moved_to_a_text_only_npu_model_stops_reading_images(npu_chat):
 
 
 def test_a_switch_that_fails_leaves_the_old_models_settings(npu_chat, monkeypatch):
-    from gaiapy import stdio
+    from gaia_reference import stdio
 
     def broken():
         raise ValueError("prompt composition failed")
@@ -131,7 +131,7 @@ def test_a_switch_that_fails_leaves_the_old_models_settings(npu_chat, monkeypatc
 
 def test_a_vision_model_chosen_in_settings_reaches_an_open_chat(server, tmp_path):
     """It was read once, when the chat's agent was built."""
-    from gaiapy.session_registry import build_session_agent, close_agent
+    from gaia_reference.session_registry import build_session_agent, close_agent
 
     from gaia.config import GaiaConfig
 
@@ -154,7 +154,7 @@ def test_image_reading_follows_the_agents_own_model_not_the_saved_pick(
     server, tmp_path
 ):
     """Tools re-register every in-process turn; the pick saved elsewhere must not win."""
-    from gaiapy.session_registry import build_session_agent, close_agent
+    from gaia_reference.session_registry import build_session_agent, close_agent
 
     from gaia.config import GaiaConfig
 
@@ -174,8 +174,8 @@ def test_every_chat_on_a_pc_uses_its_profiles_embedder(server, tmp_path, profile
     Memory has one store; a different embedder clears all its vectors (#6008).
     It is the GPU one on an NPU PC too: the NPU build's search isn't proven.
     """
-    from gaiapy import stdio
-    from gaiapy.session_registry import build_session_agent, close_agent
+    from gaia_reference import stdio
+    from gaia_reference.session_registry import build_session_agent, close_agent
 
     from gaia.config import GaiaConfig
 
@@ -200,7 +200,7 @@ def test_an_open_chat_follows_an_embedder_moved_in_settings(server, tmp_path):
     The model, the conversation and the loaded skills carry over; nothing is
     rebuilt while the embedder stays where it is.
     """
-    from gaiapy import session_registry as sr
+    from gaia_reference import session_registry as sr
 
     from gaia.config import GaiaConfig
 
@@ -268,7 +268,7 @@ def test_only_a_moved_embedder_counts_as_changed(monkeypatch):
     An agent that recorded no embedder never rebuilds; an unreadable config
     fails the turn loudly rather than quietly keeping the old embedder.
     """
-    from gaiapy import chat_agent as ca
+    from gaia_reference import chat_agent as ca
 
     from gaia.config import GaiaConfigError
 

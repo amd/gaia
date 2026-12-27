@@ -6,7 +6,7 @@
  *
  *   npx @amd-gaia/gaia                 fetch + verify the agent and the TUI, then launch the TUI
  *   npx @amd-gaia/gaia fetch           fetch + verify only
- *   npx @amd-gaia/gaia serve           run the Python agent sidecar alone (REST, no TUI)
+ *   npx @amd-gaia/gaia serve           serve gaiacpp over HTTP (REST, no TUI)
  *   npx @amd-gaia/gaia version         print the lock manifest
  *
  * Every download is SHA-256 verified against `binaries.lock.json` before it is
@@ -28,7 +28,6 @@ import {
   fetchForRun,
   fetchGaiacpp,
 } from "./fetch.js";
-import { agentProgramFor, savedAgentProgram } from "./gaiacpp.js";
 import {
   DEFAULT_PORT,
   RESERVED_PORT,
@@ -114,7 +113,7 @@ const HELP = `@amd-gaia/gaia — run GAIA locally on AMD Ryzen AI
 Usage:
   gaia [run] [options] [-- <tui args>]   Fetch + verify the agent and the TUI, then launch it
   gaia fetch [options]                   Download + SHA-256 verify the binaries only
-  gaia serve [options]                   Run the Python agent sidecar alone (REST API)
+  gaia serve [options]                   Serve gaiacpp directly (REST API)
   gaia version                           Print the lock manifest and this host's platform
   gaia help                              Show this help
 
@@ -125,15 +124,13 @@ run options:
   --allow-insecure-base-url
                        Permit a non-https --base-url (a trusted local mirror)
   --cache-dir <dir>    Where to cache the TUI binary
-  --sidecar-dir <dir>  Where to install the Python agent sidecar
-                       (default ~/.gaia/agents/gaia, or $GAIA_HOME/agents/gaia
-                       — the daemon's own cache). Refused when the agent here
-                       is gaiacpp, which always goes to <GAIA home>/bin
   --force              Re-download even when a verified binary is already cached
                        (never replaces a newer gaiacpp)
   -- <tui args>        Forward everything after \`--\` to gaia-cli verbatim
 
 fetch options:
+  --sidecar-dir <dir>  Where to install the optional Python wrapper with
+                       --component sidecar (default $GAIA_HOME/agents/gaia).
   --component <name>   Fetch only one of: ${COMPONENTS.join(", ")}
                        (default: the agent this PC runs, and the TUI)
   --platform <key>     Override the platform key (e.g. linux-x64). Default: this host
@@ -141,18 +138,19 @@ fetch options:
 
 serve options:
   --port <n>           Bind port (default ${DEFAULT_PORT}; ${RESERVED_PORT} is reserved and refused)
-  --base-url, --sidecar-dir, --force as above. \`serve\` never downloads the TUI,
-  so --cache-dir is refused rather than ignored.
+  --sidecar-dir <dir>  Install the optional wrapper here and serve through it.
+                       Omit to launch the native engine directly.
+  --base-url, --allow-insecure-base-url and --force as above.
+  \`serve\` never downloads the TUI, so --cache-dir is refused.
 
 Notes:
   * No binaries are committed to the repo. Every download is SHA-256 verified
     against binaries.lock.json and FAILS LOUDLY on any mismatch.
   * A placeholder hash in the lock blocks the fetch outright, so an unverifiable
     binary can never be trusted.
-  * The agent is gaiacpp, GAIA's native program, on Windows x64, Linux x64 and
-    Apple-silicon macOS, and the Python agent on Intel macOS. A saved
-    \`gaia config set flagship_agent\` choice wins.
-  * Neither agent has an arm64 Linux or arm64 Windows build; the TUI does.
+  * GAIA runs gaiacpp, including for saved gaiapy preferences. Windows x64,
+    Linux x64 and macOS (Apple Silicon and Intel) are native engine targets.
+    A missing native build stops the launch. GAIA_GAIACPP_PATH names a local build.
     \`gaia version\` prints the exact per-component platform matrix.
   * The TUI is the published \`terminal-hub\` component — byte-identical to the
     \`gaia tui\` a core install runs, so its behaviour cannot drift from it.
@@ -186,7 +184,7 @@ const VALUE_FLAG_SCOPE: Record<string, { commands: readonly string[]; why: strin
   },
   port: {
     commands: ["serve"],
-    why: "only `serve` binds a port; `run` reaches the agent through the daemon, which picks its own",
+    why: "only `serve` binds a port. The TUI runs gaiacpp over stdio",
   },
   component: {
     commands: ["fetch"],
@@ -371,15 +369,9 @@ const describe = (r: FetchResult): string =>
 /** `fetchForRun`, refusing a `--sidecar-dir` it would have to ignore. */
 async function fetchLaunchSet(opts: DownloadOptions): Promise<FetchForRunResult> {
   if (opts.sidecarDir !== undefined) {
-    const platformKey = opts.platformKey ?? currentPlatformKey();
-    const saved = platformKey === currentPlatformKey() ? savedAgentProgram() : undefined;
-    const program = agentProgramFor(loadLock(), platformKey, saved);
-    if (program !== "gaiapy") {
-      throw new UsageError(
-        `--sidecar-dir is for the Python agent, but the agent here is ${program}. ` +
-          "Drop the flag, or run `gaia config set flagship_agent gaiapy`.",
-      );
-    }
+    throw new UsageError(
+      "Terminal sessions use gaiacpp. Use --sidecar-dir with serve or fetch --component sidecar.",
+    );
   }
   const got = await fetchForRun(opts);
   if (!got.agent) {
@@ -397,16 +389,24 @@ async function cmdRun(args: ParsedArgs): Promise<number> {
   const { program, agent, tui } = await fetchLaunchSet(opts);
   if (agent) process.stderr.write(`[gaia] ${program} ${describe(agent)}\n`);
   process.stderr.write(`[gaia] tui     ${describe(tui)}\n[gaia] starting the terminal UI ...\n`);
-  // The TUI owns the daemon handshake and the daemon owns the agent process —
-  // the TUI never holds a sidecar bearer token, so starting one here would only
-  // fight it for the port. Our job is to put a *verified* binary where the daemon
-  // looks, which fetchLaunchSet just did.
+  // The TUI starts gaiacpp over stdio and owns the daemon handshake.
+  // Only serve starts an HTTP listener here.
   const childPath = pathWithoutOwnShim();
-  return runTui({
-    binaryPath: tui.binaryPath,
-    args: args.passthrough,
-    env: childPath === undefined ? {} : { PATH: childPath, Path: childPath },
-  });
+  const env: Record<string, string> = childPath === undefined ? {} : { PATH: childPath, Path: childPath };
+  // Older terminal releases still resolve a saved gaiapy to gaia-agent.
+  // Pin only the child, retaining custom program paths and explicit CLI precedence.
+  const legacy = (name: string): boolean => name === "gaiapy" || name === "gaia-agent";
+  const selected = process.env["GAIA_TUI_AGENT"]?.trim() || program;
+  if (selected === "gaiacpp" || legacy(selected)) env["GAIA_TUI_AGENT"] = "gaiacpp";
+  const argv = [...args.passthrough];
+  for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
+    const arg = argv[i]!;
+    if (arg === "--agent-program" && legacy(argv[i + 1] ?? "")) argv[++i] = "gaiacpp";
+    else if (arg.startsWith("--agent-program=") && legacy(arg.slice("--agent-program=".length))) {
+      argv[i] = "--agent-program=gaiacpp";
+    }
+  }
+  return runTui({ binaryPath: tui.binaryPath, args: argv, env });
 }
 
 async function cmdFetch(args: ParsedArgs): Promise<number> {
@@ -420,6 +420,9 @@ async function cmdFetch(args: ParsedArgs): Promise<number> {
       );
     }
     const component = only as ComponentName;
+    if (opts.sidecarDir !== undefined && component !== "sidecar") {
+      throw new UsageError("--sidecar-dir requires --component sidecar for a component fetch.");
+    }
     const lock = loadLock();
     const common = { lock, baseUrl: opts.baseUrl, force: opts.force };
     const forThisHost = (opts.platformKey ?? currentPlatformKey()) === currentPlatformKey();
@@ -471,18 +474,24 @@ async function cmdServe(args: ParsedArgs): Promise<number> {
   }
   const { port } = parsed;
   const opts = downloadOptions(args);
-  process.stderr.write("[gaia] fetching and verifying the agent sidecar ...\n");
-  const result = await fetchBinary({
-    component: "sidecar",
-    outDir: opts.sidecarDir ?? daemonSidecarCacheDir(),
-    baseUrl: opts.baseUrl,
-    force: opts.force,
-  });
+  process.stderr.write("[gaia] fetching and verifying gaiacpp ...\n");
+  const engine = await fetchGaiacpp({ baseUrl: opts.baseUrl, force: opts.force });
+  // The engine itself speaks the sidecar protocol. Only an explicit wrapper
+  // directory requests the legacy executable, backed by the same engine.
+  const result = opts.sidecarDir === undefined
+    ? engine
+    : await fetchBinary({
+        component: "sidecar",
+        outDir: opts.sidecarDir,
+        baseUrl: opts.baseUrl,
+        force: opts.force,
+      });
 
   // We own the lifecycle here (autoCleanup off) so the graceful shutdown below
   // actually runs; the default auto-reaper would SIGKILL the tree first.
   const sidecar = await startSidecar({
     binaryPath: result.binaryPath,
+    env: { GAIA_GAIACPP_PATH: engine.binaryPath },
     port,
     autoCleanup: false,
   });

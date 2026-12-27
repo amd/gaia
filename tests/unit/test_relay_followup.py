@@ -271,9 +271,9 @@ def live_gaia_sidecar(monkeypatch):
     uvicorn = pytest.importorskip("uvicorn")
     pytest.importorskip("gaiapy")
     import requests
+    from gaia_reference import server as server_mod
+    from gaia_reference import session_registry as sr
     from gaiapy import caller_auth
-    from gaiapy import server as server_mod
-    from gaiapy import session_registry as sr
 
     from gaia.daemon.sidecars.manager import find_free_port
 
@@ -416,7 +416,7 @@ def _deliver_once_running(session_id, text, timeout=10):
 def test_a_followup_reaches_the_running_sidecar_turn(
     monkeypatch, live_gaia_sidecar, chat
 ):
-    from gaiapy.server import API_VERSION
+    from gaia_reference.server import API_VERSION
 
     _point_ui_at(monkeypatch, live_gaia_sidecar, API_VERSION)
     result: dict = {}
@@ -600,7 +600,7 @@ def test_a_turn_steered_mid_reply_is_timed_from_its_opening_message(
     The follow-up is saved as a user row partway through the turn, so a reply
     timed from the last user row before it covers only the tail of the turn.
     """
-    from gaiapy.server import API_VERSION
+    from gaia_reference.server import API_VERSION
 
     _point_ui_at(monkeypatch, live_gaia_sidecar, API_VERSION)
     # Fast and light reports when its agent reads the follow-up, not on receipt.

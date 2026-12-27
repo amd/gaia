@@ -74,6 +74,9 @@ def test_dark_mode_gets_the_appearance_choice():
     [
         ("turn on full access", "settings.permissions.full_access"),
         ("what is ask mode", "settings.permissions.full_access"),
+        ("disable command confirmation", "settings.permissions.full_access"),
+        ("command approval prompts", "settings.permissions.full_access"),
+        ("stop asking before running commands", "settings.permissions.full_access"),
         ("stop GAIA from using the internet", "settings.privacy.local_only"),
         ("turn on local only", "settings.privacy.local_only"),
         ("add my fireworks api key", "settings.model.cloud_keys"),
@@ -301,8 +304,8 @@ def _stdio_surface(tmp_path, monkeypatch, env_value):
     import sys
 
     pytest.importorskip("gaiapy")
-    import gaiapy.agent as agent_mod
-    from gaiapy import stdio
+    import gaia_reference.agent as agent_mod
+    from gaia_reference import stdio
 
     seen = {}
 

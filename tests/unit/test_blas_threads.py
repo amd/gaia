@@ -29,15 +29,15 @@ FREEZE_SCRIPTS = [
 ]
 
 #: Every module a GAIA process starts from: console scripts, ``python -m``
-#: targets, and the flagship sidecar's transports. ``gaiapy.entry`` imports
-#: nothing at module scope, so its ``main`` is run too.
+#: targets, and the flagship sidecar's transports. The entry and stdio
+#: launchers defer all GAIA imports to main(), so exercise it in both.
 ENTRY_MODULES = [
     ("gaia.cli", False),
     ("gaia.ui.server", False),
     ("gaia.daemon.server", False),
     ("gaia.mcp.mcp_bridge", False),
     ("gaiapy.entry", True),
-    ("gaiapy.stdio", False),
+    ("gaiapy.stdio", True),
     ("gaiapy.server", False),
 ]
 

@@ -511,8 +511,7 @@
     transition: opacity var(--duration-fast) var(--ease);
 }
 .mem-knowledge-table tbody tr:hover .mem-row-actions,
-.mem-knowledge-table tbody tr:focus-within .mem-row-actions,
-.mem-row-actions:has(.is-confirm) { opacity: 1; }
+.mem-knowledge-table tbody tr:focus-within .mem-row-actions { opacity: 1; }
 
 /* Actions stay pinned to the visible edge while the table scrolls sideways. */
 .mem-knowledge-table .mem-actions-cell {
@@ -536,10 +535,7 @@
 }
 .mem-row-action-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .mem-row-action-btn:disabled { opacity: 0.45; cursor: not-allowed; background: none; color: var(--text-muted); }
-.mem-row-action-btn.delete:hover,
-.mem-row-action-btn.delete.is-confirm { color: var(--danger); }
-.mem-row-action-btn.is-confirm { width: auto; padding: 0 6px; }
-.mem-row-delete-label { font-size: 11px; font-weight: var(--fw-text); }
+.mem-row-action-btn.delete:hover { color: var(--danger); }
 
 /* Pagination */
 .mem-pagination {
@@ -1769,10 +1765,6 @@ textarea.mem-input { resize: vertical; }
 .mem-goal-header:focus-visible {
     outline: 2px solid var(--accent-blue);
     outline-offset: -2px;
-}
-.mem-goal-delete-confirm {
-    color: var(--danger);
-    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 .mem-advanced-error {
     display: flex;

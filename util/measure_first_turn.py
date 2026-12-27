@@ -48,7 +48,7 @@ MAX_EXTRA_STEPS = 2
 #: Tokens re-read beyond new content, as a share of the prompt, that still
 #: counts as a cache hit. A broken cache re-reads nearly all of it.
 MAX_FOLLOWUP_REREAD_RATIO = 0.5
-#: One leg's six turns, model load included; a hung server fails the run.
+#: One leg's five turns, model load included; a hung server fails the run.
 LEG_TIMEOUT_SECONDS = 1800
 
 
@@ -81,14 +81,33 @@ def _evict_prompt_cache(model: str) -> None:
         response.read()
 
 
+def _counts(log: Path, offset: int) -> tuple[int, List[int], List[int]]:
+    """Read the model calls flushed before this turn's final event."""
+    reads, cached = [], []
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        for line in stream:
+            record = json.loads(line)
+            if record.get("schema") != "gaiacpp.step/1":
+                raise ValueError("Expected the native gaiacpp.step/1 log")
+            if record["kind"] != "llm":
+                continue
+            # prompt_tokens includes the cache hits. Only the other tokens were read.
+            total, hits = record["input_tokens"], record["cached_tokens"]
+            if not 0 <= hits <= total:
+                raise ValueError(
+                    f"Invalid native cache count {hits} for {total} tokens"
+                )
+            reads.append(total - hits)
+            cached.append(hits)
+        return stream.tell(), reads, cached
+
+
 def _run_session(model: str, out: Path) -> None:
-    """One leg, in its own process: run :data:`TASKS` and write what happened."""
-    from gaiapy import stdio
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+    """Keep all five turns in one native session, including the follow-up."""
+    from gaia.gaiacpp_client import GaiaAgent
 
-    from gaia.agents.base.history import SessionHistory
-
-    log = Path(os.environ["GAIA_TURN_LOG"])
+    log = Path(os.environ["GAIA_STEP_LOG"])
     work = log.parent / "work"
     work.mkdir()
     (work / "sales.csv").write_text(
@@ -98,42 +117,40 @@ def _run_session(model: str, out: Path) -> None:
     (work / "notes.txt").write_text(
         "Meeting moved to Tuesday.\nBring the budget.\n", encoding="utf-8"
     )
-    os.chdir(work)
-
-    agent = GaiaAgent(
-        config=GaiaAgentConfig(
-            silent_mode=True,
-            streaming=True,
-            model_id=model,
-            allowed_paths=[str(work)],
-        )
-    )
-    agent.conversation_history = SessionHistory(str(log.parent / "history.sqlite3"))
-    _evict_prompt_cache(model)
-
     answers: List[Dict[str, Any]] = []
-    for name, prompt, expected in TASKS:
-        agent.conversation_history.prepare(agent, prompt)
-        started = time.perf_counter()
-        result = agent.process_query(prompt)
-        answer = result.get("result") or ""
-        stdio._record_turn(agent, prompt, answer, result)
-        answers.append(
-            {
-                "task": name,
-                "wall_s": round(time.perf_counter() - started, 1),
-                "ok": expected is None or expected.lower() in answer.lower(),
-            }
-        )
-    agent.close()
-
-    records = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
-    turns = [r for r in records if r.get("schema") == "gaia.turn/1"]
-    for entry, turn in zip(answers, turns):
-        servers = [c.get("server") or {} for c in turn.get("llm_calls", [])]
-        entry["steps"] = len(servers)
-        entry["reads"] = [s.get("prompt_n", 0) for s in servers]
-        entry["cached"] = [s.get("cache_n", 0) for s in servers]
+    offset = 0
+    _evict_prompt_cache(model)
+    with GaiaAgent(
+        model_id=model,
+        working_directory=work,
+        workspace_access=True,
+        base_url=os.environ["LEMONADE_BASE_URL"],
+    ) as agent:
+        for name, prompt, expected in TASKS:
+            started = time.perf_counter()
+            result = agent.process_query(prompt)
+            elapsed = time.perf_counter() - started
+            if result["status"] != "success":
+                raise RuntimeError(f"Native turn {name} failed: {result['result']}")
+            answer = result["result"].strip()
+            ok = bool(answer) and (
+                expected is None or expected.lower() in answer.lower()
+            )
+            if name == "edit":
+                ok = ok and (work / "notes.txt").read_text(
+                    encoding="utf-8"
+                ).strip() == ("Meeting moved to Wednesday.\nBring the budget.")
+            offset, reads, cached = _counts(log, offset)
+            answers.append(
+                {
+                    "task": name,
+                    "wall_s": round(elapsed, 1),
+                    "ok": ok,
+                    "steps": len(reads),
+                    "reads": reads,
+                    "cached": cached,
+                }
+            )
     out.write_text(json.dumps(answers, indent=1), encoding="utf-8")
 
 
@@ -178,16 +195,31 @@ def _run_leg(
     inherited = {
         key: value
         for key, value in os.environ.items()
-        if key not in ("GAIA_LEMONADE_EMBEDDED", "LEMONADE_API_KEY")
+        # Neither the SDK nor the server probe should pick up a different
+        # provider, a stale key, or a reduced tool tier from the host shell.
+        if key
+        not in (
+            "GAIA_LEMONADE_EMBEDDED",
+            "LEMONADE_API_KEY",
+            "GAIA_API_KEY",
+            "GAIA_PROVIDER",
+            "GAIA_BASE_URL",
+            "GAIA_FEATURE_TIER",
+        )
     }
     env = dict(
         inherited,
         **lemonade,
         GAIA_HOME=str(home / "home"),
+        GAIA_CONFIG_DIR=str(home / "home"),
+        GAIA_CONFIG_FILE=str(home / "home" / "config.json"),
+        GAIACPP_CONFIG=str(home / "native.json"),
         GAIA_DAEMON_HOME=str(home / "daemon"),
         GAIA_PROJECT_MAP_AUTO_INDEX="0",
-        GAIA_AUTO_APPROVE_TOOLS="1",
+        GAIA_AUTO_APPROVE_TOOLS="0",
+        GAIA_FAST="0",
         GAIA_DYNAMIC_TOOLS="1" if dynamic else "0",
+        GAIA_STEP_LOG=str(home / "steps.jsonl"),
         GAIA_TURN_LOG=str(home / "turns.jsonl"),
         PYTHONUTF8="1",
     )
@@ -206,10 +238,17 @@ def _run_leg(
 def judge(on: List[Dict[str, Any]], off: List[Dict[str, Any]]) -> List[str]:
     """Return what is wrong with the *on* leg against the *off* leg, if anything."""
     for leg, turns in (("on", on), ("off", off)):
-        if not all(sum(turn["reads"]) for turn in turns):
+        if not turns or any(
+            not turn["reads"]
+            or len(turn["reads"]) != len(turn["cached"])
+            or any(
+                read + hits <= 0 for read, hits in zip(turn["reads"], turn["cached"])
+            )
+            for turn in turns
+        ):
             return [
                 f"the {leg} leg has a turn with no server timings, so nothing here "
-                "was measured. Check that the backend reports prompt_n and cache_n."
+                "was measured. Check the model's prompt and cached token counts."
             ]
     problems = []
     first_on, first_off = on[0]["reads"][0], off[0]["reads"][0]
@@ -262,6 +301,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     lemonade = _lemonade_env()
+    # Resolve the installed executable before moving each leg into an empty home.
+    from gaia.gaiacpp_client import find_gaiacpp
+
+    lemonade["GAIA_GAIACPP_PATH"] = str(find_gaiacpp())
     off = _run_leg(args.model, dynamic=False, lemonade=lemonade)
     on = _run_leg(args.model, dynamic=True, lemonade=lemonade)
     print(_table(on, off))

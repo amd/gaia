@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy import server as server_mod  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
 
 
 class _Resp:

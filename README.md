@@ -104,7 +104,7 @@ print(result)
 
 `gaiacpp` is the GAIA agent as one native program, with no Python runtime. It reads and writes files, runs shell commands, edits code, searches documents and the web, and remembers, while the model runs separately on the model server.
 
-| | `gaiacpp` | The Python agent |
+| | `gaiacpp` | Previous Python agent (historical baseline) |
 |---|---|---|
 | Download | 11 MB (Windows), 14 MB (macOS), 19 MB (Linux); 5 to 7 MB compressed | 156 to 169 MB |
 | Peak memory over 388 coding tasks | 17 MB at the median, 47 MB at most | About 190 MB after one turn |
@@ -115,14 +115,10 @@ Memory is the agent's own `peak_rss_mb`, measured on Linux over tasks of up to 2
 
 It runs the way you need it: `gaiacpp` in a terminal, `gaiacpp -p` for scripts, `gaiacpp serve` as an OpenAI-compatible server, `gaiacpp --mcp` for another agent, and as the agent of the desktop app and the terminal UI. Every [release](https://github.com/amd/gaia/releases) carries it for Windows x64, Linux x64 and macOS on Apple Silicon. See the [gaiacpp guide](docs/cpp/gaia-agent.mdx).
 
-The GAIA agent has two interchangeable programs behind it, and the desktop app and the terminal run either one:
-
-| Harness | What it is | Source |
-|---------|------------|--------|
-| **`gaiacpp`** | The native C++ harness: small and fast, with fewer tools than the Python one so far. The apps start it wherever it is built | [`cpp/agents/gaiacpp/`](cpp/agents/gaiacpp/) on the framework in [`cpp/`](cpp/README.md) |
-| **`gaiapy`** | The Python harness: every tool and feature. The apps start it where no `gaiacpp` is built, or once you choose it | [`hub/agents/gaia/python/`](hub/agents/gaia/python/) on the SDK in [`src/gaia/`](src/gaia/) |
-
-Switch in the desktop app under Settings › Models, or with `/agent` in the terminal. See [The two harnesses](docs/reference/harnesses.mdx).
+The desktop app, terminal UI and GAIA CLI run [`gaiacpp`](cpp/agents/gaiacpp/).
+The [Python client](src/gaia/gaiacpp_client/) exposes `gaiapy.run` for a single task
+and `gaiapy.Session` for conversation, approvals and cancellation. See the
+[installation and migration guide](docs/reference/harnesses.mdx).
 
 ---
 
@@ -151,7 +147,7 @@ protected:
 pip install amd-gaia
 ```
 
-That installs the SDK and `gaia llm`. `gaia chat` and `gaia -p --harness gaiapy` run the Python GAIA agent, which a plain `gaia init` installs together with the packages it needs. Plain `gaia -p` runs `gaiacpp`, the native agent: get it with `gaia agent-program download`.
+That installs the SDK and `gaia llm`. Run `gaia init` to set up the agent and model. `gaia chat`, `gaia -p` and the legacy `--harness gaiapy` spelling require `gaiacpp`. From a checkout, build it in `cpp/build` or set `GAIA_GAIACPP_PATH`.
 
 For complete setup instructions including Lemonade Server, see the **[Quickstart Guide](https://amd-gaia.ai/docs/quickstart)**.
 

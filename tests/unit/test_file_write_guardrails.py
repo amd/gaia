@@ -854,8 +854,7 @@ class TestFormatSize:
 class TestChatAgentWriteFileGuardrails:
     """Test that ChatAgent's write_file tool enforces PathValidator guardrails.
 
-    These tests exercise the write_file tool from file_tools.py (FileSearchToolsMixin)
-    by creating a mock agent with a path_validator attribute.
+    FileSearchToolsMixin exposes the shared File I/O writer.
     """
 
     @pytest.fixture
@@ -1599,54 +1598,39 @@ class TestPathValidatorEdgeCases:
 
 
 # ============================================================================
-# 15. NO PathValidator FALLBACK TESTS
+# A host must opt into writes by providing a PathValidator.
 # ============================================================================
 
 
-class TestNoPathValidatorFallback:
-    """Test tool behavior when no PathValidator is available on the agent."""
+@pytest.mark.parametrize("name", ["write_file", "edit_file"])
+def test_search_refuses_changes_without_a_validator(name, tmp_path):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+    from gaia.agents.tools.file_tools import FileSearchToolsMixin
 
-    @pytest.fixture
-    def write_fn_no_validator(self, tmp_path):
-        """Set up ChatAgent write_file with no path_validator."""
-        from gaia.agents.base.tools import _TOOL_REGISTRY
-        from gaia.agents.tools.file_tools import FileSearchToolsMixin
-
-        mixin = FileSearchToolsMixin()
-        mixin.path_validator = None
-        mixin._path_validator = None
-        mixin.console = None
-
-        saved_registry = dict(_TOOL_REGISTRY)
+    host = FileSearchToolsMixin()
+    saved = dict(_TOOL_REGISTRY)
+    try:
         _TOOL_REGISTRY.clear()
-        try:
-            mixin.register_file_search_tools()
-            write_fn = _TOOL_REGISTRY.get("write_file", {}).get("function")
-            assert write_fn is not None
-            yield write_fn
-        finally:
-            _TOOL_REGISTRY.clear()
-            _TOOL_REGISTRY.update(saved_registry)
-
-    def test_write_without_validator_writes_file_to_disk(
-        self, write_fn_no_validator, tmp_path
-    ):
-        """Verify write_file writes data to disk even when no validator is present.
-
-        When no PathValidator is attached to the agent, the write proceeds with
-        a warning log but no security checks. This is the expected behavior for
-        backward compatibility — agents that don't initialize a PathValidator
-        can still write files.
-        """
-        target = str(tmp_path / "no_validator.txt")
-        result = write_fn_no_validator(file_path=target, content="hello")
-        # File is written to disk successfully
-        assert os.path.exists(target)
-        with open(target, "r", encoding="utf-8") as f:
-            assert f.read() == "hello"
-        # Should succeed (with warning logged)
-        assert result["status"] == "success"
-        assert result["bytes_written"] == 5
+        host.register_file_search_tools()
+        target = tmp_path / "unchanged.txt"
+        if name == "edit_file":
+            target.write_text("hello")
+            _TOOL_REGISTRY["read_file"]["function"](str(target))
+            args = {"old_content": "hello", "new_content": "changed"}
+        else:
+            args = {"content": "hello"}
+        result = _TOOL_REGISTRY[name]["function"](file_path=str(target), **args)
+        assert result["status"] == "error"
+        assert "self.path_validator" in result["error"]
+        assert "FileSearchToolsMixin" in result["error"]
+        assert not check_was_executed(result)
+        if name == "edit_file":
+            assert target.read_text() == "hello"
+        else:
+            assert not target.exists()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
 
 
 # ============================================================================
