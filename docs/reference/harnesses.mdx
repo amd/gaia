@@ -225,7 +225,7 @@ analysis and attachments independently of media generation.
 
 The following switches control the same tool groups across clients. The
 Python SDK starts `gaiacpp` with the matching flags. Each group defaults to
-enabled on supported surfaces, subject to model, tier and workspace settings.
+enabled on supported surfaces, subject to the chat model and workspace settings.
 
 | Python SDK | Native flag | Effect |
 |---|---|---|
@@ -251,8 +251,12 @@ The engine still requires the supported model and an interactive session.
 `False` overrides a saved preference. Leave it unset for the usual profile
 settings.
 
-Set `feature_tier` to `"auto"`, `"compact"` or `"full"` to select the native
-tool and prompt tier. `project_root` selects an existing folder. To include
+By default, [Automatic](/guides/features#how-automatic-chooses) selects features
+for the chat model. Set `all_features=True` to pass `--all-features` and keep
+features available on smaller models. Any tools you explicitly disable stay
+off. Remove `feature_tier` from older configurations.
+
+`project_root` selects an existing folder. To include
 its `AGENTS.md`, `CLAUDE.md` and skill catalog with a local model, first
 run `gaia trust add /path/to/project` yourself and pass `project_context="full"`.
 The directory must be readable in this session. See the
