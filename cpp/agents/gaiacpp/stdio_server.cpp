@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <gaia/approval_text.h>
 #include <gaia/console.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
@@ -188,6 +189,14 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 
 bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
     if (args.contains("from_document")) return false;
+    // A shipped skill's call that only adds files here; GAIA's own check of the call sets the list.
+    if (tool == "run_skill_tool") {
+        const json files = cardCall(tool, args).args.value("_new_files", json::array());
+        return files.is_array() && !files.empty() &&
+               std::all_of(files.begin(), files.end(), [&](const json& file) {
+                   return file.is_string() && editIsInside(file.get<std::string>(), roots);
+               });
+    }
     if (tool == kWriteFilesPrompt) {
         if (!args.is_object() || !args.contains("files") || !args["files"].is_array()) return false;
         const json& files = args["files"];

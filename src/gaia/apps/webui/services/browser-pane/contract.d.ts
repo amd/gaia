@@ -458,12 +458,13 @@ export interface BridgeOps {
   navigate: {
     req: { sessionId: string; tabId: TabRef; to: string | "back" | "forward" | "reload"; allowedOrigins: AllowedOrigins };
     /** A back step can change the page before its load or follow-up read fails. */
-    res: { tabId: TabId; url: string; title: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
+    res: { tabId: TabId; url: string; title: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; openedUnapproved?: boolean; dialog?: PageDialog };
   };
   /** The script is Python's own (the snapshot or find script), never model text. */
   evaluate: {
     req: { sessionId: string; tabId: TabRef; script: string; args: unknown; frames: "main" | "all"; allowedOrigins: AllowedOrigins };
-    res: { tabId: TabId; url: string; frames: FrameEval[] };
+    /** pressed: what this turn's presses sent from, or to a tab opened on, this page's site, in words. */
+    res: { tabId: TabId; url: string; frames: FrameEval[]; pressed?: string[] };
   };
   origin: {
     req: { sessionId: string; tabId: TabRef };
@@ -498,12 +499,13 @@ export interface BridgeOps {
    */
   act: {
     req: { sessionId: string; tabId: TabRef; action: ActAction; target: ActTarget | null; allowedOrigins: AllowedOrigins };
-    res: { tabId: TabId; url: string; title: string; did?: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
+    res: { tabId: TabId; url: string; title: string; did?: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; openedUnapproved?: boolean; pressed?: string[]; dialog?: PageDialog };
   };
   /**
    * The page's box. get reads it for the site gate; answer is refused with
    * off_scope when accepting a non-alert box on a site not in allowedOrigins;
-   * release dismisses the boxes this chat's agent opened and left (turn end).
+   * release clears this turn's presses, even for a chat no longer shown.
+   * Only the shown chat can dismiss boxes its agent opened and left.
    */
   dialog: {
     req:
@@ -609,6 +611,7 @@ export type BridgeErrorCode =
   | "user_active"
   | "private_tab"
   | "not_actionable"
+  | "already_sent"
   | "window_hidden"
   | "dialog_open"
   | "dev_server_failed"

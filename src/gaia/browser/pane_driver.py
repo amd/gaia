@@ -265,6 +265,8 @@ class PaneDriver:
         if any(unread):
             snap["unread_frames"] = list(dict.fromkeys(o for o in unread if o))
         self._check_scope(snap.get("url") or "")
+        if res.get("pressed"):
+            snap["already_pressed"] = res["pressed"]
         return snap
 
     def back(self) -> Dict[str, Any]:

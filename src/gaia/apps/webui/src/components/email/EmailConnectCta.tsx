@@ -15,10 +15,7 @@
  * Detection lives in ``isAuthRequiredMessage`` so MessageBubble can
  * mount this component conditionally on assistant content.
  *
- * Provider detection: a message that names Microsoft or Outlook gets the
- * Microsoft button, one that names Google or Gmail gets the Google button, and
- * an ambiguous one gets both. Those are the two mailboxes GAIA reads; a work
- * Microsoft 365 account is connected from Settings → Connectors.
+ * The work connector lives in Settings. Chat can use Google and Microsoft Personal.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -34,7 +31,7 @@ import { useConnectorsSSE } from '../../hooks/useConnectorsSSE';
 import type { ConnectorListEntry } from '../../types';
 import { ltrIn } from '../setup/format';
 import './EmailConnectCta.css';
-import { detectProvider, isAuthRequiredMessage, type EmailProvider } from '../../utils/connectorRetry.core';
+import { detectProvider, isAuthRequiredMessage, MAIL_PROVIDER_NAMES, type EmailProvider } from '../../utils/connectorRetry.core';
 
 export { detectProvider, isAuthRequiredMessage };
 export type { EmailProvider };
@@ -137,11 +134,7 @@ function ProviderButton({
 
 // ── Component ────────────────────────────────────────────────────────────────
 
-// Brand names, the same in every language.
-const PROVIDERS: ReadonlyArray<[EmailProvider, string]> = [
-    ['google', 'Google'],
-    ['microsoft', 'Microsoft'],
-];
+const PROVIDERS = Object.entries(MAIL_PROVIDER_NAMES);
 
 const ADD_ACCOUNT: api.AuthorizeTarget = { addAccount: true };
 
@@ -159,6 +152,8 @@ export function EmailConnectCta({
     content?: string;
 }) {
     const t = useT();
+    const provider = detectProvider(content);
+    const workOnly = provider === 'microsoft_work';
     const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
     const markOpened = useCallback((id: string) => setOpened((prev) => new Set([...prev, id])), []);
     const [connectors, setConnectors] = useState<ConnectorListEntry[]>([]);
@@ -171,21 +166,20 @@ export function EmailConnectCta({
     }, []);
     // Re-read on mount and when the window comes back from a sign-in tab.
     useEffect(() => {
+        if (workOnly) return undefined;
         refresh();
         window.addEventListener('focus', refresh);
         return () => window.removeEventListener('focus', refresh);
-    }, [refresh]);
+    }, [refresh, workOnly]);
 
-    const { agents } = useChatStore();
+    const { agents, openConnectorSettings } = useChatStore();
     const grantAgentsFor = useCallback(
         (cid: string): string[] => mailGrantIds(agents, cid),
         [agents],
     );
 
-    // Content detection answers 'all' when unsure, so there is always a button.
-    const provider: EmailProvider | 'all' = detectProvider(content);
-
     const shown = PROVIDERS.filter(([id]) => provider === id || provider === 'all');
+    const prompt = workOnly ? 'connectCard.microsoftWork' : 'emailCta.prompt';
 
     return (
         <div
@@ -195,10 +189,19 @@ export function EmailConnectCta({
         >
             <div className="email-connect-cta__text">
                 <AlertCircle size={14} className="email-connect-cta__icon" />
-                <span>{t(opened.size > 0 ? 'connectCard.opened' : 'emailCta.prompt')}</span>
+                <span>{t(opened.size > 0 ? 'connectCard.opened' : prompt)}</span>
             </div>
             {opened.size > 0 && <ConnectorWatcher onChange={refresh} />}
             <div className="email-connect-cta__buttons">
+                {workOnly && (
+                    <button
+                        type="button"
+                        className="email-connect-cta__button"
+                        onClick={() => openConnectorSettings('microsoft_work')}
+                    >
+                        {t('connectCard.settings')}
+                    </button>
+                )}
                 {shown.map(([id, name]) => {
                     const offer = reconnectOffer(connectors.find((c) => c.id === id));
                     const done = opened.has(id);
@@ -225,6 +228,7 @@ export function EmailConnectCta({
                     ];
                 })}
             </div>
+            {shown.some(([id]) => id === 'microsoft') && <span>{t('connectCard.microsoftWork')}</span>}
         </div>
     );
 }
