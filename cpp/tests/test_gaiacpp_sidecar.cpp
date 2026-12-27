@@ -4114,7 +4114,7 @@ TEST_F(FewerCards, APlaceOpenedForTheChatIsNotOpenWhereALinkLeadsLater) {
     fs::create_directories(place);
     oneByOne({{"bash_execute", {{"command", "ls " + place.generic_string()}}}});
     EXPECT_EQ(run("r-third", kAlways, "chat-other").size(), 1u);
-    fs::rename(place, outside_ / "place-before");
+    fs::rename(place, outside_ / "place-opened");
     makeFolderLink(destination, place);
     oneByOne(look);
     EXPECT_GE(run("r-fourth", kDeny, "chat-other").size(), 1u);
