@@ -1,23 +1,125 @@
 ---
-title: "gaiacpp Skill Learning"
-description: "How the native agent applies saved skill corrections and, with learning switched on, suggests new ones while idle for a person to approve"
+title: "gaiacpp Learning"
+description: "How the native sidecar learns from tool results, helpers and previous chats and rolls back prompt revisions"
 icon: "graduation-cap"
 ---
 
-# gaiacpp skill learning
+# gaiacpp learning
 
-> **Status:** Steps 1 and 2 are built. Steps 3 to 5 are proposed.
->
-> **Builds on:** [Adaptive Skills](/plans/adaptive-skills), which defines the learned
-> overlay both agents share, and [Adaptive Memory](/plans/adaptive-memory).
+Learning is experimental and off by default. Start the native daemon sidecar
+with `--learning`, or set `GAIA_LEARNING=1` before starting the daemon. It
+requires an eligible model, enabled memory, skills and an attended, non-private
+session. Fast mode disables workflow learning. The current native engine
+also suspends learning when project instructions enter the prompt. This
+prevents a folder's instructions from becoming a permanent lesson.
+A standalone command without the daemon cannot opt into these
+learning paths. Toggles belong to the process that starts the sidecar.
+The user can inspect each learned workflow and revert it. The model
+weights and authored prompt remain unchanged.
 
-## The problem
+The [measured report](./gaiacpp-learning.html) separates controlled tests,
+real model calls and narrower local versions of public tasks.
 
-`gaiacpp` could follow a skill but never get better at it. It ignored corrections the
-Python agent had saved, so one skill behaved differently in the two agents on the same
-PC, and it had no way to learn a correction of its own.
+This design builds on [Adaptive Skills](/plans/adaptive-skills) and
+[Adaptive Memory](/plans/adaptive-memory).
 
-## What is built
+## What can run today
+
+Only opt-in, full-tier models on the native allowlist can start adaptive learning.
+The gate runs against the model selected for each request, including switches
+within a session. A forced full tier or a tool-calling label alone cannot enable it.
+Supported IDs include Qwen4 35B A3B GGUF, Loom and NPU, selected DeepSeek V3,
+R1 and V4 models including Fireworks aliases, and Claude Sonnet or Opus 4 and 5
+through AMD or the Claude endpoint. Other identifiers stay off. The exact list
+is in `supportsAdaptiveLearning`. A user-approved skill correction already saved
+in memory has a separate read switch, `--no-learned-skills`. Eligibility does
+not establish that a model passed the benchmark.
+
+The model generates answers. The native agent observes tool use, tracks
+outcomes and can reuse a plan on a later request. The local database stores
+the history. Ordinary workflow hints use the folder and topic. Two traces
+from one conversation can count there. Prompt revisions require independent
+chats and match the folder, model, authored instructions and workflow.
+A pinned revision stays fixed during a chat. The suffix has one heading and
+at most 256 bytes of text, including a 180-byte limit for reviewed rewrites.
+Earlier versions and program bodies stay out of that suffix. Other prompt
+sections, tool schemas, user memory and retrieved evidence have separate costs.
+
+### Authoring and maintaining calculation tools
+
+Gaia can turn a recurring calculation into a small program. Two fixed tool
+interfaces handle the entire catalogue. Existing source code enters context
+only on inspection. A tool can be created from a request or proposed by the
+model after repeated work. A person must review each change. The agent does
+not run an unattended program generator.
+
+1. Ask for a reusable inventory balance. Gaia proposes the postfix program
+   `start received + sent -`. This reads two inputs, adds them, then subtracts
+   the third. Every argument must be supplied by name at execution.
+2. `edit_learned_tool` with action `save` requires two distinct passing examples
+   and the current version as a string, or `"0"` for a new name. The review
+   displays both examples, the previous source and the new source. Only code,
+   version metadata and the reviewer session reference enter the program table.
+3. `learned_tool` without arguments lists the 16 most recent heads. A name
+   returns up to eight revisions. Supply the name, current version and fresh
+   integer inputs to run. Stale versions and missing or surplus inputs fail.
+4. To add a damaged-stock deduction, save a revised program against the current
+   version. To restore earlier behavior, review and save the earlier source as a
+   new revision. Action `remove` disables execution and keeps a history entry.
+   Erasing memory removes that history. Deleting a reviewer session or
+   pruning one of its turns also discards the entire affected program history,
+   including subsequent edits from other chats, to avoid restoring deleted work. A stale approval cannot overwrite a
+   newer version. Program rollback is manual. Prompt rollback is automatic.
+
+The interpreter accepts only lowercase input identifiers and `+`, `-`, `*`.
+It bounds programs to 192 bytes, 32 instructions, eight inputs and signed
+integer values within one billion at every step. There is no filesystem,
+network, command execution, recursion or model call. Examples can pass even
+when the formula is wrong. Check the business rule separately. The built-in
+`find_and_read` and Git shortcuts compose existing reads. They are independent
+of this authoring mechanism.
+
+### Measuring user wait time
+
+The advanced harness records `model_ttft_s` for the first metered model step
+and `first_text_s` from the client request until the first nonblank answer
+fragment. Reasoning and tool events do not count as answer text. A final-only
+answer uses its arrival time and records `final_only`. Missing data stays
+missing. `wall` includes the wait for the final event. `learned_suffix_bytes`
+measures only the versioned workflow addition. `first_input` and `first_cached`
+measure the larger first model request. Older records do not contain TTFT.
+
+Run the isolated authoring probe against a local Qwen4 server with
+`python cpp/benchmarks/learning_programs.py cpp/build/Release/gaiacpp.exe --port 18163 --output build/programs.jsonl`.
+The simulated reviewer accepts only the specified synthetic changes. Each
+stage starts a new process, and a failure stops the sequence.
+
+## What the completed evaluation shows
+
+The [HTML report](./gaiacpp-learning.html) uses the completed live runs
+on `f574015516`. On 340 advanced requests, successes rose from 270 to
+315 and elapsed time fell from 4,984 to 2,625 seconds. Ten previously
+correct answers regressed. The ongoing run retained 176 chats, improved
+from 143 to 155 correct answers and reduced steps from 646 to 421.
+The original ten families reached 40 of 40 after two examples. That
+ceiling on a small suite does not demonstrate general saturation.
+
+On 84 matched requests, observation solved 57, prompt changes alone 53,
+learned actions 72 and both together 78. On a separate 36-request test,
+Gaia's reviewed rewrite reduced time by 15% but lost one correct answer.
+Keep prompt changes selective and reversible.
+
+The stop request ended the additional common-tool comparison after 110 of
+176 complete triplets. The original scores and the stopped stream are in
+the evidence archive. Its README replays the full report, including the
+separate supplement. The remaining commands below also document planned
+reruns. The updated build on `a70dfc2a4a` passed native and scripted tests,
+including isolation and a rolling upgrade. Its live follow-up, 28 new
+drafting requests and independent 660-input verification were not run.
+The helper, skill and drafting changes therefore have no measured live
+effect on this build.
+
+## Skill corrections
 
 **1. Saved corrections apply in gaiacpp.** A correction to a skill lives in the shared
 memory file, never in `SKILL.md`. `gaiacpp` composes those corrections over the
@@ -26,8 +128,7 @@ skill's text when it loads, with the same rules as the Python agent. On by defau
 
 **2. Learning, off by default.** With `--learning` or `GAIA_LEARNING=1` on the
 daemon's sidecar, `gaiacpp` reads what you typed after a chat goes quiet and, when
-your message corrects how a skill should work, stores a *suggestion*. Nothing changes
-until you approve it.
+your message corrects how a skill should work, stores a *suggestion*. A skill correction requires your approval.
 
 - **Only while idle.** A review starts after the sidecar has had no turn for a while.
   A turn that arrives stops the review at the model's next piece of output; the review
@@ -42,7 +143,632 @@ until you approve it.
   unattended run is refused.
 - **Small and checked in code.** One suggestion per message. See the next section.
 
-## What a suggestion may be
+## Learning from completed turns
+
+The same opt-in switch enables workflow and answer-style learning. These use a
+fixed vocabulary and apply automatically. The approval card below still governs
+edits to skills. Start a new chat in the same folder to try either behavior.
+
+- Send a standalone instruction such as `Always keep answers brief`, `Always use
+  bullet points` or `Always give detailed answers`. The latest one wins.
+  `Reset answer style` clears the preference for future prompts.
+- After two matching direct runs, a similar request can receive a short reminder
+  of the tools that worked. The agent recognizes English requests about unstaged
+  changes, staged changes, commit history, file lookup, indexed documents and
+  web research. The stored pattern contains no tool output, paths or search terms.
+- For Git reads that took separate steps, the model can call
+  `run_learned_workflow` with the exact offered recipe. Each check runs under
+  its own permissions and stops on failure. The only non-default argument is
+  `staged=true` for a staged diff. The learner removes repeated checks, compares
+  model steps and total tokens, and withholds shortcuts that stop saving work.
+  An earned prompt revision can also prepare a specifically requested read.
+- Repeated file searches followed by one read can earn a two-step plan.
+  If the current request explicitly names a pattern or symbol and asks to
+  read the result, the planner can issue `file_search` and then `file_read`
+  before the first model call. Both original tool schemas stay visible.
+  If the model must still plan the call, it can be offered a composed
+  `find_and_read` operation. The individual tools return on failure,
+  ambiguity or turn end. Both paths require one complete match and check
+  the read separately.
+  If several full lines match a named identifier, the shortcut can select a
+  single whole-identifier hit over longer names such as backups. An incomplete
+  result, clipped line or second exact hit prevents this disambiguation.
+- Two independent reads can prompt batching. Document and web lookups get
+  reminders to query directly and cite the current source. For missing facts
+  the agent can check for gaps until the requested source is completely covered.
+  Diagnosis, repair and editing requests do not inherit a simple lookup recipe.
+
+The learner reads up to two direct traces and two subsequent shortcut trials
+per topic. Its rows in `gaiacpp_experience` belong to the source user messages in
+`memory.db`. Deleting a source message removes its observation. Erasing memory
+clears all observations. Switching learning off stops use and collection.
+These controls do not rewrite messages already in a chat.
+
+## Architecture and prompt caching
+
+Three feedback paths share the sidecar's ordinary evidence and tool permissions.
+Each starts with what the agent actually did. None changes model weights.
+
+```mermaid
+flowchart LR
+    Q[User request] --> P[Check privacy, folder, model and session]
+    P --> S[Pin a prompt revision]
+    S --> A[Parent agent]
+    A --> T[Authorized tools]
+    T -->|Results, repeats and gaps| A
+    A -->|Separate briefs| H[Read-only helpers]
+    H -->|Receipts, citations and failures| A
+    A --> R[Measure the completed turn]
+    R --> M[(Local memory.db)]
+    M -->|Next session| P
+    R -->|Idle skill review| C[User review card]
+    C -->|Approved correction| M
+```
+
+### Within one agent loop
+
+1. `GaiaAgent::beginPromptLearning` chooses a workflow from the current request.
+   A workflow match alone grants no access. A separate positive command parser
+   must establish which sources the user requested. A changed request, extra
+   input, cancellation, unlisted tool or incompatible provider stops preparation.
+2. For an eligible learned workflow, `Agent::initialRead` can put up to two
+   actual read results or one explicitly assigned read-only helper batch before the first parent inference. Each goes through the normal
+   tool runner and has a trace entry at step zero. A failed read ends this batch.
+   If a user follow-up arrives during preparation, Gaia stops scheduling reads
+   and handles the new input. Such a turn cannot grade the earlier plan.
+   When the user explicitly requires a search followed by a read, the
+   turn context reminds the agent to perform the search and omits the
+   automatic filename listing. This keeps a visible filename from being
+   mistaken for proof that the search ran. The agent still has to use
+   both tools. No call is authorized by this reminder.
+   The model can still ask for more evidence. A model step is one inference,
+   so always examine tool calls alongside steps.
+
+   In the measured main build, the repeated-read guard remembers the precise
+   message containing each result. Independent reads share an assistant
+   call envelope. A search and the dependent read have separate envelopes.
+   If a large result leaves the model's context, a retrieval stub replaces
+   it. The guard can restore the cleared file once. It still suppresses an
+   immediate duplicate of a visible result. The context bookkeeping lasts
+   for the current turn and cannot grant access in a future session.
+3. `GaiaAgent::coachLoop` examines the current result. It can point out a repeated
+   read, advise checking a failed filename or track distinct passages across
+   queries. Complete coverage of the sole named document can end a futile search
+   for an unstated fact. A different source, partial result or unresolved file
+   still needs investigation. This feedback travels beside evidence.
+4. After a learned read, an explicit output constraint can trigger a single
+   answer review. Gaia checks attempted JSON for parse errors, an array
+   around a requested object and missing top-level keys in a short list
+   that the user supplied. It can also flag HTML rows missing their table,
+   a shortage of requested sentences or an ID unsupported by the requested
+   mapping. The review uses the current evidence. It cannot correct arbitrary facts or
+   replace the schema validator. A detected mismatch that survives review
+   prevents a successful workflow receipt.
+5. The sidecar saves both messages with `saveTurnForSearch`. Once it finishes
+   saving history and measures elapsed time, `recordTurnCost` consumes that
+   turn ID once. The recorded cost includes the work of saving the answer.
+   `finishPromptLearning` reduces the trace to typed signals,
+   counts and costs. A tool failure or interrupted turn can retire a revision.
+   A fluent wrong answer can still pass those checks. Independent answer grading
+   and direct user feedback cover different failures.
+
+A read result may also carry a reminder about an explicit sentence, bullet
+or paragraph count, a selection rule or a ranking. The count and unit come
+from a short list in the current request. The system prefix stays pinned.
+An explicit JSON, CSV or HTML request can still receive a reminder after
+the last ordinary read when early preparation was prohibited. A manual
+sequence therefore remains manual. None of these cues grants permission
+to perform reads.
+
+A search matching no document is different from complete evidence that
+a fact is missing. For one small, explicitly named attachment, the learner
+can explain the difference between a filename and an exact index path
+in the listing. If an exact path filter returns no passage, it checks the
+attachment key. Only the same filename or a slash or escaping variant of
+the very same Windows path can qualify for one corrected query. The original
+request must independently permit the query. The correction keeps the
+question and passage limit, runs through the same permission checks and
+appears in the tool result and trace. A different directory, ambiguous
+attachment, literal search, ordered request or access refusal cannot
+trigger this retry. The index's exact-match contract is unchanged.
+Empty results and pages without extractable text cannot prove full coverage.
+The learner never opens a file on disk to fill in an absent passage.
+
+After a learned query or a path correction, one result can carry an extra
+reminder when it contains **every passage** in the one requested source.
+For example, “For gaps write NOT STATED.” asks for a particular answer even
+when the source is silent. The reminder uses a short list of allowed gap
+labels from the current question. It can also remind the agent to return
+only requested fields. A partial result, a pending follow-up or a competing
+schema prevents the reminder. The cue travels in the tool response and does
+not add an inference or change the pinned system message.
+
+Instructions such as “value followed by page number” or “each supplier
+followed by its defect rate” order the answer fields. A request to query one source before another still constrains the
+order of actions.
+
+For a negative filename search, a reminder can keep the agent focused on
+remaining requested inputs. It requires a completed search for one literal
+filename from the request in the specified current folder. A wildcard,
+content filter, time limit, other directory or unrelated filename cannot
+trigger it. The note preserves the search exclusions and cannot authorize
+a wider search.
+
+For two complete prepared text inputs, Gaia can mark lines in a small
+`key -> value` map whose key appears in the other input as a whole identifier
+or a directory prefix. The annotation contains 1-based line numbers and
+the input index, matched and total row counts. It may include up to twelve
+short identifier values when all matched values fit this format. These
+are tool data and never enter the system prompt or journal. When the
+user requests just the matches, Gaia can ask for one correction if the
+draft includes an ID found exclusively on nonmatching lines. The check
+compares whole identifiers and never inserts a replacement value. A
+second match on a different key takes precedence over an exclusion.
+Another tool call clears the temporary exclusion set. Each source is
+limited to 8 KiB and the map to 64 lines. Mixed prose, ambiguous maps,
+partial reads and substring matches do not produce this annotation. The
+model still has to check that the overlap is relevant.
+
+When the user ends a direct file request with a supported masking instruction,
+for example “Replace all email addresses and account numbers with [MASKED].”,
+the action policy filters recognized values from the authorized text result
+before the model and tool trace see it. This applies even in a new chat.
+It supports simple email addresses and explicitly labeled numeric account
+identifiers, with the markers `[MASKED]`, `[REDACTED]` and `[REMOVED]`.
+The original file stays intact. The mask is specific to those fields and
+that read path. Other formats, prior chat messages and other tools can still
+contain sensitive data. This is a convenience for formatting, with no
+guarantee of complete anonymization.
+
+### Between agents
+
+The parent partitions explicitly delegated work. A missed assignment
+causes a reminder on the next matching request. There is a second cue for
+a successful but inefficient trace. If the parent fully opened every
+assigned file before the helpers read the same files, a new chat of the
+same size can suggest delegating first. This cue requires a verified
+handoff in the latest sample and ends when a version exists. It changes
+neither the system prefix nor the two-example threshold.
+
+If the parent still reads one of the assigned files itself, Gaia can
+show one example of how to call
+`delegate_task` in that result. The example uses only current, distinct
+filenames from an explicit assignment of two or three read-only helpers.
+It requires a complete parent read, a listed and enabled tool, no failed
+calls and no previous delegation attempt on that turn. The model still
+decides whether to call the tool. This example does not count as a handoff.
+On a first encounter, the same check applies if the user explicitly says
+“in one delegate_task call” as part of that assignment. The benchmark
+counts these direct instructions separately from learned reminders. The
+fresh and experienced settings have the same first-use check.
+When an example was shown and the parent nevertheless answers using only
+its own complete reads of all assigned files, one draft review can point
+out that the explicit assignment is still unfulfilled. A partial read,
+attempted handoff, refusal or follow-up blocks that review. Only verified
+helper evidence can qualify the result as a successful handoff.
+After a complete repair, the parent can receive a reminder about the user's
+requested output fields. A verified handoff clears the extra guidance
+for later sessions. The benchmark distinguishes a reminder, actual helper
+execution and an independently correct answer.
+
+Two verified examples can also earn an earlier start. For example, “Use two read-only helpers, one
+for west.txt and one for east.txt. Give the two results.” can start a
+single batch before the first parent inference. Two or three distinct
+files must be assigned by the user. Each such helper can read just its
+own regular file, including on repair. Its search tool is absent. The
+parent checks permissions and the live request again at dispatch. A new
+message stops outstanding preparation.
+
+Missing files, links, ambiguous assignments and sequential work stay with
+the ordinary parent decision. In a model-planned assignment, a helper can
+also prepare one or two named, assigned files in the working folder.
+The helper uses its own restricted tools and fresh evidence. A search with
+no folder starts from the chat's working folder. The actual search root is
+checked against the assigned workspace before traversal. It never reads
+the parent's memory database. The parent checks results against helper reads
+and distinguishes confirmed, partial, failed and unverified claims.
+
+For a reusable file assignment, every successful helper must have a real read
+of an assigned file from the request. The union of those reads must cover all
+distinct named files in the working folder. A complete file demonstration
+must match both the tool argument and the path in the returned data. A
+namesake elsewhere, a range, metadata or truncated content cannot teach a
+whole-file read. This also applies to independent reads by the parent.
+A valid quote from one line can still answer the current question.
+Two helpers reading the same file
+do not prove coverage of two sources. The learning journal keeps counts.
+A scoped reminder about the requested output format can follow a complete
+handoff. The output reminder follows the helper evidence and is omitted
+if it would clip a result. A separate positive request for specific fields
+can still apply when the user has required manual delegation. This
+reminder cannot authorize any action. It never hides missing evidence. Delegation without named files
+does not train this file policy.
+
+The follow-up build separates extraction from selection. An automatically
+assigned reader with a verified workflow keeps candidate mappings, changes
+and qualifiers together in a short quote. A reader working on its own
+cannot infer which record a peer will select. After every worker succeeds,
+the parent gets a short synthesis reminder beside the evidence. It can
+match keys across sources and apply each relevant change once. This cue
+requires one prepared read per worker, complete coverage, no retries and
+no unconfirmed report. A failed handoff takes the existing repair path.
+The cue cannot push evidence out of the tool result. The parent still has
+to reason about the content. Quote verification alone cannot check the
+calculation or guarantee that every relevant fact was returned.
+
+One live helper consumed most of a long reply allowance on a short
+assignment. An automatically assigned helper now checks its own tool
+receipt before asking the model. If that one verified read fits in 2,048
+bytes including metadata, its first reply can use up to 1,536 tokens,
+including reasoning. A smaller user limit wins. A follow-up uses the
+ordinary allowance. Manual assignments, incomplete reads and larger
+sources keep their normal helper limits.
+
+A second guard applies to the parent after a clean, automatic batch of
+two or three helpers. Each must have completed a single checked read,
+without a repair, retry or clipped answer. A short request for fields such
+as dates or quantities and conclusions of at most 512 bytes can earn a
+first-reply ceiling of 1,024 tokens per helper. A lower user limit wins.
+Requests for analysis, extended writing or a follow-up retain the ordinary
+allowance. Both guards change generation limits without changing prompt
+text, reasoning effort or the model template.
+
+There is a separate lesson about redundant verification. All participating
+helpers must have quoted their complete single-line sources verbatim.
+The parent can still reopen a source. If its authorized read matches the
+one already quoted, Gaia marks a repeated read and gives immediate feedback.
+The learner keeps only coverage and reread flags. File names, quotes and
+content fingerprints used in this check do not enter the learning tables.
+On a later, fully quoted handoff with the same active revision and number
+of assignments, the parent can see a reminder in the tool result. A clean
+comparable handoff without a reread clears it. A failed or repaired handoff
+also stops the reminder. Changed content and partial quotes cannot establish
+that checking the source was redundant.
+
+A repair in the current batch or a gap in recent history can tighten the
+next brief to require short, source-linked quotes. Gaia checks up to three
+recent handoffs and stops at the first fully verified assignment. Once a
+helper delivers complete evidence, later sessions drop that extra request. A missed check
+is useful even when the model chose delegation itself. The parent records
+helper counts, steps and verification outcomes. Helper answers are excluded
+from the learning tables. The benchmark charges all helper inference tokens
+once and adds helper steps to parent steps. Concurrent helper time is already
+in the parent's elapsed time.
+
+```mermaid
+sequenceDiagram
+    participant A as Parent in chat A
+    participant H as Assigned helper
+    participant D as Local memory.db
+    participant B as Parent in chat B
+    participant C as Parent in chat C
+    A->>H: Assign current source and question
+    H-->>A: Return evidence and read receipts
+    opt Quote or source check fails
+        A->>H: Identify the discrepancy and request one repair
+        H-->>A: Return corrected evidence
+    end
+    opt Parent opened every assignment before delegating
+        A->>D: Mark overlapping work if the handoff was verified
+    end
+    opt Parent checks a complete quote again
+        A->>A: Compare the new read with the earlier evidence
+    end
+    A->>D: Record coverage, reread flags, repairs and total cost
+    B->>D: Load scoped signals after process restart
+    alt Prior assignment had gaps
+        D-->>B: Ask for stronger evidence
+    else Parent opened all files before a verified handoff
+        D-->>B: Suggest delegating first on comparable work
+    else Same revision and prior reread confirmed identical evidence
+        D-->>B: Remind the parent only after new complete quotes
+    end
+    B->>D: Save another independently verified assignment
+    opt Two comparable successful demonstrations
+        D-->>C: Offer a trial for the next eligible request
+        C->>C: Read current assignments and check new results
+        C->>D: Save measured performance for promotion or rollback
+    end
+```
+
+### Across chats and process restarts
+
+The sidecar stores these extensions lazily in the user's GAIA `memory.db`.
+The original conversation and ordinary tool history retain their usual
+retention rules. The journal does not duplicate source documents, full
+system messages, tool arguments or answers.
+
+| Table | What changes the next turn |
+|---|---|
+| `gaiacpp_experience` | Folder-scoped style codes and successful or failed tool sequences, including redundancy and cost |
+| `gaiacpp_prompt_sessions` | The initial profile and revision for a chat, including the unmodified baseline |
+| `gaiacpp_prompt_trials` | Owner turn, revision, task size, result flags, measured steps, tokens, fresh tokens, elapsed milliseconds and helper outcomes |
+| `gaiacpp_prompt_versions` | Immutable instruction, parent, evidence references, baseline cost, review owner where applicable, current state and reason |
+| `skill_deltas` | Pending and approved corrections to installed skills |
+
+A prompt scope combines the working folder, model, authored instructions,
+operator additions, answer schema and workflow profile. Changes to a date,
+file listing, index, current question or returned text do not create a new
+profile. The evidence contract is also versioned. A build that requires
+complete, correctly scoped reads starts a fresh profile for earlier
+experimental installations that accepted weaker receipts. The older rows
+remain subject to normal memory retention. A session binds its choice to
+the first saved turn. On restart that
+choice survives even if the next question changes topic. A new topic can use
+a learned action while the original prompt remains fixed.
+
+Prompt decisions run under an immediate SQLite transaction. The store checks
+the source turn, session, erase generation and current head again before
+publishing. A late worker cannot score a replacement revision. Deleting a
+source or its review chat invalidates the affected revision lineage. A memory
+erase also blocks late writes. Privacy, deletion and retirement take priority
+over keeping a session pin.
+
+### Where a lesson can travel
+
+Suppose you ask two helpers to read different reports, then repeat the
+workflow with new reports tomorrow. The parent can learn to hand out both
+assignments together. Each helper still reads its current source. If the
+second source is incomplete, the parent has to resolve the missing evidence
+or explain the gap. A successful tool call alone does not prove the answer
+was correct. A later correction or a failed evidence check can retire the
+revision. The next chat then uses an eligible parent or the baseline.
+
+```mermaid
+flowchart LR
+  subgraph A["Account A · same folder and workflow"]
+    X["Chat 1 · baseline"] --> T["Two saved trials"]
+    Y["Chat 2 · baseline"] --> T
+    T --> R["Revision with both source IDs"]
+    R --> Z["Chat 3 · reread current files"]
+    X --> P["Resume chat 1 · original pin"]
+    Z --> E{"Evidence complete?"}
+    E -->|Yes| C["Compare costs and quality signals"]
+    E -->|No| D["Retire revision"]
+  end
+  subgraph B["Independent memories"]
+    U["Different account"] --> F["Own evidence window"]
+    W["Different folder or workflow"] --> H["Own evidence window"]
+  end
+```
+
+The same file names and session IDs can occur in separate accounts. Each
+account has its own database. A version number is meaningful only in its
+own database. Within one database the prompt scope also separates folders
+and workflow profiles. Two processes using the same memory can contribute
+trials. They do not inherit another process's in-flight plan, private helper
+context or permission decisions.
+
+### What can change automatically
+
+| Profile | Evidence required | Possible next action |
+|---|---|---|
+| `reads` | Read all explicitly named files | Gather up to two fresh, directly named text files |
+| `documents` | Complete coverage of an indexed source | Query the sole requested small indexed file immediately |
+| `lookup` | Search followed by a read | Resolve a current pattern or identifier, check uniqueness and read the result |
+| `skills` | Successful load of the explicitly requested instruction-only skill | Load its current approved instructions once and give them to the first inference |
+| `git` | Ordinary status and diff checks | Run the earned read-only recipe or prepare the two existing Git tools directly |
+| `delegation` | Verified helper assignments | Prepare an explicit batch or individual assigned reads, and tighten the evidence brief after a gap |
+| `tables` | Complete simple integer table reads for aggregate requests | Compute current sums, counts and negative counts overall and by low-cardinality columns |
+
+Skill preparation requires a direct, unconditional command such as
+“Load the morning-brief skill to draft my notes.” A mention, path, quoted
+example, alternative or conditional instruction does not qualify. The
+current name is resolved against the installed user or bundled catalogue.
+Project skills, skills that supply tools and skills that declare permissions
+or required tools are excluded. The normal `load_skill` call checks the file
+and composes approved corrections. Only nonempty, complete instructions of
+at most 8 KiB can teach this workflow. An unchanged reload in the same turn
+gets a reminder to apply the current instructions. The comparison uses a
+turn-local fingerprint. The durable observation keeps a flag. After a
+verified redundant load, the next chat can get this reminder on its first
+ordinary load, before the two examples needed for automatic preparation.
+A clean load clears that cue. A real unload ends the observation.
+A later request must name its own skill. The journal holds no skill body,
+permission grant or remembered argument to replay.
+
+A separate check handles a skill with a single short “Format” or “Output
+Format” section. For a request to write something, the agent can recognize
+a bulleted or numbered list, a single JSON object or one required opening
+word. After exactly one successful load, the native
+agent can make two small presentation changes before review. It can remove
+one enclosing Markdown fence around a valid JSON object, preserving the
+payload bytes, or supply a list marker on a single plain clarification
+question. These changes require the matching format in the loaded skill.
+It will not extract a JSON object from commentary, invent an opening word
+or guess the boundaries between list items. A direct console stream cannot
+replace text it already printed, so local presentation stays off for it.
+In the sidecar, provisional chunks can still show Markdown. The final SSE
+answer is authoritative. Review, chat history and searchable memory all
+use that answer. If the response still misses the constraint, the reviewer
+can request one correction. It preserves the option to ask for missing
+details in the required format. An unresolved mismatch cannot qualify the
+workflow as successful. A repair signal can remind the next eligible chat
+to use the **current** format. A clean load and answer clear the signal.
+The opening word is compared by digest in the current turn. A user can
+change or withdraw an approved format between sessions without teaching
+the agent to repeat the old word. Explicit user formatting, answer schemas,
+multi-section instructions and examples fall outside this check. The check
+verifies structure only. A valid JSON object may still contain a wrong fact.
+
+The follow-up build also breaks a repeated load loop. Once the current
+approved format is known and the only offered tool would load it again,
+`GaiaAgent::wantsToolFreeReply` requests an answer or a clarification.
+When other tools are available the agent can still use them. Only an
+unchanged repeat or a format-only repair can end tool selection in that
+case. Every call must have successfully loaded the same skill. A new
+user message, attached turn material, an explicit tool choice, a failed
+call or a different operation keeps the normal path. The host sends
+`tool_choice=none` for that reply. The list of tools and system prefix
+stay byte-identical. A provider may still render the prompt differently,
+so the report measures actual first-request cache reuse and fresh tokens.
+
+```mermaid
+flowchart TD
+    A[Load approved instructions] --> B{Single recognized format?}
+    B -->|No| R[Ordinary tool selection]
+    B -->|Yes| C{Another useful tool available?}
+    C -->|No| D[Ask for answer or clarification]
+    C -->|Yes| E{Unchanged reload or format repair?}
+    E -->|No| R
+    E -->|Yes| D
+    D --> F[Check final presentation and evidence]
+    F --> G[Save answer and meter the turn once]
+    G --> H[Next chat sees a success or repair signal]
+```
+
+Table work is a bounded composition over the already authorized `file_read`
+result. The arithmetic accepts simple CSV or TSV with unique headings, up to
+eight columns, 4,096 rows and 32 KiB. It rejects ambiguous numeric formats,
+mixed numeric fields, quoted rows, blanks, partial reads and overflow. Groups
+are independent, with two to twelve keys per grouping column. Only an explicit
+aggregate-only request can substitute a compact view for more than 128 rows
+or 4,096 bytes. Raw rows remain available on an authorized range read.
+A sequencing instruction can block reading ahead without preventing a
+successful ordinary read from becoming a future demonstration.
+The model can request source rows separately. No generated code runs and no
+old file path becomes a standing argument.
+
+If the model already issues status and diff in one batch, exposing another
+tool would needlessly change the tool list. Once the agent has earned a
+trial, it may run those existing checks with empty arguments before inference.
+The current request must still explicitly ask for an unstaged or uncommitted
+review and the observed checks must agree. Tool visibility, policy, cancellation
+and changed requests can stop either call. A staged or targeted diff cannot
+enter this fast path.
+
+### Introspection, editing and reversal
+
+```mermaid
+stateDiagram-v2
+    [*] --> Baseline
+    Baseline --> Trial: Two verified demonstrations
+    Trial --> Accepted: Lower measured cost
+    Accepted --> Child: Exact edit approved
+    Child --> Accepted: Roll back to parent
+    Trial --> Baseline: Failed or uneconomic trial
+    Accepted --> Baseline: First revision retired
+```
+
+- `PromptCoach::reflect` considers a window of 24 recent observations. Two
+  metered examples from different chats with the same task size and required
+  evidence can publish a trial from the bounded instruction set. A prepared
+  action cannot supply the original demonstrations. A single long conversation
+  cannot vote repeatedly. Repeated reads select an instruction about duplicate
+  work. Repaired helper reports select one about quote verification.
+- On two comparable trials the combined step count must fall or total tokens
+  must fall by more than 5%. Neither steps nor tokens may increase and combined
+  time must be within 10% of the measured baseline. An unearned trial expires
+  after three comparable observations.
+- An initial observation can come from a user who spelled out the order.
+  Later turns that rule out automatic preparation keep their usage and
+  verification receipts. When no preparation ran, the `Manual` flag keeps
+  those costs out of the promotion, expiry and edit baseline calculations.
+  A request to consult helpers sequentially cannot judge a parallel
+  strategy. It keeps its coverage checks and can still receive output
+  guidance after the last source has been verified.
+  A failed check or explicit user correction can still trigger rollback.
+  Inspection exposes the excluded count as `manual_chats`.
+- A failed or unverified workflow can retire immediately. Two comparable
+  regressions retire a candidate or accepted revision when steps rise, total
+  tokens exceed baseline by 10%, or time rises by more than 25% with comparable
+  uncached work. The previous valid parent becomes current, or the authored
+  baseline if none exists. After retirement, the ordinary cooldown requires
+  eight prior metered, successful sessions before a new trial can appear.
+- There is a shorter recovery path for a previously accepted direct or
+  delegated read. If a single prepared read actually ran and failed, Gaia
+  can check that the named file is absent in the working directory. A
+  helper must be assigned that file, with the remaining assignments covered.
+  A denied tool, a link or prose claiming a file is missing cannot qualify.
+  The original revision retires immediately. Two independent, clean and
+  comparable demonstrations after the outage can earn a *new* trial. It
+  has a different ID, different evidence and its own acceptance checks.
+  An old chat with a retired pin falls back to the authored prompt.
+- A standalone correction such as `That answer was wrong.` or `That was slower.`
+  targets the immediately preceding user turn in this chat. It can disqualify
+  a demonstration or retire the matching live version. A quote, tool message,
+  unrelated intervening task or different workspace cannot veto an edit.
+- Ask Gaia to `inspect_learning_prompt` for a profile. It can read its built-in
+  workflow section, pinned instruction and the eight most recent valid history
+  entries. `recent_traces` compares the selected version and its parent for
+  the same task size. It reports mean steps, total and uncached tokens,
+  milliseconds, failed checks, duplicate reads and helper activity. It uses
+  the newest sample per chat in the recent window and excludes unmetered
+  samples from the means. The counters are returned only on inspection.
+  Safety rules, identity, permissions, private memory, installed skill bodies
+  and operator text are outside the editable surface.
+- `edit_learning_prompt` requires prior inspection and the inspected version.
+  Gaia may propose shortening or rewriting an accepted instruction, or rolling
+  back a version. A rewrite permits at most two short sentences of evidence or
+  formatting guidance, up to 180 ASCII characters from a restricted vocabulary.
+  During inspection, a small classifier identifies concerns such as
+  conflicting evidence, attribution, uncertainty or ordering. For a recognized
+  concern it offers alternatives for a verb, phrase and ending. Each combination
+  passes the wording validator. The model writes the proposal. A less specific
+  request gets a short vocabulary of presentation and evidence terms.
+  This guide never inserts
+  the user's request in the guide or a learned instruction. The guide is only
+  returned by the inspection tool or in an edit error. A user can describe
+  the problem, such as unexpected extra fields, and let Gaia draft the sentence.
+  The user reviews the current and proposed text. A stale, denied or mismatched
+  card changes nothing. An approved edit begins another measured trial.
+
+Review happens once per user turn. A stale revision or out-of-scope proposal
+is rejected before asking for a decision. If the user declines a displayed
+change, rewording it cannot solicit a second decision in that turn. A new
+request starts a separate review. After a successful local inspection, a request about its latest
+inference costs does not trigger a web lookup. A question about a current
+external price still needs a source. Automatic rollback uses recorded failures
+and cost thresholds independently of this edit tool.
+
+### Cache strategy
+
+The changeable instruction is a small suffix after the stable system text.
+It stays constant across steps and ordinary turns in the same session.
+Read plans, live coverage and helper feedback change separately. The learner
+preserves the model's chat template and configured reasoning effort. A pilot
+that switched reasoning off for some easy reads produced frequent cold
+prefixes and incorrect results, so that optimization was removed.
+
+Preparation before the first inference requires native tool calling, one
+ordinary text request and a visible, enabled tool. A text-only tool protocol
+can reuse a learned suffix, but leaves dispatch to the model. An approved
+revision affects subsequent sessions. A retirement can change the next turn
+in a pinned chat to remove invalid guidance.
+
+The order of messages matters. Adding a shortcut tool while hiding two
+existing tools can invalidate the prefix before the first system token.
+Tool preparation reads the capability decision made for this turn. A
+server can advertise tool calling even if the model name is absent from
+the local registry. Looking up the same name separately used to lose that
+information and add a planning step. For a qualified native lookup the
+planner keeps the original schemas and
+records separate search and read calls with matching response IDs. The
+second call depends on the first result. Ambiguity, partial coverage,
+changed permissions, cancellation or a new user message stop that read.
+The same schema rule applies to prepared status and diff checks. A
+successful manual review limited to one path cannot score or retire a
+repository-wide check. A denied or failed check still counts. Independent
+reads can share one assistant message.
+
+The backend owns the cache. Eviction, other clients, new tool schemas and
+idle review calls can still change reuse. Compare first-request cached tokens,
+total tokens, uncached tokens and elapsed time separately.
+
+### Design references
+
+| Approach | Decision in gaiacpp | Check |
+|---|---|---|
+| [Hermes memory snapshots](https://hermesagent.com/docs/user-guide/features/memory) keep injected memory fixed for a session to protect the cache. | Bind the workflow suffix to a chat. Put transient guidance beside the tool result. Revocation takes priority over the pin. | Compare the system message before and after a restart. Measure first-call cache use separately. |
+| [Hermes skills](https://hermesagent.com/docs/user-guide/features/skills) load procedures on demand and support targeted edits. | Read the current approved skill when requested. Store a correction separately from the installed file. | Change, withdraw and reinstate formats across processes. |
+| [LangGraph memory](https://docs.langchain.com/oss/python/concepts/memory) separates thread state from namespaced long-term memory. | Keep chat pins separate from reusable records scoped to a workspace, model and configuration. | Reopen a chat, change the workspace and exercise four simultaneous writers. |
+| [Anthropic's context engineering guide](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents) describes focused helpers with separate context. | Give each prepared helper an assigned source. The parent checks evidence, requests repairs and accounts for the combined cost. | Test missing assignments, conflicting reports, follow-ups and repeated parent reads. |
+| [Reflexion](https://arxiv.org/abs/2303.11366) uses feedback on earlier attempts to guide later ones. | Reduce observations to evidence flags, costs and short workflow instructions. Save no free-form reasoning in the learning tables. | Separate prompt and action effects. Count mistakes even when the runtime accepted the tool sequence. |
+
+These are design influences. The experiments compare modes of gaiacpp on the
+same local model. They do not rank these systems against one another.
+
+## What a skill suggestion may be
 
 Every rule here is enforced in code when a suggestion is stored. All but the second
 and the last are checked again when you approve, against the skill as it is then.
@@ -67,16 +793,16 @@ when a newer suggestion for the same words replaces it, and when you delete its 
 or erase all of memory. A change you approved and later undid is kept on file, as
 the Python agent keeps its own.
 
-## What is not built, and why
+## Remaining skill work
 
 | Step | What | Why it waits |
 |---|---|---|
 | 3 | A review screen and a settings switch in the Agent UI and the TUI | Today a suggestion is approved from a card in chat, and learning is switched on with an environment variable. It stays that way until it has an eval of its own and the apps can show and undo what was learned. |
 | 4 | New skills written by the agent | A skill's description is read in every chat, so a new skill needs a screen where a person reads all of it before it is installed. |
 | 5 | Learning from email, calendar and messages | In the apps `gaiacpp` has no connectors yet. Both agents also paste remembered facts into their instructions, so a fact learned from outside content would steer later chats until both can keep such facts out. |
-| - | An automatic level with no approval | A background review has no moment to tell you what it changed. |
+| - | Automatic edits to installed skills without approval | A background review has no moment to tell you what it changed. |
 
-## How a review runs
+## How an idle skill review runs
 
 1. A chat turn ends. If learning is on, memory is on for that chat, the turn had a
    person in it and the chat was given at least one installed skill, your message is
@@ -108,10 +834,559 @@ the Python agent keeps its own.
 - **`gaia skill deltas <skill> --approve` is a different door.** It approves a
   suggestion with the Python agent's checks, not the card's.
 
-## Proving it
+## Reproduce the evaluation
 
-Unit, contract, mock-model integration, interruption, adversarial (planted
-instructions, invented words, hidden characters, credentials, oversized and malformed
-replies) and real-model checks are listed in the pull request. Before learning is
-offered in the apps it needs an eval of its own: how often it suggests when it should
-not, and how often it misses a real correction.
+To recompute the published tables without starting a model, extract the
+evidence ZIP to `build/evidence` in the matching checkout. Its `README.txt`
+contains the exact command for the included studies. Compare
+`build/learning-rebuilt.html` with the extracted report. The replay checks
+the stored grades, costs, input identities and session sequence. It cannot
+regrade a response that was removed from the public evidence.
+
+The full study and the follow-up have separate native binaries.
+The primary `--base` for the archived run is
+`f5740155169c1825765ca8e05e1704858735c786`. Use this value in the archived
+report commands even when the benchmark scripts run from the newer checkout. The source
+archive includes `full-study-native.patch` for the first binary. Apply it
+to a separate clean checkout of `f5740155169c1825765ca8e05e1704858735c786`,
+compile there and save its two executables as `build/full-study.exe` and
+`build/full-tests.exe` (the native `tests_mock` target). Apply
+`gaiacpp-learning-main.patch` to `a70dfc2a4af7d6becd38f5c3cb573819708f1e68`
+in the current checkout. The updated executable includes changes to helper
+briefs, repeated skill loads and prompt drafting, and 38 further upstream commits. Keep the same benchmark scripts
+for both executables. To run the entire protocol on a new build instead,
+use the current executable everywhere and omit comparisons between builds.
+
+Use the native Release binaries. For live evaluation point the scripts at a
+local OpenAI-compatible model on loopback. Python orchestrates the sidecar,
+generates original inputs and grades outputs. The agent runs in C++. The
+live scripts create disposable GAIA homes and fresh processes. They never
+import the user's memory or grant a real edit.
+
+```powershell
+# Use the UTF-8 execution character set for Unicode test fixtures on MSVC.
+$env:CL = "/utf-8"
+cmake -S cpp -B cpp/build -DGAIA_BUILD_BENCHMARKS=ON
+cmake --build cpp/build --config Release --target gaiacpp tests_mock
+$updated = "cpp/build/Release/gaiacpp.exe"
+$bin = "build/full-study.exe"
+$tests = "cpp/build/Release/tests_mock.exe"
+& $tests --gtest_filter="PromptMemory.*:PromptPolicy.*:PromptAgent.*:PromptDelegation.*:ExperienceBenchmark.*"
+python -m pytest cpp/benchmarks/test_learning_suite.py cpp/benchmarks/test_learning_advanced.py cpp/benchmarks/test_learning_dashboard.py cpp/benchmarks/test_learning_skills.py tests/unit/test_cpp_memory_schema.py
+python cpp/benchmarks/run_learning_matrix.py build/full-tests.exe build/learning-matrix
+python cpp/benchmarks/learning_lifecycle.py $bin --port 8007 --seed 75139 --output build/lifecycle.jsonl --compare build/comparison.jsonl --drafts build/drafts.jsonl
+python cpp/benchmarks/learning_suite.py $bin --port 8007 --balanced --seed 71101 --checkpoints 0 2 5 --repeats 4 --families preferences retention missing efficiency files git documents recovery composition skill web lease audit misquote buildlog --output build/core.jsonl
+python cpp/benchmarks/learning_advanced.py $bin --port 8007 --seed 72143 --repeats 4 --output build/advanced.jsonl
+python cpp/benchmarks/learning_advanced.py $bin --port 8007 --legacy-folders --online --mixed --exposures 0 --seed 73211 --repeats 4 --tasks drift lease handoff buildlog weights correction missing pair typo decimal partial review approval disagree absent adjustments override audit ambiguous bridge tracker stale amendment policy flights config threeway reconcile terms setup isolation quorum waterfall contract misquote annual field daily invoice select encoding damaged hops triage --output build/online.jsonl
+python cpp/benchmarks/learning_advanced.py $bin --port 8007 --toolbox --legacy-folders --online --mixed --exposures 0 --seed 73211 --repeats 4 --tasks drift lease handoff buildlog weights correction missing pair typo decimal partial review approval disagree absent adjustments override audit ambiguous bridge tracker stale amendment policy flights config threeway reconcile terms setup isolation quorum waterfall contract misquote annual field daily invoice select encoding damaged hops triage --output build/toolbox.jsonl
+python cpp/benchmarks/learning_advanced.py $bin --port 8007 --arms observe prompt actions full --seed 74117 --repeats 4 --tasks missing lease misquote audit policy approval terms reconcile signage flights handoff partial buildlog typo tracker contract config weights bridge threeway quorum --output build/ablation.jsonl
+python cpp/benchmarks/learning_continuity.py $bin --port 8007 --seed 30431 --output build/continuity.jsonl
+python cpp/benchmarks/learning_continuity.py $bin --port 8007 --relearn --seed 45417 --output build/relearn.jsonl
+python cpp/benchmarks/learning_skills.py $bin --port 8007 --seed 76231 --output build/skills-current.jsonl
+python cpp/benchmarks/learning_shared.py $bin --output build/shared.jsonl
+python cpp/benchmarks/learning_dashboard.py --shared build/shared.jsonl --toolbox build/toolbox.jsonl --base f5740155169c1825765ca8e05e1704858735c786 --continuity build/continuity.jsonl --relearn build/relearn.jsonl --advanced build/advanced.jsonl --core build/core.jsonl --online build/online.jsonl --ablation build/ablation.jsonl --lifecycle build/lifecycle.jsonl --comparison build/comparison.jsonl --drafts build/drafts.jsonl --matrix build/learning-matrix --package build/gaiacpp-learning-evidence.zip
+```
+
+The four diagrams above trace request routing, verified helper handoffs,
+skill updates and reversible revisions. The [HTML report](./gaiacpp-learning.html)
+also includes a step-by-step session ledger and the measured handoff costs.
+
+The historical build, before the eligibility gate, used the Qwen3.6 35B A3B UD Q4_K_XL GGUF with llama.cpp
+on the local Vulkan device. The primary runs used three context slots with
+32,768 tokens each and enabled prefix caching. Both binaries in the revision comparison ran on the same restarted
+server. Cache occupancy still varies between requests. A separate earlier
+development run before the restart and interrupted runs are excluded.
+
+Use a fresh output path for each run. The core suite writes JSON Lines to a new file with
+`--output` or to standard output if omitted. An unexpected permission card
+in a measured task gets a denial. That attempt counts as a failed task even
+if the final answer happens to be correct. The harness waits for the final
+usage receipt and stops on unmetered errors. Install `reportlab` for the PDF cases. Set the loopback
+port in the commands to the active model server. Each sidecar checks the
+served model identity before starting. Probe copies are discarded as soon as
+their measurements are saved to keep disk use bounded. The matrix uses
+controlled model and tool fixtures. The live lifecycle test posts an exact
+one-time decision only for its known synthetic proposal. The core skill
+case seeds a reviewed overlay. It tests using the overlay, separate from
+the idle reviewer's accuracy.
+
+The skill-change study is separate. Two accounts with the same approved
+corrections use four installed skills. For each skill they submit two
+distinct tasks at the original setting, after each of three changes, after
+withdrawal and after reinstatement. That makes 48 pairs per executable.
+Every sidecar starts fresh and must access the current instructions once.
+Scoring requires the new six-digit identifier, the destination when supplied,
+no other six-digit identifier and the current structure. The first call
+after a change and the following call both count. This measures use of
+approved changes. The setup inserts approvals directly and does not test
+the human review interaction or whether the agent should propose an edit.
+The evaluator grades the exact final response delivered by the sidecar.
+It never strips code fences for the agent. The report distinguishes local
+presentation changes from model retries and includes the cost of retries.
+
+The separate `--shared` file is a controlled test of simultaneous updates.
+Four native processes share a single database and a scripted loopback model.
+Each batch starts four independent chats at the same revision. All four must
+reach the model before it can release a reply. Processes restart at every
+format change. The script verifies the instructions reaching each model call,
+the session pins, trial counts, database integrity and revision lineage.
+In each group of four, the scripted model wraps one valid object in a
+Markdown code fence. The test requires one local correction and compares
+each final answer byte for byte with its own session in SQLite, including
+the failed request. Neither instructions nor answers go into the report.
+
+In the second run the first agent after the initial edit returns a malformed
+answer twice. Its three peers finish only after rollback. All four keep
+their original chat pins. Only the failed request can score the retired
+revision. Eight independent successes satisfy the cooldown, then a fresh
+demonstration can publish a new trial. Two more measurements can approve it.
+If two writers create rival trials, late results count as evidence or a
+retired instruction is reused, the study fails. Its 96 scripted requests
+are excluded from model success, cost and latency comparisons.
+
+The advanced suite includes independent local variants and narrower
+components inspired by the [AI PC Evals catalogue](https://ai-pc-evals.com/#tested).
+It does not use official inputs, grading or connected accounts. Each arm
+gets the same generated facts. Training examples use separate vocabulary.
+The frozen comparison copies pre-probe memory for every task. Online runs
+retain the evolving journal across fresh sidecars. In either case, inputs
+are changed for each seed and first position rotates between arms.
+
+The dashboard checks a SHA-256 digest of the four sorted lists of
+scored task IDs from [AI PC Evals 0.9.0](https://github.com/amd/ai-pc-evals/blob/v0.9.0/README.md).
+A duplicate, an omission or a change of suite stops the comparison.
+The official environment check did not pass on this machine, so no
+official tasks were run. All reported success rates are local.
+
+| Public suite | Local variants | Narrow components |
+|---|---:|---:|
+| Everyday | 17 | 13 |
+| Developer | 0 | 10 |
+| Knowledge work | 0 | 17 |
+| Portable | 0 | 8 |
+
+The full live design covers 85 scenarios. Seventeen are original local
+variants, 48 isolate individual operations from the public catalogue and
+20 target native capabilities. The ten delegation cases include assignments
+with a missing field, disputes about authority, competing approvals, a
+cross-file join, sequential handoffs and a three-helper reconciliation.
+The grader checks distinct assigned reads, completed helpers and the number
+of delegation calls in addition to the final answer.
+
+The `--mixed` online test alternates workflows in one workspace and database,
+except for the deliberate folder-isolation probe. The harness checks the
+number of distinct conversations in SQLite after every sidecar exits and
+compares every request against a fresh control. A metered terminal model
+failure can end before any messages are stored. It counts as a failure
+with its full cost and an explicit marker, leaves the saved chat count
+unchanged and cannot claim a preceding turn's receipt. Successful turns
+must still have a new chat on disk. The report separates
+cold starts from later uses by counting earlier sessions of the same type.
+The report reconstructs the sequence of selected versions and later decisions.
+A version cannot contribute to a trial until it appears in an earlier session's
+stored history. For each new process the report pairs the outcome with its
+own empty-history control and includes helper steps and within-turn guidance.
+The harness cross-checks the cost, helper count and revision for stored trials
+against the sidecar's final event. A turn with no new trial cannot reuse a receipt
+from a previous user turn. The core and advanced runs record a digest over the generated question,
+options and file contents. Pairing rejects different input digests even when
+two tasks have the same label and seed.
+
+The continuity test keeps ordinary history on both sides. Each side starts
+empty. The control runs in `observe` mode. The other account can also use
+the new prompt revisions and actions. Across 18 turns and 16 chat IDs per
+account, the same files carry changing quantities. Each fresh process gets
+an empty client transcript. Two old chat IDs are reopened after independent
+chats can publish a strategy. The runner checks that their original pins
+survive. It removes one helper's input, renames a direct input, then restores
+both. The answer grader rejects any quantity from a previous turn. It checks
+actual helper reads for complete assignments. A correct report that a source
+is absent can pass the answer check even when source coverage properly fails
+the workflow check. Include all of these requests in the cost comparison.
+
+The independent recovery run repeats the interruption and continues for 44
+paired turns in 38 chats per account. Twenty-two new turns use a different
+pair of filenames every day. This gives the sidecar enough independent
+observations to learn again after it retires an unsuccessful instruction.
+Four old chats reopen at the end. The report checks the original pins and
+verifies that retirement takes precedence over a pin. An old chat cannot
+silently adopt a newer trial. The report shows when a trial was published,
+first used and accepted. A failure to relearn remains visible. For a direct
+comparison run both continuity commands with the older binary, the same
+seeds and new paths. Pass those paths to the dashboard in order using
+`--before-recovery`. The report refuses a different ordering, question,
+file digest, model or session ID in the comparison.
+
+The advanced workflow profiles expose the same narrow tool sets to both
+arms. The table cases give the cold model raw rows without a Python runner.
+The learned agent can earn a checked native aggregation. For that reason the
+report repeats the comparison without table tasks and for requests that both
+settings solved. A less restricted tool environment could give different
+results.
+
+The delegation replay uses all ten helper tasks and both practice
+examples from the preceding build. It is a diagnostic on previously
+examined inputs. The primary advanced run uses different inputs. Supply
+the replay with `--handoff-check build/handoff.jsonl` alongside the
+`--predecessor` logs. The checker compares the task order, exact questions,
+artifact digests, practice outcomes and process receipts. It keeps the
+comparison even when a failed practice round leaves the version unavailable.
+An additional diagnostic build introduced the reminder after earlier
+redundant work. During its replay the first practice request missed the
+assignment, before there could be any history. The report retains this
+result alongside the build with first-use checking. To include the pilot,
+use the same commands for delegation and changing skills on that build and
+pass `--pilot build/handoff-pilot.jsonl build/skills-pilot.jsonl`.
+The independent replay with the first-use check and the earlier skill
+formatting behavior uses `--handoff-repeat build/handoff-repeat.jsonl`.
+This separates the delegation change from the subsequent improvement to
+formatting. The report shows all four delegation builds separately.
+
+```powershell
+python cpp/benchmarks/learning_advanced.py $bin --port 8007 --seed 59413 --repeats 4 --tasks amendment bridge disagree handoff pair partial quorum stale threeway waterfall --output build/handoff.jsonl
+```
+
+### Follow-up on inter-agent work and changing skills
+
+This separate study keeps the complete report run intact. The first two
+replays reuse the exact inputs that exposed a dropped change in a calculation
+and repeated skill loads. New tests use 12 tasks absent from the original
+85. Four inputs per task shuffle sources and alternatives. Examples include
+corrected totals, unresolved ties between equally authoritative records,
+two joins through a depot and zone, and the intersection of three approvals.
+Each case requires a verified read by every assigned helper and checks
+the answer against the expected and forbidden values. Missing evidence
+must remain missing. Two successful demonstrations can qualify the frozen
+history. Another 48 cases start with empty memory and share each result
+with the next chat.
+
+The new skill checks give the agent the common tool menu. The strict grader
+still requires one load of the requested skill. An unneeded second tool
+fails the check. These paired inputs use a separate seed and must have no
+overlap with the first skill study. Recovery and concurrent memory are
+retested on the update as well. Do not add any of these replays to the main
+denominator. Comparisons across builds include ordinary sampling variation.
+
+```powershell
+$dir = "build/followup"
+New-Item -ItemType Directory -Path $dir
+$cases = "vacancies settlement restatement bundles rosterkey routechain unmapped overlap ratified deadlock localrate cutoff".Split(" ")
+python cpp/benchmarks/learning_advanced.py $updated --port 8007 --seed 59413 --repeats 4 --tasks amendment bridge disagree handoff pair partial quorum stale threeway waterfall --output "$dir/handoff.jsonl"
+python cpp/benchmarks/learning_skills.py $updated --port 8007 --seed 76231 --output "$dir/skills.jsonl"
+foreach ($side in "before","after") {
+    $exe = if ($side -eq "before") { $bin } else { $updated }
+    python cpp/benchmarks/learning_advanced.py $exe --port 8007 --seed 81961 --repeats 4 --tasks $cases --output "$dir/teams-$side.jsonl"
+}
+foreach ($side in "after","before") {
+    $exe = if ($side -eq "before") { $bin } else { $updated }
+    python cpp/benchmarks/learning_skills.py $exe --port 8007 --toolbox --seed 79631 --output "$dir/wide-$side.jsonl"
+}
+python cpp/benchmarks/learning_continuity.py $updated --port 8007 --seed 30431 --output "$dir/continuity.jsonl"
+python cpp/benchmarks/learning_continuity.py $updated --port 8007 --relearn --seed 45417 --output "$dir/relearn.jsonl"
+python cpp/benchmarks/learning_advanced.py $updated --port 8007 --seed 83147 --repeats 4 --tasks $cases --online --mixed --exposures 0 --output "$dir/online.jsonl"
+python cpp/benchmarks/learning_scopes.py $updated --port 8007 --seed 83717 --output "$dir/scopes.jsonl"
+python cpp/benchmarks/learning_shared.py $updated --output "$dir/shared.jsonl"
+python cpp/benchmarks/learning_shared.py $updated --upgrade-from $bin --output "$dir/upgrade.jsonl"
+```
+
+Include `--followup build/followup` and
+`--updated-base a70dfc2a4af7d6becd38f5c3cb573819708f1e68`
+together with `--handoff-check`,
+`--skill-check`, `--relearn` and their historical comparison inputs. The
+report generator checks the build identities, model, input digests,
+session history, trials and worker coverage. The HTML contains the exact
+command lines for the complete set.
+
+### Updating agents that share memory
+
+The controlled `--upgrade-from` test changes the running binaries while
+preserving the same disposable account. Four older workers establish the
+first trial. Two updated workers then run alongside two older workers.
+The last four phases use only the updated binary. The second schedule
+holds three answers until an updated worker has retired the active
+revision. Late work must preserve its own chat but cannot reinstate the
+retired version. Every phase checks the visible instruction against the
+current skill, stored versions, chat pins and the counted trial rows.
+This uses a scripted local responder. It checks compatibility between
+these two builds for one workflow. A changed model or authored prompt
+can intentionally begin a different evidence history.
+
+### Audit restarts and revision ownership
+
+`learning_scopes.py` visits two workspaces from two disposable accounts.
+It uses both direct reads and two-reader assignments, always with the
+same file names and new values. For each of the eight combinations, two
+initial visits are followed by two new chats, a restart of the first chat,
+and a final new chat. Eight more first visits test new folders. Each of the
+56 inputs goes through both observation and full learning, each in a fresh
+process with a persistent account. That gives 112 process launches and
+48 distinct conversations per condition.
+
+After each exit, the verifier matches the most recent saved user message
+to the expected chat. For every revision it joins both supporting trials in
+SQLite, checks scope and chronology, and verifies that the two trials came
+from different conversations. It checks that a resumed baseline chat keeps
+its original pin. The exported evidence uses local ordinals for workspaces
+and examples. Replaying the report regenerates the fixture digests and
+rejects changed inputs, account crossings, reused evidence and unmetered
+answers. The audit measures prompt and action selection. It does not
+certify all memory access paths.
+
+The first online protocol reused one folder for the four isolation inputs.
+In an ongoing account the last two visits could use a revision learned
+from the first two. That violates a first-visit test's premise. The
+original scores remain in the report, including the two failed checks.
+Use `--legacy-folders` to reproduce that protocol. The default now gives
+each isolation seed its own folder without changing the grading rule.
+
+For frozen tests, the benchmark copies the teaching database. The expected
+chat count starts at the number of saved examples in that copy. Some model
+turns fail before storage. They keep the failed grade and all elapsed time,
+steps and tokens. Earlier logs can contain a preceding receipt in this case.
+When the count is unchanged and the final event reports failure, the reader
+marks any such receipt as discarded. New logs must already agree with the
+database count. This correction does not rescore a response.
+
+### Can the agent draft a useful edit in one attempt?
+
+The optional `--guides` comparison uses two builds on the same main
+commit. For the control, apply `word-guide-native.patch` to its own
+checkout of `a70dfc2a4af7d6becd38f5c3cb573819708f1e68` and save the
+executable as `build/word-guide.exe`. This build and the updated build
+differ in the inspection guide, the advice returned on invalid proposals
+and the tests of that wording. The validator, approval rules and normal
+system prompt are unchanged.
+
+Both executables receive separate copies of the same accepted parent
+database. There are three new phrasings for each of seven concerns
+and seven requests that combine two concerns. The test alternates
+which guide goes first. It declines every displayed card. Each turn
+must leave the version history unchanged. Success requires one inspection,
+one edit attempt, a displayed card with terms related to all the requested
+concerns and a completed turn. All attempts count toward latency and token
+use, including proposals that never reach review.
+
+This checks drafting and retry cost. Keyword coverage can miss a good
+paraphrase or accept a misleading sentence. The report shows both drafts
+side by side so readers can check this. The separate 36-input comparison
+tests downstream task success on an approved instruction.
+
+### Independent evaluation of the updated executable
+
+Use this after the targeted replays. The four schedules have 660 distinct
+task inputs. The same-tool comparison replays the ongoing stream. Do not
+count it as another 176 inputs. The verifier checks input digests, disjoint
+seeds and matching arm definitions, model and executable. It retains the
+original results as a separate study. The advanced and core tests reuse
+frozen histories at fixed practice checkpoints. Only the online tests
+measure the effect of accumulating experience as the workload changes.
+
+```powershell
+$verify = "build/verification"
+New-Item -ItemType Directory -Path $verify
+python cpp/benchmarks/run_learning_matrix.py cpp/build/Release/tests_mock.exe "$verify/matrix"
+$core = "preferences retention missing efficiency files git documents recovery composition skill web lease audit misquote buildlog".Split(" ")
+$mixed = "drift lease handoff buildlog weights correction missing pair typo decimal partial review approval disagree absent adjustments override audit ambiguous bridge tracker stale amendment policy flights config threeway reconcile terms setup isolation quorum waterfall contract misquote annual field daily invoice select encoding damaged hops triage".Split(" ")
+$ablation = "missing lease misquote audit policy approval terms reconcile signage flights handoff partial buildlog typo tracker contract config weights bridge threeway quorum".Split(" ")
+python cpp/benchmarks/learning_suite.py $updated --port 8007 --balanced --seed 86591 --repeats 4 --checkpoints 0 2 5 --families $core --output "$verify/core.jsonl"
+python cpp/benchmarks/learning_advanced.py $updated --port 8007 --online --mixed --exposures 0 --seed 85121 --repeats 4 --tasks $mixed --output "$verify/online.jsonl"
+python cpp/benchmarks/learning_advanced.py $updated --port 8007 --arms observe prompt actions full --seed 87143 --repeats 4 --tasks $ablation --output "$verify/ablation.jsonl"
+python cpp/benchmarks/learning_lifecycle.py $updated --port 8007 --seed 88517 --guide-control build/word-guide.exe --guides "$verify/guides.jsonl" --output "$verify/lifecycle.jsonl" --drafts "$verify/drafts.jsonl" --compare "$verify/comparison.jsonl"
+python cpp/benchmarks/learning_advanced.py $updated --port 8007 --seed 85331 --repeats 4 --output "$verify/advanced.jsonl"
+python cpp/benchmarks/learning_advanced.py $updated --port 8007 --toolbox --online --mixed --exposures 0 --seed 85121 --repeats 4 --tasks $mixed --output "$verify/toolbox.jsonl"
+```
+
+The two native builds each ran the 54,000 controlled fixtures across
+ten families. The evidence archive preserves both sets separately. Their
+fixture grades and step totals match. The updated native test selection
+also ran 1,924 tests. Two tests require a reachable non-loopback address
+and were skipped on this Windows setup. The other 1,922 passed.
+
+The separate prompt lifecycle repeats inspection, review, refusal, a
+pinned chat, explicit correction, missing evidence and restoration of the
+parent. The transfer comparison measures the accepted instruction, the
+supplied edit and any approved model-authored wording on fresh inputs.
+Those results stay separate from the 660 inputs.
+
+Pass `--verification build/verification` with `--followup build/followup`
+to the report generator. The full commands for all versions appear in
+the HTML report. Scores on different builds have different inputs.
+Measure the benefit of experience within each build.
+
+### Shared tool menu and replay
+
+The optional `--toolbox` run replays every online input in the same order
+with a common list of ten allowed tools. The list contains document indexing,
+listing and search, file reads and search, the earned lookup operation, helper
+delegation, skill listing and loading, and prompt inspection. Native gating can
+still withhold a tool. Using a tool outside the original workflow's scope
+counts as a miss. The three settings start with the same model and native
+build. Each fresh run has empty memory. Two other accounts retain independent
+histories. Observation mode keeps the original experience learner. Full mode
+also gets revisions and adaptive actions. The order of the three settings
+rotates within each workflow. The validator checks the tool list, input digests,
+order, counts of saved chats, use of revisions and eligible trial receipts.
+Compare settings within that run. The narrow and common lists were tested
+at different times on the same machine.
+
+The optional `--replay` study repeats the earlier core seed and checkpoint
+order for files, recovery, composition, Git and skill use. It requires
+`--prior` and verifies the digest of each demonstration and probe as well as
+the model, both binary identities and the number of repeats. It compares
+the two builds after five demonstrations. This separates cache behavior
+and duplicate skill loads on the affected inputs from the new-input score.
+
+The four settings share the same saved practice. The report isolates the
+incremental effect of a prompt by comparing observation against the prompt
+alone, then comparing actions alone against the full learner. It also tests
+the action path with the prompt switched off and on. The paired table keeps
+individual losses, first-call cache reuse and 95% intervals clustered by task.
+An interval spanning zero cannot establish a consistent direction of change.
+
+The main comparison includes all requests, including cases where Gaia
+had no applicable revision. A second table separates actual prompt use
+from those cases. The checker compares the selected revision in the
+prompt, action and combined copies of each frozen history. It rejects
+mismatched IDs and any claim of prompt use in a setting that disables
+it. Each pair belongs to exactly one group. An absent instruction can
+still show differences between model runs. Do not attribute those
+differences to a change in wording.
+
+A frozen comparison measures an instruction's effect without allowing a bad
+probe to change the next probe. The live review comparison verifies the
+selected version and its instruction digest on every input. A controlled
+rewrite tests known wording. Separately, Gaia gets one opportunity to inspect
+recent costs and draft an instruction for someone who wants fewer explanations.
+The synthetic reviewer may approve a short, displayed formatting instruction
+under a narrow vocabulary check. Only an accepted proposal joins the matched
+comparison. A declined proposal cannot earn a second review. The test records
+both tool attempts and displayed cards, including when the model does not
+produce an eligible proposal. Different instructions and models can produce
+different effects.
+
+The amount in the malformed CSV case can use grouped digits such as
+`3 769 €` or zero decimal cents. The grader rejects a wrong sign or
+nonzero cents. The airline case requires the lowest late percentage first.
+Its first two airline and percentage pairs must be in the correct order.
+An earlier check could join a table to a repeated explanation and accept
+a reversed list. The report rechecks both cases in every arm from the seed. Regraded entries retain `original_errors` and
+`original_passed` so the adjustment can be audited.
+
+The optional follow-up uses the same advanced runner with a separate
+30-task transfer list. Save each Release build before rebuilding. Run the
+following command for each binary and pass both results to the dashboard
+using `--transfer build/original.jsonl build/revised.jsonl`. The original
+and revised SHA-256 must differ. One must match the primary experiment.
+The validator requires matching inputs and a disjoint range of test seeds.
+
+```powershell
+foreach ($name in "original","revised") {
+    python cpp/benchmarks/learning_advanced.py "build/$name.exe" --port 8007 --seed 25443 --repeats 4 --tasks flights redact defects delays yield completion mailboxes account_ids dispatch unmasked module briefing bullets select bisect budget dashboard feed schedule routing amendment bridge disagree handoff pair partial quorum stale threeway waterfall --output "build/$name.jsonl"
+    if ($LASTEXITCODE) { throw "Transfer test failed for $name" }
+}
+```
+
+To repeat the earlier independent study, use the older executable with seed
+`27513` with two repeats for the full advanced set, `29653` with four
+repeats for the core suite and `28171` with two repeats for the mixed run.
+Keep the other arguments unchanged. To compare cache and skill behavior,
+run the following additional command with the report binary. Pass its output
+as `--replay build/replay.jsonl` alongside the earlier files.
+
+```powershell
+python cpp/benchmarks/learning_suite.py $bin --port 8007 --balanced --seed 29653 --checkpoints 0 2 5 --repeats 4 --families files git recovery composition skill --output build/replay.jsonl
+```
+
+Pass the three outputs with `--prior` in that order. A fourth path adds
+the earlier four-way run with seed `31821` and two repeats. The inputs,
+model, arms and build identities are checked before reporting this
+replication separately. The earlier draft and review study uses
+`--earlier` with the lifecycle, drafts and comparison logs in order. The
+dashboard checks the model, binary digests, matched inputs and coverage.
+Do not combine the older and newer builds into one pass rate. The reference
+build predates the native engine update. Its timing boundary also predates
+the change to include saving the answer. Compare arms inside each run.
+Changes between builds can have more than one cause.
+
+The report also keeps the intermediate native build as an independent
+comparison. Use `--replication` followed by that build's advanced, core,
+online and four-arm logs. Each uses four repeats. Their seeds, in order,
+are `47371`, `46181`, `47963` and `48779`. The report uses a fourth,
+independent set of inputs to check the last changes on the same engine.
+Supply the preceding build's advanced, core, online, four-arm and matched
+document logs in that order with `--predecessor`. Their respective seeds are
+`59413`, `59149`, `60131`, `61007` and `63607`. That build's separate
+revision-history check uses `61871`. The four main studies and the updated verification run
+use disjoint evaluation seeds. The intermediate and final builds both include history
+persistence in their timing. The paired recovery schedules repeat inputs
+on purpose and use the intermediate build for comparison.
+
+The intermediate run used upstream `8b3fd2e800` and the first rebased run
+used `8e8340d979`. The original full study used `f574015516` on December 27, 2026.
+The updated build used `a70dfc2a4a`. This later rebase brings new logic
+for masking private memory operations, identifying changed files and
+retrying local requests when a model server stops mid-generation. Upstream changed the memory prompt, tool selection,
+context management and handling of interrupted replies. Prepared reads
+now enter the same file tracking as ordinary reads. If either file changes
+between steps, a repeated call can read the new version. A follow-up resets
+the coverage of both. The paired comparisons between binaries measure the
+whole build.
+Only the within-build comparisons hold the native engine constant.
+
+The largest-file check removes the 2,400-row CSV task. A second check
+removes all arithmetic tables. The timing check ranks pairs by the sum
+of both elapsed times, drops the slowest 5% of pairs rounded up and reports
+the rest. These are descriptive sensitivity checks. All attempts remain
+in the primary score, including failed, slow and unfinished runs.
+
+An additional check gives both native builds the same new documents and
+eight inputs each for lookup, missing information, two-page leases,
+embedded instructions and corrections to inaccurate claims. The
+input digest binds the generated file bytes, names, selected attachments,
+question and answer key. Only the temporary parent directory is removed
+from attachment paths. Supply both logs with `--document-check` in execution
+order. Every practice and probe digest must match, and the checker refuses
+an overlap with the primary core studies. With `--predecessor` it also
+checks the preceding build's document inputs against the same questions.
+For the skill comparison, run the skills command on that binary too and add
+`--skill-check build/skills-previous.jsonl build/skills-current.jsonl`.
+The dashboard checks both programs against the same 48 inputs and confirms
+that the approval counts and saved session counts match the schedule.
+
+```powershell
+foreach ($name in "intermediate","previous","revised") {
+    python cpp/benchmarks/learning_suite.py "build/$name.exe" --port 8007 --balanced --checkpoints 0 2 5 --seed 63607 --repeats 8 --families documents missing lease audit misquote --output "build/doc-$name.jsonl"
+    if ($LASTEXITCODE) { throw "Document study failed for $name" }
+}
+```
+
+The separate draft study runs twelve briefs from fresh copies of the same
+accepted parent. They cover source attribution, uncertainty, conflict,
+ordering, missing evidence and brevity. Each displayed proposal is declined.
+The harness verifies that the revision history did not change, counts first
+attempts separately from retries and checks for terms related to the brief.
+These counts measure proposal quality only at a basic level. The transfer
+comparison measures downstream task performance independently.
+
+| Setting | Meaning in the comparison |
+|---|---|
+| Cold | Learning enabled with an empty history |
+| `--learning-mode observe` | Trained style and earlier workflow behavior, without the new suffix or new action policy |
+| `--learning-mode prompt` | Trained baseline plus the versioned system suffix |
+| `--learning-mode actions` | Trained baseline plus preparation and live feedback, keeping the authored system text |
+| `--learning-mode full` | Both layers, the behavior of `--learning` |
+| Online | Full mode on a continuing history, measured against independent cold runs |
+
+Pass `--arms observe prompt actions full` to isolate the new mechanisms. Use
+`--tasks` for targeted experiments. Describe scope, score changes, regressions,
+practice cost and cold-cache behavior alongside totals. Scoring includes failed
+answers. Pairing rejects missing or unmetered observations. The grader
+can miss a valid answer. On the full study's approval input `72146`,
+the learned answer gave the correct annual amount as “2 560 USD”. The
+fixed grader accepted “2,560” and “2560” but missed the space-separated
+amount. The report retains that miss. The separate euro test handles
+space-separated digit groups. On build-log input `59152` the
+preceding build suggested creating the missing header, but the strict
+remediation matcher did not recognize it. The reported score keeps this
+failure. The [HTML report](./gaiacpp-learning.html) gives the measured runs, architecture,
+negative findings and exact interpretation.

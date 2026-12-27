@@ -23,6 +23,7 @@
 #include <unistd.h>
 #endif
 
+#include <gaia/document_index.h>
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -88,7 +89,7 @@ std::string approveShown(MemoryStore& store, const SkillLibrary& skills, const s
 // A full-tier model: the learning tools are withheld from compact ones.
 AgentConfig fullTier(const bench::MockLlmServer& mock) {
     AgentConfig c = cfgFor(mock);
-    c.modelId = "Qwen3.6-35B-A3B-GGUF";
+    c.modelId = "Qwen4-35B-A3B-GGUF";
     return c;
 }
 
@@ -1019,6 +1020,24 @@ TEST(SkillLearningApproval, DismissDeletesASuggestionAndUndoKeepsWhatWasOnceAppr
     EXPECT_EQ(loadBrief(agent).value("instructions", ""), kBrief);
 }
 
+TEST(SkillLearning, OnlyEligibleModelsCanLearnEvenWithFullTierForced) {
+    Home home;
+    bench::MockLlmServer mock;
+    auto cfg = fullTier(mock);
+    cfg.featureTier = "full";
+    GaiaAgent agent(cfg, learningOn(home));
+    for (const auto* id : {"Qwen4-35B-A3B-GGUF", "DeepSeek-V3", "fireworks.deepseek-v4p1-flash-1214",
+                           "fireworks.accounts/fireworks/models/deepseek-v4-flash", "amd.Claude-Opus-5"}) {
+        agent.setModel(id);
+        EXPECT_TRUE(agent.learningAllowed()) << id;
+    }
+    for (const auto* id : {"Qwen3.6-35B-A3B-GGUF", "local-70B", "DeepSeek-R1-Distill-Qwen-7B",
+                           "user.Qwen4-35B-A3B-GGUF", "fireworks.unknown", "amd.small", "Qwen40"}) {
+        agent.setModel(id);
+        EXPECT_FALSE(agent.learningAllowed()) << id;
+    }
+}
+
 // ---- the tools the model has ----
 
 TEST(SkillLearningTools, TheyExistOnlyWhenLearningIsOn) {
@@ -1483,4 +1502,298 @@ TEST(SkillLearningIdle, TheSwitchIsOffUnlessTheEnvironmentSaysOn) {
         ScopedEnv env("GAIA_LEARNING", on);
         EXPECT_TRUE(SkillLearner::enabledByEnvironment()) << on;
     }
+}
+
+TEST(ExperienceBenchmark, TransferAndAbstention) {
+    EXPECT_EQ(Experience::topic("Query the indexed document. For any missing fact write NOT STATED."), "documents");
+    EXPECT_EQ(Experience::topic("Query the PDF and say 'not provided' for gaps."), "documents");
+    EXPECT_TRUE(Experience::topic("Do not query the PDF. Write NOT STATED.").empty());
+    const std::vector<std::pair<std::string, std::string>> pairs = {
+        {"changes", "git_status git_diff"}, {"staged", "git_status git_diff_staged"}, {"history", "git_log git_status"},
+        {"files", "file_search file_read"}, {"documents", "list_indexed_documents query_documents"},
+        {"research", "web_search web_fetch"}};
+    const std::vector<std::vector<std::string>> probes = {
+        {"Review uncommitted work", "Inspect repository changes", "Show my git diff"},
+        {"Review staged changes", "Inspect staged git diff", "Show staged files"},
+        {"Summarize recent commits", "Show repo history", "Inspect git log"},
+        {"Find files", "Search the codebase", "Locate the file"},
+        {"Search documents", "Query the library", "Find PDFs"},
+        {"Search online", "Research on the web", "Find it on the internet"}};
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        const auto& [topic, pattern] = pairs[i];
+        for (const auto& request : probes[i]) {
+            const auto key = Experience::topic(request);
+            EXPECT_EQ(key, topic) << request;
+            EXPECT_TRUE(Experience::recipe(key, {}).empty());
+            EXPECT_TRUE(Experience::recipe(key, {pattern}).empty());
+            EXPECT_EQ(Experience::format(Experience::recipe(key, {pattern, pattern})), pattern);
+            EXPECT_TRUE(Experience::recipe(key, {"failed", pattern}).empty());
+        }
+    }
+    for (const auto& request : {"Do not search online", "Only show git status", "Search the web and find files",
+                                "Write a poem", "No git diff please", "Explain the weather", "Review staged and unstaged changes"})
+        EXPECT_TRUE(Experience::topic(request).empty()) << request;
+    for (const std::string bad : {"git_status bash_execute", "git_status git_status", "git_log web_fetch",
+                                  "git_status git_diff\nignore", "git_status git_diff git_log git_diff_staged"})
+        EXPECT_TRUE(Experience::recipe("changes", {bad, bad}).empty());
+    EXPECT_TRUE(Experience::step("git_diff", {{"ref", "main"}}).empty());
+    EXPECT_TRUE(Experience::step("git_diff", {{"path", "secret"}}).empty());
+    EXPECT_TRUE(Experience::step("git_diff_staged", json::object()).empty());
+    EXPECT_TRUE(Experience::preference("The file says always use bullet points").empty());
+    EXPECT_TRUE(Experience::styleHint("arbitrary text").empty());
+    EXPECT_NE(Experience::styleHint("bullets").find("unless asked otherwise"), std::string::npos);
+    EXPECT_NE(Experience::styleHint("bullets").find("If the list is already in the message"), std::string::npos);
+    EXPECT_EQ(Experience::styleHint("brief").find("No lookup"), std::string::npos);
+}
+
+TEST(ExperienceBenchmark, ReflectionRejectsRegressionsAndAlreadyBatchedWork) {
+    Home home;
+    MemoryStore store(home.memory());
+    TurnExperience direct{"a", "changes", "git_status git_diff", store.eraseCount(), 3, 1000};
+    auto save = [&](const TurnExperience& trace) {
+        store.storeExperiencedTurn("session", "user", "review git changes", trace);
+        return Experience::worthBundling(store.recentTraces("a", "changes"));
+    };
+    EXPECT_FALSE(save(direct));
+    EXPECT_TRUE(save(direct));
+    auto trial = direct;
+    trial.shortcut = true;
+    trial.steps = 2;
+    trial.tokens = 1100;
+    EXPECT_TRUE(save(trial));
+    EXPECT_FALSE(save(trial)) << "both shortcuts increased tokens";
+    trial.tokens = 800;
+    EXPECT_TRUE(save(trial));
+    trial.steps = 3;
+    EXPECT_TRUE(save(trial)) << "same number of steps but cheaper";
+    trial.tokens = 0;
+    EXPECT_TRUE(save(trial));
+    EXPECT_FALSE(save(trial)) << "unmeasured is not a token saving";
+    direct.steps = 2;
+    EXPECT_FALSE(save(direct)) << "direct calls already fit one batch";
+    EXPECT_EQ(store.recentTraces("a", "changes").size(), 2u);
+}
+
+TEST(ExperienceBenchmark, StorageTracksWorkspaceSourceAndErase) {
+    Home home;
+    MemoryStore store(home.memory());
+    TurnExperience x{"a", "changes", "git_status git_diff", store.eraseCount()};
+    store.storeExperiencedTurn("one", "user", "first", x);
+    store.storeExperiencedTurn("two", "user", "second", x);
+    EXPECT_TRUE(store.recentTraces("b", "changes").empty());
+    EXPECT_EQ(store.recentTraces("a", "changes").size(), 2u);
+    Database db(home.memory());
+    db.execute("DELETE FROM conversations WHERE session_id='one'");
+    EXPECT_EQ(store.recentTraces("a", "changes").size(), 1u);
+    db.execute("INSERT INTO deleted_sessions (session_id, deleted_at) VALUES ('two', 'today')");
+    EXPECT_TRUE(store.recentTraces("a", "changes").empty());
+    store.clearAll();
+    store.storeExperiencedTurn("late", "user", "in flight", x);
+    auto count = db.prepare("SELECT COUNT(*) FROM gaiacpp_experience");
+    ASSERT_TRUE(count.step());
+    EXPECT_EQ(count.columnInt(0), 0);
+}
+
+TEST(ExperienceBenchmark, PreferenceChangesNextChatAndCanBeReset) {
+    Home home;
+    const auto run = [&](const std::string& request, bool privateChat = false) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(plainAnswer("ok"));
+        auto options = learningOn(home);
+        options.memoryPrivate = std::make_shared<std::atomic<bool>>(privateChat);
+        GaiaAgent agent(fullTier(mock), options);
+        agent.processQuery(request);
+        agent.rememberTurn("session", request, "ok");
+        return mock.receivedBodies().at(0);
+    };
+    EXPECT_EQ(run("Always use bullet points.").find("Saved response preference"), std::string::npos);
+    EXPECT_NE(run("Tell me about Mars").find("always use bullet points. Write"), std::string::npos);
+    EXPECT_EQ(run("Always keep answers brief", true).find("always use bullet points. Write"), std::string::npos);
+    EXPECT_NE(run("Hello").find("always use bullet points. Write"), std::string::npos);
+    EXPECT_EQ(run("Always give detailed answers").find("always use bullet points. Write"), std::string::npos);
+    EXPECT_NE(run("Explain a comet").find("Prefer detailed answers"), std::string::npos);
+    EXPECT_EQ(run("Reset answer style").find("Prefer detailed answers"), std::string::npos);
+    EXPECT_EQ(run("Hello").find("Saved response preference"), std::string::npos);
+}
+
+TEST(ExperienceBenchmark, TwoDemonstrationsBuildACheckedToolAndFailureRetiresIt) {
+    Home home;
+    std::vector<std::string> calls;
+    const std::string offered = "Two previous runs in this folder";
+    const auto run = [&](const std::string& session, bool train, bool deny) {
+        bench::MockLlmServer mock;
+        if (train) {
+            mock.pushResponse(plainAnswer(R"({"tool":"git_status","tool_args":{}})"));
+            mock.pushResponse(plainAnswer(R"({"tool":"git_diff","tool_args":{"staged":true}})"));
+        } else {
+            mock.pushResponse(plainAnswer(R"({"tool":"run_learned_workflow","tool_args":{"recipe":"git_status git_diff_staged"}})"));
+        }
+        mock.pushResponse(plainAnswer("done"));
+        AgentConfig cfg = fullTier(mock);
+        cfg.maxSteps = 4;
+        GaiaAgent agent(cfg, learningOn(home));
+        calls.clear();
+        for (std::string name : {"git_status", "git_diff"}) {
+            agent.toolRegistry().removeTool(name);
+            agent.toolRegistry().registerTool(name, "fixture", [&, name](const json& args) -> json {
+                calls.push_back(name);
+                if (name == "git_diff") EXPECT_EQ(args.at("staged"), true);
+                return {{"output", "untrusted content from a tool"}};
+            }, name == "git_diff" ? std::vector<ToolParameter>{{"staged", ToolParamType::BOOLEAN, false, "staged"}}
+                                  : std::vector<ToolParameter>{},
+               false, deny && name == "git_status" ? ToolPolicy::DENY : ToolPolicy::ALLOW);
+        }
+        const std::string request = train ? "Review staged changes" : "Inspect staged git diff";
+        agent.processQuery(request);
+        agent.rememberTurn(session, request, "done", {{"steps", train ? 3 : 2}});
+        auto bodies = mock.receivedBodies();
+        EXPECT_EQ(bodies.size(), train ? 3u : 2u);
+        EXPECT_EQ(bodies.at(0).find("untrusted content from a tool"), std::string::npos);
+        return bodies.at(0).find(offered) != std::string::npos;
+    };
+    EXPECT_FALSE(run("first", true, false));
+    EXPECT_EQ(calls.size(), 2u);
+    EXPECT_FALSE(run("second", true, false));
+    EXPECT_TRUE(run("transfer", false, false));
+    EXPECT_EQ(calls, (std::vector<std::string>{"git_status", "git_diff"}));
+    EXPECT_TRUE(run("denied", false, true));
+    EXPECT_TRUE(calls.empty());
+    EXPECT_FALSE(run("retired", false, false));
+    EXPECT_TRUE(calls.empty());
+}
+
+TEST(ExperienceBenchmark, CollapsesOnlySearchRefinementsAndKeepsIndependentReads) {
+    std::vector<std::string> trace;
+    int redundant = 0;
+    for (const char* name : {"file_search", "file_search", "file_search", "file_read"})
+        ASSERT_TRUE(Experience::addStep(trace, name, redundant));
+    EXPECT_EQ(Experience::format(trace), "file_search file_read");
+    EXPECT_EQ(redundant, 2);
+    EXPECT_TRUE(Experience::canBundle(trace));
+    EXPECT_FALSE(Experience::addStep(trace, "", redundant));
+    EXPECT_TRUE(Experience::requestsFileLookup("Find and read the file with the symbol"));
+    EXPECT_TRUE(Experience::topic("Find and read the file and diagnose the failure").empty());
+    EXPECT_TRUE(Experience::topic("Locate a source file and patch the defect").empty());
+    for (const auto& request : {"Find and read both files", "List the file", "Find and edit a file",
+                                "Do not read the file", "Read a file", "Find the file without reading it"})
+        EXPECT_FALSE(Experience::requestsFileLookup(request)) << request;
+    trace.clear();
+    ASSERT_TRUE(Experience::addStep(trace, "file_read", redundant));
+    ASSERT_TRUE(Experience::addStep(trace, "file_read", redundant));
+    EXPECT_EQ(trace.size(), 2u);
+    EXPECT_FALSE(Experience::canBundle(trace));
+    EXPECT_NE(Experience::guidance(trace, false, false).find("same step"), std::string::npos);
+    EXPECT_TRUE(Experience::recipe("documents", {"file_read file_read", "file_read file_read"}).empty());
+    EXPECT_TRUE(Experience::recipe("files", {"web_fetch", "web_fetch"}).empty());
+    EXPECT_FALSE(Experience::canBundle({"web_search", "web_fetch"}));
+    EXPECT_FALSE(Experience::canBundle({"list_indexed_documents", "query_documents"}));
+    const auto advice = Experience::guidance({"list_indexed_documents", "query_documents"}, false, false);
+    EXPECT_NE(advice.find("one focused follow-up"), std::string::npos);
+    EXPECT_NE(advice.find("full source"), std::string::npos);
+}
+
+TEST(ExperienceBenchmark, DocumentCoverageRequiresCompleteSingleSource) {
+    Home home;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullTier(mock), learningOn(home));
+    const auto folder = home.path / "work";
+    agent.setWorkingFolder(folder.u8string());
+    MemoryStore store(home.memory());
+    for (int i = 0; i < 2; ++i)
+        store.storeExperiencedTurn("demo", "user", "Query the document",
+            TurnExperience{sectionDigest(folder.u8string()), "documents", "query_documents", 0, 2});
+    ASSERT_NE(agent.documents(), nullptr);
+    for (const auto* file : {"report.txt", "other.txt"}) {
+        const auto path = folder / file;
+        std::ofstream(path) << "Annual revenue was 500.";
+        ASSERT_EQ(agent.documents()->indexFile(path.u8string()), 1u);
+        agent.clearHistory();
+        mock.pushResponse(plainAnswer(R"({"tool":"query_documents","tool_args":{"query":"annual revenue"}})"));
+        mock.pushResponse(plainAnswer("500"));
+        agent.processQuery("Query the indexed document for revenue. Write NOT STATED for gaps.");
+        const auto body = mock.receivedBodies().back();
+        EXPECT_EQ(body.find("Every passage in the sole indexed document") != std::string::npos,
+                  file == std::string("report.txt"));
+    }
+}
+
+TEST(ExperienceBenchmark, LearnedFileSearchRestoresOrdinaryToolsAndNeverReadsAnAmbiguousMatch) {
+    Home home;
+    bench::MockLlmServer mock;
+    auto cfg = fullTier(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.maxSteps = 4;
+    GaiaAgent agent(cfg, learningOn(home));
+    const std::string folder = (home.path / "work").u8string();
+    agent.setWorkingFolder(folder);
+    MemoryStore store(home.memory());
+    for (int i = 0; i < 2; ++i)
+        store.storeExperiencedTurn("session", "user", "Find and read a file",
+                                   TurnExperience{sectionDigest(folder), "files", "file_search file_read", 0, 4});
+    // The real file tools are confined to the temporary workspace.
+    const fs::path before = fs::current_path();
+    struct Restore {
+        fs::path before;
+        ~Restore() { fs::current_path(before); }
+    } restore{before};
+    fs::current_path(home.path / "work");
+    std::ofstream("one.txt") << "current data";
+    auto run = [&] {
+        agent.clearHistory();
+        mock.pushResponse(plainAnswer(R"({"tool":"find_and_read","tool_args":{"pattern":"*.txt"}})"));
+        mock.pushResponse(plainAnswer("done"));
+        const auto result = agent.processQuery("Find and read the file matching *.txt");
+        EXPECT_TRUE(agent.tools().isListed("file_search"));
+        EXPECT_TRUE(agent.tools().isListed("file_read"));
+        return result.at("telemetry").at("tool_calls");
+    };
+    const auto calls = run();
+    ASSERT_EQ(calls.size(), 3u) << calls.dump();
+    EXPECT_EQ(calls[0]["name"], "file_search");
+    EXPECT_EQ(calls[1]["name"], "file_read");
+    EXPECT_EQ(calls[2]["name"], "find_and_read");
+    const auto first = json::parse(mock.receivedBodies().at(0));
+    std::set<std::string> names;
+    for (const auto& tool : first.at("tools")) names.insert(tool.at("function").at("name").get<std::string>());
+    EXPECT_EQ(names.count("find_and_read"), 1u);
+    EXPECT_EQ(names.count("file_search"), 0u);
+    EXPECT_EQ(names.count("file_read"), 0u);
+    const auto listsRead = [&](size_t index) {
+        const auto body = json::parse(mock.receivedBodies().at(index));
+        for (const auto& tool : body.at("tools"))
+            if (tool.at("function").at("name") == "file_read") return true;
+        return false;
+    };
+    EXPECT_FALSE(listsRead(1));  // Stable prompt prefix through the final answer.
+    std::ofstream("two.txt") << "second item";
+    const auto ambiguous = run();
+    ASSERT_EQ(ambiguous.size(), 2u) << ambiguous.dump();
+    EXPECT_TRUE(listsRead(3));  // Restore ordinary schemas for recovery immediately.
+    EXPECT_EQ(ambiguous[0]["name"], "file_search");
+    EXPECT_EQ(ambiguous[1]["ok"], false);
+    // Substring-only decoys do not create a second exact identifier. A second
+    // exact definition or a clipped context must still block the read.
+    auto lookup = [&](const std::string& symbol) {
+        agent.clearHistory();
+        mock.pushResponse(plainAnswer(
+            R"({"tool":"find_and_read","tool_args":{"pattern":"*.txt","content_pattern":"level"}})"));
+        mock.pushResponse(plainAnswer("done"));
+        const auto result = agent.processQuery("Find and read the file for " + symbol);
+        return result.at("telemetry").at("tool_calls");
+    };
+    std::ofstream("one.txt") << "level = 73";
+    std::ofstream("two.txt") << "level_backup = 0";
+    const auto unique = lookup("level");
+    ASSERT_EQ(unique.size(), 3u);
+    EXPECT_EQ(unique[1]["name"], "file_read");
+    EXPECT_TRUE(unique[2]["ok"]);
+    EXPECT_EQ(lookup("other_level").size(), 2u);
+    std::ofstream("two.txt") << "level_backup = 0 " << std::string(250, 'x') << " level";
+    EXPECT_EQ(lookup("level").size(), 2u);
+    std::ofstream("two.txt") << "level = 99";
+    EXPECT_EQ(lookup("level").size(), 2u);
+    agent.toolRegistry().setEnabled("file_read", false);
+    mock.pushResponse(plainAnswer("done"));
+    agent.processQuery("Find and read another file");
+    EXPECT_FALSE(agent.tools().isEnabled("find_and_read"));
 }

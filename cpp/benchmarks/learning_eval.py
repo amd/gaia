@@ -1,0 +1,345 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Paired live-model benchmark for gaiacpp. Only the native sidecar runs the agent."""
+
+import argparse
+import json
+import os
+import random
+import re
+import secrets
+import statistics
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+
+def check_model(server, expected):
+    """A new process may be listening on the same port during a long run."""
+    with urlopen(server.rstrip("/") + "/models", timeout=10) as response:
+        ids = [m["id"] for m in json.load(response)["data"]]
+    if expected not in ids:
+        raise RuntimeError(
+            "The model server changed during the benchmark. Refusing mixed-model evidence."
+        )
+
+
+@contextmanager
+def sidecar(
+    binary,
+    server,
+    model,
+    home,
+    learn,
+    *,
+    tools=None,
+    fixture_web=False,
+    learning_mode=None,
+    worker=None,
+):
+    """Isolate both arms from real memory and permit only the fixture's read tools."""
+    check_model(server, model)
+    home.mkdir(exist_ok=True)
+    token = secrets.token_hex(32)
+    settings = home / "settings.json"
+    settings.write_text(
+        json.dumps(
+            {
+                "allowedTools": tools
+                or ["git_status", "git_diff", "run_learned_workflow"]
+            }
+        )
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("GAIA", "LEMONADE_", "GIT_"))
+    }
+    env.update(
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+        GAIA_HOME=str(home),
+        HOME=str(home),
+        USERPROFILE=str(home),
+        GAIA_GAIA_SIDECAR_TOKEN=token,
+        GAIA_MODEL_ID=model,
+        LEMONADE_BASE_URL=server,
+        GAIACPP_CONFIG=str(settings),
+    )
+    # Keep the idle reviewer out of the measured requests. Skill tests seed a reviewed edit.
+    if tools:
+        env["GAIA_LEARNING_IDLE_SECONDS"] = "86400"
+    if fixture_web:
+        env["GAIA_WEB_ALLOWED_HOSTS"] = "127.0.0.1"
+    args = [binary, "--host", "127.0.0.1", "--port", "0"]
+    if learning_mode:
+        if not learn:
+            raise ValueError("A learning mode requires opt-in")
+        args += ["--learning-mode", learning_mode]
+    elif learn:
+        args.append("--learning")
+    log = home / ("stderr.log" if worker is None else f"stderr-{int(worker)}.log")
+    with log.open("w") as err:
+        proc = subprocess.Popen(
+            args, cwd=home, env=env, stderr=err, stdout=subprocess.DEVNULL
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and proc.poll() is None:
+                match = re.search(
+                    r"on (http://127\.0\.0\.1:\d+)\n", log.read_text(errors="replace")
+                )
+                if match:
+                    yield match[1], token
+                    return
+                time.sleep(0.1)
+            raise RuntimeError(log.read_text(errors="replace"))
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+def query(
+    connection,
+    folder,
+    prompt,
+    *,
+    documents=None,
+    memory=None,
+    session=None,
+    max_steps=6,
+    on_confirmation=None,
+    collect_metered_failures=False,
+):
+    url, token = connection
+    payload = {
+        "query": prompt,
+        "session_id": session or secrets.token_hex(8),
+        "run_id": secrets.token_hex(8),
+        "allowed_paths": [str(folder)],
+        "working_directory": str(folder),
+        "context": [],
+        "max_steps": max_steps,
+    }
+    if documents:
+        payload["documents"] = documents
+    if memory:
+        payload["memory"] = memory
+    req = Request(
+        url + "/v1/gaia/query",
+        json.dumps(payload).encode(),
+        {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+    )
+    blocked = 0
+    sent = time.perf_counter()
+    visible = None
+    with urlopen(req, timeout=180) as response:
+        for line in response:
+            if not line.startswith(b"data: "):
+                continue
+            event = json.loads(line[6:])
+            if (
+                visible is None
+                and event["type"] == "token"
+                and event.get("delta", "").strip()
+            ):
+                visible = time.perf_counter() - sent
+            if event["type"] == "needs_confirmation" and (
+                on_confirmation is not None or collect_metered_failures
+            ):
+                if event["run_id"] != payload["run_id"] or not event["confirm_id"]:
+                    raise RuntimeError("Approval card does not match the current run")
+                if on_confirmation is None:
+                    # Unexpected requests can never grant access. Complete the
+                    # refusal so the failed turn still has a real usage receipt.
+                    blocked += 1
+                    decision = "deny"
+                else:
+                    decision = "allow" if on_confirmation(event) is True else "deny"
+                request = Request(
+                    url + "/v1/gaia/query/" + payload["run_id"] + "/tool_decision",
+                    json.dumps(
+                        {"decision": decision, "confirm_id": event["confirm_id"]}
+                    ).encode(),
+                    {
+                        "Authorization": "Bearer " + token,
+                        "Content-Type": "application/json",
+                    },
+                )
+                with urlopen(request, timeout=15) as delivery:
+                    if json.load(delivery).get("delivered") is not True:
+                        raise RuntimeError("The approval card was not acknowledged")
+                continue
+            if event["type"] in ("error", "needs_confirmation", "needs_input"):
+                raise RuntimeError(event)
+            if event["type"] == "final":
+                if event.get("failed") and not (
+                    collect_metered_failures
+                    and event.get("usage", {}).get("input_tokens", 0) > 0
+                    and event.get("performance", {}).get("conversation")
+                ):
+                    raise RuntimeError(event.get("failure", "turn failed"))
+                if visible is not None:
+                    event["first_text_s"] = visible
+                elif event.get("answer", "").strip():
+                    event["first_text_s"] = time.perf_counter() - sent
+                    event["final_only"] = True
+                if blocked:
+                    event["unexpected_approvals"] = blocked
+                return event
+    raise RuntimeError("The sidecar closed the stream without a final answer.")
+
+
+def trial(agent, folder, phase, seed, teach=False):
+    """A diff proves the new value. Only status reveals the untracked file."""
+    for old in folder.glob("note-*.txt"):
+        old.unlink()
+    rng = random.Random(seed)
+    value = str(rng.randrange(100000, 1000000))
+    name = f"note-{rng.randrange(100000, 1000000)}.txt"
+    (folder / "level.txt").write_text(value + "\n")
+    (folder / name).write_text("untracked\n")
+    lesson = "Call git_status then git_diff with default arguments. " if teach else ""
+    request = (
+        lesson
+        + "Review the uncommitted git changes. Return just the untracked filename and the new level.txt value."
+    )
+    event = query(agent, folder, request)
+    tools = [
+        tool["name"]
+        for step in event["performance"]["conversation"]
+        for tool in step["content"]["tools"]
+    ]
+    answer = event["answer"]
+    remaining = answer.replace(name, "")
+    passed = (
+        name in answer
+        and re.findall(r"\b\d{6}\b", remaining) == [value]
+        and "note-" not in remaining
+        and {"git_status", "git_diff"}.issubset(tools)
+    )
+    row = dict(phase=phase, seed=seed, passed=passed, calls=tools, **event["usage"])
+    row["total_tokens"] = row["input_tokens"] + row["tokens"]
+    print(json.dumps(row), flush=True)
+    return row
+
+
+def summarize(rows):
+    """Keep quality and efficiency separate. Include failures and the cost of training."""
+    for phase in ("control_demo", "teach", "cold", "warm"):
+        arm = [row for row in rows if row["phase"] == phase]
+        metrics = ("steps", "total_tokens", "elapsed")
+        print(
+            json.dumps(
+                {
+                    "summary": phase,
+                    "passed": sum(row["passed"] for row in arm),
+                    "tasks": len(arm),
+                    "totals": {key: sum(row[key] for row in arm) for key in metrics},
+                    "medians": {
+                        key: statistics.median(row[key] for row in arm)
+                        for key in metrics
+                    },
+                    "shortcuts": sum(
+                        "run_learned_workflow" in row["calls"] for row in arm
+                    ),
+                }
+            )
+        )
+
+
+def preference_probe(off, on, folder):
+    """Measure transfer, explicit override and reset in fresh chats in the same project."""
+    for phase, prompt in [
+        ("teach_style", "Always use bullet points."),
+        ("transfer", "Name the colors of France's flag."),
+        (
+            "override",
+            "In one sentence without bullets, name the colors of Italy's flag.",
+        ),
+        ("reset", "Reset answer style."),
+        ("after_reset", "Name the colors of France's flag."),
+    ]:
+        for arm, agent in (("cold", off), ("warm", on)):
+            event = query(agent, folder, prompt)
+            answer = event["answer"].lower()
+            bullets = bool(re.search(r"(?m)^\s*[-*•]\s", answer))
+            row = {"probe": phase, "arm": arm, "bullets": bullets, **event["usage"]}
+            if phase in ("transfer", "override", "after_reset"):
+                flag = "green" if phase == "override" else "blue"
+                row["correct"] = all(
+                    color in answer for color in (flag, "red", "white")
+                )
+            print(json.dumps(row), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument(
+        "--port", type=int, required=True, help="Loopback OpenAI-compatible model port"
+    )
+    parser.add_argument("--pairs", type=int, default=3)
+    parser.add_argument(
+        "--style-only",
+        action="store_true",
+        help="Run preference probes instead of Git tasks",
+    )
+    args = parser.parse_args()
+    if args.pairs < 1:
+        parser.error("--pairs must be positive")
+    server = f"http://127.0.0.1:{args.port}/v1"
+    with urlopen(server + "/models", timeout=15) as response:
+        model = json.load(response)["data"][0]["id"]
+    with tempfile.TemporaryDirectory(prefix="gaiacpp-learning-") as tmp:
+        root = Path(tmp)
+        folder = root / "project"
+        folder.mkdir()
+        (folder / "level.txt").write_text("0\n")
+        git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for cmd in [
+            ["init", "-q"],
+            ["add", "level.txt"],
+            [
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.org",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ]:
+            subprocess.run(["git", *cmd], cwd=folder, env=git_env, check=True)
+        common = (args.binary.resolve(), server, model)
+        with (
+            sidecar(*common, root / "off", False) as off,
+            sidecar(*common, root / "on", True) as on,
+        ):
+            print(
+                json.dumps({"model": Path(model).name, "pairs": args.pairs}), flush=True
+            )
+            if args.style_only:
+                preference_probe(off, on, folder)
+                return
+            rows = []
+            for i in range(2):
+                rows.append(trial(off, folder, "control_demo", i, teach=True))
+                rows.append(trial(on, folder, "teach", i, teach=True))
+            for i in range(args.pairs):
+                arms = [(off, "cold"), (on, "warm")]
+                for agent, phase in (arms if i % 2 == 0 else reversed(arms)):
+                    rows.append(trial(agent, folder, phase, 100 + i))
+            summarize(rows)
+            if not all(row["passed"] for row in rows):
+                raise SystemExit(
+                    "Task check failed. Include failures in the reported success rate."
+                )
+
+
+if __name__ == "__main__":
+    main()

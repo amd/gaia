@@ -58,6 +58,60 @@ struct GAIA_API ConversationTurn {
     std::string timestamp;
 };
 
+/// A bounded observation attached to a chat message. No arguments or tool output.
+struct TurnExperience {
+    std::string workspace;
+    std::string topic;
+    std::string pattern;
+    std::int64_t eraseCount;
+    int steps = 0;   // model steps, including the answer
+    std::int64_t tokens = 0;  // input plus output, 0 when unmetered
+    bool shortcut = false;
+    int redundant = 0;
+};
+
+/// A session pins only the selected revision and profile. The key includes
+/// the chat, workspace, authored prompt, model and memory generation.
+struct SessionPrompt {
+    std::string key, profile;
+    std::int64_t version = 0;
+};
+
+/// A measured agent turn. Only counters and a closed set of signal bits are retained.
+/// The conversation is the owner. No extra copy of user input, tool I/O or helper text.
+struct PromptTrial {
+    // Keep full receipts and feedback for turns on which the operator's
+    // constraints ruled out the optimization. Those costs cannot grade it.
+    static constexpr int Manual = 1 << 10;
+    std::int64_t turn = 0, version = 0;
+    int shape = 0, signals = 0, steps = 0;
+    std::int64_t tokens = 0, fresh = 0, millis = 0;
+    int helpers = 0, repairs = 0;
+    bool ok = false;
+    bool sameSession = false;  // calculated at read time
+    bool olderInSession = false;  // a newer sample from this chat already counts
+};
+
+/// Version content is immutable. A trial can graduate or be retired in place.
+struct PromptVersion {
+    std::int64_t id = 0, parent = 0, first = 0, second = 0;
+    std::string rule, text, state, reason;
+    PromptTrial baseline;
+};
+
+struct PromptHistory {
+    PromptVersion head;
+    std::vector<PromptVersion> versions;  // newest changes, including reversions
+    std::vector<PromptTrial> recent;
+    std::optional<std::int64_t> sessionVersion;
+};
+
+struct PromptDecision {
+    enum Action { Keep, Publish, Accept, Retire } action = Keep;
+    PromptVersion candidate;
+    std::string reason;
+};
+
 class GAIA_API MemoryStore {
 public:
     /// The shared database path: GAIA_MEMORY_DB, else $GAIA_HOME/memory.db, else ~/.gaia/memory.db.
@@ -117,6 +171,33 @@ public:
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and
     /// a chat the user has deleted, keep nothing.
     void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content);
+
+    /// Returns the owning conversation row, or zero if the turn was discarded.
+    std::int64_t storeExperiencedTurn(const std::string& sessionId, const std::string& role, const std::string& content,
+                                      const std::optional<TurnExperience>& experience,
+                                      std::optional<std::int64_t> expectedEpoch = std::nullopt,
+                                      const std::optional<SessionPrompt>& pin = std::nullopt);
+    std::optional<SessionPrompt> sessionPrompt(const std::string& key, const std::string& session);
+    PromptHistory promptHistory(const std::string& scope, const std::string& session);
+    /// Recheck the owner, erase generation and current head under one SQLite writer lock.
+    /// The decision callback is pure and must not call back into the store.
+    bool recordPromptTrial(const std::string& scope, const std::string& session, std::int64_t epoch,
+                           const PromptTrial& trial, const std::function<PromptDecision(const PromptHistory&)>& decide);
+    bool retirePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch, const std::string& reason);
+
+    /// Locally reviewed pure programs. A missing name lists the current heads.
+    json learnedPrograms(const std::string& scope, const std::string& name, std::int64_t epoch);
+    bool reviseProgram(const std::string& scope, const std::string& name, const std::string& expected,
+                       const std::string& source, const std::string& reviewer, std::int64_t epoch);
+
+    /// Reject the immediately preceding user turn only. Never reach back past an
+    /// unrelated request or transfer feedback across workspaces, models or revisions.
+    /// Returns true when a live instruction was rolled back.
+    bool rejectLastPromptTrial(const std::string& session, const std::vector<std::string>& scopes, std::int64_t epoch);
+    bool refinePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch, const std::string& rule,
+                      const std::string& text, const std::string& reviewer);
+    /// Two independent demonstrations and up to two subsequent shortcut trials, newest first.
+    std::vector<TurnExperience> recentTraces(const std::string& workspace, const std::string& topic);
 
     /// Records one non-memory tool call in the shared `tool_history` table for
     /// Memory › Advanced stats. Skips deleted sessions and drops writes if all

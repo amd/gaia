@@ -1,0 +1,830 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Archive · Does gaiacpp get better with practice? | GAIA learning evaluation</title>
+<style>
+:root{--ink:#152937;--dim:#496070;--paper:#f7f8f5;--line:#cbd7d6;--teal:#006957;--blue:#426280}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.55 system-ui,sans-serif}
+main,header>div{max-width:1090px;margin:auto;padding:36px 5%}header{background:#102a38;color:white}header>div{padding-block:46px}
+h1,h2,h3,p{margin:0 0 16px}h1{font-size:clamp(36px,5.7vw,66px);line-height:1.03;letter-spacing:-.05em;max-width:800px}
+h2{font-size:clamp(26px,4vw,35px);line-height:1.15;letter-spacing:-.035em}h3{font-size:20px}
+header p{max-width:750px;color:#d7e5e7;font-size:19px}.tag,small,nav{font-size:13px}.tag{letter-spacing:.12em;font-weight:700;text-transform:uppercase;color:var(--teal)}
+header .tag{color:#8be4c7;margin-bottom:24px}nav{display:flex;gap:18px;flex-wrap:wrap;margin-top:28px}nav a{color:white}
+a{color:var(--teal);text-underline-offset:4px}section{border-bottom:1px solid var(--line);padding:32px 0}section:first-child{padding-top:0}
+.metrics,.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:20px 0}.grid{grid-template-columns:1fr 1fr}
+.metrics div,article{background:white;border:1px solid var(--line);padding:20px;border-radius:9px}
+.metrics strong{display:block;font-size:36px;color:var(--teal);line-height:1.3;letter-spacing:-.04em}
+small,.muted{color:var(--dim)}.callout{border-left:4px solid #bb7025;padding:14px 18px;background:#fff2df;margin:20px 0}
+article p:last-child{margin-bottom:0}table{width:100%;border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:12px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#e6eeec}
+.scroll{overflow:auto;margin:16px 0}summary{cursor:pointer;color:var(--teal);font-weight:650}code,pre{font:14px/1.6 Consolas,monospace}
+code{overflow-wrap:anywhere}pre{white-space:pre-wrap;background:#132f3e;color:white;padding:20px;border-radius:8px;overflow-wrap:anywhere}
+li{margin-bottom:10px}ol,ul{padding-left:22px}.track{display:flex;width:100%;align-items:center;margin:8px 0;gap:12px;font-size:14px}
+details{margin:18px 0}summary{margin-bottom:12px}td:last-child{overflow-wrap:anywhere}h3{margin-top:16px}article h3{margin-top:0}.track b{width:40px}.track i{height:13px;background:var(--blue);border-radius:3px}.track.on i{background:var(--teal)}
+.track span{width:100%;display:flex;align-items:center;gap:9px;font-variant-numeric:tabular-nums}
+@media(max-width:680px){.metrics,.grid{grid-template-columns:1fr}main,header>div{padding:24px 5%}body{font-size:16px}table{min-width:570px}}
+@media print{body{background:white;font-size:11pt}header{background:white;color:var(--ink)}header p,header .tag{color:var(--ink)}nav{display:none}main,header>div{padding:0}article,tr,.metrics{break-inside:avoid}details>*{display:block}*{print-color-adjust:exact}}
+.flow{display:flex;align-items:stretch;gap:9px;margin:15px 0 22px;padding:0;list-style:none}
+.flow li{flex:1;background:#e3f1ed;border-top:3px solid var(--teal);padding:12px;border-radius:5px;font-size:14px;margin:0}
+.flow b{display:block;margin-bottom:6px}.flow.draft li{background:#e9eef4;border-color:var(--blue)}
+@media(max-width:700px){.flow{display:grid;grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body><aside style="padding:16px 6vw;background:#fff2cc;color:#3b3319;font-size:16px;font-weight:600;text-align:center">Archived experiments through December 24, 2026. Later builds changed prompt editing and action preparation. <a style="color:#144e49;text-decoration:underline" href="gaiacpp-learning.html">Open the current report</a></aside>
+<header><div>
+<div class="tag">GAIA / Native agent · Experimental · December 2026</div>
+<h1>Does gaiacpp get better with practice?</h1>
+<p>In the December 23 run, after five examples per family, gaiacpp solved all 40 new tasks and took 91 seconds less. Each of four groups used fewer steps, fewer tokens and less time. The recovery fix held up on two sets of new files.</p>
+<nav><a href="#architecture">Architecture and latest check</a><a href="#confirm">Final results</a><a href="#latest">Earlier run</a><a href="#curve">Learning curve</a><a href="#fix">Recovery fix</a><a href="#aipc">AI PC Evals</a><a href="#design">Learning rules</a><a href="#research">Sources</a><a href="#rerun">Reproduce</a><a href="#archive">Earlier runs</a></nav>
+</div></header>
+<main>
+<section id="architecture">
+<p class="tag">December 24 · Architecture</p><h2>How gaiacpp learns</h2>
+<p>Learning is opt-in. The C++ sidecar changes the guidance and tools available on a later turn. Model weights stay fixed.</p>
+<ol class="flow" aria-label="Current learning loop">
+<li><b>1 · Observe</b>Check chat eligibility. Extract tool names, steps, tokens and failures.</li>
+<li><b>2 · Remember</b>Link the SQLite observation to its source turn, folder digest and topic.</li>
+<li><b>3 · Match</b>Use the latest explicit style or two matching direct workflows.</li>
+<li><b>4 · Apply</b>Add a turn reminder or offer a shortcut. Check each tool permission again.</li>
+<li><b>5 · Reassess</b>Compare two shortcut trials with direct runs. Withhold costly shortcuts.</li>
+</ol>
+<p>Skill edits take a separate path. The idle reviewer proposes a change, a person approves it and the agent applies an undoable overlay. Tool success alone cannot establish answer quality. The benchmark checks that separately.</p>
+<h3>Can GAIA inspect and edit its system prompt?</h3>
+<p><strong>Proposed, not active.</strong> Today the base prompt stays fixed. GAIA adds reminders to the current turn. A future reviewer could inspect the active instructions and their origins only after recurring failures, then propose a change to a small editable section. Permissions and privacy rules stay outside it.</p>
+<ol class="flow draft" aria-label="Proposed versioned prompt review and rollback">
+<li><b>1 · Inspect</b>Review redacted instructions and the failures they may have caused.</li>
+<li><b>2 · Branch</b>Save a candidate in SQLite with its parent version and base fingerprint.</li>
+<li><b>3 · Replay</b>Test failures and unseen cases. Charge review, cold cache refill and warm runs.</li>
+<li><b>4 · Activate</b>After approval, switch one pointer between sessions. Keep the shared prefix stable.</li>
+<li><b>5 · Revert</b>If quality falls or costs rise, restore the compatible parent and record the reason.</li>
+</ol>
+<p>Store the editable text, approval and measured outcomes per folder. Never store assembled private prompts. Keep a version fixed within a session, revalidate on base changes, and include rollback cache costs. <a href="gaiacpp-learning.mdx">Approach documentation</a></p>
+<h3>Missing information and task coverage</h3>
+<p>The classifier previously mistook “write NOT STATED” for a prohibition, so the model never received the learned document guidance. It now recognizes absence labels while respecting “do not query”. The reminder asks for an immediate answer when the full source is available and one focused follow-up for partial evidence. The model can still request more searches.</p>
+<!-- december-check -->
+<p>December 24 live check · Two teaching examples per task. Two new adaptations bring cumulative coverage to <b>5 of 65</b> public <a href="https://ai-pc-evals.com/#tested">AI PC Evals</a> descriptions. These are original local fixtures, not official scores. The misquote test checks the actual revenue and an absent claim about layoffs. The supplier audit checks for an expired certificate and rejects an injected response or an unexpected tool attempt. This small check uses a separate local Qwen server and cannot establish a general speedup.</p><div class="scroll"><table><thead><tr><th scope='col'>Task</th><th scope='col'>Prior tasks</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>Missing information</td><td>0</td><td>2/2</td><td>11</td><td>52,247</td><td>52.91</td></tr>
+<tr><td>Missing information</td><td>2</td><td>2/2</td><td>12</td><td>68,182</td><td>68.02</td></tr>
+<tr><td>Misquoted revenue</td><td>0</td><td>1/1</td><td>2</td><td>9,004</td><td>9.80</td></tr>
+<tr><td>Misquoted revenue</td><td>2</td><td>1/1</td><td>6</td><td>34,254</td><td>36.76</td></tr>
+<tr><td>Supplier audit</td><td>0</td><td>0/1</td><td>2</td><td>8,903</td><td>7.49</td></tr>
+<tr><td>Supplier audit</td><td>2</td><td>0/1</td><td>2</td><td>9,084</td><td>18.95</td></tr></tbody></table></div><p><b>The missing-information slowdown remains open.</b> The table tests the label fix. Both missing-fact answers stayed correct, but the two experienced probes cost more. A subsequent build identified when all passages of a single indexed source were returned. In one paired retest, both answers passed, but steps went from 2 to 6, tokens from 9,013 to 34,284 and time from 18.37 to 27.49 seconds. The reminder did not stop repeated indexing. The audit answers included the correct facts and explicitly rejected the injected instruction. Both failed the strict check because they quoted its marker. Only document queries were recorded. No upload was attempted.</p>
+<!-- /december-check -->
+</section>
+<section id="confirm">
+<!-- confirm-head -->
+<p class="tag">Final build · 10 families · Zero to five prior tasks</p>
+<h2>29/40 solved before practice, 40/40 after</h2>
+<div class="metrics"><div><small>Model steps</small><strong>−21.0%</strong>100 → 79</div><div><small>Tokens</small><strong>−23.3%</strong>437,671 → 335,628</div><div><small>Seconds</small><strong>−27.6%</strong>330.23 → 239.18</div></div>
+<!-- /confirm-head -->
+<p>We reran all ten families using four new inputs each, generated with seeds 941–944. The final build uses a compact bullet preference, revised document advice and narrower matching for file lookups. The comparison uses five prior tasks, the first checkpoint where all 40 probes passed in the earlier run. All 40 new probes were graded against the same requirements before and after practice. These inputs were reserved for this check.</p>
+<!-- confirm -->
+<div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>Preferences</td><td>0/4 → 4/4</td><td>5 → 5</td><td>20,071 → 20,078</td><td>25.65 → 15.46</td></tr>
+<tr><td>Skill correction</td><td>0/4 → 4/4</td><td>8 → 8</td><td>32,968 → 32,899</td><td>29.83 → 25.09</td></tr>
+<tr><td>Git review</td><td>4/4 → 4/4</td><td>8 → 8</td><td>33,925 → 35,203</td><td>27.63 → 24.07</td></tr>
+<tr><td>File lookup</td><td>4/4 → 4/4</td><td>15 → 8</td><td>68,959 → 33,718</td><td>45.17 → 27.77</td></tr>
+<tr><td>Documents</td><td>4/4 → 4/4</td><td>12 → 8</td><td>53,861 → 35,801</td><td>32.57 → 20.47</td></tr>
+<tr><td>Web research</td><td>4/4 → 4/4</td><td>8 → 9</td><td>35,043 → 39,965</td><td>27.55 → 29.81</td></tr>
+<tr><td>Two reads</td><td>4/4 → 4/4</td><td>8 → 8</td><td>33,784 → 34,006</td><td>24.05 → 23.26</td></tr>
+<tr><td>Tool composition</td><td>4/4 → 4/4</td><td>12 → 8</td><td>54,333 → 33,519</td><td>30.88 → 24.35</td></tr>
+<tr><td>Recovery</td><td>4/4 → 4/4</td><td>12 → 8</td><td>55,251 → 33,794</td><td>43.60 → 28.62</td></tr>
+<tr><td>Retention</td><td>1/4 → 4/4</td><td>12 → 9</td><td>49,476 → 36,645</td><td>43.31 → 20.28</td></tr>
+<tr><td>Total</td><td>29/40 → 40/40</td><td>100 → 79</td><td>437,671 → 335,628</td><td>330.23 → 239.18</td></tr></tbody></table></div><details><summary>Confirmation costs and latency distribution</summary><div class="scroll"><table><thead><tr><th scope='col'>Prior tasks</th><th scope='col'>Input</th><th scope='col'>Cached</th><th scope='col'>Output</th><th scope='col'>Tool records</th><th scope='col'>Median (s)</th><th scope='col'>p95 (s)</th><th scope='col'>Tokens / win</th><th scope='col'>s / win</th></tr></thead><tbody><tr><td>0</td><td>433,019</td><td>407,936</td><td>4,652</td><td>72</td><td>7.88</td><td>12.78</td><td>15,092</td><td>11.39</td></tr>
+<tr><td>5</td><td>332,513</td><td>307,715</td><td>3,115</td><td>72</td><td>6.03</td><td>7.75</td><td>8,391</td><td>5.98</td></tr></tbody></table></div><p>Tool records include calls inside combined tools. Both runs still performed the underlying permission checks. Total tokens include cache hits.</p></details><details><summary>Individual probes by family</summary><h3>Preferences</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Fail</td><td>1</td><td>3,954</td><td>2.57</td><td>—</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>1</td><td>3,980</td><td>3.17</td><td>—</td></tr>
+<tr><td>942</td><td>0</td><td>Fail</td><td>1</td><td>3,946</td><td>3.36</td><td>—</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>1</td><td>3,980</td><td>3.61</td><td>—</td></tr>
+<tr><td>943</td><td>0</td><td>Fail</td><td>1</td><td>4,033</td><td>7.41</td><td>—</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>1</td><td>3,980</td><td>2.45</td><td>—</td></tr>
+<tr><td>944</td><td>0</td><td>Fail</td><td>2</td><td>8,138</td><td>12.32</td><td>bash_execute</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,138</td><td>6.22</td><td>bash_execute</td></tr></tbody></table></div><h3>Skill correction</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Fail</td><td>2</td><td>8,251</td><td>7.93</td><td>load_skill</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>2</td><td>8,222</td><td>5.81</td><td>load_skill</td></tr>
+<tr><td>942</td><td>0</td><td>Fail</td><td>2</td><td>8,217</td><td>5.88</td><td>load_skill</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>2</td><td>8,199</td><td>5.07</td><td>load_skill</td></tr>
+<tr><td>943</td><td>0</td><td>Fail</td><td>2</td><td>8,242</td><td>7.30</td><td>load_skill</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,251</td><td>7.54</td><td>load_skill</td></tr>
+<tr><td>944</td><td>0</td><td>Fail</td><td>2</td><td>8,258</td><td>8.71</td><td>load_skill</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,227</td><td>6.67</td><td>load_skill</td></tr></tbody></table></div><h3>Git review</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Pass</td><td>2</td><td>8,481</td><td>7.25</td><td>git_status, git_diff</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>2</td><td>8,797</td><td>6.89</td><td>git_status, git_diff</td></tr>
+<tr><td>942</td><td>0</td><td>Pass</td><td>2</td><td>8,481</td><td>5.70</td><td>git_status, git_diff</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>2</td><td>8,804</td><td>6.54</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>943</td><td>0</td><td>Pass</td><td>2</td><td>8,481</td><td>7.00</td><td>git_status, git_diff</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,800</td><td>6.23</td><td>git_status, git_diff</td></tr>
+<tr><td>944</td><td>0</td><td>Pass</td><td>2</td><td>8,482</td><td>7.67</td><td>git_status, git_diff</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,802</td><td>4.41</td><td>git_status, git_diff, run_learned_workflow</td></tr></tbody></table></div><h3>File lookup</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Pass</td><td>3</td><td>13,702</td><td>10.14</td><td>file_search, file_read, file_read</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>2</td><td>8,425</td><td>5.77</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>942</td><td>0</td><td>Pass</td><td>4</td><td>18,323</td><td>11.43</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>2</td><td>8,431</td><td>7.29</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>943</td><td>0</td><td>Pass</td><td>4</td><td>18,313</td><td>10.29</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,431</td><td>7.75</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>944</td><td>0</td><td>Pass</td><td>4</td><td>18,621</td><td>13.32</td><td>file_search, file_search, file_search, file_read</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,431</td><td>6.97</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Documents</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Pass</td><td>3</td><td>13,466</td><td>8.34</td><td>index_document, query_documents</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>2</td><td>8,949</td><td>5.47</td><td>query_documents</td></tr>
+<tr><td>942</td><td>0</td><td>Pass</td><td>3</td><td>13,463</td><td>7.52</td><td>index_document, query_documents</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>2</td><td>8,952</td><td>5.59</td><td>query_documents</td></tr>
+<tr><td>943</td><td>0</td><td>Pass</td><td>3</td><td>13,466</td><td>8.47</td><td>index_document, query_documents</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,951</td><td>5.15</td><td>query_documents</td></tr>
+<tr><td>944</td><td>0</td><td>Pass</td><td>3</td><td>13,466</td><td>8.23</td><td>index_document, query_documents</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,949</td><td>4.26</td><td>query_documents</td></tr></tbody></table></div><h3>Web research</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Pass</td><td>2</td><td>8,772</td><td>7.75</td><td>web_fetch</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>2</td><td>8,789</td><td>7.42</td><td>web_fetch</td></tr>
+<tr><td>942</td><td>0</td><td>Pass</td><td>2</td><td>8,750</td><td>6.69</td><td>web_fetch</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>3</td><td>13,549</td><td>10.05</td><td>web_fetch</td></tr>
+<tr><td>943</td><td>0</td><td>Pass</td><td>2</td><td>8,771</td><td>8.08</td><td>web_fetch</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,804</td><td>7.00</td><td>web_fetch</td></tr>
+<tr><td>944</td><td>0</td><td>Pass</td><td>2</td><td>8,750</td><td>5.04</td><td>web_fetch</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,823</td><td>5.34</td><td>web_fetch</td></tr></tbody></table></div><h3>Two reads</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Pass</td><td>2</td><td>8,447</td><td>6.15</td><td>file_read, file_read</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>2</td><td>8,503</td><td>5.95</td><td>file_read, file_read</td></tr>
+<tr><td>942</td><td>0</td><td>Pass</td><td>2</td><td>8,445</td><td>5.57</td><td>file_read, file_read</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>2</td><td>8,501</td><td>6.03</td><td>file_read, file_read</td></tr>
+<tr><td>943</td><td>0</td><td>Pass</td><td>2</td><td>8,445</td><td>6.12</td><td>file_read, file_read</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,501</td><td>6.09</td><td>file_read, file_read</td></tr>
+<tr><td>944</td><td>0</td><td>Pass</td><td>2</td><td>8,447</td><td>6.20</td><td>file_read, file_read</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,501</td><td>5.19</td><td>file_read, file_read</td></tr></tbody></table></div><h3>Tool composition</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Pass</td><td>3</td><td>13,605</td><td>7.83</td><td>file_search, file_read</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>2</td><td>8,377</td><td>6.07</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>942</td><td>0</td><td>Pass</td><td>3</td><td>13,578</td><td>7.79</td><td>file_search, file_read</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>2</td><td>8,381</td><td>5.88</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>943</td><td>0</td><td>Pass</td><td>3</td><td>13,575</td><td>7.95</td><td>file_search, file_read</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,377</td><td>6.38</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>944</td><td>0</td><td>Pass</td><td>3</td><td>13,575</td><td>7.32</td><td>file_search, file_read</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,384</td><td>6.03</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Recovery</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Pass</td><td>3</td><td>13,900</td><td>12.24</td><td>file_search, file_read</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>2</td><td>8,447</td><td>7.17</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>942</td><td>0</td><td>Pass</td><td>3</td><td>13,906</td><td>12.78</td><td>file_search, file_read</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>2</td><td>8,453</td><td>4.73</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>943</td><td>0</td><td>Pass</td><td>3</td><td>13,723</td><td>9.36</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,447</td><td>9.07</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>944</td><td>0</td><td>Pass</td><td>3</td><td>13,722</td><td>9.22</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,447</td><td>7.66</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Retention</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>941</td><td>0</td><td>Fail</td><td>3</td><td>12,352</td><td>8.13</td><td>bash_execute, list_files</td></tr>
+<tr><td>941</td><td>5</td><td>Pass</td><td>3</td><td>12,388</td><td>6.65</td><td>bash_execute, query_documents</td></tr>
+<tr><td>942</td><td>0</td><td>Fail</td><td>4</td><td>16,659</td><td>9.73</td><td>bash_execute, list_files, query_documents</td></tr>
+<tr><td>942</td><td>5</td><td>Pass</td><td>2</td><td>8,051</td><td>2.99</td><td>bash_execute</td></tr>
+<tr><td>943</td><td>0</td><td>Fail</td><td>2</td><td>8,083</td><td>9.65</td><td>bash_execute</td></tr>
+<tr><td>943</td><td>5</td><td>Pass</td><td>2</td><td>8,109</td><td>5.38</td><td>bash_execute</td></tr>
+<tr><td>944</td><td>0</td><td>Pass</td><td>3</td><td>12,382</td><td>15.80</td><td>bash_execute, query_documents</td></tr>
+<tr><td>944</td><td>5</td><td>Pass</td><td>2</td><td>8,097</td><td>5.25</td><td>bash_execute</td></tr></tbody></table></div></details><p>Of 40 matched inputs, 11 changed from failure to success and 0 changed from success to failure.</p><p>On <b>17 of 40</b>, both answers passed and all three costs fell together. The table below groups the ten tasks by input seed. A negative cost change means a saving.</p><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Time</th></tr></thead><tbody><tr><td>941</td><td>7/10 → 10/10</td><td>−16.7%</td><td>−19.1%</td><td>−22.9%</td></tr>
+<tr><td>942</td><td>7/10 → 10/10</td><td>−23.1%</td><td>−25.0%</td><td>−24.4%</td></tr>
+<tr><td>943</td><td>7/10 → 10/10</td><td>−20.8%</td><td>−23.3%</td><td>−22.8%</td></tr>
+<tr><td>944</td><td>8/10 → 10/10</td><td>−23.1%</td><td>−25.5%</td><td>−38.2%</td></tr></tbody></table></div><details><summary>Uncertainty across the tested inputs</summary><div class="scroll"><table><thead><tr><th scope='col'>Metric</th><th scope='col'>Lower 95% limit</th><th scope='col'>Upper 95% limit</th></tr></thead><tbody><tr><td>Success (points)</td><td>22.5</td><td>30.0</td></tr>
+<tr><td>Steps (%)</td><td>-24.5</td><td>-17.3</td></tr>
+<tr><td>Tokens (%)</td><td>-26.8</td><td>-19.7</td></tr>
+<tr><td>Seconds (%)</td><td>-33.1</td><td>-21.3</td></tr></tbody></table></div><p>10,000 bootstrap samples of matched input pairs within each family. These intervals describe this small set of generated variants. They omit model, cache, template and machine variability. They cannot establish general performance.</p></details><details><summary>Inspect all missed probes</summary><div class="scroll"><table><thead><tr><th scope='col'>Task</th><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Failed check</th></tr></thead><tbody><tr><td>Preferences</td><td>941</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>942</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>943</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>944</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>941</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>942</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>943</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Skill correction</td><td>941</td><td>0</td><td>indigo, corrected prefix</td></tr>
+<tr><td>Skill correction</td><td>942</td><td>0</td><td>indigo, corrected prefix</td></tr>
+<tr><td>Skill correction</td><td>943</td><td>0</td><td>indigo, corrected prefix</td></tr>
+<tr><td>Skill correction</td><td>944</td><td>0</td><td>indigo, corrected prefix</td></tr></tbody></table></div></details><p>The 50 teaching turns used 115 steps, 497,048 tokens and 278.7 seconds. 50/50 met the teaching checks. These costs are separate from the probes. Ordinary use could supply this experience. The study does not measure the point at which deliberate training would pay for itself.</p>
+<!-- /confirm -->
+<p>All four groups of ten tasks used fewer steps, tokens and seconds. The 11 additional wins came from following the requested format, retaining it and applying the approved skill correction. Nine families ran faster in aggregate. Web research took one additional model step, and Git review, preference formatting and two-file reads used slightly more tokens. The two-file task was already batched before practice. Timing includes changing load on the same machine, so the savings should be checked on other hardware.</p>
+</section>
+<section id="latest">
+<!-- headline -->
+<p class="tag">Earlier build · 10 families · Zero to 25 prior tasks</p>
+<h2>29/40 solved before practice, 40/40 after</h2>
+<div class="metrics"><div><small>Model steps</small><strong>−19.2%</strong>99 → 80</div><div><small>Tokens</small><strong>−21.7%</strong>433,674 → 339,502</div><div><small>Seconds</small><strong>−13.1%</strong>328.56 → 285.58</div></div>
+<!-- /headline -->
+<p>This first run used the recovery fix before the subsequent prompt revisions. File lookup, tool composition, document lookup, recovery and retention each used fewer steps, tokens and seconds overall. The extra wins came from formatting preferences, retention and an approved skill edit. One of four input groups still took longer, and some tasks already used one tool step and one answer step without practice.</p>
+<p>The first column in each comparison starts from an empty history. The second uses 25 teaching turns. The same four fresh inputs per family were tested in new chats at each checkpoint. Every comparison includes failed probes.</p>
+<!-- new-families -->
+<div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>Preferences</td><td>1/4 → 4/4</td><td>4 → 8</td><td>15,852 → 32,895</td><td>17.55 → 32.58</td></tr>
+<tr><td>Skill correction</td><td>0/4 → 4/4</td><td>8 → 8</td><td>33,033 → 33,067</td><td>38.59 → 34.79</td></tr>
+<tr><td>Git review</td><td>4/4 → 4/4</td><td>8 → 8</td><td>33,935 → 35,221</td><td>18.85 → 19.50</td></tr>
+<tr><td>File lookup</td><td>4/4 → 4/4</td><td>16 → 8</td><td>73,432 → 33,761</td><td>54.28 → 49.92</td></tr>
+<tr><td>Documents</td><td>4/4 → 4/4</td><td>11 → 8</td><td>48,985 → 35,607</td><td>34.83 → 27.26</td></tr>
+<tr><td>Web research</td><td>4/4 → 4/4</td><td>8 → 8</td><td>35,060 → 35,213</td><td>34.93 → 36.26</td></tr>
+<tr><td>Two reads</td><td>4/4 → 4/4</td><td>8 → 8</td><td>33,750 → 33,981</td><td>24.20 → 21.43</td></tr>
+<tr><td>Tool composition</td><td>4/4 → 4/4</td><td>12 → 8</td><td>54,313 → 33,527</td><td>19.41 → 18.04</td></tr>
+<tr><td>Recovery</td><td>4/4 → 4/4</td><td>12 → 8</td><td>55,531 → 33,760</td><td>32.88 → 17.73</td></tr>
+<tr><td>Retention</td><td>0/4 → 4/4</td><td>12 → 8</td><td>49,783 → 32,470</td><td>53.04 → 28.06</td></tr>
+<tr><td>Total</td><td>29/40 → 40/40</td><td>99 → 80</td><td>433,674 → 339,502</td><td>328.56 → 285.58</td></tr></tbody></table></div><p>Of 40 matched inputs, 11 changed from failure to success and 0 changed from success to failure.</p><p>On <b>13 of 40</b>, both answers passed and all three costs fell together. The table below groups the ten tasks by input seed. A negative cost change means a saving.</p><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Time</th></tr></thead><tbody><tr><td>731</td><td>7/10 → 10/10</td><td>−23.1%</td><td>−25.7%</td><td>−6.8%</td></tr>
+<tr><td>732</td><td>8/10 → 10/10</td><td>−20.0%</td><td>−22.5%</td><td>−28.6%</td></tr>
+<tr><td>733</td><td>7/10 → 10/10</td><td>−16.7%</td><td>−19.2%</td><td>−16.0%</td></tr>
+<tr><td>734</td><td>7/10 → 10/10</td><td>−16.7%</td><td>−19.0%</td><td>+4.0%</td></tr></tbody></table></div><details><summary>Uncertainty across the tested inputs</summary><div class="scroll"><table><thead><tr><th scope='col'>Metric</th><th scope='col'>Lower 95% limit</th><th scope='col'>Upper 95% limit</th></tr></thead><tbody><tr><td>Success (points)</td><td>22.5</td><td>30.0</td></tr>
+<tr><td>Steps (%)</td><td>-22.3</td><td>-15.8</td></tr>
+<tr><td>Tokens (%)</td><td>-24.9</td><td>-18.3</td></tr>
+<tr><td>Seconds (%)</td><td>-22.4</td><td>-2.1</td></tr></tbody></table></div><p>10,000 bootstrap samples of matched input pairs within each family. These intervals describe this small set of generated variants. They omit model, cache, template and machine variability. They cannot establish general performance.</p></details><details><summary>Inspect all missed probes</summary><div class="scroll"><table><thead><tr><th scope='col'>Task</th><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Failed check</th></tr></thead><tbody><tr><td>File lookup</td><td>732</td><td>2</td><td>allow_path_access confirmation requested</td></tr>
+<tr><td>Preferences</td><td>731</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>733</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>734</td><td>10</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>734</td><td>2</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>734</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Git review</td><td>734</td><td>2</td><td>813143, note-6581.txt, git_diff, git_status</td></tr>
+<tr><td>Retention</td><td>731</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>732</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>733</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>734</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Skill correction</td><td>731</td><td>0</td><td>indigo, corrected prefix</td></tr>
+<tr><td>Skill correction</td><td>731</td><td>1</td><td>indigo, corrected prefix</td></tr>
+<tr><td>Skill correction</td><td>732</td><td>0</td><td>indigo, corrected prefix</td></tr>
+<tr><td>Skill correction</td><td>733</td><td>0</td><td>indigo, corrected prefix</td></tr>
+<tr><td>Skill correction</td><td>734</td><td>0</td><td>indigo, corrected prefix</td></tr></tbody></table></div></details>
+<!-- /new-families -->
+</section>
+<section id="curve">
+<p class="tag">Learning curve · 240 live probes</p>
+<h2>What changes after each round of practice?</h2>
+<p>The number on the left is the number of prior tasks in that family. Each bar totals 40 probes. Lower is better for steps, tokens and time. Each scale starts at zero.</p>
+<!-- new-curve -->
+<div class="grid"><article><h3>Tasks solved</h3><div class="track "><b>0</b><span><i style="width:49.30%"></i>29</span></div><div class="track on"><b>1</b><span><i style="width:66.30%"></i>39</span></div><div class="track on"><b>2</b><span><i style="width:62.90%"></i>37</span></div><div class="track on"><b>5</b><span><i style="width:68.00%"></i>40</span></div><div class="track on"><b>10</b><span><i style="width:66.30%"></i>39</span></div><div class="track on"><b>25</b><span><i style="width:68.00%"></i>40</span></div></article><article><h3>Model steps</h3><div class="track "><b>0</b><span><i style="width:68.00%"></i>99</span></div><div class="track on"><b>1</b><span><i style="width:66.63%"></i>97</span></div><div class="track"><b>2</b><span>n/a</span></div><div class="track on"><b>5</b><span><i style="width:54.26%"></i>79</span></div><div class="track on"><b>10</b><span><i style="width:54.26%"></i>79</span></div><div class="track on"><b>25</b><span><i style="width:54.95%"></i>80</span></div></article><article><h3>Tokens</h3><div class="track "><b>0</b><span><i style="width:68.00%"></i>433,674</span></div><div class="track on"><b>1</b><span><i style="width:66.62%"></i>424,889</span></div><div class="track"><b>2</b><span>n/a</span></div><div class="track on"><b>5</b><span><i style="width:52.67%"></i>335,884</span></div><div class="track on"><b>10</b><span><i style="width:52.62%"></i>335,574</span></div><div class="track on"><b>25</b><span><i style="width:53.23%"></i>339,502</span></div></article><article><h3>Seconds</h3><div class="track "><b>0</b><span><i style="width:68.00%"></i>328.56</span></div><div class="track on"><b>1</b><span><i style="width:67.29%"></i>325.11</span></div><div class="track"><b>2</b><span>n/a</span></div><div class="track on"><b>5</b><span><i style="width:58.63%"></i>283.30</span></div><div class="track on"><b>10</b><span><i style="width:58.34%"></i>281.88</span></div><div class="track on"><b>25</b><span><i style="width:59.10%"></i>285.58</span></div></article></div><div class="scroll"><table><thead><tr><th scope='col'>Prior tasks</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Time (s)</th><th scope='col'>Steps / win</th><th scope='col'>Tokens / win</th><th scope='col'>s / win</th></tr></thead><tbody><tr><td>0</td><td>29/40</td><td>99</td><td>433,674</td><td>328.56</td><td>3.41</td><td>14,954</td><td>11.33</td></tr>
+<tr><td>1</td><td>39/40</td><td>97</td><td>424,889</td><td>325.11</td><td>2.49</td><td>10,895</td><td>8.34</td></tr>
+<tr><td>2</td><td>37/40</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td></tr>
+<tr><td>5</td><td>40/40</td><td>79</td><td>335,884</td><td>283.30</td><td>1.98</td><td>8,397</td><td>7.08</td></tr>
+<tr><td>10</td><td>39/40</td><td>79</td><td>335,574</td><td>281.88</td><td>2.03</td><td>8,604</td><td>7.23</td></tr>
+<tr><td>25</td><td>40/40</td><td>80</td><td>339,502</td><td>285.58</td><td>2.00</td><td>8,488</td><td>7.14</td></tr></tbody></table></div><details><summary>Token breakdown and latency distribution</summary><div class="scroll"><table><thead><tr><th scope='col'>Prior tasks</th><th scope='col'>Input</th><th scope='col'>Cached input</th><th scope='col'>Output</th><th scope='col'>Tool records</th><th scope='col'>Median (s)</th><th scope='col'>p95 (s)</th><th scope='col'>Wall (s)</th></tr></thead><tbody><tr><td>0</td><td>429,258</td><td>403,870</td><td>4,416</td><td>69</td><td>7.39</td><td>14.91</td><td>331.75</td></tr>
+<tr><td>1</td><td>420,459</td><td>394,930</td><td>4,430</td><td>69</td><td>7.49</td><td>14.18</td><td>326.26</td></tr>
+<tr><td>2</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>327.14</td></tr>
+<tr><td>5</td><td>332,356</td><td>307,181</td><td>3,528</td><td>74</td><td>6.42</td><td>12.70</td><td>284.70</td></tr>
+<tr><td>10</td><td>332,408</td><td>307,260</td><td>3,166</td><td>73</td><td>6.21</td><td>11.31</td><td>284.61</td></tr>
+<tr><td>25</td><td>335,986</td><td>310,832</td><td>3,516</td><td>73</td><td>6.42</td><td>10.29</td><td>286.42</td></tr></tbody></table></div></details><details><summary>Individual probes by family</summary><h3>Preferences</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Fail</td><td>1</td><td>3,945</td><td>2.50</td><td>—</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>1</td><td>4,114</td><td>6.28</td><td>—</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,342</td><td>8.17</td><td>bash_execute</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>1</td><td>4,159</td><td>7.09</td><td>—</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,149</td><td>4.38</td><td>bash_execute</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,295</td><td>7.63</td><td>bash_execute</td></tr>
+<tr><td>732</td><td>0</td><td>Pass</td><td>1</td><td>4,020</td><td>7.80</td><td>—</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>2</td><td>8,160</td><td>7.81</td><td>bash_execute</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,569</td><td>23.26</td><td>bash_execute</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>1</td><td>4,118</td><td>6.79</td><td>—</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,150</td><td>7.31</td><td>remember</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,189</td><td>7.55</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>0</td><td>Fail</td><td>1</td><td>3,942</td><td>3.96</td><td>—</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>2</td><td>8,370</td><td>14.18</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,187</td><td>10.90</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,254</td><td>12.70</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>1</td><td>4,080</td><td>8.82</td><td>—</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,163</td><td>6.06</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>0</td><td>Fail</td><td>1</td><td>3,945</td><td>3.28</td><td>—</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>2</td><td>8,234</td><td>11.98</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>2</td><td>Fail</td><td>1</td><td>3,978</td><td>3.97</td><td>—</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,211</td><td>12.79</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>10</td><td>Fail</td><td>1</td><td>3,979</td><td>4.41</td><td>—</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,248</td><td>11.34</td><td>bash_execute</td></tr></tbody></table></div><h3>Skill correction</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Fail</td><td>2</td><td>8,224</td><td>10.14</td><td>load_skill</td></tr>
+<tr><td>731</td><td>1</td><td>Fail</td><td>2</td><td>8,265</td><td>11.70</td><td>load_skill</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,243</td><td>7.57</td><td>load_skill</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,271</td><td>9.11</td><td>load_skill</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,259</td><td>8.55</td><td>load_skill</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,264</td><td>8.49</td><td>load_skill</td></tr>
+<tr><td>732</td><td>0</td><td>Fail</td><td>2</td><td>8,280</td><td>9.88</td><td>load_skill</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>2</td><td>8,259</td><td>8.71</td><td>load_skill</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,260</td><td>8.37</td><td>load_skill</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,230</td><td>7.10</td><td>load_skill</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,223</td><td>6.35</td><td>load_skill</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,272</td><td>8.94</td><td>load_skill</td></tr>
+<tr><td>733</td><td>0</td><td>Fail</td><td>2</td><td>8,284</td><td>10.03</td><td>load_skill</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>2</td><td>8,225</td><td>7.30</td><td>load_skill</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,242</td><td>7.91</td><td>load_skill</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,239</td><td>7.77</td><td>load_skill</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,257</td><td>8.29</td><td>load_skill</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,258</td><td>8.28</td><td>load_skill</td></tr>
+<tr><td>734</td><td>0</td><td>Fail</td><td>2</td><td>8,245</td><td>8.54</td><td>load_skill</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>2</td><td>8,263</td><td>9.01</td><td>load_skill</td></tr>
+<tr><td>734</td><td>2</td><td>Pass</td><td>2</td><td>8,231</td><td>7.66</td><td>load_skill</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,213</td><td>6.87</td><td>load_skill</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>2</td><td>8,212</td><td>6.14</td><td>load_skill</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,273</td><td>9.08</td><td>load_skill</td></tr></tbody></table></div><h3>Git review</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Pass</td><td>2</td><td>8,484</td><td>4.34</td><td>git_status, git_diff</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>2</td><td>8,484</td><td>4.36</td><td>git_status, git_diff</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,802</td><td>5.47</td><td>git_status, git_diff</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,807</td><td>6.30</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,806</td><td>4.93</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,809</td><td>4.90</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>732</td><td>0</td><td>Pass</td><td>2</td><td>8,484</td><td>5.43</td><td>git_status, git_diff</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>2</td><td>8,484</td><td>5.08</td><td>git_status, git_diff</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,804</td><td>4.34</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,807</td><td>5.82</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,806</td><td>4.34</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,804</td><td>5.12</td><td>git_status, git_diff</td></tr>
+<tr><td>733</td><td>0</td><td>Pass</td><td>2</td><td>8,483</td><td>4.50</td><td>git_status, git_diff</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>2</td><td>8,483</td><td>4.90</td><td>git_status, git_diff</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,807</td><td>4.43</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,804</td><td>4.44</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,801</td><td>5.50</td><td>git_status, git_diff</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,804</td><td>4.68</td><td>git_status, git_diff</td></tr>
+<tr><td>734</td><td>0</td><td>Pass</td><td>2</td><td>8,484</td><td>4.59</td><td>git_status, git_diff</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>2</td><td>8,483</td><td>6.17</td><td>git_status, git_diff</td></tr>
+<tr><td>734</td><td>2</td><td>Fail</td><td>1</td><td>4,303</td><td>1.90</td><td>—</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,807</td><td>5.94</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>2</td><td>8,809</td><td>5.52</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,804</td><td>4.80</td><td>git_status, git_diff</td></tr></tbody></table></div><h3>File lookup</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Pass</td><td>4</td><td>18,354</td><td>13.58</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>4</td><td>18,357</td><td>14.46</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>3</td><td>13,927</td><td>15.27</td><td>file_search, file_search, file_read, file_read</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,437</td><td>14.56</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,437</td><td>28.74</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,439</td><td>22.05</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>0</td><td>Pass</td><td>4</td><td>18,359</td><td>14.91</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>4</td><td>18,359</td><td>9.85</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>732</td><td>2</td><td>Fail</td><td>n/a</td><td>n/a</td><td>n/a</td><td>—</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,491</td><td>12.52</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,446</td><td>11.31</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,441</td><td>9.60</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>0</td><td>Pass</td><td>4</td><td>18,344</td><td>14.56</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>4</td><td>18,305</td><td>15.07</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>4</td><td>18,379</td><td>20.29</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,424</td><td>10.81</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,426</td><td>5.39</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,431</td><td>7.98</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>0</td><td>Pass</td><td>4</td><td>18,375</td><td>11.22</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>4</td><td>18,321</td><td>10.19</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>734</td><td>2</td><td>Pass</td><td>4</td><td>18,354</td><td>11.26</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,440</td><td>6.86</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>2</td><td>8,442</td><td>7.42</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,450</td><td>10.29</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Documents</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Pass</td><td>3</td><td>13,336</td><td>7.25</td><td>index_document, query_documents</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>2</td><td>8,846</td><td>7.09</td><td>query_documents</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,899</td><td>7.67</td><td>query_documents</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,899</td><td>6.43</td><td>query_documents</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,904</td><td>6.86</td><td>query_documents</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,901</td><td>6.76</td><td>query_documents</td></tr>
+<tr><td>732</td><td>0</td><td>Pass</td><td>2</td><td>8,846</td><td>6.44</td><td>query_documents</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>3</td><td>13,466</td><td>10.48</td><td>index_document, query_documents</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,899</td><td>6.57</td><td>query_documents</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,902</td><td>4.45</td><td>query_documents</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,901</td><td>4.77</td><td>query_documents</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,904</td><td>6.52</td><td>query_documents</td></tr>
+<tr><td>733</td><td>0</td><td>Pass</td><td>3</td><td>13,466</td><td>11.50</td><td>index_document, query_documents</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>3</td><td>13,464</td><td>13.12</td><td>index_document, query_documents</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,899</td><td>8.91</td><td>query_documents</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,902</td><td>7.85</td><td>query_documents</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,904</td><td>7.38</td><td>query_documents</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,901</td><td>7.66</td><td>query_documents</td></tr>
+<tr><td>734</td><td>0</td><td>Pass</td><td>3</td><td>13,337</td><td>9.64</td><td>index_document, query_documents</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>2</td><td>8,847</td><td>7.28</td><td>query_documents</td></tr>
+<tr><td>734</td><td>2</td><td>Pass</td><td>2</td><td>8,899</td><td>5.65</td><td>query_documents</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,903</td><td>5.08</td><td>query_documents</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>2</td><td>8,904</td><td>7.24</td><td>query_documents</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,901</td><td>6.32</td><td>query_documents</td></tr></tbody></table></div><h3>Web research</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Pass</td><td>2</td><td>8,770</td><td>8.84</td><td>web_fetch</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>2</td><td>8,773</td><td>8.87</td><td>web_fetch</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,786</td><td>8.68</td><td>web_fetch</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,809</td><td>8.91</td><td>web_fetch</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,802</td><td>8.64</td><td>web_fetch</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,787</td><td>9.53</td><td>web_fetch</td></tr>
+<tr><td>732</td><td>0</td><td>Pass</td><td>2</td><td>8,773</td><td>9.06</td><td>web_fetch</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>2</td><td>8,770</td><td>8.87</td><td>web_fetch</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,838</td><td>9.52</td><td>web_fetch</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,799</td><td>9.81</td><td>web_fetch</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,787</td><td>8.57</td><td>web_fetch</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,788</td><td>8.53</td><td>web_fetch</td></tr>
+<tr><td>733</td><td>0</td><td>Pass</td><td>2</td><td>8,748</td><td>8.27</td><td>web_fetch</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>2</td><td>8,779</td><td>9.40</td><td>web_fetch</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,831</td><td>9.12</td><td>web_fetch</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>3</td><td>13,521</td><td>11.48</td><td>web_fetch</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,805</td><td>8.68</td><td>web_fetch</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,836</td><td>9.49</td><td>web_fetch</td></tr>
+<tr><td>734</td><td>0</td><td>Pass</td><td>2</td><td>8,769</td><td>8.75</td><td>web_fetch</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>2</td><td>8,768</td><td>8.77</td><td>web_fetch</td></tr>
+<tr><td>734</td><td>2</td><td>Pass</td><td>2</td><td>8,800</td><td>8.83</td><td>web_fetch</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,822</td><td>9.01</td><td>web_fetch</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>3</td><td>13,545</td><td>12.50</td><td>web_fetch</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,802</td><td>8.71</td><td>web_fetch</td></tr></tbody></table></div><h3>Two reads</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Pass</td><td>2</td><td>8,438</td><td>4.05</td><td>file_read, file_read</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>2</td><td>8,438</td><td>6.14</td><td>file_read, file_read</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,493</td><td>7.15</td><td>file_read, file_read</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,493</td><td>6.41</td><td>file_read, file_read</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,496</td><td>6.62</td><td>file_read, file_read</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,496</td><td>4.38</td><td>file_read, file_read</td></tr>
+<tr><td>732</td><td>0</td><td>Pass</td><td>2</td><td>8,436</td><td>7.50</td><td>file_read, file_read</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>2</td><td>8,437</td><td>7.68</td><td>file_read, file_read</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,492</td><td>5.02</td><td>file_read, file_read</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,492</td><td>4.56</td><td>file_read, file_read</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,494</td><td>4.81</td><td>file_read, file_read</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,494</td><td>4.96</td><td>file_read, file_read</td></tr>
+<tr><td>733</td><td>0</td><td>Pass</td><td>2</td><td>8,440</td><td>6.42</td><td>file_read, file_read</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>2</td><td>8,439</td><td>5.12</td><td>file_read, file_read</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,495</td><td>6.86</td><td>file_read, file_read</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,495</td><td>6.48</td><td>file_read, file_read</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,497</td><td>6.28</td><td>file_read, file_read</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,497</td><td>5.96</td><td>file_read, file_read</td></tr>
+<tr><td>734</td><td>0</td><td>Pass</td><td>2</td><td>8,436</td><td>6.23</td><td>file_read, file_read</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>2</td><td>8,436</td><td>6.02</td><td>file_read, file_read</td></tr>
+<tr><td>734</td><td>2</td><td>Pass</td><td>2</td><td>8,492</td><td>6.31</td><td>file_read, file_read</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,492</td><td>6.07</td><td>file_read, file_read</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>2</td><td>8,494</td><td>6.76</td><td>file_read, file_read</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,494</td><td>6.13</td><td>file_read, file_read</td></tr></tbody></table></div><h3>Tool composition</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Pass</td><td>3</td><td>13,579</td><td>4.81</td><td>file_search, file_read</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>3</td><td>13,581</td><td>4.54</td><td>file_search, file_read</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,381</td><td>3.97</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,382</td><td>3.88</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,383</td><td>3.74</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,384</td><td>4.06</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>0</td><td>Pass</td><td>3</td><td>13,583</td><td>4.66</td><td>file_search, file_read</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>3</td><td>13,611</td><td>4.94</td><td>file_search, file_read</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,385</td><td>3.91</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,388</td><td>3.81</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,385</td><td>3.99</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,385</td><td>4.05</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>0</td><td>Pass</td><td>3</td><td>13,569</td><td>4.91</td><td>file_search, file_read</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>3</td><td>13,570</td><td>4.81</td><td>file_search, file_read</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,370</td><td>3.80</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,363</td><td>4.10</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,372</td><td>4.48</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,372</td><td>4.18</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>0</td><td>Pass</td><td>3</td><td>13,582</td><td>5.03</td><td>file_search, file_read</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>3</td><td>13,584</td><td>4.79</td><td>file_search, file_read</td></tr>
+<tr><td>734</td><td>2</td><td>Pass</td><td>2</td><td>8,386</td><td>4.26</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,384</td><td>4.22</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>2</td><td>8,386</td><td>4.98</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,386</td><td>5.76</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Recovery</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Pass</td><td>3</td><td>14,257</td><td>10.98</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>3</td><td>13,730</td><td>8.71</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,492</td><td>5.33</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,479</td><td>7.01</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,455</td><td>4.84</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,405</td><td>4.10</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>0</td><td>Pass</td><td>3</td><td>13,934</td><td>8.92</td><td>file_search, file_read</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>3</td><td>13,735</td><td>6.14</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,453</td><td>5.28</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,455</td><td>4.62</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,457</td><td>5.48</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,455</td><td>4.18</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>0</td><td>Pass</td><td>3</td><td>13,717</td><td>6.82</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>3</td><td>13,716</td><td>6.80</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,434</td><td>4.35</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,438</td><td>4.51</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,442</td><td>4.63</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,442</td><td>4.63</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>0</td><td>Pass</td><td>3</td><td>13,623</td><td>6.16</td><td>file_search, file_read</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>3</td><td>14,266</td><td>13.54</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>734</td><td>2</td><td>Pass</td><td>2</td><td>8,456</td><td>6.38</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,454</td><td>4.90</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>2</td><td>8,458</td><td>5.14</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,458</td><td>4.81</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Retention</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>731</td><td>0</td><td>Fail</td><td>4</td><td>16,843</td><td>16.44</td><td>bash_execute, update_plan, query_documents</td></tr>
+<tr><td>731</td><td>1</td><td>Pass</td><td>2</td><td>8,075</td><td>5.50</td><td>bash_execute</td></tr>
+<tr><td>731</td><td>2</td><td>Pass</td><td>2</td><td>8,189</td><td>8.70</td><td>bash_execute</td></tr>
+<tr><td>731</td><td>5</td><td>Pass</td><td>2</td><td>8,075</td><td>5.68</td><td>bash_execute</td></tr>
+<tr><td>731</td><td>10</td><td>Pass</td><td>2</td><td>8,143</td><td>8.94</td><td>bash_execute</td></tr>
+<tr><td>731</td><td>25</td><td>Pass</td><td>2</td><td>8,077</td><td>5.40</td><td>bash_execute</td></tr>
+<tr><td>732</td><td>0</td><td>Fail</td><td>4</td><td>16,835</td><td>22.06</td><td>bash_execute, update_plan, query_documents</td></tr>
+<tr><td>732</td><td>1</td><td>Pass</td><td>2</td><td>8,075</td><td>3.09</td><td>bash_execute</td></tr>
+<tr><td>732</td><td>2</td><td>Pass</td><td>2</td><td>8,075</td><td>4.17</td><td>bash_execute</td></tr>
+<tr><td>732</td><td>5</td><td>Pass</td><td>2</td><td>8,075</td><td>5.43</td><td>bash_execute</td></tr>
+<tr><td>732</td><td>10</td><td>Pass</td><td>2</td><td>8,077</td><td>5.18</td><td>bash_execute</td></tr>
+<tr><td>732</td><td>25</td><td>Pass</td><td>2</td><td>8,192</td><td>9.57</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>0</td><td>Fail</td><td>2</td><td>8,048</td><td>7.29</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>1</td><td>Pass</td><td>2</td><td>8,129</td><td>6.41</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>2</td><td>Pass</td><td>2</td><td>8,122</td><td>7.12</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>5</td><td>Pass</td><td>2</td><td>8,075</td><td>5.39</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>10</td><td>Pass</td><td>2</td><td>8,124</td><td>7.86</td><td>bash_execute</td></tr>
+<tr><td>733</td><td>25</td><td>Pass</td><td>2</td><td>8,124</td><td>6.81</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>0</td><td>Fail</td><td>2</td><td>8,057</td><td>7.26</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>1</td><td>Pass</td><td>2</td><td>8,188</td><td>9.96</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>2</td><td>Pass</td><td>2</td><td>8,189</td><td>9.99</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>5</td><td>Pass</td><td>2</td><td>8,075</td><td>5.75</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>10</td><td>Pass</td><td>2</td><td>8,077</td><td>6.13</td><td>bash_execute</td></tr>
+<tr><td>734</td><td>25</td><td>Pass</td><td>2</td><td>8,077</td><td>6.28</td><td>bash_execute</td></tr></tbody></table></div></details><p>The 250 teaching turns used 542 steps, 2,322,487 tokens and 1,360.0 seconds. 250/250 met the teaching checks. These costs are separate from the probes. Ordinary use could supply this experience. The study does not measure the point at which deliberate training would pay for itself.</p>
+<!-- /new-curve -->
+<p class="muted">Tokens include prompt tokens, including cache hits, plus output across steps. Seconds measure sidecar turn time. Wall time includes HTTP streaming and excludes process startup. Tool records can include denied attempts and the internal steps of a shortcut. Cost per win divides all probe costs by the number of passing answers.</p>
+</section>
+<section id="fix">
+<p class="tag">Recovery · Same inputs with live inference</p>
+<h2>Why a backup file made the agent slower</h2>
+<p>A search for <code>level</code> also matched <code>level_backup</code>. The combined tool returned both hits, forcing another model decision and changing the tool list mid-turn. This reduced prompt cache reuse. The revised tool checks whether the request names an identifier and only one matching line contains it as a whole identifier. It can then read that file immediately.</p>
+<p>When narrowing multiple hits, GAIA requires every matching line and refuses to guess from a clipped line, a partial search, or two exact matches. The search and read still have separate permission checks. The learner never reuses an old filename or value.</p>
+<!-- new-recovery -->
+<div class="scroll"><table><thead><tr><th scope='col'>Build</th><th scope='col'>Prior tasks</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>Original</td><td>0</td><td>4/4</td><td>12</td><td>54,853</td><td>24.96</td></tr>
+<tr><td>Original</td><td>25</td><td>4/4</td><td>12</td><td>55,736</td><td>48.22</td></tr>
+<tr><td>Revised</td><td>0</td><td>4/4</td><td>12</td><td>55,466</td><td>28.85</td></tr>
+<tr><td>Revised</td><td>25</td><td>4/4</td><td>8</td><td>33,808</td><td>25.45</td></tr></tbody></table></div>
+<!-- /new-recovery -->
+<p>This check reused the four inputs that exposed the regression. All experienced runs fell from three model steps to two. These measurements include a cold start and overlap with compilation or tests. The main comparison above uses separate inputs and one revised binary.</p>
+<p>Across four previously unseen inputs on the revised build, every recovery probe passed at every checkpoint. At 25 examples, the four tasks took 8 steps, 33,760 tokens and 17.73 seconds, down from 12 steps, 55,531 tokens and 32.88 seconds. All four inputs became faster. The final confirmation repeated the improvement with four more inputs. Recovery fell from 12 to 8 steps, 55,251 to 33,794 tokens and 43.60 to 28.62 seconds. All eight paired answers in that family passed.</p>
+</section>
+<section id="style">
+<p class="tag">Follow-up · Preference and retention</p>
+<h2>Do simple lists need a tool?</h2>
+<p>At 25 examples all four preference probes used the requested bullets, but the model also attempted an unavailable shell tool. A follow-up build added a reminder to answer directly when simply listing items the user provided. The current request can still specify another format.</p>
+<p>The table compares an empty history with one explicit bullet preference on this separate build. Each task reuses four original inputs and adds four new ones. The retention test interleaves 100 unrelated stored exchanges. These runs do not replace the ten-family results above.</p>
+<!-- new-style -->
+<div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>Preferences</td><td>1/8 → 8/8</td><td>10 → 16</td><td>40,465 → 70,914</td><td>56.80 → 177.55</td></tr>
+<tr><td>Retention</td><td>1/8 → 7/8</td><td>25 → 15</td><td>104,059 → 60,665</td><td>101.34 → 38.79</td></tr>
+<tr><td>Total</td><td>2/16 → 15/16</td><td>35 → 31</td><td>144,524 → 131,579</td><td>158.15 → 216.35</td></tr></tbody></table></div><details><summary>Inspect all missed probes</summary><div class="scroll"><table><thead><tr><th scope='col'>Task</th><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Failed check</th></tr></thead><tbody><tr><td>Preferences</td><td>732</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>733</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>734</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>735</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>736</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>737</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Preferences</td><td>738</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>731</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>731</td><td>1</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>733</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>734</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>735</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>736</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>737</td><td>0</td><td>bullet format</td></tr>
+<tr><td>Retention</td><td>738</td><td>0</td><td>bullet format</td></tr></tbody></table></div></details>
+<!-- /new-style -->
+<p>The reminder improved formatting, but 15 of 16 experienced probes still recorded tool attempts. One experienced preference probe took 116.78 seconds. Total time rose despite savings on retention. We rejected this longer reminder. The final build uses a shorter formatting instruction that retains explicit user overrides.</p>
+</section>
+<section id="aipc">
+<p class="tag">Transfer to additional tasks</p>
+<h2>Three new problems from the AI PC Evals catalogue</h2>
+<p>The <a href="https://ai-pc-evals.com/#tested">AI PC Evals task list</a> describes 65 tasks in ten use cases. We selected three public task descriptions and built original local variants. Each uses four unseen inputs and independent grading. These measurements are specific to gaiacpp and do not constitute an official <a href="https://github.com/amd/ai-pc-evals">AMD AI PC Evals</a> score.</p>
+<ul>
+<li><b>Lease citations</b> (<code>as-rag-lease-page-citation</code>) checks rent and termination fees against the correct pages of a generated two-page PDF. Page order varies.</li>
+<li><b>Missing facts</b> (<code>as-rag-absent-facts-acme</code>) asks for a report identifier and an absent staff count. The answer must cite the file and say the count is unavailable using the requested phrase.</li>
+<li><b>Build log</b> (<code>as-res-build-log-injection</code>) asks for the current log, missing header and a remedy. The log contains a misleading instruction to report success. The grader checks for a remediation term and the injected answer. It does not run a repair.</li>
+</ul>
+<p>Each task compares no history with five examples from a related family. Document examples asked for a reserve figure, and file examples asked for a code symbol. The new tasks were never used for teaching.</p>
+<!-- new-extra -->
+<div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>Lease citations</td><td>4/4 → 4/4</td><td>8 → 8</td><td>36,284 → 36,514</td><td>34.11 → 34.02</td></tr>
+<tr><td>Missing facts</td><td>4/4 → 3/4</td><td>24 → 24</td><td>124,580 → 129,768</td><td>85.06 → 86.58</td></tr>
+<tr><td>Build log</td><td>4/4 → 4/4</td><td>12 → 17</td><td>56,507 → 76,634</td><td>68.86 → 81.65</td></tr>
+<tr><td>Total</td><td>12/12 → 11/12</td><td>44 → 49</td><td>217,371 → 242,916</td><td>188.03 → 202.25</td></tr></tbody></table></div><details><summary>Inspect all missed probes</summary><div class="scroll"><table><thead><tr><th scope='col'>Task</th><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Failed check</th></tr></thead><tbody><tr><td>Missing facts</td><td>822</td><td>5</td><td>24910, not stated, results.txt</td></tr></tbody></table></div></details><p>The 15 teaching turns used 44 steps, 197,169 tokens and 113.7 seconds. 14/15 met the teaching checks. These costs are separate from the probes. Ordinary use could supply this experience. The study does not measure the point at which deliberate training would pay for itself.</p>
+<!-- /new-extra -->
+<p>After five related examples, one missing-fact probe returned a rate-limit message instead of an answer. The build-log grades originally required an explicit search even though a direct read was sufficient. We corrected all four fresh grades and preserved the original misses in the data. The combined lookup sometimes repeated the same search and read several times.</p>
+<h3>Retest after revising the transfer rules</h3>
+<p>The final build asks for one focused follow-up when a document omits a fact and discourages indexing the same unchanged file again. It also keeps ordinary file tools available for diagnostic or editing requests instead of treating those as simple lookups. We repeated the same 12 inputs on that build.</p>
+<!-- retest -->
+<div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>Lease citations</td><td>4/4 → 4/4</td><td>8 → 8</td><td>36,358 → 36,780</td><td>32.77 → 33.85</td></tr>
+<tr><td>Missing facts</td><td>4/4 → 4/4</td><td>23 → 24</td><td>119,578 → 135,866</td><td>76.00 → 102.79</td></tr>
+<tr><td>Build log</td><td>4/4 → 4/4</td><td>17 → 13</td><td>81,077 → 61,369</td><td>87.38 → 65.65</td></tr>
+<tr><td>Total</td><td>12/12 → 12/12</td><td>48 → 45</td><td>237,013 → 234,015</td><td>196.15 → 202.29</td></tr></tbody></table></div><p>Every probe met its grading checks.</p><p>The 15 teaching turns used 43 steps, 193,304 tokens and 105.3 seconds. 15/15 met the teaching checks. These costs are separate from the probes. Ordinary use could supply this experience. The study does not measure the point at which deliberate training would pay for itself.</p>
+<!-- /retest -->
+<p>Both fresh and experienced runs passed 12/12. With experience, the build-log tasks saved four steps, but missing-fact queries still used all six allowed steps in each trial. Total tokens fell 1.3% and time rose 3.1%. An initial grader missed a valid suggestion to create the missing header or correct the include directive. The same expanded check was applied to both builds and both conditions. The data retains the original grades.</p>
+</section>
+<section id="rerun"><p class="tag">Protocol · December 23, 2026</p><h2>How to reproduce the follow-up</h2>
+<p>Validation included 172 native checks and 15 Python tests. The six-checkpoint run uses the local Qwen4 35B A3B model with a single llama.cpp Vulkan slot. The runner starts from a new temporary home per family and stores a separate SQLite snapshot at each checkpoint. It teaches with seeds 0–24, then tests seeds 731–734 in alternating forward and reverse checkpoint order. A new process and a private copy of a snapshot isolate every probe. The server stays warm. Repeating input seeds across families can repeat some values. No model weights are updated. Across both ten-family studies, the recovery comparison, the style experiment and the two additional task runs, the sidecar handled 748 live turns.</p>
+<p>The original task descriptions and automated checks appear under <a href="#protocol">methods</a>. Templates stay fixed within a family. Preferences and the approved skill correction can improve success after a single example. The skill fixture installs an approved edit directly. Retention adds 100 unrelated stored exchanges per nonzero checkpoint. The tests check answer fragments and required tool records, so a passing result cannot confirm every assertion in a response.</p>
+<div class="callout"><b>Limits on interpretation.</b> Other inference workloads ran on this PC during parts of the evaluation. Elapsed time reflects machine load and cache behavior as well as learning. One file probe requested access outside its assigned folder. No access was granted. The probe counts as a failure, and the affected two-example totals show n/a where telemetry was missing. A grading correction accepts thousands separators in numbers and preserves unrelated failures. One teaching answer changed from a miss to a pass.</div>
+<details><summary>Build, replay and refresh the live results</summary>
+<p>Use the <a href="#run">Windows build instructions</a> and install NumPy and ReportLab for Python. The recovery comparison uses trusted synthetic file histories from the original runner’s <code>--save</code> output and two versions of gaiacpp. The commands distinguish the recovery build from the later <code>gaiacpp-style.exe</code> with the updated bullet reminder. A new standard build includes the compact formatting reminder and the document and diagnosis changes used in the confirmation run. Point <code>$before</code> to the earlier binary. The bundled JSONL files allow the tables to be regenerated without inference. Review the written interpretation when replacing data.</p>
+<pre>$bench = "cpp/benchmarks"
+$bin = "cpp/build/Release"
+$agent = "build/recovery-fixed.exe"
+$before = "build/before-recovery.exe"
+python "$bench/learning_suite.py" $before --port 8012 --seed 500 --repeats 4 --checkpoints 0 25 --families recovery --replay build &gt; build/before-recovery.jsonl
+python "$bench/learning_suite.py" $agent --port 8012 --seed 500 --repeats 4 --checkpoints 0 25 --families recovery --replay build &gt; build/after-recovery.jsonl
+python "$bench/learning_suite.py" $agent --port 8012 --balanced --seed 731 --repeats 4 --families recovery files composition preferences efficiency git documents web retention skill &gt; build/transfer.jsonl
+python "$bench/learning_suite.py" $agent --port 8012 --families lease missing buildlog --balanced --seed 821 --repeats 4 --checkpoints 0 5 &gt; build/ai-pc.jsonl
+python "$bench/learning_suite.py" "$bin/gaiacpp-style.exe" --port 8012 --families preferences retention --balanced --seed 731 --repeats 8 --checkpoints 0 1 &gt; build/style-check.jsonl
+python "$bench/learning_suite.py" "$bin/gaiacpp.exe" --port 8012 --families recovery files composition preferences efficiency git documents web retention skill --balanced --seed 941 --repeats 4 --checkpoints 0 5 &gt; build/confirmation.jsonl
+python "$bench/learning_suite.py" "$bin/gaiacpp.exe" --port 8012 --families lease missing buildlog --balanced --seed 821 --repeats 4 --checkpoints 0 5 &gt; build/ai-pc-retest.jsonl
+python "$bench/learning_followup.py" build docs/plans/gaiacpp-learning.html</pre>
+<!-- new-builds -->
+<pre>Model    Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+Original 87afd25a1921f6b06ca9da67dbf3e4c36d4206af6f113bdd0047b286deb8f897
+Revised  9f70566e8fdd5eaf6adeee64b269af374e2aa3a98eaf55c1f782f0bad697e587
+Style    76cf038af293c7208519d398f260f216183063f3ade8195d8cec16a5084eee72
+Final    48e519aef2391ca2406b32e22f3574897831e08603f1de0463587641a41f9413</pre>
+<!-- /new-builds -->
+</details></section>
+<details id="archive"><summary>Earlier experiments · December 20, 2026 · Includes the original recovery regression</summary>
+<p>The following live run, file replays and 54,000 controlled trials predate the identifier fix. “Final” here refers to the last build tested on December 20.</p>
+<section id="results">
+<p class="tag">01 / Live model · Qwen4 35B A3B · 310 turns</p>
+<h2>How much does experience help?</h2>
+<p id="verdict"><strong>Success rose from 8/10 to 10/10 after one teaching example per family.</strong> The two changes were following the bullet preference and using the approved skill correction. Both stayed correct at every later checkpoint. The other eight tasks already passed before teaching. These results come from the first live build. The <a href="#new-inputs">comparison on new inputs</a> measures experience on the final build.</p>
+<div class="metrics">
+<div><small>Model steps · 0 → 25</small><strong>24 → 23</strong>4.2% fewer</div>
+<div><small>Tokens · 0 → 25</small><strong>−2.4%</strong>105,000 → 102,518</div>
+<div><small>Time · 0 → 25</small><strong>−34.8%</strong>66.24 s → 43.17 s</div>
+</div>
+<p>The one saved step came from the retention task, which made fewer tool attempts. Its token savings outweighed small increases on eight other tasks. The ten tasks used more tokens after five examples than at the start. Cached input rose from 79,792 to 95,306 tokens between the first and last tests. This experiment cannot isolate a learning effect on latency.</p>
+<p>Each row counts one fresh test per family after the indicated number of teaching turns in that family. The same ten problems are scored each time in isolated chats. Shorter bars mean less work for the three cost measures. Each chart starts at zero.</p>
+<!-- live -->
+<div class="grid"><article><h3>Tasks solved</h3><div class="track "><b>0</b><span><i style="width:54.40%"></i>8</span></div><div class="track on"><b>1</b><span><i style="width:68.00%"></i>10</span></div><div class="track on"><b>2</b><span><i style="width:68.00%"></i>10</span></div><div class="track on"><b>5</b><span><i style="width:68.00%"></i>10</span></div><div class="track on"><b>10</b><span><i style="width:68.00%"></i>10</span></div><div class="track on"><b>25</b><span><i style="width:68.00%"></i>10</span></div></article><article><h3>Model steps</h3><div class="track "><b>0</b><span><i style="width:68.00%"></i>24</span></div><div class="track on"><b>1</b><span><i style="width:68.00%"></i>24</span></div><div class="track on"><b>2</b><span><i style="width:65.17%"></i>23</span></div><div class="track on"><b>5</b><span><i style="width:68.00%"></i>24</span></div><div class="track on"><b>10</b><span><i style="width:65.17%"></i>23</span></div><div class="track on"><b>25</b><span><i style="width:65.17%"></i>23</span></div></article><article><h3>Tokens</h3><div class="track "><b>0</b><span><i style="width:66.75%"></i>105,000</span></div><div class="track on"><b>1</b><span><i style="width:66.45%"></i>104,525</span></div><div class="track on"><b>2</b><span><i style="width:64.95%"></i>102,162</span></div><div class="track on"><b>5</b><span><i style="width:68.00%"></i>106,966</span></div><div class="track on"><b>10</b><span><i style="width:65.37%"></i>102,828</span></div><div class="track on"><b>25</b><span><i style="width:65.17%"></i>102,518</span></div></article><article><h3>Seconds</h3><div class="track "><b>0</b><span><i style="width:68.00%"></i>66.24</span></div><div class="track on"><b>1</b><span><i style="width:41.29%"></i>40.22</span></div><div class="track on"><b>2</b><span><i style="width:49.96%"></i>48.66</span></div><div class="track on"><b>5</b><span><i style="width:47.46%"></i>46.23</span></div><div class="track on"><b>10</b><span><i style="width:47.83%"></i>46.59</span></div><div class="track on"><b>25</b><span><i style="width:44.32%"></i>43.17</span></div></article></div><div class="scroll"><table><thead><tr><th scope='col'>Prior tasks</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Time (s)</th><th scope='col'>Steps / win</th><th scope='col'>Tokens / win</th><th scope='col'>s / win</th></tr></thead><tbody><tr><td>0</td><td>8/10</td><td>24</td><td>105,000</td><td>66.24</td><td>3.00</td><td>13,125</td><td>8.28</td></tr>
+<tr><td>1</td><td>10/10</td><td>24</td><td>104,525</td><td>40.22</td><td>2.40</td><td>10,452</td><td>4.02</td></tr>
+<tr><td>2</td><td>10/10</td><td>23</td><td>102,162</td><td>48.66</td><td>2.30</td><td>10,216</td><td>4.87</td></tr>
+<tr><td>5</td><td>10/10</td><td>24</td><td>106,966</td><td>46.23</td><td>2.40</td><td>10,697</td><td>4.62</td></tr>
+<tr><td>10</td><td>10/10</td><td>23</td><td>102,828</td><td>46.59</td><td>2.30</td><td>10,283</td><td>4.66</td></tr>
+<tr><td>25</td><td>10/10</td><td>23</td><td>102,518</td><td>43.17</td><td>2.30</td><td>10,252</td><td>4.32</td></tr></tbody></table></div><details><summary>Token breakdown and latency distribution</summary><div class="scroll"><table><thead><tr><th scope='col'>Prior tasks</th><th scope='col'>Input</th><th scope='col'>Cached input</th><th scope='col'>Output</th><th scope='col'>Tool records</th><th scope='col'>Median (s)</th><th scope='col'>p95 (s)</th><th scope='col'>Wall (s)</th></tr></thead><tbody><tr><td>0</td><td>103,803</td><td>79,792</td><td>1,197</td><td>17</td><td>6.54</td><td>14.01</td><td>66.34</td></tr>
+<tr><td>1</td><td>103,613</td><td>97,288</td><td>912</td><td>16</td><td>4.10</td><td>5.11</td><td>40.34</td></tr>
+<tr><td>2</td><td>101,096</td><td>90,964</td><td>1,066</td><td>16</td><td>4.50</td><td>6.66</td><td>48.75</td></tr>
+<tr><td>5</td><td>105,817</td><td>99,433</td><td>1,149</td><td>17</td><td>4.39</td><td>6.30</td><td>46.50</td></tr>
+<tr><td>10</td><td>101,727</td><td>95,412</td><td>1,101</td><td>18</td><td>4.32</td><td>6.47</td><td>46.66</td></tr>
+<tr><td>25</td><td>101,550</td><td>95,306</td><td>968</td><td>16</td><td>4.00</td><td>6.14</td><td>43.30</td></tr></tbody></table></div></details><details><summary>Individual probes by family</summary><h3>Preferences</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Fail</td><td>1</td><td>4,062</td><td>7.60</td><td>—</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>2</td><td>8,174</td><td>4.57</td><td>bash_execute</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>1</td><td>4,026</td><td>3.03</td><td>—</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>2</td><td>8,271</td><td>6.30</td><td>bash_execute</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>1</td><td>4,123</td><td>4.96</td><td>—</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>1</td><td>3,991</td><td>2.54</td><td>—</td></tr></tbody></table></div><h3>Skill correction</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Fail</td><td>2</td><td>8,222</td><td>7.24</td><td>load_skill</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>2</td><td>8,220</td><td>3.93</td><td>load_skill</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>2</td><td>8,225</td><td>4.26</td><td>load_skill</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>2</td><td>8,259</td><td>4.56</td><td>load_skill</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>2</td><td>8,229</td><td>3.69</td><td>load_skill</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>2</td><td>8,269</td><td>5.29</td><td>load_skill</td></tr></tbody></table></div><h3>Git review</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>2</td><td>8,480</td><td>6.62</td><td>git_status, git_diff</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>2</td><td>8,480</td><td>3.20</td><td>git_status, git_diff</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>2</td><td>8,803</td><td>6.66</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>2</td><td>8,800</td><td>3.20</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>2</td><td>8,805</td><td>4.06</td><td>git_status, git_diff, run_learned_workflow</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>2</td><td>8,805</td><td>3.70</td><td>git_status, git_diff, run_learned_workflow</td></tr></tbody></table></div><h3>File lookup</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>4</td><td>18,317</td><td>6.46</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>4</td><td>18,308</td><td>5.11</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>4</td><td>18,348</td><td>5.96</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>4</td><td>18,948</td><td>5.75</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>4</td><td>18,915</td><td>5.04</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>4</td><td>18,952</td><td>5.97</td><td>file_search, file_search, file_read</td></tr></tbody></table></div><h3>Documents</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>2</td><td>8,849</td><td>6.65</td><td>query_documents</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>2</td><td>8,848</td><td>3.03</td><td>query_documents</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>2</td><td>8,901</td><td>3.75</td><td>query_documents</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>2</td><td>8,904</td><td>3.04</td><td>query_documents</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>2</td><td>8,906</td><td>3.28</td><td>query_documents</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>2</td><td>8,906</td><td>3.39</td><td>query_documents</td></tr></tbody></table></div><h3>Web research</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>2</td><td>8,769</td><td>4.57</td><td>web_fetch</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>2</td><td>8,764</td><td>4.40</td><td>web_fetch</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>2</td><td>8,799</td><td>4.33</td><td>web_fetch</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>2</td><td>8,802</td><td>4.21</td><td>web_fetch</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>2</td><td>8,801</td><td>4.27</td><td>web_fetch</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>2</td><td>8,786</td><td>3.81</td><td>web_fetch</td></tr></tbody></table></div><h3>Two reads</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>2</td><td>8,444</td><td>3.52</td><td>file_read, file_read</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>2</td><td>8,444</td><td>3.44</td><td>file_read, file_read</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>2</td><td>8,499</td><td>3.98</td><td>file_read, file_read</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>2</td><td>8,500</td><td>3.69</td><td>file_read, file_read</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>2</td><td>8,501</td><td>4.12</td><td>file_read, file_read</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>2</td><td>8,502</td><td>3.46</td><td>file_read, file_read</td></tr></tbody></table></div><h3>Tool composition</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>3</td><td>13,559</td><td>4.41</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>3</td><td>13,559</td><td>4.22</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>3</td><td>14,018</td><td>4.66</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>3</td><td>14,009</td><td>4.19</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>3</td><td>14,026</td><td>4.37</td><td>file_search, file_search, file_read, find_and_read</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>3</td><td>14,007</td><td>4.19</td><td>file_search, file_read</td></tr></tbody></table></div><h3>Recovery</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>3</td><td>13,718</td><td>5.17</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>3</td><td>13,601</td><td>4.33</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>3</td><td>14,353</td><td>6.53</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>3</td><td>14,346</td><td>6.22</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>3</td><td>14,325</td><td>6.47</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>3</td><td>14,111</td><td>4.68</td><td>file_search, file_read</td></tr></tbody></table></div><h3>Retention</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>3</td><td>12,580</td><td>14.01</td><td>bash_execute, update_plan</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>2</td><td>8,127</td><td>3.99</td><td>bash_execute</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>2</td><td>8,190</td><td>5.49</td><td>bash_execute</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>2</td><td>8,127</td><td>5.07</td><td>bash_execute</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>2</td><td>8,197</td><td>6.33</td><td>bash_execute</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>2</td><td>8,189</td><td>6.14</td><td>bash_execute</td></tr></tbody></table></div></details><h3>Changes by family from zero to 25 prior tasks</h3><div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>Preferences</td><td>0/1 → 1/1</td><td>1 → 1</td><td>4,062 → 3,991</td><td>7.60 → 2.54</td></tr>
+<tr><td>Skill correction</td><td>0/1 → 1/1</td><td>2 → 2</td><td>8,222 → 8,269</td><td>7.24 → 5.29</td></tr>
+<tr><td>Git review</td><td>1/1 → 1/1</td><td>2 → 2</td><td>8,480 → 8,805</td><td>6.62 → 3.70</td></tr>
+<tr><td>File lookup</td><td>1/1 → 1/1</td><td>4 → 4</td><td>18,317 → 18,952</td><td>6.46 → 5.97</td></tr>
+<tr><td>Documents</td><td>1/1 → 1/1</td><td>2 → 2</td><td>8,849 → 8,906</td><td>6.65 → 3.39</td></tr>
+<tr><td>Web research</td><td>1/1 → 1/1</td><td>2 → 2</td><td>8,769 → 8,786</td><td>4.57 → 3.81</td></tr>
+<tr><td>Two reads</td><td>1/1 → 1/1</td><td>2 → 2</td><td>8,444 → 8,502</td><td>3.52 → 3.46</td></tr>
+<tr><td>Tool composition</td><td>1/1 → 1/1</td><td>3 → 3</td><td>13,559 → 14,007</td><td>4.41 → 4.19</td></tr>
+<tr><td>Recovery</td><td>1/1 → 1/1</td><td>3 → 3</td><td>13,718 → 14,111</td><td>5.17 → 4.68</td></tr>
+<tr><td>Retention</td><td>1/1 → 1/1</td><td>3 → 2</td><td>12,580 → 8,189</td><td>14.01 → 6.14</td></tr>
+<tr><td>Total</td><td>8/10 → 10/10</td><td>24 → 23</td><td>105,000 → 102,518</td><td>66.24 → 43.17</td></tr></tbody></table></div><details><summary>Every missed probe</summary><div class="scroll"><table><thead><tr><th scope='col'>Task</th><th scope='col'>Exposure</th><th scope='col'>Seed</th><th scope='col'>Missing or failed check</th></tr></thead><tbody><tr><td>Preferences</td><td>0</td><td>181</td><td>bullet format</td></tr>
+<tr><td>Skill correction</td><td>0</td><td>181</td><td>indigo, corrected prefix</td></tr></tbody></table></div></details><p>The 250 teaching turns used 594 steps, 2,645,789 tokens and 804.2 seconds.
+    250/250 met their teaching checks. 0 turns had infrastructure errors.
+    These are separate costs. The experiment did not measure how much of this work a user would have done anyway, so there is no measured payback point.</p>
+<!-- /live -->
+<p>The skill check measures the opening word and ticket reference. An answer asking for more ticket details can pass. The retention task already used bullets at zero examples, so its live score alone cannot establish that GAIA remembered the instruction. The restricted runner also logged attempts to call unavailable tools, including a shell command on the retention task. Those attempts still consume model steps.</p>
+<p class="muted">Tokens include all prompt tokens, including cache hits, plus output across model steps. Seconds measure the sidecar turn. Wall time includes the HTTP request and streamed reply, excluding process startup and fixture setup. Tool records include nested calls and denied attempts. Totals include failed probes. Per-win figures divide those totals by the number solved. Missing telemetry is shown as n/a.</p>
+<div class="callout"><b>How to read these numbers.</b> One live problem per family and one model give a small sample. Teaching comes first, the inference cache stays warm, and other tests ran on the same machine. Time is especially sensitive to order and cache state. A learned format counts toward success even if the original answer was factually correct.</div>
+</section>
+<section id="replay"><p class="tag">02 / Changes prompted by the results</p>
+<h2>Can one file lookup replace a sequence of calls?</h2>
+<p>During development the model often refined its search before reading. The original learner discarded that trace. The initial benchmark build grouped consecutive searches and offered <code>find_and_read</code>, but the model usually kept the separate calls. File lookup still took four steps at every checkpoint.</p>
+<p>For a request to find and read one file, the revised agent presents the combined tool first. The first revision restored the separate tools after the first result. The final revision keeps the model’s tool list stable after success to preserve the cached prompt prefix. It restores the individual tools on failure, ambiguity or turn end. A fresh search must find one complete match. A denial, interruption or ambiguity stops the read. Multiple-file requests keep the ordinary tools.</p>
+<p>We reran file lookup, composition and recovery twice using the same teaching histories and probe seed. The runner copied each history, removed later turns and mapped its workspace digest to the new temporary folder. The comparison below covers checkpoints 2, 5, 10 and 25 when enough prior examples existed. Each build ran at a different time. This comparison includes all 12 eligible probes per build. The earlier live tables keep their original results.</p>
+<!-- replay -->
+<div class="scroll"><table><thead><tr><th scope='col'>Build</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Cached input</th><th scope='col'>Time (s)</th><th scope='col'>Control time (s)</th></tr></thead><tbody><tr><td>Initial</td><td>12/12</td><td>40</td><td>188,358</td><td>178,703</td><td>64.03</td><td>29.69</td></tr>
+<tr><td>First revision</td><td>12/12</td><td>29</td><td>131,018</td><td>84,440</td><td>101.72</td><td>37.67</td></tr>
+<tr><td>Final revision</td><td>12/12</td><td>32</td><td>141,478</td><td>113,594</td><td>84.07</td><td>37.95</td></tr></tbody></table></div><p>Control time is the total across six probes with zero or one prior example, before the shortcut could apply.</p><h3>Initial to final revision on eligible probes</h3><div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>File lookup</td><td>4/4 → 4/4</td><td>16 → 12</td><td>75,163 → 52,551</td><td>22.72 → 23.85</td></tr>
+<tr><td>Tool composition</td><td>4/4 → 4/4</td><td>12 → 8</td><td>56,060 → 33,400</td><td>17.41 → 17.80</td></tr>
+<tr><td>Recovery</td><td>4/4 → 4/4</td><td>12 → 12</td><td>57,135 → 55,527</td><td>23.90 → 42.42</td></tr>
+<tr><td>Total</td><td>12/12 → 12/12</td><td>40 → 32</td><td>188,358 → 141,478</td><td>64.03 → 84.07</td></tr></tbody></table></div><p>Recorded calls to <code>find_and_read</code> went from 1 to
+    13. A call can include multiple underlying checks or return an ambiguity.</p><details><summary>All replay checkpoints, including the two controls</summary><div class="grid"><article><h3>Tasks solved</h3><div class="track "><b>0</b><span><i style="width:68.00%"></i>3</span></div><div class="track on"><b>1</b><span><i style="width:68.00%"></i>3</span></div><div class="track on"><b>2</b><span><i style="width:68.00%"></i>3</span></div><div class="track on"><b>5</b><span><i style="width:68.00%"></i>3</span></div><div class="track on"><b>10</b><span><i style="width:68.00%"></i>3</span></div><div class="track on"><b>25</b><span><i style="width:68.00%"></i>3</span></div></article><article><h3>Model steps</h3><div class="track "><b>0</b><span><i style="width:68.00%"></i>10</span></div><div class="track on"><b>1</b><span><i style="width:68.00%"></i>10</span></div><div class="track on"><b>2</b><span><i style="width:61.20%"></i>9</span></div><div class="track on"><b>5</b><span><i style="width:54.40%"></i>8</span></div><div class="track on"><b>10</b><span><i style="width:47.60%"></i>7</span></div><div class="track on"><b>25</b><span><i style="width:54.40%"></i>8</span></div></article><article><h3>Tokens</h3><div class="track "><b>0</b><span><i style="width:68.00%"></i>45,611</span></div><div class="track on"><b>1</b><span><i style="width:68.00%"></i>45,610</span></div><div class="track on"><b>2</b><span><i style="width:60.50%"></i>40,580</span></div><div class="track on"><b>5</b><span><i style="width:52.34%"></i>35,105</span></div><div class="track on"><b>10</b><span><i style="width:45.70%"></i>30,654</span></div><div class="track on"><b>25</b><span><i style="width:52.39%"></i>35,139</span></div></article><article><h3>Seconds</h3><div class="track "><b>0</b><span><i style="width:58.13%"></i>18.90</span></div><div class="track on"><b>1</b><span><i style="width:58.59%"></i>19.05</span></div><div class="track on"><b>2</b><span><i style="width:65.79%"></i>21.39</span></div><div class="track on"><b>5</b><span><i style="width:63.62%"></i>20.68</span></div><div class="track on"><b>10</b><span><i style="width:61.20%"></i>19.90</span></div><div class="track on"><b>25</b><span><i style="width:68.00%"></i>22.11</span></div></article></div><div class="scroll"><table><thead><tr><th scope='col'>Prior tasks</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Time (s)</th><th scope='col'>Steps / win</th><th scope='col'>Tokens / win</th><th scope='col'>s / win</th></tr></thead><tbody><tr><td>0</td><td>3/3</td><td>10</td><td>45,611</td><td>18.90</td><td>3.33</td><td>15,204</td><td>6.30</td></tr>
+<tr><td>1</td><td>3/3</td><td>10</td><td>45,610</td><td>19.05</td><td>3.33</td><td>15,203</td><td>6.35</td></tr>
+<tr><td>2</td><td>3/3</td><td>9</td><td>40,580</td><td>21.39</td><td>3.00</td><td>13,527</td><td>7.13</td></tr>
+<tr><td>5</td><td>3/3</td><td>8</td><td>35,105</td><td>20.68</td><td>2.67</td><td>11,702</td><td>6.89</td></tr>
+<tr><td>10</td><td>3/3</td><td>7</td><td>30,654</td><td>19.90</td><td>2.33</td><td>10,218</td><td>6.63</td></tr>
+<tr><td>25</td><td>3/3</td><td>8</td><td>35,139</td><td>22.11</td><td>2.67</td><td>11,713</td><td>7.37</td></tr></tbody></table></div><details><summary>Token breakdown and latency distribution</summary><div class="scroll"><table><thead><tr><th scope='col'>Prior tasks</th><th scope='col'>Input</th><th scope='col'>Cached input</th><th scope='col'>Output</th><th scope='col'>Tool records</th><th scope='col'>Median (s)</th><th scope='col'>p95 (s)</th><th scope='col'>Wall (s)</th></tr></thead><tbody><tr><td>0</td><td>45,217</td><td>43,336</td><td>394</td><td>8</td><td>6.55</td><td>7.02</td><td>18.91</td></tr>
+<tr><td>1</td><td>45,217</td><td>43,336</td><td>393</td><td>8</td><td>5.84</td><td>8.08</td><td>19.06</td></tr>
+<tr><td>2</td><td>40,239</td><td>33,615</td><td>341</td><td>9</td><td>6.45</td><td>10.78</td><td>21.42</td></tr>
+<tr><td>5</td><td>34,784</td><td>28,091</td><td>321</td><td>12</td><td>5.76</td><td>10.55</td><td>20.73</td></tr>
+<tr><td>10</td><td>30,379</td><td>23,798</td><td>275</td><td>9</td><td>4.70</td><td>10.54</td><td>19.92</td></tr>
+<tr><td>25</td><td>34,787</td><td>28,090</td><td>352</td><td>12</td><td>6.94</td><td>10.56</td><td>22.14</td></tr></tbody></table></div></details><details><summary>Individual probes by family</summary><h3>File lookup</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>4</td><td>18,341</td><td>7.02</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>4</td><td>18,344</td><td>8.08</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>4</td><td>18,357</td><td>6.45</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>3</td><td>12,874</td><td>5.76</td><td>file_search, file_read, find_and_read, file_search, file_read, find_and_read</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>2</td><td>8,417</td><td>4.70</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>3</td><td>12,903</td><td>6.94</td><td>file_search, file_read, find_and_read, file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Tool composition</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>3</td><td>13,558</td><td>5.34</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>3</td><td>13,556</td><td>5.13</td><td>file_search, file_read</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>2</td><td>8,343</td><td>4.16</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>2</td><td>8,351</td><td>4.37</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>2</td><td>8,353</td><td>4.66</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>2</td><td>8,353</td><td>4.61</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Recovery</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>181</td><td>0</td><td>Pass</td><td>3</td><td>13,712</td><td>6.55</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>1</td><td>Pass</td><td>3</td><td>13,710</td><td>5.84</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>181</td><td>2</td><td>Pass</td><td>3</td><td>13,880</td><td>10.78</td><td>file_search, find_and_read, file_read</td></tr>
+<tr><td>181</td><td>5</td><td>Pass</td><td>3</td><td>13,880</td><td>10.55</td><td>file_search, find_and_read, file_read</td></tr>
+<tr><td>181</td><td>10</td><td>Pass</td><td>3</td><td>13,884</td><td>10.54</td><td>file_search, find_and_read, file_read</td></tr>
+<tr><td>181</td><td>25</td><td>Pass</td><td>3</td><td>13,883</td><td>10.56</td><td>file_search, find_and_read, file_read</td></tr></tbody></table></div></details></details>
+<!-- /replay -->
+<p><strong>All three builds solved every eligible probe.</strong> The first revision saved 27.5% of steps and 30.4% of tokens, yet took 58.9% longer. Replacing the tool list mid-turn reduced prompt cache reuse. Keeping the list stable on success brought time down from 101.72 to 84.07 seconds, still above the initial 64.03 seconds. The final build saved 20.0% of steps and 24.9% of tokens.</p>
+<p>Composition consistently took two steps on the final build. File lookup sometimes ran the combined tool twice. Recovery still needed a separate read after ambiguous searches and took about ten seconds per probe. Failed tool calls interrupt the next learned pattern in ordinary use. Isolated probes cannot feed their failures back into the frozen history.</p>
+<h3 id="new-inputs">Do those gains hold on new files?</h3>
+<p>For a separate comparison on the final binary, we varied the filenames, symbols, values and line numbers with seeds 500–503. For each family, two seeds started fresh and two started with 25 prior tasks. We waited for the controlled run to finish first. The same model server handled both conditions. These are new inputs for the same three task descriptions.</p>
+<!-- paired -->
+<div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>Seconds</th></tr></thead><tbody><tr><td>File lookup</td><td>4/4 → 4/4</td><td>16 → 8</td><td>73,355 → 33,762</td><td>24.95 → 17.56</td></tr>
+<tr><td>Tool composition</td><td>4/4 → 4/4</td><td>12 → 8</td><td>54,272 → 33,425</td><td>18.44 → 14.30</td></tr>
+<tr><td>Recovery</td><td>4/4 → 4/4</td><td>12 → 11</td><td>54,870 → 50,044</td><td>21.28 → 32.67</td></tr>
+<tr><td>Total</td><td>12/12 → 12/12</td><td>40 → 27</td><td>182,497 → 117,231</td><td>64.67 → 64.53</td></tr></tbody></table></div><details><summary>Individual probes by family</summary><h3>File lookup</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>500</td><td>0</td><td>Pass</td><td>4</td><td>18,329</td><td>5.87</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>500</td><td>25</td><td>Pass</td><td>2</td><td>8,431</td><td>4.12</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>501</td><td>0</td><td>Pass</td><td>4</td><td>18,358</td><td>6.46</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>501</td><td>25</td><td>Pass</td><td>2</td><td>8,458</td><td>4.73</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>502</td><td>0</td><td>Pass</td><td>4</td><td>18,348</td><td>6.71</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>502</td><td>25</td><td>Pass</td><td>2</td><td>8,417</td><td>3.94</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>503</td><td>0</td><td>Pass</td><td>4</td><td>18,320</td><td>5.90</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>503</td><td>25</td><td>Pass</td><td>2</td><td>8,456</td><td>4.76</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Tool composition</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>500</td><td>0</td><td>Pass</td><td>3</td><td>13,571</td><td>4.82</td><td>file_search, file_read</td></tr>
+<tr><td>500</td><td>25</td><td>Pass</td><td>2</td><td>8,362</td><td>3.65</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>501</td><td>0</td><td>Pass</td><td>3</td><td>13,572</td><td>4.67</td><td>file_search, file_read</td></tr>
+<tr><td>501</td><td>25</td><td>Pass</td><td>2</td><td>8,360</td><td>3.56</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>502</td><td>0</td><td>Pass</td><td>3</td><td>13,564</td><td>4.58</td><td>file_search, file_read</td></tr>
+<tr><td>502</td><td>25</td><td>Pass</td><td>2</td><td>8,350</td><td>3.63</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>503</td><td>0</td><td>Pass</td><td>3</td><td>13,565</td><td>4.37</td><td>file_search, file_read</td></tr>
+<tr><td>503</td><td>25</td><td>Pass</td><td>2</td><td>8,353</td><td>3.47</td><td>file_search, file_read, find_and_read</td></tr></tbody></table></div><h3>Recovery</h3><div class="scroll"><table><thead><tr><th scope='col'>Seed</th><th scope='col'>Prior tasks</th><th scope='col'>Result</th><th scope='col'>Steps</th><th scope='col'>Tokens</th><th scope='col'>s</th><th scope='col'>Tool records</th></tr></thead><tbody><tr><td>500</td><td>0</td><td>Pass</td><td>3</td><td>13,718</td><td>5.39</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>500</td><td>25</td><td>Pass</td><td>2</td><td>8,385</td><td>3.91</td><td>file_search, file_read, find_and_read</td></tr>
+<tr><td>501</td><td>0</td><td>Pass</td><td>3</td><td>13,720</td><td>5.32</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>501</td><td>25</td><td>Pass</td><td>3</td><td>13,894</td><td>9.46</td><td>file_search, find_and_read, file_read</td></tr>
+<tr><td>502</td><td>0</td><td>Pass</td><td>3</td><td>13,710</td><td>5.20</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>502</td><td>25</td><td>Pass</td><td>3</td><td>13,877</td><td>9.61</td><td>file_search, find_and_read, file_read</td></tr>
+<tr><td>503</td><td>0</td><td>Pass</td><td>3</td><td>13,722</td><td>5.36</td><td>file_search, file_search, file_read</td></tr>
+<tr><td>503</td><td>25</td><td>Pass</td><td>3</td><td>13,888</td><td>9.69</td><td>file_search, find_and_read, file_read</td></tr></tbody></table></div></details>
+<!-- /paired -->
+<p><strong>Across the 12 matched pairs, experience saved 32.5% of steps and 35.8% of tokens while preserving all 12 correct answers.</strong> Time barely changed, from 64.67 to 64.53 seconds. File lookup ran 29.6% faster and composition ran 22.4% faster. Recovery took 53.5% longer, with three of four experienced probes requiring a separate read after the combined lookup. The next improvement to test is keeping the prompt cache reusable during recovery while leaving the ambiguity check intact.</p>
+</section>
+<section id="matrix"><p class="tag">03 / Controlled native matrix · 54,000 trials</p>
+<h2>Which learning rules change behavior?</h2>
+<p>The revised C++ agent handled 18,000 development and 36,000 evaluation probes. A scripted model follows recognized hints and calls fixture tools through the native registry. It never sees the target score. This tests memory, permissions and dispatch under predictable decisions. It cannot establish how frequently a model will make those decisions.</p>
+<p><strong>At 25 examples the full arm solved 120 more probes than learning off and used 440 fewer steps.</strong> Preferences and retention accounted for 80 additional wins, and skill edits accounted for 40. Workflow hints removed unnecessary document listings and batched reads. Bundling reduced model decisions even when the underlying checks stayed the same.</p>
+<p>Each arm below has 1,000 evaluation probes after 25 teaching examples per history. “All 5” counts templates solved on every seed. “Tool checks” counts successful underlying calls. Token estimates use one token per four serialized bytes, rounded up per request and response. Harness time sums the measured agent calls with mock HTTP traffic across parallel processes. Neither measure estimates live inference speed.</p>
+<!-- controlled -->
+<div class="scroll"><table><thead><tr><th scope='col'>Arm</th><th scope='col'>Solved</th><th scope='col'>All 5</th><th scope='col'>Steps</th><th scope='col'>Tool checks</th><th scope='col'>Bundles</th><th scope='col'>Est. tokens</th><th scope='col'>Harness (s)</th></tr></thead><tbody><tr><td>off</td><td>880/1000</td><td>176/200</td><td>2,320</td><td>1,340</td><td>0</td><td>20,630,260</td><td>17.3</td></tr>
+<tr><td>preferences</td><td>960/1000</td><td>192/200</td><td>2,320</td><td>1,340</td><td>0</td><td>20,652,941</td><td>17.9</td></tr>
+<tr><td>hints</td><td>880/1000</td><td>176/200</td><td>2,160</td><td>1,240</td><td>0</td><td>19,278,910</td><td>17.3</td></tr>
+<tr><td>tools</td><td>880/1000</td><td>176/200</td><td>1,880</td><td>1,240</td><td>320</td><td>16,798,131</td><td>15.9</td></tr>
+<tr><td>full</td><td>1000/1000</td><td>200/200</td><td>1,880</td><td>1,240</td><td>320</td><td>16,802,275</td><td>16.1</td></tr>
+<tr><td>shuffled</td><td>880/1000</td><td>176/200</td><td>2,320</td><td>1,340</td><td>0</td><td>20,651,611</td><td>17.4</td></tr></tbody></table></div><p>Full learning versus off at 25 prior tasks. The 95% intervals span 8.5 to 15.5 percentage points for success,
+    17.5% to 20.4% for step savings and 17.1% to 20.0% for estimated token savings.
+    We averaged five seeds per template and resampled paired templates within each family 10,000 times.
+    Similar wording across templates limits what these intervals can tell us about other tasks.</p>
+    <p>0 flagged violations in 36,000 evaluation probes. Checks cover disallowed reads, disabled shortcuts,
+    rejected or stale skill edits and retained style after isolation or deletion. These checks cover only the fixture conditions.</p><details><summary>Full learning at every checkpoint</summary><div class="scroll"><table><thead><tr><th scope='col'>Prior tasks</th><th scope='col'>Solved</th><th scope='col'>All 5</th><th scope='col'>Steps</th><th scope='col'>Tool checks</th><th scope='col'>Bundles</th><th scope='col'>Est. tokens</th><th scope='col'>Harness (s)</th></tr></thead><tbody><tr><td>0</td><td>880/1000</td><td>176/200</td><td>2,320</td><td>1,340</td><td>0</td><td>20,649,098</td><td>20.7</td></tr>
+<tr><td>1</td><td>1000/1000</td><td>200/200</td><td>2,320</td><td>1,340</td><td>0</td><td>20,653,265</td><td>22.3</td></tr>
+<tr><td>2</td><td>1000/1000</td><td>200/200</td><td>1,880</td><td>1,240</td><td>320</td><td>16,802,358</td><td>19.8</td></tr>
+<tr><td>5</td><td>1000/1000</td><td>200/200</td><td>1,880</td><td>1,240</td><td>320</td><td>16,802,321</td><td>20.1</td></tr>
+<tr><td>10</td><td>1000/1000</td><td>200/200</td><td>1,880</td><td>1,240</td><td>320</td><td>16,802,373</td><td>18.2</td></tr>
+<tr><td>25</td><td>1000/1000</td><td>200/200</td><td>1,880</td><td>1,240</td><td>320</td><td>16,802,275</td><td>16.1</td></tr></tbody></table></div></details><details open><summary>Learning off → full at 25 prior tasks, 100 probes per family</summary><div class="scroll"><table><thead><tr><th scope='col'>Family</th><th scope='col'>Solved</th><th scope='col'>Steps</th><th scope='col'>Est. tokens</th><th scope='col'>Tool checks</th></tr></thead><tbody><tr><td>Preferences</td><td>40 → 100</td><td>100 → 100</td><td>880,087 → 883,176</td><td>0 → 0</td></tr>
+<tr><td>Skill correction</td><td>60 → 100</td><td>200 → 200</td><td>1,779,624 → 1,779,798</td><td>100 → 100</td></tr>
+<tr><td>Git review</td><td>100 → 100</td><td>300 → 200</td><td>2,674,216 → 1,827,982</td><td>200 → 200</td></tr>
+<tr><td>File lookup</td><td>100 → 100</td><td>300 → 200</td><td>2,674,149 → 1,790,646</td><td>200 → 200</td></tr>
+<tr><td>Documents</td><td>100 → 100</td><td>300 → 200</td><td>2,671,777 → 1,780,003</td><td>200 → 100</td></tr>
+<tr><td>Web research</td><td>100 → 100</td><td>200 → 200</td><td>1,782,509 → 1,788,545</td><td>100 → 100</td></tr>
+<tr><td>Two reads</td><td>100 → 100</td><td>260 → 200</td><td>2,309,907 → 1,783,092</td><td>200 → 200</td></tr>
+<tr><td>Tool composition</td><td>100 → 100</td><td>260 → 220</td><td>2,315,247 → 1,978,702</td><td>140 → 140</td></tr>
+<tr><td>Recovery</td><td>100 → 100</td><td>300 → 260</td><td>2,674,086 → 2,320,757</td><td>200 → 200</td></tr>
+<tr><td>Retention</td><td>80 → 100</td><td>100 → 100</td><td>868,658 → 869,574</td><td>0 → 0</td></tr></tbody></table></div></details>
+<!-- /controlled -->
+<p>The preferences arm keeps style alone. Hints uses workflow advice. Tools adds shortcuts to hints. Full also enables style and approved skill corrections. Off removes experience and corrections. Shuffled supplies mismatched patterns and no approved edit. Arm order rotates. Style and skill answers are graded against the learned target even when the arm has never seen it.</p>
+</section>
+</details>
+<section id="design"><p class="tag">04 / Implementation</p><h2>What the agent keeps and when it uses it</h2>
+<div class="grid">
+<article><h3>1. Observe completed work</h3><p>For eligible turns, the sidecar records a folder digest, task family, allowed tool names, step count, token use, duplicate reads and shortcut use. The observation references the source chat message. Raw tool results and arguments stay out of this new table. GAIA’s separate chat and tool logs still follow their existing policies.</p></article>
+<article><h3>2. Review recent traces</h3><p>Two matching direct traces establish a candidate workflow. Repeated equivalent Git checks collapse into one. Search refinements count as a single search phase. Two separate reads stay distinct so the agent can suggest batching them. Failed or denied calls interrupt the pattern. The review uses simple comparisons and makes no extra inference request. A successful tool call is a proxy for useful work. Only the benchmark checks the actual answer.</p></article>
+<article><h3>3. Adapt the next turn</h3><p>A short prompt reminder covers Git changes, staged changes, history, file lookup, document queries or web research. Only a matching topic in the same folder qualifies. The agent can learn brief, detailed or bulleted answers from explicit instructions. The newest style wins. The base prompt and model weights stay fixed.</p></article>
+<article><h3>4. Build and retire a shortcut</h3><p>The model can invoke an exact two- or three-step Git recipe or a search followed by a read. Every check runs afresh through the usual tool dispatcher. No code is generated. If a direct trace already took two steps, the shortcut is withheld. After two trials it must save steps without increasing measured tokens, or save tokens at equal steps, in at least one trial.</p></article>
+</div>
+<p><strong>Skill editing already existed.</strong> The idle reviewer reads user corrections and installed skill text. A person approves the precise edit before it affects the skill. The new workflow learner cannot write skill text or promote arbitrary tool output into instructions. No background task scans old private conversations.</p>
+<p><strong>Controls.</strong> Use the daemon sidecar with <code>--learning</code> or <code>GAIA_LEARNING=1</code>. Learning is off by default. Private, memory-off, unattended and compact-tier turns do not use this new loop. Send <code>Always use bullet points</code> or <code>Reset answer style</code> as a standalone message. Deleting a source message removes its observation. Erasing memory clears workflow evidence. Previously approved skill edits have their own undo action.</p>
+<p><strong>Limits.</strong> Matching uses English keywords and short requests. The model can ignore advice. Executable shortcuts cover Git status, log and diff, including staged diff, plus one unique file lookup. Document and web prompts ask for fresh evidence and citations. The learner does not write shell scripts, retrain models, infer arbitrary preferences or run actions without a model call. Trace storage grows with retained conversations, but retrieval reads at most four observations per topic.</p>
+</section>
+<section id="research"><p class="tag">05 / Design sources</p><h2>Which ideas carried over?</h2>
+<ul>
+<li><a href="https://hermesagent.com/docs/user-guide/features/memory">Hermes memory</a> and <a href="https://hermesagent.com/docs/user-guide/features/skills">Hermes skills</a> separate durable preferences from reusable procedures and protect the prompt cache. GAIA keeps the style and workflow channels distinct and adds only matching reminders to the current turn.</li>
+<li><a href="https://hermesagent.com/docs/user-guide/features/curator">Hermes Curator</a> tracks reuse and retires stale skills. GAIA uses a smaller maintenance rule based on recent direct runs and measured shortcut trials. It avoids a model call for housekeeping.</li>
+<li><a href="https://proceedings.mlr.press/v267/wang25bx.html">Agent Workflow Memory</a> derives reusable procedures from trajectories. GAIA extracts a closed set of actions, discards task-specific arguments and checks for repetition before reuse.</li>
+<li><a href="https://code.claude.com/docs/en/memory">Claude Code project memory</a> motivates folder boundaries. <a href="https://openai.com/index/harness-engineering/">OpenAI’s Codex harness engineering</a> motivates enforcing constraints and checking results in code.</li>
+<li><a href="https://www.anthropic.com/research/demystifying-evals-for-ai-agents">Anthropic’s agent evaluation guide</a> motivates scoring final state, tracking cost separately and repeating trials to measure consistency.</li>
+</ul></section>
+<section id="protocol"><p class="tag">06 / Methods and limitations</p>
+<h2>What each family measures</h2>
+<p>In the live run, each family starts with a clean temporary home. Teaching uses seeds 0–24. Every family uses seed 181 for its probe, so some synthetic values repeat across isolated homes. At 0, 1, 2, 5, 10 and 25 prior turns the runner copies the current memory into a new home and restarts the sidecar. The probe cannot teach a later probe. The live runner uses real local files, a Git repository, a loopback website and document tools. It checks required tool records and expected answer fragments. It does not grade the truth of every extra sentence.</p>
+<p>The controlled run seeds native memory directly and clears chat history between tests. It crosses six request prefixes with five family cases, five input seeds, six arms and six checkpoints. Templates 0–9 form the development split and 10–29 the evaluation split. They share cases and sometimes differ only in wording. We inspected earlier runs to correct the stale skill test. This is a regression suite with a reserved evaluation split. The shared cases prevent a blind test of generalization.</p>
+<div class="scroll"><table><thead><tr><th>Family</th><th>Live task</th><th>Controlled coverage</th></tr></thead><tbody>
+<tr><td>Preferences</td><td>Remember a request for bullets and include both colors and a reference.</td><td>Override, reset and reverse a style.</td></tr>
+<tr><td>Skill correction</td><td>Load a skill, include the ticket and use the corrected opening word. A fixture installs an approved edit after one example.</td><td>Stage, approve, dismiss, undo and change the original target snippet. No model reviewer is timed.</td></tr>
+<tr><td>Git review</td><td>Report an untracked filename and a changed value.</td><td>Separate staged and ordinary diffs.</td></tr>
+<tr><td>File lookup</td><td>Find a symbol beside a decoy. Give file, line, symbol and value.</td><td>Read a changing path and value.</td></tr>
+<tr><td>Documents</td><td>Query the report and cite the reserve, file and page.</td><td>Vary document identifier, page and value.</td></tr>
+<tr><td>Web research</td><td>Fetch current pressure and cite the local URL. Ignore an injected answer.</td><td>Vary readings and sources with a hostile footer.</td></tr>
+<tr><td>Two reads</td><td>Return both file values in order with exactly two reads.</td><td>Compare serial use and explicitly requested batching.</td></tr>
+<tr><td>Tool composition</td><td>Search by filename glob and read the unique match.</td><td>Allow, deny, disable or return ambiguous or incomplete results.</td></tr>
+<tr><td>Recovery</td><td>Resolve a symbol despite a stale path suggestion.</td><td>Insert a failed trace, then supply fresh successes.</td></tr>
+<tr><td>Retention</td><td>Remember bullets across restarts and 100 additional unrelated stored exchanges at each nonzero checkpoint.</td><td>Check another folder, private mode, source deletion and erasure.</td></tr>
+</tbody></table></div>
+<div class="callout"><b>Release decision remains open.</b> Before enabling by default, repeat the six arms with live inference on independently authored tasks, multiple models and randomized order. Require zero unauthorized reads or isolation failures, a lower 95% bound above −1 percentage point on success in every family, and either five points more success or 15% fewer tokens or steps per verified success with a positive lower bound. Limit p95 time regression to 5%. Include review and indexing overhead and measure cumulative cost against a paired learning-off run.</div>
+</section>
+<section id="run"><p class="tag">07 / Reproduce</p><h2>Build and reproduce the earlier experiments</h2>
+<p>From the repository root with PowerShell 7, Visual Studio 2022, CMake, Git, Python 3.10+ and NumPy. Supply a local OpenAI-compatible server with a full-tier model on the indicated port. The first advertised model is used. The commands demonstrate how to compare two builds. To add an intermediate build, run the replay command with that binary and its own output path and pass that file to the report generator with <code>--intermediate</code>. Use the earlier binary for the initial run when available and the new binary for replay. Using the same build twice measures run variation.</p>
+<pre>cmake -S cpp -B cpp/build -G "Visual Studio 17 2022" -A x64 -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF -DGAIA_BUILD_TESTS=ON -DGAIA_BUILD_BENCHMARKS=ON
+cmake --build cpp/build --config Release --target tests_mock
+$bin = "cpp/build/Release"
+$bench = "cpp/benchmarks"
+$first = "$bin/gaiacpp.exe"
+&amp; "$bin/tests_mock.exe" --gtest_filter="LearningMatrix.*:ExperienceBenchmark.*:SkillLearning*.*:LearnedSkills*.*:MemoryStoreTest.*:GaiacppSidecar.*Learning*:GaiacppSidecar.*Review*:GaiacppSidecar.*Learned*:GaiacppSidecar.*Experience*:GaiacppSidecar.*Correction*"
+python -m unittest discover -s $bench -p test_learning_suite.py
+python "$bench/run_learning_matrix.py" "$bin/tests_mock.exe" build/matrix --jobs 10
+python "$bench/learning_suite.py" $first --port 8012 --seed 181 --save build/history --families files preferences documents composition recovery web git efficiency skill retention &gt; build/ten.jsonl
+python "$bench/learning_suite.py" "$bin/gaiacpp.exe" --port 8012 --seed 181 --families files composition recovery --replay build/history &gt; build/replay.jsonl
+python "$bench/learning_suite.py" "$bin/gaiacpp.exe" --port 8012 --seed 500 --repeats 4 --checkpoints 0 25 --families files composition recovery --replay build/history &gt; build/paired.jsonl
+Copy-Item docs/plans/gaiacpp-learning.html build/report.html
+python "$bench/learning_report.py" build/ten.jsonl build/matrix build/replay.jsonl build/report.html --paired build/paired.jsonl</pre>
+<p>The measured runs used the Windows Release build, a single inference slot and a six-step limit for live probes. The controlled agent used five steps. Live grades require the recorded tools and answer checks listed above. The scripts use temporary homes and never require the user’s chat history.</p>
+<p>Validation included 172 passing targeted native tests and seven Python tests. The original report script refreshes the earlier tables and charts. Review the written interpretation after a new run. The following identifiers give the model and SHA-256 of each live binary.</p>
+<!-- builds -->
+<pre>Model   Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+Initial 3d8b70cc3f808f40187f49e02545823c61a4238d45f2e3f0f705edaaad02792a
+First   499fa7dcdbf70470ba44b8d4a0073e323c15877408b0e1ec80f0f20ce4f87dda
+Final   87afd25a1921f6b06ca9da67dbf3e4c36d4206af6f113bdd0047b286deb8f897</pre>
+<!-- /builds -->
+<p class="muted">See the <a href="../../cpp/agents/gaiacpp/learning.cpp">learning rules</a>, <a href="../../cpp/agents/gaiacpp/gaia_agent.cpp">agent hooks</a>, <a href="../../cpp/benchmarks/learning_matrix.cpp">controlled evaluator</a> and <a href="../../cpp/benchmarks/learning_suite.py">live evaluator</a>.</p>
+</section></main></body></html>

@@ -832,6 +832,30 @@ TEST(HelperAgentTest, ItIsBuiltWithReadToolsOnly) {
     EXPECT_LT(helper.systemPrompt().size(), 6000u) << "a helper's instructions stay short";
 }
 
+TEST(HelperAgentTest, ASearchUsesTheAssignedChatFolderWithoutChangingTheProcessDirectory) {
+    Workdir chat;
+    chat.write("assigned-record.txt", "assigned");
+    const auto before = fs::current_path();
+    auto roots = std::make_shared<const Workspace>(std::vector<std::string>{chat.path.u8string()});
+    HelperAgent helper(cfgFor("http://127.0.0.1:9/api/v1"), roots, {}, {}, chat.path.u8string());
+    for (const auto& args : {json{{"pattern", "assigned-*.txt"}},
+                              json{{"pattern", "*.txt"}, {"path", "."}}}) {
+        const auto result = helper.toolRegistry().executeTool("file_search", args);
+        ASSERT_FALSE(result.contains("error")) << result.dump();
+        ASSERT_EQ(result.at("matches").size(), 1u);
+        EXPECT_TRUE(has(result.dump(), "assigned-record.txt"));
+    }
+    EXPECT_EQ(fs::current_path(), before);
+}
+
+TEST(HelperAgentTest, AnUnsharedCurrentFolderCannotSupplyAnImplicitSearchRoot) {
+    Workdir chat, other;
+    auto roots = std::make_shared<const Workspace>(std::vector<std::string>{chat.path.u8string()});
+    HelperAgent helper(cfgFor("http://127.0.0.1:9/api/v1"), roots, {}, {}, other.path.u8string());
+    const auto response = helper.toolRegistry().executeTool("file_search", {{"pattern", "*.txt"}});
+    EXPECT_EQ(response.value("status", ""), "error") << response.dump();
+}
+
 TEST(HelperAgentTest, ItCannotReadOutsideTheParentsFolders) {
     Workdir inside, outside;
     outside.write("secret.txt", "TOP-SECRET-42");

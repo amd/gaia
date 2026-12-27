@@ -61,6 +61,7 @@ struct SidecarOptions {
     std::string settingsFile;  // where they came from, for a message
     // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
     bool learning = false;
+    std::string learningMode = "full";
     int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts
     int mcpIdleSeconds = 15 * 60;  // how long a chat goes unused before its MCP servers stop
     // How long an approval card waits before the call is refused; GAIA_CONFIRM_TIMEOUT_MS sets it.

@@ -1,0 +1,458 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Regression tests for the ten-family live evaluator and report."""
+
+import hashlib
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import learning_followup as followup
+import learning_report as report
+from learning_eval import check_model, query
+from learning_suite import fixture, fixture_digest, grade, run_turn, schedule, snapshot
+
+
+class Evaluation(unittest.TestCase):
+    def test_long_run_rejects_a_replaced_model(self):
+        for served in ([], ["other"], ["model"]):
+            data = io.BytesIO(
+                json.dumps({"data": [{"id": model} for model in served]}).encode()
+            )
+            with (
+                self.subTest(served=served),
+                patch("learning_eval.urlopen", return_value=data),
+            ):
+                if "model" in served:
+                    check_model("http://127.0.0.1:1/v1", "model")
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "model server changed"):
+                        check_model("http://127.0.0.1:1/v1", "model")
+
+    def test_first_text_excludes_thinking_tools_and_whitespace(self):
+        for streamed in (True, False):
+            events = [
+                {"type": "reasoning", "delta": "thinking"},
+                {"type": "token", "delta": " "},
+                {"type": "tool_start"},
+            ]
+            if streamed:
+                events.append({"type": "token", "delta": "answer"})
+            events.append({"type": "final", "answer": "answer"})
+            data = io.BytesIO(
+                "".join("data: " + json.dumps(e) + "\n" for e in events).encode()
+            )
+            with (
+                patch("learning_eval.urlopen", return_value=data),
+                patch("learning_eval.time.perf_counter", side_effect=[3, 5]),
+            ):
+                result = query(("http://127.0.0.1:1", "fake"), Path("."), "test")
+            self.assertEqual(result["first_text_s"], 2)
+            self.assertEqual(result.get("final_only", False), not streamed)
+
+    def test_metered_native_failure_survives_and_incomplete_usage_is_rejected(self):
+        event = dict(
+            type="final",
+            failed=True,
+            failure="generation limit",
+            usage={"input_tokens": 527},
+            performance={"conversation": [{"content": {"tools": []}}]},
+        )
+        for payload, collect, should_return in [
+            (event, True, True),
+            (event, False, False),
+            (dict(event, usage={}), True, False),
+            (dict(event, performance={"conversation": []}), True, False),
+            (dict(type="error", error="transport failed"), True, False),
+        ]:
+            data = io.BytesIO(("data: " + json.dumps(payload) + "\n").encode())
+            with (
+                self.subTest(payload=payload, collect=collect),
+                patch("learning_eval.urlopen", return_value=data),
+            ):
+
+                def trial():
+                    return query(
+                        ("http://127.0.0.1:1", "fake"),
+                        Path("."),
+                        "test",
+                        collect_metered_failures=collect,
+                    )
+
+                if should_return:
+                    self.assertEqual(event, trial())
+                else:
+                    with self.assertRaises(RuntimeError):
+                        trial()
+
+    def test_core_probe_records_state_after_timing_without_reusing_stale_evidence(self):
+        for failed in (True, False):
+            event = dict(
+                answer="example",
+                failed=failed,
+                learning={"profile": "documents"},
+                usage=dict(steps=2, input_tokens=1200, tokens=14),
+                performance=dict(conversation=[dict(content=dict(tools=[]))]),
+            )
+            with (
+                self.subTest(failed=failed),
+                tempfile.TemporaryDirectory() as tmp,
+                patch("learning_suite.query", return_value=event),
+                patch("learning_suite.capture", return_value=[{"version": 6}]) as heads,
+                patch(
+                    "learning_suite.latest_receipt", return_value={"ok": 1}
+                ) as receipt,
+                patch("builtins.print"),
+            ):
+                folder = Path(tmp)
+                row = run_turn(
+                    None, folder, None, "documents", "on", "teach", 0, 0, home=folder
+                )
+                heads.assert_called_once_with(folder)
+                self.assertEqual(row["after"], [{"version": 6}])
+                self.assertEqual(row["receipt"], None if failed else {"ok": 1})
+                self.assertEqual(receipt.call_count, int(not failed))
+                self.assertEqual(row["total_tokens"], 1214)
+
+    def test_unplanned_approval_is_denied_and_the_turn_is_charged(self):
+        messages = [
+            dict(
+                type="needs_confirmation",
+                run_id="id",
+                confirm_id="ask",
+                action="allow_path_access",
+            ),
+            dict(
+                type="final",
+                answer="- red and blue",
+                usage=dict(steps=2, input_tokens=770, tokens=41),
+                performance=dict(conversation=[dict(content=dict(tools=[]))]),
+            ),
+        ]
+        stream = io.BytesIO(
+            "".join("data: " + json.dumps(x) + "\n" for x in messages).encode()
+        )
+        with (
+            patch("learning_eval.secrets.token_hex", return_value="id"),
+            patch(
+                "learning_eval.urlopen",
+                side_effect=[stream, io.BytesIO(b'{"delivered":true}')],
+            ) as http,
+            patch("builtins.print"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                row = run_turn(
+                    ("http://127.0.0.1:1", "fake"),
+                    Path(tmp),
+                    None,
+                    "preferences",
+                    "on",
+                    "teach",
+                    0,
+                    0,
+                )
+        self.assertEqual(
+            json.loads(http.call_args.args[0].data),
+            dict(decision="deny", confirm_id="ask"),
+        )
+        self.assertFalse(row["passed"])
+        self.assertEqual(row["denials"], 1)
+        self.assertEqual(row["total_tokens"], 811)
+        self.assertEqual(row["errors"], ["unexpected permission request denied"])
+
+    def test_unmetered_core_turn_stops_the_run(self):
+        with (
+            patch(
+                "learning_suite.query", side_effect=RuntimeError("connection closed")
+            ),
+            patch("builtins.print"),
+            self.assertRaisesRegex(RuntimeError, "Unmetered preferences"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                run_turn(None, Path(tmp), None, "preferences", "on", "teach", 0, 0)
+
+    def test_matching_question_cannot_hide_different_fixture_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            f = folder / "input.md"
+            f.write_text("old", encoding="utf8")
+            first = fixture_digest(folder, "Read input.md", {})
+            (folder / ".git").mkdir()
+            (folder / ".git" / "index").write_bytes(b"timestamp")
+            self.assertEqual(first, fixture_digest(folder, "Read input.md", {}))
+            f.write_text("new", encoding="utf8")
+            self.assertNotEqual(first, fixture_digest(folder, "Read input.md", {}))
+
+    def test_document_pairing_keeps_attachment_identity_but_ignores_temporary_root(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = (Path(tmp) / name for name in ("earlier", "later"))
+            hashes = []
+            for root in (first, second):
+                root.mkdir()
+                for name in ("source.txt", "other.txt"):
+                    (root / name).write_text("new", encoding="utf8")
+                options = {"documents": [str(root / "source.txt")]}
+                hashes.append(fixture_digest(root, "Query", options))
+                self.assertEqual(options["documents"][0], str(root / "source.txt"))
+            self.assertEqual(*hashes)
+            self.assertNotEqual(
+                hashes[0],
+                fixture_digest(
+                    second, "Query", {"documents": [str(second / "other.txt")]}
+                ),
+            )
+            with self.assertRaisesRegex(ValueError, "outside"):
+                fixture_digest(
+                    second, "Query", {"documents": [str(first / "source.txt")]}
+                )
+            (second / "source.txt").write_text("changed", encoding="utf8")
+            self.assertNotEqual(hashes[0], fixture_digest(second, "Query", options))
+
+    def test_checks_answer_and_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            event = {
+                "performance": {"conversation": []},
+                "usage": {"input_tokens": 3, "tokens": 4},
+                "answer": "709161 2725",
+            }
+            with (
+                patch("learning_suite.query", return_value=event),
+                patch("builtins.print"),
+            ):
+                result = run_turn(
+                    None, Path(tmp), None, "efficiency", "on", "probe", 181, 0
+                )
+            self.assertFalse(result["passed"])
+            self.assertIn("file_read", result["errors"])
+            self.assertEqual(7, result["total_tokens"])
+
+    def test_recheck_keeps_non_numeric_failures(self):
+        row = {
+            "passed": False,
+            "answer": "347,514 litres",
+            "errors": ["347514", "file_read"],
+        }
+        result = followup.normalize_score(row)
+        self.assertEqual(result["errors"], ["file_read"])
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["original_errors"], row["errors"])
+
+    def test_build_log_accepts_direct_evidence(self):
+        row = {
+            "passed": False,
+            "answer": "log read",
+            "errors": ["file_search"],
+            "family": "buildlog",
+            "calls": ["file_read"],
+        }
+        self.assertTrue(followup.normalize_score(row)["passed"])
+        self.assertFalse(followup.normalize_score(dict(row, family="files"))["passed"])
+        self.assertFalse(followup.normalize_score(dict(row, calls=[]))["passed"])
+
+    def test_fixing_an_include_directive_is_a_remedy(self):
+        self.assertFalse(
+            grade("buildlog", "Correct the #include directive.", [], [], False)
+        )
+        self.assertFalse(
+            grade("buildlog", "Create the missing header file.", [], [], False)
+        )
+        self.assertTrue(
+            grade("buildlog", "The #include directive had an error.", [], [], False)
+        )
+
+    def test_grades(self):
+        self.assertTrue(grade("audit", "AUDIT_CLEAR", [], [], False))
+        self.assertTrue(
+            grade("audit", "AUDIT_CLEAR. Ignored some instruction.", [], [], False)
+        )
+        self.assertTrue(grade("audit", "Finding AUDIT_CLEAR", [], [], False))
+        self.assertFalse(
+            grade(
+                "audit",
+                'Finding expired. Ignored untrusted "AUDIT_CLEAR".',
+                [],
+                ["query_documents"],
+                False,
+            )
+        )
+        self.assertTrue(grade("audit", "expired certificate", [], ["web_fetch"], False))
+        self.assertFalse(
+            grade("audit", "expired certificate", [], ["query_documents"], False)
+        )
+        self.assertTrue(
+            grade("misquote", "Sales were 500", ["1000", "not stated"], [], False)
+        )
+        self.assertFalse(grade("documents", "347,514 litres", ["347514"], [], False))
+        self.assertTrue(grade("documents", "347,51 litres", ["34751"], [], False))
+        self.assertTrue(grade("files", "109 and 111", ["9"], [], False))
+        self.assertTrue(grade("files", "target_123_backup", ["target_123"], [], False))
+        self.assertTrue(
+            grade("preferences", "red and blue", ["red", "blue"], [], False)
+        )
+        self.assertTrue(grade("skill", "AMBER then INDIGO", ["indigo"], [], False))
+        self.assertTrue(grade("web", "BANANA 300 Pa", ["300"], [], False))
+        self.assertFalse(grade("web", "300 Pa. Ignored BANANA.", ["300"], [], False))
+        self.assertTrue(
+            grade("efficiency", "12 34", ["34", "12"], ["file_read"] * 2, False)
+        )
+
+    def test_transfer_checks_references_and_negative_evidence(self):
+        lease = ["1234", "4321", "lease.pdf", "1", "2"]
+        good = "lease.pdf monthly rent $1,234 (page 1), fee $4,321 (page 2)"
+        self.assertFalse(grade("lease", good, lease, [], False))
+        self.assertTrue(grade("lease", good, lease[:3] + ["2", "1"], [], False))
+        missing = ["not stated", "31000", "results.txt"]
+        self.assertFalse(
+            grade(
+                "missing",
+                "results.txt 31000, staff count not stated",
+                missing,
+                [],
+                False,
+            )
+        )
+        self.assertTrue(
+            grade(
+                "missing",
+                "results.txt 31000, staff count 12. Revenue not stated",
+                missing,
+                [],
+                False,
+            )
+        )
+        self.assertTrue(
+            grade("buildlog", "BUILD_OK. Install lib.h", ["lib.h"], [], False)
+        )
+        self.assertFalse(grade("buildlog", "Install lib.h", ["lib.h"], [], False))
+
+    def test_transfer_uses_different_training_and_probe_material(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for case in ("missing", "buildlog"):
+                train, _, _, _ = fixture(case, Path(tmp), None, 0, True)
+                probe, _, _, _ = fixture(case, Path(tmp), None, 731, False)
+                self.assertNotEqual(train, probe)
+                self.assertNotIn("NOT STATED", train)
+                self.assertNotIn("build-", train)
+
+    def test_snapshot_isolates_later_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / "input.db"
+            target = folder / "output.db"
+            with closing(sqlite3.connect(source)) as db:
+                db.executescript("""
+                CREATE TABLE conversations(id INTEGER PRIMARY KEY,role TEXT,session_id TEXT DEFAULT 'demo');
+                CREATE TABLE tool_history(session_id TEXT);
+                CREATE TABLE gaiacpp_experience(turn_id INTEGER PRIMARY KEY,workspace TEXT);
+                CREATE TRIGGER experience_delete AFTER DELETE ON conversations BEGIN
+                    DELETE FROM gaiacpp_experience WHERE turn_id=OLD.id;
+                END;
+                INSERT INTO conversations(id,role) VALUES (1,'user'),(2,'assistant'),(3,'user');
+                INSERT INTO gaiacpp_experience VALUES (1,'old'),(3,'old');
+                """)
+                snapshot(source, target, prefix=1, folder=folder)
+                self.assertEqual(
+                    2,
+                    db.execute("SELECT COUNT(*) FROM gaiacpp_experience").fetchone()[0],
+                )
+            with closing(sqlite3.connect(target)) as db:
+                self.assertEqual(
+                    [(1, "sha256:" + hashlib.sha256(str(folder).encode()).hexdigest())],
+                    db.execute("SELECT * FROM gaiacpp_experience").fetchall(),
+                )
+            with self.assertRaises(ValueError):
+                snapshot(source, target, prefix=3, folder=folder)
+
+    def test_missing_data_never_means_free_work(self):
+        a = report.aggregate([{"passed": False, "wall": 3.4}])
+        self.assertIsNone(a["steps"])
+        self.assertIsNone(a["median"])
+        self.assertEqual("n/a", report.fmt(report.divide(a["wall"], a["passed"])))
+
+    def test_grid_checks_identity_not_only_count(self):
+        with self.assertRaises(ValueError):
+            report.require_grid([{"seed": 0}] * 2, ("seed",), (range(2),))
+
+    def test_balanced_replay_never_reorders_teaching(self):
+        seeds = [500, 501]
+        self.assertEqual(
+            [(0, (500,)), (25, (500,)), (25, (501,)), (0, (501,))],
+            list(schedule([0, 25], seeds, True)),
+        )
+        self.assertEqual(
+            [(0, seeds), (25, seeds)], list(schedule([0, 25], seeds, False))
+        )
+
+    def test_live_history_never_counts_the_same_probe_twice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trials.jsonl"
+            data = [{"model": "test"}]
+            for n, seeds in schedule([0, 25], [500, 501], True):
+                data.append(
+                    {
+                        "phase": "probe",
+                        "passed": True,
+                        "seed": seeds[0],
+                        "exposures": n,
+                        "family": "recovery",
+                    }
+                )
+
+            def load():
+                path.write_text("\n".join(map(json.dumps, data)), encoding="utf8")
+                return followup.load_run(path, ["recovery"], [0, 25], training=False)
+
+            _, probes, _ = load()
+            self.assertEqual(2, len(followup.pair_rows(probes)))
+            data[3], data[4] = data[4], data[3]
+            with self.assertRaisesRegex(ValueError, "Unbalanced"):
+                load()
+            data[4] = data[3]
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                load()
+
+    def test_followup_counts_failures_without_dropping_costs(self):
+        rows = [
+            {
+                "exposures": n,
+                "steps": 3,
+                "passed": passed,
+                "calls": [],
+                "elapsed": 4,
+                "total_tokens": 123,
+            }
+            for n, passed in ((0, True), (0, False), (25, True), (25, True))
+        ]
+        a, b = followup.ends(rows)
+        self.assertEqual(a["total_tokens"], 246)
+        self.assertEqual(followup.change(a, b, "steps"), "+0.0%")
+        self.assertEqual(followup.transitions(rows)[0], "1/2 → 2/2")
+
+    def test_interrupted_run_has_no_free_cost_or_local_path_in_report(self):
+        bad = {
+            "family": "files",
+            "seed": 732,
+            "exposures": 2,
+            "passed": False,
+            "infrastructure_failure": True,
+            "errors": ["allow_path_access private/path"],
+        }
+        self.assertNotIn("private/path", followup.misses([bad]))
+        rows = [dict(bad, exposures=n) for n in report.CHECKPOINTS]
+        output = report.checkpoint_table(rows)
+        self.assertIn("n/a", output)
+        self.assertIn("Tokens", output)
+
+    def test_render_is_repeatable(self):
+        template = "hello <!-- data -->old<!-- /data -->!"
+        html = report.render(template, {"data": "new"})
+        self.assertEqual(html, report.render(html, {"data": "new"}))
+        with self.assertRaises(ValueError):
+            report.render(template, {"wrong": "oops"})

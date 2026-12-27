@@ -1219,16 +1219,390 @@ std::optional<MemoryEntry> MemoryStore::entryById(const std::string& id) {
     return rowToEntry(s);
 }
 
+namespace {
+std::int64_t eraseCountOf(Database& db);
+}
+
 void MemoryStore::storeTurn(const std::string& sessionId, const std::string& role, const std::string& content) {
-    if (content.find_first_not_of(" \t\r\n") == std::string::npos) return;
+    storeExperiencedTurn(sessionId, role, content, std::nullopt);
+}
+
+std::int64_t MemoryStore::storeExperiencedTurn(const std::string& sessionId, const std::string& role,
+                                               const std::string& content, const std::optional<TurnExperience>& experience,
+                                               std::optional<std::int64_t> expectedEpoch,
+                                               const std::optional<SessionPrompt>& pin) {
+    if (content.find_first_not_of(" \t\r\n") == std::string::npos) return 0;
     // As Python's _mask_credentials does before store_turn; URL credentials go too.
     const std::string masked = redactCredentials(maskCredentials(content));
     std::lock_guard<std::mutex> lock(mutex_);
+    std::optional<Transaction> txn;
+    if (experience || expectedEpoch || pin) {
+        txn.emplace(*db_, Transaction::Behavior::Immediate);
+        const auto epoch = eraseCountOf(*db_);
+        if ((experience && epoch != experience->eraseCount) || (expectedEpoch && epoch != *expectedEpoch)) return 0;
+    }
     db_->prepare(
            "INSERT INTO conversations (session_id, role, content, context, timestamp) "
            "SELECT ?, ?, ?, 'global', ? WHERE NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?)")
         .bindAll(sessionId, role, firstChars(masked, kMaxTurn), nowIso(), sessionId)
         .execute();
+    const auto id = db_->changes() ? db_->lastInsertRowId() : 0;
+    if (id && pin && role == "user" && !pin->key.empty() && !sessionId.empty()) {
+        // A first question can be unrelated to any learned profile. Remember
+        // that choice, too, so a restart cannot change the prefix mid-chat.
+        if (!db_->tableExists("gaiacpp_prompt_sessions")) {
+            db_->execute(R"SQL(
+                CREATE TABLE gaiacpp_prompt_sessions (
+                    chat_key TEXT PRIMARY KEY, turn_id INTEGER NOT NULL UNIQUE, profile TEXT NOT NULL,
+                    version INTEGER NOT NULL
+                );
+                CREATE TRIGGER prompt_pin_delete AFTER DELETE ON conversations BEGIN
+                    DELETE FROM gaiacpp_prompt_sessions WHERE turn_id=OLD.id;
+                END;
+                CREATE TRIGGER prompt_pin_tombstone AFTER INSERT ON deleted_sessions BEGIN
+                    DELETE FROM gaiacpp_prompt_sessions WHERE turn_id IN
+                        (SELECT id FROM conversations WHERE session_id=NEW.session_id);
+                END;
+            )SQL");
+        }
+        db_->prepare("INSERT OR IGNORE INTO gaiacpp_prompt_sessions VALUES (?,?,?,?)")
+            .bindAll(pin->key, id, pin->profile, pin->version).execute();
+    }
+    if (!experience) {
+        if (txn) txn->commit();
+        return id;
+    }
+    if (id) {
+        // Lazy extension. The trigger also covers deletes from clients with foreign keys off.
+        if (!db_->tableExists("gaiacpp_experience")) {
+            db_->execute(R"SQL(
+                CREATE TABLE gaiacpp_experience (
+                    turn_id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, topic TEXT NOT NULL, pattern TEXT NOT NULL,
+                    steps INTEGER NOT NULL, tokens INTEGER NOT NULL, shortcut INTEGER NOT NULL, redundant INTEGER NOT NULL
+                );
+                CREATE INDEX experience_lookup ON gaiacpp_experience(workspace, topic, shortcut, turn_id DESC);
+                CREATE TRIGGER experience_delete AFTER DELETE ON conversations BEGIN
+                    DELETE FROM gaiacpp_experience WHERE turn_id = OLD.id;
+                END;
+            )SQL");
+        }
+        db_->prepare("INSERT INTO gaiacpp_experience VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+            .bindAll(id, experience->workspace, experience->topic, experience->pattern, experience->steps,
+                     experience->tokens, experience->shortcut, experience->redundant).execute();
+    }
+    txn->commit();
+    return id;
+}
+
+std::vector<TurnExperience> MemoryStore::recentTraces(const std::string& workspace, const std::string& topic) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<TurnExperience> out;
+    if (!db_->tableExists("gaiacpp_experience")) return out;
+    // Keep direct runs separate so the shortcut cannot supply its own supporting evidence.
+    std::int64_t latestDemo = 0;
+    for (bool shortcut : {false, true}) {
+        if (shortcut && out.size() != 2) break;
+        auto rows = db_->prepare(
+            "SELECT e.turn_id, e.pattern, e.steps, e.tokens, e.redundant "
+            "FROM gaiacpp_experience e JOIN conversations c ON c.id=e.turn_id "
+            "WHERE e.workspace=? AND e.topic=? AND e.shortcut=? AND e.turn_id>? AND NOT EXISTS "
+            "(SELECT 1 FROM deleted_sessions d WHERE d.session_id=c.session_id) ORDER BY e.turn_id DESC LIMIT 2");
+        rows.bindAll(workspace, topic, shortcut, latestDemo);
+        while (rows.step()) {
+            if (out.empty()) latestDemo = rows.columnInt64(0);
+            out.push_back({workspace, topic, rows.columnText(1), 0, rows.columnInt(2), rows.columnInt64(3),
+                           shortcut, rows.columnInt(4)});
+        }
+    }
+    return out;
+}
+
+namespace {
+
+void createPromptTables(Database& db) {
+    if (db.tableExists("gaiacpp_prompt_trials")) {
+        if (db.columnExists("gaiacpp_prompt_versions", "reviewer")) return;
+        // Upgrade an existing journal in the caller's immediate transaction.
+        db.execute("ALTER TABLE gaiacpp_prompt_versions ADD COLUMN reviewer TEXT;"
+                   "DROP TRIGGER IF EXISTS prompt_source_delete;"
+                   "DROP TRIGGER IF EXISTS prompt_session_delete;");
+    } else {
+        db.execute(R"SQL(
+        CREATE TABLE gaiacpp_prompt_trials (
+            turn_id INTEGER PRIMARY KEY, scope TEXT NOT NULL, version INTEGER NOT NULL,
+            shape INTEGER NOT NULL, signals INTEGER NOT NULL, steps INTEGER NOT NULL,
+            tokens INTEGER NOT NULL, fresh INTEGER NOT NULL, millis INTEGER NOT NULL,
+            helpers INTEGER NOT NULL, repairs INTEGER NOT NULL, ok INTEGER NOT NULL
+        );
+        CREATE INDEX prompt_window ON gaiacpp_prompt_trials(scope, turn_id DESC);
+        CREATE TABLE gaiacpp_prompt_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, parent INTEGER NOT NULL,
+            first_turn INTEGER NOT NULL, second_turn INTEGER NOT NULL,
+            rule TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL,
+            shape INTEGER NOT NULL, steps INTEGER NOT NULL, tokens INTEGER NOT NULL,
+            fresh INTEGER NOT NULL, millis INTEGER NOT NULL, reviewer TEXT
+        );
+        CREATE INDEX prompt_lineage ON gaiacpp_prompt_versions(scope, id DESC);
+        )SQL");
+    }
+    db.execute(R"SQL(
+        -- All trials, including rejected trials, can influence the next decision.
+        -- Conservatively invalidate that lineage when a source disappears, even
+        -- when another client uses tombstones or has foreign keys disabled.
+        CREATE INDEX prompt_reviewer ON gaiacpp_prompt_versions(reviewer);
+        CREATE TRIGGER prompt_source_delete BEFORE DELETE ON conversations BEGIN
+            DELETE FROM gaiacpp_prompt_versions WHERE scope IN
+                (SELECT scope FROM gaiacpp_prompt_trials WHERE turn_id=OLD.id
+                 UNION SELECT scope FROM gaiacpp_prompt_versions WHERE reviewer=OLD.session_id);
+            DELETE FROM gaiacpp_prompt_trials WHERE turn_id=OLD.id;
+        END;
+        CREATE TRIGGER prompt_session_delete AFTER INSERT ON deleted_sessions BEGIN
+            DELETE FROM gaiacpp_prompt_versions WHERE scope IN
+                (SELECT p.scope FROM gaiacpp_prompt_trials p JOIN conversations c ON c.id=p.turn_id
+                 WHERE c.session_id=NEW.session_id
+                 UNION SELECT scope FROM gaiacpp_prompt_versions WHERE reviewer=NEW.session_id);
+            DELETE FROM gaiacpp_prompt_trials WHERE turn_id IN
+                (SELECT id FROM conversations WHERE session_id=NEW.session_id);
+        END;
+    )SQL");
+}
+
+PromptHistory readPrompts(Database& db, const std::string& scope, const std::string& session) {
+    PromptHistory out;
+    if (!db.tableExists("gaiacpp_prompt_trials")) return out;
+    auto versions = db.prepare(
+        "SELECT id,parent,first_turn,second_turn,rule,text,state,reason,shape,steps,tokens,fresh,millis "
+        "FROM gaiacpp_prompt_versions WHERE scope=? AND (state!='retired' OR id IN "
+        "(SELECT id FROM gaiacpp_prompt_versions WHERE scope=? ORDER BY id DESC LIMIT 8)) ORDER BY id DESC");
+    versions.bindAll(scope, scope);
+    while (versions.step()) {
+        PromptVersion v;
+        v.id = versions.columnInt64(0);
+        v.parent = versions.columnInt64(1);
+        v.first = versions.columnInt64(2);
+        v.second = versions.columnInt64(3);
+        v.rule = versions.columnText(4);
+        v.text = versions.columnText(5);
+        v.state = versions.columnText(6);
+        v.reason = versions.columnText(7);
+        v.baseline.shape = versions.columnInt(8);
+        v.baseline.steps = versions.columnInt(9);
+        v.baseline.tokens = versions.columnInt64(10);
+        v.baseline.fresh = versions.columnInt64(11);
+        v.baseline.millis = versions.columnInt64(12);
+        if (!out.head.id && (v.state == "trial" || v.state == "accepted")) out.head = v;
+        out.versions.push_back(std::move(v));
+    }
+    auto trials = db.prepare(
+        "SELECT p.turn_id,p.version,p.shape,p.signals,p.steps,p.tokens,p.fresh,p.millis,p.helpers,p.repairs,p.ok,"
+        "c.session_id=?,c.session_id FROM gaiacpp_prompt_trials p JOIN conversations c ON c.id=p.turn_id "
+        "WHERE p.scope=? ORDER BY p.turn_id DESC LIMIT 24");
+    trials.bindAll(session, scope);
+    std::set<std::string> seenSessions;
+    while (trials.step()) {
+        out.recent.push_back({trials.columnInt64(0), trials.columnInt64(1), trials.columnInt(2), trials.columnInt(3),
+                              trials.columnInt(4), trials.columnInt64(5), trials.columnInt64(6), trials.columnInt64(7),
+                              trials.columnInt(8), trials.columnInt(9), !!trials.columnInt(10), !!trials.columnInt(11),
+                              !seenSessions.insert(trials.columnText(12)).second});
+    }
+    auto pin = db.prepare(
+        "SELECT p.version FROM conversations c JOIN gaiacpp_prompt_trials p ON p.turn_id=c.id "
+        "WHERE c.session_id=? AND p.scope=? ORDER BY c.id DESC LIMIT 1");
+    pin.bindAll(session, scope);
+    if (pin.step()) out.sessionVersion = pin.columnInt64(0);
+    return out;
+}
+
+bool updatePrompt(Database& db, const std::string& scope, std::int64_t id, const std::string& state,
+                  const std::string& reason) {
+    db.prepare("UPDATE gaiacpp_prompt_versions SET state=?,reason=? WHERE id=? AND scope=? AND state!='retired'")
+        .bindAll(state, reason, id, scope).execute();
+    return db.changes() == 1;
+}
+}  // namespace
+
+std::optional<SessionPrompt> MemoryStore::sessionPrompt(const std::string& key, const std::string& session) {
+    if (key.empty() || session.empty()) return std::nullopt;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_->tableExists("gaiacpp_prompt_sessions")) return std::nullopt;
+    auto s = db_->prepare("SELECT p.profile,p.version FROM gaiacpp_prompt_sessions p "
+                          "JOIN conversations c ON c.id=p.turn_id WHERE p.chat_key=? AND c.session_id=? "
+                          "AND NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id=?)");
+    if (!s.bindAll(key, session, session).step()) return std::nullopt;
+    return SessionPrompt{key, s.columnText(0), s.columnInt64(1)};
+}
+
+PromptHistory MemoryStore::promptHistory(const std::string& scope, const std::string& session) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_);
+    auto history = readPrompts(*db_, scope, session);
+    tx.commit();
+    return history;
+}
+
+bool MemoryStore::recordPromptTrial(const std::string& scope, const std::string& session, std::int64_t epoch,
+                                    const PromptTrial& trial,
+                                    const std::function<PromptDecision(const PromptHistory&)>& decide) {
+    if (scope.empty() || session.empty() || !trial.turn) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch) return false;
+    auto owner = db_->prepare("SELECT 1 FROM conversations WHERE id=? AND session_id=? AND role='user' "
+                              "AND NOT EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id=?)");
+    owner.bindAll(trial.turn, session, session);
+    if (!owner.step()) return false;
+    createPromptTables(*db_);
+    const auto history = readPrompts(*db_, scope, session);
+    // A chat pinned to an older revision must not evaluate or replace the new head.
+    if (history.head.id != trial.version) return false;
+    db_->prepare("INSERT OR IGNORE INTO gaiacpp_prompt_trials VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bindAll(trial.turn, scope, trial.version, trial.shape, trial.signals, trial.steps, trial.tokens, trial.fresh,
+                 trial.millis, trial.helpers, trial.repairs, trial.ok).execute();
+    if (!db_->changes()) return false;
+    const auto decision = decide(history);
+    if (decision.action == PromptDecision::Publish) {
+        const auto& v = decision.candidate;
+        const auto& b = v.baseline;
+        if (v.text.empty() || v.text.size() > 512 || !v.first || v.second != trial.turn) return false;
+        db_->prepare("INSERT INTO gaiacpp_prompt_versions "
+                     "(scope,parent,first_turn,second_turn,rule,text,state,reason,shape,steps,tokens,fresh,millis) "
+                     "VALUES (?,?,?,?,?,?,'trial',?,?,?,?,?,?)")
+            .bindAll(scope, trial.version, v.first, v.second, v.rule, v.text, decision.reason,
+                     b.shape, b.steps, b.tokens, b.fresh, b.millis).execute();
+    } else if (decision.action == PromptDecision::Accept || decision.action == PromptDecision::Retire) {
+        if (!updatePrompt(*db_, scope, trial.version, decision.action == PromptDecision::Accept ? "accepted" : "retired",
+                          decision.reason)) return false;
+    }
+    tx.commit();
+    return true;
+}
+
+json MemoryStore::learnedPrograms(const std::string& scope, const std::string& name, std::int64_t epoch) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_);
+    json rows = json::array();
+    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_programs")) return rows;
+    auto q = db_->prepare(name.empty()
+        ? "SELECT name,id,source FROM gaiacpp_programs WHERE scope=? AND id IN "
+          "(SELECT MAX(id) FROM gaiacpp_programs WHERE scope=? GROUP BY name) ORDER BY id DESC LIMIT 16"
+        : "SELECT name,id,source FROM gaiacpp_programs WHERE scope=? AND name=? ORDER BY id DESC LIMIT 8");
+    q.bindAll(scope, name.empty() ? scope : name);
+    while (q.step()) {
+        const auto source = q.columnText(2);
+        json item = {{"name", q.columnText(0)}, {"version", std::to_string(q.columnInt64(1))},
+                     {"removed", source.empty()}};
+        if (!name.empty()) item["code"] = source;
+        rows.push_back(std::move(item));
+    }
+    tx.commit();
+    return rows;
+}
+
+bool MemoryStore::reviseProgram(const std::string& scope, const std::string& name, const std::string& expected,
+                                const std::string& source, const std::string& reviewer, std::int64_t epoch) {
+    if (scope.empty() || name.empty() || name.size() > 32 || reviewer.empty() || source.size() > 192) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch) return false;
+    auto gone = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id=?");
+    if (gone.bindAll(reviewer).step()) return false;
+    db_->execute(R"SQL(
+        CREATE TABLE IF NOT EXISTS gaiacpp_programs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, name TEXT NOT NULL,
+            source TEXT NOT NULL, reviewer TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS program_versions ON gaiacpp_programs(scope,name,id DESC);
+        CREATE TRIGGER IF NOT EXISTS program_erase_insert AFTER INSERT ON meta
+        WHEN NEW.key='erase_count' BEGIN DELETE FROM gaiacpp_programs; END;
+        CREATE TRIGGER IF NOT EXISTS program_erase_update AFTER UPDATE OF value ON meta
+        WHEN NEW.key='erase_count' AND OLD.value IS NOT NEW.value BEGIN DELETE FROM gaiacpp_programs; END;
+        CREATE TRIGGER IF NOT EXISTS program_forget AFTER INSERT ON deleted_sessions BEGIN
+            DELETE FROM gaiacpp_programs WHERE (scope,name) IN
+                (SELECT scope,name FROM gaiacpp_programs WHERE reviewer=NEW.session_id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS program_forget_turn AFTER DELETE ON conversations BEGIN
+            DELETE FROM gaiacpp_programs WHERE (scope,name) IN
+                (SELECT scope,name FROM gaiacpp_programs WHERE reviewer=OLD.session_id);
+        END;
+    )SQL");
+    auto head = db_->prepare("SELECT id,source FROM gaiacpp_programs WHERE scope=? AND name=? ORDER BY id DESC LIMIT 1");
+    if (head.bindAll(scope, name).step()) {
+        if (expected != std::to_string(head.columnInt64(0)) || source == head.columnText(1)) return false;
+    } else if (expected != "0" || source.empty()) return false;
+    db_->prepare("INSERT INTO gaiacpp_programs(scope,name,source,reviewer) VALUES (?,?,?,?)")
+        .bindAll(scope, name, source, reviewer).execute();
+    tx.commit();
+    return true;
+}
+
+bool MemoryStore::refinePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch,
+                               const std::string& rule, const std::string& text, const std::string& reviewer) {
+    if (!version || text.empty() || text.size() > 512 || reviewer.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch) return false;
+    const auto history = readPrompts(*db_, scope, "");
+    if (history.head.id != version || history.head.state != "accepted" || history.head.text == text ||
+        (history.head.rule + ".short" != rule && rule != "reviewed:" + sectionDigest(text))) return false;
+    createPromptTables(*db_);
+    auto gone = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id=?");
+    if (gone.bindAll(reviewer).step()) return false;
+    // Re-evaluate new wording against the measured parent, not its grandparents.
+    auto s = db_->prepare(
+        "SELECT a.turn_id,b.turn_id,a.shape,(a.steps+b.steps+1)/2,(a.tokens+b.tokens)/2,"
+        "(a.fresh+b.fresh)/2,(a.millis+b.millis)/2 FROM gaiacpp_prompt_trials a "
+        "JOIN gaiacpp_prompt_trials b ON b.scope=a.scope AND b.version=a.version AND b.shape=a.shape "
+        "JOIN conversations x ON x.id=a.turn_id JOIN conversations y ON y.id=b.turn_id "
+        "WHERE a.scope=? AND a.version=? AND a.ok AND b.ok AND a.turn_id<b.turn_id AND x.session_id!=y.session_id "
+        "AND (a.signals & ?)=0 AND (b.signals & ?)=0 "
+        "AND a.steps>0 AND b.steps>0 AND a.tokens>0 AND b.tokens>0 AND a.millis>0 AND b.millis>0 "
+        "ORDER BY b.turn_id DESC,a.turn_id DESC LIMIT 1");
+    s.bindAll(scope, version, PromptTrial::Manual, PromptTrial::Manual);
+    if (!s.step()) return false;
+    db_->prepare("INSERT INTO gaiacpp_prompt_versions "
+                 "(scope,parent,first_turn,second_turn,rule,text,state,reason,shape,steps,tokens,fresh,millis,reviewer) "
+                 "VALUES (?,?,?,?,?,?,'trial','reviewed prompt edit',?,?,?,?,?,?)")
+        .bindAll(scope, version, s.columnInt64(0), s.columnInt64(1), rule, text, s.columnInt(2), s.columnInt(3),
+                 s.columnInt64(4), s.columnInt64(5), s.columnInt64(6), reviewer).execute();
+    tx.commit();
+    return true;
+}
+
+bool MemoryStore::rejectLastPromptTrial(const std::string& session, const std::vector<std::string>& scopes,
+                                        std::int64_t epoch) {
+    if (session.empty() || scopes.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_prompt_trials")) return false;
+    auto receipt = db_->prepare(
+        "SELECT turn_id, scope, version FROM gaiacpp_prompt_trials WHERE ok=1 AND turn_id=("
+        "SELECT id FROM conversations WHERE session_id=? AND role='user' ORDER BY id DESC LIMIT 1) "
+        "AND NOT EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id=?)");
+    receipt.bindAll(session, session);
+    if (!receipt.step()) return false;
+    const auto turn = receipt.columnInt64(0);
+    const auto scope = receipt.columnText(1);
+    const auto version = receipt.columnInt64(2);
+    if (std::find(scopes.begin(), scopes.end(), scope) == scopes.end()) return false;
+    const auto head = readPrompts(*db_, scope, session).head;
+    // Correcting a teaching example invalidates a candidate derived from it.
+    // A chat still pinned to an older version cannot veto a subsequent edit.
+    if (head.id != version &&
+        (version || head.parent || (head.first != turn && head.second != turn))) return false;
+    if (head.id && !updatePrompt(*db_, scope, head.id, "retired", "user corrected previous answer")) return false;
+    db_->prepare("UPDATE gaiacpp_prompt_trials SET ok=0 WHERE turn_id=?").bindAll(turn).execute();
+    tx.commit();
+    return head.id != 0;  // an initial teaching example was rejected without changing the prompt
+}
+
+bool MemoryStore::retirePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch,
+                               const std::string& reason) {
+    if (!version) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != epoch || readPrompts(*db_, scope, "").head.id != version) return false;
+    if (!updatePrompt(*db_, scope, version, "retired", reason)) return false;
+    tx.commit();
+    return true;
 }
 
 namespace {
@@ -1264,8 +1638,6 @@ std::string boundedArgsJson(const json& args) {
     }
     return dumpSafe(json{{"_truncated", true}, {"value", firstChars(text, 200) + "..."}});
 }
-
-std::int64_t eraseCountOf(Database& db);
 
 }  // namespace
 
@@ -1452,7 +1824,8 @@ bool messageAsks(std::string text, const std::regex& verb) {
 
 bool MemoryStore::isMemoryCall(const std::string& tool, const json& args) {
     static const std::set<std::string> kTools = {"remember", "recall", "update_memory", "forget", "forget_everything",
-                                                 "search_past_conversations"};
+                                                 "search_past_conversations", "inspect_learning_prompt",
+                                                 "edit_learning_prompt"};
     const std::string name = detail::lowerAscii(tool);
     if (kTools.count(name) > 0) return true;
     // Recorded under the wrapper's name when it could not be matched to the tool it asks for.
@@ -1922,6 +2295,7 @@ MemoryClearCounts MemoryStore::clearAll() {
             s.step();
             return s.columnInt64(0);
         };
+        if (db_->tableExists("gaiacpp_programs")) db_->execute("DELETE FROM gaiacpp_programs");
         cleared.knowledge = countRows("knowledge");
         db_->prepare("DELETE FROM knowledge").execute();
         db_->prepare("DELETE FROM knowledge_fts").execute();

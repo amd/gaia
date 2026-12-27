@@ -205,6 +205,7 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
                            bool replacingDraft) {
     for (size_t i = 0; i < batch.size(); ++i) {
         const std::string& text = batch[i];
+        turnHadFollowup_ = true;
         tools_.beginTurn(text);
         Message m;
         m.role = MessageRole::USER;
@@ -1559,10 +1560,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
         if (!toolSchemas.empty()) {
             lastToolSchemaBytes_ = toolSchemas.dump(-1, ' ', false, json::error_handler_t::replace).size();
-            requestBody["tools"] = std::move(toolSchemas);
             // A tool-free call still declares the tools: strict servers reject a
             // history holding tool_calls when the request has no `tools` field.
-            requestBody["tool_choice"] = nativeTools ? cfg.toolChoice : "none";
+            // Keep the caller's explicit choice and the cacheable schema bytes.
+            const bool answerOnly = !nativeTools ||
+                (chatCall_ && sideCallTimeoutSec_ == 0 && newFiles.empty() && cfg.toolChoice == "auto" &&
+                 !turnToolCalls_.empty() && !turnHadFollowup_ && !hasTurnMaterial_ &&
+                 wantsToolFreeReply(toolSchemas));
+            requestBody["tools"] = std::move(toolSchemas);
+            requestBody["tool_choice"] = answerOnly ? "none" : cfg.toolChoice;
         }
     }
 
@@ -5159,9 +5165,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
-    auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
-                                std::optional<std::string> id = std::nullopt, bool repeatable = false) {
-        const auto& call = turnToolCalls_.back();
+    auto appendToolResult = [&](const ToolCallRecord& call, const std::string& name, const json& args,
+                                const json& result, std::optional<std::string> id = std::nullopt, bool repeatable = false) {
         const bool document = document_sources::tracks(call.name);
         Message msg;
         msg.role = MessageRole::TOOL;
@@ -5233,6 +5238,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     const std::string userInput = summarizeUserInput(turnMessages);
+    turnHadFollowup_ = false;
+    turnUsesNativeTools_ = cfg.useNativeToolCalls();
     turnRequest_ = textForChecks(userInput);
     onTurnStart();
     const std::string material = std::exchange(nextMaterial_, std::string());
@@ -6198,12 +6205,83 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             originalRequest = false;
         }
         drainEvents(messages, eventTurn.taken);
-        if (messages.size() != beforeDrain) clearReads();
+        const bool newInput = messages.size() != beforeDrain;
+        if (newInput) clearReads();
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
             acceptingFollowups_ = false;
         }
 
+        // Like the automatic plan, seed real tool messages. A new follow-up
+        // supersedes the original request. Never count dispatch as inference.
+        if (!stepsTaken && cfg.useNativeToolCalls() && !hasTurnMaterial_ && messages.size() == beforeDrain &&
+            userMessages.size() == 1 && !userMessages.front().parts) {
+            Message batch;
+            batch.role = MessageRole::ASSISTANT;
+            struct PreparedReply {
+                size_t record;
+                std::string id;
+                std::string key;
+                json result;
+                bool failed;
+            };
+            std::vector<PreparedReply> replies;
+            for (size_t i = 0; i < 2 && !stopRequested(); ++i) {
+                const auto initial = initialRead(i);
+                if (!initial || pendingFollowupCount()) break;
+                const auto& [name, args] = *initial;
+                const bool gitCheck = (name == "git_status" || name == "git_diff") && args.is_object() && args.empty();
+                if ((!gitCheck && name != "file_read" && name != "query_documents" && !(i == 0 && name == "file_search") &&
+                     name != "run_learned_workflow" && !(i == 0 && (name == "delegate_task" || name == "load_skill"))) ||
+                    !tools_.isEnabled(name) || !tools_.isListed(name)) break;
+                const auto [key, action] = checkRead(name, args);
+                if (action != ReadAction::Run || (!key.empty() && !replies.empty() && replies.front().key == key)) break;
+                const std::string id = assignedToolCallId();
+                console_->printToolUsage(name);
+                console_->prettyPrintJson(args, "Tool Args");
+                auto result = executeTool(name, args, id);
+                console_->printToolComplete();
+                console_->prettyPrintJson(result, "Tool Result");
+                batch.toolCalls.push_back({id, name, args.dump()});
+                const bool failedRead = toolFailure(result).has_value();
+                replies.push_back({turnToolCalls_.size() - 1, id, key, std::move(result), failedRead});
+                if (failedRead) break;
+                toolSucceeded(name, tools_.callIdentity(name, args));
+                if (name == "delegate_task" || name == "load_skill") break;  // one batch or one skill
+            }
+            if (!replies.empty()) {
+                // The repeated-read guard tracks the exact message slot so
+                // an evicted result can be restored once. Register each
+                // read only after its assistant call enters the transcript.
+                const auto appendReply = [&](const PreparedReply& reply) {
+                    noteCallRan(reply.key, reply.result, reply.failed);
+                    // Match the normal visibility and eviction bookkeeping. In
+                    // a batch the last call may belong to a different file.
+                    const auto& call = turnToolCalls_.at(reply.record);
+                    appendToolResult(call, call.name, call.args, reply.result, reply.id, !reply.key.empty());
+                };
+                if (replies.size() == 2 && batch.toolCalls.front().name == "file_search") {
+                    // A path discovered by the search is not known until its
+                    // reply. Preserve this dependency in the native transcript.
+                    for (size_t i = 0; i < replies.size(); ++i) {
+                        Message call;
+                        call.role = MessageRole::ASSISTANT;
+                        call.toolCalls.push_back(std::move(batch.toolCalls[i]));
+                        messages.push_back(std::move(call));
+                        appendReply(replies[i]);
+                    }
+                } else {
+                    // Independent reads share one parallel tool-call envelope.
+                    messages.push_back(std::move(batch));
+                    for (const auto& reply : replies) appendReply(reply);
+                }
+                if (pendingFollowupCount()) continue;  // drain before any inference
+            }
+            if (stopRequested()) {
+                halt(true);
+                break;
+            }
+        }
         ++stepsTaken;
         turnStep_ = stepsTaken;
         console_->printStepHeader(stepsTaken, stepsLimit);
@@ -6341,6 +6419,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                     knownThinkFirstReply(cfg.modelId);
             firstReplyDone = true;
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
+            if (stepsTaken == 1 && !newInput && !turnToolCalls().empty()) {
+                const int limit = initialReadReplyLimit();
+                if (limit > 0) stepCfg.maxTokens = std::min(stepCfg.maxTokens, limit);
+            }
             if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
             std::optional<bool> thinkingFor = thinkFirst ? std::optional<bool>(true) : std::nullopt;
             if (retryWithoutThinking) {
@@ -6698,7 +6780,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
-                appendToolResult(tc.name, toolArgs, toolResult, tc.id, !key.empty());
+                appendToolResult(turnToolCalls_.back(), tc.name, toolArgs, toolResult, tc.id, !key.empty());
 
                 lastToolFailed = false;
                 if (auto err = toolFailure(toolResult)) {
@@ -6934,6 +7016,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             continue;
         }
 
+        // Let the harness supply the presentation used for review, the final event and history.
+        if (!parsed.toolName && !parsed.plan &&
+            llmResult.finishReason != "length" && !cancelRequested()) {
+            const auto& candidate = parsed.answer ? *parsed.answer : response;
+            if (auto shown = checked("presentAnswer", [&] { return presentAnswer(candidate); }))
+                parsed.answer = std::move(*shown);
+        }
+
         // ---- Handle final answer ----
         if (parsed.answer.has_value()) {
             if (auto pushback = reviewOnce(parsed.answer.value(), llmResult.finishReason)) {
@@ -7035,7 +7125,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
-            appendToolResult(toolName, toolArgs, toolResult, std::nullopt, !key.empty());
+            appendToolResult(turnToolCalls_.back(), toolName, toolArgs, toolResult, std::nullopt, !key.empty());
 
             lastToolFailed = false;
             if (auto err = toolFailure(toolResult)) {
@@ -7159,7 +7249,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         continue;
                     }
                     const auto result = runNativeCall(tc, args[i]);
-                    appendToolResult(tc.name, args[i], result, tc.id);
+                    appendToolResult(turnToolCalls_.back(), tc.name, args[i], result, tc.id);
                     if (toolFailure(result) || !result.is_object() || !result.value("success", false) ||
                         result.value("bytes_written", 0) <= 0) {
                         ++errorCount;

@@ -346,6 +346,24 @@ Previously approved corrections stay in the shared memory file. `gaiacpp` applie
 
 #### Learning (off by default)
 
+Adaptive learning is opt-in and restricted to supported Qwen4, DeepSeek and explicitly approved cloud model IDs. Unknown models remain disabled even with the full feature tier. The [eligibility and authoring guide](/plans/gaiacpp-learning) describes the limits. The agent can propose, test, revise and remove small integer calculation programs through `edit_learned_tool`. Each change needs a separate review. Use `learned_tool` to inspect or execute an approved version with fresh inputs.
+
+Workflow learning requires an attended, non-private chat with skills and memory enabled. Fast mode and active project instructions disable it. Use a working folder with no project instructions for the example below.
+
+With `--learning` or `GAIA_LEARNING=1` the native sidecar can reuse evidence from previous chats in the same working folder. Two independent verified examples can earn a small workflow instruction and a read-only shortcut. For example, the next request to read two named files can gather both before the first model call. It reads the current files under ordinary permissions. A helper can learn which evidence to return, and repeated reads or missing passages can change what Gaia tries next within the same turn.
+
+An explicit request such as “Load the morning-brief skill to draft my notes.” can earn a shortcut in later chats. Gaia loads the current instructions, including approved corrections, through the ordinary skill loader. It can remind itself when it loads the same skill twice. The shortcut excludes project skills and skills that supply tools or declare permissions or required tools. A named file lookup can keep the same tool list and reuse the model’s prefix cache by running the search and the checked read in sequence.
+
+If a helper misses a source, the parent can ask for stronger evidence in the next assignment, including after a restart. For an explicit request like “Use two read-only helpers, one for west.txt and one for east.txt. Give the totals.”, a learned workflow can dispatch a single batch before the parent’s first inference. Each helper in that batch can read only its assigned file. The parent checks coverage and accounts for helper work. Helpers do not receive the parent’s memory database.
+
+Ask Gaia to inspect its learned instructions with `inspect_learning_prompt`. After inspection, `edit_learning_prompt` can propose a shorter instruction, a limited rewrite or a rollback. A card shows the current and proposed wording. An approved edit takes effect in a new session. Existing sessions keep their selected version unless it becomes invalid. Failed or repeatedly more expensive revisions roll back automatically. A direct correction such as `That answer was wrong.` can withdraw the revision used for the immediately preceding answer.
+
+A missing source can retire a previously useful strategy. After two new clean demonstrations of the same kind, Gaia can try a new version. Old chats keep their original version or fall back to the original prompt if it was retired. A verified handoff also clears an earlier request for extra helper evidence.
+
+The local memory journal holds workflow codes, versions and measurements. The original safety rules, permissions, model weights and authored prompt stay fixed. The [learning design](/plans/gaiacpp-learning) covers the cache, privacy controls and experiments using `--learning-mode observe|prompt|actions|full`.
+
+**Skill review**
+
 Started as the daemon's sidecar with `--learning` or `GAIA_LEARNING=1`, `gaiacpp` can suggest corrections of its own. After a chat has been quiet for a while it asks the chat's model one question about the last message you typed: does this change how a skill should work from now on? When it does, the correction is stored as a suggestion. Nothing a suggestion says reaches the model until you approve it.
 
 - **Ask for a correction during chat.** With learning on in a saved chat, load the skill and say which words to change and what to use instead. `remember_skill_lesson` stages one replacement for review. To rewrite an entire section, give the section heading and the complete new text. The tool omits `replaces` for a section rewrite. GAIA preserves the heading and refuses overlapping edits, extra headings and changes that would affect adjacent sections. Check the old and new text in `review_skill_suggestion` before approving. A new section can contain up to 2,000 characters including its heading. The original must fit in 16,000 bytes. All active edits together can add up to 120 estimated tokens to the authored skill. Snippet edits still allow 300 characters per side. The correction takes effect the next time the skill loads.

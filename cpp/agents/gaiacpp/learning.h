@@ -25,6 +25,22 @@
 
 namespace gaia {
 
+/// Recipes carry no user data. File searches always take new arguments from the current turn.
+struct Experience {
+    static std::string topic(const std::string& request);
+    static std::string preference(const std::string& request);
+    static std::string step(const std::string& name, const json& args);
+    static std::vector<std::string> recipe(const std::string& topic, const std::vector<std::string>& recent);
+    static bool addStep(std::vector<std::string>& steps, const std::string& step, int& redundant);
+    static bool requestsFileLookup(const std::string& request);
+    static bool canBundle(const std::vector<std::string>& steps);
+    static std::string guidance(const std::vector<std::string>& steps, bool duplicate, bool bundle);
+    static std::string format(const std::vector<std::string>& steps);
+    static std::string styleHint(const std::string& preference);
+    /// Compare against the faster direct trace. Never treat missing token metrics as savings.
+    static bool worthBundling(const std::vector<TurnExperience>& traces);
+};
+
 /// One finished chat turn waiting to be read for a skill correction.
 struct LearningItem {
     std::string sessionId;

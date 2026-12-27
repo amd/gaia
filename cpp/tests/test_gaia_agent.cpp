@@ -5128,6 +5128,21 @@ TEST(GaiaAgentTest, AStandaloneSuiteRerunCanConfirmAPassAfterAFailedFollowUpProb
                                   shellRunIn("/work/proj", "pytest && python probe.py", 0, ok)}));
 }
 
+#ifdef _WIN32
+TEST(GaiaAgentTest, LaunchRepositoryDoesNotOwnEveryTestRunOnItsDrive) {
+    Workdir launch;
+    fs::create_directory(launch.path / ".git");
+    CwdGuard cwd(launch.path);
+    const auto drive = launch.path.root_path().u8string();
+    const auto changed = drive + "unrelated-gaia-project\\change.cpp";
+    const auto elsewhere = drive + "other-gaia-project";
+    const auto gap = GaiaAgent::unsupportedTestClaim(
+        "All 4 tests pass.", {edit(changed), shellRunIn(elsewhere, "pytest", 0, "4 passed in 0.08s\n")});
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->reason, "the tests that passed ran in a different folder from the last change");
+}
+#endif
+
 TEST(GaiaAgentTest, ANarrowerPassingRunDoesNotHideAWiderRunThatFailed) {
     const std::string pytestOk = "....\n4 passed in 0.02s\n";
     const std::string pytestFail = "F...\n1 failed, 3 passed in 0.64s\n";
@@ -8101,8 +8116,8 @@ TEST(GaiaAgentTest, ProjectContextFollowsTheModelAndTheTrustedRepository) {
         SCOPED_TRACE(model);
         agent.setModel(model);
         agent.processQuery("Hello.");
-        EXPECT_EQ(agent.learningAllowed(), !present);
-        EXPECT_EQ(agent.tools().isEnabled("remember_skill_lesson"), !present);
+        EXPECT_FALSE(agent.learningAllowed());
+        EXPECT_FALSE(agent.tools().isEnabled("remember_skill_lesson"));
         const auto body = json::parse(mock.receivedBodies().back());
         const std::string prompt = body["messages"][0]["content"];
         for (const auto* text : {"==== PROJECT INSTRUCTIONS ====", "First custom instruction.",
@@ -10485,6 +10500,21 @@ TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
                                             false));
 }
 
+TEST(GaiaAgentTest, LocalPromptCostsDoNotDemandAWebSearchOrHideALiveQuestion) {
+    const std::vector<GaiaAgent::CallSeen> inspection = {{"inspect_learning_prompt", {}, "{}", true}};
+    const std::string request = "Check recent trace costs with inspect_learning_prompt. Revise the latest version.";
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(request, "A suggestion was declined.", inspection, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(request, "It used 10,624 tokens.", inspection));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(
+        "Inspect its recent costs with inspect_learning_prompt and review the latest version.",
+        "The edit is ready.", inspection, false));
+    for (const auto* other : {" What is the current price of gas?", " What does gold cost today?",
+                              " Check tomorrow's weather.", " What are the latest election results?"}) {
+        EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request + other, "It is 30.", inspection, true)) << other;
+    }
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("How much does a ticket cost today?", "It costs $30.", {}, true));
+}
+
 TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
     const std::vector<GaiaAgent::CallSeen> limited = {
         {"web_search", {{"query", "btc"}}, "{\"error\":\"rate-limited\"}", false}};
@@ -12654,6 +12684,7 @@ TEST(GaiaAgentTest, ForgetEverythingOffersOnlyTheUndoAvailableInThisChat) {
         o.skills = true;
         o.learning = true;
         auto cfg = cfgFor(mock);
+        cfg.modelId = "Qwen4-35B-A3B-GGUF";
         cfg.featureTier = "full";
         cfg.nativeToolCalls = NativeToolCalls::Always;
         GaiaAgent agent(cfg, o);
@@ -13403,6 +13434,9 @@ TEST(GaiaAgentTest, ASkillTheModelLoadsHasItsFilesReadWithoutAsking) {
     mock.pushResponse(answer("Ready."));
     GaiaAgent::Options o = optionsFor(w);
     o.skills = true;
+    // Keep the shell in this test's workspace, including on --gtest_repeat.
+    // The process-wide default can point into a previous, removed fixture.
+    o.shell = BashTools::newSession(w.path.u8string());
     GaiaAgent agent(cfgFor(mock), o);
     agent.processQuery("hello");
     std::vector<std::string> asked;
