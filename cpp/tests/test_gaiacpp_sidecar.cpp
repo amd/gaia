@@ -2793,6 +2793,82 @@ TEST_F(GaiacppSidecar, AServerRunsUntilItsOwnChatIsDeleted) {
     EXPECT_FALSE(testsupport::stillTicking(work_ / "one")) << "it outlived its chat";
 }
 
+// Only so many chats stay open in the agent; the rest still exist in the app.
+TEST_F(GaiacppSidecar, OpeningManyChatsEndsNoOtherChatsServer) {
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    const json folders = json::array({work_.string()});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const std::string chat : {"away", "back"}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", testsupport::startTicking(chat, posix)}}));
+        mock().pushResponse(answerReply("started"));
+        ASSERT_TRUE(runTurn(*this, port_, "run-" + chat, "chat-" + chat, folders, "allow"));
+    }
+    const auto open = [&](const std::string& chat) {
+        auto r = send("GET", "/v1/gaia/sessions/" + chat + "/grants", bearer());
+        return r && r->status == 200;
+    };
+    ASSERT_TRUE(open("chat-away") && open("chat-back"));
+    for (int i = 0; i < 256; ++i) {
+        const std::string n = std::to_string(i);
+        mock().pushResponse(answerReply("Hello."));
+        ASSERT_NO_FATAL_FAILURE(runTurn(*this, port_, "other-" + n, "other-" + n, folders, ""));
+    }
+    ASSERT_FALSE(open("chat-away") || open("chat-back")) << "the limit wasn't reached, so nothing is tested";
+    EXPECT_TRUE(testsupport::stillTicking(work_ / "away")) << "opening other chats ended it";
+    EXPECT_TRUE(testsupport::stillTicking(work_ / "back")) << "opening other chats ended it";
+
+    // Another folder attached rebuilds the chat's agent, and the shell is reset.
+    fs::create_directories(root_ / "extra");
+    mock().pushResponse(toolReply("reset_shell_session", json::object()));
+    mock().pushResponse(answerReply("Reset."));
+    runTurn(*this, port_, "return", "chat-back", json::array({work_.string(), (root_ / "extra").string()}), "");
+    EXPECT_TRUE(testsupport::stillTicking(work_ / "back")) << "going back to its chat ended it";
+
+    for (const std::string chat : {"away", "back"}) {
+        auto gone = send("DELETE", "/v1/gaia/sessions/chat-" + chat, bearer());
+        ASSERT_TRUE(gone);
+        EXPECT_EQ(gone->status, 200) << gone->body;
+        EXPECT_FALSE(testsupport::stillTicking(work_ / chat)) << "it outlived its chat";
+    }
+}
+
+TEST_F(GaiacppSidecar, AfterARestartTheModelIsToldOnceThatEarlierServersEnded) {
+    const std::string told = "ended with it, so don't say one is still running";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto call = [](const std::string& tool) {
+        return json::array({{{"role", "user"}, {"content", "start the server"}},
+                            {{"role", "assistant"}, {"content", nullptr},
+                             {"tool_calls", json::array({{{"id", "c1"}, {"type", "function"},
+                                                          {"function", {{"name", tool}, {"arguments", "{}"}}}}})}},
+                            {{"role", "tool"}, {"tool_call_id", "c1"}, {"content", "{}"}},
+                            {{"role", "assistant"}, {"content", "It is running."}}});
+    };
+    int n = 0;
+    // The question as the model got it, after `turns`.
+    const auto ask = [&](const std::string& chat, const json& turns) {
+        const std::string run = "ask-" + std::to_string(++n);
+        mock().pushResponse(answerReply("No."));
+        Turn t(port_, queryBody(run, "Is it still running?", {{"session_id", chat}, {"turns", turns}}));
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        expectSingleTerminal(t.events(), "final");
+        const auto requests = modelRequests();
+        return requests.empty() ? json() : requests.back().at("messages").back();
+    };
+    const json first = ask("chat-old", json::array({call("bash_execute")}));
+    ASSERT_NE(first.dump().find(told), std::string::npos) << first.dump();
+    const json again = ask("chat-old", json::array({call("bash_execute"), json::array({first})}));
+    EXPECT_EQ(again.dump().find(told), std::string::npos) << "told twice: " << again.dump();
+    const json other = ask("chat-reader", json::array({call("file_read")}));
+    EXPECT_EQ(other.dump().find(told), std::string::npos) << "no command ran: " << other.dump();
+
+    // A command in this process: its shell, and what it left running, is still there.
+    mock().pushResponse(toolReply("bash_execute", {{"command", "echo hello"}}));
+    mock().pushResponse(answerReply("Hello."));
+    runTurn(*this, port_, "live", "chat-live", json::array({work_.string()}), "");
+    const json live = ask("chat-live", json::array({call("bash_execute")}));
+    EXPECT_EQ(live.dump().find(told), std::string::npos) << "its shell never ended: " << live.dump();
+}
+
 TEST_F(GaiacppSidecar, AServerAOneShotRunStartedOutlivesTheRun) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const bool posix = !gaia::BashTools::detectShell().empty();

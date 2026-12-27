@@ -90,6 +90,7 @@ class BackgroundPrograms {
 public:
     ~BackgroundPrograms();
     BackgroundPrograms& operator=(BackgroundPrograms&&) = delete;  // and so no copy either
+    bool empty() const { return kept_.empty(); }
 
 #ifdef _WIN32
     /// Takes `job` when the ended `shell` left something running in it.
@@ -1429,6 +1430,7 @@ std::wstring reservedNulFile(const std::wstring& dir) {
 struct ShellSession::Impl {
     mutable std::mutex mutex;
     std::optional<BackgroundPrograms> background;  ///< see endBackgroundPrograms()
+    bool ran = false;                              ///< a command has run
     std::string startCwd;
     std::string cwd;
     std::string shell;
@@ -1756,6 +1758,7 @@ ProcessResult ShellSession::run(const std::string& command,
         ~Keeping() { t_background = before; }
     } keeping;
     t_background = impl_->background ? &*impl_->background : nullptr;
+    impl_->ran = true;
     result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
                               maxTailBytes, state, &baseline);
     // Each command starts a new shell. Compare its final environment with its
@@ -1903,6 +1906,16 @@ void ShellSession::reviewBackgroundPrograms() {
 #else
     impl_->background->look(lock);
 #endif
+}
+
+bool ShellSession::hasBackgroundPrograms() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->background && !impl_->background->empty();
+}
+
+bool ShellSession::endsBackgroundProgramsUnused() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->background && !impl_->ran;
 }
 
 #ifdef _WIN32
@@ -2304,7 +2317,8 @@ void BackgroundPrograms::keep(pid_t group) {
     for (int fd : hold) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
     long maxFd = ::sysconf(_SC_OPEN_MAX);
     if (maxFd < 0 || maxFd > 65536) maxFd = 65536;
-    // The watcher outlives this process, so the group ends even when this one is killed.
+    // The watcher outlives this process, so the group ends even when this one is killed. It allocates after
+    // fork(), which glibc and macOS (all we ship for) allow with other threads running.
     const pid_t watcher = ::fork();
     if (watcher == 0) {
         for (int sig : {SIGTERM, SIGINT, SIGHUP, SIGPIPE}) ::signal(sig, SIG_IGN);

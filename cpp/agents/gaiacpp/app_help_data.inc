@@ -3618,11 +3618,19 @@ constexpr SectionEntry kSections[] = {
          "  in that chat.\n"
          "- **So does anything a command leaves running in the background.** A server or\n"
          "  other program with no window keeps running after the answer, and ends when\n"
-         "  you delete the chat or GAIA closes. An app or terminal window you asked GAIA\n"
+         "  you delete the chat or GAIA closes. It also ends when GAIA's agent restarts,\n"
+         "  which happens after you change its features, developer mode or agent program,\n"
+         "  update it, repair its memory, or it crashes. GAIA then knows the program\n"
+         "  ended; ask it to start it again. Switching models, opening more chats or\n"
+         "  hiding the window ends nothing. An app or terminal window you asked GAIA\n"
          "  to open is yours and stays open. A server you start from the command line with\n"
          "  `gaia -p` isn't part of a chat, so it stays up after the run ends.\n"
-         "- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n"
-         "  stops the servers it left running, checking each process is still the one\n"
+         "- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 Dev servers \342\200\272 For developers: who owns a server, and what stops it",
+     "  stops the servers it left running, checking each process is still the one\n"
          "  it started.",
      "",
      ""},

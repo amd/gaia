@@ -923,11 +923,18 @@ private:
             }
             if (oldest == sessions_.end()) oldest = oldestWaiting;
             if (oldest == sessions_.end()) break;  // every chat is mid-turn
+            // The chat still exists, so the servers it started keep running.
+            const auto& shell = oldest->second->shell;
+            if (shell && shell->hasBackgroundPrograms()) keptShells_[oldest->first] = shell;
             evicted.push_back(std::move(oldest->second));
             sessions_.erase(oldest);
         }
         auto s = std::make_shared<Session>();
         s->id = id;
+        if (const auto kept = keptShells_.find(id); kept != keptShells_.end()) {
+            s->shell = std::move(kept->second);
+            keptShells_.erase(kept);
+        }
         sessions_[id] = s;
         return s;
     }
@@ -937,9 +944,16 @@ private:
     // Forget a chat the user deleted. Its agent and MCP servers stop with the last reference to it.
     Ended endSession(const std::string& id) {
         std::shared_ptr<Session> s;  // declared first: stopping MCP servers takes seconds, so not under the lock
+        std::shared_ptr<ShellSession> shell;
         std::lock_guard<std::mutex> lock(sessionsMu_);
         const auto it = sessions_.find(id);
-        if (it == sessions_.end()) return Ended::Unknown;
+        if (it == sessions_.end()) {
+            const auto kept = keptShells_.find(id);
+            if (kept == keptShells_.end()) return Ended::Unknown;
+            shell = std::move(kept->second);
+            keptShells_.erase(kept);
+            return Ended::Done;
+        }
         bool idle = false;
         // Kept claimed, so a turn that already looked this chat up can't start on it.
         if (!it->second->busy.compare_exchange_strong(idle, true)) return Ended::Busy;
@@ -3564,6 +3578,7 @@ private:
     httplib::Server server_;
     std::mutex sessionsMu_;
     std::map<std::string, std::shared_ptr<Session>> sessions_;
+    std::map<std::string, std::shared_ptr<ShellSession>> keptShells_;  // forgotten chats with programs running; under sessionsMu_
     std::string lemonadeKey_;
     std::mutex runsMu_;
     std::map<std::string, std::shared_ptr<Run>> runs_;

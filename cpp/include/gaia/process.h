@@ -297,6 +297,12 @@ public:
     /// starting. Until then they end with the session, but not if this process is killed.
     void reviewBackgroundPrograms();
 
+    /// Whether it may still hold a program left in the background.
+    bool hasBackgroundPrograms() const;
+
+    /// It ends its background programs and has run no command, so whatever an earlier shell left has ended.
+    bool endsBackgroundProgramsUnused() const;
+
     /// Process-wide default session, so a stateless tool callback can still
     /// participate in one continuous shell.
     static ShellSession& shared();

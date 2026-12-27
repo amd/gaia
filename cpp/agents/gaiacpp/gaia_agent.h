@@ -433,6 +433,8 @@ protected:
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    /// Whether the chat ran commands in a shell that has since ended, and the model wasn't told yet.
+    bool backgroundProgramsEnded() const;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
