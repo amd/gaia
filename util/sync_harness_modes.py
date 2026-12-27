@@ -30,9 +30,15 @@ CPP_LIMITS = REPO / "cpp" / "src" / "model_limits.inc"
 def auto_cases() -> str:
     """What automatic gives each model on each size of PC, for the Go and C++ tests."""
     ids = {m for row in hm.AUTO_ROWS for m in row.models} | set(hm.MODELS)
-    ids |= set(hm.TEXT_TWINS.values()) | {"some-unlisted-model"}
+    ids |= set(hm.TEXT_TWINS.values()) | {
+        "some-unlisted-model",
+        "claude-sonnet-5",
+        "fireworks.x",
+    }
     cases = []
-    for model, cloud in [(m, False) for m in sorted(ids)] + [("fireworks.x", True)]:
+    for model in sorted(ids):
+        # Only built-in providers belong here. User-added providers vary by PC.
+        cloud = model.startswith(("claude-", "fireworks.", "amd."))
         for ram in (None, 16, 24, 32, 64):
             s = hm.resolve(None, {}, ram_gb=ram, chat_model=model, cloud=cloud)
             s = s.for_model(model)
