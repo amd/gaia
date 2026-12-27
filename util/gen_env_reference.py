@@ -62,6 +62,14 @@ SOURCES = {
     "tui": {".go"},
 }
 
+# Ignore these literals only where they have a different meaning. A lookup
+# in another file (even one with the same basename) must still be inventoried.
+NON_SETTINGS = {
+    "src/gaia/ui/sidecar/profiles.py": {"GAIA_PROFILE"},  # __all__ export
+    "src/gaia/llm/npu_linux.py": {"GAIA_EOF"},  # shell here-document delimiter
+    "src/gaia/gaiacpp_client/agent.py": {"GAIA_SKILL_"},  # startswith prefix
+}
+
 # These names are composed at runtime. test_env_registry exercises each reader.
 DERIVED = {
     "GAIA_GAIA_SIDECAR_TIMEOUT",
@@ -109,12 +117,8 @@ def source_names(root: Path = ROOT) -> set[str]:
                 if not NAME.search(text):
                     continue
                 if path.suffix == ".py":
-                    found = python_names(text)
-                    if filename == "profiles.py":
-                        found.discard("GAIA_PROFILE")  # __all__ export
-                    if filename == "npu_linux.py":
-                        found.discard("GAIA_EOF")  # shell here-document delimiter
-                    names.update(found)
+                    relative = path.relative_to(root).as_posix()
+                    names.update(python_names(text) - NON_SETTINGS.get(relative, set()))
                 else:
                     assignment = GO_ASSIGNMENT if path.suffix == ".go" else JS_KEY
                     for pattern in (LITERAL, PROPERTY, assignment):
@@ -160,9 +164,11 @@ def render() -> str:
         "Set these variables in the environment that starts GAIA. Restart an already running",
         "app or daemon to pick up changes. Keep API keys and access tokens private.",
         "",
-        "For a setting that works in both [agent programs](/reference/harnesses), start",
-        "with the first table. For example, set `GAIA_AGENT_MAX_STEPS=50` to limit each",
-        "turn to 50 steps. In gaiacpp an explicit `--max-steps` takes precedence.",
+        "The [Python client](/reference/harnesses) runs `gaiacpp`. Settings marked",
+        "for Python agents apply only to the separate Python agent framework.",
+        "The first table lists settings both read. For example, set",
+        "`GAIA_AGENT_MAX_STEPS=50` to limit each turn to 50 steps. An explicit",
+        "`--max-steps` takes precedence.",
         "",
         "See the [CLI configuration guide](/reference/cli#configuration) for saved settings,",
         "the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and",

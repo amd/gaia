@@ -29,6 +29,12 @@ def test_every_public_setting_has_one_row_and_no_private_entries_leak():
     assert not any(is_internal_secret(name) for name in rows)
     assert "GAIA_GAIA_SIDECAR_TOKEN" in INTERNAL
     assert "GAIA_GUARDED_FOLDERS" in INTERNAL
+    assert {"GAIA_COPY_TEXT", "GAIA_NOTIFY_MS"} <= INTERNAL.keys()
+    assert "GAIA_SKILL_" not in rows and "GAIA_SKILL_" not in INTERNAL
+    assert "GAIA_SKILL_SUGGEST_TAU" in rows
+    tools = ("BROWSER", "DATA", "ENGINEERING", "MAIL", "MEDIA", "SKILL", "WORKSPACE")
+    for tool in tools:
+        assert f"GAIA_{tool}_PYTHON" in rows
     assert "GAIA_GATEWAY_BASE_URL" in rows
     assert "GAIA_MAX_INDEXED_FILES" in rows
     assert "GAIA_DB_PATH" not in rows  # A Python constant, never an environment lookup.
@@ -99,6 +105,7 @@ def test_finds_constants_direct_lookups_and_native_settings(tmp_path):
         "src/gaia/apps/webui/services/host.cjs": "if (process.env.GAIA_DESKTOP) launch()",
         "src/gaia/apps/webui/node_modules/module.cjs": "process.env.GAIA_VENDOR",
         "hub/agents/gaia/python/gaiapy/demo.py": "os.getenv('GAIA_AGENT_TEST')",
+        "hub/agents/gaia/npm/src/demo.ts": "process.env.GAIA_SIDECAR",
         "tui/internal/theme.go": 'const name = "GAIA_THEME"',
         "tui/internal/install.go": (
             'cmd.Env = append(os.Environ(), "GAIA_PIN="+tag, "GAIA_CLI_ONLY=1")'
@@ -119,6 +126,7 @@ def test_finds_constants_direct_lookups_and_native_settings(tmp_path):
         "GAIA_TWO",
         "GAIA_DESKTOP",
         "GAIA_AGENT_TEST",
+        "GAIA_SIDECAR",
         "GAIA_THEME",
         "GAIA_PIN",
         "GAIA_CLI_ONLY",
@@ -126,6 +134,24 @@ def test_finds_constants_direct_lookups_and_native_settings(tmp_path):
         "GAIA_USER_ZDOTDIR",
         "GAIA_NATIVE",
     }
+
+
+def test_non_settings_are_excluded_only_in_their_source_files(tmp_path):
+    examples = {
+        "src/gaia/ui/sidecar/profiles.py": '__all__ = ["GAIA_PROFILE"]',
+        "src/gaia/llm/npu_linux.py": 'delimiter = "GAIA_EOF"',
+        "src/gaia/gaiacpp_client/agent.py": 'key.startswith("GAIA_SKILL_")',
+    }
+    for path, content in examples.items():
+        source = tmp_path / path
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(content, encoding="utf-8")
+    assert gen.source_names(tmp_path) == set()
+    lookups = {"profiles.py": "GAIA_PROFILE", "npu_linux.py": "GAIA_EOF"}
+    for filename, name in lookups.items():
+        source = tmp_path / "src/gaia" / filename
+        source.write_text(f'os.getenv("{name}")', encoding="utf-8")
+    assert gen.source_names(tmp_path) == set(lookups.values())
 
 
 def test_reports_new_and_stale_names_together(monkeypatch):

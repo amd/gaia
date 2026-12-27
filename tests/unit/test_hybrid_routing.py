@@ -6,6 +6,7 @@ import itertools
 import json
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -14,6 +15,7 @@ from gaia.llm import hybrid
 from gaia.llm.hybrid import (
     CHEAP_KINDS,
     CLASSIFIER_SYSTEM_PROMPT,
+    DEFAULT_CHEAP_MODEL,
     DEFAULT_POLICY,
     KINDS,
     MAX_REQUEST_CHARS,
@@ -27,6 +29,7 @@ from gaia.llm.hybrid import (
     prepare_request,
     runs_cheap,
 )
+from gaia.llm.lemonade_client import LemonadeClient
 from gaia.llm.surface_hints import surface_wording
 
 CHEAP = "amd.Cheap"
@@ -281,6 +284,59 @@ def test_classifier_call_shape():
     assert user["role"] == "user"
     assert user["content"] == "REQUEST:\n<<<\nSummarise this note.\n>>>"
     assert route.model == CHEAP and route.classified and not route.sticky
+
+
+@pytest.mark.allow_network  # the fake server is on loopback
+@pytest.mark.parametrize(
+    "model, switch, limit",
+    [
+        ("Qwen4-35B-A3B-GGUF", {"enable_thinking": False}, 200),
+        ("Qwen3.5-2B-GGUF", {"enable_thinking": False}, 200),
+        ("gpt-oss-20b-GGUF", {"reasoning_effort": "low"}, 272),
+        ("Muse-Glimmer-30B-GGUF", {"reasoning_strength": "low"}, 560),
+        (DEFAULT_CHEAP_MODEL, {"enable_thinking": False}, 200),
+        ("my-own-model", None, 200),
+        (CHEAP, None, 200),
+    ],
+)
+def test_the_label_request_asks_for_the_least_thinking(
+    model, switch, limit, monkeypatch
+):
+    sent = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            sent.append(
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            message = {"role": "assistant", "content": _label()}
+            choice = {"index": 0, "finish_reason": "stop", "message": message}
+            out = json.dumps({"id": "1", "choices": [choice]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(LemonadeClient, "_ensure_model_loaded", lambda *a, **k: None)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        route = HybridRouter(
+            HybridSettings(
+                cheap_model=model, strong_model=STRONG, classifier_model=model
+            )
+        ).decide(
+            "Write a haiku.", base_url=f"http://127.0.0.1:{server.server_port}/api/v1"
+        )
+        server.shutdown()
+
+    assert route.model == model and route.classified
+    (body,) = sent
+    assert body.get("chat_template_kwargs") == switch
+    assert limit in (body.get("max_tokens"), body.get("max_completion_tokens"))
 
 
 def test_classifier_prompt_keeps_the_validated_wording():
@@ -821,6 +877,19 @@ def test_p_hybrid_records_the_route_and_runs_on_its_model(print_mode_doubles, ca
     assert "hybrid runs this turn on amd.Claude-Strong" in err
 
 
+def test_p_quiet_hybrid_keeps_the_route_in_its_result(print_mode_doubles, capsys):
+    print_mode, turns, _ = print_mode_doubles
+    assert (
+        print_mode.run("Audit", model="hybrid", output_format="stream-json", quiet=True)
+        == 0
+    )
+    out, err = capsys.readouterr()
+    assert json.loads(out)["route"]["model"] == STRONG
+    assert turns[0][1]["stream_steps"] is True
+    assert turns[0][1]["quiet"] is True
+    assert err == ""
+
+
 def test_p_hybrid_from_default_model(print_mode_doubles, monkeypatch, capsys):
     print_mode, turns, _ = print_mode_doubles
     monkeypatch.setattr(print_mode, "_resolve_model", lambda m: m or "hybrid")
@@ -846,8 +915,11 @@ def test_p_hybrid_attempts_share_one_decision(
     scratch.mkdir()
     seen = {}
 
-    def fake_attempts(text, count, flags):
+    monkeypatch.setattr(print_mode, "read_piped_input", lambda: b"failure log")
+
+    def fake_attempts(text, count, flags, *, piped):
         seen["flags"] = flags
+        seen["piped"] = piped
         return text, [{"is_error": False, "status": "success"}] * count, scratch
 
     monkeypatch.setattr(attempts, "run_attempts", fake_attempts)
@@ -856,6 +928,8 @@ def test_p_hybrid_attempts_share_one_decision(
     assert len(router.calls) == 1
     # Every attempt and the combining turn run on the one chosen model.
     assert seen["flags"][:2] == ["--model", STRONG]
+    assert seen["piped"] == b"failure log"
+    assert [kw["piped"] for _, kw in turns] == [b"failure log"]
     assert [kw["model"] for _, kw in turns] == [STRONG]
 
 
@@ -1083,6 +1157,20 @@ def test_json_mode_rejected_retries_once_in_plain_text(error):
     assert "response_format" not in second
     assert second["messages"] == first["messages"]
     assert "tools" not in second
+
+
+def test_plain_text_retry_keeps_the_model_specific_reasoning_budget():
+    client = _JsonModeRejected(_label(), _http_error(400))
+    settings = HybridSettings(classifier_model="Muse-Glimmer-30B-GGUF")
+    router = HybridRouter(settings, client_factory=lambda model, base_url: client)
+    route = router.decide("Summarise this note.")
+    assert route.classified and route.classifier_format == "plain"
+    first, second = client.calls
+    assert first["response_format"] == {"type": "json_object"}
+    assert "response_format" not in second
+    for call in client.calls:
+        assert call["chat_template_kwargs"] == {"reasoning_strength": "low"}
+        assert call["max_tokens"] == 560
 
 
 def test_the_working_format_is_remembered_for_the_process():
@@ -1339,16 +1427,40 @@ def test_every_agent_ui_build_names_its_agent():
 
     from gaia.ui import _chat_helpers, warmup
 
-    for module in (_chat_helpers, warmup):
-        source = inspect.getsource(module)
-        calls = [
-            m.start()
-            for m in re.finditer(r"\*\*(?:chat\.)?_build_create_kwargs\(", source)
-        ]
-        assert calls, module.__name__
-        for start in calls:
-            call = source[start : source.index(")", start)]
-            assert "agent_type=" in call, f"{module.__name__}: {call}"
+    source = inspect.getsource(_chat_helpers)
+    calls = [m.start() for m in re.finditer(r"\*\*_build_create_kwargs\(", source)]
+    assert calls
+    for start in calls:
+        call = source[start : source.index(")", start)]
+        assert "agent_type=" in call, call
+    # Warm-up now loads a model directly. It must never build another agent.
+    assert "_build_create_kwargs(" not in inspect.getsource(warmup)
+
+
+def test_native_warmup_resolves_hybrid_to_the_cheap_model(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from gaia.llm import lemonade_client
+    from gaia.ui import _chat_helpers, warmup
+
+    config = GaiaConfig(
+        hybrid_cheap_model="amd.Cheap", hybrid_strong_model="amd.Strong"
+    )
+    monkeypatch.setattr(GaiaConfig, "load", lambda: config)
+    registry = MagicMock()
+    monkeypatch.setattr(_chat_helpers, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(_chat_helpers, "_eval_provider_kwargs", lambda: {})
+    monkeypatch.setattr(_chat_helpers, "_ui_cloud_provider", lambda _model: False)
+    monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
+    monkeypatch.setattr(warmup, "new_chat_model", lambda db, reg: ("hybrid", None))
+    client = MagicMock()
+    client.get_model_info.return_value = {"downloaded": False}
+    monkeypatch.setattr(lemonade_client, "LemonadeClient", lambda **kw: client)
+
+    assert warmup._warm_new_chat_prefix(None) is None
+    registry.get.assert_called_once_with("gaia")
+    client.get_model_info.assert_called_once_with("amd.Cheap")
+    client.load_model.assert_not_called()
 
 
 # --- the apps' wording names no command; the CLI's does ------------------------

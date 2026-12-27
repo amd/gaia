@@ -505,6 +505,8 @@ REAL_SECRETS = [
     (_fake("postgresql://app:", "HUNTERPASS@db/app"), "HUNTERPASS"),
     (_fake("mysql://root:", "$ecretP4ss@db/app"), "$ecretP4ss"),
     (_fake("mysql://root:", "${mixed_Case9}@db/app"), "mixed_Case9"),
+    (_fake("postgresql://alice:", "hunter@2@db/app"), "hunter@2"),
+    (_fake("https://alice@corp.com:", "s3cr3tPw9@host/x"), "s3cr3tPw9"),
     (
         "https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sp=r"
         + _fake("&sig=", "Xk2bLq9vPz4Rt7Yw1Mn5Cd8Ef3Gh6Jk0%2BaBcD%2FeFgH%3D%3D"),

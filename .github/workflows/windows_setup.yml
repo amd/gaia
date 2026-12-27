@@ -454,6 +454,33 @@ jobs:
           $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & $nsisPath /VERSION
 
+      # Exercise the developer package with the same frozen CLI, without
+      # adding a second installer to release artifacts.
+      - name: Fetch the engine built for the frozen core check
+        if: github.event_name == 'pull_request' && inputs.core_artifact == ''
+        uses: actions/download-artifact@v8
+        id: download_dev_engine
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: ${{ inputs.artifact_prefix }}winsetup-engine-check-win32-x64
+          path: shareable-engine
+
+      - name: Download the developer engine (second try)
+        if: github.event_name == 'pull_request' && inputs.core_artifact == '' && steps.download_dev_engine.outcome == 'failure'
+        uses: actions/download-artifact@v8
+        timeout-minutes: 2
+        with:
+          name: ${{ inputs.artifact_prefix }}winsetup-engine-check-win32-x64
+          path: shareable-engine
+
+      - name: Install, upgrade and uninstall the shareable terminal
+        if: github.event_name == 'pull_request' && inputs.core_artifact == ''
+        shell: pwsh
+        run: |
+          ./installer/nsis/test-runtime.ps1
+          ./installer/nsis/smoke-test.ps1 -PayloadDir stage/win-x64 -NativeBinary shareable-engine/gaiacpp.exe
+
       - name: Build the setup
         run: |
           set -euo pipefail

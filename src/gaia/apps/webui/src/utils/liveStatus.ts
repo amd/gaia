@@ -148,6 +148,7 @@ function doneTitle(message: MessageRef): MessageRef {
 const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Thinking...': 'msg.thinking',
     'Reading your request': 'live.readingRequest',
+    'Reading the prompt on the NPU': 'live.readingPromptNpu',
     'Going over what it found': 'live.readingResults',
     'Reading the tool results': 'live.readingResults',
     'Thinking it through': 'live.reasoning',
@@ -156,6 +157,8 @@ const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Reconnecting to the model server…': 'live.reconnectingServer',
     'Waiting for GAIA to start this answer…': 'live.waitingStart',
     'The model server stopped. GAIA is restarting it…': 'live.serverRestarting',
+    'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.':
+        'live.modelReloading',
     'Starting the model server…': 'live.serverStarting',
 };
 
@@ -168,7 +171,9 @@ const SKILL_RELOAD_REASONS = new Map<string, Parameters<Translate>[0]>([
 
 /** Why a chat has no context measurement, in the chosen language; an unknown reason stays as sent. */
 export function localizeContextReason(t: Translate, reason: string): string {
-    return reason === "Not available yet: gaiacpp doesn't report what fills its context."
+    // Older sidecars described this per-turn result as a limitation of the whole agent.
+    return reason === 'No context usage measurement was available for this turn.'
+        || reason === "Not available yet: gaiacpp doesn't report what fills its context."
         ? t('ctx.nativeUnavailable')
         : reason;
 }

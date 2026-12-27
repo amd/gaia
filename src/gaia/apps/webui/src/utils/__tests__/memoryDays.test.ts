@@ -35,6 +35,11 @@ describe('relativeDay', () => {
         expect(relativeDay('2026-10-15T23:30:00-06:00', tEn)).toEqual({ ref: 'mem.day.yesterday' });
     });
 
+    it('shows the time on a same-day row, so a newest-first list reads as one', () => {
+        at('America/Edmonton', '2026-10-16T19:30:00-06:00');
+        expect(relativeDay('2026-10-16T14:14:00-06:00', tEn)).toEqual({ ref: 'mem.day.todayAt', params: { time: expect.stringMatching(/^2:14.PM$/) } });
+    });
+
     it.each([
         ['23-hour', '2026-03-09T00:10:00-06:00', '2026-03-08T00:05:00-07:00'],
         ['25-hour', '2026-11-02T00:10:00-07:00', '2026-11-01T00:05:00-06:00'],

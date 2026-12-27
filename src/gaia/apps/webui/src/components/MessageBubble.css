@@ -153,11 +153,6 @@
 }
 
 .msg-delete:hover { color: var(--danger); }
-.msg-delete.confirm {
-    color: var(--danger);
-    background: var(--danger-dim);
-    opacity: 1;
-}
 
 /* A sent message opened for editing takes the column's width.
    :has() sits on the bubble itself: on an ancestor it restyles every bubble on each keystroke anywhere. */
@@ -903,7 +898,7 @@
     white-space: normal;
 }
 
-/* Inference stats footer — visible only on hover */
+/* A failed reply keeps its outcome visible even before hover. */
 .msg-stats {
     display: flex;
     flex-wrap: wrap;
@@ -920,6 +915,7 @@
     user-select: none;
 }
 .msg:hover .msg-stats,
+.msg-error .msg-stats,
 .msg-stats:focus-within {
     opacity: 1;
     pointer-events: auto;

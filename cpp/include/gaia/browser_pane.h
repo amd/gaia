@@ -150,7 +150,7 @@ public:
     /// Why a click or typing can't work until the user opens the GAIA window, or "" when it can.
     std::string windowRefusal() const;
 
-    /// Fast, non-throwing summary of the active open tab ("<title> (<url>)", or a blank-tab note), or "" if none.
+    /// Fast summary for the next turn. A tab the chat may not read shows at most its site.
     std::string activeTabSummary() const noexcept;
 
     /// Enforce the chat's internet-off policy for a normalized URL.
@@ -177,8 +177,17 @@ private:
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
     };
 
+    json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
+                      int pollIntervalMs, std::string& lastUrl);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
+    /// Send one step to the page. Throws only when the page was sent nothing.
+    json postStep(const std::string& op, const json& body) const;
+    json postAct(const json& action, const json& target, const std::vector<std::string>& origins) const;
+    /// The page after a step it already got. Never throws: a failure would make the model repeat the step.
+    json readAfterStep(const json& reply, const std::string& did);
     std::string requireSessionId() const;
+    /// What to show instead of the tab's title and address, or "" if this chat may read them.
+    std::string unapprovedTab(const json& tab, const json& listing) const;
     json takeSnapshot(const std::string& cursorLabel = "");
     std::string formatSnapshot(const json& merged) const;
     std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;

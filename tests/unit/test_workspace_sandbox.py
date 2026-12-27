@@ -463,6 +463,20 @@ def test_a_cache_tag_the_command_writes_hides_nothing(repo, set_aside_home):
     assert where.startswith(str(set_aside_home))
 
 
+def test_the_mcp_server_list_is_read_only_and_a_new_one_is_set_aside(
+    fence_ok, repo, set_aside_home
+):
+    (repo / "mcp_servers.json").write_text("{}")
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    argv = ws.command_argv("make", str(repo), [str(repo)], guard=guard)
+    assert os.path.join(real, "mcp_servers.json") in _protected(argv)
+    (repo / "sub" / "mcp_servers.json").write_text("{}")
+    (repo / "sub" / "app.json").write_text("{}")
+    set_aside, _ = guard.settle()
+    assert set_aside == [os.path.join(real, "sub", "mcp_servers.json")]
+
+
 def test_nothing_new_settles_quietly(repo, set_aside_home):
     guard = ws.WorkspaceGuard((os.path.realpath(repo),))
     (repo / "plain.txt").write_text("x")

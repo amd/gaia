@@ -11,7 +11,7 @@ export type SettingsGroupId =
     | 'general' | 'models' | 'abilities' | 'connectors' | 'memory' | 'notifications' | 'safety' | 'advanced';
 
 /** What a row needs before its setting exists on this PC. */
-export type RowNeed = 'devices' | 'gpuMemory' | 'fullAgent';
+export type RowNeed = 'devices' | 'gpuMemory';
 
 export interface SettingsLink {
     label: MessageKey;
@@ -67,7 +67,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
                     { label: 'settings.models.manage', section: 'model', target: pick('manage-models'), provider: 'local' },
                     { label: 'gpu.settingsTitle', hint: 'settings.group.gpuHint', section: 'model', target: '#settings-gpu-title', provider: 'local', needs: 'gpuMemory' },
                     { label: 'settings.advanced.serverTitle', hint: 'settings.advanced.serverHint', section: 'advanced', target: pick('model-server') },
-                    { label: 'settings.memory.embedder.label', hint: 'settings.group.embedderHint', section: 'memory', target: '#embedder-device', needs: 'fullAgent' },
+                    { label: 'settings.memory.embedder.label', hint: 'settings.group.embedderHint', section: 'memory', target: '#embedder-device' },
                 ],
             },
             {
@@ -94,7 +94,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
                 links: [
                     { label: 'settings.section.skills', hint: 'settings.group.skillsHint', section: 'skills' },
                     { label: 'settings.section.automations', hint: 'settings.group.automationsHint', section: 'automations' },
-                    { label: 'settings.memory.summarize', hint: 'settings.group.summarizeHint', section: 'memory', target: '#chat-summary-title', needs: 'fullAgent' },
+                    { label: 'settings.memory.summarize', hint: 'settings.group.summarizeHint', section: 'memory', target: '#chat-summary-title' },
                     { label: 'settings.section.browser', hint: 'settings.group.browserHint', section: 'browser' },
                     { label: 'settings.section.agent', hint: 'settings.group.agentHint', section: 'agent' },
                 ],

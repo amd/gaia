@@ -175,6 +175,7 @@ def _api(
 #: Indexing a large PDF takes minutes; a shorter wait made the driver retry,
 #: and every retry re-embedded the document from scratch.
 INDEX_DOCUMENT_TIMEOUT_S = 900
+INDEX_DOCUMENT_POLL_S = 1.0
 
 
 #: Longest card text a transcript carries; a full 100-item list fits.
@@ -586,7 +587,8 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         offered) and expires_in_s. Also current_step, elapsed_s and outcome
         ("completed", "cancelled", "error", "disconnected") once idle.
 
-        A turn started in the browser is attached to and reported too.
+        A turn started in the browser is attached to and reported too. An
+        unknown session_id is an error.
         """
         return turns.status(session_id)
 
@@ -752,6 +754,30 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             timeout=INDEX_DOCUMENT_TIMEOUT_S,
             json={"filepath": filepath},
         )
+        # The server answers early for a file that takes a while; callers ask
+        # about it next, so wait for the outcome.
+        deadline = time.monotonic() + INDEX_DOCUMENT_TIMEOUT_S
+        while result.get("indexing_status") in ("pending", "indexing"):
+            if time.monotonic() > deadline:
+                result["error"] = (
+                    f"{filepath} was still being read after "
+                    f"{INDEX_DOCUMENT_TIMEOUT_S} s. It carries on in the "
+                    "background; list_documents shows when it is complete."
+                )
+                break
+            time.sleep(INDEX_DOCUMENT_POLL_S)
+            listed = _api(backend_url, "get", "/documents")
+            if listed.get("status") == "error":
+                return listed
+            row = next(
+                (d for d in listed["documents"] if d["id"] == result["id"]), None
+            )
+            if row is None:
+                return {
+                    "status": "error",
+                    "detail": f"{filepath} was removed while it was being read.",
+                }
+            result = row
         # If a session was specified, link the newly-indexed document to it so
         # the agent sees it as a session document (not just a library document).
         # Use POST /sessions/{id}/documents (attach_document endpoint) which

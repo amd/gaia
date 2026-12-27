@@ -656,7 +656,17 @@ def test_a_relayed_flagship_media_result_still_draws_the_inline_card(gaia_dir):
 # ── The chat stream: the card is streamed, persisted and reloaded ────────────
 
 
-def test_relayed_turn_streams_and_persists_the_audio_card(gaia_dir, monkeypatch):
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        ("generate_music", {"prompt": "rain"}),
+        ("text_to_speech", {"text": "Hello."}),
+        ("dictate_document", {"file_path": "report.txt"}),
+    ],
+)
+def test_relayed_turn_streams_and_persists_the_audio_card(
+    gaia_dir, monkeypatch, tool, arguments
+):
     import gaia.ui._chat_helpers as chat_helpers_module
     import gaia.ui.sidecar.daemon_client as daemon_client_module
     import gaia.ui.sidecar.relay as relay_module
@@ -670,14 +680,12 @@ def test_relayed_turn_streams_and_persists_the_audio_card(gaia_dir, monkeypatch)
     _wav(outside)
 
     def _fake_relay_query(handler, proxy, **kw):
-        handler._emit({"type": "tool_start", "tool": "generate_music"})
-        handler._emit(
-            {"type": "tool_args", "tool": "generate_music", "args": {"prompt": "rain"}}
-        )
+        handler._emit({"type": "tool_start", "tool": tool})
+        handler._emit({"type": "tool_args", "tool": tool, "args": arguments})
         handler._emit(
             {
                 "type": "tool_result",
-                "tool": "generate_music",
+                "tool": tool,
                 "summary": "saved",
                 "success": True,
                 "data": {"audio_path": str(wav)},
@@ -707,7 +715,7 @@ def test_relayed_turn_streams_and_persists_the_audio_card(gaia_dir, monkeypatch)
         api_version = "2.12"
 
         def proxy(self):
-            return SimpleNamespace(init=lambda: (200, {}))
+            return SimpleNamespace(init=lambda: (200, {}), capabilities=lambda: {})
 
     async def _noop(**kwargs):
         return None
@@ -742,7 +750,8 @@ def test_relayed_turn_streams_and_persists_the_audio_card(gaia_dir, monkeypatch)
     results = [e for e in streamed if e.get("type") == "tool_result"]
     assert [r.get("render") for r in results] == ["audio", None]
     assert results[0]["data"]["src"] == "/api/media/audio/music_4.wav"
-    assert results[0]["data"]["caption"] == "rain"
+    # A music prompt is a caption. Narrated text and document paths are private.
+    assert results[0]["data"].get("caption") == arguments.get("prompt")
     assert results[0]["data"]["duration_seconds"] == 3.0
 
     persisted = [m for m in db.get_messages(session["id"]) if m["role"] == "assistant"][

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 import requests
-from gaiapy import stdio
+from gaia_reference import stdio
 
 from gaia.agents.base import model_switch  # noqa: E402
 from gaia.daemon.instance import DaemonInstance

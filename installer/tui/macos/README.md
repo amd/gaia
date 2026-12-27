@@ -7,7 +7,7 @@ Builds `gaia-<version>-darwin-<arch>.pkg`, which installs these command-line too
 | `/usr/local/bin/gaia-cli` | 0755 |
 | `/usr/local/bin/gaia-agent` | 0755 |
 | `/usr/local/bin/gaia-agent.install.json` | 0644 |
-| `/usr/local/bin/gaiacpp` (Apple silicon package only) | 0755 |
+| `/usr/local/bin/gaiacpp` | 0755 |
 | `/usr/local/share/doc/gaia-cli/LICENSE.md` | 0644 |
 
 Nothing else is written, and the package is constrained to the system volume —
@@ -65,13 +65,14 @@ installer/tui/macos/build-pkg.sh \
 All four arguments are required.
 
 - `--arch` is `arm64` or `x64`.
-- `--payload` is a directory that already contains two executables named
-  `gaia-cli` and `gaia-agent` (no extension), `core/` (the frozen `gaia` and its
+- `--payload` is a directory that already contains three executables named
+  `gaia-cli`, `gaia-agent` and `gaiacpp` (no extension), `core/` (the frozen `gaia` and its
   `_internal` folder) and `LICENSE.md`. The script copies them; it does not build
   them. The `gaia-agent.install.json` that `fetch_gaiapy.py` writes beside
   `gaia-agent` is installed next to it, and a record that does not match
-  `gaia-agent` stops the build: GAIA's daemon would refuse that agent. A `gaiacpp` there, the native agent `gaia-cli` runs in place of
-  `gaia-agent`, is packaged too; only Apple silicon has one. The core is its own component, installed to `/usr/local/lib/gaia` and
+  `gaia-agent` stops the build. The Intel package requires the x86_64 native
+  executable. The Apple silicon package requires the arm64 executable.
+  The core is its own component, installed to `/usr/local/lib/gaia` and
   linked as `/usr/local/bin/gaia`. A missing `LICENSE.md` is a hard error — every
   package GAIA ships carries the licence. `--without-core` leaves the core out, as
   packages before it shipped one did; CI uses it only to rebuild such a release's
@@ -79,14 +80,9 @@ All four arguments are required.
 - `--out` is created if it does not exist. The result is
   `<out>/gaia-<version>-darwin-<arch>.pkg`.
 
-Requires macOS with the Xcode command line tools (`xcode-select --install`) for
-`pkgbuild` and `productbuild`. Two build-host floors apply, both above the
-macOS 11 floor the *installed* package enforces:
-
-- `pkgbuild --min-os-version 11.0` makes the component package unreadable to a
-  `productbuild` older than 11, so the build host must be macOS 11+.
-- Signing additionally needs macOS 12+, where `plutil` gained JSON parsing and
-  the `raw` extract format used to read the notarization status.
+Building and installing the package require macOS 12 or later. The Go 1.26
+terminal and both native agent builds target macOS 12. The build uses Xcode
+command line tools for package creation and `plutil` for notarization status.
 
 ## Signing and notarization
 
@@ -157,9 +153,9 @@ other than `Accepted`.
 | --- | --- |
 | `build-pkg.sh` | Entry point; the only thing CI calls |
 | `distribution.xml` | `productbuild --distribution` template; `@VERSION@`, `@HOST_ARCHITECTURES@`, `@PKG_IDENTIFIER@`, `@DOCS_IDENTIFIER@`, `@COMPONENT_PKG@` and `@DOCS_COMPONENT_PKG@` are substituted at build time |
-| `scripts/postinstall` | Runs with the binaries component. Verifies the binaries landed and are executable (`gaiacpp` when the package carries it), then prints their paths. A non-zero exit here is surfaced by Installer.app |
+| `scripts/postinstall` | Runs with the binaries component. Verifies the binaries landed and are executable (including `gaiacpp`), then prints their paths. A non-zero exit here is surfaced by Installer.app |
 
-Minimum OS: macOS 11.
+Both architectures require macOS 12 or later.
 
 ## Architecture gating
 

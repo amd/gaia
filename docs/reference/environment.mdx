@@ -8,19 +8,21 @@ description: Choose the GAIA settings to export for your agent, terminal or desk
 Set these variables in the environment that starts GAIA. Restart an already running
 app or daemon to pick up changes. Keep API keys and access tokens private.
 
-For a setting that works in both [agent programs](/reference/harnesses), start
-with the first table. For example, set `GAIA_AGENT_MAX_STEPS=50` to limit each
-turn to 50 steps. In gaiacpp an explicit `--max-steps` takes precedence.
+The [Python client](/reference/harnesses) runs `gaiacpp`. Settings marked
+for Python agents apply only to the separate Python agent framework.
+The first table lists settings both read. For example, set
+`GAIA_AGENT_MAX_STEPS=50` to limit each turn to 50 steps. An explicit
+`--max-steps` takes precedence.
 
 See the [CLI configuration guide](/reference/cli#configuration) for saved settings,
 the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and
 [security settings](/sdk/security#settings-that-loosen-a-guard) before widening access.
 
-## Settings shared by both harnesses
+## Settings shared by Python and gaiacpp
 
 | Variable | What it does |
 | --- | --- |
-| `GAIA_AGENT_MAX_STEPS` | Limit the number of steps in one turn. Use a positive integer for both harnesses. |
+| `GAIA_AGENT_MAX_STEPS` | Limit the number of steps in one turn. Use a positive integer. |
 | `GAIA_CTX_SIZE` | Pin the context window of a local model to a positive number of tokens. Overrides the size saved in Settings. |
 | `LEMONADE_BASE_URL` | Connect to a specific Lemonade server. Include the API path, typically `/api/v1`. Leave unset for automatic discovery. |
 
@@ -29,7 +31,7 @@ the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and
 | Variable | What it does |
 | --- | --- |
 | `FIREWORKS_API_KEY` | API key for Fireworks AI. |
-| `GAIA_API_KEY` | API key for a custom endpoint in the C++ agent. |
+| `GAIA_API_KEY` | Authenticate callers of `gaia api`. The C++ agent also reads this key for custom model endpoints. |
 | `GAIA_BASE_URL` | Select an OpenAI-compatible endpoint in gaiacpp. Takes precedence over Lemonade discovery. |
 | `GAIA_CONTEXT_SIZE` | Set the C++ context window in tokens, including for hosted models. Takes precedence over `GAIA_CTX_SIZE`. |
 | `GAIA_FEATURE_TIER` | Set `full` or `compact`. Unset to follow the model. Only gaiacpp also accepts `auto`. |
@@ -64,7 +66,7 @@ the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and
 | `GAIA_CONFIG_FILE` | Override the path to GAIA’s `config.json`. |
 | `GAIA_DAEMON_HOME` | Folder for the background service’s own state. |
 | `GAIA_DOCUMENT_ROOTS` | Add allowed document folders alongside the user’s home folder. |
-| `GAIA_HISTORY_FILE` | Pin a session history file for the terminal UI or gaiapy over stdio. |
+| `GAIA_HISTORY_FILE` | Choose the SQLite conversation file for a `gaiacpp --stdio` session when `--history-file` is absent. |
 | `GAIA_HOME` | Move GAIA’s state, including skills, sessions and memory, from `~/.gaia`. |
 | `GAIA_INDEX_TIMEOUT` | Seconds the Agent UI waits for document indexing. |
 | `GAIA_MAX_INDEXED_FILES` | The Agent UI records this file count at startup. Its RAG index enforces a separate limit. |
@@ -72,7 +74,7 @@ the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and
 | `GAIA_MEMORY_DISABLED` | Use `1` to disable agent memory. |
 | `GAIA_NO_DOTENV` | Set in the process environment to prevent Python from loading `.env` files. |
 | `GAIA_POLICY_FILE` | Path to the network policy file that controls Local only. |
-| `GAIA_PROJECT_ROOT` | Override the workspace root for the Python project map. |
+| `GAIA_PROJECT_ROOT` | Choose the project folder for trusted instructions, skills and the Python project map. |
 | `GAIA_VAULT_FILE` | Path to the encrypted credential vault. |
 | `GAIA_WORKING_DIR` | Starting folder for a new Agent UI chat. |
 
@@ -92,12 +94,12 @@ the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and
 | `GAIA_EVICT_KEEP` | How many recent steps to protect when evicting tool results. |
 | `GAIA_EVICT_MIN_BATCH` | Minimum number of reclaimable tokens before evicting a batch of tool results. |
 | `GAIA_EVICT_THRESHOLD` | Prompt size in tokens that triggers tool-result eviction. |
-| `GAIA_FAST` | Select the Python agent’s fast conversational path without tool groups. |
+| `GAIA_FAST` | Use `1` for a short conversational prompt. In gaiacpp, fast mode can still run shell commands. |
 | `GAIA_FINAL_CHECK` | Use `0` to skip the final answer check in a gaiacpp `-p` run. |
 | `GAIA_HISTORY_COMPACTION` | Use `on` to summarize old turns or `off` to drop them when making room in the chat. |
 | `GAIA_MAX_HELPERS` | Maximum number of helper agents available to gaiacpp’s `delegate_task`. |
 | `GAIA_PROJECT_CONTEXT` | Choose `auto`, `full` or `off` for including repository instructions and skills. |
-| `GAIA_PROJECT_MAP_AUTO_INDEX` | Control whether Python indexes the codebase at the start of a task. |
+| `GAIA_PROJECT_MAP_AUTO_INDEX` | Use `1` to start indexing code on the first turn in a trusted repository. |
 | `GAIA_TIME_LIMIT` | Overall gaiacpp task limit in seconds. Zero removes the limit. |
 | `GAIA_TOOL_RESULT_SUMMARIES` | Use `off` to clip oversized tool results instead of summarizing or saving them. |
 
@@ -105,9 +107,9 @@ the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and
 
 | Variable | What it does |
 | --- | --- |
-| `GAIA_DYNAMIC_SKILLS` | Control whether Python selects skills dynamically. |
+| `GAIA_DYNAMIC_SKILLS` | Control whether the agent selects skill bodies dynamically for each turn. |
 | `GAIA_DYNAMIC_SKILLS_TAU` | Minimum similarity score for dynamic skill selection. |
-| `GAIA_DYNAMIC_TOOLS` | Start the Python agent with a smaller tool list and add tools on demand. |
+| `GAIA_DYNAMIC_TOOLS` | Start with a smaller tool list and add tools on demand. Use `0` to show all eligible tools from the start. |
 | `GAIA_HUB_PIP_MAX_SECONDS` | Total time limit in seconds for one hub package installation. |
 | `GAIA_HUB_PIP_TIMEOUT` | Seconds an inactive hub package installer may go without progress. |
 | `GAIA_HUB_TOKEN` | Credential for publishing to the GAIA hub. |
@@ -115,13 +117,26 @@ the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and
 | `GAIA_LEARNING` | Enable skill learning in gaiacpp. |
 | `GAIA_LEARNING_IDLE_SECONDS` | Quiet time in seconds before the native sidecar starts a skill review. |
 | `GAIA_NO_LEARNED_SKILLS` | Keep learned skills out of the prompt. |
-| `GAIA_SKILL_AUTOLOAD` | Control whether Python automatically loads a matching skill. |
+| `GAIA_SKILL_AUTOLOAD` | Use `1` to load strong matches from trusted local skills automatically. |
 | `GAIA_SKILL_AUTOLOAD_MARGIN` | How far the best skill match must lead the runner-up for automatic loading. |
 | `GAIA_SKILL_AUTOLOAD_TAU` | Minimum score for automatically loading a skill. |
-| `GAIA_SKILL_DISCOVERY` | Enable the skill catalog on Python agents that support it. |
+| `GAIA_SKILL_DISCOVERY` | Use `0` to hide the skill catalog and disable skill matching. |
 | `GAIA_SKILL_SET` | Pick a skill set declared by the agent’s manifest. An unknown name stops startup. |
-| `GAIA_SKILL_SUGGEST` | Control whether Python suggests matching skills. |
+| `GAIA_SKILL_SUGGEST` | Control whether the agent suggests matching skills. |
+| `GAIA_SKILL_SUGGEST_TAU` | Minimum similarity for a skill suggestion, from `0` to `1`. The gaiacpp default is `0.37`. |
 | `GAIA_TOOL_LIST` | Grow the Python agent’s tool list by `retrieval` or `jump` to the full set at once. |
+
+## Python interpreters for native tools
+
+| Variable | What it does |
+| --- | --- |
+| `GAIA_BROWSER_PYTHON` | Absolute path to a Python interpreter with GAIA, Playwright and Chromium for browsing without the desktop pane. |
+| `GAIA_DATA_PYTHON` | Absolute path to a Python interpreter with `amd-gaia[ui]` for spreadsheet and CSV analysis. |
+| `GAIA_ENGINEERING_PYTHON` | Absolute path to a Python interpreter with GAIA’s engineering service for Developer mode. |
+| `GAIA_MAIL_PYTHON` | Absolute path to a Python interpreter with GAIA’s read-only mailbox service. |
+| `GAIA_MEDIA_PYTHON` | Absolute path to a Python interpreter with GAIA’s decoder for long recordings and videos. |
+| `GAIA_SKILL_PYTHON` | Absolute path to a Python interpreter with GAIA’s skill package service. |
+| `GAIA_WORKSPACE_PYTHON` | Absolute path to a Python interpreter with GAIA’s Linux workspace guard. Commands still require approval without the guard or bubblewrap. |
 
 ## Tool access and web search
 
@@ -224,7 +239,7 @@ the [gaiacpp reference](/cpp/gaiacpp-reference) for native defaults and
 
 | Variable | What it does |
 | --- | --- |
-| `GAIA_AGENT_LOG` | Log file for a Python CLI agent or a gaiapy stdio session. |
+| `GAIA_AGENT_LOG` | Log file for Python agents using the CLI logger. |
 | `GAIA_BROWSER_TRACE_LOG` | Use `1` to record step-by-step browser diagnostics. |
 | `GAIA_CLAUDE_BIN` | Path to the Claude CLI executable for session analytics. |
 | `GAIA_LOG_BACKUPS` | Number of rotated log files to keep beside the current log. |

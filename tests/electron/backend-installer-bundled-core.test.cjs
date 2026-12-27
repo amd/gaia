@@ -112,6 +112,24 @@ describe("a packaged app's bundled core", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ["/fixture/.gaia/bin/gaiacpp", {}],
+    ["/fixture/.gaia/bin/gaiacpp.install.json", {}],
+    ["/custom/bin/gaiacpp", { GAIA_HOME: "/custom" }],
+  ])("refreshes a native-only install at %s without a Hub sentinel", async (file, env) => {
+    const { installer, spawn, state } = load({ env, files: { [file]: "" } });
+    expect(installer.isBackendCurrent()).toBe(false);
+    await installer.ensureBackend({ isPackaged: true });
+    expect(spawn).toHaveBeenCalledWith(CORE, ["init", "--agent-only"], expect.anything());
+    expect(state()).toMatchObject({ state: "ready" });
+    expect(installer.isBackendCurrent()).toBe(true);
+  });
+
+  test("native installations in another GAIA_HOME do not trigger an update", () => {
+    const { installer } = load({ env: { GAIA_HOME: "/custom" }, files: { "/fixture/.gaia/bin/gaiacpp": "" } });
+    expect(installer.isBackendCurrent()).toBe(true);
+  });
+
   test("still updates an installed agent through the core", async () => {
     const { installer, spawn } = load({ flagship: true });
     await installer.ensureBackend({ isPackaged: true });

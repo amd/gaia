@@ -115,8 +115,10 @@ uv pip install -e ".[dev]"
 uv pip install -e ".[dev,talk,rag,ui]"
 ```
 
-**The GAIA agent** (the Python harness, `gaiapy`) is a separate package in the same
-repository. Install it too, editable, to run `gaia chat` or the agent from source:
+**The Python client** (`gaiapy`) is a separate package in this repository.
+For `gaia chat`, [build the native agent](/cpp/gaia-agent#quick-start) in `cpp/build`
+or set `GAIA_GAIACPP_PATH` to the executable. To import `gaiapy` and use its
+compatibility commands from a checkout, install the client in editable mode.
 
 ```bash
 uv pip install -e hub/agents/gaia/python
@@ -426,6 +428,22 @@ python -m pytest tests/ --hybrid    # Cloud + local testing
 Key fixtures live in `tests/conftest.py` (`api_client`, `api_server`,
 `require_lemonade`, `lemonade_available`). The `require_lemonade` fixture
 auto-skips integration tests when no Lemonade server is running.
+
+### When `main` is broken
+
+An hourly job, [`main_health.yml`](https://github.com/amd/gaia/blob/main/.github/workflows/main_health.yml),
+keeps one open issue, titled "main is not green: …", while either is true:
+
+- a check that runs on pushes to `main` failed on its latest finished run there
+- Unit Tests or C++ Build & Test has given `main` no result for over 4 hours
+
+The issue links the first failing run, is edited in place, and closes itself once `main` is
+green. Editing it notifies nobody, so look at the open issue rather than waiting for a
+second alert. To see the same report yourself:
+
+```bash
+python util/main_health.py --out main-health.md
+```
 
 ### Flaky tests
 

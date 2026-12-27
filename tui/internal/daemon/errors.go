@@ -235,18 +235,15 @@ type ProgramBusyError struct {
 
 func (e *ProgramBusyError) Error() string { return e.Detail }
 
-// ProgramConflictError is the daemon refusing to hand this session gaiacpp
-// when it talks to the Python agent: someone switched the GAIA agent elsewhere.
+// ProgramConflictError reports a sidecar using an incompatible engine.
 type ProgramConflictError struct {
 	Detail string
 }
 
 func (e *ProgramConflictError) Error() string {
 	return fmt.Sprintf(
-		"this session talks to the Python agent (%s), but the GAIA background service refused it (%s). "+
-			"Nothing was sent. Start the terminal UI again to put the GAIA agent back on %s, "+
-			"or switch this session with /agent gaiacpp",
-		PythonProgram, e.Detail, PythonProgram)
+		"the GAIA background service refused %s (%s). Nothing was sent. Restart the terminal UI.",
+		FlagshipProgram, e.Detail)
 }
 
 // DaemonRestartedError is a call about a run or session that a daemon restart

@@ -192,6 +192,9 @@ private:
     std::function<void()>* previous_;
 };
 
+/// Publish a complete download without replacing an existing file.
+GAIA_API void saveDownload(const std::string& path, const std::string& bytes);
+
 /// Pre-built file I/O tool callbacks for agents.
 /// Each static method returns a ToolInfo ready for ToolRegistry::registerTool().
 ///
@@ -236,6 +239,8 @@ public:
     /// since it was read.
     /// On error: {"error": string}
     static ToolInfo fileWrite();
+    /// The host can require atomic creation even when another process writes during approval.
+    static ToolInfo fileWrite(std::function<bool()> createOnly);
 
     /// file_edit: Surgical string replacement in a file.
     /// Args: {"path": string, "old_string": string, "new_string": string}
@@ -254,13 +259,17 @@ public:
     /// file_search: Search for files by glob pattern and/or content pattern.
     /// Args: {"pattern": string, "path"?: string, "content_pattern"?: string, "max_results"?: int}
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
-    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
-    ///           "incomplete"?: true, "note"?: string}
-    /// Paths excluded by `.gitignore` (and `.git/` itself) are skipped and
-    /// counted in ignored_skipped, so a thin result set is explained rather
-    /// than mysterious.
+    ///           "searched": string, "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
+    ///           "incomplete"?: true, "unreadable_folders"?: int, "unreadable_files"?: int,
+    ///           "metadata_unavailable"?: int, "note"?: string, "other_case"?: string}
+    /// A content search returns only exact matches if it finds any. Otherwise, "other_case" marks
+    /// lines that match when case is ignored.
+    /// ignored_skipped counts entries excluded by ignore rules. The walk also skips .git itself.
     /// Stop (a CommandCancelScope on the calling thread) or `timeLimit` ends the walk; the
     /// matches found so far come back with "incomplete" and a note saying which ended it.
+    /// "searched" names the file or folder targeted, including on a miss or partial result.
+    /// Listing, metadata and content read failures also mark the result incomplete.
+    /// When the folder contains the user's home, its branch is searched first.
     /// The walk runs on absolute paths after a WorkingFolderHandoff::release().
     /// On error: {"error": string}
     static ToolInfo fileSearch(std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
@@ -306,7 +315,7 @@ public:
 private:
     // Implementation callbacks
     static json doFileRead(const json& args);
-    static json doFileWrite(const json& args);
+    static json doFileWrite(const json& args, bool createOnly);
     static json doFileEdit(const json& args);
     static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);
 };
