@@ -27,7 +27,44 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
+from io import BytesIO
 from pathlib import Path
+
+
+def dated_workbook() -> bytes:
+    """An .xlsx with a real date cell, written by hand: this Python has no openpyxl."""
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package = "http://schemas.openxmlformats.org/package/2006"
+    kind = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    parts = {
+        "[Content_Types].xml": f'<Types xmlns="{package}/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        f'<Override PartName="/xl/workbook.xml" ContentType="{kind}.sheet.main+xml"/>'
+        f'<Override PartName="/xl/styles.xml" ContentType="{kind}.styles+xml"/>'
+        f'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="{kind}.worksheet+xml"/></Types>',
+        "_rels/.rels": f'<Relationships xmlns="{package}/relationships">'
+        f'<Relationship Id="rId1" Type="{office}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": f'<workbook xmlns="{main}" xmlns:r="{office}"><sheets>'
+        '<sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{package}/relationships">'
+        f'<Relationship Id="rId1" Type="{office}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f'<Relationship Id="rId2" Type="{office}/styles" Target="styles.xml"/></Relationships>',
+        # Format 14 is a date; 46357 is 2026-12-01.
+        "xl/styles.xml": f'<styleSheet xmlns="{main}"><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
+        "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{main}"><sheetData>'
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Date</t></is></c>'
+        '<c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row>'
+        '<row r="2"><c r="A2" s="1"><v>46357</v></c><c r="B2"><v>42</v></c></row>'
+        "</sheetData></worksheet>",
+    }
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for name, body in parts.items():
+            archive.writestr(name, body)
+    return data.getvalue()
+
 
 #: What the Agent UI backend imports to index documents and keep sign-ins.
 BUNDLED_MODULES = [
@@ -456,11 +493,16 @@ class Smoke:
             result.stderr[-1500:],
         )
 
-    def native_services(self) -> None:
+    def native_services(self, *, workbook: bool = True) -> None:
         """Exercise the exact private pipe used by gaiacpp without connecting to mail."""
         import base64
 
-        table = base64.b64encode(b"Name,Amount\nPaper,42\n").decode()
+        # The bare wheel supports CSV. Desktop and the chat profile ship openpyxl.
+        if workbook:
+            filename, data = "sales.xlsx", dated_workbook()
+        else:
+            filename, data = "sales.csv", b"Name,Amount\nPaper,42\n"
+        table = base64.b64encode(data).decode()
         # Exercise the frozen loader and @tool registration as a real
         # built-in skill would, without an installed package or a model.
         starter = {
@@ -486,7 +528,7 @@ def sample_value():
             (
                 "gaia.data_service",
                 "analyze_data_file",
-                {"path": "sales.csv", "snapshot": table, "options": {}},
+                {"path": filename, "snapshot": table, "options": {}},
             ),
             ("gaia.media_service", "next_audio", {}),
             ("gaia.mail_service", "unsupported_operation", {}),
@@ -539,7 +581,21 @@ def sample_value():
                     raise ValueError("Missing or out-of-order service reply")
                 reply = replies[-1]
                 if module == "gaia.data_service":
-                    ok = reply["result"]["row_count"] == 1
+                    table_result = reply["result"]
+                    row = table_result["sample_rows"][0]
+                    if workbook:
+                        ok = (
+                            isinstance(row["Date"], str)
+                            and row["Date"].startswith("2026-12-01")
+                            and row["Amount"] == 42
+                        )
+                    else:
+                        ok = row == {"Name": "Paper", "Amount": "42"}
+                    ok = (
+                        ok
+                        and table_result["status"] == "success"
+                        and table_result["row_count"] == 1
+                    )
                 elif module == "gaia.media_service":
                     ok = "decode_audio" in reply["error"]["message"]
                 elif module == "gaia.skill_service":
@@ -548,6 +604,7 @@ def sample_value():
                         "status": "success",
                         "result": 42,
                         "uncertain": [],
+                        "made": {},
                     }
                     ok = (
                         replies[0]["result"] == {"asks": False, "shown": {}}
@@ -555,7 +612,7 @@ def sample_value():
                     )
                 else:
                     ok = "only supports reading mail" in reply["error"]["message"]
-            except (ValueError, TypeError, KeyError):
+            except (ValueError, TypeError, KeyError, IndexError):
                 ok = False
             self.check(
                 module,
@@ -593,6 +650,75 @@ def sample_value():
         self.check(
             "runs as gaia-mcp under that name",
             result.returncode == 0 and "MCP Bridge" in result.stdout,
+            (result.stdout + result.stderr)[-800:],
+        )
+
+    def static_server(self) -> None:
+        """The command the browser pane runs for a folder of plain pages."""
+        site, port = self.home / "site", free_port()
+        site.mkdir()
+        (site / "index.html").write_text("<h1>served</h1>", encoding="utf-8")
+        # What Windows PowerShell's `>` writes: not UTF-8.
+        (site / ".env").write_text("NAME=value\n", encoding="utf-16")
+        marker = self.home / "imported.txt"
+        for name in ("argparse", "socketserver", "gaia"):
+            (site / f"{name}.py").write_text(
+                f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+            )
+        code = (
+            "import json, pathlib, sys; from gaia.browser.dev_servers import static_spec; "
+            "print(json.dumps(static_spec(pathlib.Path(sys.argv[1]), int(sys.argv[2])).argv))"
+        )
+        planned = self.run("-c", code, str(site), str(port))
+        try:
+            argv = json.loads(planned.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            self.check("static server has a command", False, planned.stderr[-800:])
+            return
+        path = self.home / "static.log"
+        with path.open("wb") as log:
+            proc = subprocess.Popen(
+                argv,
+                env={**self.env, "PYTHONPATH": str(site)},
+                cwd=str(site),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        page = b""
+        deadline = time.monotonic() + HEALTH_TIMEOUT_S
+        try:
+            while time.monotonic() < deadline and proc.poll() is None and not page:
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/", timeout=5
+                    ) as reply:
+                        page = reply.read()
+                except OSError:
+                    time.sleep(0.5)
+        finally:
+            proc.kill()
+            proc.wait(timeout=30)
+        self.check(
+            "static server serves a folder's page",
+            b"served" in page,
+            path.read_text(encoding="utf-8", errors="replace")[-800:],
+        )
+        self.check(
+            "static server imports nothing from that folder", not marker.exists()
+        )
+
+    def discord_agent_gaia(self) -> None:
+        """The ``gaia`` GAIA in Discord gives its agent starts; no account needed."""
+        code = (
+            "import shutil, subprocess, sys; "
+            "from gaia.messaging.discord.adapter import agent_env; env = agent_env(); "
+            "gaia = shutil.which('gaia', path=env['PATH']); print(gaia, flush=True); "
+            "sys.exit(subprocess.run([gaia, '--version'], env=env, timeout=90).returncode)"
+        )
+        result = self.run("-c", code)
+        self.check(
+            "the gaia command for Discord's agent starts",
+            result.returncode == 0,
             (result.stdout + result.stderr)[-800:],
         )
 
@@ -785,6 +911,8 @@ def main(argv=None) -> int:
         smoke.version()
         smoke.imports()
         smoke.relaunch_forms()
+        smoke.static_server()
+        smoke.discord_agent_gaia()
         smoke.native_services()
         smoke.mcp_servers()
         smoke.talk_audio()

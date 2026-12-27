@@ -10,13 +10,15 @@ signal targets on Windows and on Linux.
 import errno
 import io
 import json
+import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.error
-import urllib.request
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -611,6 +613,31 @@ class TestPortProbe:
 
 
 class TestStopWaitsForExit:
+    def test_a_consumer_arriving_during_identification_vetoes_stop(
+        self, manager, monkeypatch
+    ):
+        from gaia.daemon.lemonade import EmbeddedLemonadeOwner
+
+        _record(manager)
+        state = manager._read_state()
+        arrived = threading.Event()
+
+        def identify(*args):
+            arrived.set()
+            return OWN
+
+        monkeypatch.setattr(manager, "_identify", identify)
+        monkeypatch.setattr(manager, "_health", lambda *args, **kwargs: {"ok": 1})
+        monkeypatch.setattr(
+            manager, "_kill_tree", lambda pid: pytest.fail("unexpected stop")
+        )
+        monkeypatch.setattr("gaia.daemon.singleton.stop_refusal", lambda *args: None)
+        owner = EmbeddedLemonadeOwner(factory=lambda: manager)
+        monkeypatch.setattr(owner, "configured_url", lambda: None)
+        assert owner.stop(still_wanted=lambda: not arrived.is_set()) is False
+        assert arrived.is_set()
+        assert manager._read_state() == state
+
     def test_stop_does_not_return_while_the_process_lives(self, manager, monkeypatch):
         """The port closes before the process is gone; stop must wait for both."""
         _record(manager)
@@ -786,6 +813,61 @@ class TestStartupExitMessage:
         assert "GLIBCXX_3.4.32' not found" in str(err.value)
         assert "0 errors" not in str(err.value)
 
+    @pytest.mark.parametrize("library", ["libssl.so.3", "libcrypto.so.3"])
+    @pytest.mark.parametrize("ostree", [False, True])
+    def test_fedora_45_names_the_missing_package(
+        self, manager, monkeypatch, tmp_path, library, ostree
+    ):
+        marker = tmp_path / "ostree-booted"
+        if ostree:
+            marker.touch()
+        monkeypatch.setattr(embedded_mod, "_OSTREE_BOOTED", marker)
+        monkeypatch.setattr(
+            embedded_mod.platform,
+            "freedesktop_os_release",
+            lambda: {"ID": "fedora", "VERSION_ID": "45"},
+        )
+        loader = (
+            f"/opt/lemond: error while loading shared libraries: {library}: "
+            "cannot open shared object file: No such file or directory"
+        )
+        self._exits_writing(manager, monkeypatch, loader.encode())
+        with pytest.raises(embedded_mod.FedoraOpenSSL3Missing) as err:
+            manager.start(port=50559)
+        first = str(err.value).splitlines()[0]
+        tool = "rpm-ostree" if ostree else "dnf"
+        assert f"sudo {tool} install openssl3-libs" in first
+        assert ("restart" in first.lower()) is ostree
+        assert ("dnf" in first) is not ostree
+        assert loader in str(err.value)
+        assert str(manager.log_path) in str(err.value)
+
+    @pytest.mark.parametrize(
+        "distro,version,library",
+        [
+            ("fedora", "44", "libssl.so.3"),
+            ("ubuntu", "24.04", "libcrypto.so.3"),
+            ("fedora", "45", "libssl.so.4"),
+        ],
+    )
+    def test_other_loader_failures_keep_their_own_error(
+        self, manager, monkeypatch, distro, version, library
+    ):
+        monkeypatch.setattr(
+            embedded_mod.platform,
+            "freedesktop_os_release",
+            lambda: {"ID": distro, "VERSION_ID": version},
+        )
+        loader = (
+            f"lemond: error while loading shared libraries: {library}: "
+            "cannot open shared object file: No such file or directory"
+        )
+        self._exits_writing(manager, monkeypatch, loader.encode())
+        with pytest.raises(embedded_mod.EmbeddedLemonadeExitedError) as err:
+            manager.start(port=50559)
+        assert loader in str(err.value)
+        assert "dnf" not in str(err.value)
+
     def test_a_frozen_linux_gaia_starts_lemond_without_its_bundle(
         self, manager, monkeypatch
     ):
@@ -828,7 +910,7 @@ class TestUnload:
             sent.append(request)
             return _Response()
 
-        monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _urlopen)
 
         assert manager.unload_models() is True
         (request,) = sent
@@ -838,10 +920,59 @@ class TestUnload:
         # No body, like LemonadeClient.unload_model(None): "unload everything".
         assert request.data is None
 
+    @pytest.mark.parametrize(
+        "folder,ends,loading",
+        [("bin", False, True), ("bin", True, False), ("elsewhere", False, False)],
+    )
+    def test_a_backend_that_outlives_an_unload_is_still_loading(
+        self, manager, monkeypatch, folder, ends, loading
+    ):
+        _record(manager)
+        monkeypatch.setattr(EmbeddedLemonade, "_health", lambda *a, **k: {"ok": 1})
+        exe = manager.cache_dir / folder / "llama-server.exe"
+        child = types.SimpleNamespace(exe=lambda: str(exe))
+        lemond = types.SimpleNamespace(children=lambda recursive: [child])
+        monkeypatch.setattr(psutil, "Process", lambda pid: lemond)
+        monkeypatch.setattr(
+            psutil,
+            "wait_procs",
+            lambda procs, timeout: (procs, []) if ends else ([], procs),
+        )
+        assert manager.still_loading() is loading
+
+    def test_a_request_held_open_by_another_program_is_seen(self, manager, monkeypatch):
+        """Real sockets: a second process connected to GAIA's server, then gone."""
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]
+            monkeypatch.setattr(
+                manager,
+                "status",
+                lambda: SimpleNamespace(pid=os.getpid(), port=port),
+            )
+            assert manager.awaited() is False
+            code = (
+                "import socket, sys; s = socket.create_connection("
+                f"('127.0.0.1', {port})); print('up', flush=True); sys.stdin.read()"
+            )
+            with subprocess.Popen(
+                [sys.executable, "-c", code],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+            ) as caller:
+                assert caller.stdout.readline().strip() == b"up"
+                held, _ = server.accept()
+                assert manager.awaited() is True
+                caller.stdin.close()
+                caller.wait(10)
+                deadline = time.monotonic() + 10
+                while manager.awaited() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert manager.awaited() is False
+                held.close()
+
     def test_nothing_running_sends_nothing(self, manager, monkeypatch):
         monkeypatch.setattr(
-            urllib.request,
-            "urlopen",
+            "gaia.llm.lemonade_embedded.urlopen",
             lambda *a, **k: pytest.fail("no server, no request"),
         )
         assert manager.unload_models() is False
@@ -862,7 +993,7 @@ class TestUnload:
                 )
             return io.BytesIO(b"{}")
 
-        monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _urlopen)
         assert manager.unload_models("SDXL-Turbo") is unloaded
         assert json.loads(sent[0].data) == {"model_name": "SDXL-Turbo"}
         assert sent[0].get_header("Content-type") == "application/json"
@@ -874,7 +1005,7 @@ class TestUnload:
         def _refuse(request, timeout):
             raise urllib.error.URLError("connection reset")
 
-        monkeypatch.setattr(urllib.request, "urlopen", _refuse)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _refuse)
         with pytest.raises(EmbeddedLemonadeError, match="did not unload"):
             manager.unload_models()
 

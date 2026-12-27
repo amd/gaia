@@ -155,6 +155,15 @@ describe('Choose your models', () => {
         expect(screen.getByText('Everything is already on this PC.')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Change models' }));
         expect(chat(/Qwen3\.6-35B-A3B/)).toHaveAccessibleName(/On this PC/);
+        expect(screen.getByRole('radio', { name: 'Graphics (GPU)' })).toBeEnabled();
+        expect(screen.queryByText(/Show untested models/)).toBeNull();
+        expect(screen.getByRole('switch', { name: 'Experimental backends' })).toBeEnabled();
+    });
+
+    it('does not offer to change experimental backends on an unreachable server', () => {
+        const p = COLD_BIG();
+        render(<Harness plan={{ ...p, lemonade: { ...p.lemonade, reachable: false } }} />);
+        expect(screen.queryByRole('switch', { name: 'Experimental backends' })).toBeNull();
     });
 
     it('goes back to the recommended set', () => {

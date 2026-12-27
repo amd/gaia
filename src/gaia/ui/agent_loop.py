@@ -46,20 +46,42 @@ logger = logging.getLogger(__name__)
 
 # ── Configuration constants ─────────────────────────────────────────────────
 
+
+def _parse_positive_int_env(env_var: str, default: int) -> int:
+    """Parse a strictly positive integer from *env_var* (default if blank)."""
+    raw = os.environ.get(env_var)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as e:
+        raise ValueError(
+            f"{env_var} must be a positive integer, got {raw!r}. "
+            f"Unset it to use the default ({default})."
+        ) from e
+    if value <= 0:
+        raise ValueError(
+            f"{env_var} must be a positive integer, got {value}. "
+            f"Unset it to use the default ({default})."
+        )
+    return value
+
+
 # Seconds between idle ticks (when no goals are pending this is a no-op check)
-_TICK_INTERVAL = int(os.environ.get("GAIA_AGENT_TICK_INTERVAL", "60"))
+_TICK_INTERVAL = _parse_positive_int_env("GAIA_AGENT_TICK_INTERVAL", 60)
 
 # Maximum autonomous LLM calls per hour
 _HOURLY_LIMIT = int(os.environ.get("GAIA_AGENT_HOURLY_LIMIT", "30"))
 
 # Timeout (seconds) for a single autonomous tick execution
-_TICK_TIMEOUT = int(os.environ.get("GAIA_AGENT_TICK_TIMEOUT", "300"))
+_TICK_TIMEOUT = _parse_positive_int_env("GAIA_AGENT_TICK_TIMEOUT", 300)
 
 # How long a user-message followup waits for the triggering turn to release the model
 _FOLLOWUP_GRACE_SECONDS = 10.0
 
 # Runs that end with a goal neither done nor failed before it is marked failed,
-# and the wait after the first such run (doubled after each one after it).
+# and the wait after the first such run (doubled after each one after it). A run
+# that hits an error holds every goal for that first wait.
 GOAL_MAX_TRIES = 3
 GOAL_FIRST_RETRY_SECONDS = 300
 # Runs in a row that end asking to check back later before the goal is marked
@@ -110,6 +132,14 @@ class LoopDirective:
     reason: str = ""
 
 
+def _model_server_down(exc: BaseException) -> bool:
+    """Whether a run failed because nothing answered at the model server."""
+    from gaia.llm.lemonade_client import LemonadeServerDownError
+    from gaia.ui._chat_helpers import ModelServerDownError
+
+    return isinstance(exc, (ModelServerDownError, LemonadeServerDownError))
+
+
 # ── AgentLoop ────────────────────────────────────────────────────────────────
 
 
@@ -131,6 +161,8 @@ class AgentLoop:
         # Rate limiting
         self._hour_start: float = time.time()
         self._calls_this_hour: int = 0
+        # No goal runs before this (monotonic): the pause after a failed run.
+        self._next_run_at: float = 0.0
         # A timed-out tick's agent thread that ignored the stop, per session.
         self._lingering_ticks: Dict[str, asyncio.Future] = {}
         # Track in-flight tick (prevents overlapping runs)
@@ -160,6 +192,7 @@ class AgentLoop:
         self._trigger_queue = asyncio.Queue()
         self._stop_event = asyncio.Event()
         self._running_lock = asyncio.Lock()
+        self._next_run_at = 0.0
         self._loop_task = asyncio.create_task(self._loop(), name="agent-loop")
         self._tick_task = asyncio.create_task(self._tick_loop(), name="agent-tick")
         logger.info("AgentLoop started (tick_interval=%ds)", _TICK_INTERVAL)
@@ -198,9 +231,9 @@ class AgentLoop:
         """Tell the in-flight background tick for *goal_id* to stop.
 
         The GoalStore records cancellation separately; this only reaches the
-        live agent so a cancelled goal stops holding the shared model slot. A
-        tick can work on several goals; stopping one pauses the shared tick and
-        leaves its other goals queued for the next run.
+        live agent so a cancelled goal stops holding the shared model slot.
+        The tick works on the first goal only. Cancelling a sibling leaves
+        that run alone.
         """
         with self._active_goal_ticks_lock:
             active = self._active_goal_ticks.get(goal_id)
@@ -256,6 +289,16 @@ class AgentLoop:
                 await self._process_trigger(trigger)
             except Exception as exc:
                 logger.error("AgentLoop tick error: %s", exc, exc_info=True)
+
+    def _drop_queued_ticks(self) -> None:
+        """Drop idle ticks that queued up during a run; the next one is due anyway."""
+        kept = []
+        while not self._trigger_queue.empty():
+            trigger = self._trigger_queue.get_nowait()
+            if trigger.source != "idle_tick":
+                kept.append(trigger)
+        for trigger in kept:
+            self._trigger_queue.put_nowait(trigger)
 
     async def _tick_loop(self) -> None:
         """Periodic idle-tick generator."""
@@ -327,9 +370,13 @@ class AgentLoop:
         if agent_mode == "manual":
             return LoopDirective("paused", reason="agent_mode=manual")
 
+        # ── Pause after a failed run ─────────────────────────────────────
+        if time.monotonic() < self._next_run_at:
+            return LoopDirective("idle", reason="waiting after a failed run")
+
         # ── Hourly rate limit ────────────────────────────────────────────
-        # Check before the session/goal lookups so a spent budget short-circuits;
-        # the counter is only incremented once a tick reaches _execute_tick.
+        # Check before looking up a goal. A tick that returns without
+        # dispatching a request leaves this allowance alone.
         now = time.time()
         if now - self._hour_start > 3600:
             self._hour_start = now
@@ -388,10 +435,13 @@ class AgentLoop:
         # No await between the busy check and these acquires, so neither blocks.
         await session_lock.acquire()
         await turn_queue.acquire(f"agent-loop:{session_id}")
+        attempted = True
         try:
-            # Only a tick that reaches here spends hourly budget.
-            self._calls_this_hour += 1
-            return await self._execute_tick(session_id, session, goals)
+            directive = await self._execute_tick(session_id, session, goals)
+            if directive is None:
+                attempted = False
+                return LoopDirective("idle", reason="no goal dispatched")
+            return directive
         finally:
             turn_queue.release()
             stuck = self._lingering_ticks.pop(session_id, None)
@@ -400,6 +450,9 @@ class AgentLoop:
                 stuck.add_done_callback(lambda _done: session_lock.release())
             else:
                 session_lock.release()
+            if attempted:
+                self._calls_this_hour += 1
+                self._drop_queued_ticks()
 
     def _goals_session_id(self) -> str:
         """The background chat goal ticks run in, created on first use."""
@@ -411,28 +464,13 @@ class AgentLoop:
         return session["id"]
 
     @staticmethod
-    def _fail_goals(goals: List[Any], error: str) -> None:
-        """Mark *goals* failed with *error*, so the Goals page says why."""
-        if not goals:
-            return
+    def _fail_goals(goals: List[Any], error: str, *, server_down: bool = False) -> None:
+        """Report the failed attempt, leaving the goal active during an outage."""
         from gaia.agents.base.goal_store import GoalStore
 
         store = GoalStore()
         for goal in goals:
-            note = f"The background run failed: {error}"
-            if goal.progress_notes:
-                note = f"{goal.progress_notes}\n{note}"
-            store.update_goal_status(goal.id, "failed", progress_notes=note)
-
-    @staticmethod
-    def _note_goals(goals: List[Any], note: str) -> None:
-        """Show *note* on *goals* without changing their status."""
-        from gaia.agents.base.goal_store import GoalStore
-
-        store = GoalStore()
-        for goal in goals:
-            if goal.progress_notes != note:
-                store.update_goal_status(goal.id, goal.status, progress_notes=note)
+            store.record_run_error(goal, error, server_down=server_down)
 
     @staticmethod
     def _settle_goal(goal: Any, directive: Dict[str, Any], result: Any) -> None:
@@ -504,31 +542,13 @@ class AgentLoop:
 
     # ── Tick execution ────────────────────────────────────────────────────────
 
-    async def _execute_tick(
-        self,
-        session_id: str,
-        session: dict,
-        goals: List[Any],
-    ) -> LoopDirective:
-        """Run one autonomous agent tick in a thread pool executor.
-
-        Builds a synthetic 'tick prompt' from pending goals, runs the
-        ChatAgent in background mode, and returns the directive signalled
-        by ``set_loop_state()``.
-        """
-        from gaia.ui.sse_handler import SSEOutputHandler
-
-        sse_handler = SSEOutputHandler(background_mode=True)
-
-        goal_lines = "\n".join(
-            f"  [{g.priority.upper()}] {g.title}"
-            + (f": {g.description}" if g.description else "")
-            for g in goals[:3]
-        )
-        tick_prompt = (
-            f"[Autonomous tick — {len(goals)} pending goal(s)]\n\n"
-            f"Approved goals to work on:\n{goal_lines}\n\n"
-            "Work on the first goal. Use your available tools to make progress. "
+    @staticmethod
+    def _tick_prompt(goal: Any) -> str:
+        description = f": {goal.description}" if goal.description else ""
+        return (
+            "[Autonomous tick]\n\n"
+            f"Approved goal: [{goal.priority.upper()}] {goal.title}{description}\n\n"
+            "Use your available tools to make progress on this goal. "
             "When you stop, call set_loop_state() to signal your status so the "
             "loop knows what to do next: goal_outcome='done' once that goal is "
             "achieved, or goal_outcome='failed' with the reason when it cannot "
@@ -538,15 +558,22 @@ class AgentLoop:
             f"{GOAL_MAX_TRIES} tries, after which the goal fails."
         )
 
+    async def _execute_tick(
+        self,
+        session_id: str,
+        session: dict,
+        goals: List[Any],
+    ) -> Optional[LoopDirective]:
+        """Run one background tick, or return None if dispatch was skipped."""
+        from gaia.ui.sse_handler import SSEOutputHandler
+
+        sse_handler = SSEOutputHandler(background_mode=True)
         result_holder: Dict[str, Any] = {"error": None, "stats": {}}
         # Set on timeout so the agent loop stops at its next step boundary.
         cancel_event = threading.Event()
         stopped_for_foreground = threading.Event()
         active_tick = (cancel_event, sse_handler, stopped_for_foreground)
-        active_goal_ids = [goal.id for goal in goals if getattr(goal, "id", None)]
-        with self._active_goal_ticks_lock:
-            for goal_id in active_goal_ids:
-                self._active_goal_ticks[goal_id] = active_tick
+        goal_id = getattr(goals[0], "id", None)
         db = self._db
 
         def _run_agent() -> None:
@@ -554,27 +581,39 @@ class AgentLoop:
                 import gaia.ui._chat_helpers as _helpers
 
                 model_id = db.get_setting("custom_model") or session.get("model")
-                if not _may_spend(model_id):
+                if cancel_event.is_set() or not _may_spend(model_id):
                     return
                 # The goal session owns its history and workspace.
+                held = []
                 rag_paths, lib_paths = _helpers._resolve_rag_paths(
-                    db, session.get("document_ids", [])
+                    db, session.get("document_ids", []), held=held
                 )
                 env = load_environment(db, session_id)
+                document_status = _helpers._document_status(held)
+                memory = _helpers._memory_mode(session, db)
+                history = _helpers.model_context_messages(db, session_id)
+                allowed_paths = _helpers._with_attachments(
+                    _helpers._compute_allowed_paths(
+                        rag_paths + lib_paths, held=bool(held)
+                    ),
+                    _helpers._chat_upload_paths(db, session_id, []),
+                )
+                if cancel_event.is_set():
+                    return
+                # Even a local relay with no model override is an attempt.
+                result_holder["model"] = model_id
                 try:
                     answer = _helpers.relay_one_prompt(
                         sse_handler,
                         tick_prompt,
+                        document_status=document_status,
                         agent_type="gaia",
                         model_id=model_id,
-                        memory=_helpers._memory_mode(session, db),
+                        memory=memory,
                         max_steps=None,
                         stats=result_holder["stats"],
-                        history=_helpers.model_context_messages(db, session_id),
-                        allowed_paths=_helpers._with_attachments(
-                            _helpers._compute_allowed_paths(rag_paths + lib_paths),
-                            _helpers._chat_upload_paths(db, session_id, []),
-                        ),
+                        history=history,
+                        allowed_paths=allowed_paths,
                         folders=env["folders"],
                         withheld=env["withheld"],
                         internet_off=env["internet_off"],
@@ -592,7 +631,8 @@ class AgentLoop:
                 }
             except Exception as exc:
                 logger.error("AgentLoop tick execution failed: %s", exc, exc_info=True)
-                result_holder["error"] = str(exc)
+                result_holder["error"] = str(exc) or type(exc).__name__
+                result_holder["server_down"] = _model_server_down(exc)
             finally:
                 try:
                     # Here, not after the wait: a run that outlives its timeout
@@ -629,18 +669,36 @@ class AgentLoop:
             if refusal:
                 result_holder["limit"] = refusal
                 return False
-            result_holder["model"] = model_id
             return True
 
-        worker = run_in_own_thread(_run_agent, name=f"gaia-tick-{session_id[:8]}")
-
-        def _clear_active_goals(_worker) -> None:
+        def _clear_active_goal(_worker=None) -> None:
             with self._active_goal_ticks_lock:
-                for goal_id in active_goal_ids:
-                    if self._active_goal_ticks.get(goal_id) is active_tick:
-                        self._active_goal_ticks.pop(goal_id, None)
+                if self._active_goal_ticks.get(goal_id) is active_tick:
+                    self._active_goal_ticks.pop(goal_id, None)
 
-        worker.add_done_callback(_clear_active_goals)
+        worker = None
+        try:
+            if goal_id:
+                # A foreground chat may have held the slot since selection.
+                # Register first so a cancellation during the recheck reaches us.
+                with self._active_goal_ticks_lock:
+                    self._active_goal_ticks[goal_id] = active_tick
+                try:
+                    goals = self._get_actionable_goals()
+                except RuntimeError as exc:
+                    # The goal store error is also kept for the Goals page.
+                    logger.error(
+                        "AgentLoop could not recheck goals: %s", exc, exc_info=True
+                    )
+                    return None
+                if not goals or goals[0].id != goal_id or cancel_event.is_set():
+                    return None
+            tick_prompt = self._tick_prompt(goals[0])
+            worker = run_in_own_thread(_run_agent, name=f"gaia-tick-{session_id[:8]}")
+            worker.add_done_callback(_clear_active_goal)
+        finally:
+            if worker is None:
+                _clear_active_goal()
         try:
             deadline = time.monotonic() + _TICK_TIMEOUT
             done = set()
@@ -658,7 +716,7 @@ class AgentLoop:
                 else:
                     reason = "tick timed out"
                     timed_out = (
-                        f"The run timed out after {_TICK_TIMEOUT // 60} min "
+                        f"The run timed out after {_TICK_TIMEOUT} seconds "
                         "without finishing."
                     )
                     logger.warning("AgentLoop: tick timed out after %ds", _TICK_TIMEOUT)
@@ -675,6 +733,8 @@ class AgentLoop:
                         session_id[:8],
                     )
                     self._lingering_ticks[session_id] = worker
+                    if stopped_for_foreground.is_set() and "model" not in result_holder:
+                        return None
                     if not stopped_for_foreground.is_set():
                         self._settle_goal(goals[0], {"reason": timed_out}, None)
                     return LoopDirective("idle", reason=reason)
@@ -684,6 +744,20 @@ class AgentLoop:
             # The session stays held until the thread has stopped.
             self._lingering_ticks[session_id] = worker
             raise
+
+        if stopped_for_foreground.is_set() and "model" not in result_holder:
+            return None
+
+        if result_holder.get("limit"):
+            from gaia.agents.base.goal_store import GoalStore
+
+            # No model request means no autonomous turn or hourly call.
+            logger.warning("AgentLoop: goal not run: %s", result_holder["limit"])
+            try:
+                GoalStore().record_spending_limit(goals[0], result_holder["limit"])
+            except (sqlite3.Error, OSError):
+                logger.exception("AgentLoop: could not save the spending limit note")
+            return None
 
         # Save the autonomous tick as a message in the session DB
         # (stored as role="autonomous" — hidden from the UI by default)
@@ -698,22 +772,20 @@ class AgentLoop:
             logger.error("Could not persist autonomous turn: %s", exc, exc_info=True)
 
         if stopped_for_foreground.is_set():
-            # A cancel or foreground chat paused this shared tick: its error is
+            # A cancel or foreground chat paused this tick: its error is
             # the stop itself, and sibling goals stay queued for the next tick.
             return LoopDirective("idle", reason="tick stopped for user")
-        if result_holder.get("limit"):
-            # Kept queued, not failed: raising the limit lets the goal run.
-            logger.warning("AgentLoop: goal not run: %s", result_holder["limit"])
-            self._note_goals(goals[:1], f"Not run: {result_holder['limit']}")
-            return LoopDirective("idle", reason="spending limit reached")
         if timed_out:
             # Stopped for running out of time, not failed: count it as a try.
             self._settle_goal(goals[0], {"reason": timed_out}, None)
             return LoopDirective("idle", reason="tick timed out")
         if result_holder["error"]:
-            # The goals are still actionable, so continuing would rerun the
-            # failure at once until the hourly budget is gone.
-            self._fail_goals(goals[:3], result_holder["error"])
+            # Only the first goal ran; its siblings stay queued.
+            self._next_run_at = time.monotonic() + GOAL_FIRST_RETRY_SECONDS
+            if result_holder.get("server_down"):
+                self._fail_goals(goals[:1], result_holder["error"], server_down=True)
+                return LoopDirective("idle", reason="model server down")
+            self._fail_goals(goals[:1], result_holder["error"])
             return LoopDirective("idle", reason="tick failed")
 
         d = sse_handler.loop_state_directive or {}

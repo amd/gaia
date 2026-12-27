@@ -201,7 +201,7 @@ def _stub_keyring(monkeypatch):
 def _mock_get(monkeypatch, responses):
     calls = []
 
-    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True, proxies=None):
         calls.append(
             {
                 "url": url,
@@ -533,7 +533,7 @@ def test_vision_invalidation_during_inflight_fetch_discards_stale_cache(monkeypa
     ]
     calls = []
 
-    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True, proxies=None):
         idx = len(calls)
         calls.append(url)
         if idx == 0:

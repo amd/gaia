@@ -259,8 +259,8 @@ contacts no model, so the model you picked in VS Code decides which tools to cal
 
 <Steps>
   <Step title="Get gaiacpp">
-    [Download `gaiacpp`](/guides/embed#get-gaiacpp) for your platform: an 11 to
-    19 MB binary. Put it on your `PATH`, or use its full path below.
+    [Download `gaiacpp`](/guides/embed#get-gaiacpp) for your platform: an 18 to
+    28 MB binary. Put it on your `PATH`, or use its full path below.
   </Step>
 
   <Step title="Add it to the workspace">
@@ -548,7 +548,7 @@ When making changes to the extension:
 | **Port** | None | 8080 |
 | **Exposes** | GAIA's tools | Agents as "models" |
 | **Model Picker** | ❌ No; VS Code's model calls the tools | ✅ Yes |
-| **What runs** | One 11 to 19 MB binary, about 10 MB of memory while idle | `gaia api start` with a matching gaiacpp engine |
+| **What runs** | One 18 to 28 MB binary, about 10 MB of memory while idle | `gaia api start` with a matching gaiacpp engine |
 | **Setup** | One `.vscode/mcp.json` entry | Install extension, start the API server |
 | **Best For** | Agent mode with local tools | Language model provider workflow |
 

@@ -53,6 +53,13 @@ describe('tool labels', () => {
 });
 
 describe('toolRowText', () => {
+    it.each(['query_documents', 'search_indexed_chunks'])('keeps the subject when %s finishes on the phone', (name) => {
+        const narration = 'Searching your documents: budget';
+        expect(toolRowText(tool(name, { narration, active: true }))).toBe(narration);
+        expect(toolRowText(done(name, { narration }))).toBe('Searched your documents: budget');
+        expect(toolRowText(done(name, { narration, modelTitle: true }))).toBe(narration);
+    });
+
     it('says a finished call in the past tense, and never claims an unfinished one worked', () => {
         expect(toolRowText(done('read_file', { narration: 'Reading file' }))).toBe('Read file');
         expect(toolRowText(tool('read_file', { active: true }))).toBe('Reading file');
@@ -77,7 +84,7 @@ describe('toolRowText', () => {
 
     it('says a memory save happened once it succeeded, and keeps a sensitive memory unnamed', () => {
         expect(toolRowText(done('remember', { narration: 'Saving to memory: likes tea' }))).toBe('Saved to memory: likes tea');
-        expect(toolRowText(done('forget', { narration: 'Deleting from memory: [private]' }))).toBe('Deleted a sensitive memory');
+        expect(toolRowText(done('forget', { narration: 'Deleting from memory: [private]' }))).toBe('Deleted a private memory');
     });
 
     it('replaces a narration that only spells the tool id with GAIA\u2019s own label', () => {

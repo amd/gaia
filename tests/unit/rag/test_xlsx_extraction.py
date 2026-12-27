@@ -46,7 +46,36 @@ def _fake_encode(texts, show_progress=False, wait_callback=None):
     return np.ones((len(texts), 8), dtype="float32")
 
 
+def _multiline_workbook(path):
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet.title = "Invoices"
+    sheet.append(["Quarterly\rreport"])
+    sheet.merge_cells("A1:C1")
+    sheet.append(["Region", "Payment\r\nnotes", "Total"])
+    sheet.append(["North", "Late\nPaid", 40])
+    sheet.append(["South", "\n", 0])
+    sheet.append(["East", "A  B\tC\r\nD", 8])
+    wb.create_sheet("Raw").append(["No\nheader", 42])
+    wb.save(path)
+
+
 class TestExtraction:
+    def test_cell_line_breaks_stay_inside_their_row(self, rag, tmp_path):
+        path = tmp_path / "invoices.xlsx"
+        _multiline_workbook(path)
+
+        assert rag._extract_text_from_xlsx(str(path)).splitlines() == [
+            "Sheet: Invoices",
+            "Quarterly report",
+            "Columns: Region, Payment notes, Total",
+            "Region: North | Payment notes: Late Paid | Total: 40",
+            "Region: South | Total: 0",
+            "Region: East | Payment notes: A  B\tC D | Total: 8",
+            "Sheet: Raw",
+            "No header | 42",
+        ]
+
     def test_simple_sheet_pairs_each_value_with_its_column(self, rag):
         text = rag._extract_text_from_xlsx(str(FIXTURES / "simple_labs.xlsx"))
 

@@ -53,6 +53,7 @@ from gaia.harness_modes import (
     COMPACT_LLAMACPP_ARGS,
     vision_original,
 )
+from gaia.home import default_gaia_home, runtime_home
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.hardware_facts import read_system_info
@@ -121,7 +122,9 @@ from gaia.ports import (
     listeners_on_port,
     terminate_pid,
 )
+from gaia.this_pc import proxies_for
 from gaia.utils import awake_clock, perf_trace
+from gaia.utils.file_lock import READ_RENAME_SECONDS, read_bytes_retrying
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 from gaia.version import base_version, parse_version
@@ -184,6 +187,15 @@ def _stopped_gaia_lemonade_port() -> Optional[int]:
     return port if isinstance(port, int) and not isinstance(port, bool) else None
 
 
+def _selected_embedded_state_path(home: Optional[Path] = None) -> Optional[Path]:
+    """The state file for an explicit owner, otherwise the current runtime."""
+    if home is None:
+        if not os.environ.get("GAIA_HOME", "").strip():
+            return EMBEDDED_LEMONADE_STATE
+        home = runtime_home()
+    return home / "lemonade" / "state.json"
+
+
 def _read_embedded_lemonade_state(
     home: Optional[Path] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -193,19 +205,12 @@ def _read_embedded_lemonade_state(
         home: Read this GAIA home's server instead -- one a client under another
             ``GAIA_HOME`` was pointed at (see ``owning_daemon_dir``).
     """
-    gaia_home = os.getenv("GAIA_HOME", "").strip()
-    if home is not None:
-        state_path = home / "lemonade" / "state.json"
-    elif gaia_home:
-        state_path = (
-            Path(os.path.expandvars(gaia_home)).expanduser() / "lemonade" / "state.json"
-        )
-    else:
-        state_path = EMBEDDED_LEMONADE_STATE
+    state_path = _selected_embedded_state_path(home)
     if state_path is None:
         return None
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        # UI probes read this on the event loop. Wait only for a brief rename.
+        state = json.loads(read_bytes_retrying(state_path, wait=READ_RENAME_SECONDS))
     except (OSError, ValueError):
         return None
     if not isinstance(state, dict):
@@ -275,12 +280,8 @@ def embedded_lemonade_log_path(base_url: Optional[str] = None) -> Optional[Path]
             return None
     if not _same_local_server(base_url, embedded):
         return None
-    home = os.getenv("GAIA_HOME", "").strip()
-    if home:
-        return Path(os.path.expandvars(home)).expanduser() / "lemonade" / "lemond.log"
-    if EMBEDDED_LEMONADE_STATE is None:
-        return None
-    return EMBEDDED_LEMONADE_STATE.parent / "lemond.log"
+    state_path = _selected_embedded_state_path()
+    return state_path.with_name("lemond.log") if state_path is not None else None
 
 
 def lemonade_log_hint(base_url: Optional[str] = None) -> str:
@@ -374,7 +375,7 @@ def _embedded_lemonade_state_path() -> Optional[Path]:
     ``gaia.logger._home_log_file`` for the same guard).
     """
     try:
-        return Path.home() / ".gaia" / "lemonade" / "state.json"
+        return default_gaia_home() / "lemonade" / "state.json"
     except RuntimeError:
         return None
 
@@ -2369,21 +2370,59 @@ def co_resident_reserve_gb(_capacity) -> float:
     return total
 
 
-def kv_cache_for(requirement: "ModelRequirement", capacity) -> float:
-    """KV cache, in GB, at the window *requirement*'s model loads with here,
-    plus what its engine holds beyond that (``engine_extra_gb``).
+# Peak private memory through 200 turns on a Radeon 8060S, Vulkan. The
+# 64K, three-slot Qwen3.5 2B vision server and its search server were
+# measured separately. Neither number includes the rest of the app.
+TINY_VISION_PEAK_MIB = 5674
+EMBEDDING_GEMMA_MIB = 795
 
-    What the fit check charges, so a model is judged at the window it gets.
+
+def kv_cache_for(
+    requirement: "ModelRequirement",
+    capacity,
+    *,
+    size_gb: Optional[float] = None,
+    embedder_available: bool = True,
+) -> float:
+    """Memory beyond the weights and standard buffers for the fit check.
+
+    Includes the KV cache at the chosen window and any extra runtime memory.
+    *size_gb* is the weight size being judged when it came from the server.
+    Setup knows when the embedder is neither installed nor selected. Without
+    that evidence leave room for it whenever document search is enabled.
     """
-    from gaia.llm.model_fit import kv_cache_gb
+    from gaia.llm.model_fit import kv_cache_gb, required_memory_gb
 
-    return (
-        kv_cache_gb(
-            requirement.kv_bytes_per_token,
-            context_for_capacity(requirement, capacity),
-        )
+    window = context_for_capacity(requirement, capacity)
+    extra = (
+        kv_cache_gb(requirement.kv_bytes_per_token, window)
         + requirement.engine_extra_gb
     )
+    if (
+        requirement.model_id != TINY_DEFAULT_MODEL_NAME
+        or capacity.memory_source != "AMD iGPU"
+        or not capacity.installed_ram_gb
+    ):
+        return extra
+
+    from gaia import harness_modes
+    from gaia.config import GaiaConfig
+
+    cfg = GaiaConfig.load()
+    setup = harness_modes.resolve(
+        cfg.harness_mode,
+        cfg.harness_parts,
+        ram_gb=capacity.installed_ram_gb,
+        chat_model=requirement.model_id,
+    )
+    if setup.on("full_model_server") and setup.on("image_reading"):
+        # The high-water mark already includes the weights, projector and KV.
+        base = required_memory_gb(size_gb or requirement.size_gb)
+        extra = max(extra, TINY_VISION_PEAK_MIB / 1024 - base)
+    if embedder_available and setup.needs_embedder("gaiacpp"):
+        # The context calculation leaves room for search but does not charge it.
+        extra += EMBEDDING_GEMMA_MIB / 1024
+    return extra
 
 
 def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
@@ -4056,6 +4095,50 @@ PREINSTALLED_ENGINE_RECIPES = frozenset({"loom"})
 ENGINE_BACKEND_INSTALL_TIMEOUT = 900  # seconds
 
 
+def preinstalled_engine_recipe(model_name: str) -> Optional[str]:
+    """The engine GAIA can prepare for this built-in before a pull."""
+    mr = find_model_requirement(model_name)
+    recipe = (mr.recipe or "").lower() if mr else ""
+    return recipe if recipe in PREINSTALLED_ENGINE_RECIPES else None
+
+
+def hidden_engine_models(system_info: Any, version: Optional[str]) -> Dict[str, str]:
+    """Known built-ins hidden until their experimental engine is installed.
+
+    Lemonade 2026.52 omits these from show_all. Older servers can report
+    the same engine and tier but lack the model itself.
+    """
+    parsed = parse_version(version)
+    if parsed is None or parsed < parse_version("2026.52.0"):
+        return {}
+    if not isinstance(system_info, dict):
+        return {}
+    recipes = system_info.get("recipes")
+    if not isinstance(recipes, dict):
+        return {}
+    hidden = {}
+    for model_id in DEFAULT_MODEL_LADDER:
+        recipe = preinstalled_engine_recipe(model_id)
+        if not recipe or recipe in (system_info.get("unavailable_recipes") or []):
+            continue
+        entry = recipes.get(recipe)
+        backends = entry.get("backends") if isinstance(entry, dict) else None
+        if not isinstance(backends, dict):
+            continue
+        supported = [
+            b
+            for b in backends.values()
+            if isinstance(b, dict) and b.get("state") != "unsupported"
+        ]
+        if supported and all(
+            b.get("tier") in ("experimental", "guest")
+            and b.get("state") == "installable"
+            for b in supported
+        ):
+            hidden[model_id] = recipe
+    return hidden
+
+
 def engine_download_hint(recipe: str) -> str:
     """What to do when Lemonade couldn't download its *recipe* engine."""
     return (
@@ -4248,7 +4331,12 @@ def _engine_unavailable_for(client, requirement) -> Optional[str]:
 
 
 def ladder_verdict(
-    client, model_id: str, capacity, judge_free_memory: bool = True
+    client,
+    model_id: str,
+    capacity,
+    judge_free_memory: bool = True,
+    *,
+    embedder_available: bool = True,
 ) -> Tuple[Optional[bool], Optional[str]]:
     """Whether ladder model *model_id* may be the default on *capacity*.
 
@@ -4284,11 +4372,12 @@ def ladder_verdict(
     judged = with_app_headroom(capacity)
     if not above:
         judged = replace(judged, disk_free_gb=None)
-    verdict = check_fit(size, judged, kv_cache_for(mr, judged))
+    kv = kv_cache_for(mr, judged, embedder_available=embedder_available)
+    verdict = check_fit(size, judged, kv)
     if not verdict.fits and judged.disk_free_gb is not None and client is not None:
         # A model already on disk needs no room to download.
         no_disk = replace(judged, disk_free_gb=None)
-        no_disk_verdict = check_fit(size, no_disk, kv_cache_for(mr, no_disk))
+        no_disk_verdict = check_fit(size, no_disk, kv)
         if no_disk_verdict.fits and client.check_model_available(model_id):
             judged, verdict = no_disk, no_disk_verdict
     if not verdict.fits:
@@ -4904,7 +4993,7 @@ def streams_ok(model_id: Optional[str]) -> bool:
     return model_id not in _CLOUD_NON_STREAMING
 
 
-def _remember_cloud_availability(model_id: Optional[str], ok: bool) -> None:
+def remember_cloud_availability(model_id: Optional[str], ok: bool) -> None:
     """Record a cloud model's 404 in ``gateway.json``, or clear it on success.
 
     A bookkeeping failure must not replace the call's own outcome, so it is
@@ -7415,11 +7504,32 @@ class LemonadeClient:
         Raises:
             LemonadeClientError: If the health check fails
         """
+        return self._stated_slots(model_name) or 1
+
+    def has_one_slot(self, model_name: str) -> bool:
+        """Whether the loaded *model_name* was started with ``--parallel 1``.
+
+        False when it names no ``--parallel``: another engine, or llama.cpp
+        picking its own count.
+
+        Raises:
+            LemonadeClientError: If the health check fails
+        """
+        return self._stated_slots(model_name, require_llamacpp=True) == 1
+
+    def _stated_slots(
+        self, model_name: str, *, require_llamacpp: bool = False
+    ) -> Optional[int]:
+        """The ``--parallel`` the loaded *model_name* was started with, if any."""
         for entry in self.health_check().get("all_models_loaded", []):
             if not (
                 _model_ids_match(entry.get("model_name"), model_name)
                 or _model_ids_match(entry.get("id"), model_name)
             ):
+                continue
+            # A different backend can have saved llama.cpp flags. They say
+            # nothing about its ability to serve a second request.
+            if require_llamacpp and entry.get("recipe") != "llamacpp":
                 continue
             launch = entry.get("launch_command") or []
             args = (entry.get("recipe_options") or {}).get("llamacpp_args") or ""
@@ -7427,7 +7537,7 @@ class LemonadeClient:
                 slots = _slots_in_flags(flags)
                 if slots is not None:
                     return slots
-        return 1
+        return None
 
     def parallel_capacity(self, model_name: str) -> int:
         """How many requests the loaded *model_name* serves at once.
@@ -8224,6 +8334,7 @@ class LemonadeClient:
         tools: Optional[List[Dict[str, Any]]] = None,
         auto_download: bool = True,
         tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
+        reconnect_on_failure: bool = True,
         **kwargs,
     ) -> Union[Dict[str, Any], Generator[Dict[str, Any], None, None]]:
         """
@@ -8247,6 +8358,9 @@ class LemonadeClient:
             auto_download: Automatically download model if not available (default: True)
             tool_choice: OpenAI ``tool_choice`` ("none", "auto", "required", or
                 a named function), sent unchanged. Requires ``tools``.
+            reconnect_on_failure: Reconnect and send the request once more when
+                GAIA's server or a cloud provider went away under it. False
+                raises instead, for a caller that can't wait for that.
             **kwargs: Additional parameters to pass to the API
 
         Returns:
@@ -8298,19 +8412,22 @@ class LemonadeClient:
             ),
         )
         try:
-            try:
-                first = self._survive_gaia_lemonade_stop(_call, model)
-            except CloudModelUnavailableError as e:
-                if not self._reconnected_cloud_provider(e, model):
-                    raise
-                first = self._survive_gaia_lemonade_stop(_call, model)
+            if not reconnect_on_failure:
+                first = _call()
+            else:
+                try:
+                    first = self._survive_gaia_lemonade_stop(_call, model)
+                except CloudModelUnavailableError as e:
+                    if not self._reconnected_cloud_provider(e, model):
+                        raise
+                    first = self._survive_gaia_lemonade_stop(_call, model)
         except Exception as e:
             call_ledger.end(noted, error=e)
             raise
         if not stream:
             call_ledger.end(noted)
             return first
-        if self.follows_gaia_lemonade:
+        if reconnect_on_failure and self.follows_gaia_lemonade:
             first = self._stream_surviving_cloud_disconnect(
                 self._stream_surviving_gaia_lemonade_stop(first, _call, model),
                 lambda: self._stream_surviving_gaia_lemonade_stop(
@@ -8373,11 +8490,11 @@ class LemonadeClient:
                 except (CloudKeyError, GatewayError, requests.RequestException) as e:
                     if isinstance(e, CloudDisabledError):
                         raise
-                    _remember_cloud_availability(model, ok=True)
+                    remember_cloud_availability(model, ok=True)
                     raise CloudProviderUnreachableError(provider, model) from e
                 if not found:
                     # The 404 was Lemonade's own; it says nothing about the model.
-                    _remember_cloud_availability(model, ok=True)
+                    remember_cloud_availability(model, ok=True)
                     raise CloudProviderUnreachableError(provider, model) from error
                 self.log.warning(
                     f"GAIA's Lemonade Server had found no {provider} models; it "
@@ -8555,6 +8672,7 @@ class LemonadeClient:
                         **self._auth_headers(),
                     },
                     timeout=read_limit,
+                    proxies=proxies_for(url),
                 )
             except requests.exceptions.ReadTimeout as e:
                 if not hosted:
@@ -8627,7 +8745,7 @@ class LemonadeClient:
                     f"Approximate response length: {token_count} characters"
                 )
             if self.cloud_model_provider(model):
-                _remember_cloud_availability(model, ok=True)
+                remember_cloud_availability(model, ok=True)
 
             return result
 
@@ -9105,7 +9223,7 @@ class LemonadeClient:
                 f"Completed streaming chat completion. Generated {tokens_generated} tokens."
             )
             if tokens_generated and self.cloud_model_provider(model):
-                _remember_cloud_availability(model, ok=True)
+                remember_cloud_availability(model, ok=True)
 
         except ModelOutputCorruptedError:
             raise
@@ -9309,6 +9427,7 @@ class LemonadeClient:
                 json=data,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
 
             if response.status_code == 401:
@@ -9615,6 +9734,7 @@ class LemonadeClient:
                     },
                     timeout=(10, timeout),
                     stream=True,
+                    proxies=proxies_for(self.base_url),
                 ) as response:
                     if response.status_code == 401:
                         raise LemonadeAuthError("Lemonade rejected the API key (401).")
@@ -9826,6 +9946,7 @@ class LemonadeClient:
                     },
                     headers=self._auth_headers(),
                     timeout=(10, timeout),
+                    proxies=proxies_for(url),
                 )
             return self._image_response(response, endpoint=endpoint)
         except requests.RequestException as exc:
@@ -9851,6 +9972,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(10, timeout),
+                proxies=proxies_for(url),
             )
             return self._image_response(response, endpoint=endpoint)
         except requests.RequestException as exc:
@@ -9964,6 +10086,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(10, timeout),
+                proxies=proxies_for(self.base_url),
             )
             if response.status_code == 401:
                 raise LemonadeAuthError("Lemonade rejected the API key (401).")
@@ -10031,6 +10154,7 @@ class LemonadeClient:
                     files={"image": (path.name, image_file, "image/png")},
                     headers=self._auth_headers(),
                     timeout=(10, timeout),
+                    proxies=proxies_for(url),
                 )
         except requests.RequestException as exc:
             raise LemonadeClientError(
@@ -10187,6 +10311,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=30,
+                proxies=proxies_for(self.base_url),
             )
         except requests.exceptions.RequestException as e:
             self.log.warning(
@@ -10247,7 +10372,7 @@ class LemonadeClient:
                 "another level, or to off, in ~/.gaia/config.json."
             )
         if isinstance(error, CloudModelUnavailableError):
-            _remember_cloud_availability(model, ok=False)
+            remember_cloud_availability(model, ok=False)
         error.http_status = status
         return error
 
@@ -10536,12 +10661,20 @@ class LemonadeClient:
         first fails in seconds instead. Raises :class:`EngineBackendError` when
         no backend for the engine ends up installed.
         """
+        recipe = preinstalled_engine_recipe(model_name)
+        # A user's own server may list the model before installing the
+        # engine. Leave the setup to that server and only request a pull.
+        if recipe and not self.is_users_server():
+            self.ensure_recipe_backend(model_name, recipe)
+
+    def ensure_recipe_backend(self, model_name: str, recipe: str) -> None:
+        """Install a backend for a known recipe before an explicit download.
+
+        Lemonade can hide the model until its engine is installed. Callers
+        such as the media eval lane already know which recipe the model uses.
+        """
         from gaia.llm.model_device import recipe_unavailable_reason
 
-        mr = find_model_requirement(model_name)
-        recipe = (mr.recipe or "").lower() if mr else ""
-        if recipe not in PREINSTALLED_ENGINE_RECIPES:
-            return
         info = self.get_system_info()
         reason = recipe_unavailable_reason(recipe, info)
         if reason:
@@ -10555,20 +10688,19 @@ class LemonadeClient:
             for b in backends.values()
         ):
             return
-        name = next(
-            (
-                n
-                for n, b in sorted(backends.items())
-                if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
-            ),
-            None,
+        choices = sorted(
+            n
+            for n, b in backends.items()
+            if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
         )
-        if name is None:
+        if not choices:
             raise EngineBackendError(
                 f"{model_name} can't download: this Lemonade reports no {recipe} "
                 "backend it can install on this PC. Update Lemonade, or choose "
                 "another model."
             )
+        preferred = entry.get("default_backend")
+        name = preferred if preferred in choices else choices[0]
         spec = f"{recipe}:{name}"
         try:
             status = self.install_backend_current(
@@ -10736,6 +10868,7 @@ class LemonadeClient:
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(connect_timeout, read_timeout),
                 stream=True,
+                proxies=proxies_for(url),
             )
 
         def send_unless_stopped() -> "requests.Response":
@@ -11130,6 +11263,7 @@ class LemonadeClient:
                 json=data,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
 
             if response.status_code == 401:
@@ -13194,10 +13328,16 @@ class LemonadeClient:
             headers = {"Content-Type": "application/json", **self._auth_headers()}
 
             if method.lower() == "get":
-                response = requests.get(url, headers=headers, timeout=timeout)
+                response = requests.get(
+                    url, headers=headers, timeout=timeout, proxies=proxies_for(url)
+                )
             elif method.lower() == "post":
                 response = requests.post(
-                    url, json=data, headers=headers, timeout=timeout
+                    url,
+                    json=data,
+                    headers=headers,
+                    timeout=timeout,
+                    proxies=proxies_for(url),
                 )
             else:
                 raise LemonadeClientError(f"Unsupported HTTP method: {method}")

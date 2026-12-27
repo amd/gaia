@@ -3,7 +3,7 @@
 
 import type { AgentStep } from '@webui/types';
 import {
-    argRows, failureText, formatElapsed, formatToolLatency, thoughtLabel, toolRowText, type ActivityRow,
+    failureText, formatElapsed, formatToolLatency, readableArgRows, stepResultText, thoughtLabel, toolRowText, type ActivityRow,
 } from '@webui/utils/agentActivity.core';
 import { isolate } from '@webui/i18n/registry';
 import { useState } from 'react';
@@ -49,7 +49,7 @@ function Output({ step, t }: { step: AgentStep; t: ReturnType<typeof useT> }) {
         <Section label={step.success === false ? t('activity.detail.error') : t('activity.detail.result')}>
             <ScrollBox maxHeight={OUTPUT_MAX_HEIGHT}>
                 <Text role="label" dir="auto" tone={step.success === false ? 'danger' : 'secondary'} selectable testID="step-result">
-                    {step.result}
+                    {stepResultText(step.result, t)}
                 </Text>
             </ScrollBox>
         </Section>
@@ -72,6 +72,7 @@ export function ToolStepRow({ step, awaitingUser = false, now, testID }: ToolSte
     const waiting = !!step.active && awaitingUser;
     const line = waiting ? t('activity.waiting') : toolRowText(step, t);
     const count = step.count ?? 1;
+    const args = readableArgRows(step);
     const notRun = (!!step.declined || !!step.timedOut) && !step.active;
     const failure = step.success === false && step.result && !notRun && step.needsModel !== 'vision' ? failureText(step, t) : '';
     const timing = waiting
@@ -128,10 +129,10 @@ export function ToolStepRow({ step, awaitingUser = false, now, testID }: ToolSte
                             ) : null}
                         </Row>
                     </Section>
-                    {step.detail && !step.commandOutput ? (
+                    {step.detail && !step.commandOutput && args.length > 0 ? (
                         <Section label={t('activity.detail.arguments')}>
                             <Stack gap="xs">
-                                {argRows(step.detail).map((row, i) => (
+                                {args.map((row, i) => (
                                     <Text key={i} role="label" dir="auto" tone="secondary" selectable>
                                         {row.key !== undefined ? `${row.key}: ${row.value}` : row.value}
                                     </Text>

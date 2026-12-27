@@ -228,7 +228,8 @@ _SNAPSHOT_JS = (
       if (around && around !== rec.name && around.length <= 160) rec.context = around;
     }
     if (isDisabled(el)) rec.disabled = true;
-    if (el.checked) rec.checked = true;
+    if (el.checked || el.getAttribute('aria-checked') === 'true') rec.checked = true;
+    if (el.getAttribute('aria-selected') === 'true') rec.selected = true;
     const tag = el.tagName.toLowerCase();
     const role = rec.role;
     if (tag === 'a') {
@@ -263,8 +264,8 @@ _SNAPSHOT_JS = (
       rec.options = Array.from(el.options).slice(0, 20).map((o) => clean(o.label || o.value));
       // Report what is currently chosen, so the model can verify a selection
       // took rather than guessing from the options list.
-      const chosen = el.options[el.selectedIndex];
-      if (chosen) rec.value = clean(chosen.label || chosen.value);
+      rec.option_count = el.options.length;
+      rec.value = Array.from(el.selectedOptions).slice(0, 8).map((o) => clean(o.label || o.value)).join(', ');
     }
     out.push(rec);
   }
@@ -439,6 +440,9 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
     ]
 
     notes: List[str] = []
+    notes.extend(str(line) for line in snap.get("already_pressed") or ())
+    if snap.get("step_note"):
+        notes.append(str(snap["step_note"]))
     if snap.get("unread_frames"):
         notes.append(
             "Not read: frames from "
@@ -452,6 +456,12 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
         notes.append(
             "To act on an element below, pass its ref to browser_click or "
             "browser_type."
+        )
+
+    if not (snap.get("elements") or snap.get("text") or snap.get("tables")):
+        notes.append(
+            "The page shows nothing GAIA can read yet. It may still be filling in, "
+            "so read it again before deciding that an earlier step failed."
         )
 
     if snap.get("dialog"):
@@ -474,10 +484,14 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
             if el.get("value"):
                 bits.append(f"(value: {el['value']})")
             if el.get("options"):
-                opts = ", ".join(el["options"][:8])
-                bits.append(f"(options: {opts})")
+                shown = el["options"][:8]
+                more = el.get("option_count", len(el["options"])) - len(shown)
+                tail = f" and {more} more" if more > 0 else ""
+                bits.append(f"(options: {', '.join(shown)}{tail})")
             if el.get("checked"):
                 bits.append("(checked)")
+            if el.get("selected"):
+                bits.append("(selected)")
             if el.get("context"):
                 bits.append(f"— in: {el['context']}")
             if el.get("disabled"):
