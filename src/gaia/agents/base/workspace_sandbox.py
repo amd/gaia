@@ -297,7 +297,7 @@ def hidden_paths() -> List[str]:
     from gaia.security import SECRET_DIRECTORIES
 
     home = os.path.expanduser("~")
-    candidates = {str(gaia_home()), *SECRET_DIRECTORIES}
+    candidates = {str(gaia_home().absolute()), *SECRET_DIRECTORIES}
     candidates.update(os.path.join(home, *parts) for parts in _HOME_SECRET_FILES)
     candidates.update(os.path.join(home, *parts) for parts in _HOME_SECRET_FOLDERS)
     uid = os.getuid() if hasattr(os, "getuid") else 0

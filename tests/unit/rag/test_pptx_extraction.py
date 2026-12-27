@@ -563,6 +563,41 @@ class TestPptxUtils:
         assert "| --- | --- | --- |" in md
         assert "| Alice | 30 | Boston |" in md
 
+    def test_table_cell_with_several_lines_stays_in_its_row(self):
+        """A new line in a cell ended the row, so the rest was outside the table."""
+        from gaia.rag.pptx_utils import _table_to_markdown
+
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+        table = slide.shapes.add_table(
+            2, 2, Inches(1), Inches(1), Inches(6), Inches(2)
+        ).table
+        table.cell(0, 0).text = "Plan"
+        table.cell(0, 1).text = "Includes"
+        table.cell(1, 0).text = "Pro"
+        table.cell(1, 1).text = "SSO\nAudit log\vSupport"
+
+        assert _table_to_markdown(table).splitlines() == [
+            "| Plan | Includes |",
+            "| --- | --- |",
+            "| Pro | SSO Audit log Support |",
+        ]
+
+    def test_line_break_is_a_new_line(self):
+        """python-pptx writes a line break (Shift+Enter) as a vertical tab."""
+        from gaia.rag.pptx_utils import (
+            extract_notes_from_slide,
+            extract_text_from_slide,
+        )
+
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+        slide.shapes.title.text = "Results\vthird quarter"
+        slide.notes_slide.notes_text_frame.text = "Pause\vthen go on"
+
+        assert extract_text_from_slide(slide, 1) == "Results\nthird quarter"
+        assert extract_notes_from_slide(slide) == "Pause\nthen go on"
+
 
 # ---------------------------------------------------------------------------
 # Tests — PowerPoint COM → PDF conversion path

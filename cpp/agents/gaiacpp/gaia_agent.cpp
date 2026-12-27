@@ -3819,7 +3819,9 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
-    if (searchPatience_) searchPatience_->refill();
+    if (searchPatience_) {
+        searchPatience_->refill(unattendedCheck_ && unattendedCheck_() ? SearchPatience::kDefault : options_.searchPatience);
+    }
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
@@ -12018,7 +12020,11 @@ ToolInfo GaiaAgent::browserBrowseTool() {
             return "";
         }
     };
-    info.callback = [this](const json& args) { return runBrowserBrowse(args); };
+    info.callback = [this](const json& args) {
+        json result = runBrowserBrowse(args);
+        if (const json sent = browserPane_->pressed(); !sent.empty()) result["already_pressed"] = sent;
+        return result;
+    };
     return info;
 }
 
@@ -12733,7 +12739,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 consecutiveScrollsOnPage = 0;
                 lastScrollUrl.clear();
             }
-            if (lastUrl != clickCountUrl) {
+            if (lastUrl != clickCountUrl || (browserPane_->pageIsNew() && !isDestructiveBrowserLabel(actionLabel))) {
                 clickCountUrl = lastUrl;
                 sameUrlSlotClicks.clear();
                 sameUrlLabelClicks.clear();
