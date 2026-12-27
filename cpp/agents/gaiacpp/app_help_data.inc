@@ -1713,6 +1713,10 @@ constexpr SectionEntry kSections[] = {
          ">\n"
          "> *\"Search my project for files that import pandas\"*\n"
          "\n"
+         "When you search file contents for \"passport\", GAIA shows only lines with\n"
+         "\"passport\" if it finds any. Otherwise it also looks for spellings such as\n"
+         "\"Passport\" and \"PASSPORT\".\n"
+         "\n"
          "If nothing matches, the search stops at that folder. In **Ask** mode, GAIA\n"
          "asks about each additional folder before searching it. Choosing **Deny**\n"
          "keeps that folder out of the search. You can ask again in a later message.",
