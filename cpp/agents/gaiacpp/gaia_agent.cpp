@@ -2242,7 +2242,7 @@ void GaiaAgent::registerTools() {
             "index_document", "query_documents", "index_codebase", "search_code", "env_inspect",
             "git_status", "git_diff", "git_log", "git_show",
             "recall", "remember", "search_past_conversations",
-            "update_memory", "forget", "forget_everything",
+            "update_memory", "forget", "forget_everything", "create_automation",
             // Only registered when a pane or a standalone browser is available.
             "browser_open", "browser_browse", "browser_snapshot",
         };
@@ -3824,7 +3824,7 @@ void GaiaAgent::onTurnStart() {
     // Decided per turn, since the chat can change model or become a goal run. A small model gives up
     // on these requests instead of searching for the tool; a larger one finds it, or uses the shell.
     std::vector<std::string> needed;
-    if (config().compactFeatures()) needed = {"wait_for_condition", "list_automations", "create_automation"};
+    if (config().compactFeatures()) needed = {"wait_for_condition", "list_automations"};
     if (goalRunCheck_ && goalRunCheck_()) needed.push_back("set_loop_state");
     if (std::any_of(needed.begin(), needed.end(), [this](const std::string& name) {
             return std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();

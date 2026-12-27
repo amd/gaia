@@ -7803,8 +7803,7 @@ TEST(GaiaAgentTest, EveryToolThePromptNamesIsSentOrIntroducedAsOneToFind) {
                 // What the model reads about tools: the prompt, and the descriptions of the tools it was sent.
                 const std::string read = body["messages"][0]["content"].get<std::string>() + "\n" + body["tools"].dump();
                 // Or a request for a reminder ends in shell commands.
-                EXPECT_TRUE(has(sent, "create_automation") ||
-                            read.find("create_automation (find it with search_tools first)") != std::string::npos);
+                EXPECT_TRUE(has(sent, "create_automation"));
                 for (const auto& [name, tool] : agent.toolRegistry().allTools()) {
                     if (has(sent, name) || name.find('_') == std::string::npos) continue;  // "sleep" is a word too
                     ++checked;
@@ -8406,7 +8405,7 @@ TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsSentOrCovered) {
         const auto sent = toolNamesIn(json::parse(mock.receivedBodies().front()));
         ASSERT_TRUE(has(sent, "load_skill")) << model;
         // A larger model searches for these; a small one gives up.
-        for (const char* name : {"list_automations", "create_automation", "wait_for_condition"}) {
+        for (const char* name : {"list_automations", "wait_for_condition"}) {
             EXPECT_EQ(has(sent, name), tier == "compact") << tier << " " << name;
         }
         auto covered = coveredBy;
