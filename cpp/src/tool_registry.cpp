@@ -45,11 +45,12 @@ std::string deniedActionLabel(const std::string& tool) {
     return "This action";
 }
 
-// Argument names only GAIA sets, never the model. Python's agent.py has the same list, less `_shown`.
+// Argument names only GAIA sets, never the model. Python's agent.py omits the native
+// skill preview's `_grant` and `_shown` fields.
 const std::set<std::string> kReservedArgs = {
-    "_exact_text", "_needs_person", "_rerun_question", "_resolved_file_path",
-    "_risk_note",  "_scratch_dir",  "_script",         "_shown",
-    "_site",
+    "_exact_text",     "_grant",              "_needs_person", "_new_files",
+    "_rerun_question", "_resolved_file_path", "_risk_note",    "_scratch_dir",
+    "_script",         "_shown",              "_site",
 };
 
 // The reserved names in `args`, comma-separated, or "".
