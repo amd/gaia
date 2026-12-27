@@ -5898,6 +5898,27 @@ def provider_content_filter_verdict(body: Any) -> Optional[str]:
     return "filtered" if filtered else None
 
 
+#: How providers say an account has no credit left behind a status that also means
+#: something else: OpenAI's 429 codes, Anthropic's 400 message. Never match "exceeded
+#: your current quota": Gemini says it for a per-minute limit too.
+_NO_CREDIT_PHRASES = (
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "spend_limit_exceeded",
+    "usage_limit_exceeded",
+    "credit balance is too low",
+)
+
+
+def provider_out_of_credit(status: Optional[int], body: Any) -> bool:
+    """Whether a provider's 400 or 429 means the account is out of credit."""
+    return status in {400, 429} and any(
+        phrase in value.lower()
+        for _kind, value in _error_body_fields(body)
+        for phrase in _NO_CREDIT_PHRASES
+    )
+
+
 def _provider_key_missing(body: Any) -> bool:
     """The model server says it holds no key for the cloud provider."""
     return any(
@@ -5958,7 +5979,7 @@ def _cloud_request_error(
     *reason* is the retry classifier's verdict (``gaia.llm.retry``); it tells a
     status-less hop failure apart from an unexplained one. *endpoint* is the
     ``host:port`` the request went to (:func:`_endpoint_label`). *body* is the
-    provider's error body, read only to recognise a context overflow.
+    provider's error body, read only to classify the failure.
     """
     if is_provider_context_overflow(status, body):
         return CloudContextOverflowError(status)
@@ -5987,13 +6008,14 @@ def _cloud_request_error(
             model_id=model,
             provider=provider,
         )
-    if status == 429:
+    out_of_credit = provider_out_of_credit(status, body)
+    if status == 429 and not out_of_credit:
         return LemonadeClientError(
             "Cloud rate limit reached (HTTP 429). Wait before retrying; "
             "check your provider's usage limits and account "
             f"{TUI_PROVIDER_SETTINGS}."
         )
-    if status in {402, 412}:
+    if status in {402, 412} or out_of_credit:
         # Fireworks answers a suspended or over-limit account with 412.
         name, billing = _CLOUD_BILLING.get(
             provider or "",
@@ -9254,6 +9276,16 @@ class LemonadeClient:
                     # A stream's error frame drops the provider's reason, and a
                     # content filter answers 403 just like a denied key.
                     body = self._cloud_refusal_body(request_params) or body
+                elif status in {400, 429} and not provider_out_of_credit(status, body):
+                    # An empty account shares these with a bad request and a rate
+                    # limit. Any request is refused for it, so none of the chat is sent.
+                    probe = {
+                        "model": model,
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }
+                    reason = self._cloud_refusal_body(probe, status)
+                    if provider_out_of_credit(status, reason):
+                        body = reason
                 raise attach_retry_state(
                     self._cloud_failure(
                         status,
@@ -10291,12 +10323,14 @@ class LemonadeClient:
         label = _endpoint_label(self.base_url)
         return f" from the model server at {label}" if label else ""
 
-    def _cloud_refusal_body(self, request_params: Dict[str, Any]) -> Optional[str]:
-        """The provider's error body for a streamed request it refused with 403.
+    def _cloud_refusal_body(
+        self, request_params: Dict[str, Any], refused: int = 403
+    ) -> Optional[str]:
+        """The provider's error body for a stream it refused with status *refused*.
 
-        Sends the same request once without streaming, capped at one output
+        Sends *request_params* once without streaming, capped at one output
         token, only to read why; its answer is never used. ``None`` when it
-        does not come back as a 403 with a body.
+        does not come back with that status and a body.
         """
         payload = {
             k: v
@@ -10316,14 +10350,16 @@ class LemonadeClient:
         except requests.exceptions.RequestException as e:
             self.log.warning(
                 "Could not ask the cloud provider why it refused the stream "
-                "(HTTP 403): %s",
+                "(HTTP %s): %s",
+                refused,
                 type(e).__name__,
             )
             return None
-        if response.status_code != 403:
+        if response.status_code != refused:
             self.log.warning(
-                "The cloud provider refused a stream with HTTP 403 but answered "
+                "The cloud provider refused a stream with HTTP %s but answered "
                 "the same request with HTTP %s.",
+                refused,
                 response.status_code,
             )
             return None
@@ -10341,7 +10377,7 @@ class LemonadeClient:
 
         *reasoning_effort* is the effort the request sent, if any: a 400 then
         names it, since the provider body that would say why is not shown.
-        *body* is the provider's error body, read only to spot an overflow.
+        *body* is the provider's error body, read only to classify the failure.
         """
         error = _cloud_request_error(
             status,

@@ -438,6 +438,10 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// Throws the "add funds" refusal when cfg's provider says the account is out of credit. A stream
+    /// drops that reason, so it is asked once more with a one-word message.
+    void checkCloudCredit(const AgentConfig& cfg);
+
     /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
     /// dropping the connection, seen directly or through Lemonade, or the like for another network
     /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).

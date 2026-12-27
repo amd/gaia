@@ -901,11 +901,35 @@ struct ProviderRefusal : HttpError {
     using HttpError::HttpError;
 };
 
+/// The provider won't serve the account until it is paid.
+struct UnpaidAccount : ProviderRefusal {
+    using ProviderRefusal::ProviderRefusal;
+};
+
 std::string errorFieldsText(const std::string& raw);
 
+/// Whether a provider's 400 or 429 says the account is out of credit: OpenAI's 429 codes, Anthropic's
+/// 400 message. Never match "exceeded your current quota": Gemini says it for a per-minute limit too.
+bool saysOutOfCredit(const HttpError& e) {
+    if (e.status() != 400 && e.status() != 429) return false;
+    const std::string said = detail::lowerAscii(errorFieldsText(e.body()));
+    for (const char* phrase : {"insufficient_quota", "credit_balance_exhausted", "spend_limit_exceeded",
+                               "usage_limit_exceeded", "credit balance is too low"}) {
+        if (said.find(phrase) != std::string::npos) return true;
+    }
+    return false;
+}
+
+/// Whether Lemonade relayed the refusal inside the stream, which keeps its status and drops its reason.
+bool relayedWithoutReason(const HttpError& e) {
+    const json body = json::parse(e.body(), nullptr, false);
+    return body.is_object() && body.contains("error") && body["error"].is_object() &&
+           body["error"].contains("status_code");
+}
+
 /// Throws what to do about a cloud key the provider rejected (HTTP 401), an account it won't serve until
-/// it is paid (402, or Fireworks' 412), or a provider the model server holds no key for; returns otherwise.
-/// The provider's own words are left out: they can quote the key.
+/// it is paid (402, Fireworks' 412, or a 400 or 429 that says so), or a provider the model server holds no
+/// key for; returns otherwise. The provider's own words are left out: they can quote the key.
 void throwCloudAccountRefusal(const std::exception& e, const std::string& provider, const AgentConfig& cfg) {
     const std::string server = cloudServerName(cfg.baseUrl);  // the provider's own address, with no Lemonade between
     if (provider.empty() && server.empty()) return;
@@ -938,17 +962,17 @@ void throwCloudAccountRefusal(const std::exception& e, const std::string& provid
                                              "), then try again."),
                               http->url(), status);
     }
-    if (status == 402 || status == 412) {
+    if (status == 402 || status == 412 || saysOutOfCredit(*http)) {
         // The Python agent's words (_cloud_request_error), which the Agent UI also recognises.
         const bool fireworks = provider == "fireworks" || server == "Fireworks";
-        throw ProviderRefusal(who + " refused the request" + code +
-                                  "the account may be suspended, out of credit, or over its spending limit. Retrying "
-                                  "will not help. Add funds or raise the limit " +
-                                  (fireworks ? "at https://fireworks.ai/account/billing"
-                                             : "in your provider's billing console") +
-                                  ", then send your message again, or switch to a local model in the TUI provider "
-                                  "settings to keep working now.",
-                              http->url(), status);
+        throw UnpaidAccount(who + " refused the request" + code +
+                                "the account may be suspended, out of credit, or over its spending limit. Retrying "
+                                "will not help. Add funds or raise the limit " +
+                                (fireworks ? "at https://fireworks.ai/account/billing"
+                                           : "in your provider's billing console") +
+                                ", then send your message again, or switch to a local model in the TUI provider "
+                                "settings to keep working now.",
+                            http->url(), status);
     }
 }
 
@@ -963,11 +987,7 @@ void throwProviderRefusal(const std::exception& e, const std::string& provider, 
     const int status = http->status();
     if (status != 404 && status != 403 && status != 429) return;
     // Only Lemonade's relayed stream event, which names no reason; a direct HTTP error keeps the provider's words.
-    const json relayed = json::parse(http->body(), nullptr, false);
-    if (!relayed.is_object() || !relayed.contains("error") || !relayed["error"].is_object() ||
-        !relayed["error"].contains("status_code")) {
-        return;
-    }
+    if (!relayedWithoutReason(*http)) return;
     std::string who = provider == "cloud" ? "The cloud provider" : cloudProviderPhrase(provider);
     if (who.rfind("the ", 0) == 0) who[0] = 'T';
     const auto dot = modelId.find('.');
@@ -1278,6 +1298,7 @@ std::string errorKindOf(const std::exception& e) {
     if (dynamic_cast<const ModelNotListed*>(&e)) return "model_missing";
     if (dynamic_cast<const CloudDisabledError*>(&e)) return "refused";
     if (dynamic_cast<const ReplyLimitReached*>(&e) || dynamic_cast<const TimeLimitReached*>(&e)) return "limit";
+    if (dynamic_cast<const UnpaidAccount*>(&e)) return "limit";
     if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
         if (http->status() == 404 && dynamic_cast<const StreamedProviderRefusal*>(&e)) return "model_missing";
         if (http->status() == 0) return "model_unreachable";
@@ -2451,6 +2472,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     };
     bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
     bool reloaded = false;
+    bool creditChecked = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
@@ -2628,6 +2650,11 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
             const auto* http = dynamic_cast<const HttpError*>(&e);
             if (http && http->status() == 429) ++turnRateLimited_;
+            if (http && !creditChecked && (http->status() == 400 || http->status() == 429)) {
+                creditChecked = true;
+                if (saysOutOfCredit(*http)) throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
+                else if (relayedWithoutReason(*http)) checkCloudCredit(cfg);
+            }
             if (const std::string remedy = http ? unsupportedEffortRemedy(*http, cfg.reasoningEffort) : "";
                 !remedy.empty()) {
                 throw EffortNotSupported("The model " + cfg.modelId + " does not take reasoning effort \"" +
@@ -4900,6 +4927,22 @@ bool Agent::isListedAsLocal(const AgentConfig& cfg) {
     if (runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty()) return false;
     const auto info = lookupServerModel(cfg);
     return info && info->local;
+}
+
+void Agent::checkCloudCredit(const AgentConfig& cfg) {
+    const std::string provider = resolveCloudProvider(cfg);
+    if (provider.empty()) return;
+    try {
+        // An empty account is refused whatever it asks, so none of the chat is sent.
+        lemonade_.chatCompletions({{"model", cfg.modelId},
+                                   {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})},
+                                   {"max_completion_tokens", 1}},
+                                  requestTimeout_ ? std::clamp(requestTimeout_(), 1, 15) : 15);
+    } catch (const HttpError& e) {
+        if (saysOutOfCredit(e)) throwCloudAccountRefusal(e, provider, cfg);
+    } catch (const std::exception& e) {
+        if (cfg.debug) std::cerr << "[LLM] could not ask the provider why it refused: " << e.what() << std::endl;
+    }
 }
 
 std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {
