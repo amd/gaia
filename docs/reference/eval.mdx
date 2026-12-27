@@ -336,9 +336,12 @@ git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 Every flagship eval run on a release or RC tag also compares the gaiacpp built from that commit with the
 last final release's, on the same runner, for each model on the default ladder
 (`util/compare_gaiacpp_release.py`). Both answer the same short question from a cold
-prompt cache, then write a longer reply. The job fails when this build's first-turn
+prompt cache, then write a longer reply four times. A turn that takes more than one model call is
+measured by its first, and the log lists every call. The job fails when this build's first-turn
 prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
-decoding more than 10% slower than the release's on any model. Both run in the same hour
+median decoding speed at least 10% slower than the release's on any model. When one
+build's decoding speeds differ by more than 10%, both are measured again, up to five runs each. If more
+than a tenth of the replies are still that far off, the speed counts as not measured and every number is listed. Both run in the same hour
 on the same machine, so no stored timings go stale. The job summary has the table. A model
 that could not be measured also fails the job, as not measured rather than as a regression.
 
