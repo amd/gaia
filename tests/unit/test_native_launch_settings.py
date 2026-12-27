@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +30,7 @@ def saved(monkeypatch, tmp_path):
         "GAIA_CONFIG_DIR",
         "GAIA_CONFIG_FILE",
         "GAIACPP_CONFIG",
+        "GAIACPP_ISOLATED",
         "LEMONADE_BASE_URL",
         "LEMONADE_API_KEY",
         "GAIA_LEMONADE_EMBEDDED",
@@ -333,6 +335,92 @@ def test_native_config_target_is_checked_before_reading_a_key(source, saved, tmp
     argv, env = native_launch.prepare_launch(args, extra)
     assert not saved and "LEMONADE_API_KEY" not in env
     assert "--max-helpers" not in argv and "--feature-tier" not in argv
+
+
+@pytest.mark.parametrize("switch", ["1", " true ", "YES", "On"])
+def test_isolated_launch_uses_the_app_settings_before_selecting_saved_defaults(
+    switch, monkeypatch, tmp_path, saved
+):
+    personal = tmp_path / "gaiacpp" / "config.json"
+    personal.parent.mkdir()
+    personal.write_text("{}", encoding="utf-8")
+    app = config.GAIA_CONFIG_DIR / "gaiacpp.json"
+    app.write_text(
+        json.dumps(
+            {"baseUrl": "http://localhost:1234", "maxHelpers": 3, "featureTier": "full"}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GAIACPP_ISOLATED", switch)
+    argv, env = native_launch.prepare_launch(["gaiacpp", "-p", "hello"])
+    assert "LEMONADE_API_KEY" not in env and not saved
+    assert "--max-helpers" not in argv and "--feature-tier" not in argv
+
+
+@pytest.mark.parametrize("switch", ["0", "false", "NO", " Off "])
+def test_nonisolated_launch_still_uses_the_personal_config(switch, tmp_path):
+    personal = tmp_path / "gaiacpp" / "config.json"
+    personal.parent.mkdir()
+    personal.write_text('{"maxHelpers":4}', encoding="utf-8")
+    env = {**os.environ, "GAIACPP_ISOLATED": switch}
+    assert native_launch._native_settings({}, env) == {"maxHelpers": 4}
+
+
+def test_isolated_launch_does_not_consult_the_personal_config(tmp_path, saved):
+    personal = tmp_path / "gaiacpp" / "config.json"
+    personal.parent.mkdir()
+    personal.write_text('{"baseUrl":"http://localhost:1234"}', encoding="utf-8")
+    _, env = native_launch.prepare_launch(
+        ["gaiacpp", "--stdio"], {"GAIACPP_ISOLATED": "1"}
+    )
+    assert env["LEMONADE_API_KEY"] == KEY and saved
+
+
+def test_isolated_config_priority_uses_child_paths(tmp_path):
+    env = {
+        "GAIACPP_ISOLATED": "1",
+        "GAIA_HOME": "  $APP_DIR  ",
+        "APP_DIR": "app",
+        "GAIA_CONFIG_DIR": "elsewhere",
+    }
+    options = {"--cwd": str(tmp_path)}
+    for name, n in [("app/gaiacpp.json", 1), ("env.json", 2), ("explicit.json", 3)]:
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"maxHelpers": n}), encoding="utf-8")
+    assert native_launch._native_settings(options, env) == {"maxHelpers": 1}
+    env["GAIACPP_CONFIG"] = "env.json"
+    assert native_launch._native_settings(options, env) == {"maxHelpers": 2}
+    options["--config"] = "explicit.json"
+    assert native_launch._native_settings(options, env) == {"maxHelpers": 3}
+
+
+@pytest.mark.parametrize(
+    "switch, home", [("1", ""), ("true", "  "), ("on", "$EMPTY"), ("maybe", "app")]
+)
+def test_invalid_isolation_has_no_safe_key_target(switch, home):
+    env = {"GAIACPP_ISOLATED": switch, "GAIA_HOME": home, "EMPTY": ""}
+    assert native_launch._native_settings({}, env) is None
+
+
+def test_isolation_uses_the_same_whitespace_as_gaiacpp(tmp_path):
+    env = {"GAIA_HOME": " \tapp\u00a0\n", "GAIACPP_ISOLATED": "1\u00a0"}
+    assert native_launch._child_path("GAIA_HOME", env) == Path("app\u00a0")
+    explicit = tmp_path / "settings.json"
+    explicit.write_text("{}", encoding="utf-8")
+    assert native_launch._native_settings({"--config": str(explicit)}, env) is None
+
+
+def test_launch_expands_the_same_home_as_gaiacpp():
+    fixture = Path(__file__).parents[1] / "fixtures" / "gaia_home_expand_cases.json"
+    cases = json.loads(fixture.read_text(encoding="utf-8"))
+    platform = "windows" if sys.platform == "win32" else "posix"
+    key = "USERPROFILE" if sys.platform == "win32" else "HOME"
+    env = {**cases["env"], key: cases[f"{platform}_home"]}
+    for item in cases["cases"]:
+        env["GAIA_HOME"] = item["raw"]
+        expected = Path(item[platform]) if item[platform] else None
+        assert native_launch._child_path("GAIA_HOME", env) == expected, item["name"]
 
 
 @pytest.mark.parametrize("mode", ["default", "explicit", "broken"])
