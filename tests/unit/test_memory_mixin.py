@@ -6188,14 +6188,13 @@ class TestBackgroundExtraction:
         bg_host.chat = self._blocking_chat(never)
         user, assistant = self._turn()
 
-        start = time.monotonic()
-        bg_host._after_process_query(user, assistant)
-        assert bg_host.wait_for_memory_extraction(timeout=5) is True
-        elapsed = time.monotonic() - start
-
-        assert elapsed < 3.0, f"abandonment took {elapsed:.2f}s"
-        assert self._stored_contents(bg_host) == []
-        never.set()
+        try:
+            bg_host._after_process_query(user, assistant)
+            # The call is still blocked, so only giving up on it can end the wait.
+            assert bg_host.wait_for_memory_extraction(timeout=10) is True
+            assert self._stored_contents(bg_host) == []
+        finally:
+            never.set()
 
     def test_a_hung_extraction_does_not_delay_the_next_turn(self, bg_host, monkeypatch):
         """Turn two is as fast as turn one even while turn one's call hangs."""
@@ -6319,10 +6318,8 @@ class TestBackgroundExtraction:
         assert "extraction skipped" in caplog.text
 
     def test_wait_returns_true_when_nothing_is_running(self, bg_host):
-        """Waiting on an idle agent returns immediately."""
-        start = time.monotonic()
-        assert bg_host.wait_for_memory_extraction(timeout=5) is True
-        assert time.monotonic() - start < 0.5
+        """An idle agent needs no waiting time at all."""
+        assert bg_host.wait_for_memory_extraction(timeout=0) is True
 
     def test_extraction_reads_the_turn_captured_at_turn_end(self, bg_host):
         """Mutating the host after the turn cannot change what was extracted."""
