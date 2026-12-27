@@ -752,6 +752,97 @@
       "said": "سامي لم يعد يعمل في البنك",
       "fact": "سامي لم يعد يعمل في البنك",
       "expect": "replace"
+    },
+    {
+      "name": "denial limited to Fridays",
+      "stored": "I drink coffee",
+      "said": "Actually on Fridays I drink tea, not coffee",
+      "fact": "I drink tea",
+      "expect": "keep"
+    },
+    {
+      "name": "negation limited to Fridays",
+      "stored": "I eat meat",
+      "said": "Actually I don't eat meat on Fridays",
+      "fact": "I don't eat meat",
+      "expect": "keep"
+    },
+    {
+      "name": "conditional negation after a change",
+      "stored": "I eat meat",
+      "said": "Actually when I travel I don't eat meat",
+      "fact": "I don't eat meat",
+      "expect": "keep"
+    },
+    {
+      "name": "another preference in addition",
+      "stored": "I drink coffee",
+      "said": "Actually I also drink tea, not coffee, when travelling",
+      "fact": "I drink tea",
+      "expect": "keep"
+    },
+    {
+      "name": "negated update is not a correction",
+      "stored": "My standup is at 9:05",
+      "said": "Don't update my standup to 10:15",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a later change word does not undo a refusal",
+      "stored": "My standup is at 9:05",
+      "said": "Do not update my standup to 10:15 now",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a negated habit is a correction",
+      "stored": "I drink coffee",
+      "said": "I don't drink coffee anymore",
+      "fact": "I don't drink coffee",
+      "expect": "replace"
+    },
+    {
+      "name": "nighttime qualification missing from the saved fact",
+      "stored": "I drink coffee",
+      "said": "Actually I drink tea at night, not coffee",
+      "fact": "I drink tea",
+      "expect": "keep"
+    },
+    {
+      "name": "workplace qualification missing from a denial",
+      "stored": "I drink coffee",
+      "said": "Actually at work I drink tea, not coffee",
+      "fact": "I drink tea",
+      "expect": "keep"
+    },
+    {
+      "name": "workplace qualification missing from a negation",
+      "stored": "I eat meat",
+      "said": "Actually I don't eat meat at work",
+      "fact": "I don't eat meat",
+      "expect": "keep"
+    },
+    {
+      "name": "matching word counts do not cancel a qualification",
+      "stored": "I drink dark roast coffee",
+      "said": "Actually I drink tea at night, not dark roast coffee",
+      "fact": "I drink tea at night, not dark roast coffee",
+      "expect": "keep"
+    },
+    {
+      "name": "a qualification in an unrelated denial",
+      "stored": "I have 2 cats",
+      "said": "Actually I have 3 cats. I do not work at night.",
+      "fact": "I have 3 cats",
+      "expect": "replace"
+    },
+    {
+      "name": "an unqualified replacement still names the old value",
+      "stored": "I drink coffee",
+      "said": "Actually I drink tea instead of coffee",
+      "fact": "I drink tea",
+      "expect": "replace"
     }
   ]
 }

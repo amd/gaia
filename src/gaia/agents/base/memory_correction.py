@@ -27,6 +27,8 @@ unclear: he she it they this that these those his her its their sie er ihr él e
 lead: correction corrected update updated actually please remember note that korrektur aktualisierung eigentlich corrección actualización تصحيح تحديث
 label: correction corrected korrektur corrección تصحيح
 gate: update actually correction corrected now anymore longer moved switched changed rescheduled instead korrektur aktualisierung eigentlich jetzt mehr umgezogen corrección actualización realidad ahora ya cambió يعد تصحيح تحديث الآن
+refusal: not never dont didnt doesnt wont cant
+edit: update change correct move reschedule switch replace updated changed corrected moved rescheduled switched replaced
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -545,13 +547,21 @@ def _turned(value: Optional[_Value]) -> Optional[_Value]:
 
 def states_correction(said: str) -> bool:
     """Whether a sentence of the user's message, not a question, marks a change."""
-    asked = re.split(r"(?<=[.!?\n؟])(?=\s|$)", said)
-    return any(
-        _is(tok.text, "gate")
-        for sentence in asked
-        if not sentence.rstrip().endswith(("?", "؟"))
-        for tok in tokens_of(sentence)
-    )
+    for sentence in re.split(r"(?<=[.!?\n؟])(?=\s|$)", said):
+        if sentence.rstrip().endswith(("?", "؟")):
+            continue
+        # "Don't update ... now" refuses a change. "I don't drink coffee
+        # anymore" states one. Contractions have already expanded to "not".
+        negated = marked = False
+        for tok in tokens_of(sentence):
+            negated = negated or _is(tok.text, "refusal")
+            if negated and _is(tok.text, "edit"):
+                marked = False
+                break
+            marked = marked or _is(tok.text, "gate")
+        if marked:
+            return True
+    return False
 
 
 class _Evidence(NamedTuple):
@@ -568,18 +578,25 @@ def _evidence(fact: str, value: Optional[_Value], said: str) -> _Evidence:
     denied: List[Tuple[Set[str], Tuple[str, ...]]] = []
     strong = any(_is(t.text, "strong") for t in tokens_of(fact))
     sentences = _sentences(tokens_of(said))
-    about = [s for s in sentences if tail and tail <= {t.text for t in s}]
+    about = []
+    for sentence in sentences:
+        relevant = not tail or tail <= {t.text for t in sentence}
+        if tail and relevant:
+            about.append(sentence)
+        body, no = _split_denied(sentence)
+        # Check for a limit dropped from the same denial, e.g. "at night".
+        # "Of" in "instead of coffee" is outside the body.
+        if relevant and (no or any(_is(t.text, "not") for t in body)):
+            limits.update(t.text for t in body if _is(t.text, "place"))
+        if no:
+            words = tuple(t.text for t in _core(no))
+            denied.append(({t.text for t in body}, words))
     for sentence in about or sentences:
         limits |= {
             t.text
             for t in sentence
             if _is(t.text, "also") or _is(t.text, "condition") or _is(t.text, "weekday")
         }
-    for sentence in sentences:
-        body, no = _split_denied(sentence)
-        if no:
-            words = tuple(t.text for t in _core(no))
-            denied.append(({t.text for t in body}, words))
     for sentence in about:
         labelled = _is(sentence[0].text, "label")
         clause: List[str] = []
@@ -642,11 +659,7 @@ def _names_old(
                 or w in _PAUSES
             )
         ]
-        if (
-            set(value) <= spoken
-            and len(value) <= len(no) + 2
-            and (len(value) == len(no) or not extra)
-        ):
+        if set(value) <= spoken and len(value) <= len(no) + 2 and not extra:
             return True
     return False
 
@@ -673,6 +686,9 @@ def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[i
         if old is None or {new.owner, old.owner} == {"the", "self"}:
             continue
         before = old.value
+        seen = known | {t.text for t in tokens_of(text)}
+        if any(_is(w, "also") or w not in seen for w in evidence.limits):
+            continue
         if _denies_same(new, old) or _names_old(new, old, evidence.denied):
             out.add(i)
             if before is not None:
@@ -681,9 +697,6 @@ def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[i
         if value is None or before is None:
             continue
         if (value.subject, value.relation) != (before.subject, before.relation):
-            continue
-        seen = known | {t.text for t in tokens_of(text)}
-        if any(_is(w, "also") or w not in seen for w in evidence.limits):
             continue
         if (
             (_is(value.relation, "timed") and _new_time(value, before))

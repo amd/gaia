@@ -34,6 +34,8 @@ unclear: he she it they this that these those his her its their sie er ihr él e
 lead: correction corrected update updated actually please remember note that korrektur aktualisierung eigentlich corrección actualización تصحيح تحديث
 label: correction corrected korrektur corrección تصحيح
 gate: update actually correction corrected now anymore longer moved switched changed rescheduled instead korrektur aktualisierung eigentlich jetzt mehr umgezogen corrección actualización realidad ahora ya cambió يعد تصحيح تحديث الآن
+refusal: not never dont didnt doesnt wont cant
+edit: update change correct move reschedule switch replace updated changed corrected moved rescheduled switched replaced
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -660,8 +662,16 @@ Evidence evidenceOf(const Tokens& fact, const std::optional<Value>& value, const
     const std::vector<Tokens> sentences = sentencesOf(tokensOf(said));
     std::vector<Tokens> about;
     for (const auto& s : sentences) {
-        if (!tail.empty() && within(tail, setOf(s))) about.push_back(s);
+        const bool relevant = tail.empty() || within(tail, setOf(s));
+        if (!tail.empty() && relevant) about.push_back(s);
         const auto [body, no] = splitDenied(s);
+        // Keep a limit such as "at work" that the save dropped. "Of" in "instead of" is outside the body.
+        const auto negative = [](const Token& t) { return is(t.text, "not"); };
+        if (relevant && (!no.empty() || std::any_of(body.begin(), body.end(), negative))) {
+            for (const auto& t : body) {
+                if (is(t.text, "place")) out.limits.insert(t.text);
+            }
+        }
         if (!no.empty()) out.denied.push_back({setOf(body), texts(coreOf(no))});
     }
     for (const auto& s : about.empty() ? sentences : about) {
@@ -722,7 +732,7 @@ bool namesOld(const Statement& fresh, const Statement& old, const std::vector<De
                               (is(w, "place") || is(w, "condition") || is(w, "weekday") || is(w, "joiner") ||
                                pause(w)));
         }
-        if (said && value.size() <= no.size() + 2 && (value.size() == no.size() || !extra)) return true;
+        if (said && value.size() <= no.size() + 2 && !extra) return true;
     }
     return false;
 }
@@ -732,8 +742,14 @@ bool namesOld(const Statement& fresh, const Statement& old, const std::vector<De
 bool statesCorrection(const std::string& said) {
     std::string sentence;
     const auto marked = [&] {
-        const Tokens tokens = tokensOf(sentence);
-        return std::any_of(tokens.begin(), tokens.end(), [](const Token& t) { return is(t.text, "gate"); });
+        // "Don't update ... now" refuses a change. "I don't drink coffee anymore" states one.
+        bool negated = false, change = false;
+        for (const auto& t : tokensOf(sentence)) {
+            negated = negated || is(t.text, "refusal");
+            if (negated && is(t.text, "edit")) return false;
+            change = change || is(t.text, "gate");
+        }
+        return change;
     };
     const std::u32string text = decode(said);
     for (size_t i = 0; i < text.size(); ++i) {
@@ -761,6 +777,12 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
     for (size_t i = 0; i < existing.size(); ++i) {
         const std::optional<Statement> old = statementOf(existing[i]);
         if (!old || (fresh->owner == 't' && old->owner == 's') || (fresh->owner == 's' && old->owner == 't')) continue;
+        std::set<std::string> seen = setOf(factTokens);
+        seen.merge(setOf(tokensOf(existing[i])));
+        if (std::any_of(evidence.limits.begin(), evidence.limits.end(),
+                        [&](const std::string& w) { return is(w, "also") || !seen.count(w); })) {
+            continue;
+        }
         if (deniesSame(*fresh, *old) || namesOld(*fresh, *old, evidence.denied)) {
             out.insert(i);
             if (old->value) named.insert(texts(coreOf(old->value->tail)));
@@ -769,12 +791,6 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
         if (!value || !old->value) continue;
         const Value& before = *old->value;
         if (value->subject != before.subject || value->relation != before.relation) continue;
-        std::set<std::string> seen = setOf(factTokens);
-        seen.merge(setOf(tokensOf(existing[i])));
-        if (std::any_of(evidence.limits.begin(), evidence.limits.end(),
-                        [&](const std::string& w) { return is(w, "also") || !seen.count(w); })) {
-            continue;
-        }
         if ((is(value->relation, "timed") && newTime(*value, before)) ||
             (!timesOf(value->tail) && !timesOf(before.tail) && newNumber(*value, before)) ||
             newName(*value, before, evidence.strong)) {

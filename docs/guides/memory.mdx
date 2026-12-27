@@ -224,9 +224,9 @@ Modifies an existing memory entry. The agent uses `recall` first to find the ID,
 
 ```
 You: "Actually, we switched from React to Vue"
-Agent: "Updated -- I've changed your project's framework from React to Vue 3."
-       [agent recalls the React fact and updates it in place; saving the
-        correction with remember would retire the React fact the same way]
+Agent: "I updated the project framework from React to Vue."
+       [the agent looks up the React entry and updates it directly.
+        Saving Vue as a separate memory would keep both entries.]
 
 You: "What's today looking like?"
 Agent: "You have a busy afternoon. By the way, your online course
