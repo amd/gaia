@@ -86,6 +86,19 @@ def test_default_timeout_from_env(monkeypatch):
     assert proxy2.timeout == 120.0
 
 
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "Infinity", "-5", "0", "1e10", "abc"])
+def test_timeout_env_rejects_invalid_values(monkeypatch, raw):
+    from gaia.ui.sidecar.proxy import parse_timeout_env
+
+    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TIMEOUT", raw)
+    with pytest.raises(ValueError, match="GAIA_GAIA_SIDECAR_TIMEOUT"):
+        SidecarProxy("http://127.0.0.1:9100", agent_id="gaia", session=_Session({}))
+
+    monkeypatch.setenv("GAIA_SCHEDULE_TIMEOUT", raw)
+    with pytest.raises(ValueError, match="GAIA_SCHEDULE_TIMEOUT"):
+        parse_timeout_env("GAIA_SCHEDULE_TIMEOUT", 300.0)
+
+
 def test_explicit_timeout_overrides_env(monkeypatch):
     monkeypatch.setenv("GAIA_GAIA_SIDECAR_TIMEOUT", "999")
     proxy = SidecarProxy(
