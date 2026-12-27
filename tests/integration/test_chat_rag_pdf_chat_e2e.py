@@ -2,32 +2,19 @@
 # SPDX-License-Identifier: MIT
 """`gaia chat --index <pdf> --query` against a real Lemonade, as a user types it.
 
-The PDF is made here and holds a fact no model can know, so the right answer
-proves the document was indexed, found and read.
+The native agent must read a reference that appears only inside the PDF.
 """
 
 import os
+import re
 import subprocess
 import sys
 
 import pytest
 
-#: What tests/test_rag_integration.py runs on, so the lane pulls one chat model.
-CHAT_MODEL = "Qwen3-4B-Instruct-2507-GGUF"
-FACT = "The access code for the Halvorsen boathouse is 7319-KESTREL."
-
 
 @pytest.mark.integration
-def test_chat_answers_from_an_indexed_pdf(require_lemonade, tmp_path):
-    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
-    pdf = tmp_path / "boathouse.pdf"
-    page = canvas.Canvas(str(pdf))
-    for line, text in enumerate(
-        ["Halvorsen boathouse: notes for the caretaker.", FACT, "Lock up by nine."]
-    ):
-        page.drawString(72, 720 - 20 * line, text)
-    page.save()
-
+def test_chat_answers_from_an_indexed_pdf(rag_answer_model, boathouse_pdf, tmp_path):
     proc = subprocess.run(
         [
             sys.executable,
@@ -35,11 +22,11 @@ def test_chat_answers_from_an_indexed_pdf(require_lemonade, tmp_path):
             "gaia.cli",
             "chat",
             "--model",
-            CHAT_MODEL,
+            rag_answer_model,
             "--index",
-            str(pdf),
+            str(boathouse_pdf),
             "--query",
-            "What is the access code for the Halvorsen boathouse?",
+            "According to the indexed PDF, what is the service reference for the Halvorsen boathouse?",
         ],
         capture_output=True,
         text=True,
@@ -52,4 +39,7 @@ def test_chat_answers_from_an_indexed_pdf(require_lemonade, tmp_path):
     )
     shown = f"exit {proc.returncode}\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}"
     assert proc.returncode == 0, shown
+    # A model can discover the PDF by itself. Check that --index loaded it at startup.
+    indexed = rf"Indexed {re.escape(str(boathouse_pdf))} \([1-9]\d* passages?\)"
+    assert re.search(indexed, proc.stderr), shown
     assert "7319-KESTREL" in proc.stdout, shown

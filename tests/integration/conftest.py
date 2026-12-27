@@ -3,6 +3,7 @@
 
 """Shared fixtures for integration tests."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -29,3 +30,27 @@ def isolated_gaia_home(tmp_path, monkeypatch):
         f"Test wrote under {stray} while GAIA_HOME pointed elsewhere: "
         f"{sorted(str(p.relative_to(stray)) for p in stray.rglob('*'))}"
     )
+
+
+@pytest.fixture(scope="session")
+def rag_answer_model(require_lemonade):
+    """Use the model prepared by the lane, or GAIA's full model on a developer PC."""
+    from gaia.llm.lemonade_client import LARGE_DEFAULT_MODEL_NAME
+
+    return os.environ.get("GAIA_RAG_TEST_MODEL", LARGE_DEFAULT_MODEL_NAME)
+
+
+@pytest.fixture
+def boathouse_pdf(tmp_path):
+    """The reference number lives only in the generated PDF."""
+    from reportlab.pdfgen.canvas import Canvas
+
+    path = tmp_path / "boathouse.pdf"
+    page = Canvas(str(path))
+    page.drawString(72, 720, "Halvorsen boathouse. Notes for the caretaker.")
+    page.drawString(
+        72, 700, "The service reference for the Halvorsen boathouse is 7319-KESTREL."
+    )
+    page.drawString(72, 680, "Lock up by nine.")
+    page.save()
+    return path

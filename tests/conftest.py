@@ -311,7 +311,7 @@ def lemonade_available():
         return False
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def require_lemonade(lemonade_available):
     """
     Skip test if Lemonade server is not available.

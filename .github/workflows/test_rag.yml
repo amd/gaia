@@ -8,6 +8,7 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/test_rag.yml'
+      - '.github/workflows/eval_flagship.yml'
       - '.github/actions/setup-venv/**'
       - '.github/actions/install-lemonade/**'
       # ensure-lemonade-running.ps1 calls cleanup-lemonade.ps1, so match the whole family.
@@ -62,6 +63,7 @@ on:
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_rag_no_break_spaces.py'
       - 'tests/integration/test_pptx_rag_e2e.py'
+      - 'tests/integration/test_rag_document_answers.py'
       - 'tests/integration/test_chat_rag_pdf_chat_e2e.py'
       - 'tests/unit/conftest.py'
       - 'tests/unit/denied_folder.py'
@@ -74,6 +76,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - '.github/workflows/test_rag.yml'
+      - '.github/workflows/eval_flagship.yml'
       - '.github/actions/setup-venv/**'
       - '.github/actions/install-lemonade/**'
       # ensure-lemonade-running.ps1 calls cleanup-lemonade.ps1, so match the whole family.
@@ -128,6 +131,7 @@ on:
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_rag_no_break_spaces.py'
       - 'tests/integration/test_pptx_rag_e2e.py'
+      - 'tests/integration/test_rag_document_answers.py'
       - 'tests/integration/test_chat_rag_pdf_chat_e2e.py'
       - 'tests/unit/conftest.py'
       - 'tests/unit/denied_folder.py'
@@ -182,6 +186,9 @@ jobs:
 
   test-rag-integration:
     name: RAG Integration Tests
+    env:
+      GAIA_RAG_TEST_MODEL: Qwen3-4B-Instruct-2507-GGUF
+      GAIA_REQUIRE_LEMONADE: '1'
     runs-on:
       - self-hosted
       - Windows
@@ -242,7 +249,7 @@ jobs:
             # registered+loaded below). Pulls are a non-fatal pre-warm -- tolerate
             # a transient failure and continue (auto-downloads on load).
             Write-Host "`n=== Pre-pulling LLM + VLM via LemonadeClient ==="
-            uv run python tests/ci_lemonade_check.py --model Qwen3-4B-Instruct-2507-GGUF --pull-only
+            uv run python tests/ci_lemonade_check.py --model $env:GAIA_RAG_TEST_MODEL --pull-only
             if ($LASTEXITCODE -ne 0) { Write-Host "   [WARN] LLM pre-pull failed; continuing (auto-downloads on load)" }
             uv run python tests/ci_lemonade_check.py --model Qwen3-VL-4B-Instruct-GGUF --pull-only
             if ($LASTEXITCODE -ne 0) { Write-Host "   [WARN] VLM pre-pull failed; continuing (auto-downloads on load)" }
@@ -271,10 +278,9 @@ jobs:
             python -m pytest tests/integration/test_rag_no_break_spaces.py -v --tb=short
             if ($LASTEXITCODE -ne 0) { throw "No-break-space regression failed with exit code $LASTEXITCODE" }
 
-            Write-Host "`n=== Answers from a real PDF and PPTX ==="
-            # This job started a Lemonade, so one that is gone fails instead of skipping.
-            $env:GAIA_REQUIRE_LEMONADE = "1"
-            python -m pytest tests/integration/test_pptx_rag_e2e.py tests/integration/test_chat_rag_pdf_chat_e2e.py -v --tb=short -rs
+            # This lane has the Python SDK. The native CLI runs with its build in eval_flagship.
+            Write-Host "`n=== Answers from a real PDF, PPTX and DOCX ==="
+            python -m pytest tests/integration/test_pptx_rag_e2e.py tests/integration/test_rag_document_answers.py -v --tb=short -rs
             if ($LASTEXITCODE -ne 0) { throw "Document answers failed with exit code $LASTEXITCODE" }
 
             # Offline, retrieval-only subset over committed documents, compared to

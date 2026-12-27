@@ -8,7 +8,7 @@ Creates a test PPTX programmatically (no sensitive files), indexes it via
 RAGSDK, queries via rag.query() (real LLM on Lemonade), and verifies the
 answers contain expected content.
 
-Skips when Lemonade is not reachable.
+A required server that is unreachable fails the CI run.
 """
 
 from __future__ import annotations
@@ -17,9 +17,6 @@ import time
 from pathlib import Path
 
 import pytest
-
-#: What tests/test_rag_integration.py runs on, so the lane pulls one chat model.
-CHAT_MODEL = "Qwen3-4B-Instruct-2507-GGUF"
 
 
 def _create_test_pptx(path: Path) -> None:
@@ -100,35 +97,30 @@ def _create_test_pptx(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="module")
+def rag(rag_answer_model, tmp_path_factory):
+    """Read the deck once. RAGSDK.query uses only the context for this question."""
+    from gaia.rag.sdk import RAGSDK, RAGConfig
+
+    folder = tmp_path_factory.mktemp("aurora")
+    path = folder / "aurora_solar.pptx"
+    _create_test_pptx(path)
+    config = RAGConfig(
+        cache_dir=str(folder / ".rag_cache"),
+        allowed_paths=[str(folder)],
+        model=rag_answer_model,
+        use_vlm=False,
+    )
+    rag = RAGSDK(config=config)
+    stats = rag.index_document(str(path))
+    assert stats["success"], f"Indexing failed: {stats.get('error')}"
+    assert stats["num_chunks"] > 0
+    return rag
+
+
 @pytest.mark.integration
 class TestPptxRagE2E:
     """End-to-end PPTX → RAG → LLM tests against real Lemonade."""
-
-    @pytest.fixture(autouse=True)
-    def _skip_without_lemonade(self, require_lemonade):
-        pass
-
-    @pytest.fixture
-    def pptx_path(self, tmp_path):
-        path = tmp_path / "aurora_solar.pptx"
-        _create_test_pptx(path)
-        return str(path)
-
-    @pytest.fixture
-    def rag(self, tmp_path, pptx_path):
-        from gaia.rag.sdk import RAGSDK, RAGConfig
-
-        config = RAGConfig(
-            cache_dir=str(tmp_path / ".rag_cache"),
-            show_stats=False,
-            model=CHAT_MODEL,
-            vlm_model="Gemma-4-E4B-it-GGUF",
-        )
-        rag = RAGSDK(config=config)
-        stats = rag.index_document(pptx_path)
-        assert stats["success"], f"Indexing failed: {stats.get('error')}"
-        assert stats["num_chunks"] > 0
-        return rag
 
     def test_index_creates_chunks(self, rag):
         """Indexing a PPTX creates a non-empty vector index."""
@@ -141,7 +133,7 @@ class TestPptxRagE2E:
         )
         assert chunks, "No chunks retrieved"
         top = chunks[0].lower()
-        assert "33.7" in top or "efficiency" in top
+        assert "33.7" in top and "efficiency" in top
 
     def test_llm_answers_cost_question(self, rag):
         """Full LLM Q&A returns the manufacturing cost from the slides."""
@@ -149,7 +141,7 @@ class TestPptxRagE2E:
         response = rag.query("What is the manufacturing cost target for Aurora?")
         latency = time.time() - start
 
-        answer = response.text if hasattr(response, "text") else str(response)
+        answer = response.text
         answer_lower = answer.lower()
 
         # The slides say "$0.18 per watt"
@@ -161,7 +153,7 @@ class TestPptxRagE2E:
     def test_llm_answers_location_question(self, rag):
         """LLM correctly identifies the manufacturing location."""
         response = rag.query("Where is the pilot manufacturing facility located?")
-        answer = response.text if hasattr(response, "text") else str(response)
+        answer = response.text
 
         assert (
             "dresden" in answer.lower()
@@ -170,7 +162,7 @@ class TestPptxRagE2E:
     def test_llm_answers_team_question(self, rag):
         """LLM retrieves team member info from the table."""
         response = rag.query("Who is the Chief Scientist on the project?")
-        answer = response.text if hasattr(response, "text") else str(response)
+        answer = response.text
 
         assert (
             "vasquez" in answer.lower() or "elena" in answer.lower()
@@ -180,5 +172,5 @@ class TestPptxRagE2E:
         """Speaker notes content is retrievable."""
         chunks, _ = rag._retrieve_chunks("EU Green Deal subsidies")
         assert chunks, "No chunks retrieved for speaker notes query"
-        found = any("green deal" in c.lower() or "subsid" in c.lower() for c in chunks)
+        found = any("green deal" in c.lower() and "30%" in c for c in chunks)
         assert found, "Speaker notes content not found in any chunk"
