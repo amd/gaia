@@ -26,6 +26,7 @@ from gaia.daemon.sidecars import fetch
 from gaia.daemon.sidecars.errors import SidecarError
 from gaia.security import ALLOWED_PATHS_ENV
 from gaia.this_pc import is_this_pc
+from gaia.tls import client_ssl_context
 
 from ..database import ChatDatabase
 from ..document_preparation import DocumentPreparations, PreparationGrant
@@ -535,6 +536,7 @@ class DocumentDispatch:
 async def document_dispatch(app, db: ChatDatabase):
     """Bracket desktop uploads. Exit after Python indexing drains, before DB close."""
     async with httpx.AsyncClient(
+        verify=await client_ssl_context(),
         trust_env=False,
         follow_redirects=False,
         timeout=_REQUEST_SECONDS,
