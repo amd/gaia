@@ -577,4 +577,6 @@ def test_cannot_start_with_an_undeletable_credential(
     )
     assert entry.main(["--serve"]) == 1
     assert KEYCHAIN_SECRET_FILE_ENV_VAR not in os.environ
-    assert "Could not delete the keychain credential" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "Could not delete the keychain credential" in error
+    assert "quit GAIA" in error and "gaia daemon" not in error
