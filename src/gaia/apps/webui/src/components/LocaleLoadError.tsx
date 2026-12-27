@@ -5,6 +5,7 @@ import { createContext, useContext, useState, type PropsWithChildren, type RefCa
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { getLocaleMeta, localeOptionLabel } from '../i18n/registry';
+import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useT } from '../i18n/useT';
 import { useChatStore } from '../stores/chatStore';
 
@@ -30,6 +31,7 @@ export function LocaleLoadError() {
     const t = useT();
     const failed = useChatStore((s) => s.failedLocale);
     const setFailed = useChatStore((s) => s.setFailedLocale);
+    useEscapeToClose(!!failed, () => setFailed(null));
     if (!failed) return null;
     return (
         <div className="toast toast-dismissible" role="alert">

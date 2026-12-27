@@ -241,7 +241,7 @@ function AppearanceControl() {
 
 function LanguageControl() {
     const t = useT();
-    const locale = useChatStore((s) => s.locale);
+    const locale = useChatStore((s) => s.pendingLocale ?? s.locale);
     const setLocale = useChatStore((s) => s.setLocale);
     return (
         <Choice

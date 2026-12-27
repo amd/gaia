@@ -41,6 +41,21 @@ describe('SettingsDialog focus', () => {
         expect(screen.getByRole('searchbox', { name: 'Search settings' })).toHaveFocus();
     });
 
+    it('dismisses the language error before closing Settings on Escape', async () => {
+        const user = userEvent.setup();
+        render(
+            <LocaleNotices>
+                <SettingsDialog onUseSkill={vi.fn()} />
+            </LocaleNotices>,
+        );
+        act(() => useChatStore.getState().setFailedLocale('de'));
+        await user.keyboard('{Escape}');
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+        await user.keyboard('{Escape}');
+        expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
     it('keeps one notice when Settings closes before dismissal', async () => {
         render(
             <LocaleNotices>
