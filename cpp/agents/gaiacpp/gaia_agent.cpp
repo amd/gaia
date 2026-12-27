@@ -4111,9 +4111,9 @@ std::string GaiaAgent::capabilityNote() const {
             } else {
                 note += " Do not offer inbox access. It requires a connected mailbox with a read grant.";
                 if (appSurface() == "agent_ui") {
-                    note += " If asked about setup, use Settings > Connectors.";
+                    note += " If asked about setup, use Connectors in the sidebar.";
                 } else if (appSurface() == "tui") {
-                    note += " If asked about setup, use Settings > Connectors in the GAIA desktop app.";
+                    note += " If asked about setup, use Connectors in the GAIA desktop app's sidebar.";
                 } else {
                     note += " If asked about setup, use `gaia connectors connect google --grant-agent installed:gaia` or "
                             "`gaia connectors connect microsoft --grant-agent installed:gaia`.";

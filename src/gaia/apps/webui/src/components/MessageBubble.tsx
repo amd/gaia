@@ -30,7 +30,7 @@ import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
 import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
-import { hasConnectCard } from '../utils/connectAccountCard.core';
+import { CONNECT_ACCOUNT_RENDER, hasConnectCard } from '../utils/connectAccountCard.core';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
@@ -608,9 +608,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         </div>
                     )}
                     {/* Structured cards (#2108) — finalized message.cards wins;
-                        the prop is the live-streaming path. Always above the
-                        markdown content. */}
-                    {(message.cards ?? cards)?.map((card, i) => (
+                        the prop is the live-streaming path. Above the markdown
+                        content, except the Connect card: the answer points down to it. */}
+                    {(message.cards ?? cards)?.map((card, i) => card.render !== CONNECT_ACCOUNT_RENDER && (
                         <RenderCard key={i} render={card.render} data={card.data} />
                     ))}
                     {message.page_elements && message.page_elements.length > 0 && (
@@ -666,6 +666,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
                         <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
+                    {!isStreaming && (message.cards ?? cards)?.map((card, i) => card.render === CONNECT_ACCOUNT_RENDER && (
+                        <RenderCard key={i} render={card.render} data={card.data} />
+                    ))}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} message={message.id} latest={latest} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
@@ -739,7 +742,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {canClearCustomModel && failedTurn?.kind === 'modelUnavailable' && message.stats?.model && (
                         <ClearCustomModel key={message.stats.model} model={message.stats.model} />
                     )}
-                    {failedTurn?.sections.filter((section) => !refusal || section !== 'model').map((section) => (
+                    {failedTurn?.sections.filter((section) =>
+                        (!refusal || section !== 'model') && (section !== 'browser' || browserPaneApi()),
+                    ).map((section) => (
                         <button
                             key={section}
                             type="button"

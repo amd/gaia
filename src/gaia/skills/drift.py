@@ -309,8 +309,8 @@ def _content_drift(entry: LockEntry, directory: Path) -> Optional[Drift]:
             remediation=(
                 (
                     "This entry predates digest recording. Reinstall it with "
-                    f"'gaia skill install {entry.name} --force' to take the digest "
-                    "from the hub's own verified bytes — 'gaia skill lock --relock' "
+                    f"'gaia skill install {entry.name} --force' to record a digest "
+                    "of the verified download. 'gaia skill lock --relock' "
                     "refuses to stamp one over bytes no signature covered."
                 )
                 if _attested(entry)
