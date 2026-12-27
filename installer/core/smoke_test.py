@@ -493,11 +493,16 @@ class Smoke:
             result.stderr[-1500:],
         )
 
-    def native_services(self) -> None:
+    def native_services(self, *, workbook: bool = True) -> None:
         """Exercise the exact private pipe used by gaiacpp without connecting to mail."""
         import base64
 
-        table = base64.b64encode(dated_workbook()).decode()
+        # The bare wheel supports CSV. Desktop and the chat profile ship openpyxl.
+        if workbook:
+            filename, data = "sales.xlsx", dated_workbook()
+        else:
+            filename, data = "sales.csv", b"Name,Amount\nPaper,42\n"
+        table = base64.b64encode(data).decode()
         # Exercise the frozen loader and @tool registration as a real
         # built-in skill would, without an installed package or a model.
         starter = {
@@ -523,7 +528,7 @@ def sample_value():
             (
                 "gaia.data_service",
                 "analyze_data_file",
-                {"path": "sales.xlsx", "snapshot": table, "options": {}},
+                {"path": filename, "snapshot": table, "options": {}},
             ),
             ("gaia.media_service", "next_audio", {}),
             ("gaia.mail_service", "unsupported_operation", {}),
@@ -576,8 +581,21 @@ def sample_value():
                     raise ValueError("Missing or out-of-order service reply")
                 reply = replies[-1]
                 if module == "gaia.data_service":
-                    row = reply["result"]["sample_rows"][0]
-                    ok = row["Date"].startswith("2026-12-01") and row["Amount"] == 42
+                    table_result = reply["result"]
+                    row = table_result["sample_rows"][0]
+                    if workbook:
+                        ok = (
+                            isinstance(row["Date"], str)
+                            and row["Date"].startswith("2026-12-01")
+                            and row["Amount"] == 42
+                        )
+                    else:
+                        ok = row == {"Name": "Paper", "Amount": "42"}
+                    ok = (
+                        ok
+                        and table_result["status"] == "success"
+                        and table_result["row_count"] == 1
+                    )
                 elif module == "gaia.media_service":
                     ok = "decode_audio" in reply["error"]["message"]
                 elif module == "gaia.skill_service":
@@ -593,7 +611,7 @@ def sample_value():
                     )
                 else:
                     ok = "only supports reading mail" in reply["error"]["message"]
-            except (ValueError, TypeError, KeyError):
+            except (ValueError, TypeError, KeyError, IndexError):
                 ok = False
             self.check(
                 module,
