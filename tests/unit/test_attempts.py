@@ -695,6 +695,26 @@ def stub(tmp_path, monkeypatch):
     def started():
         return [int(p) for f in pids.glob("*.txt") for p in f.read_text().split()]
 
+    launched = []
+
+    class RunningPopen(subprocess.Popen):
+        """Returns once the stub runs, so an attempt's time limit counts from there."""
+
+        def __init__(self, args, *rest, **kwargs):
+            super().__init__(args, *rest, **kwargs)
+            if str(script) not in args:
+                return
+            launched.append(self.pid)
+            expected = 2 * len(launched)
+            deadline = time.monotonic() + 30
+            while len(started()) < expected and self.poll() is None:
+                if time.monotonic() >= deadline:
+                    self.kill()
+                    raise TimeoutError("the stub did not start within 30 seconds")
+                time.sleep(0.05)
+
+    monkeypatch.setattr(subprocess, "Popen", RunningPopen)
+
     started.mode = mode
     started.dir = pids
     started.script = script
