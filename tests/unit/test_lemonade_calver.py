@@ -31,7 +31,7 @@ import pytest
 
 from gaia.agents.base.readiness import parse_version, version_meets_min
 from gaia.installer.lemonade_installer import LemonadeInfo
-from gaia.llm.lemonade_client import LemonadeClient, LemonadeVersionError
+from gaia.llm.lemonade_client import LemonadeVersionError, check_lemonade_version
 from gaia.llm.lemonade_launcher import _VERSION_RE
 from gaia.version import LEMONADE_MIN_VERSION, LEMONADE_VERSION
 
@@ -45,6 +45,8 @@ DEV_CALVER = "2026.39.0~12.abc1234"
 DEV_OF_FLOOR = f"{LEMONADE_MIN_VERSION}~12.abc1234"
 # The last semver release, for the transition comparison.
 LAST_SEMVER = "11.9.0"
+
+_BASE_URL = "http://127.0.0.1:1/api/v1"
 
 
 def _info_parse(version):
@@ -143,23 +145,12 @@ def test_flagship_agent_uses_the_core_gate():
 
 
 # -- the Lemonade client's compatibility gate -------------------------------
-# Reached through the method rather than the ``PARSERS`` list, because it
+# Tested on its own rather than through the ``PARSERS`` list, because it
 # compares instead of returning a tuple. It raises ONLY below the supported floor.
 
 
-def _client_gate(actual):
-    import logging
-
-    client = LemonadeClient.__new__(LemonadeClient)
-    client.log = logging.getLogger("test_lemonade_calver")
-    client.base_url = "http://localhost:13305/api/v1"
-    return LemonadeClient._check_version_compatibility(
-        client, LEMONADE_VERSION, actual_version=actual, quiet=True
-    )
-
-
 def test_client_gate_accepts_release_calver():
-    assert _client_gate(LEMONADE_MIN_VERSION) is True
+    check_lemonade_version(LEMONADE_MIN_VERSION, _BASE_URL)
 
 
 def test_client_gate_accepts_dev_calver():
@@ -168,18 +159,18 @@ def test_client_gate_accepts_dev_calver():
     It returned True for the *wrong* reason — "parsing failed, do not block" —
     so a genuinely old dev build would have been waved through too.
     """
-    assert _client_gate(DEV_OF_FLOOR) is True
+    check_lemonade_version(DEV_OF_FLOOR, _BASE_URL)
 
 
 def test_client_gate_rejects_an_old_dev_build():
     """The case the pre-fix except-branch got wrong: old AND unparseable."""
     with pytest.raises(LemonadeVersionError):
-        _client_gate("9.1.0~4.deadbee")
+        check_lemonade_version("9.1.0~4.deadbee", _BASE_URL)
 
 
 def test_client_gate_still_rejects_old_releases():
     with pytest.raises(LemonadeVersionError):
-        _client_gate("9.1.4")
+        check_lemonade_version("9.1.4", _BASE_URL)
 
 
 def test_the_core_parsers_are_one_implementation():
@@ -229,47 +220,18 @@ def test_base_version_drops_the_build_suffix(version, expected):
 
 
 def test_ppa_build_of_the_floor_clears_every_min_version_gate():
-    from gaia.llm.lemonade_client import check_lemonade_version
-
     suffixed = LEMONADE_MIN_VERSION + PPA_BUILD_SUFFIX
     assert version_meets_min(suffixed, LEMONADE_MIN_VERSION) is True
-    check_lemonade_version(suffixed, "http://127.0.0.1:1/api/v1")
-    assert _client_gate(suffixed) is True
+    check_lemonade_version(suffixed, _BASE_URL)
 
 
 def test_suffix_with_no_release_is_still_refused_with_a_remedy():
     """Tolerating a suffix must not turn a version-less string into a pass."""
-    from gaia.llm.lemonade_client import check_lemonade_version
-
     with pytest.raises(LemonadeVersionError) as excinfo:
-        check_lemonade_version(PPA_BUILD_SUFFIX, "http://127.0.0.1:1/api/v1")
+        check_lemonade_version(PPA_BUILD_SUFFIX, _BASE_URL)
     message = str(excinfo.value)
     assert PPA_BUILD_SUFFIX in message
     assert "cannot read" in message
-
-
-def _loud_client_gate(actual):
-    import logging
-
-    client = LemonadeClient.__new__(LemonadeClient)
-    client.log = logging.getLogger("test_lemonade_calver")
-    client.base_url = "http://127.0.0.1:1/api/v1"
-    return LemonadeClient._check_version_compatibility(
-        client, LEMONADE_VERSION, actual_version=actual, quiet=False
-    )
-
-
-def test_ppa_build_of_the_pin_prints_no_version_mismatch(capsys):
-    """Same release, build suffix only: the user must not be told to update."""
-    assert _loud_client_gate(LEMONADE_VERSION + PPA_BUILD_SUFFIX) is True
-    assert "expected" not in capsys.readouterr().out
-
-
-def test_a_different_release_still_warns_and_shows_the_full_build(capsys):
-    newer = "2099.1.0" + PPA_BUILD_SUFFIX
-    assert _loud_client_gate(newer) is True
-    out = capsys.readouterr().out
-    assert f"v{newer} (expected v{LEMONADE_VERSION})" in out
 
 
 def test_external_probe_accepts_a_ppa_build(monkeypatch):
