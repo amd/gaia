@@ -223,6 +223,12 @@ describe('email Connect button with several accounts', () => {
 describe('the retry cue with several accounts', () => {
     const reply = 'AUTH_REQUIRED: Authentication required for google';
 
+    it('does not poll for a sign-in that cannot fix a work mailbox request', () => {
+        render(<ConnectorRetryBanner content="NOT_CONNECTED: microsoft_work is not currently connected." onRetry={() => {}} />);
+        act(() => { window.dispatchEvent(new Event('focus')); });
+        expect(mocked.listConnectors).not.toHaveBeenCalled();
+    });
+
     it('is not held back by an unrelated expired account', () => {
         const before = [google([EXPIRED])];
         // A new account signed in; the stale one stays expired.

@@ -440,6 +440,7 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
     ]
 
     notes: List[str] = []
+    notes.extend(str(line) for line in snap.get("already_pressed") or ())
     if snap.get("step_note"):
         notes.append(str(snap["step_note"]))
     if snap.get("unread_frames"):
