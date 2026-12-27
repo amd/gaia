@@ -624,20 +624,23 @@ python util/check_flagship_release.py
 A release can go out as a candidate first, so testers get the exact build before
 it becomes what `pip install amd-gaia` and the website hand everyone. Tag
 `vX.Y.Z-rcN` on a commit whose `src/gaia/version.py` already says `X.Y.Z` (the
-release PR has landed); `publish.yml` runs the usual pipeline, behind the same
-approval, and keeps the result off every stable channel:
+release PR has landed). `publish.yml` runs without manual approval for a
+candidate and keeps it off every stable channel.
 
-- **GitHub** — a pre-release, never marked latest, with the one-step Windows
-  setup (`gaia-X.Y.Z-rc.N-win-x64-setup.exe`), the desktop app installers, the
-  terminal binaries, and the wheel attached. If the Windows setup fails to build
-  or fails its smoke test, the pre-release still ships without it, its notes say
-  so, and the run fails. A missing terminal package (`.pkg`, `.deb`, `.rpm`)
-  stops the candidate, unless its annotated tag message carries
-  `[allow missing installers]`: then it ships without the packages that did not
-  build and its notes name them. A final always needs every installer.
-  Intel Mac (darwin-x64) never holds a candidate or a final: its builds run
-  beside the release and attach afterwards, and if they fail the release notes
-  say the Intel Mac files are not attached.
+- **GitHub** — The pre-release starts with the wheel, terminal binaries, core
+  and agents. The workflow adds installers and full notes only after the
+  Apple Silicon `.pkg` and Linux `.deb` and `.rpm` are present and pass their
+  install tests. If a required package fails to build or install, the run
+  fails but the pre-release can still be available. For a runner failure,
+  choose **Re-run failed jobs** on the same run. A final requires the
+  terminal packages for the platforms in its flagship lock before approval,
+  except for Intel Mac.
+- **Windows setup** — If the one-step setup
+  (`gaia-X.Y.Z-rc.N-win-x64-setup.exe`) fails to build or pass its smoke test,
+  the other installers can still attach to a candidate. The notes explain the
+  missing setup and the run fails. A final requires the setup before approval.
+- **Intel Mac** — These files attach separately after either type of release.
+  If the build fails, the release notes say which files are missing.
 - **GAIA agent** — the flagship `gaia-agent` binaries, frozen from the
   candidate's commit and attached to the pre-release with
   `gaia-agent-release.json`. The candidate's `gaia init`
@@ -654,14 +657,15 @@ approval, and keeps the result off every stable channel:
   does not move.
 - **Website** — a collapsed "Try the release candidate" entry under the stable
   downloads, shown only while the candidate is newer than the latest release.
-- **Not published** — Download-server components (the catalog has no pre-release
-  channel) and the terminal's `.pkg`/`.deb`/`.rpm` packages, which need a
-  numeric-only version.
+- **Download server** — Its catalog has no pre-release channel. The terminal
+  installers attach to the GitHub pre-release. The Linux packages use
+  `X.Y.Z~rc.N` internally so the final version upgrades them.
 
-Tests never hold a candidate: it publishes as soon as its own builds and the
-smoke tests of those artifacts pass. CI on its commit (lint, the unit tests on
-every OS, the integration lanes, the release dry run) is read once and shown on
-the run as passed, failed, still running, or not run, with a warning for each
+CI on the tagged commit does not block a candidate. Its first packages
+publish as soon as their builds and smoke tests pass. The workflow checks
+lint, unit tests on each OS, integration tests and the release dry run once.
+It reports which checks passed, failed, are still running or have no run on
+the commit. The run includes a warning for each check
 that isn't green. A final requires all of it except the two Linux Strix Halo checks
 (NPU agent chat and the Linux hardware lane) and the Agent UI setup run on real
 hardware, waits for it, and needs a passing

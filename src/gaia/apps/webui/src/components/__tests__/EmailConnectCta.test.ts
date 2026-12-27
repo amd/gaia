@@ -126,12 +126,17 @@ describe('detectProvider', () => {
         expect(detectProvider('AGENT_NOT_GRANTED: this agent is not granted.')).toBe('all');
     });
 
-    // GAIA reads Gmail and Outlook only, so work wording gets the Microsoft button.
     it.each([
         'NOT_CONNECTED: microsoft_work is not currently connected.',
+        'Connect it in Settings → Connectors → Microsoft Work or School.',
+    ])('keeps a named work connector separate from personal sign-in: %s', (message) => {
+        expect(detectProvider(message)).toBe('microsoft_work');
+    });
+
+    it.each([
         'Your Microsoft 365 account needs to be reconnected.',
         'Please reconnect your office365 mailbox.',
-    ])('treats work-account wording as Microsoft: %s', (message) => {
+    ])('recognizes Microsoft product names without an explicit connector: %s', (message) => {
         expect(detectProvider(message)).toBe('microsoft');
     });
 });
