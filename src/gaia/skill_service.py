@@ -16,7 +16,12 @@ from gaia.agents.base.call_risk import (
     RISK_NOTE_ARG,
 )
 from gaia.agents.base.surfaces import in_app
-from gaia.agents.base.tool_grants import SITE_ARG, grant_scope
+from gaia.agents.base.tool_grants import (
+    BROWSER_PANE_SKILL,
+    DEV_SERVER_TOOL,
+    SITE_ARG,
+    grant_scope,
+)
 from gaia.agents.base.tool_outcome import (
     FAILED_STATUSES,
     tool_result_dict,
@@ -379,6 +384,13 @@ class _SkillCall:
         # An installed tool can return any fields and change things GAIA can't see.
         if "starter" not in self._params:
             return {"may_have_acted": True} if failed else {}
+        # A preview can reuse another chat's server after approval. Only
+        # starting the command counts, regardless of how the page load ends.
+        if not changed and (self._name, self._tool) == (
+            BROWSER_PANE_SKILL,
+            DEV_SERVER_TOOL,
+        ):
+            return {"acted": False}
         parsed = parsed or {}
         if not failed:
             if parsed.get("acted") is False:

@@ -220,6 +220,7 @@ def service(tmp_path, monkeypatch):
     saved = dict(tools_mod._TOOL_REGISTRY)
     made = SkillService()
     made.work = work
+    made.bridge = bridge
     yield made
     made.close()
     bridge.close()
@@ -717,6 +718,72 @@ def test_a_pane_step_is_uncertain_only_when_its_answer_was_lost(service, monkeyp
         _, reply = _call(service, row, CALLS[row])
         shown = {k: reply[k] for k in ("acted", "may_have_acted") if k in reply}
         assert shown == said, reply
+
+
+@pytest.mark.parametrize(
+    "ensure, page_fails, expected",
+    [
+        ("started", False, {}),
+        ("started", True, {"may_have_acted": True}),
+        ("dev_server_failed", False, {"may_have_acted": True}),
+        ("internal", False, {"may_have_acted": True}),
+        ("timeout", False, {"may_have_acted": True}),
+        ("incomplete", False, {"may_have_acted": True}),
+        ("port_in_use", False, {"acted": False}),
+        ("not_in_desktop", False, {"acted": False}),
+        ("reused", False, {"acted": False}),
+        ("reused", True, {"acted": False}),
+    ],
+)
+def test_undo_tracks_the_preview_command_separately_from_its_page(
+    service, ensure, page_fails, expected
+):
+    launch = service.work / ".gaia" / "launch.json"
+    launch.parent.mkdir(exist_ok=True)
+    web = {
+        "name": "web",
+        "runtimeExecutable": "node",
+        "runtimeArgs": ["server.js"],
+        "port": 5000,
+    }
+    launch.write_text(json.dumps({"configurations": [web]}))
+    bridge = service.bridge
+    visible = []
+
+    def dev(body):
+        if body["op"] == "list":
+            # Another chat can already run the server without this chat seeing it.
+            return {"servers": visible}
+        if ensure in ("started", "reused"):
+            visible.append(bridge.servers[0])
+            return {"server": visible[0], "reused": ensure == "reused", "ms": 4}
+        if ensure == "incomplete":
+            return {"server": bridge.servers[0], "ms": 4}
+        # Only the bridge code counts, even when a log line says otherwise.
+        return 409, {
+            "error": {"code": ensure, "message": "server exited (exit code 1)"}
+        }
+
+    bridge.replies["devServers"] = dev
+    bridge.replies["tabs"]["tabs"][0]["openedBy"] = "chat-1"
+    if page_fails:
+        bridge.replies["navigate"] = (
+            409,
+            {"error": {"code": "navigation_failed", "message": "page did not load"}},
+        )
+    checked, reply = _call(
+        service,
+        "browser-pane/dev_server",
+        {"action": "start", "project": str(service.work)},
+    )
+    assert checked["changes"] is True, checked
+    assert sum(r["body"].get("op") == "ensure" for r in bridge.requests) == 1
+    ready = ensure in ("started", "reused")
+    assert bridge.ops().count("navigate") == int(ready)
+    status = "success" if ready and not page_fails else "error"
+    assert reply["status"] == status, reply
+    shown = {k: reply[k] for k in ("acted", "may_have_acted") if k in reply}
+    assert shown == expected, reply
 
 
 def test_a_file_tool_that_fails_is_uncertain_only_once_it_may_write(

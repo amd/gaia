@@ -535,10 +535,28 @@ def test_an_always_answer_covers_the_same_command_only(agent, bridge, project):
 def test_the_same_server_already_running_starts_with_no_prompt(agent, bridge, project):
     spec = spec_named(project, "web", allowed=allow(project))
     bridge.servers = [server_state(spec)]
+    bridge.replies["evaluate"] = page_at(spec.url)
     _shown, asks, run = call(agent, action="start", name="web")
     assert not asks
-    run()
-    assert [b["op"] for b in dev_ops(bridge)].count("ensure") == 1
+    assert "was already running" in run()
+    assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
+    assert bridge.last("tabs")["body"]["url"] == spec.url
+
+
+def test_reuse_does_not_restart_a_server_that_exited_after_the_check(
+    agent, bridge, project
+):
+    spec = spec_named(project, "web", allowed=allow(project))
+    bridge.servers = [server_state(spec)]
+    _shown, asks, run = call(agent, action="start", name="web")
+    assert not asks
+    bridge.servers[0]["status"] = "exited"
+    out = run()
+    assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
+    assert "tabs" not in bridge.ops() and "navigate" not in bridge.ops()
+    assert "not started" in out
+    _shown, asks, _run = call(agent, action="start", name="web")
+    assert asks
 
 
 def test_a_server_that_crashes_reports_its_last_log_lines(agent, bridge):
@@ -645,13 +663,13 @@ def test_a_folder_keeps_its_port_so_always_still_covers_it(agent, bridge, site):
 def test_a_running_static_server_keeps_its_port(agent, bridge, site):
     running = dev_servers.static_spec(site, 18321)
     bridge.servers = [server_state(running)]
+    bridge.replies["evaluate"] = page_at(running.url)
     shown, asks, run = call(agent, action="start", project=str(site))
     assert shown["port"] == 18321
     assert not asks
-    run()
-    assert [b for b in dev_ops(bridge) if b["op"] == "ensure"][0]["spec"]["port"] == (
-        18321
-    )
+    assert "was already running on port 18321" in run()
+    assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
+    assert bridge.last("tabs")["body"]["url"] == running.url
 
 
 def test_launch_json_wins_over_html_files(agent, bridge, project):

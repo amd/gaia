@@ -36,6 +36,9 @@ def browser_install_hint() -> str:
 class BrowserError(Exception):
     """Base for every browser-use failure."""
 
+    #: The bridge's own code, separate from a message that can quote a page or log.
+    bridge_code: str = ""
+
 
 class BrowserNotInstalled(BrowserError):
     """Playwright, or its browser binary, is missing."""
