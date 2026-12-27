@@ -11,6 +11,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/ui"
@@ -259,6 +260,11 @@ var rootCmd = &cobra.Command{
 		if trace != nil {
 			shown.TracePath = trace.Path()
 		}
+		if dev {
+			if shown.LogPath, err = control.LogPath(); err != nil {
+				return err
+			}
+		}
 		developer.SetLaunch(shown)
 		defer closeTrace(trace)
 		// The saved preference is the default; an explicit --full-access
@@ -333,7 +339,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&dev, "dev", false,
 		"developer mode: turn on the loopback control API (same as --control) so a "+
 			"script or assistant can drive this session, with diagnostics in "+
-			"~/.gaia/logs/. The screen does not change; for debug detail use --trace, "+
+			"~/.gaia/logs/ (under GAIA_HOME when it is set). The screen does not change; for debug detail use --trace, "+
 			"the logs, or Ctrl+O")
 	// Same variable as --dev, hidden: the previous name for this mode. Kept so
 	// existing scripts and docs do not break, out of --help so the two spellings
@@ -400,7 +406,8 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&tracePath, "trace", "",
 		"record every agent event — tool calls WITH their arguments, results, errors "+
 			"and timings — to a JSONL file, one event per line, for later inspection. "+
-			"Bare --trace writes ~/.gaia/traces/<timestamp>-<agent>.jsonl; --trace=<path> "+
+			"Bare --trace writes ~/.gaia/traces/<timestamp>-<agent>.jsonl (under GAIA_HOME "+
+			"when it is set); --trace=<path> "+
 			"picks the file (the path must be attached with =, not spaced). Agents the "+
 			"TUI spawns itself also log at DEBUG to ~/.gaia/logs/. The file holds "+
 			"whatever the agent read — file contents, shell output, email — so review "+

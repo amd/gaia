@@ -3175,6 +3175,7 @@ constexpr SectionEntry kSections[] = {
      "Connect and extend \342\200\272 Mobile access \342\200\272 Safety, limits and installing on your phone",
      "- Your phone reaches this PC through ngrok, a third-party service. Anyone with the link can use GAIA until you turn mobile access off.\n"
          "- On the phone, **Add to Home Screen** (Safari's Share menu, or Chrome's menu) installs GAIA as an app that opens full screen.\n"
+         "- To switch models, tap the chip under the message box. **Customize\342\200\246** is at the bottom of the menu.\n"
          "- Access doesn't carry over: each time you turn mobile access on, scan the new QR code.\n"
          "- API keys, logs and the full-access default can't be read or changed from the phone.\n"
          "- Scheduled tasks are suspended while mobile access is on.\n"
@@ -5237,7 +5238,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "If the agent stops unexpectedly, what it had written stays in the conversation\n"
          "and your next message starts it again, without the earlier messages. The error\n"
-         "names a log, `~/.gaia/logs/agent-exit.log`, with the last lines the agent wrote;\n"
+         "names a log, `agent-exit.log`, with the last lines the agent wrote;\n"
          "attach it to a bug report.\n"
          "\n"
          "Mid-turn messages need agent contract 2.15 or newer. On an older one `Enter`\n"
