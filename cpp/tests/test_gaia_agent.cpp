@@ -2442,6 +2442,140 @@ TEST(GaiaAgentTest, CheckRequestedWeekStartEvenWhenOnlyAScriptNamedTheTable) {
     EXPECT_EQ(result["result"], "I corrected the dates in sales.csv.");
 }
 
+namespace {
+using StampFor = std::function<fs::file_time_type(fs::file_time_type began)>;
+
+// Gives a file the write time `stamp` returns for the moment the shell command began.
+class RestampedAgent : public GaiaAgent {
+public:
+    RestampedAgent(const AgentConfig& cfg, const Options& o, fs::path file, StampFor stamp)
+        : GaiaAgent(cfg, o), file_(std::move(file)), stamp_(std::move(stamp)) {}
+    bool stampKept = false;  // false where the build or drive keeps no fractions of a second
+
+protected:
+    void onToolCallRecorded(const ToolCallRecord& call) override {
+        if (call.name == "bash_execute" && call.executed && call.ok()) {
+            const auto wanted = std::chrono::floor<std::chrono::milliseconds>(stamp_(call.started));
+            fs::last_write_time(file_, wanted);
+            stampKept = fs::last_write_time(file_) == wanted;
+        }
+        GaiaAgent::onToolCallRecorded(call);
+    }
+
+private:
+    fs::path file_;
+    StampFor stamp_;
+};
+
+StampFor stampedBefore(std::chrono::milliseconds behind) {
+    return [behind](fs::file_time_type began) { return began - behind; };
+}
+
+struct StampedRun {
+    size_t modelCalls = 0;
+    bool stampKept = false;
+};
+
+enum class Report { New, Existing, InShellFolder };
+
+// A script writes a table whose weeks start on the wrong day.
+StampedRun runWeeklyScript(const StampFor& stamp, Report report = Report::New) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto opts = optionsFor(w);
+    const fs::path table = (report == Report::InShellFolder ? w.path / "out" : w.path) / "sales.csv";
+    if (report == Report::Existing) {
+        std::ofstream(table) << "week_start,total\n2023-12-25,2\n";
+        // Read the existing table first so the small-table reminder never
+        // intercepts the command just because the model took longer to start.
+        mock.pushResponse(toolCallResponse("file_read", {{"path", table.u8string()}}, "inspect"));
+    }
+    if (report == Report::InShellFolder) {
+        opts.shell = BashTools::newSession(table.parent_path().u8string());
+        std::ofstream(w.path / "sales.csv") << "another table\n";
+    }
+    // Only a command that overwrites an existing file needs the timestamp heuristic.
+    const auto command = report == Report::Existing ? "python sales.py --out sales.csv" : "python sales.py";
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}}));
+    mock.pushResponse(answer("I created sales.csv."));
+    if (report == Report::Existing) {
+        // The fake runner changes the file outside the shell's change log.
+        // Read the replacement before correcting it, just as file_write requires.
+        mock.pushResponse(toolCallResponse("file_read", {{"path", table.u8string()}}, "reread"));
+    }
+    mock.pushResponse(toolCallResponse("file_write", {{"path", table.u8string()},
+                                                     {"content", "week_start,total\n2024-01-01,4\n"}}, "fix"));
+    mock.pushResponse(answer("I corrected the dates in sales.csv."));
+    RestampedAgent agent(cfgFor(mock), opts, table, stamp);
+    bool ran = false;
+    useTestRunner(agent, false, [&] {
+        ran = true;
+        std::ofstream out(table);
+        out << "week_start,total\n2024-01-02,4\n";
+        out.close();
+        EXPECT_TRUE(out.good());
+    });
+    agent.processQuery("From orders.csv, write ./sales.csv with one row per ISO week, weeks starting on Monday.");
+    EXPECT_TRUE(ran);
+    const auto bodies = mock.receivedBodies();
+    const size_t followUp = report == Report::Existing ? 3 : 2;
+    if (bodies.size() > followUp) {
+        EXPECT_NE(bodies[followUp].find("2024-01-02 is a Tuesday"), std::string::npos);
+        EXPECT_EQ(readText(table), "week_start,total\n2024-01-01,4\n");
+    } else {
+        EXPECT_EQ(readText(table), "week_start,total\n2024-01-02,4\n");
+    }
+    if (report == Report::InShellFolder) EXPECT_EQ(readText(w.path / "sales.csv"), "another table\n");
+    return {bodies.size(), agent.stampKept};
+}
+}  // namespace
+
+TEST(GaiaAgentTest, ATableStampedOneClockTickBeforeItsCommandIsChecked) {
+    const auto run = runWeeklyScript(stampedBefore(std::chrono::milliseconds(16)), Report::Existing);
+    if (!run.stampKept) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    EXPECT_EQ(run.modelCalls, 6u) << "the wrong weekday was not sent back";
+}
+
+TEST(GaiaAgentTest, ANewTableIsCheckedEvenIfTheScriptPreservesAnOlderTimestamp) {
+    EXPECT_EQ(runWeeklyScript(stampedBefore(std::chrono::milliseconds(0))).modelCalls, 4u);
+    EXPECT_EQ(runWeeklyScript(stampedBefore(std::chrono::seconds(3))).modelCalls, 4u);
+}
+
+TEST(GaiaAgentTest, CheckTheNewTableInTheShellFolderEvenWhenTheScriptNeverNamedItInTheCommand) {
+    const auto run = runWeeklyScript(stampedBefore(std::chrono::seconds(3)), Report::InShellFolder);
+    EXPECT_EQ(run.modelCalls, 4u);
+}
+
+TEST(GaiaAgentTest, APreviouslyExistingTableOutsideTheClockAllowanceIsNotSentBack) {
+    const auto run = runWeeklyScript([](fs::file_time_type began) {
+        const auto stamp = std::chrono::floor<std::chrono::milliseconds>(began) - std::chrono::milliseconds(20);
+        // A whole-second value is intentionally allowed on coarse filesystems.
+        return stamp == std::chrono::floor<std::chrono::seconds>(stamp) ? stamp - std::chrono::milliseconds(1) : stamp;
+    }, Report::Existing);
+    if (!run.stampKept) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    EXPECT_EQ(run.modelCalls, 3u);
+}
+
+TEST(GaiaAgentTest, AnOldTableLeftAloneByASuccessfulScriptIsNotCorrected) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto table = w.path / "sales.csv";
+    const std::string old = "week_start,total\n2024-01-02,4\n";
+    std::ofstream(table) << old;
+    fs::last_write_time(table, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "sales.py").u8string()},
+                                                     {"content", "print('sales.csv')"}}));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "python sales.py"}}, "run"));
+    mock.pushResponse(answer("I created sales.csv."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    bool ran = false;
+    useTestRunner(agent, false, [&] { ran = true; });
+    const auto result = agent.processQuery("Write sales.csv with totals for weeks starting on Monday.");
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(mock.receivedBodies().size(), 3u) << result.dump();
+    EXPECT_EQ(readText(table), old);
+}
+
 TEST(GaiaAgentTest, InspectingAnExistingWeeklyTableDoesNotRequestACorrection) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -7488,35 +7622,39 @@ TEST(GaiaAgentTest, ABareOutputAScriptWroteBesideTheNamedInputIsFound) {
     EXPECT_EQ(t.mock.receivedBodies().size(), 2u) << "a file on disk was reported missing";
 }
 
-TEST(GaiaAgentTest, ABareOutputOnADriveWithCoarseFileTimesIsFound) {
-    // Gives the output the time a FAT32 drive would, measured from when the command began.
-    class OnFat32 : public GaiaAgent {
-    public:
-        OnFat32(const AgentConfig& cfg, const Options& o, fs::path out) : GaiaAgent(cfg, o), out_(std::move(out)) {}
-
-    protected:
-        void onToolCallRecorded(const ToolCallRecord& call) override {
-            GaiaAgent::onToolCallRecorded(call);
-            std::error_code ec;  // no file: the test's own check says so
-            fs::last_write_time(out_, asFat32KeepsIt(call.started), ec);
-        }
-
-    private:
-        fs::path out_;
-    };
+// A script writes a file, named without its folder in the answer, beside the input the request names.
+static StampedRun runScriptBesideInput(const StampFor& stamp, bool existing = false) {
     UnconfinedRun t;
     const fs::path xlsx = t.kx / "recon_tables.xlsx";
+    if (existing) std::ofstream(xlsx) << "earlier";
     t.mock.pushResponse(shellCall("echo PK > \"" + xlsx.generic_string() + "\""));
     t.mock.pushResponse(answer("I created recon_tables.xlsx."));
+    t.mock.pushResponse(answer("I could not find recon_tables.xlsx."));
     GaiaAgent::Options o = optionsFor(t.work);
     o.fullAccess = true;
-    OnFat32 agent(cfgFor(t.mock), o, xlsx);
+    RestampedAgent agent(cfgFor(t.mock), o, xlsx, stamp);
     agent.toolRegistry().setConfirmCallback(
         [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
-    json r = agent.processQuery("Read " + (t.kx / "reconciliation.md").string() + " and make recon_tables.xlsx from it.");
-    ASSERT_TRUE(fs::exists(xlsx)) << "the shell did not write the file: " << r.dump();
-    EXPECT_EQ(r["result"], "I created recon_tables.xlsx.");
-    EXPECT_EQ(t.mock.receivedBodies().size(), 2u) << "a file on disk was reported missing";
+    const json r =
+        agent.processQuery("Read " + (t.kx / "reconciliation.md").string() + " and make recon_tables.xlsx from it.");
+    EXPECT_TRUE(fs::exists(xlsx)) << "the shell did not write the file: " << r.dump();
+    return {t.mock.receivedBodies().size(), agent.stampKept};
+}
+
+TEST(GaiaAgentTest, ABareOutputOnADriveWithCoarseFileTimesIsFound) {
+    EXPECT_EQ(runScriptBesideInput(asFat32KeepsIt, true).modelCalls, 2u) << "a file on disk was reported missing";
+}
+
+TEST(GaiaAgentTest, ABareOutputStampedOneClockTickBeforeItsCommandIsFound) {
+    const auto run = runScriptBesideInput(stampedBefore(std::chrono::milliseconds(16)), true);
+    if (!run.stampKept) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    EXPECT_EQ(run.modelCalls, 2u) << "a file on disk was reported missing";
+}
+
+TEST(GaiaAgentTest, ANewBareOutputCanKeepTheInputsEarlierTimestamp) {
+    const auto old = stampedBefore(std::chrono::seconds(3));
+    EXPECT_EQ(runScriptBesideInput(old).modelCalls, 2u);
+    EXPECT_GT(runScriptBesideInput(old, true).modelCalls, 2u);
 }
 
 TEST(GaiaAgentTest, ABareOutputNoRunWroteIsStillMissing) {
@@ -9471,6 +9609,8 @@ TEST(GaiaAgentTest, ATableTheUserSavedJustBeforeAskingIsStillSentToFileRead) {
     const std::string sum = "awk -F, '{s+=$2} END {print s}' sales.csv";
     EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved + std::chrono::milliseconds(20)), "sales.csv");
     EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "") << "written this turn";
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved + std::chrono::milliseconds(16)), "")
+        << "written this turn, stamped one clock tick early";
     // A whole second may be a coarse drive's rounding of a later write.
     fs::last_write_time(table, second);
     EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "");
@@ -11799,6 +11939,16 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
         if (reads.count(name)) EXPECT_FALSE(needsPersonToApprove(name)) << name;
     }
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
+}
+
+TEST(ToolAccess, PublishedMediaAndTranscriptsRecordTheirOwnFileChanges) {
+    for (const char* name : {"edit_image", "upscale_image", "generate_3d_model", "generate_music",
+                             "generate_sound_effect", "text_to_speech", "dictate_document", "transcribe_media",
+                             "refine_transcript", "analyze_transcript", "export_transcript"}) {
+        ASSERT_TRUE(toolAccess(name)) << name;
+        EXPECT_TRUE(GaiaAgent::recordsOwnFileChanges(name)) << name;
+    }
+    EXPECT_FALSE(GaiaAgent::recordsOwnFileChanges("custom_writer"));
 }
 
 TEST(ToolAccess, OnlyTheseChangesMayBeAnsweredWithoutAPerson) {

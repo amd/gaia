@@ -4,22 +4,29 @@
 """One short side question to a chat's model, beside its conversation.
 
 Chat titles and Auto checks share a model lease and use the side slot when
-available. Only a confirmed local engine crash warrants a second request.
+available. Only a confirmed local engine crash warrants a second request, and
+only for a caller that can wait for the restart.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
+from concurrent.futures import Future, wait
 from contextlib import nullcontext
+from contextvars import copy_context
 from time import monotonic
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 log = logging.getLogger(__name__)
 
 #: Added to a resend, as ``lengthened()`` in ``cpp/src/agent.cpp`` does: a graphics
 #: driver can crash the server on a prompt of one exact length.
 _LONGER = "\n\u200b"
+
+#: How often a request that won't be resent looks whether its engine still runs.
+_ENGINE_CHECK_SECONDS = 0.5
 
 #: Engines whose chat templates take ``enable_thinking``, read off the loaded
 #: model, so a model GAIA doesn't know by name (a Loom build) still gets it.
@@ -30,6 +37,10 @@ def _template_has_switch(model_id: str, loaded_entry: Dict[str, Any]) -> bool:
     """Whether a side call to the loaded *model_id* may send ``enable_thinking``."""
     recipe = str(loaded_entry.get("recipe") or "").lower()
     return recipe in _THINKING_SWITCH_RECIPES or model_id.upper().endswith("GGUF")
+
+
+def _valid_pid(pid: Any) -> bool:
+    return isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
 
 
 def _entry(loaded: List[Dict[str, Any]], model_id: str) -> Optional[Dict[str, Any]]:
@@ -43,10 +54,7 @@ def _entry(loaded: List[Dict[str, Any]], model_id: str) -> Optional[Dict[str, An
 def _restarted(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
     """Absent, invalid or differently formatted PIDs do not prove a restart."""
     old, new = before.get("pid"), after.get("pid")
-    return old != new and all(
-        isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
-        for pid in (old, new)
-    )
+    return old != new and _valid_pid(old) and _valid_pid(new)
 
 
 def _watchdog_reset(failed: Exception) -> bool:
@@ -62,6 +70,39 @@ def _watchdog_reset(failed: Exception) -> bool:
         return False
 
 
+def _while_engine_runs(
+    send: Callable[[], Dict[str, Any]],
+    pid: Any,
+    stopped: Optional[Callable[[], bool]],
+) -> Dict[str, Any]:
+    """``send()``, given up once engine process *pid* ends or the turn is stopped.
+
+    Lemonade holds a request while it restarts a crashed engine, which can take
+    a minute. The abandoned request ends on its own and its reply is discarded.
+    """
+    from gaia.daemon.instance import pid_alive
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    # An engine in a container or on another PC has a PID that means nothing here.
+    watched = _valid_pid(pid) and pid_alive(pid)
+    reply: "Future[Dict[str, Any]]" = Future()
+    context = copy_context()  # the request folds into this thread's model lease
+
+    def run() -> None:
+        try:
+            reply.set_result(context.run(send))
+        except BaseException as e:  # pylint: disable=broad-except
+            reply.set_exception(e)  # re-raised on the caller's thread below
+
+    threading.Thread(target=run, name="gaia-side-call", daemon=True).start()
+    while not wait([reply], timeout=_ENGINE_CHECK_SECONDS).done:
+        if stopped and stopped():
+            raise InterruptedError("The turn was stopped.")
+        if watched and not pid_alive(pid):
+            raise LemonadeClientError("The model server stopped")
+    return reply.result()
+
+
 def ask_resident_model(
     model_id: str,
     prompt: str,
@@ -73,6 +114,7 @@ def ask_resident_model(
     temperature: float,
     timeout: float,
     priority: Optional[str] = None,
+    resend: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Send *prompt* to *model_id* and return the ``chat_completions`` reply.
 
@@ -82,7 +124,9 @@ def ask_resident_model(
     *cloud_max_tokens*. Both requests share *timeout*; time spent waiting for
     the lease or restoring the model reduces the time left to send. The
     loader has its own timeout. *priority* is the lease priority. Only an
-    explicit watchdog reset can restore a missing model.
+    explicit watchdog reset can restore a missing model. With *resend* False a
+    local request fails as soon as its engine stops, for a caller with someone
+    waiting on the answer.
 
     Returns None when local *model_id* isn't loaded. Errors from the client or
     the broker (``LemonadeClientError``, ``BrokerUnavailableError``,
@@ -173,6 +217,10 @@ def ask_resident_model(
             )
 
         left = remaining()
+        if local and not resend:
+            return _while_engine_runs(
+                lambda: send(prompt, left), entry.get("pid"), stopped
+            )
         try:
             return send(prompt, left)
         except (LemonadeClientError, OSError) as failed:

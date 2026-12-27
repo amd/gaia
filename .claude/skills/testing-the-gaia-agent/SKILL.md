@@ -5,9 +5,9 @@ description: Test the flagship GAIA agent end-to-end through the Go TUI — laun
 
 # Testing the flagship GAIA agent through the TUI
 
-> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
-> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
-> for how to put it under test. Run this on gaiacpp before the Python harness.
+> **Test `gaiacpp` directly.** The `gaiapy` Python client runs the same engine.
+> When its API changes, test the client too. See
+> [One flagship engine](../../../CLAUDE.md#one-flagship-engine) for the commands.
 
 Companion to `driving-the-tui` (which covers the control API mechanics). This one
 covers **what to test and how to know it actually worked** — written from a full
@@ -117,20 +117,11 @@ one (CLAUDE.md lists the surfaces — prompts, tool schemas, tool-call parsing),
 as outstanding and run it when the box is quiet and nobody is driving the TUI. Never run
 two evals at once, either.
 
-### 3. Give your session a private agent log
+### 3. Keep the TUI logs with the test session
 
-Every agent appends to `~/.gaia/logs/gaia-agent.log`. When anything else is running an
-agent — a parallel task, a second harness — the file interleaves, and **a neighbour's
-tool timeout reads as your session's failure**. Set `GAIA_AGENT_LOG` in the launcher:
-
-```powershell
-$env:GAIA_AGENT_LOG = 'C:\...\gaia-cli-test\logs\agent-session.log'
-```
-
-Lines also carry `pid:NNNN`, so the shared default is still attributable when you forget.
-This is not hypothetical: a 180s `run_shell_command` timeout was nearly filed as a shell
-bug here before the record turned out to belong to another process. Confirm the pid in
-the log matches the `gaia-agent.exe` your TUI spawned before believing anything.
+Set `GAIA_TUI_HOME` to a private directory for this run. Look there for
+`gaia-tui.log`. When the `gaiacpp` child fails mid-turn and leaves output on
+stderr, the TUI saves it in `agent-exit.log` with the program and timestamp.
 
 ### 4. Point memory at a throwaway DB — ALWAYS
 
@@ -159,10 +150,11 @@ raises at startup rather than falling back to the real store — a harness that 
 it is isolated but is not is the whole failure mode. If the agent will not start,
 read the error; do not unset the variable.
 
-`GAIA_HOME` selects `$GAIA_HOME/memory.db` when `GAIA_MEMORY_DB` is unset. It
-does not isolate the whole `~/.gaia` tree: config uses `GAIA_CONFIG_DIR`, and logs
-and other state may still use the real home directory. Use a separate OS user or
-container when the harness needs complete isolation.
+Without `GAIA_MEMORY_DB`, memory defaults to `$GAIA_HOME/memory.db`.
+`GAIA_HOME` also moves skills, the daemon's state and the record of GAIA's
+own model server. Config follows it unless `GAIA_CONFIG_DIR` is set. The TUI
+also honors `GAIA_CONFIG_FILE`. Use a separate OS user or container for
+complete isolation.
 
 ## Which surface you are testing
 
@@ -179,9 +171,10 @@ composer. That produced a fake bug report once.
 For a single-turn check that needs no TUI — one tool path, one model —
 `gaia -p "<prompt>" --model <id> --output-format json` runs the flagship once,
 headless, and reports steps and tool calls. It has no conversation history and
-runs with full access on gaiacpp (every tool, any path, no prompts; `--allow-dir` and `--accept-edits` narrow it; the Python agent denies gated tools unless `--dangerously-skip-permissions`), so it replaces neither
-the follow-up canary nor the permission-gate checks. Set `GAIA_MEMORY_DB` for it
-too: it writes to the memory store like any other turn.
+defaults to full access. The compatibility command `gaiapy -p` runs the same
+engine with gated calls denied by default. See the [command-line defaults](../../../docs/reference/harnesses.mdx#on-the-command-line).
+Use the TUI for the follow-up canary and permission checks. Set `GAIA_MEMORY_DB`
+for headless runs too.
 
 ## Setup
 
@@ -200,67 +193,68 @@ formatting drift. Check `gofmt -d <file> | cat -A` for `^M` before you "fix" any
 
 ### 1b. The agent binary the TUI spawns
 
-The TUI launches `gaia-agent` **from PATH** (`catalog.go`, `BinaryPath`). A source
-checkout does not have it — the console script only exists once the hub package is
-installed:
+The TUI runs `gaiacpp --stdio` for the flagship. Set `GAIA_GAIACPP_PATH`
+to the absolute path of the build under test. The [TUI catalog](../../../tui/internal/catalog/native.go)
+resolves the legacy `gaia-agent` and `gaiapy` names to the same engine.
 
-```bash
-uv pip install --python <venv>/Scripts/python.exe \
-  -e hub/agents/gaia/python --no-deps
-```
+### 1c. Check the skill under test
 
-`--no-deps` is mandatory: without it pip pulls `amd-gaia` from PyPI and the agent
-imports THAT instead of your worktree. Put the venv's `Scripts/` on PATH in the launcher
-or the TUI cannot find `gaia-agent`.
-
-### 1c. The flagship ships with NO skills
-
-`gaiapy/skills/` holds only `.gitkeep`, nothing stages `hub/skills/` into it, and
-every `skills:` / `skill_sets:` / `default_skill_set:` key in `gaia-agent.yaml` is
-commented out. So **L5–L7 cannot pass on a clean checkout** — not because the agent is
-broken, but because it has nothing to load.
-
-Install the one you are testing, and copy it rather than `gaia skill import` — import
-re-stamps the tier `experimental`, which is not what ships, and refuses a skill whose
-grants (like `shell:execute:gh`) sit above that tier's ceiling:
-
-```bash
-cp -r hub/skills/github-triage ~/.gaia/skills/
-gaia skill list      # expect: github-triage  2.1.0  community  user
-```
-
-Also note `gh` is refused until the skill that grants it is **loaded** — the grant is
-`shell:execute:gh`. Asking for `gh` first produces a confident refusal that looks like a
-missing-tool bug and is not one.
+The [native skill loader](../../../cpp/agents/gaiacpp/embedded_skills.cpp)
+combines installed skills with any built into `gaiacpp`. L5–L7 require
+`github-triage`. Run `/skills` in the TUI to confirm the agent sees it.
+If it is missing, set `GAIA_HOME` to the same private folder as the launcher
+before you [install the skill](../../../docs/cpp/gaiacpp-reference.mdx#subcommands).
+Load it before asking the agent to use `gh`.
 
 ### 2. Launcher (adapt paths, keep the structure)
 
-Create `launch-tui.ps1`. Every line matters:
+Use a private `GAIA_HOME` with no `config.json`. It has no saved model or
+server connection. In the launching shell, set `LEMONADE_BASE_URL` to the
+running test server's URL (including `/api/v1`) and `LEMONADE_API_KEY` to
+its matching key if required. For GAIA's own server, load its current
+`lemonade\env.ps1` in PowerShell before switching homes. Keep the key out
+of scripts and logs. The launcher clears `GAIA_LEMONADE_EMBEDDED` so the TUI
+and engine use that URL and key instead of looking in the private home.
+
+Create `launch-tui.ps1`. The TUI rejects `run gaia --model` for a subprocess
+agent. Its readiness check and `gaiacpp` launch both use the model from
+the private config.
 
 ```powershell
+param([Parameter(Mandatory=$true)][string]$Model)
+$ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($env:LEMONADE_BASE_URL)) { throw 'Set LEMONADE_BASE_URL' }
+$env:GAIA_LEMONADE_EMBEDDED = $null
+$env:GAIA_CONFIG_FILE = $null
+$env:GAIA_CONFIG_DIR = $null
+$env:GAIA_DAEMON_HOME = $null
 $root = '<ABSOLUTE PATH TO YOUR WORKTREE>'
-$env:PYTHONPATH = "$root\src;$root\hub\agents\gaia\python"
+$env:GAIA_GAIACPP_PATH = '<ABSOLUTE PATH TO THE GAIACPP.EXE UNDER TEST>'
+$env:GAIA_HOME = '<A PRIVATE TEMP DIR FOR THE TEST AGENT AND ITS SKILLS>'
 $env:GAIA_TUI_HOME = '<A PRIVATE TEMP DIR — NOT ~/.gaia/tui>'
 $env:GAIA_MEMORY_DB = '<A PRIVATE TEMP FILE — NOT ~/.gaia/memory.db>'
-$env:GAIA_AGENT_LOG = '<A PRIVATE TEMP FILE — NOT ~/.gaia/logs/gaia-agent.log>'
-$env:PYTHONIOENCODING = 'utf-8'
+& $env:GAIA_GAIACPP_PATH --version
+if ($LASTEXITCODE -ne 0) { throw 'Check GAIA_GAIACPP_PATH' }
+New-Item -ItemType Directory -Force -Path $env:GAIA_HOME | Out-Null
+$config = Join-Path $env:GAIA_HOME 'config.json'
+if (Test-Path -LiteralPath $config) { throw 'Choose a fresh GAIA_HOME for this run' }
+$settings = @{ default_model = $Model } | ConvertTo-Json
+[IO.File]::WriteAllText($config, $settings)
+Write-Host "Test memory database: $env:GAIA_MEMORY_DB"
+Write-Host "Test model: $Model"
 $inner = "cd /d `"$root`" && tui\bin\gaia-drive.exe run gaia --control-port 8817"
 Start-Process -FilePath 'cmd.exe' -ArgumentList '/k', $inner -WindowStyle Normal
 ```
 
-Launch with:
+Launch from the PowerShell session with the test server's environment.
 
-```bash
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File <path>\launch-tui.ps1
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\path\launch-tui.ps1 -Model Qwen4-35B-A3B-GGUF
 ```
 
-**`PYTHONPATH` is mandatory.** An editable install can resolve `gaia` to a *different*
-worktree, and the agent then dies at import with
-`ModuleNotFoundError: No module named 'gaia.ui.sse_translation'`. Verify:
-
-```bash
-python -c "import gaia; print(gaia.__file__)"   # must be YOUR worktree
-```
+Check the printed engine version, model and memory path, then confirm the
+model in the TUI. The port 13305 examples below apply only to an unkeyed
+standalone server on that port.
 
 **`GAIA_TUI_HOME` is mandatory when other agents may be running** — see machine rule 1
 above. It gives you a private `control.json` (`tui/internal/control/paths.go`) instead
@@ -268,11 +262,9 @@ of the shared `~/.gaia/tui/control.json` that agents hijack from each other. It 
 excuse running two TUIs.
 
 **`GAIA_MEMORY_DB` is mandatory always** — see machine rule 4. Omit it and your test
-drive writes into the user's real second brain. Verify before you type anything:
-
-```bash
-python -c "from gaia.agents.base.memory_store import resolve_memory_db_path as r; print(r())"
-```
+drive can write into the user's real second brain. Before typing a prompt, check
+that the printed file path belongs to this run. The calling shell doesn't
+inherit environment variables set by `launch-tui.ps1`.
 
 **Do not use `cmd //c start` from Git Bash** — MSYS mangles the arguments and no window
 opens. PowerShell `Start-Process` with a `.ps1` avoids the quoting entirely.
@@ -328,16 +320,13 @@ If it deflects ("first configure the connector…") it has no tools. Check, in o
 #    ask in the TUI: "List the exact names of every tool you can call that talks
 #    to GitHub. If you have none, say NONE."
 
-# 2. What did the loader actually register?
-grep -E "Loaded skill|registered_tools" ~/.gaia/logs/gaia-agent.log | tail -5
-#    "0 tool(s), 1 connector requirement(s)" + 'registered_tools': [] == no tools
-
-# 3. Is the skill the version you think?
-grep -E "version:|shell:execute|mcp:connect" ~/.gaia/skills/github-triage/SKILL.md
+# 2. Does /skills in the TUI list github-triage?
+# 3. Check the skill source with the same build and home as the TUI.
+"$GAIA_GAIACPP_PATH" skills list
 ```
 
-**The installed copy at `~/.gaia/skills/<name>/SKILL.md` is what the agent reads**, not
-the repo copy. After editing the repo skill, sync it or the agent runs the old one.
+Check the source next to `github-triage`. A `user` copy can differ from
+the `SKILL.md` in your checkout.
 
 ## Verifying the permission gate
 
@@ -423,7 +412,7 @@ an unreadable series (`1301 … 1437, 991`) and proved nothing.
 | check | how | expected |
 |---|---|---|
 | empty input | Enter on empty composer | no-op, no phantom turn |
-| agent crash | `taskkill /PID <gaia-agent.exe pid> /F` mid-turn | TUI survives, shows the exit, respawns next turn |
+| agent crash | end only this test TUI’s `gaiacpp.exe` child mid-turn | TUI survives, shows the exit, respawns next turn |
 | cancel between steps | Esc early in a turn | cancels < 2s, transcript intact |
 | cancel mid-generation | Esc during a long answer | **can take 60–90s** — cooperative, only checked at step boundaries |
 | idle Esc | Esc with nothing streaming | must NOT quit silently |

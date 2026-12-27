@@ -3528,9 +3528,22 @@ void GaiaAgent::onTurnEnd() {
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     if (call.name == "bash_execute") {
         std::optional<ShellCheck> check;
+        std::set<fs::path> missing;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
             check.swap(pendingShellCheck_);
+            missing.swap(pendingMissingOutputs_);
+        }
+        if (call.executed && call.ok()) {
+            for (const auto& file : missing) {
+                std::error_code ec;
+                if (!fs::is_regular_file(fs::symlink_status(file, ec)) ||
+                    (workspace_ && !workspace_->checkPath(file.u8string()).empty())) continue;
+                const auto modified = fs::last_write_time(file, ec);
+                if (ec) continue;
+                std::lock_guard<std::mutex> lock(turnListingMu_);
+                createdOutputs_[file] = modified;
+            }
         }
         if (call.executed && check) {
             // A bounded walk can skip the very subtree a patch changed. It
@@ -3772,6 +3785,9 @@ void GaiaAgent::onTurnStart() {
         foldersChanged = folders != userFolders_;
         userFolders_ = std::move(folders);
         pendingShellCheck_.reset();
+        requestedDestinations_.reset();
+        pendingMissingOutputs_.clear();
+        createdOutputs_.clear();
         lastShellChange_ = 0;
     }
     if (foldersChanged) rebuildSystemPrompt();
@@ -9326,9 +9342,15 @@ bool runsScriptProgram(const std::string& text) {
     return false;
 }
 
-// Whether a file's write time says it was written at or after `began`.
+// Whether a file's write time says it was written at or after `began`. Pass the moment itself: the
+// ways a file can look older than it is are allowed for here.
 bool writtenSince(fs::file_time_type written, fs::file_time_type began) {
     if (written >= began) return true;
+    // Write times can lag on Linux too. Allow one Windows clock tick
+    // (15.6 ms) plus rounding down to a millisecond.
+    // A user's table saved 20 ms earlier must still be treated as input.
+    constexpr std::chrono::milliseconds kFileClockLag{17};
+    if (written + kFileClockLag >= began) return true;
     // A drive can keep write times in steps (two seconds on FAT32), so a new file can look older than it is.
     // Only a time on a whole second can come from such a drive.
     constexpr std::chrono::seconds kCoarsestStep{2};
@@ -10837,14 +10859,19 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     return false;
 }
 
-std::set<std::string> GaiaAgent::untrackedFileTools() const {
-    std::set<std::string> names;
-    // These tools record their actual changes or note untracked work themselves.
+bool GaiaAgent::recordsOwnFileChanges(const std::string& tool) {
     static const std::set<std::string> tracked = {
         "file_write", "file_edit", "bash_execute", "download_file", "install_cli",
-        "take_screenshot", "generate_image", "wait_for_condition"};
+        "take_screenshot", "generate_image", "edit_image", "upscale_image", "generate_3d_model",
+        "generate_music", "generate_sound_effect", "text_to_speech", "dictate_document",
+        "transcribe_media", "refine_transcript", "analyze_transcript", "export_transcript", "wait_for_condition"};
+    return tracked.count(tool) != 0;
+}
+
+std::set<std::string> GaiaAgent::untrackedFileTools() const {
+    std::set<std::string> names;
     for (const auto& c : turnToolCalls()) {
-        if (!c.executed || tracked.count(c.name)) continue;
+        if (!c.executed || recordsOwnFileChanges(c.name)) continue;
         const auto* info = tools().findTool(c.name);
         if (info && info->mcpServer) continue;
         if (mayChangeFiles({{c.name, c.args, c.output, c.succeeded}})) names.insert(c.name);
@@ -10950,13 +10977,92 @@ bool previewsPatch(const std::string& part) {
     }
     return report && !apply;
 }
+std::string nativeOutputPath(std::string p) {
+#ifndef _WIN32
+    // Under WSL a Windows path the user wrote lives under /mnt/<drive>.
+    if (p.size() > 2 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':') {
+        p = "/mnt/" + std::string(1, static_cast<char>(std::tolower(p[0]))) + p.substr(2);
+        std::replace(p.begin(), p.end(), '\\', '/');
+    }
+#endif
+    return paths::fromShellPath(std::move(p));
+}
+
+constexpr size_t kMaxOutputChecks = 32;
+
+// Only the destinations the final answer checks can infer from the request.
+// Resolve relative tables against the shell's actual folder before each run.
+std::vector<fs::path> requestedDestinations(const std::string& request) {
+    const auto outputs = GaiaAgent::requestedOutputs(request);
+    if (outputs.empty()) return {};
+    const auto inputs = requestPaths(request);
+    std::vector<fs::path> targets;
+    for (const auto& output : outputs) {
+        const fs::path name = fs::u8path(nativeOutputPath(output)).lexically_normal();
+        if (targets.size() >= kMaxOutputChecks) break;
+        const auto ext = detail::lowerAscii(name.extension().u8string());
+        if (ext == ".csv" || ext == ".tsv") targets.push_back(name);
+        if (name.has_parent_path()) continue;
+        for (const auto& input : inputs) {
+            const auto path = fs::u8path(nativeOutputPath(input));
+            if (!path.is_absolute()) continue;
+            targets.push_back(path.parent_path() / name);
+            targets.push_back(path / name);
+            if (targets.size() >= kMaxOutputChecks) return targets;
+        }
+    }
+    return targets;
+}
 }  // namespace
+
+// A script can preserve the input's timestamp on a new output. Remember
+// which explicit destinations were absent, without enumerating a folder.
+void GaiaAgent::snapshotMissingOutputs(const std::string& folder) {
+    std::vector<fs::path> targets;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!requestedDestinations_) requestedDestinations_ = requestedDestinations(turnRequest());
+        targets = *requestedDestinations_;
+    }
+    if (targets.empty()) return;
+    auto roots = foldersInUse();
+    if (roots.empty()) roots.push_back(workingFolder());
+    const auto cwd = fs::u8path(nativeOutputPath(folder));
+    std::set<fs::path> inspected, missing;
+    auto check = [&](const fs::path& path) {
+        if (!path.is_absolute()) return;
+        const auto file = path.lexically_normal();
+        if (!inspected.insert(file).second) return;
+        if (workspace_ && !workspace_->checkPath(file.u8string()).empty()) return;
+        std::error_code ec;
+        if (fs::symlink_status(file, ec).type() == fs::file_type::not_found) missing.insert(file);
+    };
+    for (const auto& target : targets) {
+        if (inspected.size() >= kMaxOutputChecks) break;
+        check(target.is_absolute() ? target : cwd / target);
+        if (!target.is_absolute()) {
+            for (const auto& root : roots) {
+                if (inspected.size() >= kMaxOutputChecks) break;
+                check(fs::u8path(root) / target);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    pendingMissingOutputs_.swap(missing);
+}
 
 // A successful exit alone is not evidence of a change. Keep checking shell calls
 // during the review, which may itself change a file after the first complete answer.
 void GaiaAgent::snapshotShellTargets(const std::string& command, const std::string& folder) {
     const auto cfg = config();
-    if (!cfg.headless || !cfg.finalCheck || isReadOnlyShellCommand(command)) return;
+    const auto& request = turnRequest();
+    const bool named = request.size() <= 2000 && request.find('.') != std::string::npos &&
+                       (request.find_first_of("/\\") != std::string::npos ||
+                        detail::lowerAscii(request).find(".csv") != std::string::npos ||
+                        detail::lowerAscii(request).find(".tsv") != std::string::npos);
+    if ((!named && (!cfg.headless || !cfg.finalCheck)) || isReadOnlyShellCommand(command)) return;
+    if (named) snapshotMissingOutputs(folder);
+    if (!cfg.headless || !cfg.finalCheck) return;
     ShellCheck check;
     auto taskPath = [&](const std::string& path) {
         return (!workspace_ || workspace_->checkPath(path).empty()) && !isScratchEdit(path, scratchDir_);
@@ -11419,16 +11525,27 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
 
     if (correctionWasDeclined()) return std::nullopt;
 
-    auto native = [](std::string p) {
-#ifndef _WIN32
-        // Under WSL a Windows path the user wrote lives under /mnt/<drive>.
-        if (p.size() > 2 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':') {
-            std::string mapped = "/mnt/" + std::string(1, static_cast<char>(std::tolower(p[0]))) + p.substr(2);
-            std::replace(mapped.begin(), mapped.end(), '\\', '/');
-            p = mapped;
+    // A pre-existing script may never mention the output in its arguments.
+    // Use the exact version observed after the run, never an older namesake.
+    decltype(createdOutputs_) created;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        created = createdOutputs_;
+    }
+    auto createdByCommand = [&](const std::string& output) -> std::optional<fs::path> {
+        const auto name = fs::u8path(nativeOutputPath(output)).lexically_normal();
+        std::optional<fs::path> match;
+        for (const auto& [file, modified] : created) {
+            // A relative report can be under the shell's folder, not just the chat root.
+            if (name.has_root_path() ? file != name :
+                !detail::endsWith(file.generic_u8string(), "/" + name.generic_u8string())) continue;
+            std::error_code error;
+            if (!fs::is_regular_file(fs::symlink_status(file, error)) ||
+                fs::last_write_time(file, error) != modified || error) continue;
+            if (match) return {};  // more than one new copy with this name
+            match = file;
         }
-#endif
-        return p;
+        return match;
     };
 
     // A script's bare-named output lands beside the input the request named.
@@ -11438,7 +11555,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         });
         if (run == calls.end()) return std::nullopt;
         for (const auto& named : requestPaths(turnRequest())) {
-            const fs::path input = fs::u8path(native(named));
+            const fs::path input = fs::u8path(nativeOutputPath(named));
             for (const fs::path& folder : {input, input.parent_path()}) {
                 const fs::path candidate = folder / name;
                 if (!fs::is_regular_file(candidate, ec)) continue;
@@ -11451,7 +11568,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
 
     // Where a file the answer names is, when it is under the working folders.
     auto locate = [&](std::string p) -> std::optional<fs::path> {
-        p = native(std::move(p));
+        p = nativeOutputPath(std::move(p));
         const fs::path path(p);
         if (path.is_absolute()) return fs::exists(path, ec) ? std::optional<fs::path>(path) : std::nullopt;
         const std::string name = path.filename().string();
@@ -11473,14 +11590,14 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     };
 
     auto exists = [&](const std::string& p) {
-        if (locate(p)) return true;
-        const fs::path path(native(p));
+        if (createdByCommand(p) || locate(p)) return true;
+        const fs::path path(nativeOutputPath(p));
         return !path.has_parent_path() && writtenBesideNamedInput(path).has_value();
     };
 
     // The path a write tool was given this turn for a file of this name: the copy to compare.
     auto writtenThisTurn = [&](const std::string& p) -> std::optional<fs::path> {
-        const fs::path name = fs::u8path(native(p)).filename();
+        const fs::path name = fs::u8path(nativeOutputPath(p)).filename();
         for (auto c = calls.rbegin(); c != calls.rend(); ++c) {
             if (!c->succeeded || (c->name != "file_write" && c->name != "file_edit")) continue;
             if (!c->args.is_object() || !c->args.contains("path") || !c->args["path"].is_string()) continue;
@@ -11497,7 +11614,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     // Unquoted filenames with spaces (e.g. "I created meeting notes.txt") extract the trailing token;
     // reconcile it against a real file in the working folders whose full name appears in the answer.
     auto locateSpacedMatch = [&](const std::string& tail) -> std::optional<fs::path> {
-        const fs::path parsed = fs::u8path(native(tail));
+        const fs::path parsed = fs::u8path(nativeOutputPath(tail));
         if (parsed.has_parent_path()) return std::nullopt;
         auto matchesTail = [&](const fs::path& cand) {
             const std::string name = cand.filename().u8string();
@@ -11547,8 +11664,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         const std::string effective = spaced ? spaced->filename().u8string() : f;
         static const std::regex textFile(R"(\.(md|txt|csv|tsv|json|html|yaml|yml|xml)$)", std::regex::icase);
         auto at = writtenThisTurn(effective);
+        if (!at) at = createdByCommand(effective);
         const bool directlyWritten = at.has_value();
-        const std::string leaf = fs::u8path(native(effective)).filename().u8string();
+        const std::string leaf = fs::u8path(nativeOutputPath(effective)).filename().u8string();
         const bool ranOnIt = std::any_of(calls.begin(), calls.end(), [&leaf](const auto& c) {
             return (c.name == "bash_execute" || c.name == "file_write") && c.args.dump().find(leaf) != std::string::npos;
         });
@@ -11557,8 +11675,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             continue;
         }
         if (!at) at = spaced ? spaced : locate(effective);
-        if (!at && !fs::path(native(effective)).has_parent_path()) {
-            at = writtenBesideNamedInput(fs::path(native(effective)));
+        if (!at && !fs::path(nativeOutputPath(effective)).has_parent_path()) {
+            at = writtenBesideNamedInput(fs::path(nativeOutputPath(effective)));
         }
         std::string text;
         if (at && std::regex_search(effective, textFile) && fs::file_size(*at, ec) <= 200000 && !ec) {
@@ -11576,17 +11694,15 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             // to fix it. Only send back an explicitly requested output we
             // wrote or which changed during a write-capable shell command.
             const auto outputs = requestedOutputs(turnRequest());
-            const auto target = (here / fs::u8path(native(effective))).lexically_normal();
+            const auto target = (here / fs::u8path(nativeOutputPath(effective))).lexically_normal();
             if (std::any_of(outputs.begin(), outputs.end(), [&](const auto& name) {
-                    return (here / fs::u8path(native(name))).lexically_normal() == target;
+                    return (here / fs::u8path(nativeOutputPath(name))).lexically_normal() == target;
                 })) {
                 const auto modified = fs::last_write_time(*at, ec);
                 const bool generated = !ec && std::any_of(calls.begin(), calls.end(), [&](const auto& c) {
                     if (!c.succeeded || c.name != "bash_execute" || !c.args.is_object() ||
                         c.started == fs::file_time_type::min()) return false;
-                    // A write can carry the preceding clock tick: up to 10 ms on Linux, 15.6 ms on Windows.
-                    // Keep that tolerance local to this output check.
-                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(20))) return false;
+                    if (!writtenSince(modified, c.started)) return false;
                     const auto cmd = c.args.value("command", "");
                     return !cmd.empty() && !isReadOnlyShellCommand(cmd);
                 });
