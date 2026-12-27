@@ -296,7 +296,9 @@ browser tool result says which browser answered.
 - **Boxes a page opens show above the page.** When a page shows an `alert` or
   `confirm`, or asks before you leave it, a bar above the page shows the
   message with **OK** and **Cancel** (**Leave** and **Stay**). The page waits
-  until someone answers. A page's `prompt()` box can't open in the desktop app:
+  until someone answers. When a step of GAIA's own makes a page ask before
+  leaving, GAIA stays on it, keeps what you typed, and opens the next address in
+  a new tab. A page's `prompt()` box can't open in the desktop app:
   Electron refuses it, and the page gets an error instead. GAIA can answer too; it
   asks you first before pressing OK on another site's box or on one like
   "Delete account?". If GAIA opened the box and its turn ends without an

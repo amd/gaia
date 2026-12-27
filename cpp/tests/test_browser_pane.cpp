@@ -3869,6 +3869,9 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
         {"box open", {{"dialog", {{"type", "confirm"}, {"message", "Really buy?"}}}}, {}, false, "\"Really buy?\"", false},
         {"no reply", none, {}, true, "may have been done", true},
         {"nothing readable, no reply", none, {"timeout", "Took too long."}, true, "may have been done", false},
+        {"held up halfway", {{"did", "The field was clicked, but nothing was typed into it."}, {"openedUnapproved", true},
+                             {"dialog", {{"type", "beforeunload"}, {"message", "Leave?"}}}},
+         {}, false, "Only part of this step was done. The field was clicked, but nothing was typed", false},
         {"half done", {{"did", "The field was clicked, but nothing was typed into it."}}, {}, false, "Only part of this step was done.", true},
     };
     const std::vector<std::pair<std::string, gaia::json>> steps = {
