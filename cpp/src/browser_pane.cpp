@@ -237,9 +237,10 @@ constexpr const char* kSnapshotJs = R"JS(
     same.push(item);
     found.push(item);
   }
-  // Room goes to what is on screen, then the rest, then the fourth and later button of one name.
-  const rank = (item) => (item.seen ? 0 : item.repeat ? 2 : 1);
-  const chosen = new Set([0, 1, 2].flatMap((r) => found.filter((item) => rank(item) === r)).slice(0, maxElements));
+  // What is on screen comes first, then the page in order, with half the list at most for repeats of a name.
+  let repeats = 0;
+  for (const item of found) item.rank = item.seen ? 0 : item.repeat && ++repeats > maxElements / 2 ? 2 : 1;
+  const chosen = new Set([0, 1, 2].flatMap((r) => found.filter((item) => item.rank === r)).slice(0, maxElements));
   if (chosen.size < found.length) truncated = true;
   // What a page is known by must not change with where it is scrolled to.
   const known = found.slice(0, maxElements).map(({ el, name }) =>

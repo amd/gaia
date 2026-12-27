@@ -105,6 +105,7 @@ test("a page that is still filling in is waited for, and never read as empty", a
 test("each of many same-named buttons can be told apart and pressed", async () => {
   const { store } = await ran();
   assert.match(store.page, /link \W+Help/, "repeats don't push out other controls");
+  assert.match(store.page, /Add to cart\W+in\W+Product 50 /, "links don't push out the buttons");
   assert.match(store.page, /more elements omitted; scroll to where they are/);
   assert.equal(store.cart, "Cart: got-6 got-200");
 });
