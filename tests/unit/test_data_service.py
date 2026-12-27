@@ -217,3 +217,36 @@ def test_a_key_in_a_late_row_is_masked_like_one_in_the_first(tmp_path):
     assert key in str(result["sample_rows"][8])
     masked = redact_file_content(result)
     assert key not in str(masked) and len(masked["sample_rows"]) == 9
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv", "xlsx"])
+def test_columns_that_share_a_name_are_both_kept(tmp_path, ext):
+    rows = [
+        ["Item", "Amount", "Amount (2)", "Amount"],
+        ["Paper", 10, 1, 200],
+        ["Ink", 20, 2, 300],
+    ]
+    result = _table(tmp_path, ext, rows)
+    assert result["columns"] == ["Item", "Amount", "Amount (2)", "Amount (3)"]
+    assert result["summary"]["Amount"]["sum"] == 30
+    assert result["summary"]["Amount (2)"]["sum"] == 3
+    assert result["summary"]["Amount (3)"]["sum"] == 500
+    assert len(result["sample_rows"][0]) == 4
+    assert "More than one column is named 'Amount'." in result["header_note"]
+
+
+@pytest.mark.parametrize("ext", ["csv", "xlsx"])
+def test_different_column_names_get_no_note(tmp_path, ext):
+    assert "header_note" not in _table(tmp_path, ext, RECEIPTS)
+
+
+def test_a_formula_with_no_saved_value_is_named(tmp_path):
+    rows = [["Item", "Net", "Total"], ["Paper", 10, "=B2*2"], ["Ink", 20, "=B3*2"]]
+    result = _table(tmp_path, "xlsx", rows)
+    assert [row["Total"] for row in result["sample_rows"]] == [None, None]
+    assert "2 formula cell(s) have no saved value" in result["formula_note"]
+
+
+def test_a_plain_blank_cell_is_not_called_a_formula(tmp_path):
+    rows = [["Item", "Net"], ["Paper", 10], ["Ink", None]]
+    assert "formula_note" not in _table(tmp_path, "xlsx", rows)
