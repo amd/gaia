@@ -27,6 +27,23 @@ it('shows a warning while the turn runs', () => {
     expect(screen.getByText(notice)).toBeVisible();
 });
 
+it('shows the relayed model reload warning even while a thought is active', () => {
+    useChatStore.setState({ locale: 'de' });
+    const ids = { current: 0 };
+    useChatStore.getState().addAgentStep({
+        id: ++ids.current, type: 'thinking', label: 'Thinking', detail: 'Earlier reasoning', active: true, timestamp: 1,
+    });
+    applyStatusEvent({
+        type: 'status', status: 'warning', key: 'live.modelReloading', params: {},
+        message: 'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.',
+    }, ids);
+
+    const steps = useChatStore.getState().agentSteps;
+    expect(steps[0].detail).toBe('Earlier reasoning');
+    render(<AgentActivity steps={steps} isActive />);
+    expect(screen.getByText(/Das Modell wurde unerwartet beendet und wird neu geladen/)).toBeVisible();
+});
+
 it('does not write a warning over the progress row before it', () => {
     const ids = { current: 0 };
     applyStatusEvent({ type: 'status', status: 'working', message: 'Waiting for another chat' } as StreamEvent, ids);

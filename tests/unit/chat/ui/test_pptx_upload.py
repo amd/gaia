@@ -22,7 +22,8 @@ def client(tmp_path, monkeypatch):
     from gaia.ui.server import create_app
 
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
-    return TestClient(create_app(db_path=":memory:"))
+    with TestClient(create_app(db_path=":memory:")) as c:
+        yield c
 
 
 def _upload(client, name, content):
@@ -45,10 +46,10 @@ def _zip_without_slides() -> bytes:
     [b"this is not a real presentation", _zip_without_slides()],
     ids=["not-a-zip", "zip-without-slides"],
 )
-def test_a_damaged_presentation_is_reported_as_damaged(client, content):
-    resp = _upload(client, "deck.pptx", content)
+def test_a_damaged_presentation_is_reported_as_damaged(
+    client, settled_document, content
+):
+    row = settled_document(client, _upload(client, "deck.pptx", content))
 
-    assert resp.status_code == 422, resp.text
-    detail = resp.json()["detail"]
-    assert detail["status"] == "corrupted"
-    assert "deck.pptx" in detail["message"]
+    assert (row["indexing_status"], row["error_kind"]) == ("failed", "corrupted")
+    assert "deck.pptx" in row["last_error"]

@@ -1961,6 +1961,8 @@ def test_native_skill_packages_are_approved_and_rescanned(pc, service_python):
 
 
 def test_native_workbook_analysis_uses_selected_sheet_and_workspace(pc, service_python):
+    from datetime import date
+
     from openpyxl import Workbook
 
     work, common = pc
@@ -1969,9 +1971,9 @@ def test_native_workbook_analysis_uses_selected_sheet_and_workspace(pc, service_
     book.active.title = "Cover"
     sheet = book.create_sheet("Sales")
     sheet.append(["Date", "Region", "Amount"])
-    sheet.append(["2025-01-05", "South", 237.25])
-    sheet.append(["2025-03-01", "South", 108.50])
-    sheet.append(["2025-04-01", "North", 9100])
+    sheet.append([date(2025, 1, 5), "South", 237.25])
+    sheet.append([date(2025, 3, 1), "South", 108.50])
+    sheet.append([date(2025, 4, 1), "North", 9100])
     book.save(work / "records2025.xlsx")
     (work.parent / "outside.csv").write_text("Name,Value\nHiddenRow,1138\n")
     with Session(**common) as agent:

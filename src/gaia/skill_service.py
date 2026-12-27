@@ -3,7 +3,6 @@
 """Skill package operations for one native chat. Activation stays in gaiacpp."""
 
 import base64
-import json
 import os
 import shutil
 import sys
@@ -29,7 +28,7 @@ from gaia.agents.tools.email_tools import EmailToolsMixin
 from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
-from gaia.native_service import run_service, serve_requests
+from gaia.native_service import json_value, run_service, serve_requests
 from gaia.security import PathValidator
 from gaia.skills.manager import SkillManager
 
@@ -359,8 +358,8 @@ class _SkillCall:
                 )
         self._host.browser_call_failed = False
         result = self._call.wrap(self._entry["function"])(**self._kwargs)
-        # Materialize before replying so invalid tool results become RPC errors.
-        json.dumps(result, allow_nan=False)
+        # Judge the result the caller will see. The tool has already run.
+        result = json_value(result)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
