@@ -7467,6 +7467,8 @@ TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
         "web_search",
         {{"query", "Zebraquokka lantern festival committee minutes budget harbour display"}}, "c2"));
     mock.pushResponses(answer("Understood."), 3);
+    // The name of a cancelled attachment must not count as asking for a web search.
+    agent.setHeldDocumentNote("Cancelled attachment: Google annual report.pdf");
     agent.processQuery("What did my mail say about the festival budget?");
     EXPECT_NE(riskNote.find("This sends text that this request read from your mail"), std::string::npos)
         << "the private read through call_tool was not noted, so the gate stayed quiet: " << riskNote;

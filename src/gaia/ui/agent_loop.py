@@ -565,7 +565,8 @@ class AgentLoop:
                 try:
                     answer = _helpers.relay_one_prompt(
                         sse_handler,
-                        _helpers._with_document_note(tick_prompt, held),
+                        tick_prompt,
+                        document_status=_helpers._document_status(held),
                         agent_type="gaia",
                         model_id=model_id,
                         memory=_helpers._memory_mode(session, db),

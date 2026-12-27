@@ -2466,6 +2466,15 @@ void GaiaAgent::setDocumentNote(std::string note) {
     documentNote_ = std::move(note);
 }
 
+void GaiaAgent::setHeldDocumentNote(std::string note) {
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (heldDocumentNote_ == note) return;
+        heldDocumentNote_ = std::move(note);
+    }
+    rebuildSystemPrompt();
+}
+
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
     if (ask) {
         ask = [this, ask = std::move(ask)](const std::string& path) {
@@ -4142,6 +4151,11 @@ std::string GaiaAgent::systemContext() const {
 
 std::string GaiaAgent::runInstructions() const {
     std::ostringstream out;
+    // turnContext() is saved with the user message. A temporary indexing state is not.
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!heldDocumentNote_.empty()) out << "\n" << heldDocumentNote_ << "\n";
+    }
     if (options_.unattended && config().headless) {
         out << "\nNobody can answer questions in this run. Where told to ask, choose and state a safe default "
                "only for minor preferences. Never guess facts, targets or permission. Say what you couldn't "
