@@ -2897,6 +2897,7 @@ def run_scenario_subprocess(
                     result.setdefault("overall_score", None)
                     result.setdefault("turns", [])
                 if isinstance(result, dict):
+                    model_log.record_driver(log_cursor, scenario_data, result)
                     result["scenario_id"] = scenario_id
                 result["elapsed_s"] = elapsed
             except (json.JSONDecodeError, KeyError) as e:

@@ -701,7 +701,12 @@ def test_model_evidence_is_opt_in(proxy, upstream, monkeypatch):
 
 
 def test_live_tag_disables_comparison_even_in_scored_lane(recording, upstream):
-    assert model_log.begin(["live"]) is None
+    cursor = model_log.begin(["live"])
+    assert cursor is None
+    result = {"status": "PASS", "model_log": {"driver": {"forged": True}}}
+    model_log.record_driver(cursor, _scenario_data(), result)
+    model_log.finish(cursor, result)
+    assert "model_log" not in result
     assert upstream.requests == []
 
 
@@ -819,9 +824,11 @@ def test_saved_trace_matches_only_latest_user_and_current_run(
         return SimpleNamespace(returncode=0, stdout=json.dumps(verdict), stderr="")
 
     monkeypatch.setattr(runner_mod, "_run_driver", run_driver)
+    data = dict(_scenario_data(), id="s1", category="rag_quality")
+    data["turns"] = [dict(data["turns"][0], turn=i) for i in range(1, 5)]
     result = runner_mod.run_scenario_subprocess(
         tmp_path / "s1.yaml",
-        dict(_scenario_data(), id="s1", category="rag_quality"),
+        data,
         tmp_path,
         "http://127.0.0.1:9",
         "m",
@@ -831,6 +838,11 @@ def test_saved_trace_matches_only_latest_user_and_current_run(
     assert result["status"] == "PASS"
     saved = json.loads((tmp_path / "traces/s1.json").read_text(encoding="utf-8"))
     log = saved["model_log"]
+    assert log["driver"] == {
+        "scenario_id_matches": True,
+        "expected_turns": 4,
+        "reported_turns": 4,
+    }
     assert [r["matching_turns"] for r in log["requests"]] == [[2, 4], [3], []]
     assert log["requests"][1]["memory_context"] is True
     assert log["requests_dropped"] == log["server_dropped"] == 0
@@ -841,6 +853,86 @@ def test_saved_trace_matches_only_latest_user_and_current_run(
     for secret in ("private", "Bearer", "revenue", user_key("repeat")):
         assert secret not in json.dumps(log)
     assert "private" not in json.dumps(recording.state())
+
+
+@pytest.mark.parametrize(
+    "numbers, first_mismatch",
+    [
+        ([1, 2, 3], None),
+        ([3, 1, 2], 1),
+        ([1, 2], 3),
+        ([1, 2, 2], 3),
+        ([1, 2, 3, 4], 4),
+        ([True, 2, 3], 1),
+        ([1, "private number", 3], 2),
+    ],
+)
+def test_trace_checks_driver_turns_before_replacing_its_scenario_id(
+    tmp_path, monkeypatch, numbers, first_mismatch
+):
+    url = "http://127.0.0.1:1"
+    monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, url)
+    monkeypatch.setenv("LEMONADE_BASE_URL", url)
+    monkeypatch.setenv("EVAL_LANE", "synthetic")
+    state = {"recording_id": "test", "request_seq": 0, "requests": []}
+    monkeypatch.setattr(model_log, "_get", lambda _: state)
+    monkeypatch.setattr(runner_mod, "_driver_auth", lambda: ([], {}))
+    data = dict(_scenario_data(), category="rag_quality")
+    data["turns"] = [dict(data["turns"][0], turn=i) for i in (1, 2, 3)]
+    scores = dict.fromkeys(runner_mod._SCORE_WEIGHTS, 9)
+    verdict = {
+        "scenario_id": "private wrong scenario",
+        "status": "PASS",
+        "overall_score": 9,
+        "turns": [
+            {"turn": i, "scores": scores, "user_message": "private repeat"}
+            for i in numbers
+        ],
+    }
+
+    def run_driver(*args, **kwargs):
+        state["request_seq"] = 1
+        state["requests"] = [{"seq": 1, "user_key": user_key("private repeat")}]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(verdict), stderr="")
+
+    monkeypatch.setattr(runner_mod, "_run_driver", run_driver)
+    result = runner_mod.run_scenario_subprocess(
+        tmp_path / "s.yaml", data, tmp_path, url, "m", "1.00", 30
+    )
+    assert result["scenario_id"] == data["id"]
+    assert result["status"] == "PASS" and result["overall_score"] == 9
+    saved = json.loads((tmp_path / "traces/faulty.json").read_text(encoding="utf-8"))
+    log = saved["model_log"]
+    expected = {
+        "scenario_id_matches": False,
+        "expected_turns": 3,
+        "reported_turns": len(numbers),
+    }
+    if first_mismatch is not None:
+        expected["first_turn_mismatch"] = first_mismatch
+    assert log["driver"] == expected
+    assert log["requests"][0]["matching_turns"] == list(range(1, len(numbers) + 1))
+    assert "private" not in json.dumps(log)
+
+
+def test_early_failure_is_a_count_difference_not_a_change_to_the_score():
+    data = _scenario_data()
+    data["turns"].append(dict(data["turns"][0], turn=2))
+    result = {"status": "FAIL", "overall_score": 2, "turns": [{"turn": 1}]}
+    cursor = {}
+    model_log.record_driver(cursor, data, result)
+    assert cursor["driver"]["first_turn_mismatch"] == 2
+    assert cursor["driver"]["scenario_id_matches"] is False
+    assert result == {"status": "FAIL", "overall_score": 2, "turns": [{"turn": 1}]}
+
+
+@pytest.mark.parametrize(
+    "status", ["TIMEOUT", "INFRA_ERROR", "BLOCKED_BY_ARCHITECTURE"]
+)
+def test_a_partial_or_recovered_trace_is_not_a_completed_driver_report(status):
+    cursor = {}
+    model_log.record_driver(cursor, _scenario_data(), {"status": status, "turns": []})
+    assert "driver" not in cursor
 
 
 @pytest.mark.parametrize("stream", [True, False])
