@@ -21,6 +21,7 @@
 #include <httplib.h>
 
 #include <gaia/lemonade_client.h>
+#include <gaia/tool_access.h>
 
 #include "../agents/gaiacpp/delegation.h"
 #include "../agents/gaiacpp/gaia_agent.h"
@@ -773,6 +774,8 @@ TEST(HelperAgentTest, ItIsBuiltWithReadToolsOnly) {
     std::vector<std::string> expected = HelperAgent::toolNames();
     std::sort(expected.begin(), expected.end());
     EXPECT_EQ(names, expected);
+    // The undo line never lists delegate_task, so a helper that can change something must be recorded first.
+    for (const auto& name : names) EXPECT_TRUE(readsOnly(name)) << name;
     for (const char* absent : {"delegate_task", "file_write", "file_edit", "bash_execute", "web_fetch", "remember"}) {
         EXPECT_FALSE(helper.tools().hasTool(absent)) << absent;
     }

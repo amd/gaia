@@ -4,14 +4,16 @@
 /** Wording for work a turn ran that GAIA could not copy for undo (#5225), in the step list's own words. */
 
 import { stepsSummary, type ActivityRow } from '../components/AgentActivity';
+import { isMessageKey } from '../i18n/registry';
 import { plainTranslator, tEn, type Translate } from '../i18n/useT';
 import type { UntrackedWork } from '../types/changes';
+import { bareToolName } from './agentActivity.core';
 
 /** Recorded kinds that aren't the step list's name for the tool. */
 const TOOL_OF_KIND: Record<string, string> = {
     shell: 'run_shell_command',
     late_write: 'write_file',
-    run_skill_tool: 'load_skill',
+    run_skill_tool: 'skill_tool',
 };
 
 const SKILL_TOOL = /^[\w.-]+\/[\w.-]+$/;
@@ -48,11 +50,18 @@ function oneEntryPerCall(list: UntrackedWork[]): UntrackedWork[] {
         .map((u) => (u.detail === `Changes made by ${u.kind} are outside file undo.` ? { ...u, detail: '' } : u));
 }
 
+/** The step list's name for the tool; one without words of its own gets a plain phrase, never its internal name. */
+function wordedTool(kind: string): string {
+    const tool = TOOL_OF_KIND[kind] ?? kind;
+    if (isMessageKey(`tool.${bareToolName(tool)}.done`)) return tool;
+    return tool.includes('/') ? 'skill_tool' : 'other_tool';
+}
+
 function rowOf(u: UntrackedWork, id: number): ActivityRow {
     const row = { id, type: 'tool' as const, label: '', active: false, success: true, timestamp: 0, uncertain: !!u.uncertain };
-    if (u.kind !== 'mcp') return { ...row, tool: TOOL_OF_KIND[u.kind] ?? u.kind };
+    if (u.kind !== 'mcp') return { ...row, tool: wordedTool(u.kind) };
     const server = u.detail.split(': ')[0];
-    return { ...row, tool: 'mcp_call', mcpServerLabel: server || undefined };
+    return server ? { ...row, tool: 'mcp_call', mcpServerLabel: server } : { ...row, tool: 'other_tool' };
 }
 
 function summary(list: UntrackedWork[], t: Translate, maxKinds?: number): string {

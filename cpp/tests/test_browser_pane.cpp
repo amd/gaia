@@ -4137,8 +4137,13 @@ TEST(BrowserPaneActOnceTest, BackWithALostReplyDoesNotRetry) {
 TEST(BrowserPaneActOnceTest, AStepThatNeverReachedThePageIsStillAFailure) {
     RefusalRig rig;
     ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
-    rig.actError = "not_actionable";
-    EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
+    // "already_sent" is a repeat press the app refused: it must not read as done, or as possibly done.
+    for (const char* refusal : {"not_actionable", "already_sent"}) {
+        rig.actError = refusal;
+        const auto res = rig.run("browser_click", {{"ref", "g1e3"}});
+        EXPECT_EQ(res.value("status", ""), "error") << refusal;
+        EXPECT_EQ(gaia::Agent::callOutcome(res), gaia::Agent::CallOutcome::DidNothing) << res.dump();
+    }
     EXPECT_EQ(rig.acts, 0);
 }
 

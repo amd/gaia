@@ -594,12 +594,29 @@ def _unchanged_since_copy(entry: Dict[str, Any]) -> bool:
         return False
 
 
+#: Tools that change nothing of the user's, which chats saved by gaiacpp up to
+#: v0.28.2 still list. ``call_tool`` is a call that found no tool to run.
+_CHANGED_NOTHING = frozenset("""
+    browser_back browser_find browser_open browser_scroll browser_sessions
+    browser_snapshot browser_tabs browser_wait_for_login call_tool
+    clear_code_index delegate_task engineering_status env_inspect
+    gaia_fix_status index_codebase index_document notify_desktop
+    open_engineering_app open_url request_user_input reset_shell_session
+    set_loop_state skill_status sleep summarize_document text_to_speech
+    transcribe_audio unload_skill
+    """.split())
+
+
 def _may_have_written(manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The turn's untracked work that may have changed files.
 
     Entries saved before ``may_write`` existed count as writes.
     """
-    return [u for u in manifest.get("untracked", []) if u.get("may_write", True)]
+    return [
+        u
+        for u in manifest.get("untracked", [])
+        if u.get("may_write", True) and u.get("kind") not in _CHANGED_NOTHING
+    ]
 
 
 # ---------------------------------------------------------------------------

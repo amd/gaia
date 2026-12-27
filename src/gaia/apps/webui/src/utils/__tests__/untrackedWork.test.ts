@@ -8,7 +8,7 @@ import { de } from '../../i18n/locales/de';
 import { en } from '../../i18n/locales/en';
 import { es419 } from '../../i18n/locales/es-419';
 import { ptBR } from '../../i18n/locales/pt-BR';
-import { plainTranslator } from '../../i18n/useT';
+import { plainTranslator, tEn } from '../../i18n/useT';
 import { bareToolName } from '../agentActivity.core';
 import { describeUntracked, groupUntracked, untrackedChip, untrackedWarning } from '../untrackedWork';
 import type { UntrackedWork } from '../../types/changes';
@@ -80,7 +80,7 @@ describe('what the undo line says', () => {
         const old = [work('python', 'send-email/create_draft'), work('run_skill_tool', 'Changes made by run_skill_tool are outside file undo.')];
         expect(describeUntracked(old)).toBe('Saved a draft in your mailbox');
         expect(groupUntracked(old).flatMap((g) => g.entries.map((e) => e.detail))).toEqual(['']);
-        expect(describeUntracked([old[1]])).toBe('Used skill');
+        expect(describeUntracked([old[1]])).toBe('Used a skill');
     });
 
     it('keeps a list in reading order in a right-to-left language', () => {
@@ -109,8 +109,34 @@ describe('what the undo line says', () => {
         }
     });
 
-    it("names an installed skill's own tool in words", () => {
-        expect(describeUntracked([work('acme/push_widget')])).toBe('Used push widget');
+    it('gives a tool without words of its own a plain phrase', () => {
+        expect(untrackedChip([sh('npm test'), work('frobnicate_widget')])).toBe("Undo doesn't cover this: Ran 1 command, used another tool");
+        expect(describeUntracked([work('frobnicate_widget'), work('zap')])).toBe('Used 2 other tools');
+        expect(describeUntracked([work('acme/push_widget')])).toBe('Used a skill');
+        expect(describeUntracked([work('mcp')])).toBe('Used another tool');
+    });
+
+    it('lists every kind of work even beside another', () => {
+        for (const kind of [...tools.outside_undo, ...tools.skill_outside_undo, 'late_write', 'run_skill_tool', 'acme/push_widget', 'frobnicate_widget', 'mcp']) {
+            const alone = describeUntracked([work(kind)]);
+            const both = describeUntracked([work(kind), sh('npm test')], tEn, Infinity);
+            expect(both.toLowerCase(), kind).toContain(alone.toLowerCase());
+        }
+    });
+
+    it('never shows an internal name, whichever tool it is given', () => {
+        const every = [...tools.tools, ...tools.skill_outside_undo, 'shell', 'late_write', 'run_skill_tool', 'frobnicate_widget', 'acme/push_widget', 'mcp_acme_push'];
+        for (const locale of [en, de, es419, ptBR, ar]) {
+            const say = plainTranslator(locale.meta.code);
+            for (const kind of every) {
+                const list = [work(kind, `Changes made by ${kind} are outside file undo.`)];
+                const fromName = say('tool.named.done', { what: bareToolName(kind).replace(/[_-]+/g, ' ') });
+                for (const said of [untrackedChip(list, say), untrackedWarning(list, {}, say), groupUntracked(list, say)[0].title]) {
+                    expect(said, `${kind} in ${locale.meta.code}`).not.toMatch(/\w_\w|\w\/\w/);
+                    expect(said, `${kind} in ${locale.meta.code}`).not.toContain(fromName);
+                }
+            }
+        }
     });
 
     it('says what stays, for a turn and for a whole chat', () => {

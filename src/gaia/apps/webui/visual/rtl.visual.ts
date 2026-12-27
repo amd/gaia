@@ -2006,6 +2006,10 @@ const UNDO_MISSES = {
         untracked: [{ kind: 'browser_click', detail: '', paths: [] }, { kind: 'send-email/send_now', detail: '', paths: [], uncertain: true }],
         said: 'Clicked on page, possibly sent an email',
     },
+    unnamed: {
+        untracked: ['acme/push_widget', 'frobnicate_widget'].map((kind) => ({ kind, detail: '', paths: [] })),
+        said: 'Used a skill, used another tool',
+    },
     'memory-and-reminders': {
         untracked: ['browser_click', 'create_automation', 'forget_everything', 'pause_automation', 'remember'].map((kind) => ({ kind, detail: '', paths: [] })),
         said: 'Erased all memory, clicked on page, created automation and 2 more',

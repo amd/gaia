@@ -11609,6 +11609,8 @@ TEST(GaiaAgentTest, OneOutcomePerCallDecidesWhatTheUndoLineLists) {
     bench::MockLlmServer mock;
     mock.pushResponse(toolCallResponse("send_parcel", json::object()));
     mock.pushResponse(toolCallResponse("no_such_tool", json::object()));
+    mock.pushResponse(toolCallResponse("call_tool", {{"name", "no_such_tool"}, {"arguments", json::object()}}));
+    mock.pushResponse(toolCallResponse("call_tool", {{"name", "send_parcel"}}));
     mock.pushResponse(answer("I could not confirm it."));
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     ToolInfo parcel;

@@ -402,6 +402,28 @@ class TestListingAndReview:
         (turn,) = fs.list_turns(SID, root=root)
         assert turn["incomplete"] is True
 
+    def test_saved_steps_that_changed_nothing_are_left_out(self, root):
+        catalog = json.loads(
+            (Path(__file__).parents[2] / "fixtures" / "gaiacpp_tools.json").read_text(
+                "utf-8"
+            )
+        )
+        changes = set(catalog["outside_undo"])
+        assert not fs._CHANGED_NOTHING & changes
+        assert fs._CHANGED_NOTHING <= set(catalog["tools"])
+        with _record(root) as rec:
+            for name in sorted(fs._CHANGED_NOTHING):
+                fs.note_untracked(name, f"Changes made by {name}.")
+        (turn,) = fs.list_turns(SID, root=root)
+        assert (turn["untracked"], turn["incomplete"]) == ([], False)
+        listed = changes | {"shell", "no_such_tool"}
+        with _record(root) as rec:
+            for name in sorted({*catalog["tools"], *listed}):
+                fs.note_untracked(name, "")
+        shown = {u["kind"] for u in fs.session_changes(SID, root=root)["untracked"]}
+        assert listed <= shown
+        assert not shown & {"index_document", "delegate_task", "call_tool"}
+
     def test_read_only_work_after_the_turn_ended_is_not_noted(self, root, work):
         target = work / "a.txt"
         target.write_text("old")
