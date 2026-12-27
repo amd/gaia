@@ -162,6 +162,11 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     return 'clickable';
   };
+  // What the eye reads on a control whose accessible name says something else.
+  const shownOf = (el, name) => {
+    const shown = clean(el.tagName === 'INPUT' ? el.value : el.innerText);
+    return shown && shown !== name ? shown : '';
+  };
   const collect = (root, out) => {
     for (const el of root.querySelectorAll('*')) {
       if (el.matches(SELECTOR)) out.push(el);
@@ -238,6 +243,8 @@ constexpr const char* kSnapshotJs = R"JS(
       const ref = 'g' + gen + 'e' + (++n);
       el.setAttribute(attr, ref);
       const rec = { ref, role, name, href };
+      const shown = shownOf(el, name);
+      if (shown) rec.shown = shown;
       if (isDisabled(el)) rec.disabled = true;
       elements.push(rec);
       seenLinkKey.set(linkKey, { el, ref, area });
@@ -248,6 +255,11 @@ constexpr const char* kSnapshotJs = R"JS(
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
     if (href) rec.href = href;
+    if (!INPUT_ROLES.has(role)) {
+      const shown = shownOf(el, name);
+      if (shown) rec.shown = shown;
+    }
+    if (tag === 'a' && (el.getAttribute('href') || '').trim().length > 1 && el.protocol !== 'javascript:') rec.leads = true;
     if (isDisabled(el)) rec.disabled = true;
     if (el.checked || el.getAttribute('aria-checked') === 'true') rec.checked = true;
     if (el.getAttribute('aria-selected') === 'true') rec.selected = true;
@@ -737,31 +749,85 @@ std::string fenceBrowserPage(const std::string& url, const std::string& title, c
     return oss.str();
 }
 
-bool isDestructiveBrowserLabel(const std::string& label) {
-    if (label.empty()) return false;
-    const std::string lower = detail::lowerAscii(label);
-    static const std::set<std::string> kDestructiveWords = {
-        "delete", "remove", "submit", "buy", "purchase", "order",
-        "pay", "checkout", "send", "post", "publish", "confirm",
-    };
-    std::string token;
-    std::string prevToken;
-    auto checkToken = [&]() -> bool {
-        if (token.empty()) return false;
-        if (kDestructiveWords.count(token) > 0) return true;
-        if (prevToken == "check" && token == "out") return true;
-        prevToken = token;
-        token.clear();
-        return false;
-    };
-    for (unsigned char c : lower) {
+namespace {
+
+/// A label as it reads on screen: lower-case words with accents and look-alike letters folded, a space on each side.
+std::string foldedWords(const std::string& label) {
+    std::string out = " ";
+    size_t pos = 0;
+    while (pos < label.size()) {
+        const uint32_t cp = nextUtf8Codepoint(label, pos);
+        if (isDroppedInvisibleOrCombining(cp)) continue;
+        const unsigned char c = static_cast<unsigned char>(foldFenceCodepoint(cp));
         if (std::isalnum(c)) {
-            token.push_back(static_cast<char>(c));
-        } else if (checkToken()) {
-            return true;
+            out.push_back(static_cast<char>(c));
+        } else if (out.back() != ' ') {
+            out.push_back(' ');
         }
     }
-    return checkToken();
+    if (out.back() != ' ') out.push_back(' ');
+    return out;
+}
+
+template <size_t N>
+bool hasAnyPhrase(const std::string& words, const char* const (&phrases)[N]) {
+    return std::any_of(std::begin(phrases), std::end(phrases), [&](const char* phrase) {
+        return words.find(" " + std::string(phrase) + " ") != std::string::npos;
+    });
+}
+
+// Arabic has no folding here and joins its prefixes to the word, so these match anywhere in the label.
+bool hasArabicActionWord(const std::string& label) {
+    static const char* const kWords[] = {
+        "\xD8\xAD\xD8\xB0\xD9\x81",  // delete
+        "\xD8\xA7\xD8\xAD\xD8\xB0\xD9\x81",  // delete!
+        "\xD8\xB4\xD8\xB1\xD8\xA7\xD8\xA1",  // buying
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1",  // buy
+        "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9",  // pay
+        "\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9",  // payment
+        "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84",  // send
+        "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF",  // confirm
+        "\xD8\xA5\xD8\xB2\xD8\xA7\xD9\x84\xD8\xA9",  // remove
+        "\xD9\x86\xD8\xB4\xD8\xB1\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // publish now
+        "\xD8\xAA\xD8\xAD\xD9\x88\xD9\x8A\xD9\x84",  // transfer
+    };
+    return std::any_of(std::begin(kWords), std::end(kWords),
+                       [&](const char* word) { return label.find(word) != std::string::npos; });
+}
+
+} // namespace
+
+bool isIrreversibleBrowserLabel(const std::string& label) {
+    // The first block matches _IRREVERSIBLE_PHRASES in browser_use_tools.py. The rest are the UI's other languages.
+    static const char* const kPhrases[] = {
+        "pay now", "pay and", "confirm payment", "complete purchase", "purchase", "buy now", "place order", "order now",
+        "confirm order", "checkout", "check out", "transfer", "withdraw", "send money", "donate", "delete",
+        "permanently", "deactivate", "close account", "terminate", "erase", "wipe", "cancel subscription",
+        "unsubscribe", "send email", "send message", "publish", "send invite", "create account", "remove account",
+        "revoke", "leave organization", "leave organisation", "leave team", "leave workspace", "reset", "discard",
+        // German
+        "loschen", "jetzt kaufen", "jetzt bestellen", "kostenpflichtig bestellen", "zahlungspflichtig bestellen",
+        "jetzt bezahlen", "zur kasse", "uberweisen", "abo kundigen", "konto erstellen", "zurucksetzen",
+        "nachricht senden", "veroffentlichen",
+        // Spanish
+        "eliminar", "borrar", "comprar ahora", "pagar ahora", "realizar pedido", "confirmar pedido", "transferir",
+        "cancelar suscripcion", "crear cuenta", "restablecer", "enviar mensaje", "publicar",
+        // Brazilian Portuguese
+        "excluir", "apagar", "comprar agora", "pagar agora", "finalizar compra", "fazer pedido",
+        "cancelar assinatura", "criar conta", "redefinir", "enviar mensagem",
+    };
+    static const std::regex kAmount(R"( (pay|purchase|buy|subscribe)( (usd|eur|gbp|cad|aud|inr|jpy|now|for))* \d)");
+    const std::string words = foldedWords(label);
+    return hasAnyPhrase(words, kPhrases) || std::regex_search(words, kAmount) || hasArabicActionWord(label);
+}
+
+bool isDestructiveBrowserLabel(const std::string& label) {
+    static const char* const kWords[] = {
+        "remove", "submit", "buy", "order", "pay", "send", "post", "confirm",
+        "entfernen", "kaufen", "bestellen", "bezahlen", "senden", "absenden", "bestatigen",
+        "quitar", "comprar", "pagar", "pedir", "enviar", "confirmar", "remover",
+    };
+    return hasAnyPhrase(foldedWords(label), kWords) || isIrreversibleBrowserLabel(label);
 }
 
 namespace {
@@ -1173,6 +1239,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     "",
+                    el.value("shown", ""),
+                    el.value("leads", false),
                 };
             }
             filteredElements.push_back(el);
@@ -1200,6 +1268,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     frameOrigin,
+                    el.value("shown", ""),
+                    el.value("leads", false),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1295,9 +1365,7 @@ std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLock
 std::string BrowserPaneSession::findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const {
     auto isCandidateAllowed = [&](const RefMeta& cand) -> bool {
         if (cand.frameId != target.frameId) return false;
-        if (!wasDestructive && cand.role != "link" && isDestructiveBrowserLabel(cand.label)) {
-            return false;
-        }
+        if (!wasDestructive && isDestructive(cand)) return false;
         return true;
     };
 
@@ -1373,7 +1441,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
         targetMeta = lookupRefMetaLocked(ref);
         if (targetMeta) {
             if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
-            wasDestructive = (targetMeta->role != "link") && isDestructiveBrowserLabel(targetMeta->label);
+            wasDestructive = isDestructive(*targetMeta);
         }
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
 
@@ -1548,7 +1616,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         targetMeta = lookupRefMetaLocked(ref);
         if (targetMeta) {
             if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
-            wasDestructive = (targetMeta->role != "link") && isDestructiveBrowserLabel(targetMeta->label);
+            wasDestructive = isDestructive(*targetMeta);
         }
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         lastClickUrl_.clear();
@@ -2024,18 +2092,30 @@ std::string BrowserPaneSession::roleForRef(const std::string& ref) const {
     return meta ? meta->role : std::string();
 }
 
+bool BrowserPaneSession::isDestructive(const RefMeta& meta) {
+    // A link that only leads somewhere may have "buy" or "order" in its headline. Anything else a page calls a link acts.
+    const auto risky = meta.role == "link" && (meta.leads || !meta.href.empty()) ? isIrreversibleBrowserLabel
+                                                                                 : isDestructiveBrowserLabel;
+    return risky(meta.label) || risky(meta.shown);
+}
+
 bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
     if (ref.empty()) return false;
-    std::optional<RefMeta> meta;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        meta = lookupRefMetaLocked(ref);
+    // The snapshot has no name for what the user picked, so its label can't clear it.
+    if (isPickRef(inFrameRef(ref))) return true;
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto meta = lookupRefMetaLocked(ref);
+    return meta && isDestructive(*meta);
+}
+
+std::string BrowserPaneSession::enterMayPress() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& [ref, meta] : refMeta_) {
+        for (const std::string& label : {meta.label, meta.shown}) {
+            if (isIrreversibleBrowserLabel(label)) return label;
+        }
     }
-    if (!meta) return false;
-    // Ordinary navigation links (<a href>) on an already-approved site are not destructive actions
-    // even when a headline contains words like "buy", "post", or "order".
-    if (meta->role == "link") return false;
-    return isDestructiveBrowserLabel(meta->label);
+    return "";
 }
 
 std::string BrowserPaneSession::actSummary(const std::string& tool, const json& args) {
@@ -2063,7 +2143,8 @@ std::string BrowserPaneSession::actSummary(const std::string& tool, const json& 
     } else {
         const std::string role = roleForCard(meta->role);
         const bool named = !detail::trimAllSpace(meta->label).empty();
-        const std::string what = role + (named ? " " + quotedForCard(meta->label) : " with no name");
+        std::string what = role + (named ? " " + quotedForCard(meta->label) : " with no name");
+        if (!meta->shown.empty()) what += ", which shows " + quotedForCard(meta->shown) + ",";
         const std::string article = named ? "the " : (role == "item" || role == "option") ? "an " : "a ";
         target = current ? article + what
                          : "what was " + article + what + " (the page has changed since)";
@@ -2079,7 +2160,9 @@ std::string BrowserPaneSession::actSummary(const std::string& tool, const json& 
     if (meta && meta->role == "select") return "Choose " + quotedForCard(text) + " in " + target;
     const bool enter = args.value("press_enter", false);
     if (text.empty()) return (enter ? "Clear and press Enter in " : "Clear ") + target;
-    return "Type " + quotedForCard(text) + (enter ? " and press Enter in " : " into ") + target;
+    const std::string pressed = enter ? enterMayPress() : "";
+    return "Type " + quotedForCard(text) + (enter ? " and press Enter in " : " into ") + target +
+           (pressed.empty() ? "" : ". The page has " + quotedForCard(pressed) + ", which Enter may press");
 }
 
 std::string BrowserPaneSession::windowRefusal() const {
@@ -2228,6 +2311,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 const std::string curOrigin = currentOrigin();
                 if (!curOrigin.empty() && !originApproved(curOrigin)) {
                     stoppedReason = "Origin " + curOrigin + " is not approved yet; call browser_type directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
+                if (const std::string pressed = pressEnter ? enterMayPress() : ""; !pressed.empty()) {
+                    stoppedReason = "Enter may press \"" + pressed + "\", which requires fresh confirmation; call browser_type directly.";
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
@@ -2448,7 +2536,8 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
-        info.grantScope = [session](const json&) -> std::string {
+        info.grantScope = [session](const json& args) -> std::string {
+            if (args.value("press_enter", false) && !session->enterMayPress().empty()) return "";
             try {
                 const std::string origin = session->currentOrigin();
                 return origin.empty() ? "" : "site:" + origin;

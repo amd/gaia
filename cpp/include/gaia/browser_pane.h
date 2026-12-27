@@ -51,8 +51,11 @@ GAIA_API bool isLoopbackBrowserUrl(const std::string& url);
 /// Wrap untrusted page text so injected instructions cannot masquerade as system prompts.
 GAIA_API std::string fenceBrowserPage(const std::string& url, const std::string& title, const std::string& body);
 
-/// True when an element label contains destructive or irreversible action words
-/// (e.g. delete, remove, submit, buy, purchase, order, pay, checkout, send, post, publish, confirm).
+/// True when a label names, in any of the UI's languages, an action that can't be undone (e.g. "Delete account",
+/// "Place order", "Jetzt kaufen"). Precise enough for links, whose text can be any headline.
+GAIA_API bool isIrreversibleBrowserLabel(const std::string& label);
+
+/// The same for a control that acts when pressed, where a bare "Submit", "Send" or "Confirm" counts too.
 GAIA_API bool isDestructiveBrowserLabel(const std::string& label);
 
 /// Keep only the most recent browser snapshot tool result in full and compact earlier ones
@@ -140,8 +143,11 @@ public:
     /// Role for a ref from the latest snapshot (lowercased, empty if unknown).
     std::string roleForRef(const std::string& ref) const;
 
-    /// True if clicking `ref` should require fresh confirmation (destructive button/action, never a navigation link).
+    /// True if clicking `ref` needs the user's yes every time, whatever they allowed for the site.
     bool isDestructiveRef(const std::string& ref) const;
+
+    /// The label of an irreversible control on the page that Enter may press, or "".
+    std::string enterMayPress() const;
 
     /// The approval card's sentence for a browser_click or browser_type call: the element as the latest
     /// snapshot named it, quoted and capped, on the site the desktop app says is open.
@@ -181,7 +187,10 @@ private:
         std::string role;
         std::string href;
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        std::string shown;        // the visible text, when `label` says something else
+        bool leads = false;       // an <a> with an address, not a script
     };
+    static bool isDestructive(const RefMeta& meta);
 
     json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
                       int pollIntervalMs, std::string& lastUrl);

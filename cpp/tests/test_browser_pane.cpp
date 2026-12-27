@@ -318,6 +318,21 @@ TEST(BrowserPanePhase1Test, DestructiveLabelClassifierMatchesWholeWords) {
     EXPECT_FALSE(gaia::isDestructiveBrowserLabel("Upvote"));
 }
 
+TEST(BrowserPaneRiskyActionTest, LabelsThatCannotBeUndoneAreKnownInEveryLanguageOfTheApp) {
+    for (const char* label : {"Create account", "Cancel subscription", "Transfer $500", "Erase all data", "Delete my profile",
+                              "Pay $49.99", "Konto l\xC3\xB6schen", "Jetzt kaufen", "Cancelar suscripci\xC3\xB3n",
+                              "Eliminar cuenta", "Excluir conta", "Finalizar compra", "\xD8\xAD\xD8\xB0\xD9\x81 \xD8\xA7\xD9\x84\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",
+                              "D\xD0\xB5lete account", "Del\xC2\xAD" "ete account"}) {
+        EXPECT_TRUE(gaia::isIrreversibleBrowserLabel(label)) << label;
+        EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
+    }
+    for (const char* label : {"", "Order history", "Posts", "Checking on the guys I told to buy bitcoin at $125k", "Search",
+                              "Order by price", "In den Warenkorb", "Reply", "Contact us"}) {
+        EXPECT_FALSE(gaia::isIrreversibleBrowserLabel(label)) << label;
+    }
+    for (const char* label : {"Bestellen", "Enviar", "Submit"}) EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
+}
+
 TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
     gaia::Message snap1;
     snap1.role = gaia::MessageRole::TOOL;
@@ -3638,6 +3653,8 @@ struct RefusalRig {
     std::string pageText = "x";
     bool blankPage = false;
     std::string button;                               // also on the page, as g1e4
+    gaia::json control;                               // also on the page, as g1e9
+    bool alwaysAllow = false;                         // the user picks "Always allow" on every card that offers it
     std::atomic<int> acts{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     gaia::json readReply = gaia::json::object();      // added to the reply for reading the page
@@ -3704,6 +3721,11 @@ struct RefusalRig {
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
             if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}});
+            if (control.is_object()) {
+                gaia::json el = control;
+                el["ref"] = "g1e9";
+                value["elements"].push_back(el);
+            }
             if (blankPage) value["elements"] = gaia::json::array();
             gaia::json body = {{"tabId", "t"}, {"url", tabUrl},
                                {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
@@ -3724,7 +3746,7 @@ struct RefusalRig {
         agent = std::make_unique<TestAgent>(cfg, opts);
         agent->setToolConfirmCallback([this](const std::string&, const gaia::json&) {
             ++cards;
-            return gaia::ToolConfirmResult::ALLOW_ONCE;
+            return alwaysAllow ? gaia::ToolConfirmResult::ALWAYS_ALLOW : gaia::ToolConfirmResult::ALLOW_ONCE;
         });
     }
 
@@ -3924,6 +3946,53 @@ TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndO
     rig.run("browser_click", {{"ref", "g1e3"}});
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 5);
+}
+
+TEST(BrowserPaneRiskyActionTest, AnAllowedSiteStillAsksForEveryRiskyClick) {
+    const auto asks = [](const gaia::json& control) {
+        RefusalRig rig;
+        rig.control = control;
+        rig.alwaysAllow = true;
+        EXPECT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+        rig.run("browser_click", {{"ref", "g1e3"}});  // the site is allowed from here on
+        const int before = rig.cards;
+        const auto res = rig.run("browser_batch", {{"steps", gaia::json::array({{{"tool", "click"}, {"args", {{"ref", "g1e9"}}}}})}});
+        const bool stopped = res.value("stopped_at_step", 0) == 1;
+        EXPECT_EQ(rig.cards, before);
+        rig.run("browser_click", {{"ref", "g1e9"}});
+        EXPECT_EQ(stopped, rig.cards > before) << control;
+        return stopped;
+    };
+    EXPECT_TRUE(asks({{"role", "button"}, {"name", "Create account"}}));
+    EXPECT_TRUE(asks({{"role", "link"}, {"name", "Submit"}})) << "a control the page only calls a link";
+    EXPECT_TRUE(asks({{"role", "link"}, {"name", "Delete my profile"}, {"href", "https://example.com/delete"}}));
+    EXPECT_TRUE(asks({{"role", "button"}, {"name", "Continue"}, {"shown", "Delete account"}}));
+    EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order history"}, {"href", "https://example.com/orders"}}));
+    EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order details"}, {"leads", true}}));
+    EXPECT_FALSE(asks({{"role", "button"}, {"name", "Show more"}}));
+}
+
+TEST(BrowserPaneRiskyActionTest, EnterAsksOnAPageItCouldOrderOn) {
+    for (const bool risky : {true, false}) {
+        SCOPED_TRACE(risky);
+        RefusalRig rig;
+        rig.control = {{"role", "button"}, {"name", risky ? "Place order" : "Search"}};
+        rig.alwaysAllow = true;
+        ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+        const gaia::json words = {{"ref", "g1e3"}, {"text", "x"}};
+        gaia::json enter = words;
+        enter["press_enter"] = true;
+        rig.run("browser_type", words);
+        const int before = rig.cards;
+        rig.run("browser_type", words);
+        EXPECT_EQ(rig.cards, before);
+        const int acts = rig.acts;
+        const auto batch = rig.run("browser_batch", {{"steps", gaia::json::array({{{"tool", "type"}, {"args", enter}}})}});
+        EXPECT_EQ(batch.value("stopped_at_step", 0), risky ? 1 : 0) << batch.dump();
+        EXPECT_EQ(rig.acts, acts + (risky ? 0 : 1));
+        rig.run("browser_type", enter);
+        EXPECT_EQ(rig.cards, before + (risky ? 1 : 0));
+    }
 }
 
 TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {
