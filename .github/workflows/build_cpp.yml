@@ -32,7 +32,15 @@ on:
       - 'tests/fixtures/undo_record/**'
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
-      - 'tests/fixtures/app_help_cases.json'
+      # gaiacpp's app_help is held to what these answer.
+      - 'docs/guides/agent-ui.mdx'
+      - 'docs/guides/agent-ui/*.mdx'
+      - 'docs/guides/tui.mdx'
+      - 'src/gaia/agents/tools/__init__.py'
+      - 'src/gaia/agents/tools/app_help*.py'
+      - 'src/gaia/agents/tools/connect_card.py'
+      - 'src/gaia/agents/base/surfaces.py'
+      - 'util/build_app_help.py'
       - 'tests/fixtures/offline_commands.json'
       - 'tests/fixtures/one_time_commands.json'
       - 'tests/fixtures/gaia_home_expand_cases.json'
@@ -77,7 +85,15 @@ on:
       - 'tests/fixtures/undo_record/**'
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
-      - 'tests/fixtures/app_help_cases.json'
+      # gaiacpp's app_help is held to what these answer.
+      - 'docs/guides/agent-ui.mdx'
+      - 'docs/guides/agent-ui/*.mdx'
+      - 'docs/guides/tui.mdx'
+      - 'src/gaia/agents/tools/__init__.py'
+      - 'src/gaia/agents/tools/app_help*.py'
+      - 'src/gaia/agents/tools/connect_card.py'
+      - 'src/gaia/agents/base/surfaces.py'
+      - 'util/build_app_help.py'
       - 'tests/fixtures/offline_commands.json'
       - 'tests/fixtures/one_time_commands.json'
       - 'tests/fixtures/gaia_home_expand_cases.json'
@@ -198,7 +214,19 @@ jobs:
       - name: Build
         run: cmake --build cpp/build --config Release --parallel 4
 
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      # Written here, not committed: any guide change can move any topic's answer.
+      - name: Write the Python app_help answers
+        run: |
+          python -m pip install python-dotenv
+          python util/build_app_help.py --cases app_help_cases.json
+
       - name: Test
+        env:
+          GAIA_APP_HELP_CASES: ${{ github.workspace }}/app_help_cases.json
         run: ctest --test-dir cpp/build -C Release --output-on-failure --no-tests=error
 
       # This 257-chat case opts out at the default scale. A skip is a
@@ -263,7 +291,7 @@ jobs:
                 -DGAIA_BUILD_INTEGRATION_TESTS=OFF \
                 -DCMAKE_INSTALL_PREFIX="${{ runner.temp }}/gaia_install" | tee cpp-configure.log
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
-          cmake --build cpp/build --config Release --parallel
+          cmake --build cpp/build --config Release --parallel 4
           cmake --install cpp/build --config Release
 
       - name: Build consumer via find_package
@@ -319,7 +347,7 @@ jobs:
                 -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF \
                 -DGAIA_BUILD_INTEGRATION_TESTS=OFF | tee cpp-configure.log
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
-          cmake --build cpp/build-shared --config Release --parallel
+          cmake --build cpp/build-shared --config Release --parallel 4
 
   # Verify a portable MSVC build independently of STX hardware availability.
   integration-build:

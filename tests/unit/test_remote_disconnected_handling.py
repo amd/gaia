@@ -50,7 +50,7 @@ def test_remote_disconnected_is_not_a_urlerror():
 
 def test_mcp_http_transport_reports_a_drop_as_runtimeerror():
     transport = HTTPTransport("http://localhost:8765")
-    with patch("urllib.request.urlopen", side_effect=_disconnect()):
+    with patch("gaia.mcp.client.transports.http.urlopen", side_effect=_disconnect()):
         with pytest.raises(RuntimeError, match="dropped mid-flight"):
             transport.send_request("tools/list")
 
@@ -67,7 +67,7 @@ def test_installer_treats_a_drop_as_non_definitive():
 def test_eval_preflight_reports_a_drop_instead_of_crashing():
     from gaia.eval.runner import preflight_check
 
-    with patch("urllib.request.urlopen", side_effect=_disconnect()):
+    with patch("gaia.eval.runner.urlopen", side_effect=_disconnect()):
         errors = preflight_check("http://localhost:4200")
     assert any("Agent UI not reachable" in e for e in errors)
 

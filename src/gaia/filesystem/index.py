@@ -199,9 +199,8 @@ class FileSystemIndexService(DatabaseMixin):
             db_path: Path to the SQLite database file. Defaults to
                      ``~/.gaia/file_index.db``.
         """
-        resolved_path = str(
-            Path(db_path or (gaia_home() / "file_index.db")).expanduser()
-        )
+        path = Path(db_path).expanduser() if db_path else gaia_home() / "file_index.db"
+        resolved_path = str(path)
         # Where a damaged index was moved when this open rebuilt it, else None.
         self.rebuilt_from: Optional[str] = None
         self.init_db(resolved_path)

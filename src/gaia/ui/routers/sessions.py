@@ -23,7 +23,7 @@ from gaia.agents.base import file_snapshots
 from gaia.agents.base.history_compaction import forget_chat
 from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
-from gaia.llm.lemonade_client import cloud_model_provider
+from gaia.llm.inference_location import resolve_inference_location
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
 from .. import answer_retry, chat_icons, followups
@@ -875,10 +875,8 @@ def _answer_model(msg: dict) -> str | None:
 
 
 def _model_label(model: str) -> str:
-    """The model as the app shows it: no cloud provider prefix, no catalogue path."""
-    if cloud_model_provider(model):
-        model = model.partition(".")[2]
-    return model.rsplit("/", 1)[-1]
+    """Use the same model label as the session notice and turn summary."""
+    return resolve_inference_location(model).model_name
 
 
 def _local_time(stamp: str) -> str:

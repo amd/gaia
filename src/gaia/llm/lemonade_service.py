@@ -50,6 +50,7 @@ from gaia.llm.lemonade_supervisor import (
 from gaia.llm.retry import http_body_text
 from gaia.llm.surface_hints import APP_RESTART_HINT, APP_SERVICE_DOWN_HINT
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -595,7 +596,13 @@ def _post_start(payload: dict, timeout: float) -> dict:
     # different failure.
     try:
         # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http -- loopback only, daemon host is the 127.0.0.1 constant
-        resp = requests.post(url, json=payload, headers=headers, timeout=timeout + 30)
+        resp = requests.post(
+            url,
+            json=payload,
+            headers=headers,
+            timeout=timeout + 30,
+            proxies=proxies_for(url),
+        )
     except requests.RequestException as e:
         raise LemonadeStartError(
             "The local model server is not running, and the request asking the "

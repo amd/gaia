@@ -3,6 +3,7 @@
 
 """A running index reports pages read, then chunks embedded, and clears when done."""
 
+import asyncio
 from unittest.mock import patch
 
 import pytest
@@ -71,6 +72,31 @@ async def test_progress_counts_pages_then_chunks_and_clears(tmp_path):
         {"phase": "embedding", "done": 8, "total": 8},
     ]
     assert _chat_helpers.index_progress("doc-1") is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_worker_cannot_clear_progress_of_a_redrop(
+    tmp_path, monkeypatch
+):
+    loop = asyncio.get_running_loop()
+    worker = loop.create_future()
+    key = "redropped"
+    with patch.object(loop, "run_in_executor", return_value=worker) as submit:
+        task = asyncio.create_task(
+            _chat_helpers._index_document(tmp_path / "book.pdf", progress_key=key)
+        )
+        await asyncio.sleep(0)  # let the task submit its executor job
+        submit.assert_called_once()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    # The executor may still be reading a page when a retry takes over the row.
+    fresh = {"phase": "reading", "done": 1, "total": 20}
+    monkeypatch.setitem(_chat_helpers.INDEX_PROGRESS, key, fresh)
+    worker.set_result(0)
+    await asyncio.sleep(0)  # run the old worker's done callbacks
+    assert _chat_helpers.index_progress(key) == fresh
 
 
 @pytest.mark.asyncio

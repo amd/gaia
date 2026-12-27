@@ -95,8 +95,8 @@ class ScratchpadService(DatabaseMixin):
         Args:
             db_path: Path to SQLite database. Defaults to ~/.gaia/scratchpad.db
         """
-        path = db_path or str(gaia_home() / "scratchpad.db")
-        resolved = str(Path(path).expanduser())
+        path = Path(db_path).expanduser() if db_path else gaia_home() / "scratchpad.db"
+        resolved = str(path)
         self.init_db(resolved)
         # Open path: try PRAGMAs, and if anything complains about a
         # malformed DB, rebuild from scratch. Mirrors
