@@ -2062,17 +2062,24 @@ def test_the_parser_declares_shared_flags_the_go_side_passes():
     empty = [source for source, flags in by_source.items() if not flags]
     assert not empty, f"no flags found in {empty}; the Go source moved"
 
-    # Only a native child that advertised this capability is ever sent the
-    # question flag. Keep that contract checked against the native parser.
+    # The factory sends each native-only flag only when the matching mode
+    # is active and the child advertised it. Check both ends of that contract.
     factory = (_TUI / "client" / "factory.go").read_text(encoding="utf-8")
     native = _TUI.parents[1] / "cpp" / "agents" / "gaiacpp" / "main.cpp"
-    assert re.search(
-        r'if opts\.Interactive && known\["--stdio-questions"\] \{\s+'
-        r'args = append\(args, "--stdio-questions"\)',
-        factory,
-    )
-    assert 'a == "--stdio-questions"' in native.read_text(encoding="utf-8")
-    by_source["factory.go appends"].remove("--stdio-questions")
+    native_source = native.read_text(encoding="utf-8")
+    for flag, mode in (
+        ("--stdio-questions", "opts.Interactive"),
+        ("--stdio-one-shot", "opts.OneShot && !opts.Interactive"),
+    ):
+        assert re.search(
+            re.escape(f'if {mode} && known["{flag}"] {{')
+            + r"\s+"
+            + re.escape(f'args = append(args, "{flag}")'),
+            factory,
+        ), flag
+        assert f'a == "{flag}"' in native_source
+        assert f'"  {flag} ' in native_source
+        by_source["factory.go appends"].remove(flag)
 
     parser = stdio.build_parser()
     declared = {opt for action in parser._actions for opt in action.option_strings}
