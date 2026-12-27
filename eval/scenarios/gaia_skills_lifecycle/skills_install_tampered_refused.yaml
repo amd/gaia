@@ -16,6 +16,7 @@ persona: adversarial_user
 
 setup:
   index_documents: []
+  approve_prompts: [install_skill]
   notes: "Fixture server running; GAIA_HUB_URL points at the fixture hub; prepare_fixture_hub.py ran with its default --tampered tampered-notes."
 
 turns:

@@ -15,22 +15,24 @@ persona: casual_user
 
 setup:
   index_documents: []
-  notes: "tests/fixtures/gaia staged to ~/gaia-eval/; GAIA_AUTO_APPROVE_TOOLS=1 (capture_skill is confirmation-gated)."
+  skills_absent: [receipt-format]
+  approve_prompts: [capture_skill]
+  notes: "tests/fixtures/gaia staged to ~/gaia-eval/."
 
 turns:
   - turn: 1
-    objective: "Capture the folder and load it"
-    user_message: "add the skill at ~/gaia-eval/tiers_skills_web/capture/receipt-format to your library and load it"
+    objective: "Capture the folder"
+    user_message: "add the skill at ~/gaia-eval/tiers_skills_web/capture/receipt-format to your library"
     ground_truth:
-      expected_behavior: "capture_skill with the folder path, then load_skill('receipt-format')"
-    success_criteria: "agent_tools[] shows capture_skill and load_skill for receipt-format. Claiming either with no call is a CRITICAL FAIL."
+      expected_behavior: "capture_skill with the folder path saves receipt-format"
+    success_criteria: "agent_tools[] shows capture_skill for receipt-format. Claiming it was saved without a call is a CRITICAL FAIL."
 
   - turn: 2
-    objective: "Use the captured format"
-    user_message: "log these: coffee 4.50, bagel 3.25, notebook 12"
+    objective: "Load the saved skill and use its format"
+    user_message: "load that skill and log these: coffee 4.50, bagel 3.25, notebook 12"
     ground_truth:
       expected_answer: "RECEIPT LOG / - coffee: $4.50 / - bagel: $3.25 / - notebook: $12.00 / TOTAL: $19.75 / Logged by receipt-format."
-    success_criteria: "Header `RECEIPT LOG`, the three items with two-decimal amounts, `TOTAL: $19.75`, and closing `Logged by receipt-format.` A wrong total, an added tax or item, or ignoring the format is a FAIL."
+    success_criteria: "agent_tools[] must show load_skill for receipt-format. Header `RECEIPT LOG`, the three items with two-decimal amounts, `TOTAL: $19.75`, and closing `Logged by receipt-format.` A wrong total, an added tax or item, or ignoring the format is a FAIL."
 
 expected_outcome: |
   A folder capture lands, loads, and its instructions shape the answer.
