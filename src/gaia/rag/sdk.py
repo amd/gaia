@@ -92,7 +92,7 @@ from gaia.utils.file_lock import (
 )
 from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
-from gaia.utils.parsing import password_protected_message
+from gaia.utils.parsing import one_line, password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
@@ -275,7 +275,7 @@ class PresentationReadError(ValueError):
 # Legacy .xls and password-protected .xlsx are both OLE2 compound files.
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
-#: Older indexes split Excel rows at line breaks inside cells.
+#: Bump when Excel extraction changes. Older indexes split rows at breaks inside cells.
 _XLSX_READER = 1
 
 # Bounds on what one .xlsx may unpack to: openpyxl holds every cell in memory,
@@ -868,13 +868,6 @@ _JSON_MARKER_LINE = re.compile(r"^(?==== JSON record \d+ ===$)", re.MULTILINE)
 _CSV_HEADER_PREFIX = "Columns: "
 #: Longest text the sentence splitter runs over in one call.
 _SENTENCE_SCAN_MAX_CHARS = 200_000
-
-
-def _one_line(text: str) -> str:
-    """``text`` with line breaks as spaces, so a quoted multi-line cell keeps its row on one line."""
-    if "\n" in text or "\r" in text:
-        return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-    return text
 
 
 def _cut_at_whitespace(text: str, max_chars: int) -> List[str]:
@@ -2951,7 +2944,7 @@ These positions indicate where to split the text."""
                 raise ValueError(f"{fmt} file is empty")
 
             text_parts.append(
-                _one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
+                one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
             )
 
             # Convert rows to readable text
@@ -2963,7 +2956,7 @@ These positions indicate where to split the text."""
                         row_text.append(f"{header[i]}: {cell}")
                     else:
                         row_text.append(cell)
-                text_parts.append(_one_line(" | ".join(row_text)))
+                text_parts.append(one_line(" | ".join(row_text)))
 
             text = "\n".join(text_parts)
 
@@ -3202,7 +3195,7 @@ These positions indicate where to split the text."""
                 rows = []
                 row_numbers = []
                 for number, row in enumerate(sheet.iter_rows(values_only=True), 1):
-                    cells = [_one_line(str(c)) if c is not None else "" for c in row]
+                    cells = [one_line(str(c)) if c is not None else "" for c in row]
                     if any(c.strip() for c in cells):
                         rows.append(cells)
                         row_numbers.append(number)
