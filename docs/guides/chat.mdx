@@ -80,27 +80,15 @@ gaia chat --stats
 
 <AccordionGroup>
   <Accordion title="Session Commands">
-    - `/resume [id]` - Resume a previous conversation (or list sessions if no id)
-    - `/save` - Save current conversation
-    - `/sessions` - List all saved sessions
-    - `/reset` - Clear conversation and start fresh
-    - `/help` or `/?` - Show help message
-    - `/quit` - Exit the chat session
+    - `/clear` - Clear conversation history
+    - `/history` - List saved sessions
+    - `/model [id]` - Show or change the active model
+    - `/help` - Show available commands
+    - `/exit` - Exit the chat session
   </Accordion>
 </AccordionGroup>
 
-`/reset` also forgets every "always" you answered in the conversation, so the next
-action that asks will ask again. So does `/resume`: the conversation you switch to
-starts with no "always" answers, including one you resume after leaving it. If
-the session can't be found or read, you stay in the current conversation and keep
-its answers.
-
-`/quit` and `/reset` save the current session first. If saving fails, the
-conversation stays open and unchanged so you can fix the storage problem and
-retry `/save`, then `/quit` or `/reset`. To exit without saving, press `Ctrl-C`;
-unsaved changes will be lost. Document indexing and queries also warn if a new
-document attachment could not be saved to the session, even though the document
-is available in the current conversation.
+`/clear` starts a fresh conversation in the current session. Use `Ctrl-C` to interrupt the current response.
 
 ### Single Query Mode
 
@@ -182,36 +170,19 @@ RAG (Retrieval-Augmented Generation) enables chatting with documents — includi
   - **Images on PDF pages that already hold plenty of text** are not read. Scans and pages short of text are, which is where nearly all the text in images was found. Set `use_vlm=False` to skip images altogether.
 </Note>
 
-### Interactive RAG Commands
+### Document commands
 
-When using `gaia chat` with documents (via `--index` flag or `/index` command), additional commands become available:
+Use CLI flags to index documents before a chat starts. The interactive `/index`, `/watch`, and related RAG inspection commands from the retired Python chat are not available in `gaia chat`.
 
-<AccordionGroup>
-  <Accordion title="Session Management">
-    Sessions preserve both your conversation history and indexed documents:
+<CodeGroup>
+```bash Index before chat
+gaia chat --index ./docs
+```
 
-    - `/resume [id]` - Resume session with conversation and documents restored
-    - `/save` - Save session including indexed documents
-    - `/sessions` - List all saved sessions
-    - `/reset` - Clear conversation and start a new session (indexed documents are preserved)
-  </Accordion>
-
-  <Accordion title="Document Management">
-    - `/index <path>` - Index a document or directory (enables RAG if needed)
-    - `/watch <dir>` - Watch directory for changes and auto-index new files
-    - `/list` - List all currently indexed documents
-    - `/status` - Show RAG system status (indexed files, chunks, memory usage)
-  </Accordion>
-
-  <Accordion title="Debug & Observability">
-    - `/chunks <file>` - View indexed chunks for a specific file
-    - `/chunk <id>` - View specific chunk by ID
-    - `/test <query>` - Test query retrieval with relevance scores
-    - `/dump <file|#>` - Export document and chunks to markdown
-    - `/clear-cache` - Clear RAG cache and force re-indexing
-    - `/search-debug` - Enable detailed search debugging output
-  </Accordion>
-</AccordionGroup>
+```bash Watch a folder
+gaia chat --watch ./docs
+```
+</CodeGroup>
 
 ### RAG Debug Mode
 
@@ -352,8 +323,8 @@ picks its other tools back up the same way. Loading a skill adds the tools it ne
 unloading it takes them away unless another loaded skill needs them. The agent gets a tool's full documentation from
 `search_tools`, or automatically if it calls a tool with the wrong arguments.
 
-`GAIA_TOOL_LIST=jump` restores the previous loader, which moves a session to every tool the
-first time it needs one outside the start list.
+For Python agents, `GAIA_TOOL_LIST=jump` restores the previous loader, which moves a session to every tool the
+first time it needs one outside the start list. The native agent does not read this variable.
 
 Tools from connected MCP servers wait the same way. Until a turn needs one, the prompt ends
 with a short menu naming them, one line per server, so the agent knows to find one with
