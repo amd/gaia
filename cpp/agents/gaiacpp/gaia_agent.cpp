@@ -951,7 +951,15 @@ void GaiaAgent::registerTools() {
     // `strict` also wants nothing outside them, for the check made as the command runs.
     std::function<std::shared_ptr<const Workspace>(const std::string&, bool strict)> shellScope;
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
-    auto write = FileIOTools::fileWrite();
+    auto write = FileIOTools::fileWrite([this] {
+        if (!creatingClosingFile()) return false;
+        // Confirmation may have held the call open until the user cancelled or time ran out.
+        const auto left = turnTimeLeft(true);
+        if (isCancelled() || turnTokenBudgetSpent() || (left && *left <= std::chrono::steady_clock::duration::zero())) {
+            throw std::runtime_error("Stopped before this write ran.");
+        }
+        return true;
+    });
     if (docs_ && !options_.documentsOff && !options_.unattended) {
         // Keep extracted text out of model arguments and approval events. Bind the
         // decision to a snapshot, then use the normal confined, undoable write.
@@ -1355,6 +1363,7 @@ void GaiaAgent::registerTools() {
                               {"total_words", sections.words}, {"model_calls", budget.calls}};
                 const auto pages = docs_->pageCoverage(file, revision, sections.endBytes.at(result.sections - 1));
                 const bool partial = sections.cut || !result.failure.empty();
+                if (!partial) turnPartialSummaries_.erase(file);
                 if (partial || !pages.withoutText.empty()) {
                     std::string why;
                     if (partial) {
@@ -1368,15 +1377,19 @@ void GaiaAgent::registerTools() {
                     } else {
                         why = "This summary covers all indexed text.";
                     }
+                    PartialSummary coverage{why, {}};
                     const auto include = [&](const char* key, const char* label, const std::string& range) {
                         if (range.empty()) return;
                         reply[key] = range;
-                        why += " " + std::string(label) + " " + range + ".";
+                        coverage.pages.push_back(std::string(label) + " " + range + ".");
+                        why += " " + coverage.pages.back();
                     };
                     include("pages_covered", "Covered pages", pages.covered);
                     include("pages_partial", "Partly covered page", pages.partial);
                     include("pages_missing", "Skipped pages", pages.missing);
                     include("pages_without_text", "Pages with no readable text", pages.withoutText);
+                    // Keep only GAIA's coverage facts, before adding failure text and model instructions.
+                    if (partial) turnPartialSummaries_[file] = std::move(coverage);
                     if (!result.failure.empty()) why += " " + result.failure;
                     if (sections.cut) {
                         why += " The document is longer than " + std::to_string(document_summary::kMaxSections) +
@@ -2518,6 +2531,15 @@ void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
 void GaiaAgent::setDocumentNote(std::string note) {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     documentNote_ = std::move(note);
+}
+
+void GaiaAgent::setHeldDocumentNote(std::string note) {
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (heldDocumentNote_ == note) return;
+        heldDocumentNote_ = std::move(note);
+    }
+    rebuildSystemPrompt();
 }
 
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
@@ -3896,6 +3918,7 @@ bool mentionsDocument(const std::string& request) {
 
 void GaiaAgent::onTurnStart() {
     timedOutSuiteFolders_.clear();
+    turnPartialSummaries_.clear();
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
@@ -4381,6 +4404,11 @@ std::string GaiaAgent::systemContext() const {
 
 std::string GaiaAgent::runInstructions() const {
     std::ostringstream out;
+    // turnContext() is saved with the user message. A temporary indexing state is not.
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!heldDocumentNote_.empty()) out << "\n" << heldDocumentNote_ << "\n";
+    }
     if (options_.unattended && config().headless) {
         out << "\nNobody can answer questions in this run. Where told to ask, choose and state a safe default "
                "only for minor preferences. Never guess facts, targets or permission. Say what you couldn't "
@@ -4750,8 +4778,12 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             }
             // A reply that never came within the read timeout is the model's: one that thinks that long
             // about every image would take that long each time.
-            const bool timedOut = status == 0 && (what.find("read timeout") != std::string::npos ||
-                                                  what.find("no data for") != std::string::npos);
+            // A write timeout counts as a transport timeout too, but the model may never have
+            // seen the request. Count only a wait for the reply, including a partial one.
+            const bool timedOut =
+                status == 0 && (what.find("no complete response within the ") != std::string::npos ||
+                                what.find("no data for") != std::string::npos ||
+                                what.find("the reply had started but was not finished") != std::string::npos);
             // A 5xx, 429, no connection, or a server still loading or busy is the server's state, not
             // the model's, and never turns the tool off.
             static const std::regex busy(R"(\b(?:loading|busy|overloaded|unavailable|try\s+again|rate\s+limit)\w*)",
@@ -6348,9 +6380,81 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
            "saying it isn't there.";
 }
 
-std::vector<std::string> GaiaAgent::requestedOutputs(const std::string& request) {
+// Only the initial instructions may authorize a save. Once prose starts,
+// even a task heading can belong to a pasted message.
+static std::vector<std::string> outputInstructions(const std::string& text) {
+    if (text.size() > 16384u) return {};
+    static const std::regex taskList(
+        R"(^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:do|perform|complete|follow|write|save|create)\s+)"
+        R"((?:the\s+)?(?:following|these)(?:\s+(?:steps|tasks|files|outputs))?\s*:$)", std::regex::icase);
+    static const std::regex describedList(R"(^(?:the|our|my) [\w -]+ (?:should|must):$)", std::regex::icase);
+    static const std::regex step(R"(^\d+[.)]\s+)");
+    // A filename in advice, quoted instructions or a conditional is not a request to create it.
+    static const std::regex qualified(
+        R"(\b(?:never|no|not|don'?t|avoid|without|instead|explain|instructions?|how\s+to|read[- ]only|dry[- ]run|)"
+        R"(script|program|code|inline|stdout|folder|directory|beside|alongside|next\s+to|)"
+        R"(how\s+(?:do|can|could|should|would)\s+(?:i|we|you))\b)"
+        R"(|\b(?:in|to|as|on|inside)\s+(?:(?:the|your|my|this)\s+)?(?:chat|answer|reply|response|message|screen)\b(?!\.\w))",
+        std::regex::icase);
+    // "Analyze why the exporter used to read A and write B" does not authorize B.
+    // Accept a direct request, or a write following an explicit operation on named inputs.
+    static const std::string start = R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?)";
+    static const std::regex write(start +
+        R"((?:write|create|make|produce|generate|save|export|put|output|store|dump|record)\b)", std::regex::icase);
+    static const std::regex input(start +
+        R"((?:read|open|analy[sz]e|summari[sz]e|review|process|clean|convert|compare|calculate|extract)\s+)",
+        std::regex::icase);
+    static const std::regex file(R"([`'"]?[\w.~/\\-]+\.\w+[`'"]?\s*,?\s*(?:(?:and(?:\s+then)?|then|also)\s+)?)",
+                                 std::regex::icase);
+    static const std::regex namedFile(R"(\w\.[a-zA-Z0-9]{1,10}\b)");
+    static const std::regex preserveInput(start +
+        R"((?:do\s+not|don'?t)\s+(?:modify|edit|change|overwrite)\s+(?:the\s+)?(?:original|input)(?:\s+files?)?$)",
+        std::regex::icase);
+    static const std::regex sentenceEnd(R"([;!?]|\.(?=\s|$))");
+    std::vector<std::string> instructions;
+    std::istringstream lines(text);
+    std::string line;
+    bool describing = false;
+    while (std::getline(lines, line)) {
+        line = detail::trim(line);
+        if (line.empty()) continue;
+        if (std::regex_match(line, taskList)) {
+            describing = false;
+            continue;
+        }
+        if (std::regex_match(line, describedList)) {
+            describing = true;
+            continue;
+        }
+        std::smatch m;
+        if (std::regex_search(line, m, step)) line.erase(0, m.length());
+        for (std::sregex_token_iterator it(line.begin(), line.end(), sentenceEnd, -1), end; it != end; ++it) {
+            const std::string sentence = detail::trim(it->str());
+            if (sentence.empty() || std::regex_match(sentence, preserveInput)) continue;
+            auto begin = sentence.cbegin();
+            if (std::regex_search(begin, sentence.cend(), m, input, std::regex_constants::match_continuous)) {
+                begin = m[0].second;
+                const auto first = begin;
+                while (std::regex_search(begin, sentence.cend(), m, file, std::regex_constants::match_continuous))
+                    begin = m[0].second;
+                if (begin == first) return instructions;
+                if (begin == sentence.cend()) continue;
+            }
+            if (!std::regex_search(begin, sentence.cend(), write, std::regex_constants::match_continuous) ||
+                !std::regex_search(begin, sentence.cend(), namedFile) || std::regex_search(sentence, qualified))
+                return instructions;
+            if (!describing) instructions.emplace_back(begin, sentence.cend());
+        }
+    }
+    return instructions;
+}
+
+enum class OutputUse { Delivery, Reminder, Closing };
+
+static std::vector<std::string> outputNames(const std::string& request, OutputUse use) {
+    const bool forCreation = use != OutputUse::Delivery;
     std::vector<std::string> out;
-    if (request.size() > 2000 || asksForNoAction(request)) return out;
+    if (request.size() > (forCreation ? 16384u : 2000u) || GaiaAgent::asksForNoAction(request)) return out;
     // "How do I save a DataFrame as out.csv?" asks for advice, not a file.
     static const std::regex advice(
         R"(^\s*(?:please\s+)?(?:how|what|why|which|where|when|should|is|are|does|(?:can|could|do)\s+i)\b)"
@@ -6361,23 +6465,147 @@ std::vector<std::string> GaiaAgent::requestedOutputs(const std::string& request)
         R"([`'"]?((?:[\w.~-]+[\\/])*[\w~-][\w.~-]*\.(?:md|mdx|txt|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx|docx|pptx|pdf|epub)"
         R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log))\b)";
     // "write the summary to notes.md", "save it as out.csv": the file after to/into/as.
-    static const std::regex toTarget(
-        R"(\b(?:write|save|put|export|output|store|dump|record)\b[^?!\n]{0,100}?\b(?:to|into|as|in)\s+)"
-        R"((?:(?:a\s+)?(?:new\s+)?file\s+(?:called|named)\s+)?)" + name,
-        std::regex::icase);
+    static const std::string destination =
+        R"(\b(?:write|save|put|export|output|store|dump|record)\b[^?!\n]{0,100}?\b(?:to|into|as|in)\s+)";
+    static const std::regex namedTarget(
+        destination + R"((?:(?:a\s+)?(?:new\s+)?file\s+(?:called|named)\s+)?)" + name, std::regex::icase);
+    static const std::regex fileTarget(
+        destination + R"((?:(?:(?:a|the)\s+)?(?:new\s+)?file\s+(?:(?:called|named)\s+)?)?)" + name, std::regex::icase);
+    const auto& toTarget = forCreation ? fileTarget : namedTarget;
     // "create fib.py", "make a file called plan.md".
     static const std::regex made(
         R"(\b(?:create|make|generate|produce|write)\s+(?:(?:a|an|the)\s+)?(?:(?:new|short|small|simple)\s+)?)"
         R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
         std::regex::icase);
+    // A narrow closing save must not hide ordinary delivery checks on a longer brief.
     const std::string text = plainPunctuation(request, "-");
-    for (const std::regex* re : {&toTarget, &made}) {
-        for (std::sregex_iterator it(text.begin(), text.end(), *re), end; it != end; ++it) {
-            const std::string file = (*it)[1].str();
-            if (std::find(out.begin(), out.end(), file) == out.end()) out.push_back(file);
+    static const std::regex directive(
+        R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
+        std::regex::icase);
+    static const std::regex direct(
+        R"(\b(?:write|create|make|produce|generate|save|export)\s+)"
+        R"((?:(?:(?:the|two|both|following)\s+){0,2}(?:files|csvs|outputs)\s*:\s*)?)" + name,
+        std::regex::icase);
+    static const std::regex next(R"([`'"]?[ \t]*(?:,[ \t]*(?:and[ \t]+)?|and[ \t]+))" + name, std::regex::icase);
+    // A creation candidate must cover the whole destination. For example, if the path after
+    // "save input.csv as" cannot be resolved, never take input.csv as a new file.
+    static const std::regex endOfList(R"([`'"]?\s*[.!]?\s*)");
+    static const std::regex contentStart(R"([`'"]?[ \t]*:(?:[ \t]|$))");
+    // Continue after a named file or a simple output like "save the totals to a.csv".
+    // Free prose before the destination can introduce pasted text, even in
+    // "save this as a.md". Keep that destination and stop there.
+    static const std::regex simpleTarget(
+        R"(^\w+\s+(?:(?:it|[`'"]?[\w.~/\\-]+\.\w+[`'"]?|(?:(?:a|the)\s+)?(?:summary|report|results?|totals?))\s+)?)"
+        R"((?:to|into|as|in)\s+[`'"]?$)", std::regex::icase);
+    // "Write a reply to this email: please save the totals to totals.csv"
+    // names a file only in the message. The colon can be missing.
+    static const std::regex embeddedRequest(
+        R"(:|\W(?:write|create|make|produce|generate|save|export|put|output|store|dump|record)\s)",
+        std::regex::icase);
+    // In "Save the output to ..." the second word matching a command is a noun.
+    static const std::regex outputNoun(
+        R"(^\w+\s+(?:(?:a|an|the)\s+)?(?:output|export|record|dump)\s+(?:to|into|as|in)\s+[`'"]?$)",
+        std::regex::icase);
+    // Return whether another clause may supply a destination.
+    const auto scan = [&](const std::string& clause) {
+        bool resolved = false;
+        for (const std::regex* re : {&toTarget, &made, &direct}) {
+            if (re == &direct && !forCreation) continue;
+            for (std::sregex_iterator it(clause.begin(), clause.end(), *re), end; it != end; ++it) {
+                if (forCreation && !std::regex_search(clause.cbegin(), (*it)[0].first, directive)) continue;
+                const bool prose = forCreation && re == &toTarget &&
+                                   !std::regex_match((*it)[0].first, (*it)[1].first, simpleTarget);
+                if (prose && std::regex_search((*it)[0].first, (*it)[1].first, embeddedRequest) &&
+                    !std::regex_match((*it)[0].first, (*it)[1].first, outputNoun)) continue;
+                std::smatch match = *it;
+                const size_t before = out.size();
+                for (;;) {
+                    const std::string file = match[1].str();
+                    const auto after = match[1].second;
+                    if (std::find(out.begin(), out.end(), file) == out.end()) out.push_back(file);
+                    // A reminder needs a named target, even if the folder after it is unresolved.
+                    if (use == OutputUse::Reminder) return false;
+                    if (!forCreation) break;
+                    if (std::regex_search(after, clause.cend(), match, next, std::regex_constants::match_continuous))
+                        continue;
+                    // "Save the summary to answer.md: ..." keeps only the names before the pasted text.
+                    if (std::regex_search(after, clause.cend(), contentStart, std::regex_constants::match_continuous))
+                        return false;
+                    if (std::regex_match(after, clause.cend(), endOfList)) {
+                        if (prose) return false;
+                        resolved = true;
+                    } else {
+                        out.resize(before);
+                    }
+                    break;
+                }
+            }
+        }
+        return resolved;
+    };
+    if (!forCreation) {
+        scan(text);
+    } else {
+        static const std::regex conjunction(
+            R"(\b(?:and(?:\s+then)?|then|also)\s+(?=(?:please\s+)?(?:write|create|make|produce|generate|save|export)\b))",
+            std::regex::icase);
+        for (const auto& sentence : outputInstructions(text)) {
+            for (std::sregex_token_iterator part(sentence.begin(), sentence.end(), conjunction, -1), end;
+                 part != end; ++part) {
+                // "Write a reply about orders.csv" can introduce a message, even with a filename.
+                if (!scan(part->str())) return out;
+            }
         }
     }
     return out;
+}
+
+std::vector<std::string> GaiaAgent::requestedOutputs(const std::string& request) {
+    return outputNames(request, OutputUse::Delivery);
+}
+
+bool GaiaAgent::canSuggestFileWrites() {
+    if (!featureAvailable("file_write") || !tools().isListed("file_write") || correctionWasDeclined() ||
+        asksForNoAction(turnRequest())) return false;
+    static const std::regex forbidden(
+        R"(\b(?:(?:never|don'?t|do\s+not|avoid|without)\s+(?:actually\s+)?(?:writ(?:e|ing)|sav(?:e|ing)|creat(?:e|ing)|)"
+        R"(export(?:ing)?|mak(?:e|ing)|produc(?:e|ing)|generat(?:e|ing))|no\s+(?:new\s+)?(?:files?|changes?|writes?))\b)",
+        std::regex::icase);
+    const auto request = plainPunctuation(turnRequest(), "-");
+    return request.size() <= 16384u && !std::regex_search(request, forbidden) &&
+           !outputNames(request, OutputUse::Reminder).empty();
+}
+
+std::vector<std::string> GaiaAgent::pendingOutputFiles() {
+    if (!canSuggestFileWrites()) return {};
+    // A precondition can govern the next instruction even across a sentence boundary.
+    static const std::regex precondition(
+        R"(\b(?:unless|until|if|before|after|once|permission|approval|confirm|wait|example|pretend|simulate|dry[- ]run|read[- ]only)\b|~~~|```)",
+        std::regex::icase);
+    if (std::regex_search(turnRequest(), precondition)) return {};
+    static const std::set<std::string> text = {
+        ".md", ".mdx", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".html", ".htm", ".xml", ".log"};
+    const fs::path here = fs::u8path(workingFolder());
+    std::error_code ec;
+    const auto root = fs::weakly_canonical(here, ec);
+    if (ec || !root.is_absolute()) return {};
+    std::vector<std::string> pending;
+    for (const auto& file : outputNames(turnRequest(), OutputUse::Closing)) {
+        const auto path = fs::u8path(file);
+        if (!text.count(detail::lowerAscii(path.extension().u8string())) || path.has_root_path() ||
+            file.find("..") != std::string::npos || file.find('~') != std::string::npos ||
+            turnRequest().find(file) == std::string::npos || !besidePath(turnRequest(), file).empty()) continue;
+        const auto target = (here / path).lexically_normal();
+        if ((workspace_ && !workspace_->checkPath(target.u8string()).empty()) || refusedThisTurn(target.u8string())) continue;
+        if (fs::symlink_status(target, ec).type() != fs::file_type::not_found) continue;
+        // A link in the parent path can redirect an otherwise local-looking request.
+        if (fs::weakly_canonical(target, ec) != (root / path).lexically_normal() || ec) continue;
+        if (std::any_of(turnToolCalls().begin(), turnToolCalls().end(), [&](const ToolCallRecord& c) {
+                return c.name == "file_write" && (here / fs::u8path(strArg(c.args, "path"))).lexically_normal() == target;
+            })) continue;
+        pending.push_back(file);
+    }
+    return pending;
 }
 
 std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& request,
@@ -7589,6 +7817,10 @@ std::optional<RunnerAt> runnerAt(const std::string& command, const std::regex& r
 
 bool namesTestRunner(const std::string& command) { return runnerAt(command).has_value(); }
 
+bool standaloneTestCommand(const std::string& command) {
+    return command.find_first_of(";&|<>`$\r\n()") == std::string::npos && namesTestRunner(command);
+}
+
 // Whether the runner's own result can be lost on the way back: `!` before it, or after it a pipe,
 // `||`, `;`, a newline or a background `&` (another command decides the exit status), or its
 // output sent to a file or /dev/null (its summary isn't in what came back). `&&` and `2>&1` keep it.
@@ -7914,6 +8146,15 @@ bool onlyShowsText(const std::string& command) {
 bool namesSourceFile(const std::string& path) {
     static const std::regex source(GAIA_SOURCE_EXT R"($)", std::regex::icase);
     return std::regex_search(path, source);
+}
+
+// An edit prompt needs a target in the assignment itself. A file the model
+// decided to inspect is not permission to change it.
+bool namesCodeTarget(const std::string& text) {
+    static const std::regex target(
+        R"([\w-])" GAIA_SOURCE_EXT R"(\b(?!\.\w)|\b(?:(?:source|code|test) files?|source code|codebase|repo(?:sitory)?)\b)",
+        std::regex::icase);
+    return std::regex_search(text, target);
 }
 
 // A copy or move onto a source file, or a recursive copy into a folder. A backup (`*.bak`,
@@ -8342,7 +8583,7 @@ bool requestedSuite(const std::string& request) {
     return task_checks::requestsSuiteRun(request) && !std::regex_search(request, focused);
 }
 
-bool allowsTimeoutDetail(const std::string& request) {
+bool allowsAnswerDetail(const std::string& request) {
     // A format instruction limits the answer. The file type or "change only X" does not.
     static const std::regex constrained = detail::longTextRegex(
         R"(\b(?:answer|reply|respond|return|say|output|print)\s+(?:(?:in|with|as|a|an|valid|raw)\s+){0,3})"
@@ -8351,6 +8592,17 @@ bool allowsTimeoutDetail(const std::string& request) {
         R"(|\b(?:no (?:extra )?(?:details|explanation|prose)|do not name)\b)",
         std::regex::icase);
     return !std::regex_search(request, constrained);
+}
+
+bool allowsSummaryDetail(const std::string& request) {
+    if (allowsAnswerDetail(request)) return true;
+    // "Only" may limit the sources or language. Recheck the rest for a format
+    // instruction, including "only in JSON" and a separate "no explanation".
+    static const std::regex scope = detail::longTextRegex(
+        R"(\b(answer|reply|respond|return|say|output|print)\s+(?:only|just)\s+)"
+        R"(((?:from|based on|according to)\b|using\s+(?:the|this|that|these|my|information|facts|data)\b|)"
+        R"(in\s+[a-z]+(?=[,.!?;:]|$)))", std::regex::icase);
+    return allowsAnswerDetail(std::regex_replace(request, scope, "$1 $2"));
 }
 
 bool reportsSuiteTimeout(const std::string& answer) {
@@ -10914,6 +11166,37 @@ bool GaiaAgent::verificationRefused() const {
     return testsBlocked || buildBlocked;
 }
 
+bool GaiaAgent::isStandaloneTestRun(const json& args, const json& result) const {
+    if (!result.contains("exit_code") || !result["exit_code"].is_number_integer() ||
+        (result.contains("timed_out") && result["timed_out"] != false) ||
+        (result.contains("cancelled") && result["cancelled"] != false)) return false;
+    const auto command = strArg(args, "command");
+    return command.size() <= 1024 && standaloneTestCommand(command) && !onlyShowsText(command);
+}
+
+bool GaiaAgent::wantsCodeEdit() const {
+    const auto& request = turnRequest();
+    if (request.empty() || !featureAvailable("file_edit") ||
+        asksForNoAction(request) || task_checks::reviewOnly(request) || task_checks::explanationOnly(request)) {
+        return false;
+    }
+    // Require a direct opening instruction. Later lines may be quoted code, logs or
+    // examples, and a change suggested for a reply or awaiting consent must wait.
+    static const std::regex assignment(
+        R"(^[ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)"
+        R"((?:fix|correct|repair|patch|change|update|modify|edit|rewrite|rename|refactor|resolve|implement|add|write)\s)",
+        std::regex::icase);
+    static const std::regex limited(
+        R"(\b(?:read[ -]only|no (?:edits?|changes?|writes?)|plan|review|summary|example|snippet|pseudocode|)"
+        R"(explanation|suggestion|proposal|reply|answer|response|chat|wait|until|unless|approval|approve\w*|)"
+        R"(permission|confirm\w*|ask (?:me|first)|before (?:edit|chang|modif|writ)\w*|)"
+        R"((?:do not|don(?:'|\xE2\x80\x99)?t|never|without|avoid)\s+(?:making\s+)?(?:edit|chang|modif|patch|writ|touch|fix)\w*)\b)",
+        std::regex::icase);
+    return std::regex_search(request, assignment, std::regex_constants::match_continuous) &&
+           !std::regex_search(request, limited) &&
+           (namesCodeTarget(request) || task_checks::asksForTestRepair(request));
+}
+
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
@@ -10934,13 +11217,46 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
     }
     if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
-    if (!timedOutSuiteFolders_.empty() && allowsTimeoutDetail(turnRequest()) && !reportsSuiteTimeout(reviewed)) {
-        const std::string timeout = "The full test suite did not finish before the timeout";
-        if (gaps.empty()) return ClaimGap{timeout + ".", ClaimGap::Kind::Unconfirmed};
-        gaps.push_back(timeout);
+    std::string out;
+    if (!turnPartialSummaries_.empty() && allowsSummaryDetail(turnRequest())) {
+        static const std::regex partialLabel = detail::longTextRegex(
+            R"((?:^|[.!?\n])\s{0,16}[#* -]{0,8}(?:note:[* \t]{0,8})?)"
+            R"((?:(?:(?:this|here) is (?:a )?)?partial summary|)"
+            R"((?:(?:this|the) )?summary is partial)\b)", std::regex::icase);
+        // One file's warning cannot account for a second file with the same page ranges.
+        const auto summaries = std::count_if(seen.begin(), seen.end(), [](const CallSeen& call) {
+            return call.name == "summarize_document" && call.succeeded;
+        });
+        // A later passage lookup can answer a question without completing the summary.
+        const bool checkedPassages = std::any_of(seen.begin(), seen.end(), [](const CallSeen& call) {
+            return call.name == "query_documents" && call.succeeded;
+        });
+        const bool labelled = summaries == 1 && std::regex_search(reviewed, partialLabel);
+        const std::string shown = summaries == 1 ? detail::lowerAscii(reviewed) : "";
+        for (const auto& [path, coverage] : turnPartialSummaries_) {
+            const auto file = fs::u8path(path).filename().u8string();
+            std::string note;
+            if (!labelled) note = checkedPassages ? "The document summary was partial." : coverage.label;
+            for (const auto& page : coverage.pages) {
+                if (shown.find(detail::lowerAscii(page)) != std::string::npos) continue;
+                if (!note.empty()) note += " ";
+                note += page;
+            }
+            if (note.empty()) continue;
+            if (!out.empty()) out += "\n";
+            out += json(file).dump() + " — " + note;
+        }
     }
-    if (gaps.empty()) return std::nullopt;
-    std::string out = "I couldn't confirm all of this:\n";
+    if (!timedOutSuiteFolders_.empty() && allowsAnswerDetail(turnRequest()) && !reportsSuiteTimeout(reviewed)) {
+        const std::string timeout = "The full test suite did not finish before the timeout";
+        if (gaps.empty()) out += (out.empty() ? "" : "\n\n") + timeout + ".";
+        else gaps.push_back(timeout);
+    }
+    if (gaps.empty() && out.empty()) return std::nullopt;
+    if (!gaps.empty()) {
+        if (!out.empty()) out += "\n\n";
+        out += "I couldn't confirm all of this:\n";
+    }
     for (std::string why : gaps) {
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
@@ -11043,7 +11359,7 @@ PytestTimeout pytestTimeout(const std::vector<GaiaAgent::CallSeen>& calls) {
 bool needsTimeoutDetail(const std::string& request, const std::string& answer,
                         const std::string& item, bool replacingAnswer) {
     const auto name = item.substr(item.rfind("::") + 2);
-    return allowsTimeoutDetail(request) &&
+    return allowsAnswerDetail(request) &&
            (replacingAnswer || answer.find(name.substr(0, name.find('['))) == std::string::npos);
 }
 
@@ -11128,7 +11444,7 @@ bool missingTestEdit(const std::string& request, const std::string& answer,
             // commands, redirects and arbitrary scripts on the conservative path.
             if (call.name == "bash_execute" && call.args.is_object()) {
                 const auto command = call.args.value("command", "");
-                if (command.find_first_of(";&|<>`$\r\n()") == std::string::npos && namesTestRunner(command)) continue;
+                if (standaloneTestCommand(command)) continue;
             }
             return false; // A command or a project-specific tool may have added it.
         }

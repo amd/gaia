@@ -182,6 +182,12 @@ ToolConfirmCallback makeStdinConfirmCallback() {
 // AllowedToolsStore
 // ---------------------------------------------------------------------------
 
+namespace {
+// A connector tool's grant (mcpGrantKey in tool_registry.cpp) is the chat's:
+// the tool can do something different next time, so it is never written here.
+bool isChatOnlyGrant(const std::string& key) { return key.rfind("mcp:", 0) == 0; }
+}  // namespace
+
 std::string gaiaHome() { return paths::gaiaHome(); }
 
 // ---------------------------------------------------------------------------
@@ -347,6 +353,11 @@ bool AllowedToolsStore::isAlwaysAllowed(const std::string& toolName) const {
     return allowed_.count(toolName) > 0;
 }
 
+bool AllowedToolsStore::isChatGrant(const std::string& toolName) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return chatOnly_.count(toolName) > 0;
+}
+
 bool AllowedToolsStore::covers(const std::string& key) const {
     std::lock_guard<std::mutex> lock(mu_);
     if (allowed_.count(key)) return true;
@@ -373,12 +384,19 @@ bool AllowedToolsStore::covers(const std::string& key) const {
 
 void AllowedToolsStore::addAlwaysAllowed(const std::string& toolName) {
     std::lock_guard<std::mutex> lock(mu_);
+    if (isChatOnlyGrant(toolName)) {
+        // Kept for this chat only: the same connector tool can do something
+        // else on its next call, so it never reaches the file.
+        chatOnly_.insert(toolName);
+        return;
+    }
     allowed_.insert(toolName);
     save();
 }
 
 void AllowedToolsStore::removeAlwaysAllowed(const std::string& toolName) {
     std::lock_guard<std::mutex> lock(mu_);
+    chatOnly_.erase(toolName);
     allowed_.erase(toolName);
     save();
 }
@@ -386,12 +404,15 @@ void AllowedToolsStore::removeAlwaysAllowed(const std::string& toolName) {
 void AllowedToolsStore::clearAll() {
     std::lock_guard<std::mutex> lock(mu_);
     allowed_.clear();
+    chatOnly_.clear();
     save();
 }
 
 std::vector<std::string> AllowedToolsStore::allAllowed() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return std::vector<std::string>(allowed_.begin(), allowed_.end());
+    std::set<std::string> all = allowed_;
+    all.insert(chatOnly_.begin(), chatOnly_.end());
+    return std::vector<std::string>(all.begin(), all.end());
 }
 
 void AllowedToolsStore::load() {
@@ -404,7 +425,7 @@ void AllowedToolsStore::load() {
         json j = parseBoundedJson(f);
         if (j.contains("allowed_tools") && j["allowed_tools"].is_array()) {
             for (const auto& item : j["allowed_tools"]) {
-                if (item.is_string()) {
+                if (item.is_string() && !isChatOnlyGrant(item.get<std::string>())) {
                     allowed_.insert(item.get<std::string>());
                 }
             }
