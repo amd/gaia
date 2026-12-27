@@ -4315,7 +4315,9 @@ TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
     const size_t chars = system.find("## Environment") + body["tools"].dump().size();
     std::cout << "[prompt budget] short, every tool: " << chars << " chars\n";
     EXPECT_LE(chars, 12500u) << "an 8K window needs what is left for the chat and the reply";
-    EXPECT_NE(system.find("run remember through call_tool"), std::string::npos);
+    EXPECT_NE(system.find("- Run by call_tool: recall {\"query\"} finds what the user told you before; "
+                          "remember {\"fact\"} saves something new"),
+              std::string::npos);
 }
 
 TEST(GaiaAgentTest, ANormalWindowStillSendsEveryToolItDid) {
@@ -12243,8 +12245,8 @@ TEST(GaiaAgentTest, TheShortPromptDoesNotSuggestAWithheldRecallTool) {
     agent.applyLaunchConfig();
     agent.processQuery("Hello");
     const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
-    EXPECT_NE(prompt.find("run remember through call_tool"), std::string::npos);
-    EXPECT_EQ(prompt.find("recall, with"), std::string::npos);
+    EXPECT_NE(prompt.find("- Run by call_tool: remember {\"fact\"}"), std::string::npos);
+    EXPECT_EQ(prompt.find("recall {"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, EveryPromptSizeKeepsTheEngineeringRuleWhileItsToolsAreOn) {

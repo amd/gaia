@@ -2738,10 +2738,15 @@ std::string GaiaAgent::shortSystemPrompt() const {
     if (!featureAvailable("remember")) {
         out += "- You can't remember anything for a later chat here: say so when asked, and don't write a file instead.\n";
     }
-    if (featureAvailable("remember") && !tools().isListed("remember") && featureAvailable("call_tool")) {
-        out += "- Asked to remember something for later chats, run remember through call_tool, with arguments {\"fact\": "
-               "\"...\"}";
-        out += featureAvailable("recall") ? "; recall, with {\"query\": \"...\"}, looks up what was remembered.\n" : ".\n";
+    if (featureAvailable("call_tool")) {
+        // A clause per tool, name first: in one sentence a small model gave recall's arguments to remember.
+        std::string held;
+        for (const auto& [name, use] : {std::pair{"recall", " {\"query\"} finds what the user told you before"},
+                                        std::pair{"remember", " {\"fact\"} saves something new"},
+                                        std::pair{"analyze_image", " {\"path\", \"question\"} sees a picture"}}) {
+            if (featureAvailable(name) && !tools().isListed(name)) held += (held.empty() ? "" : "; ") + std::string(name) + use;
+        }
+        if (!held.empty()) out += "- Run by call_tool: " + held + ".\n";
     }
     if (cfg.timeLimitSec > 0) {
         out += "- This task must be finished within " + std::to_string(cfg.timeLimitSec) + " seconds.\n";
