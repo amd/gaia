@@ -4,16 +4,17 @@
 """Compare this build's gaiacpp with the last release's, model by model, on this machine.
 
 For each model, both programs answer the same short question from a cold prompt
-cache and then write a longer reply four times. The numbers come from the line gaiacpp prints for
-each model call, so a turn that takes a second call is still measured by its first.
+cache and then write a longer reply four times. The first turn is measured by its
+first model call. Decode speed uses the longest reply of each subsequent turn.
 Both programs run on the same box in the same minutes, alternating, so the gates
 are ratios against the release and need no committed seconds that go stale when
 the hardware changes.
 
-A busy machine, or a model that drafts tokens ahead, can change speed from one reply to
-the next. When a build's decode speeds disagree by more than the allowed drop, both
-builds are measured again, up to ``--max-runs``. If they still disagree the speed is
-reported as not measured, with the numbers, rather than passed or failed.
+When any decode speed differs from its build's median by more than the allowed
+drop, both builds are measured again, up to ``--max-runs``. If more than a tenth of either
+build's replies are still that far from its median, the speed is reported as
+not measured. An unusable timing also fails the job. The JSON keeps completed
+runs of an interrupted comparison in partial_runs for diagnosis only.
 
 It fails when, on any model, this build:
 
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -45,7 +47,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 FIRST_TURN_PROMPT = "Reply with just the word: hi"
 DECODE_PROMPT = "Count from 1 to 150, one number per line. Write nothing else."
@@ -146,15 +148,16 @@ def decode_speed(model: str, calls: Runs) -> float:
     ttft = float(longest.get("ttft_s") or 0.0)
     seconds = float(longest.get("wall_s") or 0.0) - ttft
     tokens = int(longest.get("output_tokens") or 0)
-    if ttft <= 0 or seconds <= 0 or tokens <= 0:
+    speed = tokens / seconds if seconds > 0 else 0.0
+    if not (0 < ttft < math.inf and 0 < speed < math.inf):
         raise RuntimeError(
             f"{model}: gaiacpp gave no decode timing ({tokens} tokens in {seconds:.2f} s). "
             "It times streamed replies only."
         )
-    return tokens / seconds
+    return speed
 
 
-def cold_numbers(model: str, first: Runs, decodes: List[Runs]) -> Dict[str, Any]:
+def cold_numbers(model: str, first: Runs, decodes: Iterable[Runs]) -> Dict[str, Any]:
     """One measurement from the model calls of a cold first turn and of each decode turn."""
     call = first[0]
     prompt_tokens = int(call.get("input_tokens") or 0)
@@ -170,14 +173,15 @@ def cold_numbers(model: str, first: Runs, decodes: List[Runs]) -> Dict[str, Any]
             "Is another program using this Lemonade?"
         )
     ttft = float(call.get("ttft_s") or 0.0)
-    if ttft <= 0:
+    if not 0 < ttft < math.inf:
         raise RuntimeError(
             f"{model}: gaiacpp gave no first-token timing. It times streamed replies only."
         )
     return {
         "prompt_tokens": prompt_tokens,
         "ttft_s": ttft,
-        "tps": [round(decode_speed(model, calls), 1) for calls in decodes],
+        # Round only for display. Rounding here can hide a drop of exactly 10%.
+        "tps": [decode_speed(model, calls) for calls in decodes],
     }
 
 
@@ -197,15 +201,16 @@ def measure(base: str, binary: str, model: str, home: str) -> Dict[str, Any]:
     # Unloading drops every cached prompt; gaiacpp loads the model before it starts timing.
     unload(base, model)
     first = _run(base, binary, model, FIRST_TURN_PROMPT, home)
-    decodes = [
-        _run(base, binary, model, DECODE_PROMPT, home) for _ in range(DECODES_PER_RUN)
-    ]
     if len(first) > 1:
         print(
             f"{model}: the first turn took {len(first)} model calls; measuring the first. "
             f"All of them: {json.dumps(first)}",
             flush=True,
         )
+    # Validate the first turn and each reply before spending time on the next.
+    decodes = (
+        _run(base, binary, model, DECODE_PROMPT, home) for _ in range(DECODES_PER_RUN)
+    )
     return cold_numbers(model, first, decodes)
 
 
@@ -221,7 +226,9 @@ def odd_share(runs: Runs, margin: float) -> float:
     """The share of replies whose speed is further than ``margin`` from the build's median."""
     speeds = _speeds(runs)
     middle = statistics.median(speeds)
-    return sum(abs(s - middle) > margin * middle for s in speeds) / len(speeds)
+    # A reply exactly at the margin is allowed, even with floating-point noise.
+    limit = margin * middle + 1e-9
+    return sum(abs(s - middle) > limit for s in speeds) / len(speeds)
 
 
 def unstable(results: Results, max_tps_drop: float) -> Dict[str, str]:
@@ -244,9 +251,13 @@ def compare_model(
     runs: int,
     max_runs: int,
     max_tps_drop: float,
+    *,
+    completed: Optional[Dict[str, Runs]] = None,
 ) -> Dict[str, Runs]:
     """Measure both builds ``runs`` times, or ``max_runs`` when either one's speeds disagree."""
-    legs: Dict[str, Runs] = {"old": [], "new": []}
+    # Keep finished runs available to the caller even if a later one fails.
+    legs = completed if completed is not None else {}
+    legs.update(old=[], new=[])
     for run in range(max(runs, max_runs)):
         if run == runs:
             if not any(odd_share(r, max_tps_drop) for r in legs.values()):
@@ -355,9 +366,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     base = base_url(args.base_url)
     binaries = {"old": args.old, "new": args.new}
     results: Results = {}
+    partial_runs: Results = {}
     not_measured: List[str] = []
     with tempfile.TemporaryDirectory(prefix="gaiacpp-release-compare-") as home:
         for model in args.models:
+            completed: Dict[str, Runs] = {}
             try:
                 results[model] = compare_model(
                     model,
@@ -365,10 +378,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                     args.runs,
                     args.max_runs,
                     args.max_tps_drop,
+                    completed=completed,
                 )
             # What a run raises: RuntimeError, a timeout, no connection (OSError), bad JSON (ValueError).
             except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError) as e:
-                not_measured.append(f"{model}: {e}")
+                if any(completed.values()):
+                    partial_runs[model] = completed
+                reason = str(e).removeprefix(f"{model}: ")
+                not_measured.append(f"{model}: {reason}")
 
     for model, reason in unstable(results, args.max_tps_drop).items():
         not_measured.append(f"{model}: {reason}")
@@ -382,6 +399,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             json.dumps(
                 {
                     "results": results,
+                    "partial_runs": partial_runs,
                     "failures": failures,
                     "not_measured": not_measured,
                 },

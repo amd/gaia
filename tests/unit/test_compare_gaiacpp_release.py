@@ -69,6 +69,21 @@ def _sampled(old, new):
     return legs, _judge(results), compare.unstable(results, 0.10)
 
 
+@pytest.mark.parametrize("speeds", [[92, 108], [67, 67, 67, 73.7]])
+def test_only_more_than_ten_percent_from_the_build_median_needs_extra_runs(speeds):
+    legs, failures, unstable = _sampled(speeds, speeds)
+    assert len(legs["old"]) == len(legs["new"]) == 2
+    assert not failures and not unstable
+
+
+@pytest.mark.parametrize("odd", [2, 3])
+def test_at_most_a_tenth_of_the_replies_may_still_be_odd(odd):
+    legs, failures, unstable = _sampled([85], [44] * odd + [85] * (20 - odd))
+    assert len(legs["old"]) == len(legs["new"]) == 5
+    assert not failures
+    assert bool(unstable) == (odd > 2)
+
+
 def test_a_steady_ten_percent_drop_fails():
     legs, failures, unstable = _sampled([100.0, 101.0, 99.0], [90.0, 91.0, 89.0])
     assert failures and "decoding fell from 100.0 to 90.0" in failures[0]
@@ -189,6 +204,8 @@ def test_a_warm_first_call_is_refused_not_measured():
     "first, decode",
     [
         (_call(ttft_s=None), _call()),
+        (_call(ttft_s=float("nan")), _call()),
+        (_call(), _call(wall_s=float("inf"))),
         (_call(), _call(ttft_s=None)),
         (_call(), _call(output_tokens=0)),
     ],
@@ -196,6 +213,33 @@ def test_a_warm_first_call_is_refused_not_measured():
 def test_missing_timings_are_refused(first, decode):
     with pytest.raises(RuntimeError, match="gave no .* timing"):
         compare.cold_numbers("m", [first], [[decode]])
+
+
+def test_the_gate_uses_unrounded_speeds_at_the_ten_percent_boundary():
+    def run(seconds):
+        call = _call(output_tokens=343, ttft_s=1, wall_s=1 + seconds)
+        return compare.cold_numbers("m", [_call()], [[call]] * compare.DECODES_PER_RUN)
+
+    # 343 / 4.5 rounds to 76.2. Judging 68.6 against that would pass a 10% drop.
+    assert _judge(_results([run(4.5)], [run(5.0)]))
+    assert not _judge(_results([run(4.5)], [run(4.999)]))
+
+
+@pytest.mark.parametrize("bad_turn", [1, 2])
+def test_a_bad_turn_stops_the_run_before_the_next_reply(monkeypatch, bad_turn):
+    prompts = []
+
+    def run(_base, _binary, _model, prompt, _home):
+        prompts.append(prompt)
+        if len(prompts) == bad_turn:
+            return [_call(ttft_s=0 if bad_turn == 1 else 8.1)]
+        return [_call()]
+
+    monkeypatch.setattr(compare, "unload", lambda *_: None)
+    monkeypatch.setattr(compare, "_run", run)
+    with pytest.raises(RuntimeError, match="gave no .* timing"):
+        compare.measure("http://x/api/v1", "gaiacpp", "m", "home")
+    assert len(prompts) == bad_turn
 
 
 def test_a_missing_prompt_size_is_refused():
@@ -300,6 +344,31 @@ def test_a_broken_setup_is_not_measured_never_a_regression(
     assert "NOT MEASURED: a:" in capsys.readouterr().err
     summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
     assert "Not measured: a:" in summary and "No regressions" not in summary
+
+
+def test_an_unusable_reply_keeps_finished_runs_without_judging_them(
+    monkeypatch, tmp_path
+):
+    calls = []
+
+    def measure(leg, model):
+        if model == "a":
+            calls.append(leg)
+            if len(calls) == 4:
+                raise RuntimeError("no decode timing")
+            return _run(tps=40 if leg == "new" else 80)
+        return _run()
+
+    code, out = _main(monkeypatch, tmp_path, measure)
+    assert calls == ["old", "new", "new", "old"]
+    assert code == compare.EXIT_NOT_MEASURED
+    assert out["failures"] == [] and "no decode timing" in out["not_measured"][0]
+    assert set(out["results"]) == {"b"}
+    assert out["partial_runs"] == {
+        "a": {"old": [_run(tps=80)], "new": [_run(tps=40)] * 2}
+    }
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "Not measured: a:" in summary and "| a |" not in summary
 
 
 def test_a_regression_is_reported_even_when_another_model_was_not_measured(
