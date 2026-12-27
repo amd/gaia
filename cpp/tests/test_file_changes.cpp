@@ -1021,6 +1021,21 @@ TEST_F(FileChangesTest, AFileSavedByItsNameAloneIsListedButNotUndone) {
     EXPECT_TRUE(m["files"].empty()) << "undo would delete a file the command only moved: " << m["files"].dump(1);
 }
 
+TEST_F(FileChangesTest, AChartAScriptSavedInGaiasOwnFolderIsKept) {
+    NEEDS_SHELL();
+    const std::string python = BashTools::findPython().command;
+    if (python.empty()) GTEST_SKIP() << "needs Python";
+    const fs::path own = work_ / "scratch";
+    put(own / "plot.py", "open('chart.png', 'w').write('x')\nopen('notes.log', 'w').write('x')\n");
+    turn_->setOwnFolder(own.u8string());
+    ASSERT_EQ(shell("cd \"" + own.generic_u8string() + "\" && " + python + " plot.py")["exit_code"], 0);
+    turn_->finish("Here is your chart.");
+    const json m = json::parse(bytesOf(record() / "manifest.json"));
+    ASSERT_FALSE(entry(m, own / "chart.png").is_null()) << m.dump(1);
+    EXPECT_FALSE(entry(m, own / "chart.png").value("temporary", false)) << m.dump(1);
+    EXPECT_TRUE(entry(m, own / "notes.log").value("temporary", false)) << m.dump(1);
+}
+
 TEST_F(FileChangesTest, WorkingInAFolderDoesNotCopyIt) {
     NEEDS_SHELL();
     put(work_ / "project" / "main.c", "x");

@@ -985,6 +985,12 @@ void TurnRecorder::setOwnFolder(const std::string& folder) {
     ownFolder_ = folder.empty() ? "" : keyOf(realPath(fs::u8path(folder)) / "");
 }
 
+bool TurnRecorder::inOwnFolder(const std::string& path) {
+    const std::string key = keyOf(realPath(fs::u8path(path)) / "");
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !ownFolder_.empty() && key.rfind(ownFolder_, 0) == 0;
+}
+
 void TurnRecorder::markTemporary(const std::string& answer) {
     if (ownFolder_.empty() || answer.empty()) return;
     // An answer writes a path with either slash or with an escaped underscore.

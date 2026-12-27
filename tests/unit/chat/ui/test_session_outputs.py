@@ -200,6 +200,10 @@ def test_a_chart_a_command_saved_by_name_alone_is_listed_and_undo_leaves_it(
         True,
         "present",
     )
+    # What the "Undo doesn't cover" line under the answer reads.
+    (turn,) = client.get(f"{url}/changes").json()["turns"]
+    assert (turn["files"], turn["incomplete"]) == ([], True)
+    assert [u["kind"] for u in turn["untracked"]] == ["shell"]
     client.post(f"{url}/changes/{rec.turn_id}/undo", json={})
     assert chart.exists()
     (item,) = client.get(f"{url}/outputs").json()["items"]
