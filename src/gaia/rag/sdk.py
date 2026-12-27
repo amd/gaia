@@ -100,7 +100,7 @@ from gaia.utils.vector_index import METRIC_L2, FlatIndex
 _SETTINGS_MASK = 2
 
 #: Raise a format's number when its reader's text changes: older indexes are rebuilt.
-_READER_VERSIONS = {".docx": 2, ".pptx": 1, ".xlsx": 1}
+_READER_VERSIONS = {".docx": 3, ".pptx": 1, ".xlsx": 1}
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
