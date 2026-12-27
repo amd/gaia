@@ -46,14 +46,35 @@ logger = logging.getLogger(__name__)
 
 # ── Configuration constants ─────────────────────────────────────────────────
 
+
+def _parse_positive_int_env(env_var: str, default: int) -> int:
+    """Parse a strictly positive integer from *env_var* (default if blank)."""
+    raw = os.environ.get(env_var)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as e:
+        raise ValueError(
+            f"{env_var} must be a positive integer, got {raw!r}. "
+            f"Unset it to use the default ({default})."
+        ) from e
+    if value <= 0:
+        raise ValueError(
+            f"{env_var} must be a positive integer, got {value}. "
+            f"Unset it to use the default ({default})."
+        )
+    return value
+
+
 # Seconds between idle ticks (when no goals are pending this is a no-op check)
-_TICK_INTERVAL = int(os.environ.get("GAIA_AGENT_TICK_INTERVAL", "60"))
+_TICK_INTERVAL = _parse_positive_int_env("GAIA_AGENT_TICK_INTERVAL", 60)
 
 # Maximum autonomous LLM calls per hour
 _HOURLY_LIMIT = int(os.environ.get("GAIA_AGENT_HOURLY_LIMIT", "30"))
 
 # Timeout (seconds) for a single autonomous tick execution
-_TICK_TIMEOUT = int(os.environ.get("GAIA_AGENT_TICK_TIMEOUT", "300"))
+_TICK_TIMEOUT = _parse_positive_int_env("GAIA_AGENT_TICK_TIMEOUT", 300)
 
 # How long a user-message followup waits for the triggering turn to release the model
 _FOLLOWUP_GRACE_SECONDS = 10.0
