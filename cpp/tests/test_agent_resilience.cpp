@@ -2575,15 +2575,22 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     ResilienceAgent agent(cfgFor(mock));
     agent.initForTest();
     std::vector<std::string> kinds;
-    json toolLine;
+    json toolLine, errorLine;
     agent.setStepLogger([&](const json& step) {
         kinds.push_back(step.value("kind", ""));
         if (step.value("kind", "") == "tool") toolLine = step;
+        if (step.value("kind", "") == "llm_error") errorLine = step;
     });
     json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(errorLine["failure"], "the server answered with an error (HTTP 400)") << errorLine.dump();
+    EXPECT_NE(errorLine.value("error", "").find("bad request"), std::string::npos) << errorLine.dump();
+    EXPECT_EQ(r["failure_log"],
+              "Unable to complete task due to LLM error: the server answered with an error (HTTP 400)");
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
     EXPECT_EQ(toolLine["args"], R"({"a":1,"b":2})") << "the log shows what the tool was asked";
+    EXPECT_EQ(toolLine["arg_names"], json::array({"a", "b"}));
+    EXPECT_EQ(toolLine["args_bytes"], 13);
 }
 
 TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
@@ -2659,6 +2666,7 @@ TEST(AgentResilience, AFailedShellCommandIsAFailedStepButNotAToolError) {
         EXPECT_EQ(r["tool_errors"], c.ok ? 0 : 1) << c.outcome;
         ASSERT_EQ(agent.turnToolCalls().size(), 1u) << c.outcome;
         EXPECT_TRUE(agent.turnToolCalls()[0].succeeded) << c.outcome << ": the command ran";
+        EXPECT_EQ(steps[0].value("failure", ""), agent.turnToolCalls()[0].commandFailure) << c.outcome;
         // The model reads the exit code itself; a failed command is not a broken tool to recover from.
         EXPECT_EQ(r["status"], "success") << c.outcome << ": " << r.dump();
         const auto bodies = mock.receivedBodies();
@@ -3352,6 +3360,24 @@ TEST(AgentStreaming, AProviderRefusalOnTheClosingCallExplainsWhyTheTurnFailed) {
         const json refusal = {{"status_code", c.status}, {"model", cfg.modelId}};
         EXPECT_EQ(r.at("provider_error"), refusal);
     }
+}
+
+TEST(AgentStreaming, ARefusedClosingCallIsNotLoggedAsMalformedCalls) {
+    json half = json::object();
+    half["tool_calls"] = json::array({{{"index", 0}, {"id", "c2"}, {"type", "function"},
+                                       {"function", {{"name", "add"}, {"arguments", R"({"a":)"}}}}});
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(addCallSse());
+    for (int i = 0; i < 3; ++i) mock.pushSseStream(sse({delta(half, "tool_calls")}));
+    mock.pushSseStream(providerRefusalEvent(404));
+    ResilienceAgent agent(cloudCfg(mock, "fireworks.gpt-oss-120b"));
+    agent.initForTest();
+    const json r = agent.processQuery("add 1 and 2");
+    ASSERT_EQ(mock.requestCount(), 5) << r.dump();
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI doesn't offer gpt-oss-120b", 0), 0u) << r.dump();
+    EXPECT_EQ(r["failure_log"], r["result"]) << r.dump();
 }
 
 TEST(AgentStreaming, AProviderDropBeforeAnyTextIsRetriedAndTheTurnFinishes) {
@@ -6568,6 +6594,19 @@ TEST(AgentResilience, MalformedCallsWithNothingFoundStillGiveUp) {
     EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
         << r.dump();
     EXPECT_EQ(mock.receivedBodies().size(), 3u);
+}
+
+TEST(AgentResilience, TheLogsReasonForMalformedCallsLeavesOutTheirArguments) {
+    bench::MockLlmServer mock;
+    mock.pushResponses(call("c1", "add", R"({"a":"zebra-quokka)"), 3);
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r["result"].get<std::string>().find("zebra-quokka"), std::string::npos) << r.dump();
+    EXPECT_EQ(r["failure_log"],
+              "Unable to complete task: the model sent malformed tool arguments three times in a row");
 }
 
 TEST(AgentResilience, AFailedClosingAnswerKeepsTheMalformedReport) {

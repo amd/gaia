@@ -276,7 +276,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_SKILL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA skill package service |
 | `GAIA_SKILL_SUGGEST` | gaiacpp | configured local embedder | `1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model |
 | `GAIA_SKILL_SUGGEST_TAU` | gaiacpp | `0.37` | Minimum similarity for a skill suggestion |
-| `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
+| `GAIA_STEP_LOG` | gaiacpp | - | Records model and tool calls as JSON Lines. With `stream-json`, also records status messages |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |
