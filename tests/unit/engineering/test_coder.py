@@ -171,7 +171,10 @@ def test_claude_code_is_run_with_claude_p(repo, tmp_path, monkeypatch):
     ((argv, kwargs),) = run.calls
     assert argv[:2] == ["/opt/bin/claude", "-p"]
     assert argv[3:5] == ["--model", "claude-opus-5-5"]
-    assert argv[5:] == ["--output-format", "json", "--dangerously-skip-permissions"]
+    assert argv[5:7] == ["--output-format", "json"]
+    assert "--restricted" in argv and "--strict-mcp-config" in argv
+    assert argv[argv.index("--tools") + 1] == "Read,Write,Edit,Glob,Grep"
+    assert "--dangerously-skip-permissions" not in argv
     assert kwargs["cwd"] == result.worktree
     assert result.coder == "claude-code"
 

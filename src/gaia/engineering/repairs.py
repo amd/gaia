@@ -11,6 +11,7 @@ from pathlib import Path
 
 from gaia import developer_mode
 from gaia.engineering import coder
+from gaia.engineering.candidate import capture
 from gaia.engineering.findings import Finding
 from gaia.engineering.service import EngineeringService
 from gaia.engineering.store import atomic_json, private_directory, read_json
@@ -76,6 +77,7 @@ class Repairs:
         *,
         model=None,
         time_limit_s=coder.DEFAULT_TIME_LIMIT_S,
+        previous_tree=None,
     ) -> coder.FixResult:
         """Use only a locally constructed task or an explicitly public CLI source brief."""
         self.require()
@@ -87,25 +89,104 @@ class Repairs:
             service=self.service,
             time_limit_s=time_limit_s,
             explicit=self.explicit,
+            previous_tree=previous_tree,
         )
+        revision = None
+        if not result.exit_code and record["coder"] == coder.GAIA:
+            try:
+                candidate = capture(
+                    self.service.repository, record["fix_id"], result.base_commit
+                )
+                revision = candidate.tree
+            except (OSError, RuntimeError, ValueError):
+                result.exit_code = 1
+                result.answer = "Candidate failed source or privacy checks. Review the worktree locally."
+                record["error"] = result.answer
+        result.attempts = 2 if previous_tree else 1
         self.save(
             record,
             status="edited" if not result.exit_code else "failed",
+            revision=revision,
             base=result.base_commit,
             changed=len(result.changed_files),
-            duration_s=result.duration_s,
-            steps=result.steps,
+            attempts=result.attempts,
+            duration_s=round(record.get("duration_s", 0) + result.duration_s, 2),
+            steps=record.get("steps", 0) + result.steps,
+            input_tokens=record.get("input_tokens", 0) + result.input_tokens,
+            output_tokens=record.get("output_tokens", 0) + result.output_tokens,
             timed_out=result.timed_out,
             committed=result.committed,
         )
         return result
 
-    def start(self, finding: Finding, chosen: str, model: str) -> dict:
+    def repair(
+        self,
+        record: dict,
+        task: str,
+        *,
+        model=None,
+        time_limit_s=coder.DEFAULT_TIME_LIMIT_S,
+        run_tests: bool = False,
+    ) -> coder.FixResult:
+        """At most one correction, using a finite failure category, never process output."""
+        from gaia.engineering.checks import verify
+
+        if run_tests and record["coder"] != coder.GAIA:
+            raise ValueError("Independent verification requires the native GAIA coder")
+        result = self.edit(record, task, model=model, time_limit_s=time_limit_s)
+        if not run_tests or result.exit_code:
+            return result
+        outcome = verify(self, record["fix_id"], record["revision"])
+        if outcome["status"] != "verified":
+            failures = {
+                item["status"]
+                for item in outcome["checks"]
+                if item["status"] != "passed"
+            }
+            if failures and failures.issubset({"failed", "assertion", "no_tests"}):
+                reason = (
+                    "The host found no runnable focused regression test. Add one."
+                    if "no_tests" in failures
+                    else "An independent test failed. Check your assertions against the implementation and correct the defect."
+                )
+                guidance = (
+                    "This is the final correction attempt. "
+                    + reason
+                    + " Review the existing worktree edits. "
+                    "Preserve every existing test. For Python or skill changes include a tests/unit/test_*.py regression. "
+                    "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
+                )
+                record = self.save(
+                    outcome, status="running", first_checks=outcome["checks"]
+                )
+                result = self.edit(
+                    record,
+                    task + "\n\n" + guidance,
+                    model=model,
+                    time_limit_s=time_limit_s,
+                    previous_tree=record["revision"],
+                )
+                if result.exit_code:
+                    return result
+                outcome = verify(self, record["fix_id"], record["revision"])
+        result.verification = {"status": outcome["status"], "checks": outcome["checks"]}
+        if outcome["status"] != "verified":
+            result.exit_code = 1
+        return result
+
+    def start(
+        self, finding: Finding, chosen: str, model: str, *, run_tests: bool = True
+    ) -> dict:
         record = self.create(finding, chosen)
 
         def work():
             try:
-                self.edit(record, finding.task(), model=model)
+                self.repair(
+                    record,
+                    finding.task(),
+                    model=model,
+                    run_tests=run_tests and chosen == coder.GAIA,
+                )
             except Exception:
                 # Provider and Git exceptions can contain personal data, e.g. a checkout path.
                 self.save(

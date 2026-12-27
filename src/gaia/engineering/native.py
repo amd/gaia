@@ -45,8 +45,9 @@ class EngineeringHost:
                 coder=chosen,
                 model=model,
                 scope=(
-                    "Send this synthetic task and public source to Fireworks. Edit files in a new worktree. "
-                    "Review changes separately before publication."
+                    "Send this synthetic task and public source to Fireworks. Allow up to two local repair attempts. "
+                    "Run builds and tests with your account permissions in a disposable profile. "
+                    "Publication requires separate review."
                     if chosen == coder.GAIA
                     else "Share this synthetic task with the selected coding CLI. It runs with your permissions. "
                     "GAIA cannot publish its changes."

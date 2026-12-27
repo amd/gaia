@@ -71,6 +71,11 @@ def test_private_feedback_cannot_supply_the_coders_input_or_record(
         )
 
     monkeypatch.setattr(coder, "start_fix", run)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "gaia.engineering.repairs.capture", lambda *a: SimpleNamespace(tree="b" * 40)
+    )
     root = tmp_path / "private"
     task = "My inbox repeats PrivateCustomer@example.invalid"
 

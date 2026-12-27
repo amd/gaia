@@ -76,20 +76,33 @@ class Repository:
         self.remote = remote
         self.timeout = timeout
 
-    def git(self, *args: str) -> str:
+    def git(self, *args: str, extra_env: dict | None = None, raw: bool = False) -> str:
         binary = shutil.which("git")
         if not binary:
             raise RuntimeError("Install Git and put git on PATH, then retry setup.")
+        env = without_git_overrides(child_env({"GIT_TERMINAL_PROMPT": "0"}))
+        env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_LITERAL_PATHSPECS="1")
+        if extra_env:
+            env.update(extra_env)
         try:
             result = subprocess.run(
-                [binary, *args],
+                [
+                    binary,
+                    "-c",
+                    "core.hooksPath=" + os.devnull,
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.longpaths=true",
+                    *args,
+                ],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                errors="replace",
+                errors="strict" if raw else "replace",
                 stdin=subprocess.DEVNULL,
                 timeout=self.timeout,
-                env=without_git_overrides(child_env({"GIT_TERMINAL_PROMPT": "0"})),
+                env=env,
                 check=False,
                 **windows_hidden_popen_kwargs(),
             )
@@ -101,7 +114,7 @@ class Repository:
             raise RuntimeError(
                 f"GAIA repository operation failed: {result.stderr.strip()}"
             )
-        return result.stdout.strip()
+        return result.stdout if raw else result.stdout.strip()
 
     def _check_repo(self) -> None:
         if self.repo.is_symlink() or self.repo.parent.resolve() != self.repo.parent:

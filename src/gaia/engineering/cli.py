@@ -25,6 +25,19 @@ def add_parser(subparsers) -> None:
         "doctor", help="Check Git, gaiacpp, Fireworks and your GitHub login and fork"
     )
     commands.add_parser("setup", help="Prepare the official repository cache")
+    for action, help_text in (
+        ("review", "Show the complete local patch"),
+        ("verify", "Run the repair's focused tests in an isolated profile"),
+        ("publish", "Review the exact patch, create a commit and open one draft PR"),
+    ):
+        sub = commands.add_parser(action, help=help_text)
+        sub.add_argument("fix_id")
+        if action == "verify":
+            sub.add_argument(
+                "--allow-code",
+                action="store_true",
+                help="Allow test code to run with your account permissions",
+            )
     commands.add_parser("findings", help="List local, categorized developer findings")
     commands.add_parser("repairs", help="List recent managed repairs")
     report = commands.add_parser(
@@ -90,6 +103,11 @@ def add_parser(subparsers) -> None:
         help="Seconds the coder may run (default: 1800)",
     )
     fix.add_argument("--json", action="store_true", help="Print the result as JSON")
+    fix.add_argument(
+        "--test",
+        action="store_true",
+        help="Run builds and tests with your permissions and allow one focused correction. Managed GAIA fixes only.",
+    )
     for action in ("status", "revoke", "approve-code", "open", "append"):
         child = commands.add_parser(action)
         child.add_argument("job_id")
@@ -133,6 +151,8 @@ def _fix(args) -> None:
         )
         task = finding.task()
     if args.repo:
+        if args.test:
+            raise ValueError("Use --test only with GAIA's managed source cache")
         result = coder.start_fix(
             task,
             coder=args.coder,
@@ -153,8 +173,12 @@ def _fix(args) -> None:
         )
         record = repairs.create(finding, args.coder or developer_mode.saved_coder())
         try:
-            result = repairs.edit(
-                record, task, model=args.model, time_limit_s=args.time_limit
+            result = repairs.repair(
+                record,
+                task,
+                model=args.model,
+                time_limit_s=args.time_limit,
+                run_tests=args.test,
             )
         except (OSError, RuntimeError, ValueError):
             repairs.save(record, status="failed")
@@ -165,12 +189,71 @@ def _fix(args) -> None:
         print("\n".join(coder.describe(result)))
         if result.answer:
             print("\n" + result.answer)
+        if result.verification:
+            print(json.dumps(result.verification, indent=2))
     if result.exit_code:
+        raise SystemExit(1)
+
+
+def _review(args):
+    import sys
+
+    from gaia import developer_mode
+    from gaia.engineering import candidate, checks, publication
+    from gaia.engineering.repairs import Repairs
+    from gaia.engineering.service import EngineeringService
+
+    developer_mode.require(explicit=args.developer_mode)
+    repairs = Repairs(
+        EngineeringService(args.root, developer_mode=True), explicit=args.developer_mode
+    )
+    key = args.fix_id
+    if args.engineering_action == "publish":
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise PermissionError(
+                "Publication needs a person in an interactive terminal or Developer settings."
+            )
+        review = publication.preview(repairs, key)
+        print(review["diff"])
+        print(
+            json.dumps(
+                {k: v for k, v in review.items() if k not in ("diff", "approval")},
+                indent=2,
+            )
+        )
+        if (
+            input(
+                "Confirm this public patch contains no personal data. Type PUBLISH to send it to GitHub. "
+            ).strip()
+            != "PUBLISH"
+        ):
+            raise PermissionError("Publication declined. Nothing sent.")
+        print(publication.publish(repairs, key, review["approval"])["pr"])
+        return
+    snapshot = candidate.current(repairs, key)
+    if args.engineering_action == "review" or not args.allow_code:
+        print(snapshot.diff)
+        if args.engineering_action == "review":
+            return
+        if (
+            input(
+                "Type TEST to execute this code with your permissions in a disposable profile. "
+            ).strip()
+            != "TEST"
+        ):
+            raise PermissionError("Testing declined")
+    result = checks.verify(repairs, key, snapshot.tree)
+    print(json.dumps(result, indent=2))
+    if result["status"] != "verified":
         raise SystemExit(1)
 
 
 def run(args) -> None:
     from gaia import developer_mode
+
+    if args.engineering_action in ("review", "verify", "publish"):
+        _review(args)
+        return
 
     if args.engineering_action in ("findings", "repairs", "report", "dismiss"):
         developer_mode.require(explicit=args.developer_mode)

@@ -1,0 +1,183 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Build and inspect a source export with synthetic API responses, never a live desktop."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+from importlib.resources import files
+from pathlib import Path
+
+from gaia.engineering.checks import UI, Check, run
+from gaia.engineering.store import private_directory, read_json
+
+SCENES = tuple(
+    f"{scene}-{theme}"
+    for scene in ("chat", "phone", "developer")
+    for theme in ("light", "dark")
+)
+ISSUES = {"layout", "empty", "runtime", "keyboard", "fixture"}
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def build_ui(folder: Path, env: dict) -> Check:
+    ui = folder / UI
+    npm = shutil.which("npm")
+    node = shutil.which("node")
+    if not npm or not node:
+        return Check("build", "unavailable")
+    for cmd in (
+        [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+        [node, "node_modules/typescript/bin/tsc"],
+        [node, "node_modules/vite/bin/vite.js", "build"],
+    ):
+        status, _ = run(cmd, ui, env, timeout=360)
+        if status != "passed":
+            return Check("build", status)
+    if not (ui / "dist/index.html").is_file():
+        return Check("build", "failed")
+    return Check("build", "passed", 1)
+
+
+def _vitest(ui: Path, tests: list[str], env: dict) -> Check:
+    report = Path(env["TMP"]) / "vitest.json"
+    status, _ = run(
+        [
+            "node",
+            "node_modules/vitest/vitest.mjs",
+            "run",
+            "--reporter=json",
+            "--outputFile=" + str(report),
+            *tests,
+        ],
+        ui,
+        env,
+        timeout=240,
+    )
+    if status != "passed" or not report.is_file():
+        return Check("vitest", "failed" if status == "passed" else status)
+    data = json.loads(report.read_text(encoding="utf-8"))
+    passed = data["numPassedTests"]
+    return Check(
+        "vitest",
+        "passed" if passed > 0 and data["numTotalTests"] == passed else "failed",
+        passed,
+        data["numFailedTests"],
+    )
+
+
+def screenshot(output: Path, name: str) -> Path:
+    if name not in SCENES:
+        raise ValueError("Unknown screenshot")
+    path = output / (name + ".png")
+    if (
+        path.resolve() != path
+        or not path.is_file()
+        or path.stat().st_nlink != 1
+        or path.stat().st_size > 4 * 1024 * 1024
+    ):
+        raise ValueError("Screenshot unavailable")
+    with path.open("rb") as file:
+        if file.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("Invalid screenshot")
+    return path
+
+
+def assessments(output: Path) -> list[dict]:
+    results = []
+    for name in SCENES:
+        path = output / (name + ".json")
+        if not path.exists():
+            continue
+        record = read_json(path)
+        counts = {
+            k: record.get(k)
+            for k in ("width", "height", "checked", "clipped", "overflow")
+        }
+        issues = record.get("issues")
+        if (
+            any(type(n) is not int or n < 0 or n > 100000 for n in counts.values())
+            or not isinstance(issues, list)
+            or not set(issues).issubset(ISSUES)
+        ):
+            raise ValueError("Invalid visual assessment")
+        screenshot(output, name)
+        results.append(dict(scene=name, issues=issues, **counts))
+    return results
+
+
+def check_ui(
+    folder: Path, tests: list[str], env: dict, output: Path, cache: Path
+) -> list[Check]:
+    """Exercise the installed Playwright dependency with no live backend or persistent browser."""
+    ui = folder / UI
+    cache.mkdir(exist_ok=True, parents=True, mode=0o700)
+    env = dict(env, npm_config_cache=str(cache / "npm"))
+    results = [build_ui(folder, env)]
+    if results[0].status != "passed":
+        return results
+    if tests:
+        results.append(_vitest(ui, tests, env))
+    private_directory(output)
+    for name in SCENES:
+        for suffix in (".png", ".json"):
+            (output / (name + suffix)).unlink(missing_ok=True)
+    script = files("gaia.engineering").joinpath("ui_probe.ts").read_bytes()
+    target = ui / "visual/engineering.visual.ts"
+    with target.open("xb") as file:
+        file.write(script)
+    child = dict(env, GAIA_VISUAL_PORT=str(free_port()), GAIA_PROBE_OUTPUT=str(output))
+    if path := os.environ.get("GAIA_VISUAL_CHROMIUM"):
+        # Only an explicit operator setting overrides the dedicated, version-matched browser.
+        child["GAIA_VISUAL_CHROMIUM"] = path
+    else:
+        child["PLAYWRIGHT_BROWSERS_PATH"] = str(cache / "playwright")
+        installed, _ = run(
+            [
+                "node",
+                "node_modules/@playwright/test/cli.js",
+                "install",
+                "chromium",
+                "--only-shell",
+            ],
+            ui,
+            child,
+            timeout=360,
+        )
+        if installed != "passed":
+            results.append(Check("ui", "unavailable"))
+            return results
+    status, _ = run(
+        [
+            "node",
+            "node_modules/@playwright/test/cli.js",
+            "test",
+            "--config",
+            "visual/playwright.config.ts",
+            "engineering.visual.ts",
+            "--workers=2",
+        ],
+        ui,
+        child,
+        timeout=300,
+    )
+    evidence = assessments(output)
+    passed = sum(
+        not item["issues"]
+        and item["checked"] > 0
+        and item["clipped"] == 0
+        and item["overflow"] <= 1
+        for item in evidence
+    )
+    if status == "passed" and passed != len(SCENES):
+        status = "failed"
+    results.append(Check("ui", status, passed, len(SCENES) - passed))
+    return results

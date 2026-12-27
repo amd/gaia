@@ -15,7 +15,7 @@ from gaia.engineering.store import clean_context
 
 _PRIVATE = re.compile(
     r"(?i)(?:"
-    r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
     r"|(?:https?|file|ssh|ftp)://|www\."
     r"|(?:[a-z]:[\\/]|\\\\[\w.-]+\\|~[/\\]|/(?:home|users|private|root|var|tmp|mnt|volumes)/)"
     r"|\b(?:\d{1,3}\.){3}\d{1,3}\b"
@@ -25,7 +25,7 @@ _PRIVATE = re.compile(
     r"|\b(?:password|api[_ -]?key|authorization|cookie|credential|access[_ -]?token|secret)"
     r"""[\s"']*[:=]\s*\S"""
     r"|-----BEGIN [^-]+KEY-----"
-    r"|(?<![\w-])[a-z0-9+/=_-]{48,}(?![\w-])"
+    r"|(?<![\w-])[a-z0-9+=]{48,}(?![\w-])"
     r"|^(?:from|to|cc|bcc|subject|reply-to|message-id|received|sent|date):\s"
     r"|\[redacted(?: private key)?\]"
     r")",

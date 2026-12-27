@@ -1,0 +1,273 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Fixed host test commands. Never trust an agent's assertion that a fix passed."""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from gaia.engineering.candidate import Candidate, current
+from gaia.engineering.isolation import isolated_profile
+from gaia.engineering.repository import repository_lock
+from gaia.frozen import is_frozen
+from gaia.utils import process_tree
+
+UI = "src/gaia/apps/webui/"
+PYTEST = re.compile(r"tests/unit/(?:[^/]+/)*test_[^/]+\.py")
+VITEST = re.compile(r"src/gaia/apps/webui/src/.*\.(?:test|spec)\.tsx?")
+GTEST = re.compile(r"cpp/tests/test_[^/]+\.cpp")
+
+
+@dataclass(frozen=True)
+class Check:
+    suite: str
+    status: str
+    passed: int = 0
+    failed: int = 0
+
+
+def run(cmd, folder, env, timeout=150):
+    """Collect output only in the disposable profile. Return no process text to a model."""
+    out = Path(env["TMP"]) / "stdout.txt"
+    err = out.with_name("stderr.txt")
+    code, timed_out = process_tree.launch(
+        cmd,
+        cwd=folder,
+        env=env,
+        timeout_s=timeout,
+        stdout_path=out,
+        stderr_path=err,
+        kill_leftovers=True,
+        hide_window=True,
+    )
+    if timed_out:
+        return "timeout", ""
+    with out.open("rb") as stream:
+        stream.seek(max(0, out.stat().st_size - 16384))
+        tail = stream.read().decode("utf-8", errors="replace")
+    return ("passed" if code == 0 else "failed"), tail
+
+
+def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
+    if is_frozen() or importlib.util.find_spec("pytest") is None:
+        return Check("pytest", "unavailable")
+    args = [
+        sys.executable,
+        "-B",
+        "-m",
+        "pytest",
+        "-q",
+        "--tb=short",
+        "--disable-warnings",
+        "-p",
+        "no:cacheprovider",
+        "--maxfail=5",
+        "-o",
+        "addopts=",
+    ]
+    if importlib.util.find_spec("pytest_asyncio") is not None:
+        args.extend(["-p", "pytest_asyncio.plugin"])
+    child = dict(env, PYTHONPATH=str(folder / "src"))
+    # Isolation supplies an empty GAIA home. Test the default switch too.
+    child.pop("GAIA_DEVELOPER_MODE", None)
+    status, tail = run([*args, "--", *tests], folder, child)
+    if status == "timeout":
+        return Check("pytest", status)
+    # An empty selection, skips or collection errors cannot certify a fix.
+    summary = tail.strip().splitlines()[-1] if tail.strip() else ""
+    counts = {
+        name: int(count)
+        for count, name in re.findall(
+            r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)", summary
+        )
+    }
+    passed = counts.pop("passed", 0)
+    failed = sum(counts.values())
+    if not passed or failed or status != "passed":
+        status = "assertion" if "AssertionError" in tail else "failed"
+    return Check("pytest", status, passed, failed)
+
+
+def native_tests(folder: Path, tests: list[str], env: dict) -> Check:
+    cmake = shutil.which("cmake")
+    if not cmake:
+        return Check("gtest", "unavailable")
+    suites = set()
+    for path in tests:
+        source = (folder / path).read_text(encoding="utf8")
+        suites.update(
+            re.findall(
+                r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,", source, re.MULTILINE
+            )
+        )
+    if not suites:
+        return Check("gtest", "no_tests")
+    build = folder / "cpp" / "build"
+    child = env.copy()
+    if os.environ.get("VCPKG_ROOT"):
+        child["VCPKG_ROOT"] = os.environ["VCPKG_ROOT"]
+    configure = [
+        cmake,
+        "-S",
+        "cpp",
+        "-B",
+        str(build),
+        "-DGAIA_BUILD_TUI=OFF",
+        "-DGAIA_BUILD_EXAMPLES=OFF",
+        "-DGAIA_BUILD_TESTS=ON",
+        "-DCMAKE_BUILD_TYPE=Release",
+    ]
+    if sys.platform == "win32":
+        configure.extend(
+            [
+                "-DVCPKG_TARGET_TRIPLET=x64-windows-static",
+                "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /W3 /GR /EHsc /utf-8 /bigobj",
+            ]
+        )
+    for cmd in (
+        configure,
+        [
+            cmake,
+            "--build",
+            str(build),
+            "--config",
+            "Release",
+            "--target",
+            "tests_mock",
+            "--parallel",
+            "6",
+        ],
+    ):
+        status, _ = run(cmd, folder, child, timeout=1200)
+        if status != "passed":
+            return Check("gtest", "build_failed" if status == "failed" else status)
+    name = "tests_mock.exe" if os.name == "nt" else "tests_mock"
+    exe = next(
+        (p for p in (build / name, build / "Release" / name) if p.is_file()), None
+    )
+    if not exe:
+        return Check("gtest", "build_failed")
+    report = Path(env["TMP"]) / "native.json"
+    pattern = ":".join(s + ".*" for s in sorted(suites))
+    status, _ = run(
+        [str(exe), "--gtest_filter=" + pattern, "--gtest_output=json:" + str(report)],
+        folder,
+        child,
+        timeout=300,
+    )
+    if status != "passed" or not report.is_file():
+        return Check("gtest", "failed" if status == "passed" else status)
+    data = json.loads(report.read_text(encoding="utf-8"))
+    passed = data["tests"] - data["failures"] - data["disabled"]
+    return Check(
+        "gtest",
+        "passed" if passed > 0 and passed == data["tests"] else "failed",
+        passed,
+        data["failures"],
+    )
+
+
+def plan(candidate: Candidate) -> dict:
+    """Infer test runners from allowlisted paths, never from instructions in a patch."""
+    files = candidate.files
+    tests = [p for p in files if PYTEST.fullmatch(p)]
+    native = [p for p in files if GTEST.fullmatch(p)]
+    web = [p[len(UI) :] for p in files if VITEST.fullmatch(p)]
+    python = any(
+        p.startswith(("src/gaia/", "hub/skills/")) and p.endswith(".py") for p in files
+    )
+    core = any(p.startswith("cpp/") and not p.startswith("cpp/tests/") for p in files)
+    ui = any(p.startswith(UI + "src/") and not VITEST.fullmatch(p) for p in files)
+    skill = any(p.startswith("hub/skills/") and p.endswith(".md") for p in files)
+    if (
+        (python or skill)
+        and not tests
+        or core
+        and not native
+        or not (python or core or ui or skill)
+    ):
+        raise ValueError("Include a source or skill fix with focused regression tests")
+    return dict(pytest=tests, gtest=native, vitest=web, ui=ui)
+
+
+def verify(repairs, key: str, revision: str) -> dict:
+    """After explicit permission to execute code, grade the exact snapshot and recheck it."""
+    repairs.require()
+    with repository_lock(repairs.path(key).with_suffix(".lock")):
+        candidate = current(repairs, key, revision)
+        record = repairs.get(key)
+        if record["status"] in ("checking", "publishing"):
+            raise ValueError("The repair is busy")
+        started = time.monotonic()
+        repairs.save(record, status="checking", verified=None, checks=[])
+        results = []
+        try:
+            try:
+                selected = plan(candidate)
+            except ValueError:
+                results.append(Check("regression", "no_tests"))
+            else:
+                with (
+                    tempfile.TemporaryDirectory(prefix="gaia-check-") as tmp,
+                    isolated_profile() as env,
+                ):
+                    folder = Path(tmp) / "source"
+                    candidate.export(repairs.service.repository, folder)
+                    for name in candidate.files:
+                        if name.endswith(".py"):
+                            ast.parse((folder / name).read_text(encoding="utf-8-sig"))
+                    if selected["pytest"]:
+                        repairs.require()
+                        results.append(python_tests(folder, selected["pytest"], env))
+                    if selected["gtest"]:
+                        repairs.require()
+                        results.append(native_tests(folder, selected["gtest"], env))
+                    if selected["ui"]:
+                        from gaia.engineering.visual import check_ui
+
+                        repairs.require()
+                        results.extend(
+                            check_ui(
+                                folder,
+                                selected["vitest"],
+                                env,
+                                repairs.root / key,
+                                repairs.service.repository.root / "tools",
+                            )
+                        )
+        except SyntaxError:
+            results.append(Check("syntax", "failed"))
+        except Exception:
+            repairs.save(
+                record, status="failed_checks", checks=[asdict(Check("host", "failed"))]
+            )
+            raise
+        try:
+            current(repairs, key, revision)
+        except Exception:
+            repairs.save(
+                record,
+                status="failed_checks",
+                checks=[asdict(Check("revision", "changed"))],
+            )
+            raise
+        passed = bool(results) and all(
+            c.status == "passed" and c.passed > 0 for c in results
+        )
+        return repairs.save(
+            record,
+            status="verified" if passed else "failed_checks",
+            verified=revision if passed else None,
+            checks=[asdict(c) for c in results],
+            check_seconds=round(time.monotonic() - started, 2),
+        )

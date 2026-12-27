@@ -223,6 +223,7 @@ def launch(
     respond: Optional[Respond] = None,
     stop: Optional[threading.Event] = None,
     kill_leftovers: bool = False,
+    hide_window: bool = False,
     spare: Optional[Spare] = None,
 ) -> Tuple[Optional[int], bool]:
     """Run *cmd* to completion or the cap; return ``(exit code, timed out)``.
@@ -248,6 +249,9 @@ def launch(
             stdin = subprocess.PIPE
         elif stdin_path is not None:
             stdin = stack.enter_context(open(stdin_path, "rb"))
+        options = popen_kwargs()
+        if hide_window and os.name == "nt":
+            options["creationflags"] |= subprocess.CREATE_NO_WINDOW
         proc = subprocess.Popen(  # pylint: disable=consider-using-with
             list(cmd),
             cwd=str(cwd),
@@ -255,7 +259,7 @@ def launch(
             stdin=stdin,
             stdout=out,
             stderr=err,
-            **popen_kwargs(),
+            **options,
         )
         talker = None
         if respond is not None:

@@ -54,6 +54,8 @@ class FixResult:
     steps: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    attempts: int = 1
+    verification: Optional[dict] = None
     timed_out: bool = False
     changed_files: List[str] = field(default_factory=list)
     answer: str = ""
@@ -195,7 +197,13 @@ def claude_code_command(prompt: str, model: str) -> List[str]:
         model,
         "--output-format",
         "json",
-        "--dangerously-skip-permissions",
+        "--restricted",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--tools",
+        "Read,Write,Edit,Glob,Grep",
+        "--permission-mode",
+        "acceptEdits",
     ]
 
 
@@ -259,6 +267,7 @@ def start_fix(
     service: Optional[EngineeringService] = None,
     fix_id: Optional[str] = None,
     explicit: bool = False,
+    previous_tree: Optional[str] = None,
 ) -> FixResult:
     """Run a public-source task. A manual --repo run cannot be published by GAIA."""
     developer_mode.require(explicit=explicit)
@@ -288,7 +297,11 @@ def start_fix(
     else:
         repository = (service or EngineeringService(developer_mode=True)).repository
         job = fix_id or uuid.uuid4().hex
-        base = repository.ensure_clone()["head"]
+        base = (
+            f"refs/gaia/bases/{job}"
+            if previous_tree
+            else repository.ensure_clone()["head"]
+        )
         info = repository.create_worktree(job, base)
         result = FixResult(
             info["path"],
@@ -299,7 +312,26 @@ def start_fix(
             0,
             fix_id=job,
         )
-        if result.base_commit != base or _git(
+        if previous_tree:
+            from gaia.engineering.candidate import capture
+
+            # The failed test ran in a separate export. Never include its logs,
+            # an ignored local file or a subsequent manual edit in a retry.
+            if (
+                coder != GAIA
+                or capture(repository, job, result.base_commit).tree != previous_tree
+                or _git(
+                    Path(result.worktree),
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                )
+            ):
+                raise CoderError(
+                    "Worktree changed after the first attempt. Start a fresh repair."
+                )
+        elif result.base_commit != base or _git(
             Path(result.worktree), "status", "--porcelain", "--ignored"
         ):
             raise CoderError("A repair must start from a fresh, clean worktree.")
