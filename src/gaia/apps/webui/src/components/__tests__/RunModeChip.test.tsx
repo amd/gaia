@@ -95,6 +95,19 @@ it.each([true, false])('uses current provider availability after opening an old 
     expect(useChatStore.getState().settingsSection).toBeNull();
 });
 
+it('opens the picker from a missing custom model before the provider ran', async () => {
+    const failed: Message = {
+        id: 10, role: 'assistant', session_id: SESSION.id, created_at: '', rag_sources: null,
+        failed: true, failure: 'model_unavailable', content: 'Fireworks AI no longer offers nope. Pick another model.',
+    };
+    render(<><MessageBubble message={failed} /><RunModeChip /></>);
+    expect(screen.getByText("This model isn't available")).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose a model' }));
+    expect(await screen.findByRole('dialog', { name: 'Choose where GAIA runs' })).toBeVisible();
+    expect(useChatStore.getState().settingsSection).toBeNull();
+    expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+});
+
 async function openPicker() {
     return openModeMenu();
 }
