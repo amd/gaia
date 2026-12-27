@@ -800,7 +800,7 @@ export async function deleteDocument(id: string): Promise<void> {
 import type { IndexProgress } from '../utils/documentLibrary.core';
 export type { IndexProgress };
 
-export async function getDocumentStatus(id: string): Promise<{
+export async function getDocumentStatus(id: string, signal?: AbortSignal): Promise<{
     id: string;
     indexing_status: string;
     chunk_count: number;
@@ -808,7 +808,7 @@ export async function getDocumentStatus(id: string): Promise<{
     /** Null unless the document is being indexed right now. */
     progress: IndexProgress | null;
 }> {
-    return apiFetch('GET', `/documents/${id}/status`);
+    return apiFetch('GET', `/documents/${id}/status`, undefined, undefined, signal);
 }
 
 /**

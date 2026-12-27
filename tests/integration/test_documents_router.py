@@ -227,6 +227,7 @@ def test_large_drop_can_be_cancelled_and_dropped_again(client, managed_docs_sand
             assert [
                 f["path"] for f in env["folders"] if f["source"] == "document"
             ] == expected
+            assert not any(f["source"] == "working_folder" for f in env["folders"])
 
         assert_chat_paths([])
         assert client.post(f"/api/documents/{doc_id}/cancel").status_code == 200

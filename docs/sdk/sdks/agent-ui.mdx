@@ -1709,7 +1709,12 @@ Deleting a chat deletes its copies.
     }
     ```
 
-    **Response:** `DocumentResponse`. A failed index still returns 200, with
+    **Response:** `DocumentResponse`. Files over 5 MiB return 200 with
+    `indexing_status` set to `indexing` while the server reads them.
+    Poll `GET /api/documents/{doc_id}/status` for progress. For smaller
+    files, including exactly 5 MiB, the response includes the result.
+
+    A failed index is recorded on the row with
     `indexing_status: "failed"`, the reason in `last_error`, and `error_kind`
     set to `corrupted`, `encrypted`, `empty` (no text), `empty_file` (nothing
     to index) or `unsupported_workbook` (a legacy `.xls` or password-protected
@@ -2469,22 +2474,30 @@ one else's:
 
 <AccordionGroup>
   <Accordion title="POST /api/documents/upload">
-    Multipart drag-and-drop upload. Stores a copy of the file in the library
-    (under `$GAIA_HOME/chat/documents/`) and enqueues it for indexing. A chat's
-    agent can read the copy only once it is attached to that chat; other chats
-    can't list or open it. Content already in the library returns the
-    existing document; if that document's stored file is gone, the new copy
-    takes its place. A file that can't be read is a **422** whose
-    `detail.status` is one of the `error_kind` values listed under
-    `upload-path` and whose
-    `detail.message` says what to do. When the model server didn't answer,
-    the copy is kept and the document comes back with `indexing_status`
-    `failed` and `error_kind` `model_server_down`, `model_server_busy` or
-    `model_server_failed` (the server stopped while reading the file): the
-    file is fine. The Agent UI re-indexes a `model_server_down` document by
-    itself (`POST /api/documents/{doc_id}/reindex`) once the server is back; a
-    `model_server_busy` or `model_server_failed` one waits for the user's
-    Retry. A missing document search model also keeps the copy, with
+    Multipart drag-and-drop upload. The server stores a copy under
+    `$GAIA_HOME/chat/documents/`. A chat must have the document attached
+    to read it. Matching content reuses the library row. If the stored file
+    has gone, the new copy takes its place.
+
+    - **Over 5 MiB**, a new upload returns **200** with `indexing_status` set
+      to `indexing` and `chunk_count` set to zero. Poll
+      `GET /api/documents/{doc_id}/status` for progress or use
+      `POST /api/documents/{doc_id}/cancel` to stop. An unreadable file
+      becomes a `failed` row with `last_error` and `error_kind` in
+      `GET /api/documents`. The copy stays for Retry. Dropping the same
+      content again restarts a failed or cancelled index on that row.
+      An active or completed index is reused.
+    - **Up to and including 5 MiB**, the upload waits for indexing.
+      An unreadable file returns **422**. Its `detail.status` is one of
+      the error kinds listed under `upload-path` and `detail.message`
+      says what to do.
+
+    At either size a model server failure keeps the copy and records a
+    `failed` row with `error_kind` set to `model_server_down`,
+    `model_server_busy` or `model_server_failed`. The Agent UI retries a
+    `model_server_down` row automatically with
+    `POST /api/documents/{doc_id}/reindex` once the server is back.
+    For `model_server_busy` or `model_server_failed`, select Retry. A missing document search model also keeps the copy, with
     `error_kind` `embedder_missing`. Download the model and retry the row.
   </Accordion>
 
