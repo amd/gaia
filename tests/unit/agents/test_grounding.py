@@ -2281,6 +2281,45 @@ def test_a_row_subtotal_and_grand_total_use_their_own_parts(evidence):
         assert content_findings(table.replace("2840", "2700"), records)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "headings,values",
+    [
+        ("Men|Women|Total|Salaried|Hourly|Total staff", "1200|1500|2700|2100|600|2700"),
+        ("Total|Men|Women|Staff total|Salaried|Hourly", "2700|1200|1500|2725|2100|625"),
+        (
+            "Total|Domestic|International|Wholesale|Total units",
+            "2840|1200|1500|140|2840",
+        ),
+        (
+            "Domestic|International|Total|Wholesale|Total units",
+            "1200|1500|2700|140|2840",
+        ),
+    ],
+)
+def test_a_plain_total_can_cover_one_group_beside_a_named_total(
+    headings, values, reverse
+):
+    step = -1 if reverse else 1
+    labels = headings.split("|")[::step]
+    counts = values.split("|")[::step]
+    totals = [i for i, label in enumerate(labels) if "total" in label.lower()]
+    source = ", ".join(
+        f"{n} {labels[i]}" for i, n in enumerate(counts) if i not in totals
+    )
+    records = [_run_python(source)]
+    header = (
+        "|Site|" + "|".join(labels) + "|\n|---|" + "---|" * len(labels) + "\n|East|"
+    )
+    assert content_findings(header + "|".join(counts) + "|", records) == []
+    for col, other in (totals, totals[::-1]):
+        # Check each total independently, even when they have the same value.
+        for wrong in {str(int(counts[col]) + 1), counts[other]} - {counts[col]}:
+            changed = counts.copy()
+            changed[col] = wrong
+            assert content_findings(header + "|".join(changed) + "|", records)
+
+
 @pytest.mark.parametrize("evidence", ["", ", 270 first half", ", 270 and 500 halves"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_half_year_totals_do_not_choose_the_annual_mean_or_share(evidence, reverse):

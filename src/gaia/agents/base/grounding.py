@@ -1666,10 +1666,11 @@ def _row_count_parts(
             summaries[col] = claim
 
     # A lone total cannot separate peer groups unless labelled as a subtotal.
+    subtotals = {col for col in boundaries if _SUBTOTAL.search(row[col][2])}
     if len(boundaries) == 1:
-        boundaries = {col for col in boundaries if _SUBTOTAL.search(row[col][2])}
-    # A named half or a subtotal can summarize a group. The only plain
-    # Total beside named groups, or an explicit year or grand total, cannot.
+        boundaries = subtotals
+    # A plain Total can sit beside another breakdown of the same counts.
+    # It outranks only explicit subtotals and period totals.
     whole = set()
     if len(boundaries) > 1:
         whole = {col for col in boundaries if _GRAND_TOTAL.search(row[col][2])}
@@ -1679,8 +1680,16 @@ def _row_count_parts(
                 for col in boundaries
                 if row[col][2].strip(" \t*_").casefold() in ("total", "totals", "sum")
             }
-            if len(plain) == 1:
+            if len(plain) == 1 and all(
+                col in subtotals or _PERIOD_HEADER.search(row[col][2])
+                for col in boundaries - plain
+            ):
                 whole = plain
+    # When an outer total can cover the row, an interior total separates
+    # groups. Copying the outer sum there cannot prove the group's sum.
+    outer = whole or {col for col in boundaries if not cells[0][0] < col < cells[-1][0]}
+    if outer:
+        subtotals = boundaries - outer
     cuts = _row_peer_cuts(cells, boundaries)
     axis = _TableAxis(parts=parts)
     positions = {cell[0]: i for i, cell in enumerate(cells)}
@@ -1704,11 +1713,7 @@ def _row_count_parts(
             continue
         mean = _MEAN.search(heading)
         start = stop = 0
-        # A subtotal between groups can cover either neighbor, but not both.
-        subtotal = (whole and col in boundaries and col not in whole) or (
-            cells[0][0] < col < cells[-1][0] and _SUBTOTAL.search(heading)
-        )
-        if not subtotal and axis.supports(claim, heading):
+        if col not in subtotals and axis.supports(claim, heading):
             stop = len(parts)
         elif col not in whole:
             for lo, hi, total in _adjacent_count_groups(col, positions, parts):
