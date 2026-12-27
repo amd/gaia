@@ -20,7 +20,9 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from gaia.home import default_gaia_home, env_path
+from gaia.logger import get_logger
 
+logger = get_logger(__name__)
 HOME_ENV_VAR = "GAIA_DAEMON_HOME"
 
 
@@ -131,7 +133,7 @@ def _publication_lock(path: Path):
         return _publish_locks.setdefault(key, threading.Lock())
 
 
-def _replace_file(source: Path, target: Path) -> None:
+def _replace_with_retry(source: Path, target: Path) -> None:
     """Replace *target* with *source*, retrying transient Windows share violations."""
     if not _is_windows():
         os.replace(str(source), str(target))
@@ -145,6 +147,25 @@ def _replace_file(source: Path, target: Path) -> None:
             if attempt == _WINDOWS_REPLACE_ATTEMPTS - 1:
                 raise
             time.sleep(_WINDOWS_REPLACE_INITIAL_DELAY * (2**attempt))
+
+
+def _replace_file(source: Path, target: Path, *, mode: int | None = None) -> None:
+    """Publish a file, optionally reasserting its mode before the next writer."""
+    with _publication_lock(target):
+        _replace_with_retry(source, target)
+        if mode is None:
+            return
+        # The daemon created its temp with this mode, so reapplying it is
+        # best-effort. Log any failure after releasing the destination lock.
+        try:
+            os.chmod(str(target), mode)
+        except OSError as exc:
+            error_number = exc.errno
+        else:
+            return
+    logger.debug(
+        "Could not reapply permissions after saving JSON (errno %s)", error_number
+    )
 
 
 def atomic_write_json(path: Path, payload, mode: int = 0o600) -> None:
@@ -170,14 +191,7 @@ def atomic_write_json(path: Path, payload, mode: int = 0o600) -> None:
             f.write(json.dumps(payload, indent=2))
             f.flush()
             os.fsync(f.fileno())
-        with _publication_lock(path):
-            _replace_file(tmp, path)
-            # The temp already has this mode. Reassert it before another
-            # writer can replace the file with one requesting a different mode.
-            try:
-                os.chmod(str(path), mode)
-            except OSError:
-                pass
+        _replace_file(tmp, path, mode=mode)
     except Exception:
         try:
             tmp.unlink()

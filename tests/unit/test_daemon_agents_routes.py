@@ -243,6 +243,46 @@ def test_atomic_write_json_concurrent_threads_do_not_collide(daemon_home, tmp_pa
     assert not list(tmp_path.glob(".state.json.*.tmp"))
 
 
+def test_atomic_write_json_keeps_the_save_if_final_chmod_fails(tmp_path, monkeypatch):
+    import errno
+    from unittest.mock import patch
+
+    from gaia.daemon import paths
+
+    target = tmp_path / "state.json"
+
+    def denied(path, mode):
+        assert path == str(target)
+        raise PermissionError(errno.EACCES, "private detail", path)
+
+    monkeypatch.setattr(paths.os, "chmod", denied)
+    with patch.object(paths.logger, "debug") as debug:
+        assert paths.atomic_write_json(target, {"value": "private"}) is None
+    assert json.loads(target.read_text()) == {"value": "private"}
+    debug.assert_called_once_with(
+        "Could not reapply permissions after saving JSON (errno %s)", errno.EACCES
+    )
+
+
+def test_windows_publication_lock_follows_path_and_expires(tmp_path, monkeypatch):
+    import gc
+    import weakref
+    from pathlib import Path
+
+    from gaia.daemon import paths
+
+    monkeypatch.setattr(paths, "_is_windows", lambda: True)
+    monkeypatch.chdir(tmp_path)
+    lock = paths._publication_lock(Path("state.json"))
+    assert paths._publication_lock(tmp_path / "sub" / ".." / "state.json") is lock
+    if os.name == "nt":
+        assert paths._publication_lock(tmp_path / "STATE.JSON") is lock
+    ref = weakref.ref(lock)
+    del lock
+    gc.collect()
+    assert ref() is None
+
+
 @pytest.mark.parametrize("pause_at", ["replace", "chmod"])
 def test_atomic_write_json_windows_serializes_only_publication_to_the_same_file(
     daemon_home, tmp_path, monkeypatch, pause_at
