@@ -74,6 +74,8 @@ import {
     type CitationIndex, type CitedDoc, type FoundPage,
 } from '../utils/citations';
 import { WIN_PATH_ONLY_RE, findFilePaths } from '../utils/windowsPaths';
+import { fileExtension, isExtensionSupported } from '../utils/uploadErrors.core';
+import { isMediaFile } from '../utils/mediaFiles';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
 import './MessageBubble.css';
@@ -964,6 +966,20 @@ function FilePathLink({ path, label }: { path: string; label?: string }) {
     );
 }
 
+// Keep an unlinked filename out of dir="auto" just like a citation. Only a quoted
+// name may include spaces, so the words before a filename still guide the caption.
+const RTL_SCRIPT = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
+const FILENAME = /(?<![\p{L}\p{M}\p{N}_.@\\/-])((?<=["“«])[^"“”«»\\/\r\n]+\.[a-z0-9]+(?=["”»])|[\p{L}\p{M}\p{N}_.-]+\.[a-z0-9]+)(?![\p{L}\p{M}\p{N}_@\\/-]|\.[\p{L}\p{N}])/iu;
+
+function isolateFilenames(text: string): React.ReactNode {
+    if (!text.includes('.') || !RTL_SCRIPT.test(text)) return text;
+    return text.split(FILENAME).map((part, i) =>
+        i % 2 && RTL_SCRIPT.test(part) && (isExtensionSupported(fileExtension(part)) || isMediaFile(part))
+            ? <bdi key={i} dir="ltr">{part}</bdi>
+            : part,
+    );
+}
+
 /** Split text into segments, replacing file paths with clickable links. */
 function linkifyFilePaths(text: string): React.ReactNode {
     const parts: React.ReactNode[] = [];
@@ -971,18 +987,17 @@ function linkifyFilePaths(text: string): React.ReactNode {
 
     for (const { start, path } of findFilePaths(text)) {
         if (start > lastIndex) {
-            parts.push(text.slice(lastIndex, start));
+            parts.push(isolateFilenames(text.slice(lastIndex, start)));
         }
         parts.push(<FilePathLink key={start} path={path} />);
         lastIndex = start + path.length;
     }
 
-    // No paths found — return original text
-    if (parts.length === 0) return text;
+    if (parts.length === 0) return isolateFilenames(text);
 
     // Add remaining text
     if (lastIndex < text.length) {
-        parts.push(text.slice(lastIndex));
+        parts.push(isolateFilenames(text.slice(lastIndex)));
     }
     return <>{parts}</>;
 }
