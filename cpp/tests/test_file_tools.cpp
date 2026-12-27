@@ -2426,6 +2426,8 @@ TEST_F(FileToolsTest, Largest_AddsUpEveryFolderIgnoredOnesIncluded) {
     EXPECT_NE(drive.find(" used, "), std::string::npos) << all.dump();
     EXPECT_NE(drive.find(" free of "), std::string::npos) << all.dump();
     EXPECT_EQ(all["note"].get<std::string>().rfind("Largest first.", 0), 0u) << all.dump();
+    // Else the model lists the folder again to look for them.
+    EXPECT_NE(all["note"].get<std::string>().find("Hidden files are counted."), std::string::npos) << all.dump();
     EXPECT_EQ(all["largest_folders"][1]["files"], 1) << all.dump();
     EXPECT_FALSE(all["largest_files"][0].contains("files")) << all.dump();
     EXPECT_EQ(toolResultPreview("file_search", all).rfind("Added up 5 files: ", 0), 0u);

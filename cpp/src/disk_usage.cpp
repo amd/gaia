@@ -336,7 +336,7 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
         for (const auto& name : names) text += (text.empty() ? "" : ", ") + name;
         return text;
     };
-    std::string note = "Largest first. A folder's size and files include its subfolders. Links, other drives and cloud files not stored here are not counted, and a file with several names is counted once.";
+    std::string note = "Largest first. A folder's size and files include its subfolders. Hidden files are counted. Links, other drives and cloud files not stored here are not counted, and a file with several names is counted once.";
     json result = {{"folder", shown(root)}, {"size", sizeText(total)}, {"files", fileCount}};
     std::error_code ec;
     const fs::space_info drive = fs::space(root, ec);
