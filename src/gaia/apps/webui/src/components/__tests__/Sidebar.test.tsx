@@ -1,14 +1,16 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
+import { useRetryServerWaitingDocs } from '../../hooks/useRetryServerWaitingDocs';
 import { useChatStore } from '../../stores/chatStore';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { Document, Session } from '../../types';
 import * as messageQueue from '../../utils/messageQueue';
+import { INDEX_POLL_MS } from '../../utils/documentLibrary.core';
 import { CHAT_DELETE_UNDO_MS } from '../../utils/undo';
 
 vi.mock('../../services/api');
@@ -41,7 +43,7 @@ beforeEach(() => {
     });
     useChatStore.setState({
         sessions: SESSIONS, currentSessionId: null, runningSessionIds: [], pendingDeleteIds: [],
-        sidebarOpen: true, sidebarCollapsed: false, settingsSection: null,
+        sidebarOpen: true, sidebarCollapsed: false, settingsSection: null, documents: [], systemStatus: null,
         showMemoryDashboard: false, showSchedules: false, showDocLibrary: false, messageQueues: {}, locale: 'en',
     });
 });
@@ -91,6 +93,31 @@ describe('Sidebar', () => {
         act(() => useChatStore.setState({ documents: [{ ...doc, indexing_status: 'complete' }] }));
         expect(screen.getByRole('button', { name: 'Documents' }).querySelector('[data-eyes]')).toBeNull();
         act(() => useChatStore.setState({ sidebarCollapsed: false, documents: [] }));
+    });
+
+    it('stops reading a restored folder after its last file settles with Documents closed', async () => {
+        vi.useFakeTimers();
+        const pending = ['one.pdf', 'two.pdf'].map((filename) =>
+            ({ id: filename, filename, indexing_status: 'pending' }) as Document);
+        const done = pending.map((doc) => ({ ...doc, indexing_status: 'complete' as const }));
+        const totals = { total: 2, total_size_bytes: 20, total_chunks: 2 };
+        mockedApi.listDocuments
+            .mockResolvedValueOnce({ documents: [done[0], pending[1]], ...totals })
+            .mockResolvedValueOnce({ documents: done, ...totals });
+        useChatStore.setState({ documents: pending });
+        renderHook(useRetryServerWaitingDocs);
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(INDEX_POLL_MS); });
+        const reading = () => screen.getByRole('button', { name: 'Documents (Indexing)' }).querySelector('[data-eyes="read"]');
+        expect(reading()).toBeInTheDocument();
+        await tick();
+        expect(reading()).toBeInTheDocument();
+        await tick();
+        expect(screen.getByRole('button', { name: 'Documents' }).querySelector('[data-eyes]')).toBeNull();
+        await tick();
+        expect(mockedApi.listDocuments).toHaveBeenCalledTimes(2);
+        expect(mockedApi.getDocumentStatus).not.toHaveBeenCalled();
+        expect(useChatStore.getState().showDocLibrary).toBe(false);
     });
 
     it('puts search above New chat, expanded and collapsed', () => {

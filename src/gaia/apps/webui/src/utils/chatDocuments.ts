@@ -34,6 +34,7 @@ function attachInList(sessionId: string, ids: string[]): void {
  */
 export function watchIndexingDocuments(options: {
     include: (doc: Document) => boolean;
+    listWhilePending?: boolean;
     onTick?: () => void;
     onProgress?: (id: string, progress: api.IndexProgress | null) => void;
 }): () => void {
@@ -45,6 +46,17 @@ export function watchIndexingDocuments(options: {
         polling = true;
         try {
             const { documents, setDocuments } = useChatStore.getState();
+            const refresh = async () => {
+                const data = await api.listDocuments();
+                // A newer upload, removal or retry wins over an old poll.
+                if (!stopped && useChatStore.getState().documents === documents) setDocuments(data.documents || []);
+            };
+            // A folder queues all its files at once. One list request covers
+            // the entire queue and any individual uploads alongside it.
+            if (options.listWhilePending && documents.some((d) => d.indexing_status === 'pending' && options.include(d))) {
+                await refresh();
+                return;
+            }
             for (const doc of documents) {
                 if (!options.include(doc)) continue;
                 try {
@@ -59,9 +71,7 @@ export function watchIndexingDocuments(options: {
                         continue;
                     }
                 }
-                const data = await api.listDocuments();
-                // A newer upload, removal or retry wins over an old poll.
-                if (!stopped && useChatStore.getState().documents === documents) setDocuments(data.documents || []);
+                await refresh();
                 break;
             }
         } catch (err) {
