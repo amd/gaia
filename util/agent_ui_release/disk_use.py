@@ -7,7 +7,7 @@ the disk is full and tests fail for the wrong reason. This lists, under the test
 
   copy     a model the shared models folder also holds (safe to delete)
   partial  an unfinished download nothing has written to for an hour (safe to delete)
-  only     a model held nowhere else (listed, never deleted)
+  only     a model held nowhere else, even beside an unfinished file (listed, never deleted)
 
     disk_use.py C:/gaia-test             # list
     disk_use.py C:/gaia-test --delete    # delete copies and partials
@@ -90,7 +90,7 @@ def find(root: Path, shared: Path, now: float | None = None) -> list[dict]:
             if size < SMALL and not partial:
                 continue
             kind = "copy" if complete(shared / d) else "only"
-            if partial:
+            if partial and (kind == "copy" or not finished(path)):
                 kind = "partial"
             busy = now - newest < SETTLED_SECONDS
             rows.append({"path": path, "bytes": size, "kind": kind, "busy": busy})
@@ -102,6 +102,19 @@ def find(root: Path, shared: Path, now: float | None = None) -> list[dict]:
                 rows.append({"path": path, "bytes": st.st_size, "kind": "partial",
                              "busy": now - st.st_mtime < SETTLED_SECONDS})  # fmt: skip
     return sorted(rows, key=lambda r: -r["bytes"])
+
+
+def finished(folder: str) -> bool:
+    """Whether *folder* holds a finished file big enough to be weights."""
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not is_link(os.path.join(root, d))]
+        for name in files:
+            path = os.path.join(root, name)
+            if name.lower().endswith(PARTIAL) or is_link(path):
+                continue
+            if os.path.getsize(path) >= SMALL:
+                return True
+    return False
 
 
 def complete(model: Path) -> bool:

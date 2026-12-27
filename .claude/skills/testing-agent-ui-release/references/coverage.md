@@ -185,6 +185,9 @@ a power cut would; a tray quit doesn't test that.
 
 - Each cell names the headings of `docs/guides/agent-ui/features.mdx` it covers. A new heading there
   fails `test_every_documented_feature_has_a_release_check` until a cell covers it.
+- **Rows from several documents (FEAT-18)**: make the invoices with a script that also works out the
+  totals. Put one vendor under two spellings and one amount in another currency: GAIA must say how
+  it counted them, not merge them silently.
 - For a feature, check what it did, not what the answer says: the file, the schedule entry, the
   picture. Then use it once wrongly (cancel it, give it an empty input) and once after a restart.
 - `feature_matrix.py --models M1 M2 --sizes light balanced full --runs 3`. **FAILS** means the job

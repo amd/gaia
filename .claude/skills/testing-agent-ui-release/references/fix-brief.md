@@ -14,6 +14,7 @@ Likely area: <files or component, if known; say "unknown" otherwise>.
 
 Done means:
 - A test that fails before the fix and passes after it (unit, or test:rtl / vitest for the UI).
+- Checked first that no open PR or merged commit already fixes it (agents on other PCs work on the same milestone).
 - The fix, with CLAUDE.md rules: no silent fallbacks, one-line comments at most, no unrelated changes.
 - The cause named, and fixed where the rule lives. A check for one phrase, product or file type is not a fix.
 - Near misses, odd paths and repeats tried against it locally, and what you tried in the report.

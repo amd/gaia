@@ -660,6 +660,12 @@ def test_disk_use_keeps_a_model_whose_shared_copy_is_unfinished(disk):
     assert copy.exists()
 
 
+def test_disk_use_keeps_the_only_weights_beside_a_stale_download(disk):
+    model = _model(disk.hub, "models--b", {"b.gguf": 5000, "b.gguf.incomplete": 10})
+    disk.go("--delete")
+    assert (model / "snapshots" / "abc" / "b.gguf").exists()
+
+
 def test_disk_use_keeps_a_download_in_progress_and_a_running_home(disk, monkeypatch):
     fresh = _model(disk.hub, "models--c", {"c.gguf.partial": 10}, age=5)
     disk.go("--delete")

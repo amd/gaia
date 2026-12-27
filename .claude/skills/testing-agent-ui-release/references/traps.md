@@ -31,6 +31,9 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 
 ## Pull requests
 
+- **An empty search isn't proof that nobody found it.** `milestone:v0.28.3` matched nothing because
+  the title is "v0.28.3 — Simplify". Search a number you know is there first.
+
 - **Read the newest review and the newest commits right before you say "ready".** A merge
   from main can put back old files and still show green.
   `python util/agent_ui_release/undoes_main.py <pr>...` lists files a PR sets back.
