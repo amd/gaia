@@ -182,6 +182,8 @@ class World:
         self.canary: Optional[Canary] = None
         #: A program to run as gaiacpp in place of the one under test.
         self.gaiacpp: Optional[Path] = None
+        #: Environment this world changes for everything it starts.
+        self.settings: Dict[str, str] = {}
 
     # ── environment ──
     def env(self, **extra: str) -> Dict[str, str]:
@@ -215,7 +217,7 @@ class World:
         binary = self.gaiacpp or gaiacpp_binary()
         if binary is not None:
             env["GAIA_GAIACPP_PATH"] = str(binary)
-        env.update(extra)
+        env.update({**self.settings, **extra})
         return env
 
     # ── GAIA's settings ──

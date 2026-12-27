@@ -259,22 +259,30 @@ The directory must be readable in this session. See the
 [project guide](/guides/project-map#project-instructions-and-skills) for
 `auto` and `off`.
 
-`resend_reasoning_within_turn` controls whether the engine sends reasoning
-back to the model between tool calls during one request. Leave it unset to
-use the native `GAIA_RESEND_REASONING` setting. By default, the engine drops
-these fields before the next user turn.
+On engines other than Loom, `resend_reasoning_within_turn` controls whether
+GAIA sends reasoning back to the model between tool calls during one request.
+Leave it unset to use the native `GAIA_RESEND_REASONING` setting. By default,
+GAIA drops these fields before the next user turn.
 
 Set `resend_reasoning_across_requests=True` to return a model's reasoning
 fields on later turns of one live SDK session. This uses the native
 `--stdio --resend-reasoning-across-requests` option. The same model endpoint
 receives those fields again, which costs input tokens. Enable it only for
 a server you trust. It requires memory and within-turn reasoning. Fast mode, a private session
-or an explicit setting that disables within-turn reasoning rejects it.
+or an explicit setting that disables within-turn reasoning rejects it. On
+engines other than Loom, only completed turns supply these fields, and
+replacing the conversation history discards them.
 
-The engine keeps the fields in memory separately from the visible history.
-Clearing, replacing or resuming a conversation discards them, as does
-switching models, servers or credentials. Saved transcripts omit the
-fields. Only completed turns can supply them to the next request.
+Lemonade's **Loom** engine can reuse a chat only when the next request
+continues it exactly. GAIA sends reasoning back to Loom regardless of these
+settings. In a live chat with memory enabled outside private mode, this also
+applies across turns, even after a stopped or failed turn. If the host
+replaces the history, GAIA keeps reasoning only for the messages that match
+from the start of the chat.
+
+GAIA keeps reasoning in memory separately from the visible history and
+omits it from saved transcripts. Clearing the chat, resuming a saved chat
+or switching models, servers or credentials discards it.
 
 Use `agent.list_tools(verbose=False)` for a compact listing.
 Call `agent.get_tools_info()` between turns to inspect the tools enabled in

@@ -1209,6 +1209,11 @@ def chat_llamacpp_args() -> str:
     return CHAT_LLAMACPP_ARGS if full_model_server_on() else COMPACT_LLAMACPP_ARGS
 
 
+#: The compact flags before they had a side slot.
+_ONE_SLOT_COMPACT_ARGS = (
+    "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0"
+)
 #: Chat flags GAIA has saved into Lemonade's recipe_options.json itself: the
 #: current set and the ones before it. Saved args outside this set are the
 #: user's, and a chat load keeps them instead of sending GAIA's.
@@ -1226,6 +1231,8 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
         ),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
+        _ONE_SLOT_COMPACT_ARGS,
+        with_gpu_token_embd(_ONE_SLOT_COMPACT_ARGS),
         "--parallel 1",
     }
 )
@@ -7504,19 +7511,51 @@ class LemonadeClient:
         Raises:
             LemonadeClientError: If the health check fails
         """
-        for entry in self.health_check().get("all_models_loaded", []):
-            if not (
-                _model_ids_match(entry.get("model_name"), model_name)
-                or _model_ids_match(entry.get("id"), model_name)
-            ):
-                continue
+        return self.loaded_slot_count(model_name) or 1
+
+    def loaded_slot_count(self, model_name: str) -> Optional[int]:
+        """:meth:`slot_count`, but None when *model_name* isn't loaded.
+
+        Raises:
+            LemonadeClientError: If the health check fails
+        """
+        entries = self._loaded_entries(model_name)
+        return (self._stated_slots(entries) or 1) if entries else None
+
+    def has_one_slot(self, model_name: str) -> bool:
+        """Whether the loaded *model_name* was started with ``--parallel 1``.
+
+        Only explicit llama.cpp settings count. Other engines may retain
+        old llama.cpp flags that do not describe the running model.
+
+        Raises:
+            LemonadeClientError: If the health check fails
+        """
+        entries = [
+            entry
+            for entry in self._loaded_entries(model_name)
+            if entry.get("recipe") == "llamacpp"
+        ]
+        return self._stated_slots(entries) == 1
+
+    def _loaded_entries(self, model_name: str) -> List[Dict[str, Any]]:
+        return [
+            entry
+            for entry in self.health_check().get("all_models_loaded", [])
+            if _model_ids_match(entry.get("model_name"), model_name)
+            or _model_ids_match(entry.get("id"), model_name)
+        ]
+
+    @staticmethod
+    def _stated_slots(entries: List[Dict[str, Any]]) -> Optional[int]:
+        for entry in entries:
             launch = entry.get("launch_command") or []
             args = (entry.get("recipe_options") or {}).get("llamacpp_args") or ""
             for flags in ([str(f) for f in launch], args.split()):
                 slots = _slots_in_flags(flags)
                 if slots is not None:
                     return slots
-        return 1
+        return None
 
     def parallel_capacity(self, model_name: str) -> int:
         """How many requests the loaded *model_name* serves at once.

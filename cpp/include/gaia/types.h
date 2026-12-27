@@ -577,7 +577,8 @@ struct AgentConfig {
     /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
     /// returned one (never otherwise). Dropped by default after the turn, and oldest first when the
     /// context is full. Off by default: it costs prompt tokens on every later step and some servers
-    /// refuse the field. gaiacpp -p turns it on.
+    /// refuse the field. gaiacpp -p turns it on. A model on Loom always gets it back, on later turns
+    /// too (LemonadeClient::needsExactHistory).
     bool resendReasoning = false;
     /// Launch-only opt-in for an embedded conversation. Keep these fields in process memory
     /// for the same model on following turns. Never inherited from saved agent settings.
