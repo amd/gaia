@@ -117,6 +117,25 @@ describe('DevicesSettings', () => {
         expect(toggle).toHaveAccessibleDescription(/through Tailscale, at .*100\.101\.102\.103/);
     });
 
+    it('shows the Tailscale route as on while it waits for Tailscale, and turning it off stops it', async () => {
+        const off = { kind: 'tailnet' as const, on: false, wanted: false, origin: null, error_code: null };
+        const waiting = { ...off, wanted: true };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [waiting] } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', { name: 'Also allow from my Tailscale network' });
+        expect(toggle).toBeChecked();
+        expect(screen.getByRole('status')).toHaveTextContent('Waiting for Tailscale on this PC. Start Tailscale, or install it');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+        replies['DELETE /devices/routes/tailnet'] = { body: { ...STATUS, routes: [off] } };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [off] } };
+        await act(async () => { fireEvent.click(toggle); });
+        expect(sentKeys()).toContain('DELETE /devices/routes/tailnet');
+        expect(sentKeys()).not.toContain('POST /devices/routes/tailnet');
+        await waitFor(() => expect(toggle).not.toBeChecked());
+        await waitFor(() => expect(screen.queryByText(/Waiting for Tailscale/)).not.toBeInTheDocument());
+    });
+
     it('says an error a switch explains once, under the switch', async () => {
         const off = { kind: 'tailnet' as const, on: false, origin: null, error_code: null };
         replies['GET /devices/status'] = { body: { ...STATUS, routes: [off] } };

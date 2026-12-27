@@ -143,6 +143,7 @@ def test_switch_from_the_pc(setup):
     assert off == {
         "kind": "tailnet",
         "on": False,
+        "wanted": False,
         "origin": None,
         "error_code": "no_tailscale_address",
     }
@@ -152,14 +153,15 @@ def test_switch_from_the_pc(setup):
     assert on == {
         "kind": "tailnet",
         "on": True,
+        "wanted": True,
         "origin": TAILNET["origin"],
         "error_code": None,
     }
 
-    # Tailscale stops: the route stops carrying devices and says why.
+    # Tailscale stops: the route stops carrying devices but stays on, waiting.
     address["value"] = None
     gone = _route_status(pc.get("/api/devices/status").json())
-    assert (gone["on"], gone["error_code"]) == (False, "no_tailscale_address")
+    assert (gone["on"], gone["wanted"], gone["error_code"]) == (False, True, None)
     address["value"] = OWN
 
     # Only the PC may flip it; an allowed device can't, even from home.
@@ -208,7 +210,97 @@ async def test_saved_switch_survives_tailscale_starting_late(setup, tmp_path):
     restarted = DeviceAccess(app, folder=tmp_path / "devices")
     await restarted._resume_routes(restarted._open_store())
     route = restarted.routes.get("tailnet")
-    assert (route.on, route.error_code) == (False, "no_tailscale_address")
+    assert (route.on, route.wanted, route.error_code) == (False, True, None)
 
     address["value"] = OWN  # Tailscale gets its address
-    assert (route.on, route.error_code) == (True, None)
+    assert (route.on, route.wanted, route.error_code) == (True, True, None)
+
+
+def test_off_while_waiting_stays_off_when_tailscale_returns(setup):
+    app, access, _, address = setup
+    pc = TestClient(app, client=PC)
+    path = "/api/devices/routes/tailnet"
+    pc.post(path)
+    address["value"] = None
+
+    off = _route_status(pc.delete(path).json())
+    assert (off["on"], off["wanted"]) == (False, False)
+
+    address["value"] = OWN
+    back = _route_status(pc.get("/api/devices/status").json())
+    assert (back["on"], back["wanted"], back["origin"]) == (False, False, None)
+    assert not access.routes.get("tailnet").on
+    assert access.routes.origins() == []
+
+
+async def test_stop_all_stops_a_route_waiting_for_tailscale(setup):
+    _, access, _, address = setup
+    await access.set_route("tailnet", True)
+    address["value"] = None
+    assert access.routes.get("tailnet").wanted
+
+    await access.routes.stop_all()
+
+    address["value"] = OWN
+    route = access.routes.get("tailnet")
+    assert (route.on, route.wanted) == (False, False)
+
+
+async def test_reset_while_tailscale_is_down_keeps_the_route_off(setup, monkeypatch):
+    app, access, token, address = setup
+    access._store = access._open_store()
+    await access.set_route("tailnet", True)
+    address["value"] = None
+
+    class _Stoppable(_Listening):
+        async def stop(self):
+            pass
+
+    async def fake_start():
+        access._listener = _Stoppable()
+        await access._resume_routes(access._existing_store())
+
+    access._listener = _Stoppable()
+    monkeypatch.setattr(access, "_start", fake_start)
+    await access.reset()
+
+    address["value"] = OWN
+    assert not access.routes.get("tailnet").on
+    assert not access.routes.get("tailnet").wanted
+    device = _device(app, access, TAILNET_PEER, OWN, token)
+    assert device.get(ROUTES).status_code == 403
+
+
+async def test_restart_while_tailscale_is_down_waits_and_off_sticks(setup, tmp_path):
+    app, access, token, address = setup
+    access._store = access._open_store()
+    await access.set_route("tailnet", True)
+    address["value"] = None
+
+    restarted = DeviceAccess(app, folder=tmp_path / "devices")
+    restarted._store = restarted._open_store()
+    restarted._listener = _Listening()
+    await restarted._resume_routes(restarted._store)
+    app.state.devices = restarted
+    pc = TestClient(app, client=PC)
+    waiting = _route_status(pc.get("/api/devices/status").json())
+    assert (waiting["on"], waiting["wanted"], waiting["error_code"]) == (
+        False,
+        True,
+        None,
+    )
+    peer = _device(app, restarted, TAILNET_PEER, OWN, token)
+    assert peer.get(ROUTES).status_code == 403
+
+    # Tailscale starts: the waiting route carries the same peer.
+    address["value"] = OWN
+    assert peer.get(ROUTES).status_code == 200
+
+    off = _route_status(pc.delete("/api/devices/routes/tailnet").json())
+    assert (off["on"], off["wanted"]) == (False, False)
+    assert peer.get(ROUTES).status_code == 403
+    assert not restarted.routes.get("tailnet").on
+    again = DeviceAccess(app, folder=tmp_path / "devices")
+    await again._resume_routes(again._open_store())
+    assert not again.routes.get("tailnet").wanted
+    assert not again.routes.get("tailnet").on
