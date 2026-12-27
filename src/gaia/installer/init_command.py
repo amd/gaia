@@ -507,7 +507,11 @@ def _floor_without_room(client, choice: "ChatModelChoice") -> bool:
     if choice.model_id != DEFAULT_MODEL_LADDER[-1] or choice.capacity is None:
         return False
     fits, _ = ladder_verdict(
-        client, choice.model_id, choice.capacity, judge_free_memory=False
+        client,
+        choice.model_id,
+        choice.capacity,
+        judge_free_memory=False,
+        embedder_available=model_choice.embedder_available(client),
     )
     return fits is False
 
@@ -537,6 +541,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
     disk.
     """
     from gaia.llm.lemonade_client import (
+        TINY_DEFAULT_MODEL_NAME,
         _model_ids_match,
         find_model_requirement,
         kv_cache_for,
@@ -578,7 +583,19 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
                     "a GPU model with `gaia config set default_model <id>`."
                 )
         verdict = check_fit(
-            float(size), capacity, kv_cache_for(mr, capacity) if mr else 0.0
+            float(size),
+            capacity,
+            (
+                kv_cache_for(
+                    mr,
+                    capacity,
+                    size_gb=float(size),
+                    embedder_available=mr.model_id != TINY_DEFAULT_MODEL_NAME
+                    or model_choice.embedder_available(client),
+                )
+                if mr
+                else 0.0
+            ),
         )
         if not verdict.fits:
             raise ModelFitError(
@@ -3214,9 +3231,12 @@ class InitCommand:
                 )
                 if cap and _floor_without_room(client, choice):
                     where = (
-                        ", the smallest model GAIA offers. It shares memory with "
-                        f"your other apps: this PC has {format_gb(cap.memory_gb)} "
-                        f"GB for models{kept} ({cap.memory_source})"
+                        ", the smallest model GAIA offers. This PC has "
+                        f"{format_gb(cap.memory_gb)} GB for models after allowing "
+                        "for other apps. Even this model exceeds that budget "
+                        "and may slow down your PC or fail to load. You can "
+                        "skip local downloads with `gaia init --skip-models` "
+                        "and choose a cloud model in the Agent UI."
                     )
                 self._print(f"   Chat model: {choice.model_id}{where}")
                 for skipped_id, reason in choice.skipped:

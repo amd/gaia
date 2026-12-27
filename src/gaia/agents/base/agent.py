@@ -255,7 +255,7 @@ from gaia.agents.base.verification import (
     verification_summary,
     verify_after_change_correction,
 )
-from gaia.agents.base.write_safety import name_parts, run_by_grant
+from gaia.agents.base.write_safety import lists_mcp_servers, name_parts, run_by_grant
 
 # First-party imports
 from gaia.canonical_path import UncheckablePathError, canonical_path
@@ -10557,6 +10557,8 @@ Do NOT wrap conversational replies in JSON.
         target = os.path.abspath(os.path.join(folders[0], path) if folders else path)
         if edit_is_inside(target, tuple(folders)):
             return None
+        if lists_mcp_servers(target):
+            return "an MCP server list"
         return "a file outside this chat's folders"
 
     def _note_private_read(self, tool_name: str, tool_args: Any, result: Any) -> None:
