@@ -208,6 +208,7 @@ TEST(GaiaVoiceTest, CapabilityQuestionsFollowSkillChangesAndLeaveOtherTurnsAlone
     GaiaAgent::Options o = optionsFor(w);
     o.skills = true;
     o.webTools = true;
+    o.allFeatures = true;  // the test model is a small one, which is not offered mail
     GaiaAgent agent(cfgFor(mock), o);
     agent.setAppSurface("agent_ui");
     const auto ask = [&](const std::string& request) {
@@ -243,6 +244,20 @@ TEST(GaiaVoiceTest, CapabilityQuestionsFollowSkillChangesAndLeaveOtherTurnsAlone
     EXPECT_EQ(ask("Translate 'What can you do?'").find("inbox access"), std::string::npos);
     EXPECT_EQ(ask("Translate this:\nWhat can you do?").find("inbox access"), std::string::npos);
     EXPECT_EQ(agent.systemPrompt().find("Do not offer inbox access"), std::string::npos);
+}
+
+TEST(GaiaVoiceTest, ASmallModelWithoutMailIsNotSentToSetItUp) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Here is a short answer."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.setAppSurface("agent_ui");
+    agent.processQuery("What can you do?");
+    const auto sent = json::parse(mock.receivedBodies().back()).at("messages").back().at("content").dump();
+    EXPECT_NE(sent.find("Do not offer inbox access in this chat."), std::string::npos) << sent;
+    EXPECT_EQ(sent.find("Settings > Connectors"), std::string::npos);
 }
 
 // hub/agents/gaia/python/tests/test_skill_suggestions.py checks Python against the same file.
