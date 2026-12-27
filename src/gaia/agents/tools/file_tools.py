@@ -175,10 +175,21 @@ def _read_delimited_rows(
                 )
 
     reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
-    reader.fieldnames, repeats_note = _number_repeats(list(reader.fieldnames or []))
+    names = list(reader.fieldnames or [])
+    columns, repeats_note = _number_repeats(names)
+    reader.fieldnames = columns
     header_note = " ".join(filter(None, (header_note, repeats_note))) or None
     rows = list(_bounded_rows(reader) if bounded else reader)
-    return rows, reader.fieldnames or [], header_note
+    # Lines ending in ",,," would otherwise spend the row budget on empty columns.
+    unused = {
+        column
+        for name, column in zip(names, columns)
+        if not name.strip() and not any((row[column] or "").strip() for row in rows)
+    }
+    for row in rows:
+        for column in unused:
+            del row[column]
+    return rows, [c for c in columns if c not in unused], header_note
 
 
 #: Root-level operating-system trees a deep search walks last, so they cannot

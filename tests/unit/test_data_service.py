@@ -246,3 +246,22 @@ def test_many_columns_with_one_name_are_numbered_in_order():
     assert names[-4:] == ["A (50000)", "", "(2)", "B"]
     assert len(set(names)) == len(names)
     assert "More than one column is named 'A'." in note
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv"])
+def test_empty_unnamed_columns_do_not_use_up_the_row_budget(tmp_path, ext):
+    blank = [""] * 8
+    rows = [["Item", "Amount", *blank], *[[f"Item {i}", i, *blank] for i in range(60)]]
+    result = _table(tmp_path, ext, rows)
+    assert result["columns"] == ["Item", "Amount"]
+    assert len(result["sample_rows"]) == 60
+    assert set(result["sample_rows"][0]) == {"Item", "Amount"}
+    assert result["rows_shown"] == "sample_rows is complete: all 60 rows."
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv"])
+def test_an_unnamed_column_with_a_value_is_kept(tmp_path, ext):
+    rows = [["Item", "", "", ""], ["Paper", "", "", ""], ["Ink", "", "blue", ""]]
+    result = _table(tmp_path, ext, rows)
+    assert result["columns"] == ["Item", "(2)"]
+    assert [row["(2)"] for row in result["sample_rows"]] == ["", "blue"]
