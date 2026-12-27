@@ -44,6 +44,7 @@
 #include <gaia/mcp_stdio_server.h>
 #include <gaia/model_registry.h>
 #include <gaia/repl.h>
+#include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/session.h>
 #include <gaia/utf8.h>
@@ -2261,17 +2262,42 @@ std::vector<std::string> schemaProblems(const std::string& answer, const gaia::j
     return gaia::resultSchemaErrors(value, schema);
 }
 
-// Worded as the Python agent's -p words it, so a script reads one message from either.
-std::string unattendedRefusal(const std::string& tool, bool denyGated) {
+// The model supplies the command. Mask credentials before shortening it for stderr and the JSON result.
+std::string refusalDetail(const std::string& text) {
+    const auto masked = gaia::redactCredentials(gaia::maskCredentials(gaia::sanitizeTerminalText(text)));
+    const auto line = gaia::utf8Clip(masked.substr(0, masked.find_first_of("\n\t")), 160);
+    return line + (line.size() < masked.size() ? "…" : "");
+}
+
+std::string unattendedRefusal(const std::string& tool, const Cli& cli, const gaia::GaiaAgent::ShellRefusal& shell) {
+    const std::string stopped = "I stopped before running '" + tool +
+                                "' because it needs your approval, and this run has nobody to ask. ";
+    if (gaia::isShellTool(tool)) {
+        const std::string mode = cli.denyGated ? "--deny-gated" : "--accept-edits";
+        std::string review = stopped;
+        if (!shell.command.empty()) review += "The command was `" + refusalDetail(shell.command) + "`. ";
+        if (shell.privateFetch) {
+            return review + refusalDetail(shell.reason) + " Review the request in an interactive session. "
+                            "For a trusted loopback service, name the exact host in GAIA_WEB_ALLOWED_HOSTS. " +
+                   mode + " still requires approval for the command.";
+        }
+        if (!shell.reason.empty()) {
+            review += "GAIA can't check where this command reads or writes because " + refusalDetail(shell.reason) +
+                      ". If approved, it can reach outside the allowed folders. ";
+        }
+        review += "Review the command in an interactive session. Only for a trusted task, replace " + mode +
+                  " with --dangerously-skip-permissions";
+        if (gaia::envAllowedPaths()) return review + ". GAIA_ALLOWED_PATHS rules out --full-access.";
+        review += cli.allowDirs.empty() ? " --allow-dir ." : " and keep --allow-dir";
+        return review + " to retain folder limits and shell guardrails. --full-access would remove both.";
+    }
     const std::string remedy =
         tool == "allow_path_access"
-            ? "Re-run with --full-access to grant paths outside the current folder for this run (it also "
-              "turns the shell guardrails off)."
-            : denyGated ? "Re-run with --dangerously-skip-permissions only if you trust the task."
+            ? "Use --allow-dir DIR to include a specific folder within the limits of GAIA_ALLOWED_PATHS."
+            : cli.denyGated ? "Only for a trusted task, replace --deny-gated with --dangerously-skip-permissions."
             : "Re-run without --accept-edits to let this run use gated tools "
               "without asking, or with --full-access to also turn the shell guardrails off.";
-    return "I stopped before running '" + tool + "' because it needs your approval, and this run has "
-           "nobody to ask. " + remedy;
+    return stopped + remedy;
 }
 
 // The -p record's error_kind: why the run failed, in words a caller can branch on; null when it didn't.
@@ -2395,26 +2421,32 @@ int runPrint(const Cli& cli) {
     if (approved && cli.allowDirs.empty() && !gaia::envAllowedPaths()) options.fullAccess = true;
     if (!gaia::detail::trim(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
     if (resultSchema) options.answerSchema = resultSchema->dump(2);
+    std::string refusal;
+    const auto stopOnRefusal = [&refusal, &cli](const std::string& tool, const gaia::GaiaAgent::ShellRefusal& shell) {
+        if (refusal.empty()) refusal = unattendedRefusal(tool, cli, shell);
+        if (!cli.quiet) {
+            std::cerr << "[gaiacpp] denied " << tool
+                      << " (headless run started with " << (cli.acceptEdits ? "--accept-edits" : "--deny-gated") << ")\n";
+        }
+    };
+    options.onShellApprovalRefused = stopOnRefusal;
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     if (!session.history.empty()) agent.setHistory(std::move(session.history));
     agent.setOutputHandler(std::make_unique<HeadlessConsole>());
-    // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
-    std::string refusedTool;
     // Capture the real directory once, just as stdio does. A Windows short
     // name is not the canonical grant, and resolving it again at approval
     // time could follow a replaced directory to a different target.
     const auto editRoot = cli.acceptEdits ? gaia::workspaceGrantRoot(folder) : std::string();
-    agent.setToolConfirmCallback([skip = approved, acceptEdits = cli.acceptEdits, editRoot,
-                                  &refusedTool](const std::string& tool, const gaia::json& args) {
+    agent.setToolConfirmCallback([skip = approved, editRoot, stopOnRefusal](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
         if (!editRoot.empty() && gaia::acceptsEdit(tool, args, {editRoot})) return gaia::ToolConfirmResult::ALLOW_ONCE;
-        std::cerr << "[gaiacpp] denied " << tool
-                  << " (headless run started with " << (acceptEdits ? "--accept-edits" : "--deny-gated") << ")\n";
-        if (refusedTool.empty()) refusedTool = tool;
+        const auto command = args.find("command");
+        const bool hasCommand = gaia::isShellTool(tool) && command != args.end() && command->is_string();
+        stopOnRefusal(tool, {hasCommand ? command->get<std::string>() : "", ""});
         return gaia::ToolConfirmResult::UNATTENDED;
     });
-    agent.setCancelCheck([&refusedTool] { return !refusedTool.empty(); });
+    agent.setCancelCheck([&refusal] { return !refusal.empty(); });
     agent.setUnattendedRemedy(cli.denyGated ? "This run denies gated tools (--deny-gated)."
                                            : "Run gaiacpp again without --accept-edits to allow it.");
     if (cli.preApproveTools && !approved && !cli.denyGated) agent.setPreApproval([] { return true; });
@@ -2481,7 +2513,6 @@ int runPrint(const Cli& cli) {
         }
     }
 
-    const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool, cli.denyGated);
     // A finished answer must meet --json-schema: one repair request, then a failed run, never free text instead.
     std::optional<gaia::json> structured;
     std::vector<std::string> schemaErrors;

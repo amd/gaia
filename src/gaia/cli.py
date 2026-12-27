@@ -5137,7 +5137,14 @@ def _print_init_plan(plan: dict) -> None:
         fit = ""
         if model["fits"] is False:
             fit = f"  [!] {model['fit_reason']}"
+        elif model.get("tight"):
+            fit = "  [!] Leaves your other apps little memory."
         print(f"  {model['id']:<36} {status:<18} {model['purpose']}{fit}")
+        if model["id"] == chat and model["planned"] and fit:
+            print(
+                "      To skip local downloads, run `gaia init --skip-models` "
+                "and choose a cloud model in the Agent UI."
+            )
         if left_out:
             print(f"      {model['if_skipped']}")
     disk = plan["disk"]
@@ -9043,9 +9050,10 @@ def _diag_log_files(gaia_dir):
         )
     ]
     files.append((gaia_log_path(), ""))
-    # The terminal UI logs to ~/.gaia/logs whatever GAIA_HOME says.
-    for home in dict.fromkeys((gaia_home(), default_gaia_home())):
-        files += [(p, "logs/") for p in sorted((home / "logs").glob("*.log"))]
+    # An older terminal UI logged to ~/.gaia/logs whatever GAIA_HOME said.
+    homes = dict.fromkeys((gaia_home(), default_gaia_home()))
+    for home, arcdir in zip(homes, ("logs/", "older-logs/")):
+        files += [(p, arcdir) for p in sorted((home / "logs").glob("*.log"))]
     files.append((daemon_paths.log_path(), "host/"))
     files.append((lemonade_home() / "lemonade" / "lemond.log", "lemonade/"))
     files.append((gaia_home() / "discord" / "bridge.log", "discord/"))
