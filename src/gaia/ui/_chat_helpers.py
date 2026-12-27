@@ -118,6 +118,7 @@ from . import chat_icons, followups
 from . import permissions as session_permissions
 from . import spending
 from .database import PLACEHOLDER_TITLES, SESSION_DEFAULT_MODEL, ChatDatabase
+from .document_preparation import SnapshotLog
 from .generated_media import media_card
 from .models import ChatRequest
 from .session_environment import apply_environment, folders_refusal, held_internet_off
@@ -8160,6 +8161,8 @@ async def _index_document(
     filepath: Path,
     display_name: Optional[str] = None,
     progress_key: Optional[str] = None,
+    *,
+    private_copy: bool = False,
 ) -> int:
     """Index a document using RAG SDK. Returns chunk count.
 
@@ -8251,15 +8254,18 @@ async def _index_document(
         if progress_key is not None:
             pages["total"] = _page_total(filepath)
             _report("reading", 0, pages["total"])
-        # Allow access to the file's directory (and user home) since the UI
-        # explicitly selected this file via the file browser. The file itself
-        # too: no folder grant opens a copy in GAIA's chat data.
-        allowed = [str(filepath), str(filepath.parent), str(Path.home())]
+        # A preparation reader needs just this file. Its private folder can
+        # also contain copies from unrelated uploads.
+        allowed = [str(filepath)]
+        if not private_copy:
+            allowed.extend((str(filepath.parent), str(Path.home())))
         # The embedder chat searches with, so the upload's vectors are reused.
         config = RAGConfig(
             allowed_paths=allowed, embedding_model=machine_embedding_model()
         )
         rag = RAGSDK(config)
+        if private_copy:
+            rag.log = SnapshotLog(rag.log, {"path": filepath, "name": name})
         if extraction_worker.offloads(str(filepath)):
             # A big spreadsheet is read in a child process, so the server's
             # loop keeps answering while it is cut into chunks.
@@ -8285,7 +8291,10 @@ async def _index_document(
         # A stop absorbed on the way (a degraded image page) is still a stop.
         if stop.is_set():
             raise IndexingStopped(name)
-        logger.info("RAG index_document result for %s (%s): %s", name, filepath, result)
+        if not private_copy:
+            logger.info(
+                "RAG index_document result for %s (%s): %s", name, filepath, result
+            )
 
         if not isinstance(result, dict):
             raise RuntimeError(
@@ -8322,7 +8331,8 @@ async def _index_document(
             raise RuntimeError(f"RAG indexing unsuccessful for {name}")
 
         chunks = result.get("num_chunks", 0) or result.get("chunk_count", 0)
-        logger.info("Indexed %s (%s): %d chunks", name, filepath, chunks)
+        if not private_copy:
+            logger.info("Indexed %s (%s): %d chunks", name, filepath, chunks)
         # A vision model loaded for this file may have pushed the embedder out,
         # even when it then read none of the images.
         read_with_vision = (

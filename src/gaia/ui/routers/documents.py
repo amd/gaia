@@ -37,6 +37,12 @@ from .._chat_helpers import (
 )
 from ..database import ChatDatabase, is_waiting_hash
 from ..dependencies import get_db, get_index_jobs, get_indexing_tasks, get_upload_locks
+from ..document_preparation import (
+    UploadChanged,
+    UploadSnapshot,
+    copy_upload,
+    preparation_directory,
+)
 from ..index_jobs import IndexJob, IndexJobs, JobFile, from_earlier_run
 from ..models import (
     DocumentListResponse,
@@ -160,16 +166,15 @@ def _server_mod():
 
 def _copy_fd_to_temp(fd: int, suffix: str) -> Path:
     """Copy content from an open fd to a temp file. Returns temp file path."""
-    os.lseek(fd, 0, os.SEEK_SET)
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=suffix, prefix="gaia_upload_")
     try:
-        while True:
-            block = os.read(fd, 65536)
-            if not block:
-                break
-            os.write(tmp_fd, block)
-    finally:
-        os.close(tmp_fd)
+        try:
+            copy_upload(fd, tmp_fd)
+        finally:
+            os.close(tmp_fd)
+    except BaseException:
+        _cleanup_temp(Path(tmp_path))
+        raise
     return Path(tmp_path)
 
 
@@ -252,6 +257,7 @@ def _index_in_background(
     file_size: int,
     file_mtime: float,
     source_is_temp: bool = False,
+    snapshot: Optional[UploadSnapshot] = None,
 ) -> Tuple[str, asyncio.Task]:
     """List a file in the library as ``indexing``, then index it in a task.
 
@@ -269,30 +275,42 @@ def _index_in_background(
             file_hash=file_hash,
             file_size=file_size,
             file_mtime=file_mtime,
+            snapshot=snapshot,
         )
     except sqlite3.Error:
         # Nothing lists this copy, so nothing would ever remove it.
-        _cleanup_temp(source)
+        if snapshot is None:
+            _cleanup_temp(source)
         raise
     doc_id = doc["id"]
     if Path(doc["filepath"]) != source:
         # The row has its own file. Read this checked copy, then drop it.
         source_is_temp = True
+    started = db.update_document_status(
+        doc_id, "indexing", chunk_count=0, last_error=None, snapshot=snapshot
+    )
+    if snapshot and not started:
+        raise HTTPException(
+            status_code=409,
+            detail="The document changed while being added. Add it again.",
+        )
     running = indexing_tasks.pop(doc_id, None)
     if running is not None:
         running.cancel()
-    db.update_document_status(doc_id, "indexing", chunk_count=0, last_error=None)
     index_document = _server_mod()._index_document
 
     async def _run() -> None:
         def settle(status: str, **fields) -> None:
             # Cancelled, removed or added again meanwhile: the row isn't this task's.
             if indexing_tasks.get(doc_id) is asyncio.current_task():
-                db.update_document_status(doc_id, status, **fields)
+                db.update_document_status(doc_id, status, snapshot=snapshot, **fields)
 
         try:
             chunks = await index_document(
-                source, display_name=filename, progress_key=doc_id
+                source,
+                display_name=filename,
+                progress_key=doc_id,
+                **({"private_copy": True} if snapshot else {}),
             )
             if chunks:
                 settle("complete", chunk_count=chunks)
@@ -304,15 +322,27 @@ def _index_in_background(
             settle("cancelled")
             logger.info("Indexing cancelled for %s", filename)
         except Exception as e:  # pylint: disable=broad-except
-            settle("failed", last_error=_failure_text(e), error_kind=_failure_kind(e))
-            logger.error("Indexing failed for %s: %s", filename, e, exc_info=True)
+            reason = _failure_text(e)
+            if snapshot:
+                from gaia.rag.sdk import name_file_for_user
+
+                reason = name_file_for_user(reason, str(source), filename)
+            settle("failed", last_error=reason, error_kind=_failure_kind(e))
+            logger.error(
+                "Indexing failed for %s: %s",
+                filename,
+                reason if snapshot else e,
+                exc_info=not snapshot,
+            )
         finally:
             if indexing_tasks.get(doc_id) is asyncio.current_task():
                 del indexing_tasks[doc_id]
 
     task = asyncio.create_task(_run())
-    if source_is_temp:
-        # Not in _run: a task cancelled before it starts never gets there.
+    # Not in _run: a task cancelled before it starts never gets there.
+    if snapshot is not None:
+        task.add_done_callback(lambda _: snapshot.finished())
+    elif source_is_temp:
         task.add_done_callback(lambda _: _cleanup_temp(source))
     indexing_tasks[doc_id] = task
     return doc_id, task
@@ -392,6 +422,8 @@ async def upload_by_path(
         ) from e
     ensure_document_path_allowed(Path(expanded))
     _refuse_secret(resolved)
+    if resolved.is_relative_to(preparation_directory()):
+        raise HTTPException(status_code=403, detail="Choose the original document.")
     lock = upload_locks.setdefault(str(resolved), asyncio.Lock())
 
     async with lock:
@@ -403,21 +435,40 @@ async def upload_by_path(
             existing = _already_added(db, file_hash)
             if existing:
                 return doc_to_response(existing)
-            # Copy to temp so all downstream ops use a process-controlled file
-            temp_path = _copy_fd_to_temp(fd, safe_filepath.suffix)
+            # One process-controlled file, even if two readers need it.
+            owner = db.document_preparations
+            try:
+                snapshot = (
+                    owner.stage(fd, safe_filepath, file_stat, file_hash)
+                    if owner
+                    else None
+                )
+                temp_path = (
+                    snapshot.path
+                    if snapshot
+                    else _copy_fd_to_temp(fd, safe_filepath.suffix)
+                )
+            except UploadChanged as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
         # fd is auto-closed by context manager here
 
-        doc_id, task = _index_in_background(
-            db,
-            indexing_tasks,
-            source=temp_path,
-            source_is_temp=True,
-            filename=safe_filepath.name,
-            filepath=str(safe_filepath),
-            file_hash=file_hash,
-            file_size=file_size,
-            file_mtime=file_mtime,
-        )
+        try:
+            doc_id, task = _index_in_background(
+                db,
+                indexing_tasks,
+                source=temp_path,
+                source_is_temp=True,
+                filename=safe_filepath.name,
+                filepath=str(safe_filepath),
+                file_hash=file_hash,
+                file_size=file_size,
+                file_mtime=file_mtime,
+                snapshot=snapshot,
+            )
+        except BaseException:
+            if snapshot:
+                snapshot.finished()
+            raise
     return await _added_document(db, doc_id, task)
 
     # Lock entries are intentionally never removed: asyncio.Lock.release() sets
@@ -947,6 +998,9 @@ async def index_folder(
     # Same check as upload-path, and before any filesystem access
     # (is_symlink/exists/is_dir can throw PermissionError on protected paths).
     resolved = Path(ensure_document_path_allowed(raw_folder))
+    staging = preparation_directory()
+    if resolved.is_relative_to(staging):
+        raise HTTPException(status_code=403, detail="Choose the original folder.")
 
     # Check symlink after home restriction
     try:
@@ -997,7 +1051,8 @@ async def index_folder(
     try:
         pattern_iter = resolved.rglob("*") if request.recursive else resolved.iterdir()
         for item in pattern_iter:
-            if item.is_symlink() or not item.is_file():
+            # An active copy can belong to another app sharing this home.
+            if item.is_relative_to(staging) or item.is_symlink() or not item.is_file():
                 continue
             if item.suffix.lower() in FOLDER_INDEX_EXTENSIONS:
                 if read_block(str(item))[0]:

@@ -19,14 +19,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from gaia.config import GaiaConfig, gaia_home
-from gaia.home import make_private_dir, make_private_sqlite
+from gaia.config import GaiaConfig, gaia_home, unsafe_gaia_home_reason
+from gaia.home import make_private_dir, make_private_sqlite, runtime_home
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.utils.process_owner import current_owner, owner_is_gone
 from gaia.utils.sqlite_wal import enable_wal
 
 from .chat_icons import icon_from_title, icon_of
 from .chat_search import fold, snippet
+from .document_preparation import DocumentPreparations, PreparationGrant, UploadSnapshot
 from .turn_insights import timed_performance, with_timed_speeds
 
 #: Starts the ``file_hash`` of a row whose file is waiting to be read.
@@ -546,6 +547,8 @@ def _without_empty_tries(
 class ChatDatabase:
     """SQLite database for Agent UI sessions, messages, and documents."""
 
+    document_preparations: DocumentPreparations | None = None
+
     def __init__(self, db_path: str | None = None):
         """Initialize database connection.
 
@@ -871,8 +874,55 @@ class ChatDatabase:
         # Wait for a query on another thread; closing under it crashes SQLite.
         with self._lock:
             if self._conn:
+                if self.document_preparations:
+                    self.document_preparations.stop(closing=True)
                 self._conn.close()
                 self._conn = None
+
+    def configure_document_preparation(
+        self,
+        *,
+        agent_id: str,
+        harness: str,
+        capabilities: dict,
+        ready: Callable[[PreparationGrant], None],
+    ) -> None:
+        """Opt in only after attaching to the authenticated, local flagship."""
+        with self._lock:
+            if self.document_preparations:
+                self.document_preparations.stop()
+                self.document_preparations = None
+            if (
+                agent_id == "gaia"
+                and harness == "gaiacpp"
+                and capabilities.get("document_preparation_v1") is True
+                and self._shared_document_db()
+            ):
+                self.document_preparations = DocumentPreparations(
+                    self._document_write, ready
+                )
+
+    def _shared_document_db(self) -> bool:
+        """Only the fixed database in the same local runtime profile as the sidecar."""
+        path = Path(self._db_path)
+        try:
+            return (
+                path == default_db_path()
+                and path.parents[1] == runtime_home()
+                and path.resolve(strict=True) == path
+                and path.stat().st_nlink == 1
+                and not unsafe_gaia_home_reason(path.parents[1], Path.home().resolve())
+            )
+        except OSError:
+            logger.warning("Could not verify this library for native preparation.")
+            return False
+
+    @contextmanager
+    def _document_write(self):
+        """Take the SQLite writer lock before a read that determines a document write."""
+        with self._transaction():
+            self._conn.execute("BEGIN IMMEDIATE")
+            yield self._conn
 
     @contextmanager
     def _transaction(self):
@@ -2370,16 +2420,20 @@ class ChatDatabase:
         file_size: int = 0,
         chunk_count: int = 0,
         file_mtime: Optional[float] = None,
+        *,
+        snapshot: UploadSnapshot | None = None,
     ) -> Optional[Dict[str, Any]]:
         """Add a document to the library. Returns existing doc if hash matches.
 
-        Uses a single lock acquisition for the check-then-insert pattern
-        to prevent race conditions with concurrent uploads of the same file.
+        A second app can attach the same content while the first indexes it.
+        Read and update the row in one writer transaction so an attachment
+        cannot restore a stale indexing status or chunk count. When supplied,
+        reserve the snapshot's task before releasing that same transaction.
         """
         doc_id = str(uuid.uuid4())
         now = self._now()
 
-        with self._lock:
+        with self._document_write():
             # Check if document with same hash already exists
             existing = self._conn.execute(
                 "SELECT * FROM documents WHERE file_hash = ?", (file_hash,)
@@ -2399,6 +2453,10 @@ class ChatDatabase:
                     doc["filename"], doc["filepath"] = filename, filepath
                     if doc["indexing_status"] == "missing":
                         doc["indexing_status"] = "complete"
+                elif filepath != doc["filepath"]:
+                    # An attachment can match by content while the library
+                    # still owns the original file's path and timestamp.
+                    file_mtime = doc["file_mtime"]
                 self._conn.execute(
                     """UPDATE documents
                        SET last_accessed_at = ?, chunk_count = ?, file_mtime = ?,
@@ -2414,7 +2472,8 @@ class ChatDatabase:
                         doc["id"],
                     ),
                 )
-                self._conn.commit()
+                if snapshot:
+                    snapshot.reserve_task(self._conn, doc["id"])
                 doc["chunk_count"] = new_chunk_count
                 return self._enrich_document(doc)
 
@@ -2442,18 +2501,8 @@ class ChatDatabase:
                         same_file["id"],
                     ),
                 )
-                self._conn.commit()
                 doc_id = same_file["id"]
-                return self._enrich_document(
-                    dict(
-                        self._conn.execute(
-                            "SELECT * FROM documents WHERE id = ?", (doc_id,)
-                        ).fetchone()
-                    )
-                )
-
-            # Insert new document (still under lock)
-            try:
+            else:
                 self._conn.execute(
                     """INSERT INTO documents
                        (id, filename, filepath, file_hash, file_size, chunk_count,
@@ -2471,12 +2520,9 @@ class ChatDatabase:
                         file_mtime,
                     ),
                 )
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
-
-        return self.get_document(doc_id)
+            if snapshot:
+                snapshot.reserve_task(self._conn, doc_id)
+            return self.get_document(doc_id)
 
     def add_waiting_documents(self, files: List[tuple]) -> Dict[str, str]:
         """Give each ``(filename, filepath, file_size)`` with no library row a ``pending`` one.
@@ -2768,6 +2814,8 @@ class ChatDatabase:
         chunk_count: int | None = None,
         last_error: str | None = _UNSET,
         error_kind: str | None = None,
+        *,
+        snapshot: UploadSnapshot | None = None,
     ) -> bool:
         """Update a document's indexing status and optionally its chunk count.
 
@@ -2781,11 +2829,16 @@ class ChatDatabase:
                         Pass a string to store that error message.
             error_kind: Stored with ``last_error`` whenever that is written, so
                         a stale kind never outlives the error it described.
+            snapshot: The checked path upload, if a native consumer opted in.
 
         Returns:
             True if the document was found and updated.
         """
         with self._transaction():
+            if snapshot:
+                self._conn.execute("BEGIN IMMEDIATE")
+                if not snapshot.claim_status(self._conn, doc_id):
+                    return False
             parts = ["indexing_status = ?", "indexing_owner = ?"]
             params: list = [
                 status,
@@ -2818,6 +2871,8 @@ class ChatDatabase:
                 f"UPDATE documents SET {', '.join(parts)} WHERE id = ?",
                 params,
             )
+            if snapshot and cursor.rowcount and status in ("indexing", "complete"):
+                snapshot.bind(self._conn, doc_id, status)
             return cursor.rowcount > 0
 
     def fail_unfinished_indexing(self, error: str) -> List[str]:
