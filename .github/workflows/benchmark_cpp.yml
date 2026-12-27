@@ -86,6 +86,8 @@ jobs:
       # Measure sizes and run all benchmarks on Linux
       - name: Run benchmarks (Linux)
         if: runner.os == 'Linux'
+        env:
+          SIZES_ONLY: ${{ inputs.sizes_only }}
         run: |
           STATIC=$(stat -c%s cpp/build-bench/libgaia_core.a)
           SHARED=$(stat -c%s cpp/build-bench-shared/libgaia_core.so)
@@ -93,7 +95,17 @@ jobs:
           echo "Static lib:  $STATIC bytes"
           echo "Shared lib:  $SHARED bytes"
           echo "Example exe: $EXE bytes"
-          cpp/build-bench/gaia_benchmarks \
+          # Use fresh processes for the full memory gate. Only exercise that
+          # sampling on size-only PRs when the benchmark itself is changing.
+          benchmark=(cpp/build-bench/gaia_benchmarks)
+          if [ "$SIZES_ONLY" = "true" ]; then
+            changes=$(git diff --name-only HEAD^1 HEAD -- cpp/benchmarks/ .github/workflows/benchmark_cpp.yml)
+          fi
+          if [ "$SIZES_ONLY" != "true" ] || [ -n "$changes" ]; then
+            uname -r
+            benchmark=(python3 cpp/benchmarks/sample_memory.py "${benchmark[@]}")
+          fi
+          "${benchmark[@]}" \
             --output cpp/benchmark-results.json \
             --static-lib-size "$STATIC" \
             --shared-lib-size "$SHARED" \

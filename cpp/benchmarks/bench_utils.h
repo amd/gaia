@@ -70,21 +70,23 @@ private:
 
 class MemoryTracker {
 public:
-    static long readRollupRssKb(std::istream& rollup) {
-        if (!rollup) {
-            throw std::runtime_error(
-                "Cannot open /proc/self/smaps_rollup. Check procfs permissions and kernel support.");
-        }
+    static long readRssKb(std::istream& input, const std::string& field) {
         std::string line;
-        while (std::getline(rollup, line)) {
-            if (line.rfind("Rss:", 0) != 0) continue;
-            std::istringstream row(line.substr(4));
+        while (std::getline(input, line)) {
+            if (line.rfind(field, 0) != 0) continue;
+            std::istringstream row(line.substr(field.size()));
             long kb = 0;
             std::string unit;
             if ((row >> kb >> unit) && kb > 0 && unit == "kB") return kb;
             break;
         }
-        throw std::runtime_error("Cannot read a positive Rss in kB from /proc/self/smaps_rollup");
+        throw std::runtime_error("Cannot read a positive RSS in kB for " + field);
+    }
+
+    static long procRssKb(const std::string& path, const std::string& field) {
+        std::ifstream input(path);
+        if (!input) throw std::runtime_error("Cannot open " + path + ". Check procfs permissions and kernel support.");
+        return readRssKb(input, field);
     }
 
     static long getCurrentRssKb() {
@@ -103,9 +105,8 @@ public:
         }
         return 0;
 #else
-        // Batched VmRSS updates can dwarf the growth of a short conversation.
-        std::ifstream rollup("/proc/self/smaps_rollup");
-        return readRollupRssKb(rollup);
+        // Keep the same Linux source as the published baselines.
+        return procRssKb("/proc/self/status", "VmRSS:");
 #endif
     }
 };
