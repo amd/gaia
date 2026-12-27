@@ -380,11 +380,17 @@ void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
 
 std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
     if (event.value("type", "") != "tool_call") return std::nullopt;
-    const auto tool = detail::lowerAscii(event.value("tool", ""));
+    // The tool that runs, found as the registry finds it: a call may use another case or a unique ending.
+    const auto resolved = [this](const std::string& name) -> std::string {
+        if (tools().findTool(name)) return name;
+        const std::string full = tools().resolveName(name);
+        return full.empty() ? detail::lowerAscii(name) : full;
+    };
+    const std::string tool = resolved(event.value("tool", ""));
     const auto& args = event.at("args");
     const bool wrapped = tool == "call_tool";
     if (wrapped && (!args.contains("name") || !args["name"].is_string())) return std::nullopt;
-    const std::string ran = wrapped ? detail::lowerAscii(args["name"].get<std::string>()) : tool;
+    const std::string ran = wrapped ? resolved(args["name"].get<std::string>()) : tool;
     if (ran != "remember" && ran != "update_memory") return std::nullopt;
 
     // An edit keeps the stored entry's privacy, which its arguments don't say, so its text never shows.

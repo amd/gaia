@@ -5956,6 +5956,44 @@ TEST_F(GaiacppStdio, AMemoryUpdateShowsNoTextDirectlyOrThroughCallTool) {
     EXPECT_EQ(saved[0].content, "My favourite tea is Fennelwick");
 }
 
+// "memory" is a unique ending of update_memory, so the registry runs that tool.
+TEST_F(GaiacppStdio, AShortToolNameIsShownLikeTheFullOneDirectlyAndThroughCallTool) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("My favourite tea is Zorbelline", "fact", "", "", true);
+    }
+    mock_.pushResponse(toolCall("memory", {{"id", id}, {"fact", "My favourite tea is Quillmint"}}));
+    const json edit = {{"id", id}, {"fact", "My favourite tea is Brambleroot"}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "memory"}, {"arguments", edit}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    ASSERT_EQ(agent_->toolRegistry().resolveName("memory"), "update_memory");
+    // Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("update_memory", false);
+    });
+    ask("Update my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 2u);
+    ASSERT_EQ(count("tool_result"), 2u);
+    EXPECT_EQ(waitFor("tool_call", 1)["args"], (json{{"fact", "[private]"}}));
+    EXPECT_EQ(waitFor("tool_call", 2)["args"],
+              (json{{"name", "memory"}, {"arguments", {{"fact", "[private]"}}}}));
+    for (size_t i = 1; i <= 2; ++i) {
+        const auto result = waitFor("tool_result", i);
+        EXPECT_EQ(result["data"]["status"], "success") << result.dump();
+    }
+    const auto saved = MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true);
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved[0].content, "My favourite tea is Brambleroot");
+}
+
 TEST_F(GaiacppStdio, ASavedLinkWithALoginIsNotShownOnItsStepNorCalledPrivate) {
     const std::string fact = "The team wiki is https://ana:h4rborlight@wiki.example.com/start";
     mock_.pushResponse(toolCall("remember", {{"fact", fact}}));
