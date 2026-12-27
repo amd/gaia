@@ -2392,6 +2392,19 @@ class TestExportEndpoint:
         assert "**Assistant (Old-GGUF):**\n\nA1" in content
         assert "**Assistant (New-GGUF):**\n\nA2" in content
 
+    def test_export_keeps_distinct_cloud_namespaces(self, client, db):
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        for name in ("alpha/Maverick", "beta/Maverick", "alpha/Maverick"):
+            db.add_message(sid, "user", "Question")
+            db.add_message(
+                sid, "assistant", "Answer", inference_stats={"model": f"amd.{name}"}
+            )
+
+        content = client.get(f"/api/sessions/{sid}/export").json()["content"]
+        assert "*Models: alpha/Maverick, beta/Maverick*" in content
+        assert content.count("**Assistant (alpha/Maverick):**") == 2
+        assert content.count("**Assistant (beta/Maverick):**") == 1
+
     def test_export_single_recorded_model_is_singular(self, client, db):
         sid = client.post("/api/sessions", json={}).json()["id"]
         db.add_message(sid, "user", "Q")

@@ -3,7 +3,7 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, type ChatListState } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { NewChat } from './components/NewChat';
 import { ModelNeededDialog } from './components/ModelNeededDialog';
@@ -101,6 +101,7 @@ const BACKEND_SILENT_LOST_MS = 5 * 60_000;
 const RESTORE_NOTICE_MS = 4000;
 /** How long a refused setup check counts as "still starting"; about twice the desktop app's own startup limit. */
 const BACKEND_START_WAIT_MS = 60_000;
+const CHAT_LIST_TIMEOUT_MS = 30_000;
 
 // fetch rejects with a TypeError only when no response arrived: nothing is listening yet.
 const isRefused = (err: unknown) => err instanceof TypeError;
@@ -154,6 +155,14 @@ function noteSetupWorked() {
     getUpdaterBridge()?.markSetupWorked().catch((err: unknown) => {
         log.system.warn("Couldn't record that setup works on this version", err);
     });
+}
+
+function clearChatLink() {
+    const url = new URL(window.location.href);
+    if (!url.hash && !url.searchParams.has('session')) return;
+    url.searchParams.delete('session');
+    url.hash = '';
+    window.history.replaceState(window.history.state, '', url);
 }
 
 function App() {
@@ -234,7 +243,7 @@ function App() {
 
     // Set once the status poller and chat list exist further down.
     const refreshStatus = useRef<() => Promise<void>>(async () => {});
-    const reloadSessions = useRef<() => Promise<void>>(async () => {});
+    const reloadSessions = useRef<(reconnect?: boolean) => void>(() => {});
 
     // ── First run: is GAIA set up? Same question the TUI asks. ──────────
     // Quiet: keep the current screen until the answer, so a re-check never blanks the app.
@@ -278,8 +287,11 @@ function App() {
                     await waitForEmbeddedUpgrade();
                     check = await api.checkSetup(remote);
                 }
-                // Read status and chats before showing the app, so it never flashes "lost connection" or "no chats".
-                if (waited > 0 || setupRef.current.state === 'backendDown') await Promise.all([refreshStatus.current(), reloadSessions.current()]);
+                // A slow chat list has its own loading state and must not hold up setup.
+                if (waited > 0 || setupRef.current.state === 'backendDown') {
+                    await refreshStatus.current();
+                    reloadSessions.current();
+                }
                 setNoAgentBuild(!!check.no_agent_build);
                 if (check.ready) noteSetupWorked();
                 // Seen ready before: an unreachable server is an outage, not a first run.
@@ -383,7 +395,7 @@ function App() {
     const onBackendBack = useCallback(() => {
         startupLoads.current.forEach((l) => l.kick());
         useModelStore.getState().retryNow();
-        void reloadSessions.current();
+        reloadSessions.current(true);
         // Not after a failed update: reconnecting must not start another one unasked.
         const gate = setupRef.current;
         if ((gate.state === 'unknown' && !gate.upgradeFailed) || gate.state === 'backendDown') void checkSetup(true);
@@ -489,40 +501,78 @@ function App() {
     }), [checkSystemStatus]);
 
     // ── Chats ───────────────────────────────────────────────────────────
+    const [chatListState, setChatListState] = useState<ChatListState>('loading');
     const sessionFingerprint = useRef('');
     /** The ids the server listed last time; a chat created here since is not yet among them. */
     const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
-        const load = (initial: boolean) =>
-            api.listSessions()
-                .then((data) => {
-                    const list = data.sessions || [];
+        let pending: AbortController | null = null;
+        let timer: ReturnType<typeof setTimeout>;
+        let loaded = false;
+        let failures = 0;
+        const cancel = () => {
+            clearTimeout(timer);
+            pending?.abort();
+            pending = null;
+        };
+        const failed = (err: unknown) => {
+            if (shouldLogRetry(++failures)) log.system.error('Could not load chats', err);
+            if (!loaded && (!isRefused(err) || setupRef.current.state === 'ready')) setChatListState('retrying');
+        };
+        const load = (reconnect = false) => {
+            if (reconnect) cancel();
+            if (pending) return;
+            pending = new AbortController();
+            const { signal } = pending;
+            timer = setTimeout(() => {
+                cancel();
+                failed(new Error('Timed out loading chats'));
+            }, CHAT_LIST_TIMEOUT_MS);
+            void api.listSessions(signal)
+                .then(({ sessions: list }) => {
+                    if (signal.aborted) return;
+                    failures = 0;
+                    const store = useChatStore.getState();
                     // Never wipe a populated list on a transient empty reply.
-                    if (!initial && list.length === 0 && useChatStore.getState().sessions.length > 0) return;
-                    // The open chat was listed and is now gone: deleted elsewhere, and the event stream missed it.
-                    const openId = useChatStore.getState().currentSessionId;
-                    if (openId && listedIds.current.has(openId) && !list.some((s) => s.id === openId)) {
-                        useChatStore.getState().closeDeletedSession(openId);
+                    if (loaded && !list.length && store.sessions.length) return;
+                    if (!loaded) setChatListState('ready');
+                    loaded = true;
+                    const ids = new Set(list.map((s) => s.id));
+                    const openId = store.currentSessionId;
+                    if (openId && listedIds.current.has(openId) && !ids.has(openId)) {
+                        store.closeDeletedSession(openId);
                     }
-                    listedIds.current = new Set(list.map((s) => s.id));
+                    // A chat created during this read keeps its privacy flag until the server lists it.
+                    const local = store.sessions.filter((s) => !listedIds.current.has(s.id) && !ids.has(s.id));
+                    listedIds.current = ids;
                     // Includes the model and inference location, so a model change reaches the indicators.
                     const fp = list
                         .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
                         .join('\n');
                     if (fp === sessionFingerprint.current) return;
                     sessionFingerprint.current = fp;
-                    setSessions(list);
+                    setSessions(local.length ? [...local, ...list] : list);
                     // Another window or the TUI switched models: re-read it, or the footer and picker go stale.
                     const picked = useModelStore.getState().active?.model;
                     if (picked && list.some((s) => s.effective_model && s.effective_model !== picked)) {
                         void useModelStore.getState().refresh();
                     }
                 })
-                .catch((err) => { if (initial) log.system.error('Could not load chats', err); });
-        reloadSessions.current = () => load(false);
-        void load(true);
-        const t = setInterval(() => void load(false), 5_000);
-        return () => clearInterval(t);
+                .catch((err) => { if (!signal.aborted) failed(err); })
+                .finally(() => {
+                    if (signal.aborted) return;
+                    clearTimeout(timer);
+                    pending = null;
+                });
+        };
+        reloadSessions.current = load;
+        load();
+        const poll = setInterval(load, 5_000);
+        return () => {
+            clearInterval(poll);
+            cancel();
+            reloadSessions.current = () => {};
+        };
     }, [setSessions]);
 
     useEffect(() => startActiveRunsPoll(), []);
@@ -548,7 +598,6 @@ function App() {
 
     // Open a chat named in the URL (?session= or #hash), on load and on back/forward.
     const urlResolved = useRef(false);
-    const choseNewChatRef = useRef(false);
     useEffect(() => {
         const navigate = () => {
             const target = readUrlTarget(window.location);
@@ -566,13 +615,11 @@ function App() {
             urlResolved.current = true;
             // A link to a deleted chat: drop it, as the hash-sync effect would.
             if (navigate() || useChatStore.getState().currentSessionId) return;
-            if (window.location.hash) {
-                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            if (readUrlTarget(window.location)) {
+                clearChatLink();
                 return;
             }
-            // No link: reopen the chat that was open when the app last closed —
-            // unless the user already chose a new chat, or was composing one.
-            if (choseNewChatRef.current || readSavedDraft(NEW_CHAT_DRAFT_KEY)) return;
+            if (readSavedDraft(NEW_CHAT_DRAFT_KEY)) return;
             const { sessions } = useChatStore.getState();
             const last = resolveUrlNavTarget(lastSessionTarget(), null, sessions);
             if (last) {
@@ -648,8 +695,8 @@ function App() {
         if (currentSessionId) {
             const hash = getSessionHash(currentSessionId);
             if (window.location.hash !== `#${hash}`) window.history.replaceState(null, '', `#${hash}`);
-        } else if (urlResolved.current && window.location.hash) {
-            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        } else if (urlResolved.current) {
+            clearChatLink();
         }
     }, [currentSessionId]);
 
@@ -758,7 +805,10 @@ function App() {
         store.setShowMemoryDashboard(false);
         store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
-        choseNewChatRef.current = true;
+        // New chat can be chosen before the initial link resolves, while the selection is already null.
+        urlResolved.current = true;
+        clearChatLink();
+        rememberLastSession(null);
         setHeldForAgent(false);
         setCurrentSession(null);
         setMessages([]);
@@ -1063,6 +1113,7 @@ function App() {
 
             <ErrorBoundary area="sidebar" variant="compact">
                 <Sidebar
+                    chatListState={chatListState}
                     onNewChat={newChat}
                     onMobileAccess={isMobile ? undefined : () => void openMobileAccess()}
                     tunnelActive={tunnelActive}

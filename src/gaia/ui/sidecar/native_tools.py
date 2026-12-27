@@ -22,8 +22,15 @@ WRITE_FILES_PROMPT = "write_files"
 PLACES_SCOPE = "these places"
 
 #: What an "always" answer covers when it also opens a place outside the chat's
-#: folders. It ends with the chat, so it is never kept for every chat.
-_CHAT_ONLY_SCOPES = ("new files in ", "reading files in ", PLACES_SCOPE)
+#: folders or runs any code of a language. It ends with the chat, so it is never
+#: kept for every chat.
+_CHAT_ONLY_SCOPES = (
+    "new files in ",
+    "reading files in ",
+    "bash_execute:chat:",
+    "wait_for_condition:chat:",
+    PLACES_SCOPE,
+)
 
 #: The places outside the chat's folders a command's prompt lists, among its arguments.
 PLACES_ARG = "_places"
