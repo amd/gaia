@@ -1511,7 +1511,10 @@ public:
 };
 
 // Namespace bindings can change in a nested content control. Restore them on close.
-enum class WordTag { Other, Word, Math, DeletedRow, Deletion };
+enum class WordTag { Other, Word, Math, Relationship, PageReference, DeletedRow, Deletion };
+
+constexpr std::string_view kWordRels = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+constexpr std::string_view kStrictWordRels = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
 class WordElements {
     struct Element {
@@ -1519,10 +1522,15 @@ class WordElements {
         size_t bindings;
         WordTag kind;
         bool hidden;
+
+        bool isWord(std::string_view local) const {
+            return kind == WordTag::Word && name.substr(name.find(':') + 1) == local;
+        }
     };
     std::vector<Element> open_;
-    // Keep support for documents with undeclared conventional w and m prefixes.
-    std::vector<std::pair<std::string_view, WordTag>> aliases_{{"w", WordTag::Word}, {"m", WordTag::Math}};
+    // Keep support for documents with undeclared conventional prefixes.
+    std::vector<std::pair<std::string_view, WordTag>> aliases_{
+        {"w", WordTag::Word}, {"m", WordTag::Math}, {"r", WordTag::Relationship}};
     std::string_view root_;
     bool document_ = false;
 
@@ -1545,10 +1553,29 @@ class WordElements {
                               value == "http://purl.oclc.org/ooxml/wordprocessingml/main";
             const bool math = value == "http://schemas.openxmlformats.org/officeDocument/2006/math" ||
                               value == "http://purl.oclc.org/ooxml/officeDocument/math";
-            aliases_.emplace_back(name == "xmlns" ? std::string_view{} : name.substr(6),
-                                  word ? WordTag::Word : math ? WordTag::Math : WordTag::Other);
+            WordTag kind = WordTag::Other;
+            if (word) kind = WordTag::Word;
+            else if (math) kind = WordTag::Math;
+            else if (value == kWordRels || value == kStrictWordRels) kind = WordTag::Relationship;
+            aliases_.emplace_back(name == "xmlns" ? std::string_view{} : name.substr(6), kind);
         }
         return resolve(tag.fullName);
+    }
+
+    // Only unwrap live body paragraphs, never historical settings under *PrChange.
+    bool inSection() const {
+        const size_t depth = open_.size();
+        if (root_ != "document" || depth < 3 || !open_[1].isWord("body") || !open_.back().isWord("sectPr"))
+            return false;
+        if (depth == 3) return true;  // Final section, directly under the body.
+        if (depth < 5 || !open_[depth - 3].isWord("p") || !open_[depth - 2].isWord("pPr")) return false;
+        size_t i = 2;
+        while (i < depth - 3) {
+            if (open_[i].isWord("customXml")) ++i;
+            else if (open_[i].isWord("sdt") && open_[i + 1].isWord("sdtContent")) i += 2;
+            else return false;
+        }
+        return true;
     }
 
     // A note and its reference use the Word namespace's decimal id. Other
@@ -1580,7 +1607,7 @@ public:
             const auto last = open_.back();
             open_.pop_back();
             aliases_.resize(last.bindings);
-            return last.kind;
+            return last.hidden ? WordTag::Other : last.kind;
         }
         if (tag.local.empty() || open_.size() >= 256) throw std::runtime_error("Invalid Word document structure.");
         const auto before = aliases_.size();
@@ -1591,14 +1618,21 @@ public:
             document_ = true;
         }
         const bool deletion = word && tag.local == "del" && !open_.empty() && !open_.back().hidden;
-        const auto parent = open_.empty() ? std::string_view{} : open_.back().name;
-        const bool deletedRow = deletion && open_.back().kind == WordTag::Word &&
-                                parent.substr(parent.find(':') + 1) == "trPr";
+        const bool deletedRow = deletion && open_.back().isWord("trPr");
         // Skip fallback shapes, old locations of tracked moves and formatting runs.
         const bool hidden = (!open_.empty() && open_.back().hidden) || tag.local == "Fallback" ||
                             (word && (tag.local == "pPr" || tag.local == "rPr" ||
                                       tag.local == "sdtPr" || tag.local == "del" || tag.local == "moveFrom"));
-        const WordTag visible = hidden ? WordTag::Other : kind;
+        WordTag visible = hidden ? WordTag::Other : kind;
+        if (word && id && (tag.local == "headerReference" || tag.local == "footerReference") && inSection()) {
+            visible = WordTag::PageReference;
+            size_t pos = 0;
+            std::string_view name, value;
+            while (nextXmlAttribute(tag.attrs, pos, name, value)) {
+                if (detail::endsWith(name, ":id") && resolve(name) == WordTag::Relationship)
+                    *id = decodeXmlEntities(value);
+            }
+        }
         if (visible == WordTag::Math && mathValue) {
             size_t pos = 0;
             std::string_view name, value;
@@ -1614,7 +1648,7 @@ public:
             *id = noteId(tag);
         }
         if (tag.selfClosing) aliases_.resize(before);
-        else open_.push_back({tag.fullName, before, visible, hidden});
+        else open_.push_back({tag.fullName, before, kind, hidden});
         if (deletion) return deletedRow ? WordTag::DeletedRow : WordTag::Deletion;
         return visible;
     }
@@ -1637,9 +1671,14 @@ struct WordNotes {
     }
 };
 
+struct WordPageRef {
+    bool header;
+    std::string id;
+};
+
 // The text of one part of a Word file. A footnotes or endnotes part fills `notes`; the document takes from it.
 std::string wordPartText(std::string_view xml, std::string_view root, WordNotes& notes, OfficeBudget& budget,
-                         const std::string& name) {
+                         const std::string& name, std::vector<WordPageRef>* pageRefs = nullptr) {
     const auto invalid = [&] { throw std::runtime_error("Can't read Word file " + name + ": invalid document XML."); };
     struct Block {
         std::string_view kind;
@@ -1668,8 +1707,13 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
     size_t pos = 0;
     while (nextXmlTag(xml, pos, tag)) {
         pos = tag.end;
-        std::string mathValue, noteId;
-        const auto kind = elements.read(tag, &mathValue, &noteId);
+        std::string mathValue, id;
+        const auto kind = elements.read(tag, &mathValue, &id);
+        if (kind == WordTag::PageReference && pageRefs) {
+            budget.parsed(sizeof(WordPageRef) + id.size());
+            pageRefs->push_back({tag.local == "headerReference", std::move(id)});
+            continue;
+        }
         if (kind == WordTag::DeletedRow && blocks.back().kind == "tr") blocks.back().deleted = true;
         if (kind == WordTag::Deletion) equation.deleted();
         if (kind == WordTag::Word && (tag.local == "footnoteReference" || tag.local == "endnoteReference")) {
@@ -1677,7 +1721,7 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
             // A tracked deletion marks the row, not its contents. Leave the
             // note for its first visible reference, including in a nested cell.
             if (std::any_of(blocks.begin(), blocks.end(), [](const Block& b) { return b.deleted; })) continue;
-            std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", noteId);
+            std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", id);
             budget.parsed(line.size());
             blocks.back().appendBlock(blocks.back().after, std::move(line));
             continue;
@@ -1696,13 +1740,14 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
             continue;
         }
         if (kind != WordTag::Word || equation.active()) continue;
-        const bool note = root != "document" && (tag.local == "footnote" || tag.local == "endnote");
+        const bool note = (root == "footnotes" || root == "endnotes") &&
+                          (tag.local == "footnote" || tag.local == "endnote");
         if (note || tag.local == "p" || tag.local == "tr" || tag.local == "tc" || tag.local == "txbxContent") {
             if (!tag.closing) {
                 if (blocks.size() >= 128) invalid();
                 blocks.push_back({tag.local, {}, tag.local == "tc" ? ' ' : blocks.back().separator});
-                if (note && !noteId.empty() && tag.local == root.substr(0, root.size() - 1))
-                    blocks.back().noteKey = std::string(tag.local) + " " + noteId;
+                if (note && !id.empty() && tag.local == root.substr(0, root.size() - 1))
+                    blocks.back().noteKey = std::string(tag.local) + " " + id;
                 if (!tag.selfClosing) continue;
             }
             if (blocks.size() == 1 || blocks.back().kind != tag.local) invalid();
@@ -1759,25 +1804,29 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
     return std::move(blocks.front().text);
 }
 
+bool wordRelationship(const OoxmlRel& rel, std::string_view kind) {
+    const std::string_view type = rel.type;
+    const auto slash = type.rfind('/');
+    return slash != std::string_view::npos && type.substr(slash + 1) == kind &&
+           (type.substr(0, slash) == kWordRels || type.substr(0, slash) == kStrictWordRels);
+}
+
 // The notes `document` refers to. A notes part that can't be read costs its notes, never the document:
 // each reference to it then says so, beside the sentence the note belongs to.
-WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::string& name) {
+WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::string& name,
+                        const std::optional<std::vector<OoxmlRel>>& rels) {
     WordNotes notes;
     for (const std::string kind : {"footnote", "endnote"}) {
         if (document.find(kind + "Reference") == std::string_view::npos) continue;
         const std::string part = "the file's " + kind + "s part ";
         std::string& problem = notes.problem[kind];
-        problem = part + "is missing";
+        problem = part + (rels ? "is missing" : "is damaged or too large");
+        if (!rels) continue;
         try {
-            const std::string relsEntry = zip.resolve("word/_rels/document.xml.rels");
-            if (relsEntry.empty()) continue;
-            const auto rels = parseRelationships(zip.readEntry(relsEntry), "word/");
-            const auto transitional = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/" + kind + "s";
-            const auto strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/" + kind + "s";
-            const auto rel = std::find_if(rels.begin(), rels.end(), [&](const OoxmlRel& r) {
-                return r.type == transitional || r.type == strict;
+            const auto rel = std::find_if(rels->begin(), rels->end(), [&](const OoxmlRel& r) {
+                return wordRelationship(r, kind + "s");
             });
-            const std::string entry = rel == rels.end() ? "" : zip.resolve(rel->target);
+            const std::string entry = rel == rels->end() ? "" : zip.resolve(rel->target);
             if (entry.empty()) continue;
             problem = part + "is damaged or too large";
             WordNotes read;
@@ -1799,11 +1848,65 @@ std::string docxText(const std::string& path) {
     const std::string entry = zip.resolve("word/document.xml");
     if (entry.empty()) throw std::runtime_error("Can't read Word file " + name + ": it is not a valid .docx file.");
     const std::string xml = zip.readEntry(entry);  // before the notes, which may be larger than the reader allows
-    WordNotes notes = readWordNotes(zip, xml, name);
+    std::optional<std::vector<OoxmlRel>> rels(std::in_place);
+    const auto links = zip.resolve("word/_rels/document.xml.rels");
+    if (!links.empty() && xml.find("Reference") != std::string::npos) {
+        try {
+            rels = parseRelationships(zip.readEntry(links), "word/");
+        } catch (const std::runtime_error&) {
+            rels.reset();  // Warn at each affected reference, as for a damaged part.
+        }
+    }
+    WordNotes notes = readWordNotes(zip, xml, name, rels);
     OfficeBudget budget("Word", name);
-    std::string text = wordPartText(xml, "document", notes, budget, name);
+    std::vector<WordPageRef> refs;
+    std::string text = wordPartText(xml, "document", notes, budget, name, &refs);
     budget.text(text.size());
-    return text;
+    if (refs.empty()) return text;
+
+    std::map<std::string_view, const OoxmlRel*> byId;
+    if (rels) {
+        for (const auto& rel : *rels) byId.emplace(rel.id, &rel);
+    }
+    std::string result;
+    const auto append = [&](std::string_view label, const std::string& value) {
+        if (value.empty()) return;
+        budget.text(label.size() + (result.empty() ? 0 : 1));
+        if (!result.empty()) result += '\n';
+        result += label;
+        result += value;
+    };
+    const auto appendPageParts = [&](bool header) {
+        const std::string kind = header ? "header" : "footer";
+        const std::string warning = "[not readable: the file's " + kind + " part is ";
+        std::set<std::string_view> seenIds;
+        std::set<std::string> seenParts;
+        for (const auto& ref : refs) {
+            if (ref.header != header || !seenIds.insert(ref.id).second) continue;
+            const auto link = byId.find(ref.id);
+            std::string target;
+            if (link != byId.end() && wordRelationship(*link->second, kind)) target = link->second->target;
+            const auto member = zip.resolve(target);
+            // Different relationship IDs can name the same archive member.
+            if (!target.empty() && !seenParts.insert(member.empty() ? target : member).second) continue;
+            std::string value;
+            if (member.empty()) {
+                value = warning + (rels ? "missing]" : "damaged or too large]");
+            } else {
+                try {
+                    value = wordPartText(zip.readEntry(member), header ? "hdr" : "ftr", notes, budget, name);
+                } catch (const std::runtime_error&) {
+                    value = warning + "damaged or too large]";
+                }
+            }
+            budget.text(value.size());
+            append(header ? "Header: " : "Footer: ", value);
+        }
+    };
+    appendPageParts(true);
+    append("", text);
+    appendPageParts(false);
+    return result;
 }
 
 constexpr std::uintmax_t kMaxTextBytes = std::uintmax_t{1} << 20;

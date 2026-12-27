@@ -2263,6 +2263,111 @@ std::string docxNotesText(const TempDir& d, const std::string& body, const std::
                                                        notesPart("endnote", endnotes))));
 }
 
+TEST(DocxTextTest, HeadersAndFootersFollowSectionReferencesOnce) {
+    TempDir d;
+    const std::string type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    const auto rel = [&](const std::string& id, const std::string& kind, const std::string& target) {
+        return "<Relationship Id=\"" + id + "\" Type=\"" + type + kind + "\" Target=\"" + target + "\"/>";
+    };
+    const std::string body = R"xml(
+        <w:p><w:pPr><w:sectPr>
+          <w:headerReference w:type="default" r:id="h"/>
+          <w:headerReference w:type="first" r:id="first"/>
+          <w:headerReference w:type="even" r:id="even"/>
+          <w:footerReference w:type="default" r:id="f"/>
+          <w:footerReference w:type="first" r:id="copy"/>
+          <w:footerReference w:type="even" r:id="table"/>
+        </w:sectPr></w:pPr><w:r><w:t>Body</w:t><w:footnoteReference w:id="1"/></w:r></w:p>
+        <w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Linked</w:t></w:r></w:p>
+        <w:sectPr>
+          <w:headerReference w:type="default" r:id="alias"/>
+          <w:footerReference w:type="first" r:id="copy"/>
+          <w:footerReference w:type="default" x:id="last"
+            xmlns:x="http://purl.oclc.org/ooxml/officeDocument/relationships"/>
+          <w:sectPrChange><w:sectPr><w:headerReference r:id="old"/></w:sectPr></w:sectPrChange>
+        </w:sectPr>)xml";
+    auto parts = docxWithNotes(body, notesPart("footnote", {wordRun("Terms")}), notesPart("endnote", {}));
+    auto& links = parts[1].second;
+    links.insert(links.find("</Relationships>"),
+                 rel("h", "header", "../pages/letter.xml") + rel("alias", "header", "/pages/letter.xml") +
+                 rel("first", "header", "cover.xml") + rel("even", "header", "even.xml") +
+                 rel("old", "header", "old.xml") + rel("f", "footer", "private.xml") +
+                 rel("copy", "footer", "copy.xml") + rel("table", "footer", "table.xml") +
+                 rel("last", "footer", "last.xml"));
+    parts.emplace_back("pages/letter.xml", "<w:hdr><w:p>" + wordRun("Invoice GAIA11880") + "</w:p></w:hdr>");
+    parts.emplace_back("word/cover.xml", "<w:hdr><w:p>" + wordRun("Cover") + "</w:p></w:hdr>");
+    parts.emplace_back("word/even.xml", "<w:hdr><w:p>" + wordRun("Even") + "</w:p></w:hdr>");
+    parts.emplace_back("word/old.xml", "<w:hdr><w:p>" + wordRun("Old") + "</w:p></w:hdr>");
+    parts.emplace_back("word/private.xml", "<w:ftr><w:p>" + wordRun("Private Copy") + "</w:p></w:ftr>");
+    parts.emplace_back("word/copy.xml", "<w:ftr><w:p>" + wordRun("Cover copy") + "</w:p></w:ftr>");
+    parts.emplace_back("word/table.xml", "<w:ftr><w:tbl><w:tr>" + wordCell(wordRun("Page")) +
+                                        wordCell(wordRun("Two")) + "</w:tr></w:tbl></w:ftr>");
+    parts.emplace_back("word/last.xml", "<w:ftr><w:p>" + wordRun("Appendix") + "</w:p></w:ftr>");
+    const auto file = writeBinary(d.path / "sections.docx", buildStoredZip(parts));
+    EXPECT_EQ(DocumentIndex::extractPages(file).at(0).second,
+              "Header: Invoice GAIA11880\nHeader: Cover\nHeader: Even\nBody\nFootnote: Terms\nLinked\n"
+              "Footer: Private Copy\nFooter: Cover copy\nFooter: Page | Two\nFooter: Appendix");
+    DocumentIndex index;
+    index.indexFile(file);
+    EXPECT_FALSE(index.query("GAIA11880").empty());
+    EXPECT_FALSE(index.query("Appendix").empty());
+}
+
+TEST(DocxTextTest, WrappedSectionBreakKeepsHeaderAndFooter) {
+    TempDir d;
+    const std::string paragraph = R"(<w:p><w:pPr><w:sectPr>
+        <w:headerReference w:type="default" r:id="h"/>
+        <w:footerReference w:type="default" r:id="f"/>
+        </w:sectPr></w:pPr></w:p>)";
+    const auto control = [](const std::string& p) {
+        return "<w:sdt><w:sdtContent>" + p + "</w:sdtContent></w:sdt>";
+    };
+    const std::string custom = R"(<w:customXml w:element="section">)" + paragraph + "</w:customXml>";
+    for (const auto& wrapped : {control(paragraph), custom, control(custom)}) {
+        SCOPED_TRACE(wrapped);
+        const std::string body = "<w:p>" + wordRun("Body") + "</w:p>" + wrapped +
+                                 "<w:p>" + wordRun("Linked") + "</w:p><w:sectPr/>";
+        const auto zip = buildStoredZip({
+            {"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"},
+            {"word/_rels/document.xml.rels", R"(<Relationships>
+                <Relationship Id="h" Target="h.xml"
+                    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"/>
+                <Relationship Id="f" Target="f.xml"
+                    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"/>
+                </Relationships>)"},
+            {"word/h.xml", "<w:hdr><w:p>" + wordRun("Invoice R-471") + "</w:p></w:hdr>"},
+            {"word/f.xml", "<w:ftr><w:p>" + wordRun("Private") + "</w:p></w:ftr>"}});
+        EXPECT_EQ(docxZipText(d, zip), "Header: Invoice R-471\nBody\nLinked\nFooter: Private");
+    }
+}
+
+TEST(DocxTextTest, UnreadableHeadersKeepTheBodyAndFooter) {
+    TempDir d;
+    ZipEntries parts = {
+        {"word/document.xml", R"(<w:document><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr>
+            <w:headerReference w:type="default" r:id="h"/><w:headerReference w:type="even" r:id="external"/>
+            <w:footerReference w:type="default" r:id="f"/></w:sectPr></w:body></w:document>)"},
+        {"word/_rels/document.xml.rels", R"(<Relationships>
+            <Relationship Id="h" Target="h.xml"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"/>
+            <Relationship Id="external" Target="h.xml" TargetMode="External"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"/>
+            <Relationship Id="f" Target="f.xml"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"/>
+            </Relationships>)"},
+        {"word/f.xml", "<w:ftr><w:p>" + wordRun("Private") + "</w:p></w:ftr>"},
+        {"word/h.xml", "<w:hdr><w:p>" + wordRun("Partial")}};
+    const std::string expected = "Header: [not readable: the file's header part is damaged or too large]\n"
+                                 "Header: [not readable: the file's header part is missing]\nBody\nFooter: Private";
+    EXPECT_EQ(docxZipText(d, buildStoredZip(parts)), expected);
+    parts.back().second = parts[2].second;
+    EXPECT_EQ(docxZipText(d, buildStoredZip(parts)), expected);
+    parts.back().second = "<w:hdr><w:p>" + wordRun("Oversized") + "</w:p></w:hdr>";
+    auto zip = buildStoredZip(parts);
+    patchCentral32(zip, 3, 24, 0x7FFFFFFFu);
+    EXPECT_EQ(docxZipText(d, zip), expected);
+}
+
 TEST(DocxTextTest, NotesFollowTheirParagraph) {
     TempDir d;
     EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("The fee is 5%") + noteRef("footnote", 1) + wordRun(" of sales.") +
