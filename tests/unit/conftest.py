@@ -391,8 +391,8 @@ def _session_gaia_home(tmp_path_factory):
     """
     isolated = tmp_path_factory.mktemp("home") / ".gaia"
 
-    def default_gaia_home() -> Path:
-        home = Path.home()
+    def default_gaia_home(user_home: Path | None = None) -> Path:
+        home = Path.home() if user_home is None else user_home
         return isolated if home == _RUN_HOME else home / ".gaia"
 
     with pytest.MonkeyPatch.context() as mp:

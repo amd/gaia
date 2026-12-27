@@ -3268,6 +3268,24 @@ def _restore_model_history(
         )
 
 
+def _app_readiness_hint(hint: str) -> str:
+    """Keep the probe's diagnosis, leaving host-specific launch commands to the CLI."""
+    from gaia.llm.surface_hints import (
+        AGENT_UI_OWN_SERVER_START_HINT,
+        AGENT_UI_SERVER_RESTART_HINT,
+        CLI_START_ADVICE_PREFIX,
+    )
+
+    # Readiness status appears before a reply. Only a finished model_server_down
+    # reply has a Start button. Explain what the pending turn will do instead.
+    reason, manual_start, _ = hint.partition(CLI_START_ADVICE_PREFIX)
+    if manual_start:
+        return reason + AGENT_UI_OWN_SERVER_START_HINT + "."
+    return _agent_ui_wording(hint).replace(
+        AGENT_UI_SERVER_RESTART_HINT, AGENT_UI_OWN_SERVER_START_HINT + "."
+    )
+
+
 def _probe_is_only_unreachable(init_body: dict | None) -> bool:
     """True when the sidecar's ``/init`` 503 is ONLY "cannot reach Lemonade".
 
@@ -3936,12 +3954,13 @@ def _dispatch_sidecar_query(
         )
         return
     elif status_code != 200:
-        hint = (init_body or {}).get("hint")
+        raw_hint = (init_body or {}).get("hint")
+        hint = _app_readiness_hint(str(raw_hint)) if raw_hint else ""
         if profile.readiness_is_blocking or not _probe_is_only_unreachable(init_body):
             msg = (
                 f"The {profile.display_name} agent isn't ready yet"
-                + (f": {str(hint).rstrip('.')}." if hint else ".")
-                + f" {AGENT_UI_SETUP_HINT}"
+                + (f": {hint.rstrip('.')}." if hint else ".")
+                + ("" if AGENT_UI_SETUP_HINT in hint else f" {AGENT_UI_SETUP_HINT}")
             )
             # A readiness failure ends the turn. Persist its reason with
             # the reply, so reopening the chat cannot leave a blank message.
@@ -3960,17 +3979,14 @@ def _dispatch_sidecar_query(
         logger.info(
             "chat: %s sidecar reported not ready (continuing): %s",
             agent_type,
-            hint or "no hint given",
+            raw_hint or "no hint given",
         )
         if hint:
             # GAIA is open here, so a "start GAIA" remedy is swapped for the app's.
             sse_handler._emit(
                 {
                     "type": "status",
-                    "message": (
-                        f"Readiness check reported: {_agent_ui_wording(hint)} "
-                        "— continuing."
-                    ),
+                    "message": f"Readiness check reported: {hint} — continuing.",
                 }
             )
 

@@ -120,8 +120,10 @@ Unlike unit tests that check individual functions, Agent Eval tests the **full s
     or with:
 
     ```bash
+    gaia_dir=${GAIA_HOME:-${GAIA_CONFIG_DIR:-$HOME/.gaia}}
+    token_file=${GAIA_UI_TOKEN_FILE:-$gaia_dir/agent-ui-token}
     curl -X PUT http://localhost:4200/api/memory/settings \
-      -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" \
+      -H "Authorization: Bearer $(cat "$token_file")" \
       -H 'X-Gaia-UI: 1' -H 'Content-Type: application/json' \
       -d '{"memory_enabled": true}'
     ```
