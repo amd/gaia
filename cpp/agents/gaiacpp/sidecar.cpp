@@ -2481,6 +2481,7 @@ private:
             const auto t0 = std::chrono::steady_clock::now();
             auto tally = std::make_shared<TurnTally>();
             json terminal;
+            std::string failureLog;  // the log's wording of a failure, when it differs from the user's
             std::vector<std::string> withheld;
             std::string routedModel;
             const bool started = !run->cancelled;
@@ -2752,7 +2753,11 @@ private:
                             if (!step.value("ok", true)) ++tally->toolFailures;
                         }
                     }
-                    logLine("step " + runId + " " + step.dump(-1, ' ', false, json::error_handler_t::replace));
+                    // Which arguments a call had and their size, not what they held; a helper's task is one too.
+                    json line = step;
+                    if (line.contains("arg_names")) line.erase("args");
+                    if (line.value("kind", "") == "helper") line.erase("task");
+                    logLine("step " + runId + " " + line.dump(-1, ' ', false, json::error_handler_t::replace));
                 });
                 struct ClearFollowupHook {
                     Run& r;
@@ -2811,6 +2816,7 @@ private:
                         bool nothing = false;
                         const std::string down =
                             serverDownReason(probe, server.origin, surfaceOf(run->surface), &nothing);
+                        if (down.empty()) failureLog = r.value("failure_log", "");
                         if (!down.empty()) {
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
@@ -2929,7 +2935,7 @@ private:
                     why = terminal.value("detail", "");
                 } else if (terminal.value("failed", false)) {
                     outcome = "failed";
-                    why = terminal.value("failure", "");
+                    why = failureLog.empty() ? terminal.value("failure", "") : failureLog;
                 }
                 // The turn includes saving the reply and finalizing undo history.
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

@@ -2409,6 +2409,8 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     EXPECT_EQ(r["status"], "error");
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
     EXPECT_EQ(toolLine["args"], R"({"a":1,"b":2})") << "the log shows what the tool was asked";
+    EXPECT_EQ(toolLine["arg_names"], json::array({"a", "b"}));
+    EXPECT_EQ(toolLine["args_bytes"], 13);
 }
 
 TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
@@ -6307,6 +6309,19 @@ TEST(AgentResilience, MalformedCallsWithNothingFoundStillGiveUp) {
     EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
         << r.dump();
     EXPECT_EQ(mock.receivedBodies().size(), 3u);
+}
+
+TEST(AgentResilience, TheLogsReasonForMalformedCallsLeavesOutTheirArguments) {
+    bench::MockLlmServer mock;
+    mock.pushResponses(call("c1", "add", R"({"a":"zebra-quokka)"), 3);
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r["result"].get<std::string>().find("zebra-quokka"), std::string::npos) << r.dump();
+    EXPECT_EQ(r["failure_log"],
+              "Unable to complete task: the model sent malformed tool arguments three times in a row");
 }
 
 TEST(AgentResilience, AFailedClosingAnswerKeepsTheMalformedReport) {

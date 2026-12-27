@@ -3467,6 +3467,22 @@ std::string clippedArgs(const json& args) {
     return utf8Clip(text, kMax) + "...";
 }
 
+// The names of a tool call's arguments, for a log that leaves out what they held.
+json argNames(const json& args) {
+    constexpr size_t kMaxNames = 20;
+    constexpr size_t kMaxChars = 60;
+    json names = json::array();
+    if (!args.is_object()) return names;
+    for (const auto& item : args.items()) {
+        if (names.size() == kMaxNames) {
+            names.push_back("...");
+            break;
+        }
+        names.push_back(utf8Clip(redactCredentials(maskCredentials(item.key())), kMaxChars));
+    }
+    return names;
+}
+
 // The step log's line for one tool call; `output` is its masked result.
 json toolStepLine(int step, const std::string& name, const json& args, const std::string& output, double wall,
                   bool ok) {
@@ -3478,6 +3494,10 @@ json toolStepLine(int step, const std::string& name, const json& args, const std
                  {"wall_s", std::round(wall * 1000) / 1000},
                  {"ok", ok},
                  {"result_chars", output.size()}};
+    if (!memory) {
+        line["arg_names"] = argNames(args);
+        line["args_bytes"] = args.dump(-1, ' ', false, json::error_handler_t::replace).size();
+    }
     if (!ok) line["error"] = memory ? kMemoryNotLogged : output.substr(0, utf8Boundary(output, 600));
     return line;
 }
@@ -5520,8 +5540,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int malformedStreak = 0;
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
     std::string malformedReport;  // why the turn gave up, when a closing answer is asked for instead
+    std::string failureLog;  // the same reason without the call it quotes, for a host's log
     // With a result in hand, the closing answer uses it rather than discarding the turn.
     auto giveUpOnMalformed = [&](const std::string& report) {
+        failureLog = report.substr(0, report.find(" ("));
         if (anyToolSucceeded) {
             malformedReport = report;
             stopReason = "tool_call_format";
@@ -7067,6 +7089,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
     if (failed && !llmErrorKind.empty()) result["error_kind"] = llmErrorKind;
+    if (failed && !failureLog.empty()) result["failure_log"] = failureLog;
     if (failed && providerStatus) result["provider_error"] = {{"status_code", providerStatus}, {"model", cfg.modelId}};
     if (failed && replyCut.is_object()) result["reply_cut"] = replyCut;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
