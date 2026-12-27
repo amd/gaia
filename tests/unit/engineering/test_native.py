@@ -19,6 +19,32 @@ def host(tmp_path, monkeypatch):
     return native.EngineeringHost()
 
 
+def test_self_tests_only_start_with_exact_fresh_permission(host, monkeypatch):
+    action = "start_gaia_self_test"
+    with pytest.raises(ValueError):
+        host.prepare(action, {"suite": "arbitrary", "repair": True})
+    approved = host.prepare(
+        action, {"suite": "all", "repair": True, "scope": "private-78"}
+    )
+    assert "Fireworks" in approved["scope"] and "private-78" not in str(approved)
+    with pytest.raises(PermissionError):
+        host.execute(action, dict(approved, suite="quick"))
+    called = []
+
+    def start(tests, suite, *, repair):
+        called.append((suite, repair))
+        return tests._create(suite, repair)
+
+    monkeypatch.setattr(native.SelfTests, "start", start)
+    shown = host.prepare(action, {"suite": "quick"})
+    assert host.execute(action, shown)["status"] == "running"
+    assert called == [("quick", False)]
+    assert len(host.execute("engineering_status", {})["self_tests"]) == 1
+    assert not native.EngineeringHost().execute("engineering_status", {})["self_tests"]
+    with pytest.raises(PermissionError):
+        host.execute(action, shown)
+
+
 def test_approval_is_one_use_and_cannot_change_the_recipient(host):
     action = "share_engineering_context"
     shown = host.prepare(

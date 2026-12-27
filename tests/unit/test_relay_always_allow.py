@@ -142,6 +142,7 @@ class TestRelayOffersAlways:
             "append_engineering_context",
             "approve_engineering_code",
             "start_gaia_fix",
+            "start_gaia_self_test",
             "open_engineering_app",
             "revoke_engineering_context",
             "capture_skill",

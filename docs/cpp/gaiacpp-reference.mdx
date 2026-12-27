@@ -98,6 +98,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--max-turn-tokens N` | Whole number, 0 for no limit | All but daemon | Token limit per turn, input plus output, helpers included; overrides `maxTurnTokens`. `stop_reason` `token_limit_reached` when it ends the turn. The daemon has no per-turn token limit |
 | `--time-limit SECONDS` | Whole number, 0 for none (0) | All but daemon | The whole task's time limit. The model is told, and hears again at half and 80% of it; tools are cut to the time left, and the run stops just before the end for a closing answer. Env `GAIA_TIME_LIMIT` |
 | `--max-minutes N` | Whole number, 0 for none | All but daemon | `--time-limit` in minutes |
+| `--repair-worktree` | Switch, off by default | Internal print worker | `gaia engineering fix` starts this file-only worker in a clean source worktree with Developer mode enabled. It uses the approved Fireworks model and accepts a public repair task on standard input. The host verifies the patch separately. |
 | `--no-final-check` | | `-p` | Takes the first answer as given, instead of sending it back once to be checked against the task. Env `GAIA_FINAL_CHECK=0` |
 | `--max-helpers N` | 0 to 64 (what the model serves) | All, daemon | Read-only helpers `delegate_task` runs at once; 0 removes the tool. Env `GAIA_MAX_HELPERS` |
 | `--mcp-config FILE` | An [MCP config file](#mcp-config-file) | All but daemon | Connects every server in the file. Their tools join the agent's |
@@ -439,6 +440,9 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Files | `file_read`, `file_search`, `list_files` | Free | Always |
 | Files | `analyze_data_file` | Free | With `GAIA_DATA_PYTHON`. Reads a CSV, TSV or XLSX snapshot up to 8 MiB |
 | Files | `file_write`, `file_edit` | Ask | Always |
+| Developer | `start_gaia_fix`, `start_gaia_self_test` | Ask every time | Interactive Developer mode on DeepSeek via Fireworks with the engineering service |
+| Developer | `engineering_status`, `gaia_fix_status` | Free | Check a job, a self-test or a repair in a Developer session |
+| Developer | `share_engineering_context`, `append_engineering_context`, `approve_engineering_code`, `open_engineering_app`, `revoke_engineering_context` | Ask every time | Explicit handoffs to a coding app in Developer mode |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check that names no dot-file | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
 | Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |

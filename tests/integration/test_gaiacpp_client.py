@@ -435,6 +435,16 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "try the developer self tests",
+        "tool_calls": [
+            {
+                "name": "start_gaia_self_test",
+                "arguments": {"suite": "all", "repair": True},
+            }
+        ],
+        "then": "Checked permission.",
+    },
+    {
         "when": "repair the previous example",
         "tool_calls": [
             {
@@ -3178,6 +3188,7 @@ def test_developer_tools_require_opt_in_and_the_evaluated_model(pc, monkeypatch)
     with Session(**common) as agent:
         tools = agent.get_tools_info()
         assert tools["start_gaia_fix"]["requires_confirmation"]
+        assert tools["start_gaia_self_test"]["requires_confirmation"]
         assert not tools["engineering_status"]["requires_confirmation"]
     common["env"]["GAIA_DEVELOPER_MODE"] = "0"
     with Session(**common) as agent:
@@ -3361,6 +3372,32 @@ def test_native_engineering_service_round_trip(pc, tmp_path, decision, service_p
     assert not asked[0].get("always_scope")
     jobs = list((tmp_path / "private" / "jobs").iterdir())
     assert bool(jobs) == (decision == "allow"), result.answer
+
+
+def test_native_engineering_self_tests_require_permission_in_full_access(
+    pc, tmp_path, service_python
+):
+    from gaia import developer_mode
+
+    _, common = pc
+    root = tmp_path / "private"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory", "--full-access"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_PYTHON=service_python,
+        GAIA_ENGINEERING_HOME=str(root),
+    )
+    asked = []
+    with Session(
+        on_confirmation=lambda e: asked.append(e) or "deny", **common
+    ) as agent:
+        result = agent.ask("try the developer self tests", timeout=120)
+    assert len(asked) == 1, result.answer
+    assert asked[0]["action"] == "start_gaia_self_test"
+    assert "Fireworks" in asked[0]["summary"] and "Chromium" in asked[0]["summary"]
+    assert not asked[0].get("always_scope")
+    assert not (root / "self-tests").exists() and not (root / "cache").exists()
 
 
 def test_native_engineering_uses_only_the_previous_failure_category(

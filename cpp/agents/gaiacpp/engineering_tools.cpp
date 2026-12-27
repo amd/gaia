@@ -57,11 +57,19 @@ bool developerModel(std::string model) {
            model == "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214";
 }
 
+std::string engineeringModelId(const std::string& model, const std::string& baseUrl) {
+    // Lemonade supplies the provider prefix. Only the direct Fireworks
+    // endpoint can qualify a bare model path without it.
+    if (baseUrl == "https://api.fireworks.ai/inference/v1" && developerModel("fireworks." + model))
+        return "fireworks." + model;
+    return model;
+}
+
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled) {
     bool changed = false;
     for (const char* name : {"share_engineering_context", "append_engineering_context", "engineering_status",
                              "approve_engineering_code", "open_engineering_app", "revoke_engineering_context",
-                             "start_gaia_fix", "gaia_fix_status"}) {
+                             "start_gaia_fix", "gaia_fix_status", "start_gaia_self_test"}) {
         if (registry.hasTool(name) && registry.isEnabled(name) != enabled) {
             registry.setEnabled(name, enabled);
             changed = true;
@@ -159,7 +167,7 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
     add("share_engineering_context", "Ask to share a GAIA problem with a coding app and its model provider. This creates a handoff, not a running task.",
         {{"backend", text, true, "claude or codex"}, {"summary", text, true, "Problem summary"}, context});
     add("append_engineering_context", "Ask to share another snapshot with this coding app.", {job, context});
-    add("engineering_status", "Check the service or an engineering job, including its diagnosis.",
+    add("engineering_status", "Check the service and this chat's self-tests, or a specific engineering job.",
         {{"job_id", text, false, "Omit for service status."}}, false);
     add("revoke_engineering_context", "Stop future reads. Delivered snapshots cannot be recalled.", {job});
     add("approve_engineering_code", "Ask to allow coding in a GAIA worktree after diagnosis. This does not authorize publication.", {job});
@@ -169,6 +177,9 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
          {"coder", text, false, "Use the saved choice unless the user explicitly asks for gaia or claude-code."}});
     add("gaia_fix_status", "Check fixes started by this chat.",
         {{"fix_id", text, false, "Omit to list this chat's fixes."}}, false);
+    add("start_gaia_self_test", "Ask to run synthetic tests on a clean GAIA source export. Check engineering_status for the outcome.",
+        {{"suite", text, true, "quick for settings, skills and fake mail, ui for browser checks, or all."},
+         {"repair", ToolParamType::BOOLEAN, false, "Only when asked to fix the first reproduced fault too."}});
     return [clear, latest] {
         latest->clear();
         if (clear) clear();

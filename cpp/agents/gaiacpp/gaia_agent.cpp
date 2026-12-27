@@ -1555,7 +1555,7 @@ void GaiaAgent::registerTools() {
         };
         clearEngineering_ = registerEngineeringTools(toolRegistry(), [this, available]() -> std::string {
             if (!available()) return {};
-            return config().modelId;
+            return engineeringModelId(config().modelId, config().baseUrl);
         }, {}, &observeEngineering_);
     }
     if (!fastMode() && options_.desktop && !options_.unattended) registerDesktopTools(toolRegistry(), systemDesktop());
@@ -2721,7 +2721,9 @@ std::string GaiaAgent::getSystemPrompt() const {
            (tools().isEnabled("engineering_status")
                 ? "\nFor GAIA engineering requests only, clarify expected and observed behavior. Use start_gaia_fix "
                   "for a requested fix, then gaia_fix_status before claiming completion. Report the fix ID and "
-                  "direct the user to Developer settings for review. For an explicit handoff, ask which coding app and share only selected evidence with "
+                  "direct the user to Advanced settings for review. Use start_gaia_self_test for requested "
+                  "self-tests and check engineering_status for their outcomes. Never repeat a private trace "
+                  "or feedback verbatim in any tool. For an explicit handoff, ask which coding app and share only selected evidence with "
                   "share_engineering_context. Never include credentials or use other tools to bypass consent. A "
                   "handoff or an open app does not mean work has started. Publication needs separate review.\n"
                 : "") +
@@ -3955,7 +3957,7 @@ void GaiaAgent::onTurnStart() {
         }
     }
     // The sidecar may pick its chat model after the agent was constructed.
-    if (updateEngineeringTools(toolRegistry(), developerModel(config().modelId) &&
+    if (updateEngineeringTools(toolRegistry(), developerModel(engineeringModelId(config().modelId, config().baseUrl)) &&
                                !(options_.internetOff && options_.internetOff->load()) &&
                                !(unattendedCheck_ && unattendedCheck_()))) {
         rebuildSystemPrompt();

@@ -150,6 +150,10 @@ TEST_F(PythonServiceTest, AReportedErrorKeepsItsMeaningAndStopRemainsCancellatio
 }
 
 TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
+    const std::string path = "accounts/fireworks/models/deepseek-v4p1-flash-1214";
+    EXPECT_FALSE(developerModel(engineeringModelId(path, "http://localhost:8000/v1")));
+    EXPECT_TRUE(developerModel(engineeringModelId(path, "https://api.fireworks.ai/inference/v1")));
+    EXPECT_FALSE(developerModel(engineeringModelId(path, "https://api.fireworks.ai/inference/v1/other")));
     EXPECT_TRUE(developerModel(" FIREWORKS.accounts/fireworks/models/deepseek-v4p1-flash-1214 "));
     EXPECT_FALSE(developerModel("fireworks.accounts/elsewhere/models/deepseek-v4p1-flash-1214"));
     EXPECT_FALSE(developerModel("deepseek-v4p1-flash-1214"));
@@ -167,7 +171,8 @@ TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
     EXPECT_TRUE(tools.buildOpenAiToolSchemas().empty());
     model = "fireworks.deepseek-v4p1-flash-1214";
     ASSERT_TRUE(updateEngineeringTools(tools, developerModel(model)));
-    EXPECT_EQ(tools.buildOpenAiToolSchemas().size(), 8u);
+    EXPECT_EQ(tools.buildOpenAiToolSchemas().size(), 9u);
+    EXPECT_TRUE(tools.isEnabled("start_gaia_self_test"));
     EXPECT_EQ(tools.executeTool("engineering_status", json::object())["status"], "ok");
     model = "local";
     EXPECT_EQ(tools.executeTool("engineering_status", json::object())["status"], "error");
@@ -241,7 +246,7 @@ TEST(EngineeringTools, ApprovalCoversThePreparedJobOnceAndRechecksTheModel) {
         return json{{"status", "ok"}};
     });
     for (const auto name : {"share_engineering_context", "append_engineering_context",
-                           "approve_engineering_code", "start_gaia_fix", "open_engineering_app", "revoke_engineering_context"})
+                           "approve_engineering_code", "start_gaia_fix", "start_gaia_self_test", "open_engineering_app", "revoke_engineering_context"})
         EXPECT_TRUE(needsPersonToApprove(name));
     const std::string tool = "approve_engineering_code";
     tools.preApprove(tool);

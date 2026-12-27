@@ -170,6 +170,7 @@ var toolPhrases = map[string]toolPhrase{
 	"open_engineering_app":         {Without: "Opening the coding app"},
 	"revoke_engineering_context":   {Without: "Revoking access to the snapshot"},
 	"start_gaia_fix":               {Without: "Starting a GAIA fix"},
+	"start_gaia_self_test":         {Without: "Running GAIA self-tests"},
 	"engineering_status":           {Without: "Checking the engineering handoff"},
 	"gaia_fix_status":              {Without: "Checking the GAIA fix"},
 	"bookmark":                     {Without: "Managing saved paths"},

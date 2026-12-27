@@ -33,7 +33,7 @@ std::optional<ToolAccess> toolAccess(const std::string& tool, const json& args) 
         "refine_transcript", "remember", "remember_skill_lesson", "remove_automation", "remove_skill",
         "request_user_input", "reset_shell_session", "resume_automation", "review_skill_suggestion",
         "revoke_engineering_context", "run_skill_tool", "set_loop_state", "share_engineering_context",
-        "sign_in_cli", "sleep", "start_gaia_fix", "text_to_speech", "transcribe_media", "undo_skill_changes",
+        "sign_in_cli", "sleep", "start_gaia_fix", "start_gaia_self_test", "text_to_speech", "transcribe_media", "undo_skill_changes",
         "unload_skill", "update_memory", "update_plan", "upscale_image", "wait_for_condition", "write_clipboard",
     };
     if (tool == "bookmark") {

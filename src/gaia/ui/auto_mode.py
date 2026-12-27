@@ -56,6 +56,7 @@ ALWAYS_ASKED_TOOLS = frozenset(
         "append_engineering_context",
         "approve_engineering_code",
         "start_gaia_fix",
+        "start_gaia_self_test",
         "open_engineering_app",
         "revoke_engineering_context",
         # Erases all memory and past conversations; nothing brings them back.

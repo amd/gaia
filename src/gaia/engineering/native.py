@@ -9,6 +9,7 @@ from gaia.engineering import coder
 from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.observations import Proposals
 from gaia.engineering.repairs import Repairs
+from gaia.engineering.self_test import SUITES, SelfTests
 from gaia.engineering.service import EngineeringService
 from gaia.native_service import run_service, serve_requests
 
@@ -21,6 +22,7 @@ class EngineeringHost:
         self.findings = Findings(self.service.root)
         self.repairs = Repairs(self.service)
         self.fixes = set()
+        self.tests = set()
         self.observed = set()
         self.pending = None
 
@@ -41,6 +43,17 @@ class EngineeringHost:
             shown["disclosure"] = (
                 "Share this snapshot with the coding app and its configured model provider."
             )
+        elif name == "start_gaia_self_test":
+            suite = args["suite"]
+            repair = args.get("repair", False)
+            if suite not in SUITES or type(repair) is not bool:
+                raise ValueError("Select quick, ui or all and an optional repair flag")
+            scope = "Fetch official GAIA source and run synthetic tests with your account permissions."
+            if suite in ("ui", "all"):
+                scope += " Install UI dependencies and Chromium, then capture six local fixture screenshots."
+            if repair:
+                scope += " Send a synthetic reproduction and public source to DeepSeek on Fireworks and run up to two fix attempts with tests."
+            shown = dict(suite=suite, repair=repair, scope=scope + " No push.")
         elif name == "start_gaia_fix":
             finding = Finding.feedback(
                 args["problem"], Finding.from_code(previous) if previous else None
@@ -94,8 +107,18 @@ class EngineeringHost:
             job = args.get("job_id")
             if job:
                 return self.service.status(job)
+            tests = [SelfTests(self.repairs).get(key) for key in sorted(self.tests)]
+            self.fixes.update(item["fix_id"] for item in tests if item.get("fix_id"))
             return {
                 "status": "ready",
+                "self_tests": [
+                    {
+                        k: item[k]
+                        for k in ("test_id", "suite", "status", "checks", "fix_id")
+                        if k in item
+                    }
+                    for item in tests
+                ],
                 "findings": [
                     Finding.from_code(code).summary() for code in sorted(self.observed)
                 ],
@@ -118,6 +141,10 @@ class EngineeringHost:
             )
         if name == "share_engineering_context":
             return self.service.share(args["backend"], args["summary"], args["context"])
+        if name == "start_gaia_self_test":
+            result = SelfTests(self.repairs).start(args["suite"], repair=args["repair"])
+            self.tests.add(result["test_id"])
+            return result
         if name == "start_gaia_fix":
             finding = Finding.from_code(args["finding"])
             self.findings.record([finding])
