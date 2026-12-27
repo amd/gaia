@@ -24,6 +24,10 @@ class Unsayable:
     def __str__(self):
         raise RuntimeError("no words for this")
 
+class ExitsOnFormat(Exception):
+    def __str__(self):
+        sys.exit("cannot describe")
+
 class Unsayable2(Exception):
     __str__ = Unsayable.__str__
 
@@ -52,6 +56,11 @@ answers = {
     "error_without_text": lambda: fail(AssertionError()),
     "error_unsayable": lambda: fail(Unsayable2()),
     "exits": lambda: sys.exit(3),
+    "unsayable_exit": lambda: sys.exit(Unsayable()),
+    "exit_on_format": lambda: fail(ExitsOnFormat()),
+    "exit_text": lambda: sys.exit("stop\\ud83d"),
+    "date_collision": lambda: {date(2026, 12, 1): 1, "2026-12-01": 2},
+    "int_collision": lambda: {1: "number", "1": "text"},
     "plain": lambda: {"text": "caf\\u00e9", "n": 1, "x": 0.1, "ok": True, "none": None},
 }
 run_service(lambda reader, writer: serve_requests(reader, writer, lambda method, _: answers[method]()))
@@ -78,6 +87,11 @@ ERRORS = {
     "error_without_text": "AssertionError",
     "error_unsayable": "Unsayable2",
     "exits": "exit code 3",
+    "unsayable_exit": "SystemExit",
+    "exit_on_format": "ExitsOnFormat",
+    "exit_text": "stop?",
+    "date_collision": "same JSON key",
+    "int_collision": "same JSON key",
 }
 
 
@@ -129,7 +143,10 @@ def test_every_kind_of_value_gets_a_readable_reply_from_one_helper():
 def test_a_line_that_is_no_request_is_answered_and_the_helper_goes_on():
     done = subprocess.run(
         [sys.executable, "-m", "gaia.mail_service"],
-        input=b'not json\n[]\n{"id": 7, "method": "nope", "params": {}}\n',
+        input=(
+            b'not json\n[]\n{"id": NaN, "method": "nope", "params": {}}\n'
+            b'{"id": 7, "method": "nope", "params": {}}\n'
+        ),
         capture_output=True,
         env={
             **os.environ,
@@ -138,8 +155,11 @@ def test_a_line_that_is_no_request_is_answered_and_the_helper_goes_on():
         timeout=120,
         check=False,
     )
-    replies = [json.loads(line) for line in done.stdout.splitlines()]
-    assert [r["id"] for r in replies] == [None, None, 7], done.stderr
+    assert done.returncode == 0, done.stderr
+    replies = [
+        json.loads(line, parse_constant=_refuse) for line in done.stdout.splitlines()
+    ]
+    assert [r["id"] for r in replies] == [None, None, None, 7], done.stderr
     assert all(r["error"]["message"] for r in replies)
 
 
