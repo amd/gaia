@@ -515,7 +515,11 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "file_read") return "Reading " + argOf(args, "path");
     if (tool == "file_write") return "Writing " + argOf(args, "path");
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
-    if (tool == "file_search") return "Searching files";
+    if (tool == "file_search") {
+        const auto largest = args.find("largest");
+        const bool sizes = largest != args.end() && largest->is_boolean() && largest->get<bool>();
+        return sizes ? "Adding up folder sizes" : "Searching files";
+    }
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
     if (tool == "sleep") return "Waiting";
     if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";

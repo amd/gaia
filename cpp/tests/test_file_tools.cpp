@@ -2582,6 +2582,23 @@ TEST_F(FileToolsTest, Largest_AnotherDriveIsNamedNotCounted) {
     EXPECT_EQ(scan({})["note"].get<std::string>().find("Folders on other drives"), std::string::npos);
 }
 
+TEST_F(FileToolsTest, Largest_DrivesPastTheNamedOnesAreCounted) {
+    for (int i = 0; i < 11; ++i) writeFile("mnt/disk" + std::to_string(i) + "/a.bin", "x");
+    const json found = gaia::diskUsage(fs::canonical(tempDir_), "*", FileIOTools::kDiskUsageTimeLimit, 5,
+                                       [](const fs::path& folder) { return folder.filename().u8string().rfind("disk", 0) == 0; });
+    EXPECT_NE(found["note"].get<std::string>().find(", and 3 more."), std::string::npos) << found.dump();
+}
+
+// Cameras write .MP4: leaving those out would be a wrong answer that looks complete.
+TEST_F(FileToolsTest, Largest_ANamePatternIgnoresCase) {
+    writeFile("dcim/GX010042.MP4", std::string(2 * 1024 * 1024, 'x'));
+    writeFile("small.mp4", "x");
+    writeFile("notes.txt", "x");
+    const json found = gaia::diskUsage(fs::canonical(tempDir_), "*.mp4", FileIOTools::kDiskUsageTimeLimit, 5);
+    EXPECT_EQ(found["files"], 2) << found.dump();
+    EXPECT_EQ(rowNames(found["largest_files"]), (std::vector<std::string>{"GX010042.MP4", "small.mp4"})) << found.dump();
+}
+
 #ifdef __linux__
 // A real one, which holds nothing on a disk.
 TEST_F(FileToolsTest, Largest_ProcIsNeitherCountedNorNamed) {

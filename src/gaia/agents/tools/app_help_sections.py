@@ -357,6 +357,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Work with your files › See what is filling your disk",
+        'GAIA adds up the largest folders and files in about 20 seconds, by name and size only.\n\n**Try:** *"What\'s using the most space on this PC?"* · See what is filling your disk',
+    ),
+    (
+        "agent_ui",
         "What you can do › Work with your files › Compare rows from several documents",
         "GAIA can collect structured rows in temporary tables, then group and total\nthem. Clearing or closing the conversation discards temporary tables.\n\nTo reuse the rows in another chat, ask GAIA to save the table for future\nchats. With memory enabled, GAIA asks before each change to a saved table.\nReading one doesn't ask. Clearing the chat leaves saved tables in place. To remove one, ask\nGAIA to delete the saved table by name.\n\n**Try** *“Collect the amounts from these invoices and total them by vendor.”*\n\nHow temporary and saved tables work",
     ),

@@ -728,6 +728,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Work with your files \342\200\272 See what is filling your disk",
+     "GAIA adds up the largest folders and files in about 20 seconds, by name and size only.\n"
+         "\n"
+         "**Try:** *\"What's using the most space on this PC\?\"* \302\267 See what is filling your disk",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Compare rows from several documents",
      "GAIA can collect structured rows in temporary tables, then group and total\n"
          "them. Clearing or closing the conversation discards temporary tables.\n"

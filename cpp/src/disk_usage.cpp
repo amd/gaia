@@ -271,7 +271,7 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
                     if (holdsFiles(named / name)) mounted.push_back(named / name);
                 } else if (kind == Kind::Folder) {
                     inside.push_back(name);
-                } else if (pattern == "*" || globMatch(pattern, shown(name), {})) {
+                } else if (pattern == "*" || globMatch(pattern, shown(name), {/*pathMode=*/false, /*caseInsensitive=*/true})) {
                     ++count;
                     if (id != 0) {
                         const std::lock_guard<std::mutex> own(idLock);
@@ -362,7 +362,9 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
         for (const auto& drive : drives) {
             if (names.size() < kNamed) names.insert(shown(drive));
         }
-        note += " Folders on other drives, to scan by themselves: " + joined(names) + ".";
+        const size_t unnamed = drives.size() - names.size();
+        note += " Folders on other drives, to scan by themselves: " + joined(names) +
+                (unnamed > 0 ? ", and " + std::to_string(unnamed) + " more." : ".");
     }
     if (refused > 0) note += " " + std::to_string(refused) + " folder(s) could not be opened: " + joined(refusedNames) + ".";
     result["note"] = note;
