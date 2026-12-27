@@ -4,6 +4,7 @@
 #pragma once
 
 #include <gaia/mcp_client.h>
+#include <iostream>
 #include <memory>
 #include <mutex>
 
@@ -36,7 +37,9 @@ public:
         } catch (const MCPCancelledError&) {
             throw;
         } catch (const std::exception& e) {
-            throw ServiceUnansweredError(e.what());
+            std::cerr << "[gaiacpp] GAIA's helper program gave no answer: " << e.what() << std::endl;
+            throw ServiceUnansweredError("GAIA's helper program stopped or gave no answer, so this step has no result. "
+                                         "If it happens again, restart GAIA.");
         }
         if (reply.contains("error")) throw std::runtime_error(reply.at("error").at("message").get<std::string>());
         return reply.at("result");

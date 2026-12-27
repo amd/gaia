@@ -6,9 +6,11 @@
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/engineering_tools.h"
 #include "../agents/gaiacpp/mail_tools.h"
+#include "../agents/gaiacpp/python_service.h"
 #include "support/env.h"
 
 #include <filesystem>
+#include <random>
 
 namespace gaia {
 
@@ -26,6 +28,37 @@ TEST(MailTools, ReadingRunsOnTheConnectorsGrant) {
     for (const auto& [name, info] : tools.allTools()) EXPECT_EQ(info.policy, ToolPolicy::ALLOW) << name;
     EXPECT_FALSE(isMailRead("send_now"));
     EXPECT_FALSE(isMailRead("send_draft"));
+}
+
+TEST(PythonServiceTest, AHelperThatDiesIsReportedInPlainWordsAndRestarted) {
+    namespace fs = std::filesystem;
+    // The stand-in helper writes a log named after its first argument, "-I", into the working folder.
+    struct WorkIn {
+        fs::path back = fs::current_path(), dir;
+        explicit WorkIn(const fs::path& to) : dir(to) {
+            fs::create_directories(dir);
+            fs::current_path(dir);
+        }
+        ~WorkIn() {
+            fs::current_path(back);
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } folder(fs::temp_directory_path() / ("helper-dies-" + std::to_string(std::random_device{}())));
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused");
+    const auto call = [&](const json& step) {
+        return host.request("tools/call", {{"arguments", {{"script", json::array({step})}}}});
+    };
+    try {
+        call({{"exit", 3}});
+        FAIL() << "a helper that exited gave an answer";
+    } catch (const ServiceUnansweredError& e) {
+        const std::string said = e.what();
+        EXPECT_NE(said.find("GAIA's helper program stopped"), std::string::npos) << said;
+        EXPECT_EQ(said.find("MCP"), std::string::npos) << said;
+    }
+    EXPECT_EQ(call({{"reply", {{"ok", true}}}}), json({{"ok", true}})) << "the next call starts the helper again";
+    host.clear();
 }
 
 TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
