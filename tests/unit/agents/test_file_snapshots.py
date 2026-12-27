@@ -424,6 +424,16 @@ class TestListingAndReview:
         assert listed <= shown
         assert not shown & {"index_document", "delegate_task", "call_tool"}
 
+    def test_saved_speech_stays_visible_in_old_turns_without_arguments(self, root):
+        # Older native manifests stored only the tool name, even for a saved copy.
+        with _record(root):
+            fs.note_untracked("text_to_speech", "")
+        (turn,) = fs.list_turns(SID, root=root)
+        changes = fs.session_changes(SID, root=root)
+        for view in (turn, changes):
+            assert view["incomplete"] is True
+            assert [entry["kind"] for entry in view["untracked"]] == ["text_to_speech"]
+
     def test_an_omitted_step_does_not_block_undo_of_a_later_edit(self, root, work):
         with _record(root):
             fs.note_untracked("index_document", "Read a report")

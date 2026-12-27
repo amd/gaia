@@ -10856,8 +10856,10 @@ bool GaiaAgent::changesOutsideUndo(const std::string& tool, const json& args) {
     // Nothing of the person's was changed. What GAIA itself keeps (memory, automations, skills, tables) does count.
     static const std::set<std::string> changesNothing = {
         "clear_code_index", "delegate_task", "notify_desktop", "open_engineering_app", "open_url", "request_user_input",
-        "reset_shell_session", "set_loop_state", "sleep", "text_to_speech", "unload_skill", "update_plan"};
+        "reset_shell_session", "set_loop_state", "sleep", "unload_skill", "update_plan"};
     if (tracked.count(tool) || changesNothing.count(tool)) return false;
+    // Playback stays in GAIA. A copy saved to the user's folder survives Undo.
+    if (tool == "text_to_speech") return !detail::trim(strArg(args, "output_path")).empty();
     // Not by name: analyze_transcript saves a report.
     return !readsOnly(tool, args) || tool == "browser_batch";  // a batch can click and type
 }

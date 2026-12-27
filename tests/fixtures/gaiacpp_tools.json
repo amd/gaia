@@ -313,6 +313,7 @@
     "share_engineering_context",
     "sign_in_cli",
     "start_gaia_fix",
+    "text_to_speech",
     "transcribe_media",
     "undo_skill_changes",
     "update_memory",

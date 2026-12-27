@@ -606,8 +606,7 @@ _CHANGED_NOTHING = frozenset("""
     clear_code_index delegate_task engineering_status env_inspect
     gaia_fix_status index_codebase index_document notify_desktop
     open_engineering_app open_url request_user_input reset_shell_session
-    set_loop_state skill_status sleep summarize_document text_to_speech
-    transcribe_audio unload_skill
+    set_loop_state skill_status sleep summarize_document transcribe_audio unload_skill
     """.split())
 
 

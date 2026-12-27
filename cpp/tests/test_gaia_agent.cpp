@@ -11554,12 +11554,17 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     for (const auto& name : gated) EXPECT_TRUE(tools.count(name)) << name;
     const auto outsideUndo = listed["outside_undo"].get<std::set<std::string>>();
     for (const auto& name : tools) {
-        const json args = name == "bookmark" ? json{{"action", "remove"}} : json::object();
+        json args = json::object();
+        if (name == "bookmark") args["action"] = "remove";
+        if (name == "text_to_speech") args["output_path"] = "note.wav";
         EXPECT_EQ(GaiaAgent::changesOutsideUndo(name, args), outsideUndo.count(name) == 1)
             << name << ": if undo can't put back what it changes, list it under \"outside_undo\" in "
             << "tests/fixtures/gaiacpp_tools.json; if it changes nothing, say so in changesOutsideUndo";
     }
     EXPECT_FALSE(GaiaAgent::changesOutsideUndo("bookmark", {{"action", "list"}}));
+    EXPECT_FALSE(GaiaAgent::changesOutsideUndo("text_to_speech", {{"text", "Read me"}}));
+    EXPECT_FALSE(GaiaAgent::changesOutsideUndo("text_to_speech", {{"output_path", "  "}}));
+    EXPECT_TRUE(GaiaAgent::changesOutsideUndo("text_to_speech", {{"output_path", "Documents/note.mp3"}}));
     for (const auto& name : tools) {
         ASSERT_TRUE(toolAccess(name)) << name << " is neither a read nor a change: say which in cpp/src/tool_access.cpp";
         EXPECT_EQ(readsOnly(name), reads.count(name) == 1)
