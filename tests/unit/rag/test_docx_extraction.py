@@ -572,9 +572,11 @@ class TestDocxRichContent:
         alt = parse_xml(
             f"<w:r {ns}><mc:AlternateContent>"
             f'<mc:Choice Requires="wps">'
-            f"<w:p><w:r><w:t>TEXTBOX_CONTENT</w:t></w:r></w:p></mc:Choice>"
+            f"<w:txbxContent><w:p><w:r><w:t>TEXTBOX_CONTENT</w:t></w:r></w:p>"
+            f"</w:txbxContent></mc:Choice>"
             f"<mc:Fallback>"
-            f"<w:p><w:r><w:t>TEXTBOX_CONTENT</w:t></w:r></w:p></mc:Fallback>"
+            f"<w:txbxContent><w:p><w:r><w:t>TEXTBOX_CONTENT</w:t></w:r></w:p>"
+            f"</w:txbxContent></mc:Fallback>"
             f"</mc:AlternateContent></w:r>"
         )
         para._p.append(alt)
@@ -585,6 +587,83 @@ class TestDocxRichContent:
 
         assert text.count("TEXTBOX_CONTENT") == 1
         assert "Body before." in text
+
+    def test_text_box_is_apart_from_the_text_around_it(self, rag, tmp_path):
+        """The paragraphs and tables of a text box were joined to each other and
+        to the paragraph that holds the box: ``policy30 days``."""
+
+        def p(text):
+            return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        doc = Document()
+        para = doc.add_paragraph("Orders ship ")
+        para._p.append(
+            parse_xml(
+                f"<w:r {nsdecls('w')}><w:drawing><w:txbxContent>"
+                f"{p('Refund policy')}{p('30 days')}"
+                f"<w:tbl><w:tr><w:tc>{p('Fee')}</w:tc><w:tc>{p('5%')}</w:tc></w:tr></w:tbl>"
+                "</w:txbxContent></w:drawing></w:r>"
+            )
+        )
+        para.add_run("on Monday.")
+        doc.add_paragraph("Next paragraph.")
+        docx_path = tmp_path / "text-box.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text.splitlines() == [
+            "Orders ship on Monday.",
+            "Refund policy",
+            "30 days",
+            "Fee | 5%",
+            "Next paragraph.",
+        ]
+
+    def test_text_in_custom_xml_is_read(self, rag, tmp_path):
+        """Custom XML markup can wrap blocks, table rows and cells."""
+
+        def p(text):
+            return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        def wrap(inner):
+            return f'<w:customXml w:element="x">{inner}</w:customXml>'
+
+        cell = f"<w:tc>{p('Fee')}</w:tc>"
+        row = f"<w:tr>{wrap(cell)}<w:tc>{p('5%')}</w:tc></w:tr>"
+        doc = Document()
+        para = doc.add_paragraph("Anchor")
+        para._p.append(
+            parse_xml(
+                f"<w:r {nsdecls('w')}><w:drawing><w:txbxContent>"
+                f"{wrap(p('In the box'))}</w:txbxContent></w:drawing></w:r>"
+            )
+        )
+        para._p.addnext(
+            parse_xml(
+                f'<w:customXml {nsdecls("w")} w:element="x">'
+                f"{p('In the body')}<w:tbl>{wrap(row)}</w:tbl></w:customXml>"
+            )
+        )
+        docx_path = tmp_path / "custom-xml.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text.splitlines() == ["Anchor", "In the box", "In the body", "Fee | 5%"]
+
+    def test_line_break_in_a_table_cell_stays_in_its_row(self, rag, tmp_path):
+        """A line break (Shift+Enter) in a cell ended the row."""
+        doc = Document()
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "Pro"
+        table.cell(0, 1).text = "SSO\nAudit log"
+        docx_path = tmp_path / "cell-break.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text == "Pro | SSO Audit log"
 
     @pytest.mark.parametrize(
         "element, expected",

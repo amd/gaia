@@ -269,6 +269,35 @@ def test_a_cpp_change_triggers_both_workflows():
         assert "cpp/**" in _triggers(workflow)["pull_request"]["paths"], workflow
 
 
+def test_gaiacpps_app_help_is_held_to_the_python_answers_on_every_os():
+    """The C++ test skips without the answers, so CI must write them and pass them on."""
+    from util.build_app_help import GUIDES
+    from util.check_ci_path_coverage import PathFilter
+
+    job = _job("build_cpp.yml", "build-and-test")
+    build_cases = _running(job, "python util/build_app_help.py --cases ")
+    run_tests = _running(job, "ctest --test-dir cpp/build ")
+    assert build_cases < run_tests
+    writer, test = job["steps"][build_cases], job["steps"][run_tests]
+    assert "if" not in writer and "if" not in test
+    _loud(job, writer)
+    _loud(job, test)
+    written = writer["run"].split("--cases ")[1].split()[0]
+    assert test["env"]["GAIA_APP_HELP_CASES"] == ("${{ github.workspace }}/" + written)
+    for event in ("push", "pull_request"):
+        paths = _triggers("build_cpp.yml")[event]["paths"]
+        trigger = PathFilter("paths", tuple(paths))
+        for guide, _ in GUIDES:
+            assert trigger.fires_on(guide), (event, guide)
+        assert {
+            "src/gaia/agents/tools/__init__.py",
+            "src/gaia/agents/tools/app_help*.py",
+            "src/gaia/agents/tools/connect_card.py",
+            "src/gaia/agents/base/surfaces.py",
+            "util/build_app_help.py",
+        } <= set(paths), event
+
+
 # ── the harness contract suite ──
 
 

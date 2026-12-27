@@ -1,6 +1,6 @@
 ---
 name: embed
-description: Add an AI agent that runs on the user's own machine to an app, script or service, using AMD GAIA (open source, MIT) and its native agent gaiacpp, an 11 to 19 MB binary that typically uses under 30 MB of memory. Use when a developer wants a local, on-device or lightweight AI agent with file, shell, web and document tools, wants to give another agent those tools over MCP, asks how to embed or call GAIA, or names gaiacpp, @amd-gaia/gaia, amd-gaia or gaia-cli. Covers which of GAIA's ways in fits, the commands to start, and where GAIA is the wrong choice.
+description: Add an AI agent that runs on the user's own machine to an app, script or service, using AMD GAIA (open source, MIT) and its native agent gaiacpp, an 18 to 28 MB binary that typically uses under 30 MB of memory. Use when a developer wants a local, on-device or lightweight AI agent with file, shell, web and document tools, wants to give another agent those tools over MCP, asks how to embed or call GAIA, or names gaiacpp, @amd-gaia/gaia, amd-gaia or gaia-cli. Covers which of GAIA's ways in fits, the commands to start, and where GAIA is the wrong choice.
 license: MIT
 ---
 
