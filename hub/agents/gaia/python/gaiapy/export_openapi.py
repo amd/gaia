@@ -33,7 +33,51 @@ OPENAPI_DESCRIPTION = (
 )
 
 
+_MAX_REVISION = (1 << 63) - 1
+
+
+class _DocumentReference(models._Strict):
+    document_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[^\x00]+$",
+        description="Library identifier of up to 128 UTF-8 bytes.",
+    )
+    revision: int = Field(strict=True, gt=0, le=_MAX_REVISION)
+
+    @field_validator("document_id")
+    @classmethod
+    def _document_id_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 128:
+            raise ValueError("document_id exceeds 128 UTF-8 bytes")
+        return value
+
+
+class DocumentRevision(_DocumentReference):
+    """A condition on an existing attachment, with no upload lease."""
+
+    path: str = Field(min_length=1, pattern=r"^[^\x00]+$")
+
+
 class QueryRequest(models.QueryRequest):
+    model_config = {
+        "json_schema_extra": {
+            "dependentRequired": {
+                "document_revisions": ["documents", "surface", "session_id"]
+            }
+        }
+    }
+    document_revisions: (
+        Annotated[List[DocumentRevision], Field(min_length=1, max_length=16)]
+        | SkipJsonSchema[None]
+    ) = Field(
+        default_factory=lambda: None,
+        description=(
+            "Require document_revisions_v1. For an interactive, non-private agent_ui "
+            "chat, list the exact managed paths from documents. Paths, IDs and "
+            "revisions must each be distinct. Omit for ordinary requests."
+        ),
+    )
     model: Optional[str] = Field(
         default=None, description="Model ID on the configured server for this turn."
     )
@@ -81,7 +125,29 @@ class QueryRequest(models.QueryRequest):
             raise ValueError("send vision_model or vision_unavailable, not both")
         if self.allowed_tools and self.session_id:
             raise ValueError("allowed_tools applies only to one-shot requests")
+        if "document_revisions" in self.model_fields_set:
+            entries = self.document_revisions
+            if (
+                not entries
+                or not self.session_id
+                or self.surface != "agent_ui"
+                or self.memory == "private"
+                or self.can_answer_questions is False
+            ):
+                raise ValueError("document_revisions requires a regular desktop chat")
+            if not {entry.path for entry in entries}.issubset(self.documents or []):
+                raise ValueError("Every document revision must name an attachment")
+            for field in ("path", "document_id", "revision"):
+                if len({getattr(entry, field) for entry in entries}) != len(entries):
+                    raise ValueError(f"Duplicate document {field}")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_revisions(self, handler):
+        result = handler(self)
+        if self.document_revisions is None:
+            result.pop("document_revisions", None)
+        return result
 
 
 class QueryRespondRequest(models._Strict):
@@ -106,6 +172,10 @@ class Capabilities(models._Strict):
             "dependentRequired": {
                 "document_preparation_v1": ["document_preparation_host"],
                 "document_preparation_host": ["document_preparation_v1"],
+                "document_revisions_v1": [
+                    "document_preparation_v1",
+                    "document_preparation_host",
+                ],
             }
         },
     }
@@ -123,6 +193,10 @@ class Capabilities(models._Strict):
         default_factory=lambda: None,
         description="This sidecar can prepare a desktop library upload for attached chats.",
     )
+    document_revisions_v1: Literal[True] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description="Queries can require exact library revisions before reading attachments.",
+    )
     document_preparation_host: (
         Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | SkipJsonSchema[None]
     ) = Field(
@@ -133,7 +207,16 @@ class Capabilities(models._Strict):
     @model_validator(mode="before")
     @classmethod
     def _check_preparation_host(cls, data):
-        # Older hosts omit both keys. Never coerce 1 to a capability flag.
+        # Older hosts can prepare documents without checking revisions on a query.
+        if isinstance(data, dict) and "document_revisions_v1" in data:
+            if (
+                data["document_revisions_v1"] is not True
+                or data.get("document_preparation_v1") is not True
+            ):
+                raise ValueError(
+                    "Document revisions require preparation and its host marker"
+                )
+        # Never coerce 1 to a capability flag.
         if (
             isinstance(data, dict)
             and (
@@ -154,6 +237,8 @@ class Capabilities(models._Strict):
         # An older or restricted sidecar omits these keys entirely. Other
         # controls such as workspace_commands_ask can legitimately be null.
         result = handler(self)
+        if self.document_revisions_v1 is None:
+            result.pop("document_revisions_v1", None)
         if self.document_preparation_v1 is None:
             result.pop("document_preparation_v1", None)
             result.pop("document_preparation_host", None)
@@ -223,19 +308,9 @@ class MemoryChange(models._Strict):
     status: Literal["created", "updated", "deleted"]
 
 
-_MAX_REVISION = (1 << 63) - 1
-
-
-class DocumentUpload(models._Strict):
+class DocumentUpload(_DocumentReference):
     """A desktop upload handle. The full JSON request is limited to 1024 bytes."""
 
-    document_id: str = Field(
-        min_length=1,
-        max_length=128,
-        pattern=r"^[^\x00]+$",
-        description="Library identifier of up to 128 UTF-8 bytes.",
-    )
-    revision: int = Field(strict=True, gt=0, le=_MAX_REVISION)
     lease: str = Field(
         pattern=r"^[0-9a-f]{64}$",
         description="Opaque lease held by the desktop backend. Never send it to a model.",
@@ -541,7 +616,12 @@ def build_spec() -> Dict[str, Any]:
     # FastAPI casts numeric bounds to float. Rounding INT64_MAX up would
     # tell clients that the first invalid revision can be submitted.
     schemas = spec["components"]["schemas"]
-    for name in ("DocumentUpload", "DocumentProgress"):
+    # FastAPI represents dependentRequired entries as sets. Keep their order
+    # stable across hash seeds so a fresh process produces the same artifact.
+    for schema in schemas.values():
+        for dependencies in schema.get("dependentRequired", {}).values():
+            dependencies.sort()
+    for name in ("DocumentUpload", "DocumentProgress", "DocumentRevision"):
         schemas[name]["properties"]["revision"]["maximum"] = _MAX_REVISION
     return spec
 

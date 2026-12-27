@@ -39,6 +39,7 @@ class Library:
             state="running",
         )
         self.capability = True
+        self.revisions = True
         self.enabled = True
         self.attached = True
         self.posts = []
@@ -56,6 +57,7 @@ class Library:
             "agent": "gaia",
             "capabilities": {
                 "document_preparation_v1": self.capability,
+                "document_revisions_v1": self.revisions,
                 "document_preparation_host": self.instance,
             },
         }
@@ -328,6 +330,8 @@ async def test_desktop_lifetime_through_authenticated_loopback_relay(
         "down",
         "unattached",
         "no-capability",
+        "no-revisions",
+        "malformed-revisions",
         "wrong-type",
         "missing-host",
         "remote",
@@ -351,6 +355,10 @@ async def test_no_selection_no_snapshot_or_background_call(
         lib.running["state"] = "stopped"
     elif case == "unattached":
         lib.attached = False
+    elif case == "no-revisions":
+        lib.revisions = False
+    elif case == "malformed-revisions":
+        lib.revisions = 1
     elif case == "no-capability":
         lib.capability = False
     elif case == "wrong-type":

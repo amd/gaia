@@ -1232,7 +1232,7 @@ def relay_query(
     reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
-    before_query: Optional[Callable[[], bool]] = None,
+    document_revisions: Optional[Callable[[], list[dict] | None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -1278,6 +1278,8 @@ def relay_query(
 
     *documents* — absolute paths of the chat's attached files, for a sidecar
     the caller has established takes them (``profiles.documents_supported``).
+    *document_revisions* — final check for a question that waited on an upload.
+    The caller returns the managed selection or None if it can no longer be sent.
 
     *answers_confirmations* — the caller has established that this sidecar
     takes ``tool_decision`` answers (``profiles.confirmations_supported``), so
@@ -1450,12 +1452,13 @@ def relay_query(
     try:
         # A mode sync can block. Recheck the document selection and Stop after it,
         # immediately before sending the turn.
-        if before_query is not None and (
-            handler.cancelled.is_set()
-            or not before_query()
-            or handler.cancelled.is_set()
-        ):
-            return
+        if document_revisions is not None:
+            if handler.cancelled.is_set():
+                return
+            revisions = document_revisions()
+            if not revisions or handler.cancelled.is_set():
+                return
+            body["document_revisions"] = revisions
         events = proxy.query_stream(
             body, read_timeout=read_timeout, on_response=_register_response
         )

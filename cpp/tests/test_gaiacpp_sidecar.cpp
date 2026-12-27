@@ -13,6 +13,7 @@
 #include <gaia/memory_store.h>
 #include <httplib.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -7301,6 +7302,7 @@ TEST_F(GaiacppSidecar, ARemoteModelServerDoesNotOfferLocalPreparation) {
         ASSERT_TRUE(reply && reply->status == 200);
         const auto caps = json::parse(reply->body).at("capabilities");
         EXPECT_FALSE(caps.contains("document_preparation_v1"));
+        EXPECT_FALSE(caps.contains("document_revisions_v1"));
         EXPECT_FALSE(caps.contains("document_preparation_host"));
     }
 }
@@ -7312,6 +7314,7 @@ TEST_F(GaiacppSidecar, PreparationAdvertisementFollowsLocalServerStateWithoutSta
         ASSERT_TRUE(reply && reply->status == 200);
         const auto caps = json::parse(reply->body).at("capabilities");
         EXPECT_EQ(caps.contains("document_preparation_v1"), eligible);
+        EXPECT_EQ(caps.contains("document_revisions_v1"), eligible);
         EXPECT_EQ(caps.contains("document_preparation_host"), eligible);
     };
     check(false);
@@ -7369,10 +7372,12 @@ protected:
         const auto capabilities = json::parse(reply->body).at("capabilities");
         if (std::find(args.begin(), args.end(), "--no-documents") != args.end()) {
             EXPECT_FALSE(capabilities.contains("document_preparation_v1"));
+            EXPECT_FALSE(capabilities.contains("document_revisions_v1"));
             EXPECT_FALSE(capabilities.contains("document_preparation_host"));
             return;
         }
         ASSERT_TRUE(capabilities.at("document_preparation_v1").get<bool>());
+        ASSERT_TRUE(capabilities.at("document_revisions_v1").get<bool>());
         const auto host = capabilities.at("document_preparation_host").get<std::string>();
         ASSERT_EQ(host.size(), 32u);
         lease.replace(0, host.size(), host);
@@ -7406,6 +7411,39 @@ protected:
     json turn(const std::string& id, const std::string& session = "first") {
         return queryBody(id, "Hello.", {{"session_id", session}, {"surface", "agent_ui"},
                                          {"documents", json::array({file.u8string()})}});
+    }
+
+    json checkedTurn(const std::string& id) {
+        auto body = turn(id);
+        const json expected = {{"path", file.u8string()}, {"document_id", "document"}, {"revision", 17}};
+        body["document_revisions"] = json::array({expected});
+        return body;
+    }
+
+    void expectInvalidRevisions(const json& body) {
+        auto rejected = send("POST", "/v1/gaia/query", bearer(), body.dump());
+        ASSERT_TRUE(rejected);
+        EXPECT_EQ(rejected->status, 422) << rejected->body;
+        EXPECT_NE(rejected->body.find("document_revisions"), std::string::npos);
+        EXPECT_EQ(rejected->body.find(file.u8string()), std::string::npos);
+        EXPECT_EQ(rejected->body.find(lease), std::string::npos);
+    }
+
+    void expectUnverified(const json& body) {
+        const auto probes = mock().modelsRequestCount();
+        const auto calls = mock().requestCount();
+        const auto embeddings = mock().embeddingRequests().size();
+        Turn blocked(port_, body);
+        ASSERT_TRUE(blocked.waitDone()) << blocked.describe();
+        ASSERT_EQ(blocked.status(), 200) << blocked.describe();
+        const auto events = blocked.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << blocked.describe();
+        EXPECT_TRUE(events.back().value("failed", false)) << blocked.describe();
+        EXPECT_NE(events.back().value("answer", "").find("reindex"), std::string::npos) << blocked.describe();
+        EXPECT_EQ(countOf(events, "tool_call"), 0);
+        EXPECT_EQ(mock().modelsRequestCount(), probes);
+        EXPECT_EQ(mock().requestCount(), calls);
+        EXPECT_EQ(mock().embeddingRequests().size(), embeddings);
     }
 
     Hold& blockEmbedding() {
@@ -7478,6 +7516,7 @@ TEST_F(GaiacppPreparedDocument, OnlyTheAuthenticatedExactGrantCanStartWorkAndACa
 TEST_F(GaiacppPreparedDocument, DisabledDocumentsRefusePreparationBeforeInspectingTheServer) {
     ASSERT_NO_FATAL_FAILURE(launch({}, {"--no-documents"}));
     post("prepare", 403);
+    expectInvalidRevisions(checkedTurn("disabled"));
     EXPECT_EQ(mock().modelsRequestCount(), 0);
     EXPECT_TRUE(mock().embeddingRequests().empty());
 }
@@ -7491,6 +7530,153 @@ TEST_F(GaiacppPreparedDocument, AClosedCopyFromAnotherHostIsExpiredBeforeAnyMode
     EXPECT_TRUE(status.at("source_closed"));
     EXPECT_EQ(mock().modelsRequestCount(), 0);
     EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
+TEST_F(GaiacppPreparedDocument, OnlyAnExplicitDesktopChatCanRequireLibraryRevisions) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    const auto base = checkedTurn("invalid-chat");
+    for (const auto* field : {"documents", "session_id", "surface"}) {
+        auto body = base;
+        body.erase(field);
+        expectInvalidRevisions(body);
+    }
+    for (const auto& change : {json{{"memory", "private"}}, json{{"surface", "tui"}},
+                               json{{"can_answer_questions", false}}}) {
+        auto body = base;
+        body.update(change);
+        expectInvalidRevisions(body);
+    }
+    EXPECT_EQ(mock().modelsRequestCount(), 0);
+    EXPECT_EQ(mock().requestCount(), 0);
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
+TEST_F(GaiacppPreparedDocument, RevisionConditionsCannotAddPathsOrNameAmbiguousUploads) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    auto body = checkedTurn("invalid-list");
+    const auto first = body.at("document_revisions").at(0);
+    for (const auto& invalid : {json(nullptr), json::array(), first, json::array({first, first})}) {
+        body["document_revisions"] = invalid;
+        expectInvalidRevisions(body);
+    }
+    for (const auto& change : {json{{"path", (work_ / "note.txt").u8string()}}, json{{"lease", lease}},
+                               json{{"document_id", ""}}, json{{"document_id", std::string(129, 'a')}},
+                               json{{"revision", true}}, json{{"revision", 17.5}}, json{{"revision", 0}},
+                               json{{"revision", -1}}, json{{"revision", uint64_t{1} << 63}}}) {
+        auto item = first;
+        item.update(change);
+        body["document_revisions"] = json::array({item});
+        expectInvalidRevisions(body);
+    }
+    const auto other = (work_ / "note.txt").u8string();
+    body["documents"].push_back(other);
+    for (const auto& change : {json{{"document_id", "second"}}, json{{"revision", 18}}}) {
+        auto item = first;
+        item["path"] = other;
+        item.update(change);
+        body["document_revisions"] = json::array({first, item});
+        expectInvalidRevisions(body);
+    }
+    body["document_revisions"] = json::array({first});
+    for (int i = 1; i <= 16; ++i) {
+        const auto name = std::to_string(i);
+        const auto path = (work_ / (name + ".txt")).u8string();
+        body["documents"].push_back(path);
+        body["document_revisions"].push_back({{"path", path}, {"document_id", name}, {"revision", i}});
+        // Sixteen is a valid list, but these synthetic records have no grants.
+        if (i == 15) expectUnverified(body);
+    }
+    body["run_id"] = "too-many-revisions";
+    expectInvalidRevisions(body);
+    EXPECT_EQ(mock().modelsRequestCount(), 0);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppPreparedDocument, APrecancelledRevisionCheckCannotLeaveAnUnverifiedPathForTheNextTurn) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    auto early = send("POST", "/v1/gaia/query/early-stop/cancel", bearer());
+    ASSERT_TRUE(early);
+    ASSERT_EQ(early->status, 200) << early->body;
+    Turn stopped(port_, checkedTurn("early-stop"));
+    ASSERT_TRUE(stopped.waitDone()) << stopped.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(stopped.events(), "final")) << stopped.describe();
+    EXPECT_EQ(stopped.events().back().value("answer", ""), "");
+    db->execute("DELETE FROM chats WHERE session_id = 'first'");
+    auto inherited = turn("after-stop");
+    inherited.erase("documents");
+    expectUnverified(inherited);
+    EXPECT_EQ(mock().requestCount(), 0);
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
+TEST_F(GaiacppPreparedDocument, AChangedOrWithdrawnUploadCannotFallThroughToTheFileReader) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    db->execute("UPDATE copies SET revision = 18");
+    expectUnverified(checkedTurn("reindexed"));
+    db->execute("UPDATE copies SET revision = 17, document_id = 'replacement'");
+    expectUnverified(checkedTurn("replaced"));
+    db->execute("UPDATE copies SET document_id = 'document'; DELETE FROM chats WHERE session_id = 'first'");
+    expectUnverified(checkedTurn("detached"));
+    auto inherited = turn("implicit-after-refusal");
+    inherited.erase("documents");
+    expectUnverified(inherited);
+    db->execute("INSERT INTO chats VALUES ('first'); UPDATE copies SET expires_at = 0");
+    expectUnverified(checkedTurn("expired"));
+
+    // A fresh explicit selection can clear the rejected list.
+    auto cleared = turn("clear-refusal");
+    cleared["documents"] = json::array();
+    mock().pushResponse(answerReply("Cleared."));
+    Turn clear(port_, cleared);
+    ASSERT_TRUE(clear.waitDone()) << clear.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(clear.events(), "final")) << clear.describe();
+    EXPECT_EQ(clear.events().back().value("answer", ""), "Cleared.") << clear.describe();
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
+TEST_F(GaiacppPreparedDocument, TwoManagedFilesAndAnOrdinaryAttachmentKeepTheirOwnReaders) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    const auto other = work_ / "other.TXT";
+    const auto staged = copy.parent_path() / (std::string(32, 'd') + ".TXT");
+    const auto otherLease = lease.substr(0, 32) + std::string(32, 'b');
+    testsupport::addLibraryUpload(*db, other, staged, {"other", 18, otherLease}, "evening");
+    post("prepare", 0);
+    ASSERT_TRUE(ready());
+    auto body = checkedTurn("mixed");
+    body["documents"] = json::array({other.u8string(), (work_ / "note.txt").u8string(), file.u8string()});
+    auto unexpected = body;
+    unexpected["run_id"] = "unexpected-managed-companion";
+    expectUnverified(unexpected);
+    body["document_revisions"].push_back({{"path", other.u8string()}, {"document_id", "other"}, {"revision", 18}});
+    auto stale = body;
+    stale["run_id"] = "stale-companion";
+    stale["document_revisions"][1]["revision"] = 19;
+    expectUnverified(stale);
+    mock().pushResponse(answerReply("All three."));
+    Turn mixed(port_, body);
+    ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(mixed.events(), "final")) << mixed.describe();
+    ASSERT_EQ(mixed.events().back().value("answer", ""), "All three.") << mixed.describe();
+    // An older caller can still send the same attachments without the condition.
+    body.erase("document_revisions");
+    body["run_id"] = "mixed-legacy";
+    mock().pushResponse(answerReply("Same attachments."));
+    Turn legacy(port_, body);
+    ASSERT_TRUE(legacy.waitDone()) << legacy.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(legacy.events(), "final")) << legacy.describe();
+    EXPECT_EQ(legacy.events().back().value("answer", ""), "Same attachments.") << legacy.describe();
+    const auto requests = mock().embeddingRequests();
+    ASSERT_EQ(requests.size(), 3u);
+    for (const auto* excerpt : {"morning", "evening", "hello from the work folder"}) {
+        EXPECT_EQ(std::count_if(requests.begin(), requests.end(), [&](const auto& request) {
+            return request.find(excerpt) != std::string::npos;
+        }), 1) << excerpt;
+    }
+    for (const auto& message : modelRequests()) {
+        EXPECT_EQ(message.dump().find("document_revisions"), std::string::npos);
+        EXPECT_EQ(message.dump().find(otherLease), std::string::npos);
+        EXPECT_EQ(message.dump().find(staged.filename().u8string()), std::string::npos);
+    }
 }
 
 TEST_F(GaiacppPreparedDocument, UnrelatedExplicitAttachmentKeepsTheDirectReader) {

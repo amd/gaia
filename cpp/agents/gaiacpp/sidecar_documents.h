@@ -3,7 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <limits>
 #include <map>
+#include <optional>
 #include <set>
 
 #include "document_owner.h"
@@ -16,6 +19,11 @@ using Owner = detail::DocumentOwner;
 using State = detail::DocumentCoordinator::State;
 namespace library = detail::library_document;
 using Selection = std::map<std::string, library::Row>;
+struct Expected {
+    std::string documentId;
+    int64_t revision;
+};
+using Expectations = std::map<std::string, Expected>;
 inline constexpr auto retry = " In Documents, reindex the file or remove it from this chat, then send your question again.";
 
 inline std::string retryLibrary() { return std::string("Cannot verify this library document.") + retry; }
@@ -54,6 +62,41 @@ inline std::optional<Owner::Reference> request(const std::string& body) {
                          data["lease"].get<std::string>()};
     if (!ref.valid()) return {};
     return ref;
+}
+
+// The desktop waited for these exact library uploads. The list is a condition
+// on documents, never a source of additional paths or a substitute for a grant.
+inline std::optional<Expectations> expectations(const json& list, const std::vector<std::string>& documents) {
+    if (!list.is_array() || list.empty() || list.size() > detail::DocumentCoordinator::Limits{}.jobs) return {};
+    Expectations result;
+    std::set<std::string> ids;
+    std::set<int64_t> revisions;  // Primary key of native_document_copies, across all documents.
+    for (const auto& item : list) {
+        if (!item.is_object() || item.size() != 3 || !item.contains("path") || !item["path"].is_string() ||
+            !item.contains("document_id") || !item["document_id"].is_string() ||
+            !item.contains("revision") || !item["revision"].is_number_integer()) return {};
+        const auto& path = item["path"].get_ref<const std::string&>();
+        const auto& id = item["document_id"].get_ref<const std::string&>();
+        const auto& number = item["revision"];
+        if (path.find('\0') != std::string::npos || std::find(documents.begin(), documents.end(), path) == documents.end() ||
+            id.empty() || id.size() > 128 || id.find('\0') != std::string::npos ||
+            (number.is_number_unsigned() && number.get<uint64_t>() > (std::numeric_limits<int64_t>::max)())) return {};
+        const auto revision = number.get<int64_t>();
+        if (revision <= 0 || !revisions.insert(revision).second || !ids.insert(id).second ||
+            !result.emplace(path, Expected{id, revision}).second) return {};
+    }
+    return result;
+}
+
+inline bool matches(const Expectations& expected, const Selection& selected) {
+    // A direct attachment may have acquired a grant since the desktop checked.
+    if (selected.size() != expected.size()) return false;
+    for (const auto& [path, wanted] : expected) {
+        const auto row = selected.find(path);
+        if (row == selected.end() || row->second.ref.documentId != wanted.documentId ||
+            row->second.ref.revision != wanted.revision) return false;
+    }
+    return true;
 }
 
 inline json progress(const Owner::Status& status) {

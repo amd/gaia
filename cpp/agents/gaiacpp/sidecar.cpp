@@ -506,7 +506,8 @@ struct Session {
     document_history::Replay documentReplay;
     std::set<std::string> indexed;      // attached documents already indexed
     uint64_t documentGeneration = 0;   // the provider bound to this agent's prepared passages
-    std::map<std::string, int64_t> librarySelection;  // survives a failed read, Stop and agent rebuild
+    // A failed or stopped revision check leaves no verified selection to inherit.
+    std::optional<std::map<std::string, int64_t>> librarySelection{std::in_place};
     std::map<std::string, FileStamp> readAt;  // each document as it was when last read; outlives the agent
     std::set<std::string> skillsUsed;   // skills this chat was given, for the idle review
     bool scoped = false;                // ever given a folder or file: never falls back to home
@@ -2195,6 +2196,7 @@ private:
                        {"document_status", true}, {"turns_complete", true}, {"end_session", true}};
         if (advertisesPreparation()) {
             result["document_preparation_v1"] = true;
+            result["document_revisions_v1"] = true;
             result["document_preparation_host"] = documentHost_;
         }
         return result;
@@ -2607,6 +2609,15 @@ private:
         run->timeLimit = timeLimit;
         run->canAsk = !run->unattended && !timeLimit && body.contains("can_answer_questions") &&
                       body["can_answer_questions"] == true;
+        std::optional<sidecar_documents::Expectations> expected;
+        if (body.contains("document_revisions")) {
+            if (run->unattended || run->surface != "agent_ui" || memory == "private" || !advertisesPreparation())
+                throw BadRequest(422, "document_revisions requires a desktop chat with document preparation enabled");
+            expected = sidecar_documents::expectations(body["document_revisions"], documents);
+            if (!expected)
+                throw BadRequest(422, "document_revisions needs 1 to 16 distinct documents with a path in documents, "
+                                      "a document_id and a positive integer revision");
+        }
         auto documentTurn = std::make_unique<sidecar_documents::Owner::Turn>(preparations_);
         {
             std::lock_guard<std::mutex> lock(runsMu_);
@@ -2650,6 +2661,7 @@ private:
         const std::set<std::string> currentDocs(documents.begin(), documents.end());
         std::set<std::string> wasAttached = s->docRoots;
         wasAttached.insert(s->fileRoots.begin(), s->fileRoots.end());
+        if (expected) s->librarySelection.reset();
         if (hasDocuments) s->docRoots = currentDocs;
         if (hasAllowed) {
             std::set<std::string> currentFiles;
@@ -2692,7 +2704,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
-                     hasDocuments, attachedFiles, heldNote,
+                     hasDocuments, expected = std::move(expected), attachedFiles, heldNote,
                      reasoning, hasTurns, turnsComplete, workdir, changes, documentTurn = std::move(documentTurn)]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
@@ -2717,10 +2729,15 @@ private:
                         throw UnreadableAttachment(sidecar_documents::retryLibrary());
                     }
                 }
+                // A grant withdrawn or replaced after the desktop's last check
+                // must not turn a prepared upload into an ordinary file read.
+                if (expected && !sidecar_documents::matches(*expected, selected))
+                    throw UnreadableAttachment(sidecar_documents::retryLibrary());
                 // An omitted list inherits the prior selection. Without its
                 // grant it must not silently turn into a direct file read.
                 if (!hasDocuments) {
-                    for (const auto& [file, revision] : s->librarySelection) {
+                    if (!s->librarySelection) throw UnreadableAttachment(sidecar_documents::retryLibrary());
+                    for (const auto& [file, revision] : *s->librarySelection) {
                         if (!s->docRoots.count(file)) continue;
                         const auto current = selected.find(file);
                         if (current == selected.end() || current->second.ref.revision != revision)
@@ -2729,8 +2746,8 @@ private:
                                 "to continue without attachments.");
                     }
                 }
-                s->librarySelection.clear();
-                for (const auto& [file, row] : selected) s->librarySelection.emplace(file, row.ref.revision);
+                auto& verified = s->librarySelection.emplace();
+                for (const auto& [file, row] : selected) verified.emplace(file, row.ref.revision);
                 // Probe the model server before taking folderMu_ so network latency never stalls other chats.
                 ModelServer server;
                 try {

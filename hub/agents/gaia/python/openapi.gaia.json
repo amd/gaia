@@ -101,6 +101,10 @@
           ],
           "document_preparation_v1": [
             "document_preparation_host"
+          ],
+          "document_revisions_v1": [
+            "document_preparation_host",
+            "document_preparation_v1"
           ]
         },
         "properties": {
@@ -118,6 +122,12 @@
             "const": true,
             "description": "This sidecar can prepare a desktop library upload for attached chats.",
             "title": "Document Preparation V1",
+            "type": "boolean"
+          },
+          "document_revisions_v1": {
+            "const": true,
+            "description": "Queries can require exact library revisions before reading attachments.",
+            "title": "Document Revisions V1",
             "type": "boolean"
           },
           "end_session": {
@@ -263,6 +273,39 @@
           "source_closed"
         ],
         "title": "DocumentProgress",
+        "type": "object"
+      },
+      "DocumentRevision": {
+        "additionalProperties": false,
+        "description": "A condition on an existing attachment, with no upload lease.",
+        "properties": {
+          "document_id": {
+            "description": "Library identifier of up to 128 UTF-8 bytes.",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "path": {
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Path",
+            "type": "string"
+          },
+          "revision": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9223372036854775807,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document_id",
+          "revision",
+          "path"
+        ],
+        "title": "DocumentRevision",
         "type": "object"
       },
       "DocumentUpload": {
@@ -745,6 +788,13 @@
       },
       "QueryRequest": {
         "additionalProperties": false,
+        "dependentRequired": {
+          "document_revisions": [
+            "documents",
+            "session_id",
+            "surface"
+          ]
+        },
         "properties": {
           "allowed_paths": {
             "anyOf": [
@@ -838,6 +888,16 @@
             ],
             "description": "Tool-name globs this one-shot run never offers or runs (contract >= 2.32). A glob that matches no tool is a 400. `final.withheld_tools` lists what was withheld. Needs a request with no session_id.",
             "title": "Disallowed Tools"
+          },
+          "document_revisions": {
+            "description": "Require document_revisions_v1. For an interactive, non-private agent_ui chat, list the exact managed paths from documents. Paths, IDs and revisions must each be distinct. Omit for ordinary requests.",
+            "items": {
+              "$ref": "#/components/schemas/DocumentRevision"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Document Revisions",
+            "type": "array"
           },
           "documents": {
             "anyOf": [

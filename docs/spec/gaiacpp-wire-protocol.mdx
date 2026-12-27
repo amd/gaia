@@ -254,7 +254,8 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. Posting counts as using the chat: of the 256 idle chats kept, the ones with events waiting are forgotten last. See §5.7 of the flagship contract |
 
 **Library preparation.** The supported desktop role advertises
-`capabilities.document_preparation_v1` and a new 32-character lowercase
+`capabilities.document_preparation_v1`, `capabilities.document_revisions_v1`
+and a new 32-character lowercase
 hexadecimal `capabilities.document_preparation_host` each time the process
 starts. A configured local model endpoint or running managed server is required.
 Discovery reads local settings and runtime state without calling a model host.
@@ -300,6 +301,34 @@ An interactive desktop chat can join through its existing `documents` list.
 The current session must be attached to the same revision and the registered
 `index_document` tool must authorize the read. Preparation adds no file to a
 chat. Unrelated background work yields at reader and embedding checkpoints.
+
+If the desktop waits for Python indexing, it checks both capabilities and the
+same host again before sending the question. The wait lasts up to two minutes
+and uses no model slot. Stopping the question leaves the upload running.
+An accepted queued question continues if its stream disconnects.
+
+A regular desktop session (`surface` set to `agent_ui`) can include
+`document_revisions` with its explicit `documents` list on `/query`.
+Require the exact managed attachments from the original selection, including
+any already ready when the wait began. A request with one managed file and
+one ordinary attachment might contain these fields.
+
+```json
+{
+  "documents": ["/work/report.pdf", "/work/notes.txt"],
+  "document_revisions": [
+    {"path": "/work/report.pdf", "document_id": "report-id", "revision": 17}
+  ]
+}
+```
+
+Supply 1–16 distinct paths, IDs and positive integer revisions. Every path
+must match an entry in `documents`. Keep ordinary attachments out of
+`document_revisions`. The list grants no additional access. A malformed
+list or an unsupported session returns 422. If a managed document is
+missing, replaced or newly added, the sidecar ends the turn with a failed
+`final` before asking the model. The next turn must send a fresh explicit
+selection. Clients that omit the field retain the existing behavior.
 
 Send the current `documents` list on each desktop turn. Omitting it keeps
 the previous selection only while its library revisions are still authorized.

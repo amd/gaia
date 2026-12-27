@@ -171,6 +171,14 @@ async def test_only_original_paths_reach_the_native_turn_after_indexing(reading)
     body = lib.bodies[0]
     assert body["session_id"] == lib.sid
     assert body["documents"] == [str(lib.file)]
+    assert body["surface"] == "agent_ui"
+    assert body["document_revisions"] == [
+        {
+            "document_id": lib.doc,
+            "path": str(lib.file),
+            "revision": lib.backend.progress(lib.doc).revision,
+        }
+    ]
     assert str(lib.file) in body["allowed_paths"]
     assert str(lib.file.parent) not in body["allowed_paths"]
     assert len(lib.sources) == 1
@@ -201,6 +209,7 @@ async def test_only_the_waiting_question_stops(reading, reason, monkeypatch):
     assert saved["role"] == "assistant"
     assert saved["failed" if reason == "timeout" else "stopped"]
 
+    monkeypatch.setattr(native, "_QUESTION_SECONDS", 10)
     other = lib.db.create_session(document_ids=[lib.doc])["id"]
     second = asyncio.create_task(lib.ask(other))
     await eventually(lambda: other in chat._active_sse_handlers)
@@ -208,6 +217,9 @@ async def test_only_the_waiting_question_stops(reading, reason, monkeypatch):
     assert events(await second)[-1]["content"] == "The book is ready."
     assert len(lib.sources) == len(lib.bodies) == 1
     assert lib.bodies[0]["session_id"] == other
+    [managed] = lib.bodies[0]["document_revisions"]
+    assert managed["document_id"] == lib.doc
+    assert managed["revision"] == lib.backend.progress(lib.doc).revision
 
 
 @pytest.mark.parametrize(
@@ -226,6 +238,8 @@ async def test_only_the_waiting_question_stops(reading, reason, monkeypatch):
         "peer",
         "path_scope",
         "direct_instance",
+        "old_query_host",
+        "malformed_query_host",
         "direct_pid",
         "late_detach",
     ],
@@ -268,6 +282,13 @@ async def test_changed_or_failed_upload_stops_the_turn_without_a_path(
             peer.update_document_status(lib.doc, "complete", chunk_count=7)
     elif change == "path_scope":
         monkeypatch.setenv("GAIA_ALLOWED_PATHS", str(lib.file.parent))
+    elif change in ("old_query_host", "malformed_query_host"):
+        capabilities = lib.version["capabilities"]
+        if change == "old_query_host":
+            capabilities.pop("document_revisions_v1")
+        else:
+            capabilities["document_revisions_v1"] = "true"
+        lib.capabilities = lambda: capabilities
     elif change == "direct_instance":
         lib.capabilities = lambda: {
             **lib.version["capabilities"],
@@ -346,6 +367,86 @@ async def test_private_unrelated_and_unmanaged_work_are_excluded(reading):
         unrelated = db.create_session(document_ids=[ordinary["id"]])
         assert owner.question(db, unrelated, "gaia") is None
     assert lib.reads == 1 and not lib.posts
+
+
+@pytest.mark.parametrize("case", ["ready", "withdrawn", "other_host"])
+async def test_ready_companion_from_another_backend_is_pinned_without_ownership(
+    reading, monkeypatch, case
+):
+    from .test_document_preparation import _add
+
+    lib = reading
+    other = lib.file.parent / "companion.txt"
+    other.write_text("Second book", encoding="utf-8")
+    ready = []
+
+    async def indexed(*_args, **_kwargs):
+        return 5
+
+    capabilities = lib.version["capabilities"]
+    if case == "other_host":
+        capabilities["document_preparation_host"] = "b" * 32
+    with closing(ChatDatabase()) as peer:
+        peer.configure_document_preparation(
+            agent_id="gaia",
+            harness="gaiacpp",
+            capabilities=capabilities,
+            ready=ready.append,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(documents, "_QUICK_INDEX_S", 3)
+            patch.setattr(
+                documents,
+                "_server_mod",
+                lambda: SimpleNamespace(_index_document=indexed),
+            )
+            await _add(peer, other)
+        [grant] = ready
+        lib.db.attach_document(lib.sid, grant.document_id)
+        if case == "other_host":
+            response = await lib.ask()
+            assert response.status_code == 400
+            assert "Documents" in response.json()["detail"]
+            assert not lib.bodies and grant.lease not in response.text
+            return
+        question = await waiting(lib)
+        assert not lib.backend.withdraw(grant.document_id, grant.revision)
+        if case == "withdrawn":
+            peer.document_preparations.cancel(grant)
+        lib.gate.set()
+        done = events(await question)[-1]
+        if case == "withdrawn":
+            assert done["failed"] and done["retryable"] and not lib.bodies
+        else:
+            assert done["content"] == "The book is ready."
+            assert {
+                "document_id": grant.document_id,
+                "revision": grant.revision,
+                "path": str(other),
+            } in lib.bodies[0]["document_revisions"]
+            assert grant.lease not in repr(lib.bodies)
+            assert peer.current_preparation(grant, session_id=lib.sid)
+
+
+async def test_an_ordinary_companion_has_no_preparation_revision(reading):
+    lib = reading
+    other = lib.file.parent / "ordinary.txt"
+    other.write_text("Already indexed", encoding="utf-8")
+    companion = lib.db.add_document(other.name, str(other), "ordinary")
+    lib.db.update_document_status(companion["id"], "complete", chunk_count=1)
+    lib.db.attach_document(lib.sid, companion["id"])
+    question = await waiting(lib)
+    lib.gate.set()
+    assert events(await question)[-1]["content"] == "The book is ready."
+    [body] = lib.bodies
+    assert set(body["documents"]) == {str(lib.file), str(other)}
+    assert body["document_revisions"] == [
+        {
+            "document_id": lib.doc,
+            "path": str(lib.file),
+            "revision": lib.backend.progress(lib.doc).revision,
+        }
+    ]
 
 
 async def test_two_pending_files_both_settle_before_the_same_turn(reading, monkeypatch):
@@ -472,6 +573,7 @@ async def test_explicitly_different_selection_does_not_join_an_upload(reading):
     assert events(response)[-1]["type"] == "done"
     assert lib.reads == 1 and not lib.worker.done()
     assert lib.bodies[0]["documents"] == []
+    assert "document_revisions" not in lib.bodies[0]
 
 
 @pytest.mark.parametrize("stop", [False, True])
@@ -808,3 +910,9 @@ async def test_ready_and_pending_revisions_are_pinned_together(reading, withdraw
     else:
         assert done["content"] == "The book is ready."
         assert set(lib.bodies[0]["documents"]) == {str(lib.file), str(other)}
+        assert sorted(
+            lib.bodies[0]["document_revisions"], key=lambda e: e["revision"]
+        ) == [
+            {"path": str(lib.file), "document_id": lib.doc, "revision": ready},
+            {"path": str(other), "document_id": second, "revision": pending.revision},
+        ]

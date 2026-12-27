@@ -3774,7 +3774,9 @@ def _dispatch_sidecar_query(
     max_steps: int | None = None,
     turns: list | None = None,
     document_status: list | None = None,
-    before_query: Optional[Callable[[Any, Optional[list]], bool]] = None,
+    document_revisions: Optional[
+        Callable[[Any, Optional[list]], list[dict] | None]
+    ] = None,
 ) -> None:
     """Relay one chat turn to *agent_type*'s daemon sidecar (#2109, #4161).
 
@@ -4366,9 +4368,9 @@ def _dispatch_sidecar_query(
             turns=relayed_turns,
             turns_complete=turns_complete,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
-            before_query=(
-                functools.partial(before_query, handle, relayed_documents)
-                if before_query is not None
+            document_revisions=(
+                functools.partial(document_revisions, handle, relayed_documents)
+                if document_revisions is not None
                 else None
             ),
         )
@@ -6442,15 +6444,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         }
         inbox_holder: dict = {}
 
-        def _confirm_documents(handle, documents) -> bool:
+        def _confirm_documents(handle, documents) -> list[dict] | None:
             try:
-                document_turn.question.before_query(
+                return document_turn.question.query_revisions(
                     handle, documents, document_turn.check_model
                 )
-                return True
             except DocumentWaitError as exc:
                 result_holder["document_error"] = exc
-                return False
+                return None
 
         def _run_agent():
             _turn_tls.handler = sse_handler
@@ -6553,7 +6554,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         agent_type,
                         session_id=session_id,
                         document_status=document_status,
-                        before_query=(
+                        document_revisions=(
                             _confirm_documents if document_turn is not None else None
                         ),
                         documents=_relayed_documents(

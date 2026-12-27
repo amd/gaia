@@ -27,7 +27,12 @@ from gaia.utils.sqlite_wal import enable_wal
 
 from .chat_icons import icon_from_title, icon_of
 from .chat_search import fold, snippet
-from .document_preparation import DocumentPreparations, PreparationGrant, UploadSnapshot
+from .document_preparation import (
+    DocumentPreparations,
+    DocumentWaitError,
+    PreparationGrant,
+    UploadSnapshot,
+)
 from .turn_insights import timed_performance, with_timed_speeds
 
 #: Starts the ``file_hash`` of a row whose file is waiting to be read.
@@ -943,6 +948,26 @@ class ChatDatabase:
                 for doc_id, revision, lease in rows
                 if (upload := owner.pending.get(revision)) and upload.lease == lease
             }
+
+    def attached_preparation_revision(
+        self, session_id: str, document_id: str, filepath: str, host: str
+    ) -> int | None:
+        """Read the active revision for this chat and reader, including a peer's upload."""
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT s.revision, substr(g.lease, 1, 32) = ?
+                   FROM native_document_sessions_v1 s
+                   JOIN native_document_grants_v1 g ON g.revision = s.revision
+                   WHERE s.session_id = ? AND s.document_id = ? AND s.filepath = ?""",
+                (host, session_id, document_id, filepath),
+            ).fetchone()
+            if row is None:
+                return None
+            if not row[1]:
+                raise DocumentWaitError(
+                    "The document reader changed. Reindex the file in Documents, then ask again."
+                )
+            return row[0]
 
     def current_preparation(
         self, grant: PreparationGrant, *, session_id: str | None = None

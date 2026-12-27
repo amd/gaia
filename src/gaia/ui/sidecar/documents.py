@@ -263,6 +263,16 @@ class DocumentQuestion:
                 or (documents is not None and companion.filepath not in documents)
             ):
                 raise DocumentWaitError(_CHANGED)
+            if (
+                db.attached_preparation_revision(
+                    self.session_id,
+                    companion.document_id,
+                    companion.filepath,
+                    self.host.instance,
+                )
+                != companion.revision
+            ):
+                raise DocumentWaitError(_CHANGED)
             if companion.revision is not None and not self.dispatch.can_join_revision(
                 companion.document_id, companion.revision, self.session_id
             ):
@@ -287,7 +297,7 @@ class DocumentQuestion:
             if upload.settled.is_set() and not self.dispatch.can_join(grant):
                 raise DocumentWaitError(_NOT_READY)
 
-    def before_query(self, handle, documents, check_model) -> None:
+    def query_revisions(self, handle, documents, check_model) -> list[dict]:
         """The interactive handle is direct. The dispatcher uses a daemon relay."""
         try:
             if (
@@ -301,12 +311,28 @@ class DocumentQuestion:
                 raise DocumentWaitError(_UNCONFIRMED)
             capabilities = handle.proxy(timeout=_PROBE_SECONDS).capabilities()
             if (
-                capabilities.get("document_preparation_v1") is not True
+                not isinstance(capabilities, dict)
+                or capabilities.get("document_preparation_v1") is not True
+                or capabilities.get("document_revisions_v1") is not True
                 or capabilities.get("document_preparation_host") != self.host.instance
             ):
                 raise DocumentWaitError(_UNCONFIRMED)
             check_model()
             self.check(documents=documents or [])
+            # Only managed paths need a revision. Neither the staging path nor
+            # its lease belongs in an interactive request.
+            revisions = [
+                {
+                    "path": doc.filepath,
+                    "document_id": doc.document_id,
+                    "revision": doc.revision,
+                }
+                for doc in self.expected
+                if doc.revision is not None
+            ]
+            if not 1 <= len(revisions) <= _MAX_JOBS:
+                raise DocumentWaitError(_CHANGED)
+            return revisions
         except _UNAVAILABLE + (sqlite3.Error,):
             raise DocumentWaitError(_UNCONFIRMED) from None
 
@@ -357,12 +383,14 @@ class DocumentDispatch:
         for doc_id in selected.difference(uploads):
             doc = db.get_document(doc_id)
             if doc and doc["indexing_status"] == "complete":
-                progress = self.progress(doc_id)
+                revision = db.attached_preparation_revision(
+                    session["id"], doc_id, doc["filepath"], self._host.instance
+                )
                 companions.append(
                     ExpectedDocument(
                         doc_id,
                         doc["filepath"],
-                        progress.revision if progress else None,
+                        revision,
                         doc["file_hash"],
                         doc["indexed_at"],
                     )
@@ -380,10 +408,11 @@ class DocumentDispatch:
     def can_join_revision(
         self, document_id: str, revision: int, session_id: str
     ) -> bool:
+        # The caller has checked the session grant. Only the dispatcher that
+        # owns the job has a local failure or cancellation state to check.
         job = self._jobs.get(revision)
-        return bool(
-            job
-            and job.grant.document_id == document_id
+        return job is None or (
+            job.grant.document_id == document_id
             and self._db.current_preparation(job.grant, session_id=session_id)
             and self.can_join(job.grant)
         )
@@ -429,6 +458,7 @@ class DocumentDispatch:
         if (
             not isinstance(capabilities, dict)
             or capabilities.get("document_preparation_v1") is not True
+            or capabilities.get("document_revisions_v1") is not True
         ):
             return None
         instance = capabilities.get("document_preparation_host")

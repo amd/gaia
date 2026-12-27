@@ -123,14 +123,20 @@ def test_preparation_capabilities_are_optional_and_advertised_together(spec):
     capabilities = spec["components"]["schemas"]["Capabilities"]
     flag = "document_preparation_v1"
     instance = "document_preparation_host"
-    assert not {flag, instance}.intersection(capabilities["required"])
-    assert capabilities["dependentRequired"] == {flag: [instance], instance: [flag]}
+    revisions = "document_revisions_v1"
+    assert not {flag, instance, revisions}.intersection(capabilities["required"])
+    assert capabilities["dependentRequired"] == {
+        flag: [instance],
+        instance: [flag],
+        revisions: sorted([flag, instance]),
+    }
     properties = capabilities["properties"]
     assert properties[instance]["type"] == "string"
     assert properties[instance]["pattern"] == "^[0-9a-f]{32}$"
     assert properties[flag]["type"] == "boolean"
     assert properties[flag]["const"] is True
-    for name in (flag, instance):
+    assert properties[revisions]["const"] is True
+    for name in (flag, instance, revisions):
         assert "default" not in properties[name]
 
 
@@ -220,6 +226,65 @@ def test_native_query_supports_short_ids_and_one_shot_allowlist():
         export_openapi.QueryRequest(**request, ctx_size=512)
     with pytest.raises(ValueError):
         export_openapi.QueryRequest(**request, session_id="chat")
+
+
+def test_native_query_can_require_its_original_document_revisions(spec, tmp_path):
+    schemas = spec["components"]["schemas"]
+    query = schemas["QueryRequest"]
+    field = query["properties"]["document_revisions"]
+    assert "document_revisions" not in query["required"]
+    assert (field["minItems"], field["maxItems"]) == (1, 16)
+    assert field["items"]["$ref"].endswith("/DocumentRevision")
+    assert set(query["dependentRequired"]["document_revisions"]) == {
+        "documents",
+        "surface",
+        "session_id",
+    }
+    item = schemas["DocumentRevision"]
+    assert item["additionalProperties"] is False
+    assert set(item["required"]) == {"path", "document_id", "revision"}
+    assert item["properties"]["revision"]["maximum"] == 2**63 - 1
+
+    model = export_openapi.QueryRequest
+    request = dict(
+        query="hello",
+        context=[],
+        run_id="r",
+        session_id="chat",
+        documents=[str(tmp_path / name) for name in ("book", "map", "other")],
+        surface="agent_ui",
+    )
+    assert "document_revisions" not in model(**request).model_dump()
+    book = dict(path=str(tmp_path / "book"), document_id="book", revision=1)
+    other = dict(path=str(tmp_path / "map"), document_id="map", revision=2**63 - 1)
+    valid = dict(request, document_revisions=[book, other])
+    assert model(**valid).model_dump(exclude_unset=True) == valid
+    for field, value in (
+        ("session_id", None),
+        ("documents", [book["path"]]),
+        ("documents", None),
+        ("surface", "tui"),
+        ("memory", "private"),
+        ("can_answer_questions", False),
+    ):
+        with pytest.raises(ValueError):
+            model(**{**valid, field: value})
+    for invalid in (
+        None,
+        [],
+        [book] * 17,
+        [dict(book, lease="extra")],
+        [dict(book, revision=True)],
+        [dict(book, revision=0)],
+        [dict(book, revision=2**63)],
+        [dict(book, document_id="á" * 65)],
+        [dict(book, document_id="x\x00y")],
+        [book, dict(other, path=book["path"])],
+        [book, dict(other, document_id="book")],
+        [book, dict(other, revision=1)],
+    ):
+        with pytest.raises(ValueError):
+            model(**request, document_revisions=invalid)
 
 
 def test_native_query_uses_local_provider_and_turn_controls(spec):
@@ -312,7 +377,17 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         )
         enabled = dict(body, capabilities=prepared)
         assert model.model_validate(enabled).model_dump() == enabled
+        revisions = dict(body, capabilities=dict(prepared, document_revisions_v1=True))
+        assert model.model_validate(revisions).model_dump() == revisions
+        for invalid in (False, None, 1, "true"):
+            with pytest.raises(ValueError):
+                model.model_validate(
+                    dict(
+                        body, capabilities=dict(prepared, document_revisions_v1=invalid)
+                    )
+                )
         for pair in (
+            {"document_revisions_v1": True},
             {"document_preparation_v1": True},
             {"document_preparation_host": "0a" * 16},
             {"document_preparation_v1": 1, "document_preparation_host": "0a" * 16},
