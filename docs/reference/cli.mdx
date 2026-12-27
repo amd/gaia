@@ -453,6 +453,7 @@ gaia init [OPTIONS]
 | `--skip-models` | flag | false | Skip model downloads (only set up Lemonade Server) |
 | `--agent-only` | flag | false | Verify and refresh `gaiacpp` without changing Lemonade or models. Desktop updates use this to refresh the native engine and any existing managed compatibility launcher. Exit code `5` means the refresh is incomplete and can be retried. |
 | `--skip-webui-build` | flag | false | Skip building the Agent UI frontend (dev/source installs only; same effect as setting `GAIA_SKIP_WEBUI_BUILD`) |
+| `--skip-pip-extras` | flag | false | Don't install the extra Python packages the profile needs. The desktop app passes this because it ships its own; if you pass it yourself, install them separately |
 | `--force-reinstall` | flag | false | Reinstall GAIA's own Lemonade Server |
 | `--force-models` | flag | false | Force re-download models (deletes then re-downloads each model) |
 | `--yes, -y` | flag | false | Skip confirmation prompts (non-interactive) |
@@ -1212,19 +1213,21 @@ gaia chat [OPTIONS]
 
 A single query writes the answer to stdout and diagnostics to stderr. It stops before any tool that requires approval. Start an interactive session to review tool calls.
 
-The previous Python chat flags for chunk sizes and limits, MCP tool limits, traces, stats, prompt display, listing tools and direct Claude access are unavailable. Use the [native reference](/cpp/gaiacpp-reference) to inspect available tools.
+See the [native reference](/cpp/gaiacpp-reference) for the engine behind these options and its tools.
 
 **Options:**
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `--query, -q` | string | - | Single query to execute |
-| `--agent` | string | flagship | Run a registered agent instead, such as a custom agent in `~/.gaia/agents/<id>/`. Ids come from `gaia agent status`. The agent keeps its own default model; only an explicit `--model` overrides it, and `default_model` from config does not. An unknown id exits `2` and lists the registered ids. The flagship-only flags (`--index`, `--watch`, `--chunk-size`, `--max-chunks`, `--max-indexed-files`, `--max-total-chunks`, `--mcp-tool-limit`, `--allowed-paths`, `--no-learned-skills`, `--ui`) are rejected with it. See [Custom agents](/guides/custom-agent#running-it-from-the-cli) |
+| `--agent` | string | flagship | Run a registered agent instead, such as a custom agent in `~/.gaia/agents/<id>/`. Ids come from `gaia agent status`. The agent keeps its own default model; only an explicit `--model` overrides it, and `default_model` from config does not. An unknown id exits `2` and lists the registered ids. The flagship-only flags (`--index`, `--library-document`, `--watch`, `--resume`, `--chunk-size`, `--chunk-overlap`, `--max-chunks`, `--max-indexed-files`, `--max-total-chunks`, `--mcp-tool-limit`, `--allowed-paths`, `--no-learned-skills`, `--ui`) are rejected with it. See [Custom agents](/guides/custom-agent#running-it-from-the-cli) |
 | `--model` | string | saved model | Choose the chat model. |
 | `--resume` | string | - | Continue a session ID from `/history` or a JSON print result. |
 | `--index, -i` | path(s) | - | Index documents or folders before the first turn. |
+| `--library-document` | path | - | Tell the model this file is available without indexing its contents. The file must be in the working directory or under `--allowed-paths`. Repeat the flag for more files. Terminal chat only. |
 | `--watch, -w` | path(s) | - | Refresh documents in these folders before each turn. |
-| `--chunk-size` | integer | 500 | Target estimated tokens per document passage. Adjacent passages overlap by about 20%. Terminal chat only. |
+| `--chunk-size` | integer | 500 | Target estimated tokens per document passage. Terminal chat only. |
+| `--chunk-overlap` | integer | 20% of `--chunk-size` | Estimated tokens repeated between adjacent passages. `0` turns overlap off; the value must be smaller than `--chunk-size`. Terminal chat only. |
 | `--max-chunks` | integer | automatic | Upper bound on passages returned by each document query, including literal matches. Terminal chat only. |
 | `--max-indexed-files` | integer | unset | Retain up to this many documents in terminal chat. At capacity, the least recently used file leaves the index first. |
 | `--max-total-chunks` | integer | unset | Cap passages across documents in terminal chat. The index evicts whole files and refuses a single file larger than the limit. |
@@ -3238,11 +3241,19 @@ Skills are discovered from these roots, highest precedence first:
     | `--allow-code` | Also add skills that ship code (`tools.py` or `scripts/`) |
     | `--force` | Replace a same-named skill that came from somewhere else |
     | `--yes` | Skip the confirmation prompt |
+    | `--pin VERSION` | Add only if the link still serves the version you reviewed: the `pin` value from `--list --json`. If it has changed, nothing is added and the command exits `4` |
     | `--json` | Machine-readable output |
 
     ```bash
     gaia skill add michael-denyer/pstack-claude --list
     gaia skill add https://github.com/michael-denyer/pstack-claude --skill deslop --skill babysit
+    ```
+
+    In a script, review once, then pin what you reviewed:
+
+    ```bash
+    gaia skill add michael-denyer/pstack-claude --list --json   # note the "pin" value
+    gaia skill add michael-denyer/pstack-claude --skill deslop --pin "<pin>" --yes
     ```
 
     <Warning>
