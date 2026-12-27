@@ -34,20 +34,29 @@ def env_path(raw: Optional[str]) -> Optional[Path]:
     return Path(os.path.expandvars(os.path.expanduser(raw))) if raw else None
 
 
-def gaia_home() -> Path:
+def gaia_home(*, runtime: bool = False) -> Path:
     """Return the directory that holds GAIA's on-disk state.
 
     Precedence:
 
     1. ``GAIA_HOME`` relocates the whole tree.
-    2. ``GAIA_CONFIG_DIR`` keeps the existing config-directory override.
+    2. ``GAIA_CONFIG_DIR`` for stores that follow the config directory.
     3. ``~/.gaia``.
+
+    The daemon and its embedded server share one runtime. They follow
+    ``GAIA_HOME`` across working directories, independent of config changes.
     """
-    for env_var in ("GAIA_HOME", "GAIA_CONFIG_DIR"):
-        home = env_path(os.environ.get(env_var))
-        if home is not None:
-            return home
-    return default_gaia_home()
+    home = env_path(os.environ.get("GAIA_HOME"))
+    if home is not None:
+        return home.resolve() if runtime else home
+    if not runtime:
+        home = env_path(os.environ.get("GAIA_CONFIG_DIR"))
+    return home or default_gaia_home()
+
+
+def runtime_home() -> Path:
+    """Where GAIA stores its embedded server and the Agent UI's attachments."""
+    return gaia_home(runtime=True)
 
 
 def default_gaia_home(user_home: Optional[Path] = None) -> Path:
@@ -96,9 +105,8 @@ def devices_dir(home: Optional[Path] = None) -> Path:
 def chat_data_dirs() -> List[Path]:
     """Every folder the Agent UI may keep chat data in, read at call time.
 
-    The Agent UI resolves its home from ``GAIA_HOME`` alone, so with only
-    ``GAIA_CONFIG_DIR`` set its chat data sits under ``~/.gaia`` rather than
-    :func:`gaia_home`; both are listed.
+    With only ``GAIA_CONFIG_DIR`` set the database moves but attachments
+    stay under ``~/.gaia``, so both folders are private.
     """
     dirs = [gaia_home() / CHAT_DATA_SUBDIR]
     if not (os.environ.get("GAIA_HOME") or "").strip():

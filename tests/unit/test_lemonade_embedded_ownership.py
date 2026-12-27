@@ -787,7 +787,14 @@ class TestStartupExitMessage:
         assert "0 errors" not in str(err.value)
 
     @pytest.mark.parametrize("library", ["libssl.so.3", "libcrypto.so.3"])
-    def test_fedora_45_names_the_missing_package(self, manager, monkeypatch, library):
+    @pytest.mark.parametrize("ostree", [False, True])
+    def test_fedora_45_names_the_missing_package(
+        self, manager, monkeypatch, tmp_path, library, ostree
+    ):
+        marker = tmp_path / "ostree-booted"
+        if ostree:
+            marker.touch()
+        monkeypatch.setattr(embedded_mod, "_OSTREE_BOOTED", marker)
         monkeypatch.setattr(
             embedded_mod.platform,
             "freedesktop_os_release",
@@ -798,9 +805,13 @@ class TestStartupExitMessage:
             "cannot open shared object file: No such file or directory"
         )
         self._exits_writing(manager, monkeypatch, loader.encode())
-        with pytest.raises(EmbeddedLemonadeError) as err:
+        with pytest.raises(embedded_mod.FedoraOpenSSL3Missing) as err:
             manager.start(port=50559)
-        assert "sudo dnf install openssl3-libs" in str(err.value).splitlines()[0]
+        first = str(err.value).splitlines()[0]
+        tool = "rpm-ostree" if ostree else "dnf"
+        assert f"sudo {tool} install openssl3-libs" in first
+        assert ("restart" in first.lower()) is ostree
+        assert ("dnf" in first) is not ostree
         assert loader in str(err.value)
         assert str(manager.log_path) in str(err.value)
 

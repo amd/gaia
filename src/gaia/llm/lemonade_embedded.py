@@ -53,8 +53,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from gaia import home as home_mod
 from gaia.env import child_env
+from gaia.home import runtime_home as gaia_home
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
 from gaia.utils.archive import ArchiveError, safe_extract
@@ -210,6 +210,15 @@ class EmbeddedLemonadeExitedError(EmbeddedLemonadeError):
 
 class FedoraOpenSSL3Missing(EmbeddedLemonadeError):
     """Reinstalling lemond cannot supply Fedora's missing system libraries."""
+
+    def __init__(self, message: str, *, ostree: bool):
+        self.ostree = ostree
+        tool = "rpm-ostree" if ostree else "dnf"
+        retry = "Restart your PC, then try again." if ostree else "Then try again."
+        super().__init__(
+            f"GAIA needs OpenSSL 3 on Fedora 45. Run `sudo {tool} install openssl3-libs`. "
+            f"{retry}\n{message}"
+        )
 
 
 class _PortTaken(Exception):
@@ -467,6 +476,8 @@ _STARTUP_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 _STARTUP_WARNING_RE = re.compile(r"\b(?:error|failed|cannot|denied|abort)", re.I)
+# Match the boot marker used for image-based systems in gpu_memory.SystemPaths.
+_OSTREE_BOOTED = Path("/run/ostree-booted")
 
 
 def _missing_fedora_openssl3(message: str) -> bool:
@@ -570,21 +581,6 @@ def vulkan_workarounds() -> Dict[str, str]:
             )
             return {"GGML_VK_DISABLE_COOPMAT": "1"}
     return {}
-
-
-def gaia_home() -> Path:
-    """Return GAIA's state directory.
-
-    The fallback is :func:`gaia.home.default_gaia_home`, so relocating the
-    default moves this lookup too.
-
-    Returns:
-        ``$GAIA_HOME`` when set, otherwise the shared ``~/.gaia`` default.
-    """
-    override = home_mod.env_path(os.environ.get("GAIA_HOME"))
-    if override:
-        return override.resolve()
-    return home_mod.default_gaia_home()
 
 
 def is_gaias_to_start(embedded: "EmbeddedLemonade") -> bool:
@@ -2371,10 +2367,7 @@ class EmbeddedLemonade:
                     raise _PortTaken(port)
                 message = self._exit_message(process, port, api_key)
                 if _missing_fedora_openssl3(message):
-                    raise FedoraOpenSSL3Missing(
-                        "GAIA needs OpenSSL 3. Run `sudo dnf install openssl3-libs` "
-                        f"on Fedora 45, then try again.\n{message}"
-                    )
+                    raise FedoraOpenSSL3Missing(message, ostree=_OSTREE_BOOTED.exists())
                 raise EmbeddedLemonadeExitedError(message)
             if self._health(port, api_key) is not None:
                 return

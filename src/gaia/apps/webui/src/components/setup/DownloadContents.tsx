@@ -37,12 +37,15 @@ interface Props {
     retryDisabled?: boolean;
 }
 
-export function FedoraOpenSSLHelp() {
+/** Show a known recovery before Details, both at first launch and on a failed row. */
+export function SetupFailureText({ kind, fallback }: { kind?: string; fallback: string }) {
     const t = useT();
+    const ostree = kind === 'fedora_openssl3_ostree';
+    if (!ostree && kind !== 'fedora_openssl3') return <p>{fallback}</p>;
     return (
         <>
-            <p>{t('setup.server.fedoraOpenSSL')}</p>
-            <CopyPre text="sudo dnf install openssl3-libs" />
+            <p>{t(ostree ? 'setup.server.fedoraOpenSSLOstree' : 'setup.server.fedoraOpenSSL')}</p>
+            <CopyPre text={ostree ? 'sudo rpm-ostree install openssl3-libs' : 'sudo dnf install openssl3-libs'} />
         </>
     );
 }
@@ -59,9 +62,10 @@ function FailedReason({ id, run, onRetry, disabled }: {
     const kind = run.component_kinds?.[id];
     return (
         <div className="setup-content-failure" role="alert">
-            {id === 'server' && kind === 'fedora_openssl3'
-                ? <FedoraOpenSSLHelp />
-                : <p>{t(kind === 'transient' ? 'setup.contents.failedNetwork' : 'setup.contents.failedOther', { name })}</p>}
+            <SetupFailureText
+                kind={id === 'server' ? kind : undefined}
+                fallback={t(kind === 'transient' ? 'setup.contents.failedNetwork' : 'setup.contents.failedOther', { name })}
+            />
             {run.error && (
                 <details className="dl-details">
                     <summary>{t('setup.progress.details')}</summary>

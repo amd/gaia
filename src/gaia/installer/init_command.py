@@ -2748,7 +2748,9 @@ class InitCommand:
         except (EmbeddedLemonadeError, OSError) as e:
             self._print_error(str(e))
             if isinstance(e, FedoraOpenSSL3Missing):
-                self._server_failure_kind = "fedora_openssl3"
+                self._server_failure_kind = (
+                    "fedora_openssl3_ostree" if e.ostree else "fedora_openssl3"
+                )
                 self.events.emit("error", message=str(e))
             return False
 

@@ -1,8 +1,9 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { useChatStore } from '../../../stores/chatStore';
 import { DownloadContents } from '../DownloadContents';
 import { COLD_BIG, COMPONENTS, QWEN, runStatus } from './fixtures';
 
@@ -81,12 +82,34 @@ describe('Everything coming to this PC', () => {
         expect(within(row("Model server")).queryByRole('button')).not.toBeInTheDocument();
     });
 
-    it('shows the Fedora command on a failed server row in a full setup run', () => {
-        const run = runStatus([], { state: 'failed', components: { server: 'failed' }, component_kinds: { server: 'fedora_openssl3' } });
+    it.each([
+        ['fedora_openssl3', 'dnf'],
+        ['fedora_openssl3_ostree', 'rpm-ostree'],
+    ] as const)('shows the %s command on a failed server row in a full setup run', (kind, tool) => {
+        const run = runStatus([], { state: 'failed', components: { server: 'failed' }, component_kinds: { server: kind } });
         render(<DownloadContents plan={P()} run={run} onRetry={() => {}} />);
         const server = within(row('Model server'));
-        expect(server.getByText('sudo dnf install openssl3-libs')).toBeVisible();
+        expect(server.getByText(`sudo ${tool} install openssl3-libs`)).toBeVisible();
+        expect(server.queryByText(/restart your (PC|computer)/i) !== null).toBe(tool === 'rpm-ostree');
         expect(server.getByRole('button', { name: 'Retry Model server' })).toBeInTheDocument();
+    });
+
+    it.each([
+        ['ar', /أعد تشغيل الكمبيوتر/],
+        ['de', /starte deinen PC neu/],
+        ['es-419', /reinicia tu PC/],
+        ['pt-BR', /reinicie o computador/],
+    ] as const)('explains the restart in %s and keeps the command left to right', (locale, restart) => {
+        const previous = useChatStore.getState().locale;
+        const run = runStatus([], { state: 'failed', components: { server: 'failed' }, component_kinds: { server: 'fedora_openssl3_ostree' } });
+        useChatStore.setState({ locale });
+        try {
+            render(<DownloadContents plan={P()} run={run} />);
+            expect(screen.getByRole('alert')).toHaveTextContent(restart);
+            expect(screen.getByText('sudo rpm-ostree install openssl3-libs')).toHaveAttribute('dir', 'ltr');
+        } finally {
+            act(() => useChatStore.setState({ locale: previous }));
+        }
     });
 
     it('a failure that is not the network still says which piece and how to see why', () => {

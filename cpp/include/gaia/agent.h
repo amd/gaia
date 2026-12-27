@@ -554,6 +554,8 @@ protected:
     /// The time left before this turn's time limit, if it has one.
     std::optional<std::chrono::steady_clock::duration> turnTimeLeft(bool reserveAnswer = false) const;
 
+    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
+
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
 
@@ -653,11 +655,17 @@ protected:
     json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
     /// One plain reply from the model with no tools offered and thinking off: a short side answer.
     std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
+    std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt,
+                              std::optional<std::chrono::steady_clock::time_point> deadline);
 
-    /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
-    /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
-    /// The base agent can't tell what its tools do, so it says yes.
-    virtual bool turnMayHaveChangedFiles() const { return true; }
+    /// Unattended, only send work back for checking when a task file may have changed.
+    virtual bool turnMayHaveChangedFiles() const;
+
+    /// Whether a review changed files after the answer it was checking.
+    virtual bool changedFilesSince(size_t firstCall) const;
+
+    /// A refused test or build calls for a read-back instead of another run.
+    virtual bool verificationRefused() const { return false; }
 
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
@@ -725,6 +733,10 @@ protected:
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };
+
+    /// Plain notes, reminders and unsuccessful writes need no coding checklist.
+    static bool needsFileCheck(const ToolCallRecord& call);
+    static bool needsFileCheckForPath(const std::string& path);
 
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
@@ -810,7 +822,8 @@ private:
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
-                      std::optional<bool> thinkingOverride = std::nullopt);
+                      std::optional<bool> thinkingOverride = std::nullopt,
+                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
@@ -1049,7 +1062,6 @@ private:
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
     /// only tests set (to run a 15-minute limit in a second).
     std::chrono::steady_clock::duration clockSkew_{};
-    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
     // Retries spent after a transient model failure this turn, and how many
     // of them followed an HTTP 429. Reset at the start of each turn.
     int turnLlmRetries_ = 0;
