@@ -653,6 +653,58 @@ def sample_value():
             (result.stdout + result.stderr)[-800:],
         )
 
+    def static_server(self) -> None:
+        """The command the browser pane runs for a folder of plain pages."""
+        site, port = self.home / "site", free_port()
+        site.mkdir()
+        (site / "index.html").write_text("<h1>served</h1>", encoding="utf-8")
+        marker = self.home / "imported.txt"
+        for name in ("argparse", "socketserver", "gaia"):
+            (site / f"{name}.py").write_text(
+                f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+            )
+        code = (
+            "import json, pathlib, sys; from gaia.browser.dev_servers import static_spec; "
+            "print(json.dumps(static_spec(pathlib.Path(sys.argv[1]), int(sys.argv[2])).argv))"
+        )
+        planned = self.run("-c", code, str(site), str(port))
+        try:
+            argv = json.loads(planned.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            self.check("static server has a command", False, planned.stderr[-800:])
+            return
+        path = self.home / "static.log"
+        with path.open("wb") as log:
+            proc = subprocess.Popen(
+                argv,
+                env={**self.env, "PYTHONPATH": str(site)},
+                cwd=str(site),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        page = b""
+        deadline = time.monotonic() + HEALTH_TIMEOUT_S
+        try:
+            while time.monotonic() < deadline and proc.poll() is None and not page:
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/", timeout=5
+                    ) as reply:
+                        page = reply.read()
+                except OSError:
+                    time.sleep(0.5)
+        finally:
+            proc.kill()
+            proc.wait(timeout=30)
+        self.check(
+            "static server serves a folder's page",
+            b"served" in page,
+            path.read_text(encoding="utf-8", errors="replace")[-800:],
+        )
+        self.check(
+            "static server imports nothing from that folder", not marker.exists()
+        )
+
     def init_check(self) -> None:
         result = self.run("init", "--check", "--profile", "gaia", "--json", timeout=180)
         try:
@@ -842,6 +894,7 @@ def main(argv=None) -> int:
         smoke.version()
         smoke.imports()
         smoke.relaunch_forms()
+        smoke.static_server()
         smoke.native_services()
         smoke.mcp_servers()
         smoke.talk_audio()
