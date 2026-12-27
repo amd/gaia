@@ -86,7 +86,9 @@ def test_default_timeout_from_env(monkeypatch):
     assert proxy2.timeout == 120.0
 
 
-@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "Infinity", "-5", "0", "1e10", "abc"])
+@pytest.mark.parametrize(
+    "raw", ["nan", "inf", "-inf", "Infinity", "-5", "0", "1e10", "abc"]
+)
 def test_timeout_env_rejects_invalid_values(monkeypatch, raw):
     from gaia.ui.sidecar.proxy import parse_timeout_env
 
