@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/security.h"
+#include "gaia/shell_guard.h"
 #include "gaia/json_utils.h"
 
 #include <algorithm>
@@ -359,7 +360,11 @@ bool AllowedToolsStore::covers(const std::string& key) const {
             if (of.compare(kind, std::strlen(named), named) != 0) continue;
             for (size_t at = kind + std::strlen(named); at < of.size();) {
                 const size_t end = (std::min)(of.find(", ", at), of.size());
-                out.insert(of.substr(0, kind + 1) + of.substr(at, end - at));
+                std::string name = of.substr(0, kind + 1) + of.substr(at, end - at);
+                out.insert(name);
+                // "Any request" to a port takes in a plain one.
+                const size_t any = name.rfind(kAnyRequest);
+                if (any != std::string::npos && any + std::strlen(kAnyRequest) == name.size()) out.insert(name.substr(0, any));
                 at = end + 2;
             }
         }

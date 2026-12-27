@@ -237,6 +237,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_HISTORY_FILE` | gaiacpp | unset | The SQLite file a `--stdio` session keeps its conversation in, when `--history-file` is not passed |
 | `GAIA_HOME` | library, gaiacpp | `~/.gaia` | GAIA's data folder: memory, sessions, skills, automations |
 | `GAIA_HOST_CUSTODY_SECRET` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_HOST_CUSTODY_URL` | library | Set by the GAIA daemon | Address of the daemon's sign-in service. gaiacpp reads only its port, so no "Always allow" covers a `curl` to it |
 | `GAIA_HOST_KEYCHAIN_SECRET_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it: it deletes the file at start and removes the variable from its shells' environment |
 | `GAIA_HUB_URL` | library | `https://hub.amd-gaia.ai` | Skill hub for `skills install` |
 | `GAIA_LEARNING` | gaiacpp | off | `1`, `true`, `yes` or `on` turns on skill learning, as `--learning` |
@@ -253,6 +254,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_MEMORY_DISABLED` | gaiacpp | - | `1` turns memory off, as `--no-memory` |
 | `GAIA_MODEL_BROKER_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_MODEL_BROKER_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_MODEL_BROKER_URL` | library | Set by the GAIA daemon | Address of the daemon's model loader. gaiacpp reads only its port, so no "Always allow" covers a `curl` to it |
 | `GAIA_MODEL_ID` | library, gaiacpp, examples | gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF` | Model, as `-m` |
 | `GAIA_NOTIFY_MESSAGE` | gaiacpp | - | Body passed only to the approved desktop notification command |
 | `GAIA_NOTIFY_MS` | gaiacpp | - | Duration requested from notify-send on Linux |

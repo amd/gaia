@@ -251,6 +251,12 @@ public:
     /// Tests: called with each host name handed to the system resolver.
     static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);
 
+    /// Tests: answers a name lookup with this address in place of the system resolver; "" fails it.
+    static void setLookupAnswerForTests(std::function<std::string(const std::string& host)> answer);
+
+    /// True when a program on this PC accepts connections on `port` of a loopback address.
+    static bool localPortAnswers(const std::string& port);
+
 private:
     static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache, WebRequests& requests);
     static json doWebSearch(const json& args, SearchPatience& patience);

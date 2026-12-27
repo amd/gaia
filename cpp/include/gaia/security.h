@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -47,7 +48,9 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// or read filter (| head) only where isReadOnlyShellCommand() would run that
 /// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
 /// A brace list is covered only as written, except for plain file commands inside the folder.
-/// Code run by an interpreter is named too, for this chat only: "chat:python", "chat:python -m http.server".
+/// Code run by an interpreter is named too, for this chat only: "chat:python", "chat:python -m pytest",
+/// and so is a port on this PC: "chat:curl localhost:8765", or "chat:curl localhost:8765 (any request)"
+/// where the request has its own method, headers or data.
 GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
 
 /// shellCommandScope() for a call that may be granted, or "" for one approved a single time only
@@ -122,12 +125,18 @@ GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::str
 /// addresses and private IPv6 forms count; a name counts only when it is
 /// localhost or a name that always answers locally. Honors
 /// GAIA_WEB_FETCH_ALLOW_PRIVATE and GAIA_WEB_ALLOWED_HOSTS as the web tools
-/// do. gaiacpp shows it on an approval card each time, never covered by a
-/// standing grant, as gaiapy asks once for the same command, and refuses the
+/// do. gaiacpp shows it on an approval card each time, covered only by a
+/// this-chat grant that names the port on this PC, and refuses the
 /// command in a run nobody can approve, full access included.
 /// Words a fetcher does not connect to (an -o output file, a header, data)
 /// are not destinations.
-GAIA_API std::string shellPrivateFetchNote(const std::string& command);
+/// `allowed`, given a port on this PC, leaves out a plain curl to it.
+GAIA_API std::string shellPrivateFetchNote(const std::string& command,
+                                           const std::function<bool(const std::string& port)>& allowed = nullptr);
+
+/// The note for a request to `url` whose host's name leads to a local or private address, or can't
+/// be looked up; "" when page reads would take it. Looks the name up, for a few seconds at most.
+GAIA_API std::string shellLookupNote(const std::string& url);
 
 struct ToolInfo;
 
