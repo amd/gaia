@@ -1036,6 +1036,20 @@ class TestPreferredModelResolution:
         )
         assert result is None
 
+    def test_get_lemonade_models_unreadable_reply_names_the_affected_server(self):
+        from gaia.agents.registry import get_lemonade_models
+        from gaia.llm.providers.lemonade import LemonadeError
+
+        url = "http://localhost:13305/api/v1"
+        response = SimpleNamespace(status_code=200, json=lambda: {"data": [None]})
+        with (
+            patch("requests.get", return_value=response),
+            pytest.raises(LemonadeError) as exc,
+        ):
+            get_lemonade_models(url)
+        assert url in str(exc.value) and "unreadable" in str(exc.value)
+        assert "gaia init" not in str(exc.value)
+
     def test_get_lemonade_models_unreachable_raises_not_empty(self):
         """[] (reachable, zero models) is a result; unreachable is an error —
         callers must be able to tell them apart."""

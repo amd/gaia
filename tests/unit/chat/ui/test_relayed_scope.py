@@ -201,6 +201,40 @@ def _dispatch(monkeypatch, version, allowed, folders=None):
     return body
 
 
+@pytest.mark.parametrize("supports", [True, False])
+def test_held_document_metadata_requires_an_explicit_capability(monkeypatch, supports):
+    proxy = _Proxy()
+    proxy.capabilities = lambda: {"document_status": True} if supports else {}
+    handle = SimpleNamespace(api_version="2.27", proxy=lambda: proxy)
+    monkeypatch.setattr(daemon_client, "acquire_handle", lambda _id: handle)
+    handler = SSEOutputHandler()
+    status = [{"name": "Google annual report.pdf", "state": "cancelled"}]
+    chat_helpers._dispatch_sidecar_query(
+        handler,
+        ChatRequest(session_id="s", message="Summarize this", agent_type="gaia"),
+        [],
+        None,
+        "gaia",
+        documents=[],
+        document_status=status,
+    )
+    [body] = proxy.bodies
+    assert body["query"] == "Summarize this"
+    assert body["context"] == [] and body["documents"] == []
+    if supports:
+        assert body.pop("document_status") == status
+    else:
+        assert "document_status" not in body
+        notices = [
+            e
+            for e in handler.event_queue.queue
+            if e and e.get("phase") == "document_status"
+        ]
+        assert len(notices) == 1 and "cancelled" in notices[0]["message"]
+        assert "Google" not in str(notices)
+    assert "Google" not in str(body)
+
+
 def test_the_relay_sends_the_scope_the_ui_computed(tree, monkeypatch):
     monkeypatch.setenv(ALLOWED_PATHS_ENV, str(tree.work))
     other = tree.project

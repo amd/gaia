@@ -14,8 +14,27 @@ import type { Document } from '../types';
 import { visibleName } from './calendarApproval.core';
 import { DISK_FULL } from './diskFull.core';
 import { chatFailureStage } from './documentFailure';
+import { INDEX_POLL_MS, isIndexing } from './documentLibrary.core';
 import { log } from './logger';
+import { setVisibleInterval } from './visibleInterval';
 import { requestErrorParam } from './requestErrors';
+
+// Closing Documents commits its deletion, but the next upload can start in another view.
+const removals = new Set<Promise<void>>();
+
+export async function trackDocumentRemoval(removal: Promise<void>): Promise<void> {
+    removals.add(removal);
+    try {
+        await removal;
+    } finally {
+        removals.delete(removal);
+    }
+}
+
+export async function uploadAfterRemovals(upload: () => Promise<Document>): Promise<Document> {
+    if (removals.size) await Promise.all(removals);
+    return upload();
+}
 
 /** Attach *ids* to the chat's entry in the session list, without repeats. */
 function attachInList(sessionId: string, ids: string[]): void {
@@ -23,6 +42,65 @@ function attachInList(sessionId: string, ids: string[]): void {
     const existing = store.sessions.find((s) => s.id === sessionId)?.document_ids ?? [];
     const fresh = ids.filter((id) => !existing.includes(id));
     if (fresh.length > 0) store.updateSessionInList(sessionId, { document_ids: [...existing, ...fresh] });
+}
+
+/**
+ * Poll active rows, then refresh the list once for the outcome (including
+ * error_kind). Documents owns this while open. Otherwise the chat still needs
+ * to learn about a late failure or a file waiting for the model server.
+ */
+export function watchIndexingDocuments(options: {
+    include: (doc: Document) => boolean;
+    listWhilePending?: boolean;
+    onTick?: () => void;
+    onProgress?: (id: string, progress: api.IndexProgress | null) => void;
+}): () => void {
+    let polling = false;
+    let stopped = false;
+    const stop = setVisibleInterval(async () => {
+        options.onTick?.();
+        if (polling) return;
+        polling = true;
+        try {
+            const { documents, setDocuments } = useChatStore.getState();
+            const refresh = async () => {
+                const data = await api.listDocuments();
+                // A newer upload, removal or retry wins over an old poll.
+                if (!stopped && useChatStore.getState().documents === documents) setDocuments(data.documents || []);
+            };
+            // A folder queues all its files at once. One list request covers
+            // the entire queue and any individual uploads alongside it.
+            if (options.listWhilePending && documents.some((d) => d.indexing_status === 'pending' && options.include(d))) {
+                await refresh();
+                return;
+            }
+            for (const doc of documents) {
+                if (!options.include(doc)) continue;
+                try {
+                    const status = await api.getDocumentStatus(doc.id);
+                    if (stopped) return;
+                    options.onProgress?.(doc.id, status.progress);
+                    if (isIndexing(status.indexing_status)) continue;
+                } catch (err) {
+                    // A removed row also needs a refresh. Retry a transient failure next tick.
+                    if ((err as { httpStatus?: number } | null)?.httpStatus !== 404) {
+                        log.doc.warn('Indexing status unavailable for ' + doc.filename, err);
+                        continue;
+                    }
+                }
+                await refresh();
+                break;
+            }
+        } catch (err) {
+            log.doc.warn('Could not refresh the document list after indexing', err);
+        } finally {
+            polling = false;
+        }
+    }, INDEX_POLL_MS);
+    return () => {
+        stopped = true;
+        stop();
+    };
 }
 
 export interface AttachFailure {
@@ -87,7 +165,7 @@ export async function addDroppedFiles(sessionId: string | null, files: File[]): 
     for (const file of files) {
         log.doc.info(`Dropped on chat view: ${file.name}`);
         try {
-            const doc = await api.uploadDocumentBlob(file);
+            const doc = await uploadAfterRemovals(() => api.uploadDocumentBlob(file));
             if (doc?.indexing_status === 'failed') {
                 // Attaching it would promise the chat a file it can't search.
                 const stage = doc.error_kind === DISK_FULL ? 'upload' : chatFailureStage(doc.error_kind);
@@ -95,7 +173,12 @@ export async function addDroppedFiles(sessionId: string | null, files: File[]): 
                 failures.push({ name: file.name, stage, error: doc.last_error ?? null });
             } else if (sessionId && doc?.id) {
                 const [notAttached] = await attachDocuments(sessionId, [doc.id]);
-                if (notAttached) failures.push({ name: file.name, stage: 'attach', error: notAttached.error });
+                if (notAttached) {
+                    failures.push({ name: file.name, stage: 'attach', error: notAttached.error });
+                } else if (doc.indexing_status === 'indexing') {
+                    // Show progress even if the next file in this drop takes a while.
+                    showAddedDocuments(sessionId, [doc]);
+                }
             }
         } catch (err) {
             log.doc.error(`Upload failed: ${file.name}`, err);

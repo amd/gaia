@@ -557,14 +557,16 @@ class AgentLoop:
                 if not _may_spend(model_id):
                     return
                 # The goal session owns its history and workspace.
+                held = []
                 rag_paths, lib_paths = _helpers._resolve_rag_paths(
-                    db, session.get("document_ids", [])
+                    db, session.get("document_ids", []), held=held
                 )
                 env = load_environment(db, session_id)
                 try:
                     answer = _helpers.relay_one_prompt(
                         sse_handler,
                         tick_prompt,
+                        document_status=_helpers._document_status(held),
                         agent_type="gaia",
                         model_id=model_id,
                         memory=_helpers._memory_mode(session, db),
@@ -572,7 +574,9 @@ class AgentLoop:
                         stats=result_holder["stats"],
                         history=_helpers.model_context_messages(db, session_id),
                         allowed_paths=_helpers._with_attachments(
-                            _helpers._compute_allowed_paths(rag_paths + lib_paths),
+                            _helpers._compute_allowed_paths(
+                                rag_paths + lib_paths, held=bool(held)
+                            ),
                             _helpers._chat_upload_paths(db, session_id, []),
                         ),
                         folders=env["folders"],
