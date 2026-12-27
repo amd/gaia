@@ -64,6 +64,7 @@ test("a step the page got is reported as done, whatever the page does next", asy
       assert.match(said, new RegExp(`127\\.0\\.0\\.1:${strangerPort}, which the user hasn't approved`), name);
       assert.equal(url, `http://127.0.0.1:${shopPort}/?${name}`, "GAIA stays on its page");
     }
+    if (name === "Leave") assert.match(said, /call browser_open with the address in blocked_url, which asks the user first/);
   }
 });
 
@@ -75,4 +76,28 @@ test("GAIA never asks to open an address the pane refuses, and still asks for on
   }
   assert.equal(got.opened.asked.length, 1);
   assert.match(got.opened.said.join(), /hello/);
+});
+
+test("the page's choices show what is chosen, and a long list is cut", async () => {
+  const said = (await ran()).chosen.said.join();
+  assert.match(said, /select \W+Drink\W+value=\W+Flat white\W+\(options: Espresso, Flat white(, Tea){6} and 294 more\)/);
+  assert.match(said, /option \W+Oat milk\W+\(selected\)/);
+  assert.doesNotMatch(said, /No milk\W+\(selected\)/);
+  assert.match(said, /radio \W+Large\W+\(checked\)/);
+});
+
+test("the result says how to read the tab a click opened, and that works", async () => {
+  const { acted, followed, strangerPort } = await ran();
+  assert.doesNotMatch(acted.Popup.said, /order-41|secret/, "only the site is named");
+  const { asked, said } = followed.Popup;
+  assert.deepEqual(asked, [`Read http://127.0.0.1:${strangerPort} in GAIA Browser`]);
+  assert.match(said[0], new RegExp(`a page on http://127\\.0\\.0\\.1:${strangerPort} that the user hasn't approved`));
+  assert.doesNotMatch(said[0], /order-41|secret/, "listing the tabs names only the site");
+  assert.match(said.at(-1), /secret words for \/order-41/);
+});
+
+test("a page that is still filling in is waited for, and never read as empty", async () => {
+  const { followed } = await ran();
+  assert.match(followed.Script.said.at(-1), /secret words for \/order-43/);
+  assert.match(followed.Endless.said.at(-1), /The page is still loading and shows nothing yet, so it was not read/);
 });

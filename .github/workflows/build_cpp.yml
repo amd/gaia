@@ -263,7 +263,7 @@ jobs:
                 -DGAIA_BUILD_INTEGRATION_TESTS=OFF \
                 -DCMAKE_INSTALL_PREFIX="${{ runner.temp }}/gaia_install" | tee cpp-configure.log
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
-          cmake --build cpp/build --config Release --parallel
+          cmake --build cpp/build --config Release --parallel 4
           cmake --install cpp/build --config Release
 
       - name: Build consumer via find_package
@@ -319,7 +319,7 @@ jobs:
                 -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF \
                 -DGAIA_BUILD_INTEGRATION_TESTS=OFF | tee cpp-configure.log
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
-          cmake --build cpp/build-shared --config Release --parallel
+          cmake --build cpp/build-shared --config Release --parallel 4
 
   # Verify a portable MSVC build independently of STX hardware availability.
   integration-build:
