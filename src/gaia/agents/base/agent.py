@@ -295,6 +295,7 @@ from gaia.llm.retry import (
 )
 from gaia.llm.surface_hints import TUI_SERVER_RESTART_HINT as SERVER_RESTART_HINT
 from gaia.logger import get_logger
+from gaia.this_pc import follows_proxy
 from gaia.utils import awake_clock
 from gaia.utils.json_string import extract_json_string_field
 from gaia.utils.power import stay_awake
@@ -1046,6 +1047,21 @@ def _declined_reapproval_hint(tool_name: str, tool_args: Any) -> str:
         "only if you approve it there. Ask only about that call, and say "
         "plainly that you did not run it because the user said no."
     )
+
+
+class _EmbeddedTools(NamedTuple):
+    """Parsed JSON calls and their locations, before choosing one to execute."""
+
+    unfenced: list[Dict[str, Any]]
+    fenced: list[Dict[str, Any]]
+    ranges: list[tuple[int, int]]
+    call_fence: Optional[tuple[int, int, int]]
+    cut_off: Optional[str]
+
+    @property
+    def single_fence(self) -> Optional[tuple[int, int, int]]:
+        """Opening fence, JSON start and JSON end if rule 2 applies."""
+        return self.call_fence if not self.unfenced and len(self.fenced) == 1 else None
 
 
 class _Rerun(NamedTuple):
@@ -8337,6 +8353,13 @@ Do NOT wrap conversational replies in JSON.
         if '"tool"' not in response:
             return self._extract_function_call_tool_syntax(response)
 
+        return self._select_embedded_tool(
+            response, self.embedded_tool_candidates(response)
+        )
+
+    @staticmethod
+    def embedded_tool_candidates(response: str) -> _EmbeddedTools:
+        """Find JSON calls and remember which code block contains a lone call."""
         # Build a set of character ranges inside code fences (```...```)
         _code_ranges: list[tuple[int, int]] = []
         _search_from = 0
@@ -8351,9 +8374,6 @@ Do NOT wrap conversational replies in JSON.
                 break
             _code_ranges.append((_open, _close + 3))
             _search_from = _close + 3
-
-        def _inside_code_fence(pos: int) -> bool:
-            return any(start <= pos < end for start, end in _code_ranges)
 
         def _parse_candidate(raw: str) -> Optional[Dict[str, Any]]:
             """Return the parsed dict if raw is valid JSON with a 'tool' key, else None."""
@@ -8372,6 +8392,8 @@ Do NOT wrap conversational replies in JSON.
         # Collect all tool-call candidates, tagged by whether they are inside a fence
         unfenced: list[Dict[str, Any]] = []
         fenced: list[Dict[str, Any]] = []
+        call_fence = None
+        fence_index = 0
         cut_off_call: Optional[str] = None
 
         idx = 0
@@ -8379,8 +8401,6 @@ Do NOT wrap conversational replies in JSON.
             brace_pos = response.find("{", idx)
             if brace_pos == -1:
                 break
-
-            is_fenced = _inside_code_fence(brace_pos)
 
             # Look ahead for "tool" near this brace (within 200 chars)
             look_ahead = response[brace_pos : brace_pos + 200]
@@ -8423,16 +8443,31 @@ Do NOT wrap conversational replies in JSON.
             raw = response[brace_pos : end_pos + 1]
             parsed = _parse_candidate(raw)
             if parsed is not None:
-                if is_fenced:
+                while (
+                    fence_index < len(_code_ranges)
+                    and _code_ranges[fence_index][1] <= brace_pos
+                ):
+                    fence_index += 1
+                if (
+                    fence_index < len(_code_ranges)
+                    and _code_ranges[fence_index][0] <= brace_pos
+                ):
                     fenced.append(parsed)
+                    call_fence = (_code_ranges[fence_index][0], brace_pos, end_pos + 1)
                 else:
                     unfenced.append(parsed)
 
             idx = brace_pos + 1
 
-        if cut_off_call and not unfenced and not fenced:
+        return _EmbeddedTools(unfenced, fenced, _code_ranges, call_fence, cut_off_call)
+
+    def _select_embedded_tool(
+        self, response: str, candidates: _EmbeddedTools
+    ) -> Optional[Dict[str, Any]]:
+        unfenced, fenced = candidates.unfenced, candidates.fenced
+        if candidates.cut_off and not unfenced and not fenced:
             raise ValueError(
-                f"Your reply ends inside an unfinished '{cut_off_call}' tool call "
+                f"Your reply ends inside an unfinished '{candidates.cut_off}' tool call "
                 "(its JSON never closes), so it was not run and is not an answer."
             )
 
@@ -8444,7 +8479,7 @@ Do NOT wrap conversational replies in JSON.
             )
             return unfenced[0]
 
-        if len(fenced) == 1:
+        if candidates.single_fence is not None:
             # Rule 2: exactly one fenced call — trust it
             logger.debug(
                 "[PARSE] Extracted fenced tool call: %s", fenced[0].get("tool")
@@ -8456,7 +8491,7 @@ Do NOT wrap conversational replies in JSON.
             # examples. Prose outside the fences is what makes it readable as an
             # answer; with none, returning it would hand the user raw JSON.
             prose = response
-            for fence_start, fence_end in reversed(_code_ranges):
+            for fence_start, fence_end in reversed(candidates.ranges):
                 prose = prose[:fence_start] + prose[fence_end:]
             if not prose.strip():
                 distinct = {
@@ -12401,6 +12436,7 @@ Do NOT wrap conversational replies in JSON.
                 headers=lemonade_auth_headers(
                     resolve_lemonade_api_key(base_url=base_url)
                 ),
+                trust_env=follows_proxy(health_url),
             )
             if resp.status_code != 200:
                 logger.warning(
@@ -16726,6 +16762,11 @@ Do NOT wrap conversational replies in JSON.
                             if self._retry_after_overflow_shrink(
                                 messages, e, steps_taken
                             ):
+                                if full_response:
+                                    self.console.print_streaming_text(
+                                        "", end_of_stream=True
+                                    )
+                                    self._restart_answer()
                                 continue
 
                         # A transient endpoint failure the client already
@@ -17089,6 +17130,15 @@ Do NOT wrap conversational replies in JSON.
             try:
                 with turn_metrics.span("parse_response"):
                     parsed = self._parse_llm_response(response)
+                # A streamed JSON answer may have visible text beside it. Use
+                # the console's filtered text before checks and history, only
+                # when the parser kept that answer or the whole prose reply.
+                if self.streaming and not any(parsed.get(k) for k in _ACTION_KEYS):
+                    rendered = getattr(self.console, "streamed_json_answer", None)
+                    if isinstance(rendered, tuple):
+                        body, visible = rendered
+                        if body and parsed.get("answer") in (body, response):
+                            parsed["answer"] = visible
                 # Budget is consecutive: a clean parse gives the retries back.
                 parse_failures = 0
                 markup_retries = 0

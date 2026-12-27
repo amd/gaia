@@ -6,9 +6,12 @@
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/engineering_tools.h"
 #include "../agents/gaiacpp/mail_tools.h"
+#include "../agents/gaiacpp/python_service.h"
 #include "support/env.h"
 
 #include <filesystem>
+#include <fstream>
+#include <random>
 
 namespace gaia {
 
@@ -26,6 +29,124 @@ TEST(MailTools, ReadingRunsOnTheConnectorsGrant) {
     for (const auto& [name, info] : tools.allTools()) EXPECT_EQ(info.policy, ToolPolicy::ALLOW) << name;
     EXPECT_FALSE(isMailRead("send_now"));
     EXPECT_FALSE(isMailRead("send_draft"));
+}
+
+class PythonServiceTest : public testing::Test {
+protected:
+    // The stand-in helper writes a log named after its first argument, "-I", into the working folder.
+    std::filesystem::path back = std::filesystem::current_path();
+    std::filesystem::path dir;
+    void SetUp() override {
+        const auto path = std::filesystem::temp_directory_path() / ("gaia-helper-" + std::to_string(std::random_device{}()));
+        ASSERT_TRUE(std::filesystem::create_directory(path));
+        dir = path;
+        std::filesystem::current_path(dir);
+    }
+    void TearDown() override {
+        std::filesystem::current_path(back);
+        if (!dir.empty()) std::filesystem::remove_all(dir);
+    }
+
+    static json call(PythonService& host, const json& step) {
+        return host.request("tools/call", {{"arguments", {{"script", json::array({step})}}}});
+    }
+
+    static void expectUnconfirmed(const std::string& said) {
+        EXPECT_NE(said.find("may already have succeeded"), std::string::npos) << said;
+        EXPECT_NE(said.find("before repeating"), std::string::npos) << said;
+        EXPECT_EQ(said.find("MCP"), std::string::npos) << said;
+    }
+
+    static void expectFreshRequest(PythonService& host) {
+        EXPECT_FALSE(host.running());
+        EXPECT_EQ(call(host, {{"reply", {{"ok", true}}}}), json({{"ok", true}}));
+        host.clear();
+        std::ifstream log("-I");
+        ASSERT_TRUE(log);
+        int starts = 0, requests = 0;
+        for (std::string line; std::getline(log, line);) {
+            if (line.rfind("pid ", 0) == 0) ++starts;
+            else if (json::parse(line).at("method") == "tools/call") ++requests;
+        }
+        EXPECT_EQ(starts, 2);
+        EXPECT_EQ(requests, 2) << "the failed action must never be replayed";
+    }
+};
+
+TEST_F(PythonServiceTest, AMissingInterpreterIsAStartupFailure) {
+    PythonService host("gaia-test-absent-interpreter-49231", "unused");
+    try {
+        call(host, json::object());
+        FAIL() << "missing interpreter accepted a request";
+    } catch (const std::runtime_error& e) {
+        const std::string said = e.what();
+        EXPECT_NE(said.find("did not run"), std::string::npos) << said;
+        EXPECT_EQ(said.find("may already have succeeded"), std::string::npos) << said;
+    }
+    EXPECT_FALSE(host.running());
+}
+
+TEST_F(PythonServiceTest, AHelperThatDiesIsReportedInPlainWordsAndRestarted) {
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused");
+    ToolRegistry tools;
+    registerEngineeringTools(tools, [] { return "fireworks.deepseek-v4p1-flash-1214"; },
+        [&](const std::string& method, const json& params) {
+            if (method == "prepare") return params.at("args");
+            return call(host, {{"exit", 3}});
+        });
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = tools.executeTool("start_gaia_fix", {{"problem", "test job"}});
+    EXPECT_EQ(result.at("status"), "error");
+    const auto said = result.at("error").get<std::string>();
+    expectUnconfirmed(said);
+    EXPECT_NE(said.find("GAIA's helper program stopped"), std::string::npos) << said;
+    expectFreshRequest(host);
+}
+
+TEST_F(PythonServiceTest, ATimeoutNamesTheLimitAndKeepsTheTechnicalReasonInTheLog) {
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused", 1);
+    testing::internal::CaptureStderr();
+    std::string said;
+    try {
+        call(host, {{"hang", true}});
+    } catch (const ServiceUnansweredError& e) {
+        said = e.what();
+    }
+    const auto diagnostic = testing::internal::GetCapturedStderr();
+    expectUnconfirmed(said);
+    EXPECT_NE(said.find("timed out after 1 second"), std::string::npos) << said;
+    EXPECT_EQ(said.find("restart"), std::string::npos) << said;
+    EXPECT_EQ(said.find("mcp_servers.json"), std::string::npos) << said;
+    EXPECT_NE(diagnostic.find("request id"), std::string::npos) << diagnostic;
+    EXPECT_NE(diagnostic.find("within 1s"), std::string::npos) << diagnostic;
+    expectFreshRequest(host);
+}
+
+TEST_F(PythonServiceTest, AnUnreadableReplyRetiresTheHelperEvenIfItIsStillRunning) {
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused");
+    EXPECT_THROW(call(host, {{"line", "not JSON"}}), ServiceUnansweredError);
+    expectFreshRequest(host);
+}
+
+TEST_F(PythonServiceTest, AReplyWithNoResultOrErrorCannotConfirmAnAction) {
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused");
+    EXPECT_THROW(call(host, {{"line", R"({"jsonrpc":"2.0","id":0})"}}), ServiceUnansweredError);
+    expectFreshRequest(host);
+}
+
+TEST_F(PythonServiceTest, AReportedErrorKeepsItsMeaningAndStopRemainsCancellation) {
+    bool stop = false;
+    PythonService host(MCP_HOSTILE_SERVER_BIN, "unused", 3, [&] { return stop; });
+    try {
+        host.request("missing", json::object());
+        FAIL() << "the helper rejected this method";
+    } catch (const std::runtime_error& e) {
+        EXPECT_STREQ(e.what(), "no missing");
+    }
+    EXPECT_TRUE(host.running());
+    stop = true;
+    EXPECT_THROW(call(host, {{"hang", true}}), MCPCancelledError);
+    EXPECT_FALSE(host.running());
 }
 
 TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
