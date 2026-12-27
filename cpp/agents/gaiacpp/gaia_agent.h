@@ -230,6 +230,9 @@ public:
     /// turn's context; "" for nothing. Not in the system prompt, which must stay the same.
     void setDocumentNote(std::string note);
 
+    /// Display-only attachment metadata, never part of the request or recorded turn.
+    void setHeldDocumentNote(std::string note);
+
     /// Whether the background goal loop may be running this turn. Unset = never, so
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
     void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
@@ -978,6 +981,7 @@ private:
     void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     std::string documentNote_;                   // see setDocumentNote; guarded by turnListingMu_
+    std::string heldDocumentNote_;               // transient model context, guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {
