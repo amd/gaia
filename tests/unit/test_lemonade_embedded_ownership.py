@@ -10,11 +10,14 @@ signal targets on Windows and on Linux.
 import errno
 import io
 import json
+import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.error
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -891,6 +894,56 @@ class TestUnload:
         assert request.get_header("Authorization") == f"Bearer {KEY}"
         # No body, like LemonadeClient.unload_model(None): "unload everything".
         assert request.data is None
+
+    @pytest.mark.parametrize(
+        "folder,ends,loading",
+        [("bin", False, True), ("bin", True, False), ("elsewhere", False, False)],
+    )
+    def test_a_backend_that_outlives_an_unload_is_still_loading(
+        self, manager, monkeypatch, folder, ends, loading
+    ):
+        _record(manager)
+        monkeypatch.setattr(EmbeddedLemonade, "_health", lambda *a, **k: {"ok": 1})
+        exe = manager.cache_dir / folder / "llama-server.exe"
+        child = types.SimpleNamespace(exe=lambda: str(exe))
+        lemond = types.SimpleNamespace(children=lambda recursive: [child])
+        monkeypatch.setattr(psutil, "Process", lambda pid: lemond)
+        monkeypatch.setattr(
+            psutil,
+            "wait_procs",
+            lambda procs, timeout: (procs, []) if ends else ([], procs),
+        )
+        assert manager.still_loading() is loading
+
+    def test_a_request_held_open_by_another_program_is_seen(self, manager, monkeypatch):
+        """Real sockets: a second process connected to GAIA's server, then gone."""
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]
+            monkeypatch.setattr(
+                manager,
+                "status",
+                lambda: SimpleNamespace(pid=os.getpid(), port=port),
+            )
+            assert manager.awaited() is False
+            code = (
+                "import socket, sys; s = socket.create_connection("
+                f"('127.0.0.1', {port})); print('up', flush=True); sys.stdin.read()"
+            )
+            with subprocess.Popen(
+                [sys.executable, "-c", code],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+            ) as caller:
+                assert caller.stdout.readline().strip() == b"up"
+                held, _ = server.accept()
+                assert manager.awaited() is True
+                caller.stdin.close()
+                caller.wait(10)
+                deadline = time.monotonic() + 10
+                while manager.awaited() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert manager.awaited() is False
+                held.close()
 
     def test_nothing_running_sends_nothing(self, manager, monkeypatch):
         monkeypatch.setattr(

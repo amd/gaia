@@ -4071,7 +4071,7 @@ constexpr SectionEntry kSections[] = {
          "|---|---|\n"
          "| You open the app (desktop, `npx @amd-gaia/agent-ui`, or `gaia-cli`) | GAIA's background service starts the server if it is not running |\n"
          "| The desktop app has sat in the tray or minimised, unused, for 15 minutes | Every model is unloaded, so the memory is free again. The app, the server and your chats stay as they are, and your next message loads the model again |\n"
-         "| You close the last GAIA app | Every model is unloaded and the agent processes it used are stopped, so your memory is free again. The server itself stays up for a quick next launch |\n"
+         "| You close the last GAIA app | Every model is unloaded and the agent processes it used are stopped, so your memory is free again. The server itself stays up for a quick next launch, unless a model was still loading: then it stops too, so nothing keeps filling your memory |\n"
          "| Another GAIA app or command is still using it, an agent is still answering, or a request is in flight | Nothing is unloaded until it is done |\n"
          "| No GAIA process has held it, and it has served no request, for 15 minutes | The server stops entirely |\n"
          "| A GAIA process sends a request after it stopped | It starts again and the request goes through, after a cold model load |\n"

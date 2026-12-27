@@ -14,7 +14,9 @@ The policy, in four rules:
 1. **An app closes, the models go.** When an app (``kind="app"``: Agent UI or
    TUI) leaves and no other GAIA client remains, every model is unloaded from
    GAIA's server. The server keeps running, so the next launch skips the
-   server start but reloads the model. A CLI command (``kind="cli"``) keeps the
+   server start but reloads the model. The server can't unload a model that is
+   still loading, so then the server is stopped too, unless another program is
+   waiting for that load. A CLI command (``kind="cli"``) keeps the
    models resident while it runs but never unloads on its own exit, so a run of
    ``gaia llm`` calls does not reload the model every time.
 2. **Nobody here, the server goes.** Once no lease has been held *and* the
@@ -251,6 +253,8 @@ class LemonadeClients:
         self._unload_pending = False
         # That unload was put off because the server was serving someone.
         self._unload_deferred = False
+        # The generation whose close left a load that another program waits for.
+        self._load_left_behind: Optional[int] = None
         # The server's activity marker at the last look, and when it was last
         # seen working.
         self._marker: Optional[tuple] = None
@@ -421,6 +425,7 @@ class LemonadeClients:
                 client.name,
             )
         self._after_departure()
+        self._recheck_load_left_behind()
         self._check_media_idle()
         self._check_idle()
         self._check_hidden_idle()
@@ -603,7 +608,49 @@ class LemonadeClients:
                 "lemonade clients: last GAIA app closed; unloaded every model "
                 "from GAIA's Lemonade Server"
             )
+            self._stop_unfinished_load(generation)
         return result
+
+    def _stop_unfinished_load(self, generation: int) -> None:
+        """Stop the server if a model was still loading when the last app closed.
+
+        Not while a program waits for that load: a headless run holds no lease.
+        The sweep asks again, as the closing app may still be hanging up.
+        """
+        from gaia.llm.lemonade_embedded import EmbeddedLemonadeError
+
+        self._load_left_behind = None
+        if not self._unchanged_since(generation):
+            return
+        try:
+            if not self._owner.still_loading():
+                return
+            if self._owner.awaited():
+                self._load_left_behind = generation
+                return
+            self._owner.stop(
+                reason="a model was still loading when the last GAIA app closed",
+                still_wanted=lambda: self._unchanged_since(generation),
+            )
+        except EmbeddedLemonadeError as e:
+            logger.error("lemonade clients: could not stop an unfinished load: %s", e)
+
+    def _recheck_load_left_behind(self) -> None:
+        """Ask again about a load some program was waiting for."""
+        generation = self._load_left_behind
+        if generation is None:
+            return
+        seen = self._observe()
+        if seen is not None and seen.models:
+            # Loaded, for a program that may be between two requests: unload
+            # once it has been quiet, like any model still in use at closing.
+            self._load_left_behind = None
+            with self._lock:
+                if self._generation == generation:
+                    self._unload_pending = self._unload_deferred = True
+                    self._active_at = self._clock()
+            return
+        self._stop_unfinished_load(generation)
 
     def _check_idle(self) -> None:
         from gaia.config import GaiaConfigError

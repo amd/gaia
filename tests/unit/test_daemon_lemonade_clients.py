@@ -41,6 +41,8 @@ class _World:
         self.activity = LemonadeActivity(busy=False, marker=("idle",))
         self.owner = mock.Mock()
         self.owner.unload_models.return_value = True
+        self.owner.still_loading.return_value = False
+        self.owner.awaited.return_value = False
         self.owner.stop.return_value = True
         # Sidecar agents the daemon runs, and each process's parent.
         self.agents = set()
@@ -108,6 +110,75 @@ class TestAppQuitUnloads:
         assert result == {"clients": 0, "unloaded": True}
         world.owner.unload_models.assert_called_once()
         world.owner.stop.assert_not_called()
+
+    def test_closing_the_app_while_a_model_loads_stops_the_server(self, world):
+        world.owner.still_loading.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+
+        clients.release(app)
+
+        world.owner.stop.assert_called_once()
+        assert world.owner.stop.call_args.kwargs["still_wanted"]() is True
+        # An app opened meanwhile keeps the server.
+        clients.register("app", [world.spawn(20)], "tui")
+        assert world.owner.stop.call_args.kwargs["still_wanted"]() is False
+
+    def test_a_load_a_headless_run_waits_for_is_left_alone(self, world):
+        """``gaiacpp -p`` holds no lease, and /health lists no load."""
+        world.owner.still_loading.return_value = True
+        world.owner.awaited.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+        clients.release(app)
+        world.now += 5
+        clients.sweep()
+        world.owner.stop.assert_not_called()
+
+        # Loaded: the run may think between two requests, so wait for quiet.
+        world.owner.awaited.return_value = False
+        world.activity = LemonadeActivity(
+            busy=False, marker=("m", 1), models=(mock.Mock(kind="llm", busy=False),)
+        )
+        world.owner.unload_models.reset_mock()
+        for _ in range(5):
+            world.now += 5
+            clients.sweep()
+        world.owner.stop.assert_not_called()
+        world.owner.unload_models.assert_not_called()
+
+    def test_a_load_only_the_closing_app_waited_for_is_stopped(self, world):
+        """The app signs off before its own request to the server drops."""
+        world.owner.still_loading.return_value = True
+        world.owner.awaited.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+        clients.release(app)
+        world.owner.stop.assert_not_called()
+
+        world.owner.awaited.return_value = False
+        world.now += 5
+        clients.sweep()
+        world.owner.stop.assert_called_once()
+        clients.sweep()
+        world.owner.stop.assert_called_once()
+
+    def test_closing_the_app_never_touches_the_users_own_server(
+        self, world, monkeypatch
+    ):
+        from gaia.daemon.lemonade import EmbeddedLemonadeOwner
+
+        monkeypatch.setenv("LEMONADE_BASE_URL", "http://localhost:13305")
+        factory = mock.Mock()
+        world.owner = EmbeddedLemonadeOwner(factory=factory)
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+
+        clients.release(app)
+        clients.sweep()
+
+        assert world.owner.still_loading() is False
+        factory.assert_not_called()
 
     def test_two_apps_unload_only_when_the_second_closes(self, world):
         clients = world.clients()
@@ -1245,6 +1316,9 @@ class _BusyLemonade:
     def unload_models(self):
         self.unloaded += 1
         return True
+
+    def still_loading(self):
+        return False
 
 
 @pytest.fixture
