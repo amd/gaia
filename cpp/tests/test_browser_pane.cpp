@@ -335,16 +335,18 @@ TEST(BrowserPaneRiskyActionTest, LabelsThatCannotBeUndoneAreKnownInEveryLanguage
                               "Encerrar conta",
                               "\xD8\xA5" "\xD9\x86" "\xD8\xB4" "\xD8\xA7" "\xD8\xA1" " \xD8\xAD" "\xD8\xB3" "\xD8\xA7" "\xD8\xA8" "",
                               "\xD8\xA7" "\xD8\xB7" "\xD9\x84" "\xD8\xA8" " \xD8\xA7" "\xD9\x84" "\xD8\xA2" "\xD9\x86" "",
-                              "Create an account",
+                              "Create an account", "Create new account", "Create a free account", "Crear mi cuenta",
+                              "Criar minha conta", "\xD8\xA5\xD9\x84\xD8\xBA\xD8\xA7\xD8\xA1\x20\xD8\xA7\xD9\x84\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD8\xA7\xD9\x83",
                               "Cancel my subscription"}) {
         EXPECT_TRUE(gaia::isIrreversibleBrowserLabel(label)) << label;
         EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
     }
     for (const char* label : {"", "Order history", "Posts", "Checking on the guys I told to buy bitcoin at $125k", "Search",
-                              "Order by price", "In den Warenkorb", "Reply", "Contact us", "\xD9\x86\xD8\xB4\xD8\xB1\xD8\xA9\x20\xD8\xA7\xD9\x84\xD8\xA3\xD8\xAE\xD8\xA8\xD8\xA7\xD8\xB1"}) {
+                              "Order by price", "In den Warenkorb", "Reply", "Contact us", "Register",
+                              "\xD8\xB7\xD8\xB1\xD9\x82\x20\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9", "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84", "\xD9\x86\xD8\xB4\xD8\xB1\xD8\xA9\x20\xD8\xA7\xD9\x84\xD8\xA3\xD8\xAE\xD8\xA8\xD8\xA7\xD8\xB1"}) {
         EXPECT_FALSE(gaia::isIrreversibleBrowserLabel(label)) << label;
     }
-    for (const char* label : {"Bestellen", "Enviar", "Submit"}) EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
+    for (const char* label : {"Bestellen", "Enviar", "Submit", "Sign up", "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84"}) EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
 }
 
 TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {

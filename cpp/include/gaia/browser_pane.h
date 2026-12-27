@@ -190,6 +190,7 @@ private:
         std::string shown;        // the visible text, when `label` says something else
         bool leads = false;       // an <a> with an address, not a script
         std::string whole;        // all its words, when `label` or `shown` had to be cut
+        bool field = false;       // holds what the user typed, so Enter can't press it
     };
     static bool isDestructive(const RefMeta& meta);
 

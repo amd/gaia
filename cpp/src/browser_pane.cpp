@@ -162,6 +162,9 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     return 'clickable';
   };
+  // Holds what the user typed, whatever role the page gives it.
+  const isField = (el) => el.isContentEditable || ['TEXTAREA', 'SELECT'].includes(el.tagName) ||
+    (el.tagName === 'INPUT' && !['submit', 'button', 'reset', 'image'].includes(el.type));
   // What the eye reads on a control whose accessible name says something else.
   // Its other visible words, for the card, and all of its words when the card has to cut them.
   const wordsOf = (el, name) => {
@@ -212,7 +215,7 @@ constexpr const char* kSnapshotJs = R"JS(
   let unlistedFull = false;
   const leaveOut = (el, name) => {
     truncated = true;
-    if (leads(el)) return;
+    if (leads(el) || isField(el)) return;
     if (unlisted.size >= 1000) { unlistedFull = true; return; }
     const { shown, whole } = wordsOf(el, name);
     unlisted.add(name).add(shown).add(whole);
@@ -276,7 +279,9 @@ constexpr const char* kSnapshotJs = R"JS(
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
     if (href) rec.href = href;
-    if (!INPUT_ROLES.has(role)) {
+    if (isField(el)) {
+      rec.field = true;
+    } else {
       const { shown, whole } = wordsOf(el, name);
       if (shown) rec.shown = shown;
       if (whole && !leads(el)) rec.whole = whole;
@@ -801,30 +806,52 @@ bool hasAnyPhrase(const std::string& words, const char* const (&phrases)[N]) {
     });
 }
 
+template <size_t N>
+bool hasAnyPart(const std::string& label, const char* const (&parts)[N]) {
+    return std::any_of(std::begin(parts), std::end(parts),
+                       [&](const char* part) { return label.find(part) != std::string::npos; });
+}
+
 // Arabic has no folding here and joins its prefixes to the word, so these match anywhere in the label.
 bool hasArabicActionWord(const std::string& label) {
     static const char* const kWords[] = {
         "\xD8\xAD\xD8\xB0\xD9\x81",  // delete
         "\xD8\xA7\xD8\xAD\xD8\xB0\xD9\x81",  // delete!
         "\xD8\xB4\xD8\xB1\xD8\xA7\xD8\xA1",  // buying
-        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x8A",  // buy
         "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // buy now
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x8A\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // buy now
         "\xD8\xA5\xD9\x86\xD8\xB4\xD8\xA7\xD8\xA1\x20\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",  // create account
+        "\xD8\xA5\xD9\x86\xD8\xB4\xD8\xA7\xD8\xA1\x20\xD8\xA7\xD9\x84\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",  // create the account
+        "\xD8\xA5\xD9\x84\xD8\xBA\xD8\xA7\xD8\xA1\x20\xD8\xA7\xD9\x84\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD8\xA7\xD9\x83",  // cancel subscription
+        "\xD8\xA5\xD8\xB2\xD8\xA7\xD9\x84\xD8\xA9\x20\xD8\xA7\xD9\x84\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",  // remove account
         "\xD8\xA7\xD8\xB7\xD9\x84\xD8\xA8\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // order now
-        "\xD8\xA3\xD8\xB1\xD8\xB3\xD9\x84",  // send!
+        "\xD8\xA5\xD8\xAA\xD9\x85\xD8\xA7\xD9\x85\x20\xD8\xA7\xD9\x84\xD8\xB7\xD9\x84\xD8\xA8",  // complete order
+        "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF\x20\xD8\xA7\xD9\x84\xD8\xB7\xD9\x84\xD8\xA8",  // confirm order
+        "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF\x20\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9",  // confirm payment
+        "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // pay now
         "\xD9\x85\xD8\xB3\xD8\xAD",  // erase
         "\xD9\x86\xD8\xB4\xD8\xB1\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // publish now
-        "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9",  // pay
-        "\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9",  // payment
-        "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84",  // send
-        "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF",  // confirm
-        "\xD8\xA5\xD8\xB2\xD8\xA7\xD9\x84\xD8\xA9",  // remove
+        "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84\x20\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84\xD8\xA9",  // send message
+        "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84\x20\xD8\xA7\xD9\x84\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84\xD8\xA9",  // send the message
         "\xD8\xAA\xD8\xAD\xD9\x88\xD9\x8A\xD9\x84",  // transfer
     };
     // On its own only: "publish" also starts the word for a news bulletin.
     if (detail::trimAllSpace(label) == "\xD9\x86\xD8\xB4\xD8\xB1") return true;
-    return std::any_of(std::begin(kWords), std::end(kWords),
-                       [&](const char* word) { return label.find(word) != std::string::npos; });
+    return hasAnyPart(label, kWords);
+}
+
+// Said by ordinary links too, such as "payment methods", so these count only on a button.
+bool hasArabicButtonWord(const std::string& label) {
+    static const char* const kWords[] = {
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x8A",  // buy
+        "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9",  // pay!
+        "\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9",  // payment
+        "\xD8\xA3\xD8\xB1\xD8\xB3\xD9\x84",  // send!
+        "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84",  // send
+        "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF",  // confirm
+        "\xD8\xA5\xD8\xB2\xD8\xA7\xD9\x84\xD8\xA9",  // remove
+    };
+    return hasAnyPart(label, kWords);
 }
 
 } // namespace
@@ -836,22 +863,25 @@ bool isIrreversibleBrowserLabel(const std::string& label) {
         "confirm order", "checkout", "check out", "transfer", "withdraw", "send money", "donate", "delete",
         "permanently", "deactivate", "close account", "terminate", "erase", "wipe", "cancel subscription",
         "unsubscribe", "create an account", "create your account", "create my account", "cancel my subscription",
-        "cancel your subscription", "cancel membership", "place your order", "place my order", "submit order", "submit your order",
+        "create new account", "create a new account", "create free account", "create a free account",
+        "create your free account", "cancel your subscription", "cancel membership", "place your order", "place my order", "submit order", "submit your order",
         "complete order", "complete your order", "complete booking", "complete your booking", "place bid", "buy it now",
         "empty trash", "send email", "send message", "publish", "send invite", "create account", "remove account",
         "revoke", "leave organization", "leave organisation", "leave team", "leave workspace", "reset", "discard",
         // German
         "loschen", "jetzt kaufen", "jetzt bestellen", "kostenpflichtig bestellen", "zahlungspflichtig bestellen",
-        "jetzt bezahlen", "zur kasse", "uberweisen", "abo kundigen", "konto erstellen", "zurucksetzen",
+        "jetzt bezahlen", "zur kasse", "uberweisen", "abo kundigen", "konto erstellen", "konto eroffnen", "konto anlegen", "zurucksetzen",
         "nachricht senden", "veroffentlichen", "jetzt zahlen", "kundigen", "bestellung abschicken", "bestellung aufgeben",
         "kauf abschliessen", "konto schliessen",
         // Spanish
         "eliminar", "borrar", "comprar ahora", "pagar ahora", "realizar pedido", "confirmar pedido", "transferir",
         "cancelar suscripcion", "cancelar la suscripcion", "cancelar mi suscripcion", "crear cuenta", "crear una cuenta",
+        "crear mi cuenta", "crear tu cuenta", "crear nueva cuenta", "crear una nueva cuenta",
         "realizar compra", "finalizar pedido", "tramitar pedido", "realizar pago", "cerrar cuenta", "restablecer", "enviar mensaje", "publicar",
         // Brazilian Portuguese
         "excluir", "apagar", "comprar agora", "pagar agora", "finalizar compra", "fazer pedido",
-        "cancelar assinatura", "cancelar a assinatura", "criar conta", "criar uma conta", "concluir compra",
+        "cancelar assinatura", "cancelar a assinatura", "criar conta", "criar uma conta",
+        "criar minha conta", "criar sua conta", "criar nova conta", "criar uma nova conta", "concluir compra",
         "encerrar conta", "redefinir", "enviar mensagem",
     };
     static const std::regex kAmount(R"( (pay|purchase|buy|subscribe)( (usd|eur|gbp|cad|aud|inr|jpy|now|for))* \d)");
@@ -864,11 +894,26 @@ bool isDestructiveBrowserLabel(const std::string& label) {
         "remove", "submit", "buy", "order", "pay", "send", "post", "confirm",
         "entfernen", "kaufen", "bestellen", "bezahlen", "senden", "absenden", "bestatigen",
         "quitar", "comprar", "pagar", "pedir", "enviar", "confirmar", "remover",
+        "sign up", "register", "registrieren", "registrarse", "registrarme", "registrate", "cadastrar", "cadastre se",
     };
-    return hasAnyPhrase(foldedWords(label), kWords) || isIrreversibleBrowserLabel(label);
+    return hasAnyPhrase(foldedWords(label), kWords) || hasArabicButtonWord(label) || isIrreversibleBrowserLabel(label);
 }
 
 namespace {
+
+/// Whether Enter must ask when the page has a button with this label. Leaves out words that sit beside every
+/// search box, such as "Submit" and "Sort order".
+bool isRiskyForEnter(const std::string& label) {
+    static const char* const kPayWords[] = {
+        "pay", "buy", "kaufen", "bestellen", "bezahlen", "comprar", "pagar", "pedir",
+    };
+    static const char* const kArabicPayWords[] = {
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x8A",  // buy
+        "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9",  // pay
+    };
+    const std::string words = foldedWords(label);
+    return words == " order " || hasAnyPhrase(words, kPayWords) || hasAnyPart(label, kArabicPayWords) || isIrreversibleBrowserLabel(label);
+}
 
 std::string extractHeaderLine(const std::string& text, const std::string& prefix) {
     size_t pos = 0;
@@ -1288,6 +1333,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     el.value("shown", ""),
                     el.value("leads", false),
                     el.value("whole", ""),
+                    el.value("field", false),
                 };
             }
             filteredElements.push_back(el);
@@ -1318,6 +1364,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     el.value("shown", ""),
                     el.value("leads", false),
                     el.value("whole", ""),
+                    el.value("field", false),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -2163,9 +2210,9 @@ std::string BrowserPaneSession::enterRisk(const std::string& ref) const {
     if (!lookupRefMetaLocked(ref)) return "GAIA hasn't read this field's page, so it can't tell what Enter may press";
     std::vector<std::string> labels = unlistedLabels_;
     for (const auto& [_, meta] : refMeta_) {
-        if (!meta.leads) labels.insert(labels.end(), {meta.label, meta.shown, meta.whole});
+        if (!meta.leads && !meta.field) labels.insert(labels.end(), {meta.label, meta.shown, meta.whole});
     }
-    const auto risky = std::find_if(labels.begin(), labels.end(), isIrreversibleBrowserLabel);
+    const auto risky = std::find_if(labels.begin(), labels.end(), isRiskyForEnter);
     if (risky == labels.end()) return unlistedFull_ ? "The page has more buttons than GAIA can check, and Enter may press one" : "";
     return "The page has " + quotedForCard(*risky) + ", which Enter may press";
 }
@@ -2211,10 +2258,10 @@ std::string BrowserPaneSession::actSummary(const std::string& tool, const json& 
     const std::string text = args.value("text", "");
     if (meta && meta->role == "select") return "Choose " + quotedForCard(text) + " in " + target;
     const bool enter = args.value("press_enter", false);
-    if (text.empty()) return (enter ? "Clear and press Enter in " : "Clear ") + target;
     const std::string risk = enter ? enterRisk(ref) : "";
-    return "Type " + quotedForCard(text) + (enter ? " and press Enter in " : " into ") + target +
-           (risk.empty() ? "" : ". " + risk);
+    const std::string why = risk.empty() ? "" : ". " + risk;
+    if (text.empty()) return (enter ? "Clear and press Enter in " : "Clear ") + target + why;
+    return "Type " + quotedForCard(text) + (enter ? " and press Enter in " : " into ") + target + why;
 }
 
 std::string BrowserPaneSession::windowRefusal() const {

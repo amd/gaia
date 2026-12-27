@@ -94,6 +94,9 @@ app.whenReady().then(async () => {
     const did = "onclick=\"p.textContent += ' did:' + this.id\"";
     const links = Array.from({ length: 130 }, (_, i) => `<a href="/${i}">Item ${i}</a> `).join("");
     if (req.url === "/many") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Promo">${links}<svg width="50" height="20"><a href="/chart"><text y="15">Chart</text></a></svg><button>Place order</button>`);
+    // Nothing here can't be undone: what sits past the list's end is only what the user typed.
+    if (req.url === "/typed") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Quiet"><input aria-label="Reason to delete">${links}<input type="password" value="delete everything"><textarea>place order</textarea><div contenteditable>place order</div><button>Sort order</button>`);
+    if (req.url === "/pay") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Tip"><button>Pay</button>`);
     return res.setHeader("Content-Type", "text/html").end(
       `<meta charset="utf-8"><title>Account</title><p id="p"></p><button id="safe" ${did}>Show more</button>
        <button id="aslink" role="link" ${did}>Submit</button><a id="hash" href="#!" ${did}>Send</a>
@@ -215,10 +218,10 @@ app.whenReady().then(async () => {
   always = true;
   risky.site = (await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/` }])).asked;
   always = false;
-  for (const name of ["Show more", "Submit", "Send", "Continue", "Konto l\u00f6schen", "Delete my profile", "Coupon", "Promo"]) {
-    const page = await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/${name === "Promo" ? "many" : ""}` }], ["browser_snapshot", {}]);
+  for (const name of ["Show more", "Submit", "Send", "Continue", "Konto l\u00f6schen", "Delete my profile", "Coupon", "Promo", "Quiet", "Tip"]) {
+    const page = await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/${{ Promo: "many", Quiet: "typed", Tip: "pay" }[name] || ""}` }], ["browser_snapshot", {}]);
     const [, at] = new RegExp(`(g\\d+e\\d+)\\W+(?:button|link|textbox)\\W+${name}`).exec(page.said.at(-1)) || [];
-    const step = /Coupon|Promo/.test(name) ? ["browser_type", { ref: at, text: "TEN", press_enter: true }] : ["browser_click", { ref: at }];
+    const step = /Coupon|Promo|Quiet|Tip/.test(name) ? ["browser_type", { ref: at, text: name === "Tip" ? "" : "TEN", press_enter: true }] : ["browser_click", { ref: at }];
     const batch = await turn(["browser_batch", { steps: [{ tool: step[0].slice(8), args: step[1] }] }]);
     risky[name] = { asked: (await turn(step)).asked, batch: batch.said.join() };
   }
