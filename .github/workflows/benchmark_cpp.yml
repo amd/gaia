@@ -24,10 +24,9 @@ jobs:
   benchmark:
     name: ${{ inputs.sizes_only && 'C++ Binary Size' || 'C++ Benchmarks' }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Windows MSVC does two cold builds (static + shared) of gaia_core from an
-    # unpopulated FetchContent cache (PR runs don't restore the main-only cache),
-    # which now exceeds 15 min after gaia_core grew. Linux finishes in ~4 min.
-    timeout-minutes: 30
+    # A cold Windows run can spend ten minutes building OpenSSL before
+    # compiling gaia_core twice. Allow both builds to finish and upload results.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
 
     strategy:
       fail-fast: false
