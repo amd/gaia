@@ -287,8 +287,13 @@ def _is_summary_view(data: Any) -> bool:
     )
 
 
-def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) -> str:
-    """Short, human summary for a ``tool_result`` — never a bare "Done"."""
+def _derive_summary(
+    tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE, preview: str = ""
+) -> str:
+    """Short, human summary for a ``tool_result`` — never a bare status word.
+
+    *preview* is the sidecar's own line, for a result whose fields say nothing readable.
+    """
     if _is_summary_view(data) and data["summary"]:
         # The sidecar already summarized it; re-summarizing names its keys.
         return data["summary"]
@@ -305,7 +310,11 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
                 return data["summary"] + " (word and semantic search)"
         return data["summary"]
     if isinstance(data, dict) and data:
-        return _summarize_tool_result(data)
+        words = _summarize_tool_result(data)
+        if words not in ("Done", "success", "ok"):
+            return words
+        if preview.strip():
+            return preview.strip()
     return f"Ran {_tool_label(tool, profile).lower()}"
 
 
@@ -841,17 +850,19 @@ def _dispatch_one(
             ran_tool = sent_tool
             tool, _ = as_flagship_call(sent_tool, None)
         data = normalize_native_result(event.get("data"))
+        preview = str(event.get("preview") or "")
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
+            preview = ""  # it can quote the memory
         success = _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
             "summary": native_result_summary(ran_tool, data)
-            or _derive_summary(tool, data, profile),
+            or _derive_summary(tool, data, profile, preview),
             "success": success,
             "data": data if data is not None else {},
         }
