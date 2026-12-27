@@ -83,22 +83,64 @@ def test_openapi_and_human_contract_document_emitted_final_fields():
         assert field in contract, field
 
 
-def test_command_places_are_an_array_of_paths_in_the_published_prompt_context():
+def test_skill_and_command_cards_fit_the_published_confirmation_fields():
     contract = CONTRACT.read_text(encoding="utf-8")
-    section = contract.split("// needs_confirmation\n", 1)[1]
-    block = section.split("// needs_input", 1)[0]
+    block = contract.split("// needs_confirmation\n", 1)[1].split("// needs_input", 1)[
+        0
+    ]
     schema = json.loads(
         "\n".join(line.partition("//")[0] for line in block.splitlines())
     )
-    context = schema["properties"]["prompt_context"]
-    assert context["properties"]["places"] == {
-        "type": "array",
-        "items": {"type": "string"},
-    }
+    fields = schema["properties"]
+    context = fields["prompt_context"]
     description = json.loads(OPENAPI.read_text(encoding="utf-8"))["paths"][
         "/v1/gaia/query"
     ]["post"]["responses"]["200"]["description"]
-    assert "places?" in description
+    translator = CanonicalTranslator(run_id="run-1", agent_id="gaia")
+    (skill,) = translator.translate(
+        {
+            "type": "permission_request",
+            "tool": "slide-decks/build_deck",
+            "args": {"title": "Sales", "_new_files": ["/out/sales.pptx"]},
+            "call_args": {"title": "Sales"},
+            "always_scope": "new files in /out",
+            "always_label": "adding files in /out",
+        }
+    )
+    assert skill["args"] == {"title": "Sales"}
+    assert skill["prompt_context"]["new_files"] == ["/out/sales.pptx"]
+    command = {
+        "type": "needs_confirmation",
+        "run_id": "run-2",
+        "action": "bash_execute",
+        "summary": "Copy a report",
+        "always_scope": "these places",
+        "always_label": "these places",
+        "prompt_context": {"places": ["/out/report.md", "/other"]},
+    }
+    assert schema["additionalProperties"] is context["additionalProperties"] is False
+    for card in (command, skill):
+        assert set(schema["required"]) <= card.keys() <= fields.keys()
+        assert card["prompt_context"].keys() <= context["properties"].keys()
+    for name in ("new_files", "places"):
+        assert context["properties"][name] == {
+            "type": "array",
+            "items": {"type": "string"},
+        }
+        assert f"{name}?" in description
+    for name in (
+        "always_label",
+        "changes_scope",
+        "full_summary",
+        "mcp_server",
+        "mcp_server_label",
+        "mcp_tool",
+    ):
+        assert fields[name]["type"] == "string"
+        assert f"{name}?" in description
+    for name, kind in (("site", "string"), ("shown_args", "object")):
+        assert context["properties"][name]["type"] == kind
+        assert f"{name}?" in description
 
 
 def test_contract_declares_twelve_canonical_types():

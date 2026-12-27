@@ -122,6 +122,7 @@ from gaia.ports import (
     listeners_on_port,
     terminate_pid,
 )
+from gaia.this_pc import proxies_for
 from gaia.utils import awake_clock, perf_trace
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
@@ -8597,6 +8598,7 @@ class LemonadeClient:
                         **self._auth_headers(),
                     },
                     timeout=read_limit,
+                    proxies=proxies_for(url),
                 )
             except requests.exceptions.ReadTimeout as e:
                 if not hosted:
@@ -9351,6 +9353,7 @@ class LemonadeClient:
                 json=data,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
 
             if response.status_code == 401:
@@ -9657,6 +9660,7 @@ class LemonadeClient:
                     },
                     timeout=(10, timeout),
                     stream=True,
+                    proxies=proxies_for(self.base_url),
                 ) as response:
                     if response.status_code == 401:
                         raise LemonadeAuthError("Lemonade rejected the API key (401).")
@@ -9868,6 +9872,7 @@ class LemonadeClient:
                     },
                     headers=self._auth_headers(),
                     timeout=(10, timeout),
+                    proxies=proxies_for(url),
                 )
             return self._image_response(response, endpoint=endpoint)
         except requests.RequestException as exc:
@@ -9893,6 +9898,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(10, timeout),
+                proxies=proxies_for(url),
             )
             return self._image_response(response, endpoint=endpoint)
         except requests.RequestException as exc:
@@ -10006,6 +10012,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(10, timeout),
+                proxies=proxies_for(self.base_url),
             )
             if response.status_code == 401:
                 raise LemonadeAuthError("Lemonade rejected the API key (401).")
@@ -10073,6 +10080,7 @@ class LemonadeClient:
                     files={"image": (path.name, image_file, "image/png")},
                     headers=self._auth_headers(),
                     timeout=(10, timeout),
+                    proxies=proxies_for(url),
                 )
         except requests.RequestException as exc:
             raise LemonadeClientError(
@@ -10229,6 +10237,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=30,
+                proxies=proxies_for(self.base_url),
             )
         except requests.exceptions.RequestException as e:
             self.log.warning(
@@ -10778,6 +10787,7 @@ class LemonadeClient:
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(connect_timeout, read_timeout),
                 stream=True,
+                proxies=proxies_for(url),
             )
 
         def send_unless_stopped() -> "requests.Response":
@@ -11172,6 +11182,7 @@ class LemonadeClient:
                 json=data,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
 
             if response.status_code == 401:
@@ -13236,10 +13247,16 @@ class LemonadeClient:
             headers = {"Content-Type": "application/json", **self._auth_headers()}
 
             if method.lower() == "get":
-                response = requests.get(url, headers=headers, timeout=timeout)
+                response = requests.get(
+                    url, headers=headers, timeout=timeout, proxies=proxies_for(url)
+                )
             elif method.lower() == "post":
                 response = requests.post(
-                    url, json=data, headers=headers, timeout=timeout
+                    url,
+                    json=data,
+                    headers=headers,
+                    timeout=timeout,
+                    proxies=proxies_for(url),
                 )
             else:
                 raise LemonadeClientError(f"Unsupported HTTP method: {method}")

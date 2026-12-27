@@ -23,6 +23,21 @@ inline std::string dumps(const nlohmann::json& j) {
 /// @p n hex digits from the OS generator, for ids nobody may guess, such as a confirmation's.
 inline std::string randomHex(size_t n) { return secureRandomHex(n); }
 
+/// Keep the skill host's findings with the prompt, apart from the call's arguments.
+/// Only _shown comes from the checked preview. Never read the model's nested arguments here.
+inline void skillPromptContext(nlohmann::json& event, const nlohmann::json& call) {
+    event["args"].erase("_site");
+    event["args"].erase("_new_files");
+    const auto shown = call.find("_shown");
+    if (shown == call.end() || !shown->is_object()) return;
+    const auto site = shown->find("_site");
+    if (site != shown->end() && site->is_string() && !site->get_ref<const std::string&>().empty())
+        event["prompt_context"]["site"] = *site;
+    const auto files = shown->find("_new_files");
+    if (files != shown->end() && files->is_array() && !files->empty())
+        event["prompt_context"]["new_files"] = *files;
+}
+
 /// An approval wait in words: "10 minutes", "1 second", "200 ms".
 inline std::string waitWords(std::chrono::milliseconds wait) {
     const long long ms = wait.count();

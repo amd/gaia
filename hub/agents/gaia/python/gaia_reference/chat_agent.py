@@ -836,10 +836,10 @@ class ChatAgentConfig:
         False  # Data scratchpad for analysis (disabled until agent split)
     )
     filesystem_index_path: str = field(
-        default_factory=lambda: str(gaia_home() / "file_index.db")
+        default_factory=lambda: str(gaia_home().absolute() / "file_index.db")
     )
     scratchpad_db_path: str = field(
-        default_factory=lambda: str(gaia_home() / "scratchpad.db")
+        default_factory=lambda: str(gaia_home().absolute() / "scratchpad.db")
     )
     filesystem_scan_depth: int = 3  # Default scan depth (conservative)
     filesystem_exclude_patterns: List[str] = field(default_factory=list)
@@ -3751,7 +3751,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
             audio_dir = GAIA_CONFIG_DIR / "cache" / "audio" / "generations"
             try:
-                self.init_audio_generation(output_dir=str(audio_dir))
+                self.init_audio_generation()
             except OSError as err:
                 logger.warning(
                     "Audio generation unavailable: cannot write %s: %s", audio_dir, err

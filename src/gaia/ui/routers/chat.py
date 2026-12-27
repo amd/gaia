@@ -649,11 +649,7 @@ async def _confirm_relayed_tool(
     if everywhere and is_chat_only_scope(scope):
         raise HTTPException(
             status_code=409,
-            detail=(
-                "This answer is kept for this chat only: it opens a folder "
-                "outside the chat's own, runs code that can do anything, or is "
-                "a connector's tool that can do something different next time."
-            ),
+            detail="You can allow this action for this chat only.",
         )
     undo_id = None
     # A saved grant never answers a warned card, so this chat's agent needs it too.

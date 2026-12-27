@@ -75,7 +75,7 @@ class Server:
             raise ConnectionRefusedError(f"nothing listens on {address[1]}")
         return _Socket()
 
-    def post(self, url, json=None, headers=None, timeout=None):
+    def post(self, url, json=None, headers=None, timeout=None, proxies=None):
         if self.on_request:
             hook, self.on_request = self.on_request, None
             hook()

@@ -763,6 +763,36 @@ class TestConfirmEverywhereRelayed:
         card = self._files_card(relayed, prompt_context={"site": site}, **asked)
         assert card["args"]["_site"] == site
 
+    def test_auto_and_the_card_see_the_browser_skills_checked_site(self, relayed):
+        seen = []
+        relayed.handler.auto_verdict = lambda tool, args, *_a, **_k: seen.append(
+            args.copy()
+        )
+        card = self._files_card(
+            relayed,
+            action="browser-pane/browser_logs",
+            args={"level": "error", "_site": "https://invented.example"},
+            always_scope="",
+            changes_scope=None,
+            prompt_context={"site": "https://example.com"},
+        )
+        assert seen == [{"level": "error", "_site": "https://example.com"}]
+        assert card["args"] == seen[0]
+
+    def test_new_drafts_are_allowed_for_this_chat_only(self, client, relayed):
+        card = self._files_card(
+            relayed,
+            action="send-email/create_draft",
+            args=None,
+            always_scope="run_skill_tool:send-email/create_draft",
+            changes_scope=None,
+        )
+        assert card["always_scope"] == "run_skill_tool:send-email/create_draft"
+        assert self._answer(client, relayed, everywhere=True).status_code == 409
+        assert self._answer(client, relayed).status_code == 200
+        assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
+        assert saved_grants.saved() == []
+
     def test_a_stale_relayed_click_saves_nothing(self, client, relayed):
         resp = client.post(
             "/api/chat/confirm-tool",

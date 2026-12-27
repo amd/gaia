@@ -635,7 +635,8 @@ _QUERY_SSE_RESPONSES = {
             "tool_call {tool, args} | tool_result {tool, data, render?} | "
             "context_usage {window, used, ...} | speed {tokens, ms} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
-            "always_scope?, changes_scope?, full_summary?, risk?, tool_label?, args?, args_truncated?, "
+            "always_scope?, always_label?, changes_scope?, full_summary?, risk?, tool_label?, "
+            "mcp_server?, mcp_server_label?, mcp_tool?, args?, args_truncated?, "
             "prompt_context?, rerun_question?, needs_person?} | "
             "needs_input {run_id, request_id, question, "
             "options, allow_free_text, sensitive, respond_url, "
@@ -646,8 +647,11 @@ _QUERY_SSE_RESPONSES = {
             "the arguments the model sent for the gated call, each value capped "
             "at 64,000 characters (`args_truncated: true` when one was cut); "
             "what the agent adds to its prompt is in `prompt_context` "
-            "{working_directory?, risk_note?, file_path?, places?, script?}, never in "
-            "`args`. A command's `places` lists the paths outside the chat's folders. "
+            "{working_directory?, risk_note?, file_path?, places?, script?, new_files?, "
+            "site?, shown_args?}, never in `args`. A skill's `new_files` names paths "
+            "it may add or has already made in this chat. A browser's `site` and "
+            "the card's `shown_args` come from the host's checks. A command's `places` "
+            "lists the paths outside the chat's folders. "
             '`always_scope: "these places"` offers access to all of them for this chat. '
             'A warning status (`level: "warning"`) may carry '
             "`key` (a locale message key) and string-valued `params` so a "
