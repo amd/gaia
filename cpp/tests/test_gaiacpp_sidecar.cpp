@@ -269,10 +269,11 @@ protected:
         }
     };
 
+    virtual fs::path base() const { return fs::temp_directory_path(); }
     void SetUp() override {
         std::random_device rd;
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        root_ = fs::temp_directory_path() / ("gaiacpp-sidecar-" + std::to_string(stamp) + "-" + std::to_string(rd()));
+        root_ = base() / ("gaiacpp-sidecar-" + std::to_string(stamp) + "-" + std::to_string(rd()));
         fs::create_directories(root_ / "home");
         fs::create_directories(root_ / "work");
         fs::create_directories(root_ / "outside");
@@ -3830,6 +3831,8 @@ void makeFolderLink(const fs::path& target, const fs::path& link) {
 
 class FewerCards : public GaiacppSidecar {
 protected:
+    // Beside the test program: a command may use the temp folder unasked.
+    fs::path base() const override { return fs::current_path(); }
     void SetUp() override {
         GaiacppSidecar::SetUp();
         outside_ = fs::canonical(root_ / "outside");
@@ -3992,6 +3995,33 @@ TEST_F(FewerCards, ACommandsPlacesOpenForItOrForTheChat) {
 
     oneByOne({{"bash_execute", {{"command", "ls " + to}}}});
     EXPECT_EQ(run("r-later", kDeny).size(), 0u);
+}
+
+// Another card for the same place would hold the turn for as long again.
+TEST_F(FewerCards, APlaceNobodyAnsweredForIsNotAskedAboutAgainThatTurn) {
+    fs::create_directories(tabs_);
+    std::ofstream(tabs_ / "a.txt") << "text";
+    std::ofstream(work_ / "f.txt") << "text";
+    const std::string to = tabs_.generic_string();
+    const std::string fresh = (tabs_ / "n.txt").string();
+    const std::pair<std::string, json> list = {"bash_execute", {{"command", "ls " + to}}};
+    const std::vector<std::vector<std::pair<std::string, json>>> turns = {
+        {list, {"bash_execute", {{"command", "cat " + to + "/a.txt"}}}, {"file_read", {{"path", (tabs_ / "a.txt").string()}}}},
+        {{"file_write", {{"path", fresh}, {"content", "one"}}},
+         {"file_write", {{"path", fresh}, {"content", "two"}}},
+         {"bash_execute", {{"command", "cp " + work_.generic_string() + "/f.txt " + to + "/n.txt"}}}},
+        {list},
+    };
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIRM_TIMEOUT_MS", std::string("200")}}));
+    for (size_t i = 0; i < turns.size(); ++i) {
+        oneByOne(turns[i]);
+        Turn t(port_, queryBody("r-unanswered" + std::to_string(i), "tidy up", {{"session_id", "chat-fewer"}, {"allowed_paths", allowed_}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        EXPECT_EQ(std::count_if(events.begin(), events.end(), [](const json& e) { return e.value("type", "") == "needs_confirmation"; }), 1)
+            << "turn " << i << ": " << t.describe();
+    }
+    EXPECT_FALSE(fs::exists(tabs_ / "n.txt"));
 }
 
 #if !defined(_WIN32) || defined(_MSC_VER)

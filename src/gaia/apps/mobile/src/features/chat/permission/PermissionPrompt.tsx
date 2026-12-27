@@ -11,6 +11,7 @@ import { isolate, pluralKey, type Say } from '@webui/i18n/registry';
 import type { GaiaNotification } from '@webui/types/agent';
 import {
     alwaysScopeWith,
+    CHAT_ONLY_ANSWERS,
     chatOnlyScope,
     exactCommandRef,
     COMMAND_SUMMARY_TOOLS,
@@ -337,7 +338,7 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
                 </Text>
             ) : null}
             {asked ? (
-                <FilesDetails asked={asked} args={args} newIn={chatOnly ? shortScope(` ${chatOnly.folder}`).trim() : undefined} />
+                <FilesDetails asked={asked} args={args} newIn={chatOnly?.folder ? shortScope(` ${chatOnly.folder}`).trim() : undefined} />
             ) : (
                 <ChangePreview args={args} />
             )}
@@ -401,8 +402,8 @@ export function PermissionPrompt({
     // Isolate the file or folder name so an LTR name can't reorder the Arabic around it.
     const scopeOf = (n: GaiaNotification) => (say: Say) => (exactCommandRef(n) ? say('prompt.always.exactCommand') : null) ?? alwaysScopeWith(n, say, (name) => `\u2068${shortScope(` ${name}`).trim()}\u2069`) ?? n.alwaysLabel ?? n.alwaysScope ?? '';
     const scopeIn = scopeOf(prompt);
-    const opensPlaces = chatOnly?.kind === 'places';
-    const suggestAlways = !!scope && !opensPlaces && repeats > 0;
+    const lasting = chatOnly && CHAT_ONLY_ANSWERS[chatOnly.kind];
+    const suggestAlways = !!scope && lasting?.suggest !== false && repeats > 0;
     const allowLabel = asked ? askedFilesText(asked, t, mark).save : t(
         prompt.tool === PROJECT_TRUST_TOOL ? 'prompt.trust.allow' : prompt.tool === PATH_ACCESS_TOOL ? 'prompt.allowForChat' : 'prompt.allowOnce',
     );
@@ -422,8 +423,8 @@ export function PermissionPrompt({
             />
             {scope ? (
                 <Button
-                    label={opensPlaces ? t('prompt.allowPlaces') : chatOnly
-                        ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: mark(shortScope(` ${chatOnly.folder}`).trim()) })
+                    label={chatOnly && lasting
+                        ? t(lasting.label, { folder: mark(shortScope(` ${chatOnly.folder}`).trim()) })
                         : t.compose((say) => say('prompt.alwaysAllow', { scope: shortScope(scopeIn(say)) }))}
                     variant={suggestAlways ? 'primary' : 'secondary'}
                     full={!wide}
