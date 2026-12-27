@@ -16,13 +16,18 @@ class DocumentPreparation {
 public:
     using File = std::shared_ptr<const DocumentIndex::PreparedFile>;
     // The caller verifies the current grant, file revision and embedding source at each use.
+    // Capture the revision before prepare(), so an edit during the read fails the install check.
     using Check = std::function<std::string(const std::string&)>;
+    using Checkpoint = DocumentIndex::Checkpoint;
 
-    static File prepare(const DocumentIndex& reader, const std::string& path, const Check& check) {
+    static File prepare(const DocumentIndex& reader, const std::string& path, const Check& check,
+                        const Checkpoint& checkpoint = {}) {
         if (reader.usesEmbeddings() && reader.embeddingModel().empty())
             throw std::invalid_argument("Name the embedding model before sharing prepared documents.");
-        return reader.prepareFile(checkedPath(path, check));
+        return reader.prepareFile(checkedPath(path, check), checkpoint);
     }
+
+    static size_t bytes(const File& file) { return file ? DocumentIndex::preparedBytes(*file) : 0; }
 
     static size_t install(DocumentIndex& target, const std::string& path, File prepared,
                           const Check& check, std::vector<std::string>& evicted) {
@@ -30,7 +35,6 @@ public:
         return target.installPrepared(checkedPath(path, check), *prepared, evicted);
     }
 
-private:
     static std::string checkedPath(const std::string& path, const Check& check) {
         if (!check) throw std::invalid_argument("Check document access and revision before reuse.");
         const auto file = std::filesystem::absolute(std::filesystem::u8path(path)).lexically_normal().u8string();

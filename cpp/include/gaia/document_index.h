@@ -204,7 +204,9 @@ private:
     std::vector<DocumentHit> rank(const std::string& query, size_t k, const std::string& fileFilter,
                                   bool exactFile, bool expand, size_t maxChunks, const EmbedFunction& embed) const;
     size_t indexFile(const std::string& path, std::vector<std::string>& evicted);
-    std::shared_ptr<const PreparedFile> prepareFile(const std::string& file) const;
+    using Checkpoint = std::function<void(const char* stage, size_t done, size_t total)>;
+    std::shared_ptr<const PreparedFile> prepareFile(const std::string& file, const Checkpoint& checkpoint) const;
+    static size_t preparedBytes(const PreparedFile& prepared);
     size_t installPrepared(const std::string& file, const PreparedFile& prepared, std::vector<std::string>& evicted);
     void removeFileLocked(const std::string& file, std::vector<std::string>* evicted = nullptr);
     std::vector<std::string> tokens(const std::string& text) const;

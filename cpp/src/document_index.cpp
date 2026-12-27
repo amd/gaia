@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -2508,10 +2509,29 @@ struct DocumentIndex::PreparedFile {
 size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string>& evicted) {
     const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     if (isUndoStore(file)) throw std::runtime_error("GAIA's undo copies are never indexed.");
-    return installPrepared(file, *prepareFile(file), evicted);
+    return installPrepared(file, *prepareFile(file, {}), evicted);
 }
 
-std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(const std::string& file) const {
+size_t DocumentIndex::preparedBytes(const PreparedFile& prepared) {
+    // Charge allocated capacity, including names repeated in chunks, vector rows and local term IDs.
+    const auto& c = *prepared.content;
+    size_t bytes = sizeof(PreparedFile) + sizeof(Content) + prepared.file.capacity() +
+                   prepared.embeddingModel.capacity() + c.text.capacity() + c.chunks.capacity() * sizeof(DocumentChunk) +
+                   c.pageEnds.capacity() * sizeof(std::pair<int, size_t>) + c.withoutText.capacity() * sizeof(int);
+    for (const auto& chunk : c.chunks) bytes += chunk.file.capacity() + chunk.text.capacity();
+    bytes += prepared.terms.bucket_count() * sizeof(void*);
+    for (const auto& entry : prepared.terms)
+        bytes += sizeof(entry) + entry.first.capacity() + 3 * sizeof(void*);
+    const auto rows = [](const auto& table) {
+        size_t used = table.capacity() * sizeof(table.front());
+        for (const auto& row : table) used += row.capacity() * sizeof(row.front());
+        return used;
+    };
+    return bytes + rows(prepared.vectors) + rows(prepared.frequencies);
+}
+
+std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(
+    const std::string& file, const Checkpoint& checkpoint) const {
     size_t capacity;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2527,7 +2547,12 @@ std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(co
     auto& fresh = content->chunks;
     // Other readers number chapters or slides, which are not PDF page numbers.
     const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
-    for (const auto& [page, text] : extractPages(file, &content->withoutText)) {
+    if (checkpoint) checkpoint("reading", 0, 0);
+    auto pages = extractPages(file, &content->withoutText);
+    size_t pageIndex = 0;
+    for (const auto& [page, text] : pages) {
+        if (checkpoint && pageIndex % 32 == 0) checkpoint("chunking", pageIndex, pages.size());
+        ++pageIndex;
         if (retainText_) {
             if (!content->text.empty()) content->text += "\n\n";
             content->text += text;
@@ -2547,19 +2572,34 @@ std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(co
             fresh.push_back({file, page, std::move(c)});
         }
     }
+    pages.clear();  // release the extracted text before embedding
     auto& vecs = prepared->vectors;
     if (embed_ && !fresh.empty()) {
-        std::vector<std::string> texts;
-        texts.reserve(fresh.size());
-        for (const auto& c : fresh) texts.push_back(searchForm(c.text));
-        vecs = embed_(texts);
-        if (vecs.size() != fresh.size()) {
-            throw std::runtime_error("Embedder returned " + std::to_string(vecs.size()) +
-                                     " vectors for " + std::to_string(fresh.size()) + " chunks");
+        // The sidecar's Lemonade client sends 32 inputs per request. Preserve the single
+        // callback for SDK embedders, but let a queued job yield between those requests.
+        const size_t batch = checkpoint ? 32 : fresh.size();
+        for (size_t begin = 0; begin < fresh.size(); begin += batch) {
+            if (checkpoint) checkpoint("embedding", begin, fresh.size());
+            const size_t end = std::min(fresh.size(), begin + batch);
+            std::vector<std::string> texts;
+            texts.reserve(end - begin);
+            for (size_t i = begin; i < end; ++i) texts.push_back(searchForm(fresh[i].text));
+            auto rows = embed_(texts);
+            if (rows.size() != texts.size()) {
+                throw std::runtime_error("Embedder returned " + std::to_string(rows.size()) +
+                                         " vectors for " + std::to_string(texts.size()) + " chunks");
+            }
+            if (begin == 0) {
+                vecs = std::move(rows);
+                vecs.reserve(fresh.size());
+            } else {
+                vecs.insert(vecs.end(), std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
+            }
         }
     }
     const size_t dimension = vecs.empty() ? 0 : vecs.front().size();
     for (size_t j = 0; j < vecs.size(); ++j) {
+        if (checkpoint && j % 32 == 0) checkpoint("validating", j, vecs.size());
         const auto& v = vecs[j];
         // VectorIndex normalizes with a float reciprocal. Even a finite nonzero
         // vector can overflow it, leaving invalid rows for a later rebuild.
@@ -2578,7 +2618,10 @@ std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(co
         }
     }
     prepared->frequencies.reserve(fresh.size());
-    for (const auto& chunk : fresh) prepared->countTerms(tokens(chunk.text));
+    for (size_t i = 0; i < fresh.size(); ++i) {
+        if (checkpoint && i % 32 == 0) checkpoint("indexing", i, fresh.size());
+        prepared->countTerms(tokens(fresh[i].text));
+    }
     prepared->content = std::move(content);
     return prepared;
 }
@@ -2595,9 +2638,11 @@ size_t DocumentIndex::installPrepared(const std::string& file, const PreparedFil
     std::lock_guard<std::mutex> lock(mutex_);
     PreparedFile::checkCapacity(fresh.size(), maxTotalChunks_);
     if (!vecs.empty() && vectors_->dimension() && vectors_->dimension() != vecs.front().size()) {
-        throw std::runtime_error("Embedder returned " + std::to_string(vecs.front().size()) + " values for " + file +
-                                 ", expected " + std::to_string(vectors_->dimension()) +
-                                 ". Prepare it with the embedding model this index was built with.");
+        throw std::runtime_error("Embedder returned " + std::to_string(vecs.front().size()) + " values per chunk of " +
+                                 file + ", expected " + std::to_string(vectors_->dimension()) +
+                                 "; the file was not re-indexed. Check that the embedding model" +
+                                 (embeddingModel_.empty() ? std::string() : " " + embeddingModel_) +
+                                 " is loaded and is the one this index was built with.");
     }
     std::vector<uint32_t> ids(prepared.terms.size());
     removeFileLocked(file);
