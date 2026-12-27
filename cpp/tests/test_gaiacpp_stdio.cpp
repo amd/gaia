@@ -406,6 +406,7 @@ struct Start {
     std::string sessionKind;
     bool documents = false;
     bool asLaunched = false;  // the model settings main.cpp gives --stdio
+    int llmRetries = 0;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -447,7 +448,7 @@ protected:
         c.silentMode = true;
         c.streaming = s.streaming;
         c.maxSteps = 6;
-        c.llmRetries = 0;
+        c.llmRetries = s.llmRetries;
         c.nativeToolCalls = s.nativeTools;
         c.reasoningEffort = s.launchEffort;
         if (s.asLaunched) applyStdioModel(c, s.model, s.nativeTools);
@@ -993,6 +994,28 @@ TEST_F(GaiacppStdio, AReplyThatEndsUnfinishedEndsTheTurnWithAnErrorAndKeepsItsTe
         if (e.value("type", "") == "token") shown += e.value("delta", "");
     }
     EXPECT_EQ(shown, "The heron walked");
+}
+
+TEST_F(GaiacppStdio, ALocalEngineStoppingTwiceDuringThoughtEndsWithOnePlainError) {
+    mock_.enableSseStreaming(true);
+    const std::string stopped =
+        R"(data: {"choices":[{"delta":{"reasoning_content":"Hmm"}}]})" "\n\n"
+        R"(data: {"error":{"message":"llama-server was reset by the backend watchdog."}})" "\n\n";
+    mock_.pushSseStream(stopped);
+    mock_.pushSseStream(stopped);
+    Start s;
+    s.streaming = true;
+    s.llmRetries = 3;
+    start(s);
+    ask("Say hello.");
+    const json terminal = waitTerminal(1);
+    ASSERT_TRUE(terminal.is_object());
+    EXPECT_EQ(mock_.requestCount(), 2);
+    EXPECT_EQ(terminal.value("type", ""), "error") << terminal.dump();
+    EXPECT_EQ(terminal.value("detail", ""), "The model server stopped before it finished this answer. Send your message again.");
+    EXPECT_EQ(count("token"), 0u);
+    EXPECT_FALSE(outBuf_.contains("backend watchdog"));
+    EXPECT_TRUE(logBuf_.contains("backend watchdog"));
 }
 
 TEST_F(GaiacppStdio, ALocalServersUsageIsNotTakenForItsContext) {

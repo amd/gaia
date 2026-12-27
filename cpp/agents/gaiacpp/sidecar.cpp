@@ -63,6 +63,7 @@
 #include "question.h"
 #include "wire_util.h"
 #include "text_util.h"
+#include "think_tags.h"
 #include "settings.h"
 
 #ifndef GAIACPP_VERSION
@@ -247,10 +248,12 @@ public:
         reasoning_ = reasoning;
         tools_ = 0;
         measure_ = false;
+        resetStreamLocked();
     }
     void detach() {
         std::lock_guard<std::mutex> lock(mu_);
         run_.reset();
+        resetStreamLocked();
     }
     // Like the Python Lemonade provider, count streamed deltas only for
     // local llama.cpp models. Other backends can batch many tokens per delta.
@@ -350,14 +353,39 @@ public:
     void printFinalAnswer(const std::string&, const UsageStats&) override {}
     void printCompletion(int, int) override {}
     void printStreamToken(const std::string& token) override {
-        if (!token.empty()) written();
-        emit({{"type", "token"}, {"delta", token}});
+        if (token.empty()) return;
+        written();  // one model delta, even if it contains both answer text and a thought
+        std::shared_ptr<Run> run;
+        bool reasoning;
+        detail::ThinkParts parts;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (!run_) return;
+            run = run_;
+            reasoning = reasoning_;
+            parts = detail::splitThinkTags(token, inThink_, heldTag_);
+        }
+        for (const auto& [inside, piece] : parts.pieces) {
+            if (!inside || reasoning) run->push({{"type", inside ? "reasoning" : "token"}, {"delta", piece}});
+        }
     }
     void printStreamEnd() override {
-        std::lock_guard<std::mutex> lock(mu_);
-        first_.reset();
+        std::shared_ptr<Run> run;
+        std::string tail;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            run = run_;
+            // A possible tag prefix is ordinary text outside a thought. A retry starts a fresh stream.
+            if (!inThink_) tail.swap(heldTag_);
+            resetStreamLocked();
+        }
+        if (run && !tail.empty()) run->push({{"type", "token"}, {"delta", tail}});
     }
     void printAnswerRetracted(const std::string&) override {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            resetStreamLocked();
+        }
         emit({{"type", "status"},
               {"phase", "answer_check"},
               {"message", "Checking the answer"},
@@ -374,6 +402,11 @@ public:
     }
 
 private:
+    void resetStreamLocked() {
+        first_.reset();
+        inThink_ = false;
+        heldTag_.clear();
+    }
     // Exclude the wait for the first token. Report only counts, even when
     // reasoning is hidden, and never hold the console lock while publishing.
     void written() {
@@ -408,6 +441,8 @@ private:
     std::shared_ptr<Run> run_;
     std::string tool_;
     bool reasoning_ = false;
+    bool inThink_ = false;
+    std::string heldTag_;
     int tools_ = 0;
 };
 
@@ -2694,8 +2729,7 @@ private:
                 // Only the whole chat can be summarized; a fitted one was already cut by the app.
                 cfg.historyCompaction = turnsComplete && historyCompactionEnabled();
                 s->agent->setConfig(cfg);
-                s->console->measureWriting(cfg.modelId, isLoopbackUrl(cfg.baseUrl) &&
-                                                       s->agent->resolveCloudProvider(cfg).empty());
+                const bool local = isLoopbackUrl(cfg.baseUrl) && s->agent->resolveCloudProvider(cfg).empty();
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
                     return std::any_of(roots.begin(), roots.end(),
@@ -2753,8 +2787,10 @@ private:
                     return runTool();
                 });
                 // Chats on one model reply side by side; a chat on another model waits for them to finish.
-                liveAgent->setModelGate([turns = modelTurns_, baseUrl = server.baseUrl](
+                liveAgent->setModelGate([turns = modelTurns_, baseUrl = server.baseUrl, console = s->console, local](
                                             const std::string& model, const std::function<bool()>& cancelled) {
+                    // Each request starts its own clock. A retry after reasoning alone has no answer stream to end.
+                    console->measureWriting(model, local);
                     // A hosted model loads nothing on this PC, so it never unloads another chat's.
                     if (isHostedModel(model, baseUrl)) return std::shared_ptr<void>(std::make_shared<int>(0));
                     return turns->enter(model, cancelled);

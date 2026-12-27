@@ -925,6 +925,14 @@ std::vector<json> reasoningStatuses(const std::vector<json>& events) {
     return found;
 }
 
+std::string streamText(const std::vector<json>& events, const std::string& type) {
+    std::string text;
+    for (const auto& e : events) {
+        if (e.value("type", "") == type) text += e.value("delta", "");
+    }
+    return text;
+}
+
 std::string contentPieces(const std::vector<std::string>& pieces) {
     std::string stream;
     for (size_t i = 0; i < pieces.size(); ++i) {
@@ -940,7 +948,8 @@ std::string contentPieces(const std::vector<std::string>& pieces) {
 
 TEST_F(GaiacppSidecar, LocalWritingSpeedExcludesTheFirstTokenAndResetsWhenTheModelChanges) {
     mock().enableSseStreaming(true);
-    const auto stream = contentPieces({"Hello", " there", "!"});
+    // Hidden reasoning counts as writing. Splitting one model delta into several pieces still counts once.
+    const auto stream = contentPieces({"<think>Start", " here</think>Hello<think>again</think> there", "!"});
     mock().pushPacedSseStream(stream, 320);
     mock().pushPacedSseStream(stream, 320);
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -949,6 +958,8 @@ TEST_F(GaiacppSidecar, LocalWritingSpeedExcludesTheFirstTokenAndResetsWhenTheMod
     const auto events = local.events();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
     EXPECT_TRUE(events.back().value("session_created", false));
+    EXPECT_EQ(streamText(events, "token"), "Hello there!");
+    EXPECT_EQ(streamText(events, "reasoning"), "");
     int reports = 0;
     for (const auto& e : events) {
         if (e.value("type", "") != "speed") continue;
@@ -972,9 +983,12 @@ TEST_F(GaiacppSidecar, ThinkingInsideThinkTagsShowsReasoningProgress) {
     // Both tags split across tokens.
     mock().pushSseStream(contentPieces({"<thi", "nk>planning the essay", " now</th", "ink>Essay."}));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
-    Turn t(port_, queryBody("run-think-tags", "write an essay", {{"session_id", "chat-think-tags"}}));
+    Turn t(port_, queryBody("run-think-tags", "write an essay", {{"session_id", "chat-think-tags"}, {"reasoning", true}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
-    const auto statuses = reasoningStatuses(t.events());
+    const auto events = t.events();
+    EXPECT_EQ(streamText(events, "token"), "Essay.");
+    EXPECT_EQ(streamText(events, "reasoning"), "planning the essay now");
+    const auto statuses = reasoningStatuses(events);
     ASSERT_FALSE(statuses.empty()) << "no reasoning progress for <think> text: " << t.describe();
     EXPECT_EQ(statuses.front().value("words", 0), 3) << t.describe();
     EXPECT_EQ(statuses.front().value("message", ""), "Reasoning - 3 words so far") << t.describe();
@@ -983,11 +997,12 @@ TEST_F(GaiacppSidecar, ThinkingInsideThinkTagsShowsReasoningProgress) {
 TEST_F(GaiacppSidecar, AnAnswerWithoutThinkTagsShowsNoReasoningProgress) {
     mock().enableSseStreaming(true);
     // "<thinking>" and a lone "<" are not a <think> tag.
-    mock().pushSseStream(contentPieces({"Wrap it in a <think", "ing> tag, or use a < sign", "."}));
+    mock().pushSseStream(contentPieces({"Wrap it in a <think", "ing> tag, or use a < sign", ". Prefix <thi"}));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     Turn t(port_, queryBody("run-no-think", "how do I tag it", {{"session_id", "chat-no-think"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
     EXPECT_TRUE(reasoningStatuses(t.events()).empty()) << t.describe();
+    EXPECT_EQ(streamText(t.events(), "token"), "Wrap it in a <thinking> tag, or use a < sign. Prefix <thi");
 }
 
 // The Agent UI saves streamed reasoning as the reply's Thought row; a turn that asks for it gets it.
@@ -1005,24 +1020,16 @@ TEST_F(GaiacppSidecar, StreamedReasoningReachesATurnThatAsksForIt) {
     mock().pushSseStream(stream);
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
-    auto reasoningOf = [](const std::vector<json>& events) {
-        std::string text;
-        for (const auto& e : events) {
-            if (e.value("type", "") == "reasoning") text += e.value("delta", "");
-        }
-        return text;
-    };
-
     Turn asked(port_, queryBody("run-reason", "plan Lisbon", {{"session_id", "chat-reason"}, {"reasoning", true}}));
     ASSERT_TRUE(asked.waitDone()) << asked.describe();
     auto events = asked.events();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << asked.describe();
-    EXPECT_EQ(reasoningOf(events), "Three days: Alfama, Belem, Sintra.") << asked.describe();
+    EXPECT_EQ(streamText(events, "reasoning"), "Three days: Alfama, Belem, Sintra.") << asked.describe();
     EXPECT_EQ(events.back().value("answer", ""), "Day 1: Alfama.");
 
     Turn unasked(port_, queryBody("run-quiet", "plan Lisbon", {{"session_id", "chat-quiet"}}));
     ASSERT_TRUE(unasked.waitDone()) << unasked.describe();
-    EXPECT_EQ(reasoningOf(unasked.events()), "") << unasked.describe();
+    EXPECT_EQ(streamText(unasked.events(), "reasoning"), "") << unasked.describe();
 }
 
 // The Agent UI's document pane fills from these while the model is still writing the call.
@@ -1973,6 +1980,30 @@ TEST_F(GaiacppSidecar, NativeToolsAlwaysSendsToolsAndRunsStreamedNativeCalls) {
     sent = modelRequests();
     ASSERT_EQ(sent.size(), 3u);
     EXPECT_TRUE(offersNativeTools(sent[2])) << sent[2].dump().substr(0, 800);
+}
+
+TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheClosingAnswer) {
+    mock().enableSseStreaming(true);
+    const json search = {{"index", 0}, {"id", "search"}, {"type", "function"},
+                         {"function", {{"name", "search_tools"}, {"arguments", R"({"query":"time"})"}}}};
+    const json incomplete = {{"index", 0}, {"id", "c1"}};
+    mock().pushSseStream(sseDelta({{"tool_calls", json::array({search})}}, "tool_calls") + "data: [DONE]\n\n");
+    mock().pushSseStream(sseDelta({{"content", "<think>pending"}}) +
+                         sseDelta({{"tool_calls", json::array({incomplete})}}, "tool_calls") + "data: [DONE]\n\n");
+    mock().pushSseStream(contentPieces({"Ready now."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--native-tools", "always"}));
+
+    Turn t(port_, queryBody("run-bad-tool", "Find a time tool.", {{"session_id", "chat-bad-tool"}, {"reasoning", true}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(events.back()["usage"]["tools_used"], 1);
+    EXPECT_EQ(streamText(events, "reasoning"), "pending");
+    EXPECT_EQ(streamText(events, "token"), "Ready now.");
+    EXPECT_EQ(events.back()["answer"], "Ready now.");
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_TRUE(!sent.back().contains("tools") || sent.back().value("tool_choice", "") == "none");
 }
 
 // --native-tools never: fireworks.* would normally get native tools; this forces the text JSON protocol.
@@ -2985,6 +3016,33 @@ TEST_F(GaiacppSidecar, CancelDuringTheModelCallEndsTheTurnEmpty) {
     ASSERT_EQ(next.status(), 200) << next.describe();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(next.events(), "final")) << next.describe();
     EXPECT_EQ(next.events().back()["answer"], "Second turn answered.") << next.describe();
+}
+
+TEST_F(GaiacppSidecar, CancellingInsideAThoughtDoesNotHideTheNextReply) {
+    mock().enableSseStreaming(true);
+    std::vector<std::string> pieces(100, " more");
+    pieces.front() = "<think>Waiting";
+    mock().pushPacedSseStream(contentPieces(pieces), 50);
+    mock().pushSseStream(contentPieces({"All clear."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn first(port_, queryBody("run-thinking", "think hard", {{"session_id", "chat-thinking"}, {"reasoning", true}}));
+    ASSERT_TRUE(first.waitType("reasoning")) << first.describe();
+    auto stop = send("POST", "/v1/gaia/query/run-thinking/cancel", bearer());
+    ASSERT_TRUE(stop);
+    ASSERT_EQ(stop->status, 200) << stop->body;
+    EXPECT_EQ(json::parse(stop->body)["cancelled"], true);
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(first.events(), "final"));
+    EXPECT_EQ(first.events().back()["answer"], "");
+    EXPECT_EQ(streamText(first.events(), "token"), "");
+
+    Turn next(port_, queryBody("run-after-thinking", "and now?", {{"session_id", "chat-thinking"}}));
+    ASSERT_TRUE(next.waitDone()) << next.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(next.events(), "final"));
+    EXPECT_EQ(next.events().back()["answer"], "All clear.");
+    EXPECT_EQ(streamText(next.events(), "token"), "All clear.");
+    EXPECT_EQ(streamText(next.events(), "reasoning"), "");
 }
 
 TEST_F(GaiacppSidecar, CancelDuringTheModelCallDoesNotWaitForTheModel) {
@@ -5392,6 +5450,73 @@ TEST_F(GaiacppSidecar, AReplyCutOffByTheModelServerKeepsWhatItHadWritten) {
     EXPECT_EQ(last.value("answer", ""), "Once upon a time\n\nThe model server stopped before it finished this answer. "
                                         "What was already written is kept above. Send your message again.");
     EXPECT_NE(last.value("failure_detail", "").find("the connection was closed"), std::string::npos) << last.dump();
+}
+
+constexpr const char* kStoppedEngineEvent =
+    R"(data: {"error":{"message":"llama-server was reset by the backend watchdog."}})" "\n\n";
+
+std::string interruptedThought() {
+    return sseDelta({{"content", "<thi"}}) + sseDelta({{"content", "nk>Hmm</th"}}) + kStoppedEngineEvent;
+}
+
+TEST_F(GaiacppSidecar, ReloadAfterReasoningDoesNotCountTheWaitAsWritingTime) {
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(sseDelta({{"reasoning_content", "Hmm"}}) + kStoppedEngineEvent);
+    mock().pushSseStream(contentPieces({"Recovered."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-speed-retry", "Say hello.",
+                            {{"session_id", "chat-speed-retry"}, {"model", "local-GGUF"}, {"reasoning", true}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(mock().requestCount(), 2);
+    EXPECT_EQ(streamText(events, "reasoning"), "Hmm");
+    EXPECT_EQ(streamText(events, "token"), "Recovered.");
+    EXPECT_EQ(events.back()["answer"], "Recovered.");
+    // Each attempt streamed just its first delta. Neither has a second delta to measure.
+    EXPECT_EQ(indexOf(events, "speed"), -1) << t.describe();
+}
+
+TEST_F(GaiacppSidecar, AReplyAfterInterruptedThinkingStreamsOnlyTheRecoveredAnswer) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.pushSseStream(interruptedThought());
+    server.pushSseStream(contentPieces({"Ready", " now."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-recover", "Say hello.", {{"session_id", "chat-recover"}, {"reasoning", true}}));
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(server.requestCount(), 2);
+    EXPECT_EQ(streamText(events, "reasoning"), "Hmm");
+    EXPECT_EQ(streamText(events, "token"), "Ready now.");
+    EXPECT_EQ(events.back()["answer"], "Ready now.");
+    EXPECT_FALSE(events.back().contains("failed"));
+}
+
+TEST_F(GaiacppSidecar, ALocalEngineStoppingTwiceDuringThoughtGivesTheAppATranslatableReply) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.pushSseStream(interruptedThought());
+    server.pushSseStream(interruptedThought());
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-reload", "Say hello.", {{"session_id", "chat-reload"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const auto& last = events.back();
+    EXPECT_EQ(server.requestCount(), 2);
+    EXPECT_EQ(streamText(events, "token"), "");
+    EXPECT_EQ(streamText(events, "reasoning"), "");
+    EXPECT_TRUE(last.value("failed", false)) << last.dump();
+    EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+    EXPECT_EQ(last.value("answer", ""), "The model server stopped before it finished this answer. Send your message again.");
+    EXPECT_NE(last.value("failure_detail", "").find("backend watchdog"), std::string::npos) << last.dump();
 }
 
 TEST_F(GaiacppSidecar, AReplyThatEndsUnfinishedIsTaggedAsCutNotAsAnswered) {
