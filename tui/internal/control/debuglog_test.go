@@ -114,3 +114,16 @@ func TestDevLogfWritesToTheLog(t *testing.T) {
 		t.Errorf("log missing the diagnostic, got: %q", raw)
 	}
 }
+
+func TestLogDirFollowsTheGaiaHomeUnlessTheTUIHasItsOwn(t *testing.T) {
+	home, own := t.TempDir(), t.TempDir()
+	t.Setenv("GAIA_HOME", home)
+	t.Setenv(EnvHome, "")
+	if got, err := LogDir(); err != nil || got != filepath.Join(home, "logs") {
+		t.Errorf("LogDir() = %q, %v, want %q", got, err, filepath.Join(home, "logs"))
+	}
+	t.Setenv(EnvHome, own)
+	if got, err := LogDir(); err != nil || got != own {
+		t.Errorf("LogDir() = %q, %v, want %q", got, err, own)
+	}
+}

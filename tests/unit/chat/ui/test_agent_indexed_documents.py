@@ -206,6 +206,7 @@ def test_finished_background_index_reaches_the_library_once(
     other = db.create_session()["id"]
     app = FastAPI()
     app.state.db = db
+    app.state.indexing_tasks = {}
     app.include_router(documents.router)
     client = TestClient(app)
 

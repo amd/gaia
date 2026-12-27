@@ -458,6 +458,23 @@ describe("parsing", () => {
     expect(devServerOrigins(port)).toEqual(origins);
   });
 
+  test.each(["list", "select"])("tabs %s identifies only the chat's running dev servers", async (op) => {
+    const { host } = makeHost();
+    const list = jest.fn(() => [
+      { port: 5234, status: "ready" },
+      { port: 5235, status: "starting" },
+      { port: 5236, status: "stopped" },
+    ]);
+    const handlers = createHandlers({ getHost: () => host, devServers: { list }, appVersion: "x" });
+    const tabId = host.activeTabId;
+    const reply = await handlers.tabs({ sessionId: "chat-1", op, tabId });
+    expect(list).toHaveBeenCalledWith("chat-1");
+    expect(reply.activeTabId).toBe(tabId);
+    expect(reply.devServerOrigins).toEqual([...devServerOrigins(5234), ...devServerOrigins(5235)]);
+    list.mockReturnValue([]);
+    expect((await handlers.tabs({ sessionId: "chat-1", op, tabId })).devServerOrigins ?? []).toEqual([]);
+  });
+
   test("checkUrl says why an address can't open, without opening or looking it up", async () => {
     const { host, deps } = makeHost();
     deps.lookup = jest.fn();
@@ -851,6 +868,15 @@ describe("agent ops", () => {
     expect(res).toMatchObject({ url: "https://docs.example/a", title: "Title of https://docs.example/a" });
   });
 
+  test("back already moved when the follow-up read fails", async () => {
+    const { host, nav } = withHistory({ before: "https://docs.example/a" });
+    host.settle = async () => { throw new Error("read failed"); };
+    const res = await host.agentNavigate("chat-1", null, "back", ["http://localhost:5173", "https://docs.example"]);
+    expect(nav.goBack).toHaveBeenCalledTimes(1);
+    expect(res.uncertain).toBe(false);
+    expect(res.after).toEqual(["GAIA could not check the page afterwards."]);
+  });
+
   test("a step that lands somewhere not approved never returns that page's address or title", async () => {
     const { host } = withHistory({ landsOn: "https://other.example/secret-path" });
     const err = await host.agentNavigate("chat-1", null, "reload", ["http://localhost:5173"]).catch((e) => e);
@@ -882,6 +908,7 @@ describe("agent ops", () => {
     expect(host.activeTabId).toBe(second);
 
     const firstTab = host.tabs.get(first);
+    firstTab.view.webContents.navigationHistory.getAllEntries.mockReturnValue([]);
     firstTab.cursor = { hide: jest.fn(() => Promise.resolve()), setStatus: jest.fn(() => Promise.resolve()), onNavigationStarted: jest.fn(), dispose: jest.fn(() => Promise.resolve()) };
     firstTab.state.agentBusy = true;
     firstTab.state.agentActing = true;
@@ -896,7 +923,7 @@ describe("agent ops", () => {
     expect(res).toEqual({
       tabId: first,
       url: "https://app.example.com/login",
-      title: "New tab",
+      title: "",
       control: "user",
       pauseReason: "login",
       loginReason: "Sign in with your GitHub account",

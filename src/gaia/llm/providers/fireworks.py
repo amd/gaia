@@ -22,6 +22,7 @@ from typing import Optional
 import requests
 
 from gaia.llm.retry import http_body_text
+from gaia.this_pc import proxies_for
 
 #: Fireworks' OpenAI-compatible endpoint — the same base Lemonade routes to.
 FIREWORKS_BASE_URL = "https://api.fireworks.ai/inference/v1"
@@ -98,7 +99,10 @@ def check_model_list(
     url = FIREWORKS_BASE_URL + _MODELS_PATH
     try:
         response = requests.get(
-            url, headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+            proxies=proxies_for(url),
         )
     except requests.RequestException as e:
         return ModelListCheck(

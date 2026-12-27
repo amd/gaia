@@ -53,7 +53,9 @@ class TestApiStatus:
             ),
         )
         check_status("myhost", 9999)
-        get.assert_called_once_with("http://myhost:9999/health", timeout=5)
+        get.assert_called_once_with(
+            "http://myhost:9999/health", timeout=5, proxies=None
+        )
 
     def test_degraded_server_still_reports_running(self, mocker, capsys):
         mocker.patch(

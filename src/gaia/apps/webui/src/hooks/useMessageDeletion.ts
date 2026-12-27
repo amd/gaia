@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n/useT';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
@@ -31,6 +31,7 @@ export function useMessageDeletion(sessionId: string, isStale: () => boolean, sh
     const revision = useRef(0);
     const active = useRef(new Set<number>());
     const order = useRef<number[]>([]);
+    const exitTimers = useRef(new Set<number>());
     const lastFailure = useRef<{ error: string } | null>(null);
     const hasDeletes = useCallback(() => active.current.size > 0, []);
     const { pending, remove, undo, flush } = useUndoableDelete<DeletedMessage>(
@@ -55,6 +56,15 @@ export function useMessageDeletion(sessionId: string, isStale: () => boolean, sh
         },
     );
 
+    // Closing the chat already commits the delete, so only the animation is dropped.
+    useEffect(() => {
+        const timers = exitTimers.current;
+        return () => {
+            timers.forEach((timer) => window.clearTimeout(timer));
+            timers.clear();
+        };
+    }, []);
+
     const handleDeleteMessage = useCallback((id: number) => {
         const { messages, isStreaming } = useChatStore.getState();
         const at = messages.findIndex((m) => m.id === id);
@@ -68,10 +78,12 @@ export function useMessageDeletion(sessionId: string, isStale: () => boolean, sh
         setDeletingMsgId(id);
         remove({ message: messages[at], after });
         // Let the exit animation finish unless the user has already undone this deletion.
-        window.setTimeout(() => {
+        const timer = window.setTimeout(() => {
+            exitTimers.current.delete(timer);
             if (!isStale() && active.current.has(id)) useChatStore.getState().removeMessage(id);
             setDeletingMsgId((current) => current === id ? null : current);
         }, 250);
+        exitTimers.current.add(timer);
     }, [isStale, remove]);
 
     const undoDeleteMessage = useCallback(() => {

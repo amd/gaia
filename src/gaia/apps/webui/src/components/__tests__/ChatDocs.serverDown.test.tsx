@@ -98,6 +98,16 @@ afterEach(() => {
 });
 
 describe("the chat's document bar", () => {
+    it('shows indexing, cancellation and a late failure without counting the file as ready', () => {
+        const bar = showBar([{ ...BROKEN, indexing_status: 'indexing', error_kind: null }]);
+        expect(bar).toHaveAttribute('aria-label', 'Indexing');
+        expect(screen.getByTitle('Indexing broken.pdf...')).toBeInTheDocument();
+        act(() => { useChatStore.setState({ documents: [{ ...BROKEN, indexing_status: 'cancelled' }] }); });
+        expect(bar).toHaveAttribute('aria-label', 'Cancelled');
+        act(() => { useChatStore.setState({ documents: [BROKEN] }); });
+        expect(bar).toHaveAttribute('aria-label', "1 couldn't be read");
+    });
+
     it('counts a server-down file as waiting for the model server, not unreadable', () => {
         const bar = showBar([DOWN, BROKEN]);
 
@@ -114,8 +124,8 @@ describe("the chat's document bar", () => {
         expect(screen.getByTitle(/^busy\.md wasn't added because GAIA's model server was busy/)).toBeInTheDocument();
     });
 
-    it('still calls a file GAIA could not read unreadable', () => {
-        const bar = showBar([BROKEN]);
+    it.each(['failed', 'missing'] as const)('counts a %s file as unreadable', (indexing_status) => {
+        const bar = showBar([{ ...BROKEN, indexing_status }]);
 
         expect(bar).toHaveAttribute('aria-label', "1 couldn't be read");
         expect(bar).not.toHaveTextContent('waiting for the model server');

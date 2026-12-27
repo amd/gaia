@@ -58,6 +58,7 @@ from gaia.llm.lemonade_client import (
 from gaia.llm.local_model import downloaded_on_this_pc, runs_on_this_pc
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
+from gaia.rag import cache_json
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
 from gaia.rag.docx_utils import WordReadError
 from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
@@ -94,6 +95,12 @@ from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.parsing import password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
+
+#: Raise when settings files hide more: indexes built with less are rebuilt.
+_SETTINGS_MASK = 2
+
+#: Bump when Word extraction changes. Older cached text may omit notes silently.
+_DOCX_READER = 1
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -503,6 +510,11 @@ _EMBEDDER_SWAP = _EmbedderSwapLock()
 EMBEDDER_RELEASE_DELAY_S = 20.0
 
 
+CLI_EMBEDDER_DOWNLOAD_HINT = (
+    f"Run `gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`."
+)
+
+
 class _MissingEmbedderError(RuntimeError):
     """The server answered but didn't list the requested model as downloaded."""
 
@@ -518,7 +530,7 @@ def _require_downloaded_embedder(client: Any, model: str) -> None:
         # caller's base_url can point at a different server than setup uses.
         hint = "Download it in that server's Model Manager."
         if model in EMBEDDER_MODELS and client.base_url == resolve_lemonade_base_url():
-            hint = f"Run `gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`."
+            hint = CLI_EMBEDDER_DOWNLOAD_HINT
         raise _MissingEmbedderError(
             f"The embedding model {model} isn't downloaded on this Lemonade server. "
             f"{hint}"
@@ -809,7 +821,7 @@ def forget_cached_document(
         for entry in entries:
             if entry.suffix != ".json" or entry.is_symlink():
                 continue
-            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            chunks = cache_json.load(entry.read_bytes()).get("chunks", [])
             for model in embedding_models:
                 vectors.add(folder / _vectors_file_name(model, chunks))
         for path in [*entries, *sorted(vectors)]:
@@ -1390,7 +1402,7 @@ class RAGSDK:
             cache_path: Path to the cache file (should end in .json)
             cache_data: Dictionary with 'chunks', 'full_text', and 'metadata' keys
         """
-        json_bytes = json.dumps(cache_data, ensure_ascii=False).encode("utf-8")
+        json_bytes = b"".join(cache_json.dump_pieces(cache_data))
         key = self._get_hmac_key()
         signature = hmac.new(key, json_bytes, hashlib.sha256).hexdigest()
 
@@ -1440,7 +1452,7 @@ class RAGSDK:
                 "Cache integrity check failed — file may have been tampered with"
             )
 
-        return json.loads(json_bytes)
+        return cache_json.load(json_bytes)
 
     def _chunking_fingerprint(self) -> str:
         """Short hash of the settings that shape the chunks a cache entry holds.
@@ -3558,6 +3570,7 @@ These positions indicate where to split the text."""
 
         # Word files
         elif file_type == ".docx":
+            metadata["docx_reader"] = _DOCX_READER
             return self._extract_text_from_docx(file_path), metadata
 
         # E-books
@@ -3574,7 +3587,7 @@ These positions indicate where to split the text."""
             return self._extract_text_from_html(file_path), metadata
 
         elif file_type in SETTINGS_EXTENSIONS:
-            metadata["secrets_masked"] = True
+            metadata["secrets_masked"] = _SETTINGS_MASK
             text = self._extract_text_from_text_file(file_path)
             return redact_config_secrets(text), metadata
 
@@ -4761,12 +4774,18 @@ These positions indicate where to split the text."""
 
                 if self._images_readable_now(cached_metadata):
                     raise _ImagesReadableNow()
+                if (
+                    file_type == ".docx"
+                    and cached_metadata.get("docx_reader") != _DOCX_READER
+                ):
+                    raise ValueError("cached Word text predates the current reader")
                 if file_type in HTML_EXTENSIONS and not cached_metadata.get(
                     "html_text"
                 ):
                     raise ValueError("cached HTML was indexed as raw markup")
-                if file_type in SETTINGS_EXTENSIONS and not cached_metadata.get(
-                    "secrets_masked"
+                if (
+                    file_type in SETTINGS_EXTENSIONS
+                    and cached_metadata.get("secrets_masked") != _SETTINGS_MASK
                 ):
                     raise ValueError("cached settings file may hold secret values")
 

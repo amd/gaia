@@ -257,6 +257,55 @@ class TestKnowledgeCRUD:
         resp = client.delete("/api/memory/knowledge/no-such-id")
         assert resp.status_code == 404
 
+    @pytest.mark.parametrize(
+        "fact,note,other",
+        [
+            ("My cat is named Pickle", "I have a cat called Pickle", "I love pickles"),
+            ("I live in Calgary", "I'm based in Calgary, Alberta", "Flew to Calgary"),
+        ],
+    )
+    def test_review_a_rewording_then_undo(self, client, test_store, fact, note, other):
+        first = _create_knowledge(client, fact)["knowledge_id"]
+        second = _create_knowledge(client, note, category="note")["knowledge_id"]
+        keep = _create_knowledge(client, other, category="note")["knowledge_id"]
+        result = client.delete(f"/api/memory/knowledge/{first}").json()
+        assert "knowledge_ids" not in result
+        (offer,) = result["suggestions"]
+        assert offer["id"] == second and offer["content"] == note
+        assert test_store.get_item(second) and test_store.get_item(keep)
+        response = client.delete(
+            f"/api/memory/knowledge/{second}/suggestion",
+            params={"revision": offer["revision"]},
+        )
+        assert response.status_code == 200
+        assert test_store.get_item(first) is None
+        assert test_store.get_item(second) is None
+        assert test_store.get_item(keep)
+        assert set(test_store.get_forgotten()) == {fact, note}
+
+        _create_knowledge(client, fact)
+        (copy,) = response.json()["copies"]
+        assert copy["content"] == note and copy["category"] == "note"
+        _create_knowledge(client, **copy)
+        assert test_store.get_forgotten() == []
+
+    @pytest.mark.parametrize(
+        "edit", [{"content": "I work in Calgary"}, {"sensitive": True}]
+    )
+    def test_review_refuses_a_changed_row(self, client, test_store, edit):
+        first = _create_knowledge(client, "I live in Calgary")["knowledge_id"]
+        second = _create_knowledge(client, "I'm based in Calgary", category="note")[
+            "knowledge_id"
+        ]
+        (offer,) = client.delete(f"/api/memory/knowledge/{first}").json()["suggestions"]
+        path = f"/api/memory/knowledge/{second}/suggestion"
+        assert client.delete(path).status_code == 422
+        assert test_store.update(second, **edit)
+        resp = client.delete(path, params={"revision": offer["revision"]})
+        assert resp.status_code == 409
+        assert "Calgary" not in resp.text
+        assert test_store.get_item(second)
+
     def test_delete_of_the_visible_copy_takes_the_sensitive_one(
         self, client, test_store
     ):

@@ -17,6 +17,7 @@
 #include <random>
 
 #include "support/env.h"
+#include "support/pdf_with_blank_pages.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -25,9 +26,9 @@ namespace {
 
 struct TempDir {
     fs::path path;
-    TempDir() {
+    explicit TempDir(const fs::path& base = fs::temp_directory_path()) {
         std::mt19937_64 rng(std::random_device{}());
-        path = fs::temp_directory_path() / ("gaia-docidx-" + std::to_string(rng()));
+        path = base / ("gaia-docidx-" + std::to_string(rng()));
         fs::create_directories(path);
     }
     ~TempDir() {
@@ -482,6 +483,18 @@ TEST(DocumentIndexTest, ExactFileCanRankBelowGlobalVectorCutoff) {
     EXPECT_EQ(hits.front().chunk.file, selected);
 }
 
+TEST(DocumentIndexTest, ARelativeIndexReportsTheAbsoluteFileItRead) {
+    TempDir d(fs::current_path());
+    d.write("manual.txt", "The filter needs replacing in September.");
+    const auto relative = d.path.filename() / "manual.txt";
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto result = reg.executeTool("index_document", {{"path", relative.u8string()}});
+    ASSERT_EQ(result["indexed"].size(), 1u) << result;
+    EXPECT_EQ(result["indexed"][0]["file"], (d.path / "manual.txt").u8string());
+}
+
 TEST(DocumentIndexTest, FolderDepthAndExactPathConstrainSearch) {
     TempDir d;
     d.write("report.txt", "Quarterly revenue from books.");
@@ -873,37 +886,60 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
 }
 #endif
 
-TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
-    // Pages 1 and 4 draw text; 2, 3 and 5 are what a scanner leaves: no text layer.
-    const std::string content = "BT /F1 12 Tf 72 700 Td (The deposit is forty dollars) Tj ET";
-    const std::string text = " /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R";
-    std::vector<std::string> objects = {
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /Count 5 >>",
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-        "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "\nendstream"};
-    for (int page = 1; page <= 5; ++page) {
-        objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]" +
-                          (page == 1 || page == 4 ? text : std::string()) + " >>");
-    }
-    std::string pdf = "%PDF-1.4\n";
-    std::vector<size_t> offsets;
-    for (size_t i = 0; i < objects.size(); ++i) {
-        offsets.push_back(pdf.size());
-        pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
-    }
-    const size_t xref = pdf.size();
-    pdf += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
-    for (size_t offset : offsets) {
-        const std::string digits = std::to_string(offset);
-        pdf += std::string(10 - digits.size(), '0') + digits + " 00000 n \n";
-    }
-    pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" +
-           std::to_string(xref) + "\n%%EOF\n";
-
+TEST(DocumentIndexTest, PdftotextMustBeAskedForUtf8OnEveryPlatform) {
     TempDir d;
-    const std::string mixed = d.write("mixed.pdf", pdf);
+    const std::string text = "Café … 12 €";
+    const std::string pdf = d.write("cafe prices.pdf", text);
+    const fs::path bin = d.path / "pdf tools";
+    fs::create_directories(bin);
+#ifdef _WIN32
+    std::ofstream(bin / "pdftotext.cmd")
+        << "@echo off\nif not \"%~1 %~2 %~3 %~5\"==\"-layout -enc UTF-8 -\" exit /b 41\n"
+           "type \"%~4\"\n";
+#else
+    std::ofstream(bin / "pdftotext")
+        << "#!/bin/sh\n[ \"$1 $2 $3 $5\" = '-layout -enc UTF-8 -' ] || exit 41\n/bin/cat \"$4\"\n";
+    fs::permissions(bin / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+#endif
+    testsupport::EnvGuard path("PATH");
+    path.set(bin.u8string());
+    const auto pages = DocumentIndex::extractPages(pdf);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, text);
+}
+
+TEST(DocumentIndexTest, AReaderThatExitsSilentlyCannotIndexPartialText) {
+    TempDir d;
+    const std::string pdf = d.write("report.pdf", "%PDF-1.4\n");
+#ifdef _WIN32
+    std::ofstream(d.path / "pdftotext.cmd")
+        << "@echo off\necho partial\nexit /b " << static_cast<int>(0xC0000374u) << '\n';
+    const std::string code = "exit code 0xC0000374";
+    const std::string advice = "Update or remove that program";
+#else
+    std::ofstream(d.path / "pdftotext") << "#!/bin/sh\necho partial\nexit 17\n";
+    fs::permissions(d.path / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+    const std::string code = "exit code 17";
+    const std::string advice = "save a new copy";
+#endif
+    testsupport::EnvGuard path("PATH");
+    path.set(d.path.u8string());
     DocumentIndex idx;
+    ToolRegistry registry;
+    idx.registerTools(registry);
+    const json r = registry.executeTool("index_document", {{"path", pdf}});
+    ASSERT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(idx.files().empty());
+    const auto why = r.value("error", "");
+    EXPECT_NE(why.find(code), std::string::npos) << why;
+    EXPECT_NE(why.find(advice), std::string::npos) << why;
+}
+
+TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
+    TempDir d;
+    const std::string mixed = (d.path / "mixed.pdf").string();
+    std::ofstream(mixed, std::ios::binary) << test::pdfWithBlankPages();
+    DocumentIndex idx({}, "", {}, true);
     ToolRegistry registry;
     idx.registerTools(registry);
     const json indexed = registry.executeTool("index_document", {{"path", mixed}});
@@ -915,10 +951,25 @@ TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
     EXPECT_EQ(found["pages_without_text"].begin().value(), "2-3, 5");
     const json listed = registry.executeTool("list_indexed_documents", json::object());
     EXPECT_EQ(listed["documents"][0].value("pages_without_text", ""), "2-3, 5") << listed.dump();
+    const auto revision = idx.exportRevision(mixed);
+    const auto extracted = idx.exportText(mixed, revision);
+    const auto first = extracted.find("dollars");
+    ASSERT_NE(first, std::string::npos);
+    const auto midPage = idx.pageCoverage(mixed, revision, first);
+    EXPECT_EQ(midPage.covered, "");
+    EXPECT_EQ(midPage.partial, "1");
+    EXPECT_EQ(midPage.missing, "4");
+    EXPECT_EQ(midPage.withoutText, "2-3, 5");
+    const auto onePage = idx.pageCoverage(mixed, revision, first + std::string("dollars").size());
+    EXPECT_EQ(onePage.covered, "1");
+    EXPECT_EQ(onePage.partial, "");
+    EXPECT_EQ(onePage.missing, "4");
+    EXPECT_EQ(idx.pageCoverage(mixed, revision, extracted.size()).covered, "1, 4");
     // Once the file has text throughout, nothing is left over from the earlier version.
     d.write("mixed.pdf", "");
     fs::copy_file(kNorthwind, fs::u8path(mixed), fs::copy_options::overwrite_existing);
     EXPECT_FALSE(registry.executeTool("index_document", {{"path", mixed}}).contains("note"));
+    EXPECT_THROW(idx.pageCoverage(mixed, revision, extracted.size()), std::invalid_argument);
 }
 
 #ifndef _WIN32
@@ -1357,8 +1408,9 @@ TEST(DocumentIndexTest, PptxExtractsSlidesInNumericOrderWithNotesAndTables) {
     EXPECT_NE(pages[2].second.find("EMEA | $4.2M"), std::string::npos) << pages[2].second;
     EXPECT_EQ(pages[3].second.find("Speaker Notes:"), std::string::npos) << pages[3].second;
 
-    DocumentIndex idx;
+    DocumentIndex idx({}, "", {}, true);
     EXPECT_GE(idx.indexFile(pptx), 10u);
+    EXPECT_TRUE(idx.pageCoverage(pptx, idx.exportRevision(pptx), 0).missing.empty());
     auto hits = idx.query("Q3 runway investors", 3);
     ASSERT_FALSE(hits.empty());
     EXPECT_EQ(hits[0].chunk.page, 2);
@@ -1584,12 +1636,13 @@ TEST(DocumentIndexTest, EpubUsesTheSpineOnceInReadingOrder) {
         EXPECT_EQ(chapters[0].second.find(hidden), std::string::npos);
     EXPECT_EQ(chapters[1].first, 2);
     EXPECT_EQ(chapters[1].second, "Second page.");
-    DocumentIndex idx;
+    DocumentIndex idx({}, "", {}, true);
     ToolRegistry reg;
     idx.registerTools(reg, nullptr);
     const auto result = reg.executeTool("index_document", json{{"path", d.path.string()}});
     ASSERT_EQ(result["status"], "success") << result.dump();
     EXPECT_EQ(result["indexed"].size(), 1u);
+    EXPECT_TRUE(idx.pageCoverage(book, idx.exportRevision(book), 0).missing.empty());
 }
 
 TEST(DocumentIndexTest, EpubRejectsMissingEncryptedAndUnreadableChapters) {
@@ -2120,6 +2173,206 @@ std::string mathRun(const std::string& text) { return "<m:r><m:t>" + text + "</m
 
 std::string mathArg(const std::string& tag, const std::string& text) {
     return "<m:" + tag + ">" + mathRun(text) + "</m:" + tag + ">";
+}
+
+std::string noteRef(const std::string& kind, int id) {
+    return "<w:r><w:" + kind + "Reference w:id=\"" + std::to_string(id) + "\"/></w:r>";
+}
+
+std::string wordRun(const std::string& text) { return "<w:r><w:t>" + text + "</w:t></w:r>"; }
+
+std::string wordCell(const std::string& runs) { return "<w:tc><w:p>" + runs + "</w:p></w:tc>"; }
+
+// A notes part the way Word writes it: a separator, then a numbered note per text.
+std::string notesPart(const std::string& kind, const std::vector<std::string>& runs) {
+    std::string xml = "<w:" + kind + "s><w:" + kind +
+                      R"( w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:)" + kind + ">";
+    for (size_t i = 0; i < runs.size(); ++i) {
+        xml += "<w:" + kind + " w:id=\"" + std::to_string(i + 1) + "\"><w:p><w:r><w:" + kind + "Ref/></w:r>" + runs[i] +
+               "</w:p></w:" + kind + ">";
+    }
+    return xml + "</w:" + kind + "s>";
+}
+
+using ZipEntries = std::vector<std::pair<std::string, std::string>>;
+
+// The notes parts are not named footnotes.xml and endnotes.xml, so only their relationships find them.
+ZipEntries docxWithNotes(const std::string& body, const std::string& footnotes, const std::string& endnotes) {
+    const std::string type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    return {{"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"},
+            {"word/_rels/document.xml.rels",
+             "<Relationships><Relationship Id=\"rId1\" Type=\"" + type + "footnotes\" Target=\"notes1.xml\"/>" +
+                 "<Relationship Id=\"rId2\" Type=\"" + type + "endnotes\" Target=\"/word/notes2.xml\"/></Relationships>"},
+            {"word/notes1.xml", footnotes},
+            {"word/notes2.xml", endnotes}};
+}
+
+std::string docxZipText(const TempDir& d, const std::string& zip) {
+    std::vector<std::pair<int, std::string>> pages;
+    EXPECT_EQ(extractError(writeBinary(d.path / "notes.docx", zip), &pages), "");
+    return pages.empty() ? "" : pages[0].second;
+}
+
+std::string docxNotesText(const TempDir& d, const std::string& body, const std::vector<std::string>& footnotes,
+                          const std::vector<std::string>& endnotes = {}) {
+    return docxZipText(d, buildStoredZip(docxWithNotes(body, notesPart("footnote", footnotes),
+                                                       notesPart("endnote", endnotes))));
+}
+
+TEST(DocxTextTest, NotesFollowTheirParagraph) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("The fee is 5%") + noteRef("footnote", 1) + wordRun(" of sales.") +
+                                   noteRef("endnote", 1) + "</w:p><w:p>" + wordRun("End.") + "</w:p>",
+                            {wordRun(" Except in January &amp; May.")}, {wordRun(" See the 2024 report.")}),
+              "The fee is 5% of sales.\nFootnote: Except in January & May.\nEndnote: See the 2024 report.\nEnd.");
+}
+
+TEST(DocxTextTest, ANoteWithTwoParagraphsStaysInItsTableRow) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:tbl><w:tr>" + wordCell(wordRun("Rent")) +
+                                   wordCell(wordRun("900") + noteRef("footnote", 1)) + wordCell(wordRun("Due")) +
+                                   "</w:tr></w:tbl>",
+                            {wordRun("First.") + "</w:p><w:p>" + wordRun("Second.")}),
+              "Rent | 900 Footnote: First. Second. | Due");
+}
+
+TEST(DocxTextTest, NotesInATextboxAndAnEquationFollowTheOuterParagraph) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Before.") + "<w:r><w:txbxContent><w:p>" + wordRun("Boxed.") +
+                                   noteRef("footnote", 1) + "</w:p></w:txbxContent></w:r><m:oMath>" + mathRun("x") +
+                                   noteRef("footnote", 2) + "</m:oMath></w:p>",
+                            {wordRun("Note."), "<m:oMath>" + mathRun("x=2") + "</m:oMath>"}),
+              "Before.Boxed.x\nFootnote: Note.\nFootnote: x=2");
+}
+
+TEST(DocxTextTest, ADeletedNoteIsNotRead) {
+    TempDir d;
+    // Track Changes keeps the reference of a deleted note.
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Kept.") + R"(<w:del w:id="9" w:author="me">)" + noteRef("footnote", 1) +
+                                   "</w:del></w:p>",
+                            {wordRun("Old note.")}),
+              "Kept.");
+}
+
+TEST(DocxTextTest, ADeletedRowLeavesItsNotesForTheLiveReferences) {
+    TempDir d;
+    const std::string old = "<w:tr><w:trPr><w:del w:id='8' w:author='me'/></w:trPr>" +
+                            wordCell(wordRun("Old") + noteRef("footnote", 1) + noteRef("endnote", 1)) + "</w:tr>";
+    const std::string live = "<w:tr>" + wordCell(wordRun("Dose")) +
+                             wordCell("<m:oMath>" + mathRun("x=2") + "</m:oMath>" + noteRef("footnote", 1)) +
+                             wordCell(wordRun("Daily")) + "</w:tr>";
+    const auto body = "<w:tbl>" + old + live + "</w:tbl><w:p>" + wordRun("Source.") + noteRef("endnote", 1) + "</w:p>";
+    EXPECT_EQ(docxNotesText(d, body, {wordRun("With food.")}, {wordRun("Chart.")}),
+              "Dose | x=2 Footnote: With food. | Daily\nSource.\nEndnote: Chart.");
+}
+
+TEST(DocxTextTest, NotesAndReferencesUseTheWordIdInScope) {
+    TempDir d;
+    const std::string body =
+        "<w:p><w:r><w:t>Rent.</w:t><w:footnoteReference xmlns:x='urn:metadata' x:id='2' "
+        "xmlns:n='http://schemas.openxmlformats.org/wordprocessingml/2006/main' n:id='007'/></w:r></w:p>";
+    const std::string notes =
+        "<w:footnotes xmlns:x='urn:metadata'><w:footnote x:id='3' w:id='7' w:type='normal'><w:p>" +
+        wordRun("Due Monday.") + "</w:p></w:footnote><w:footnote w:id='2'><w:p>" + wordRun("Other.") +
+        "</w:p></w:footnote></w:footnotes>";
+    EXPECT_EQ(docxZipText(d, buildStoredZip(docxWithNotes(body, notes, ""))), "Rent.\nFootnote: Due Monday.");
+}
+
+TEST(DocxTextTest, OnlyAnUnambiguousNoteOfTheRightKindIsRead) {
+    TempDir d;
+    const auto body = "<w:p>" + wordRun("Terms.") + noteRef("footnote", 1) + noteRef("footnote", 2) +
+                      noteRef("endnote", 1) + "</w:p>";
+    const auto part = [](const std::string& attrs, const std::string& text) {
+        return "<w:footnote " + attrs + "><w:p>" + wordRun(text) + "</w:p></w:footnote>";
+    };
+    const std::string notes = "<w:footnotes>" + part("w:id='1'", "Old.") + part("w:id='01'", "New.") +
+                              part("w:id='2'", "Kept.") + part("w:id='2' w:type='separator'", "Separator.") +
+                              "<w:endnote w:id='1'><w:p>" + wordRun("Wrong part.") + "</w:p></w:endnote></w:footnotes>";
+    const auto entries = docxWithNotes(body, notes, notesPart("endnote", {wordRun("Source.")}));
+    EXPECT_EQ(docxZipText(d, buildStoredZip(entries)),
+              "Terms.\nFootnote: [not readable: more than one note has this id]\nFootnote: Kept.\nEndnote: Source.");
+}
+
+TEST(DocxTextTest, AStrictNotesRelationshipCanPointToAnotherFolder) {
+    TempDir d;
+    const ZipEntries entries = {
+        {"word/document.xml",
+         "<d:document xmlns:d='http://purl.oclc.org/ooxml/wordprocessingml/main'><d:body><d:p>"
+         "<d:r><d:t>Fee.</d:t></d:r><d:r><d:footnoteReference d:id='0'/></d:r></d:p></d:body></d:document>"},
+        {"word/_rels/document.xml.rels",
+         "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+         "<Relationship Id='extension' Type='urn:other/footnotes' Target='notes1.xml'/>"
+         "<Relationship Id='notes' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/footnotes' "
+         "Target='../notes/terms.xml'/></Relationships>"},
+        {"word/notes1.xml", "<other/>"},
+        {"notes/terms.xml",
+         "<n:footnotes xmlns:n='http://purl.oclc.org/ooxml/wordprocessingml/main'><n:footnote n:id='0'>"
+         "<n:p><n:r><n:t>120 euros.</n:t></n:r></n:p></n:footnote></n:footnotes>"}};
+    EXPECT_EQ(docxZipText(d, buildStoredZip(entries)), "Fee.\nFootnote: 120 euros.");
+}
+
+TEST(DocxTextTest, NotesThatReferToEachOtherAreReadOnce) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Body") + noteRef("footnote", 1) + noteRef("footnote", 1) + "</w:p>",
+                            {wordRun("One.") + noteRef("footnote", 2), wordRun("Two.") + noteRef("footnote", 1)}),
+              "Body\nFootnote: One.");
+}
+
+TEST(DocxTextTest, UnreadableNotesAreNamedBesideTheirSentenceAndTheRestIsRead) {
+    TempDir d;
+    const std::string body = "<w:p>" + wordRun("The tenant pays a cleaning fee.") + noteRef("footnote", 1) + "</w:p><w:p>" +
+                             wordRun("Pets are welcome.") + noteRef("endnote", 1) + "</w:p>";
+    const std::string good = notesPart("footnote", {wordRun("It is 120 euros.")});
+    const std::string ends = notesPart("endnote", {wordRun("Except snakes.")});
+    const auto withFootnote = [](const std::string& said) {
+        return "The tenant pays a cleaning fee.\nFootnote: " + said + "\nPets are welcome.\nEndnote: Except snakes.";
+    };
+    const auto read = [&](const ZipEntries& entries) { return docxZipText(d, buildStoredZip(entries)); };
+    const std::string damaged = "[not readable: the file's footnotes part is damaged or too large]";
+
+    ASSERT_EQ(read(docxWithNotes(body, good, ends)), withFootnote("It is 120 euros."));
+
+    auto missing = docxWithNotes(body, good, ends);
+    missing.erase(missing.begin() + 2);
+    EXPECT_EQ(read(missing), withFootnote("[not readable: the file's footnotes part is missing]"));
+
+    EXPECT_EQ(read(docxWithNotes(body, good.substr(0, good.size() - 20), ends)), withFootnote(damaged)) << "cut short";
+    EXPECT_EQ(read(docxWithNotes(body, "not XML", ends)), withFootnote(damaged));
+    EXPECT_EQ(read(docxWithNotes(body, notesPart("footnote", {}), ends)),
+              withFootnote("[not readable: the file's footnotes part doesn't contain it]"));
+
+    std::string bomb = buildStoredZip(docxWithNotes(body, good, ends));
+    patchCentral32(bomb, 2, 24, 0x7FFFFFFFu);  // says it holds 2 GB
+    EXPECT_EQ(docxZipText(d, bomb), withFootnote(damaged));
+    std::string flipped = buildStoredZip(docxWithNotes(body, good, ends));
+    flipped[flipped.find("120 euros")] = '9';  // no longer matches its checksum
+    EXPECT_EQ(docxZipText(d, flipped), withFootnote(damaged));
+
+    auto noLinks = docxWithNotes(body, good, ends);
+    noLinks.erase(noLinks.begin() + 1);
+    const std::string text = read(noLinks);
+    EXPECT_NE(text.find("fee.\nFootnote: [not readable: the file's footnotes part is missing]\nPets"), std::string::npos)
+        << text;
+}
+
+TEST(DocxTextTest, DamagedNotesNothingRefersToAreNoProblem) {
+    TempDir d;
+    // Word adds a notes part to files that have no notes.
+    EXPECT_EQ(docxZipText(d, buildStoredZip(docxWithNotes("<w:p>" + wordRun("Body.") + "</w:p>", "not XML", "not XML"))),
+              "Body.");
+}
+
+TEST(DocumentIndexTest, AQuestionFindsAnAmountThatIsOnlyInAFootnote) {
+    TempDir d;
+    const std::string file = writeBinary(
+        d.path / "lease.docx",
+        buildStoredZip(docxWithNotes("<w:p>" + wordRun("The tenant pays a cleaning fee.") + noteRef("footnote", 1) + "</w:p>",
+                                     notesPart("footnote", {wordRun("It is 120 euros.")}), notesPart("endnote", {}))));
+    DocumentIndex index;
+    index.indexFile(file);
+    const auto hits = index.query("cleaning fee");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_NE(hits[0].chunk.text.find("120 euros"), std::string::npos) << hits[0].chunk.text;
 }
 
 // The same equations as tests/unit/rag/test_docx_extraction.py, and three more.

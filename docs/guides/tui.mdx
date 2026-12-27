@@ -759,7 +759,7 @@ has no room for is still limited by the model's context window.
 
 If the agent stops unexpectedly, what it had written stays in the conversation
 and your next message starts it again, without the earlier messages. The error
-names a log, `~/.gaia/logs/agent-exit.log`, with the last lines the agent wrote;
+names a log, `agent-exit.log`, with the last lines the agent wrote;
 attach it to a bug report.
 
 Mid-turn messages need agent contract 2.15 or newer. On an older one `Enter`
@@ -844,28 +844,33 @@ the clipboard directly.
 
 ### How full the context is
 
-Local models see a limited window, so the status bar shows how full it is after
-each answer: `ctx 41%`. The figure counts what the model sees before older turns
-leave its view, so 100% is the point where they start to drop. Past 80% it reads
-`ctx 86% nearly full` and stays visible ahead of the scroll hints; on a narrow
-terminal it is the first thing to give way. `/context` prints the breakdown.
-The meter needs an agent the TUI launches itself, such as the flagship; an agent
-reached through the daemon doesn't report it to the TUI yet, so there the meter
-stays hidden.
+When the agent reports context use, the status bar shows how full the model's
+context window is, for example `ctx 41%`. At 80% or more, the meter adds
+`nearly full` and takes priority over scroll hints. `/context` shows the
+breakdown.
 
-Once the history is three quarters of the way there, one line under the answer
-says which turns the next messages will push out of the model's view, oldest
-first. It is said again only when that list grows:
+By default, GAIA summarizes the oldest turns as the space for chat history
+fills up. This can happen before the meter reaches 100% because GAIA also
+needs room for the reply. A notice such as “Summarized 6 earlier turns”
+means the model now reads a short summary alongside recent messages.
+The original messages stay in the transcript.
+
+To turn summaries off, run `gaia config set history_compaction false` in
+your shell. Use `true` to turn them back on. The environment variable
+`GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides this setting.
+
+If summaries are off, the window is too small or a summary fails, older
+turns can leave the model's view without a summary. Repeat any details
+the model still needs.
+
+If the agent reports which turns are at risk, a warning like this appears
+under the answer. It repeats only when the list grows.
 
 ```
   [!] Context is nearly full: the next messages push the oldest 2 turns, from "Review the 8
   contracts in ./contracts and build…" out of the model's view. It stays saved, and GAIA can
   recall it if you ask.
 ```
-
-Nothing is summarised or compacted. Turns that leave the view stay in the
-session's saved history, and GAIA's memory and document search are how it finds
-them again.
 
 Commands the current agent can't run drop out of `/help` and the `/` palette on
 their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`
@@ -1029,7 +1034,7 @@ giving up on something you never saw.
 | Mode | What asks first |
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
+| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in, and a starter skill's new files such as a deck, run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
 | `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See [Workspace mode](#workspace-mode) |
 | `full access` | Nothing — see below. Deletes run only here: in the other modes they are refused, not asked |
 
