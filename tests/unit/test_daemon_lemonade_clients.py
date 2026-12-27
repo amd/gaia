@@ -131,8 +131,11 @@ class TestAppQuitUnloads:
         clients = world.clients()
         app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
         clients.release(app)
-        world.now += 5
-        clients.sweep()
+        # A long load: the daemon would exit, and stop the server, at 30 s unused.
+        for _ in range(24):
+            world.now += 5
+            clients.sweep()
+            assert clients.unused_seconds(30) < 30
         world.owner.stop.assert_not_called()
 
         # Loaded: the run may think between two requests, so wait for quiet.
@@ -146,6 +149,25 @@ class TestAppQuitUnloads:
             clients.sweep()
         world.owner.stop.assert_not_called()
         world.owner.unload_models.assert_not_called()
+
+    def test_a_run_that_connects_as_the_server_stops_keeps_it(self, world):
+        world.owner.still_loading.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+        world.now += 60
+
+        def connects_first(reason, still_wanted):
+            world.owner.awaited.return_value = True
+            assert still_wanted() is False
+            return False
+
+        world.owner.stop.side_effect = connects_first
+        clients.release(app)
+        world.owner.stop.assert_called_once()
+        world.now += 5
+        clients.sweep()  # still watched, and still counted as use
+        world.owner.stop.assert_called_once()
+        assert clients.unused_seconds(30) < 30
 
     def test_a_load_only_the_closing_app_waited_for_is_stopped(self, world):
         """The app signs off before its own request to the server drops."""

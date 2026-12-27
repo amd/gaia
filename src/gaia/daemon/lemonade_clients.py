@@ -620,17 +620,28 @@ class LemonadeClients:
         from gaia.llm.lemonade_embedded import EmbeddedLemonadeError
 
         self._load_left_behind = None
+
+        def awaited() -> bool:
+            if not self._owner.awaited():
+                return False
+            self._load_left_behind = generation
+            with self._lock:
+                # Waiting is use: the daemon must not exit under that program.
+                self._active_at = self._clock()
+            return True
+
         if not self._unchanged_since(generation):
             return
         try:
             if not self._owner.still_loading():
                 return
-            if self._owner.awaited():
-                self._load_left_behind = generation
+            if awaited():
                 return
             self._owner.stop(
                 reason="a model was still loading when the last GAIA app closed",
-                still_wanted=lambda: self._unchanged_since(generation),
+                # Asked again: a run may have connected while the stop got ready.
+                still_wanted=lambda: self._unchanged_since(generation)
+                and not awaited(),
             )
         except EmbeddedLemonadeError as e:
             logger.error("lemonade clients: could not stop an unfinished load: %s", e)
