@@ -46,7 +46,7 @@ Setup has five screens and does most of the work itself. No model downloads unti
 
     If even the smallest model would leave your other apps little memory, GAIA warns you and asks before downloading. Choose **Use it anyway** to stay local, or **Change models** to go back and select **Use a cloud model**.
 
-    With a cloud or gateway card picked, **Continue** opens its connect screen: paste the key, press **Test and connect**, check the model it names, then press **Continue** to start setup. See [Connect a cloud model](#connect-a-cloud-model).
+    With a cloud or gateway card picked, **Continue** opens its connect screen. Enter a key or leave the field blank to use a saved key. Press **Test and connect**, check the model it names, then press **Continue** to start setup. See [Connect a cloud model](#connect-a-cloud-model).
 
     <Frame>
       <img src="/images/agent-ui/setup-plan.png" alt="Setup step 2, Your best match, with a model on this PC recommended and a cloud model as the other choice" />
@@ -171,8 +171,13 @@ What setup checks, and what happens when a model server is already on the PC.
 GAIA checks the PC by itself: processor, GPU, NPU, memory, disk, its model
 server and the backends this PC supports. **Check this PC** shows what it
 found, with links to the models folder and GAIA's data and logs, and opens
-each check and the full details on request. If a model server (Lemonade)
-already runs on the PC, it asks which one GAIA should use: **Install
+each check and the full details on request. **Software** identifies the GAIA
+build. **All details** lists the model server (Lemonade) separately.
+If your server is too old, GAIA uses its own and leaves yours unchanged.
+Setup shows the two versions when available. Models may already be on disk
+even when your server is too old.
+
+If a compatible server already runs on the PC, setup offers **Install
 GAIA's own**, recommended because it is the version GAIA is tested with
 and keeps its own copy of each model, or **Use the one I have**, which
 keeps one copy of each model. **Continue** saves that choice and opens
@@ -192,8 +197,10 @@ The cloud and gateway cards each open their own connect screen. Nothing download
 
 <Accordion title="The connect screens, in full">
 
-**Connect the AMD LLM Gateway** asks only for your gateway key, with a link to
-how to get one. **Connect a cloud provider** lists the providers GAIA can set up:
+**Connect the AMD LLM Gateway** tells you when GAIA finds a saved key.
+Leave the field blank and press **Test and connect** to check it, or enter
+a different key. The screen also links to instructions for getting a key.
+**Connect a cloud provider** lists the providers GAIA can set up:
 Fireworks AI, any provider you already added, Venice, and **Another
 OpenAI-compatible API**, which takes a name, the API address and the key (the
 key header waits under **Key header**). The gateway appears only on AMD's network

@@ -305,6 +305,9 @@ class StepUnanswered(StepDone):
     """The step was sent and nobody said what came of it."""
 
     def __init__(self, detail: str) -> None:
+        from gaia.agents.base.tool_outcome import note_change
+
+        note_change("the page", sure=False)
         super().__init__(
             detail, did="The step was sent but not confirmed, so it may have been done."
         )

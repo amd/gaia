@@ -48,14 +48,14 @@ def send_change(
             "request never went out. Check network connectivity, then retry."
         ) from exc
     except httpx.HTTPError as exc:
-        note_change(where)
+        note_change(where, sure=False)
         raise unknown(
             f"The connection to {provider} failed during {where} "
             f"({type(exc).__name__}), so GAIA can't tell whether it took effect. "
             f"Check {check} before trying again."
         ) from exc
     if response.status_code == 408 or response.status_code >= 500:
-        note_change(where)
+        note_change(where, sure=False)
         raise unknown(
             f"{provider} answered {response.status_code} during {where}, so GAIA "
             f"can't tell whether it took effect. Check {check} before trying again."

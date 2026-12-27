@@ -28,13 +28,15 @@ FAILED_STATUSES: Tuple[str, ...] = ("error", "denied")
 REFUSED_STATUS = "refused"
 
 
-_changes: ContextVar[Optional[List[str]]] = ContextVar("tool_changes", default=None)
+_changes: ContextVar[Optional[List[Tuple[str, bool]]]] = ContextVar(
+    "tool_changes", default=None
+)
 
 
 @contextmanager
-def watch_changes() -> Iterator[List[str]]:
-    """Collect each change made, or possibly made, in this block. Empty: none was."""
-    seen: List[str] = []
+def watch_changes() -> Iterator[List[Tuple[str, bool]]]:
+    """Collect ``(what, sure)`` for each change made, or possibly made, in this block."""
+    seen: List[Tuple[str, bool]] = []
     token = _changes.set(seen)
     try:
         yield seen
@@ -42,11 +44,11 @@ def watch_changes() -> Iterator[List[str]]:
         _changes.reset(token)
 
 
-def note_change(what: str) -> None:
+def note_change(what: str, *, sure: bool = True) -> None:
     """Record, for :func:`watch_changes`, that *what* was or may have been changed."""
     seen = _changes.get()
     if seen is not None:
-        seen.append(what)
+        seen.append((what, sure))
 
 
 def tool_refusal(message: str, **fields: Any) -> Dict[str, Any]:

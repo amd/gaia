@@ -696,6 +696,29 @@ def test_not_signed_in_changes_nothing(service, mailbox, monkeypatch, qualified)
     assert reply["status"] == "error" and "may_have_acted" not in reply
 
 
+def test_a_pane_step_is_uncertain_only_when_its_answer_was_lost(service, monkeypatch):
+    from gaia.browser._pane_bridge import PaneBridge
+    from gaia.browser.errors import PaneNoReply, PaneStepFailed, PaneUnreachable
+
+    real = PaneBridge.call
+    row = "browser-pane/browser_eval"
+    for error, said in (
+        (PaneStepFailed("No such page.", "gone"), {"acted": False}),
+        (PaneUnreachable("script failed: refused"), {"acted": False}),
+        (PaneNoReply("script failed: reset"), {"may_have_acted": True}),
+    ):
+
+        def call(self, op, *args, _error=error, **kwargs):
+            if op == "script":
+                raise _error
+            return real(self, op, *args, **kwargs)
+
+        monkeypatch.setattr(PaneBridge, "call", call)
+        _, reply = _call(service, row, CALLS[row])
+        shown = {k: reply[k] for k in ("acted", "may_have_acted") if k in reply}
+        assert shown == said, reply
+
+
 def test_a_file_tool_that_fails_is_uncertain_only_once_it_may_write(
     service, monkeypatch
 ):

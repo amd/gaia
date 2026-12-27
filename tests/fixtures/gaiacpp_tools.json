@@ -300,8 +300,6 @@
     "generate_3d_model",
     "generate_music",
     "generate_sound_effect",
-    "index_codebase",
-    "index_document",
     "insert_data",
     "install_skill",
     "pause_automation",
