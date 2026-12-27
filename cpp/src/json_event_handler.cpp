@@ -144,7 +144,8 @@ struct JsonEventOutputHandler::State {
     ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args,
                             const std::string& riskNote, Agent* agent, const std::function<bool()>& stop) {
         const std::optional<std::string> offered = grantOffer ? grantOffer(tool) : std::nullopt;
-        const std::string key = offered ? *offered : alwaysOffer(agent ? agent->tools().findTool(tool) : nullptr, args, riskNote);
+        const ToolInfo* info = agent ? agent->tools().findTool(tool) : nullptr;
+        const std::string key = offered ? *offered : alwaysOffer(info, args, riskNote);
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
         const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +
