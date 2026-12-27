@@ -95,7 +95,7 @@ curl -fL https://github.com/amd/gaia/releases/latest/download/gaiacpp-darwin-x64
 </CodeGroup>
 
 In a product, pin a release instead of `latest`
-(`releases/download/v0.27.1/...`) and check the file against
+(`releases/download/v0.28.2/...`) and check the file against
 `gaiacpp-SHA256SUMS.txt` from that release.
 
 Every route needs a model server. After `gaia init` (see [Install](/guides/install)),
@@ -201,7 +201,7 @@ include(FetchContent)
 FetchContent_Declare(
     gaia
     GIT_REPOSITORY https://github.com/amd/gaia.git
-    GIT_TAG        v0.27.1   # a release tag, not main
+    GIT_TAG        v0.28.2   # a release tag, not main
     SOURCE_SUBDIR  cpp
 )
 FetchContent_MakeAvailable(gaia)

@@ -183,7 +183,7 @@ export interface Stat {
   label: string;
 }
 
-// gaiacpp's own figures. Sizes are the v0.27.1 release files; memory is the
+// gaiacpp's own figures. Sizes are the v0.28.2 release files; memory is the
 // agent's peak_rss_mb over 388 benchmark trials on Linux, the figures
 // docs/cpp/gaia-agent.mdx states; start-up is launch to answering an MCP tools/list on Windows, warm;
 // the one-task time is gaiacpp -p against a model server that replies at once (docs/guides/embed.mdx).
