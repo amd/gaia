@@ -512,6 +512,10 @@ With `--sidecar-dir` it starts the compatibility wrapper around the same
 engine. Both paths check the port, spawn the process, wait for health,
 check the API version, then supervise the process through shutdown.
 
+If the process exits without a stop signal, `serve` prints a
+`SidecarExitedError` with its exit code or signal and exits `1`. It does not
+restart the process, so run it under a supervisor that restarts on failure.
+
 The port is checked **before** the spawn, and a taken port raises
 `PortInUseError` without starting anything. That ordering is the guarantee: the
 frozen sidecar spends seconds unpacking before it attempts its bind, while an
@@ -543,7 +547,7 @@ failed start never leaks a process.
 | Code    | Meaning                                                                 |
 | ------- | ----------------------------------------------------------------------- |
 | `0`     | Success                                                                 |
-| `1`     | A typed failure: `IntegrityError`, `PlatformError`, `HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `PortInUseError`, `SidecarExitedError`, `MalformedResponseError`, `ConfigError`, or an unexpected error; also `serve` on Ctrl+C when the sidecar survives the forced kill (the message names its pid and the kill command) |
+| `1`     | A typed failure: `IntegrityError`, `PlatformError`, `HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `PortInUseError`, `SidecarExitedError`, `MalformedResponseError`, `ConfigError`, or an unexpected error; also `serve` on Ctrl+C when the sidecar survives the forced kill (the message names its pid and the kill command), or when the sidecar exits without being asked to stop |
 | `2`     | Usage error: unknown command, an unknown option, invalid `--port`, or a flag the command does not read (`run --port`, `serve --component`, `serve --cache-dir`, `run`/`serve` `--platform`), `--sidecar-dir` when the agent is `gaiacpp`, an unknown `--component`, or a non-https `--base-url` without `--allow-insecure-base-url` |
 | *other* | From `run`: the TUI's own exit code, propagated verbatim                 |
 

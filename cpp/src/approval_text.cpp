@@ -4,6 +4,7 @@
 #include "gaia/approval_text.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -42,7 +43,7 @@ std::string leafOf(const std::string& path) {
 
 // What a finished call did, when its result is counts and flags and not text.
 std::string outcomeOf(const std::string& tool, const json& r) {
-    if (r.contains("error")) return "";
+    if (r.contains("error") || argOf(r, "status") == "error") return "";
     const std::string name = r.contains("path") && r["path"].is_string() ? leafOf(r["path"].get<std::string>()) : "the file";
     const auto number = [&r](const char* key) { return r.contains(key) && r[key].is_number_integer(); };
     if (tool == "file_edit" && number("replacements")) {
@@ -76,24 +77,71 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "web_fetch" && number("total_chars")) {
         return "Read " + counted(r["total_chars"].get<long long>(), "character", "characters") + " from the page";
     }
-    if (tool == "web_search" && r.contains("results") && r["results"].is_array()) {
-        const auto n = static_cast<long long>(r["results"].size());
-        return n == 0 ? "No results found" : "Found " + counted(n, "result", "results");
+    const auto listed = [&r](const char* key) {
+        return r.contains(key) && r[key].is_array() ? static_cast<long long>(r[key].size()) : 0LL;
+    };
+    if ((tool == "web_search" || tool == "search_skill_hub") && r.contains("results") && r["results"].is_array()) {
+        const long long n = listed("results");
+        const bool skills = tool == "search_skill_hub";
+        if (n == 0) return skills ? "No skills found" : "No results found";
+        return "Found " + (skills ? counted(n, "skill", "skills") : counted(n, "result", "results"));
+    }
+    if (tool == "insert_data" && number("inserted")) {
+        return "Added " + counted(r["inserted"].get<long long>(), "row", "rows");
+    }
+    if (tool == "recall" && number("sensitive_withheld") && r["sensitive_withheld"] > 0) {
+        const long long n = listed("memories");
+        const auto held = counted(r["sensitive_withheld"].get<long long>(), "private memory", "private memories");
+        return (n == 0 ? "" : counted(n, "memory", "memories") + ", ") + held + " not shown";
+    }
+    if (tool == "search_tools") {
+        const long long tools = listed("tools"), skills = listed("skills");
+        if (tools + skills == 0) return "Nothing matches";
+        std::string found = tools ? counted(tools, "tool", "tools") : "";
+        if (skills) found += (tools ? " and " : "") + counted(skills, "skill", "skills");
+        return "Found " + found;
+    }
+    // Its message tells the model what to say next.
+    if ((tool == "remember" || tool == "update_memory") && argOf(r, "status") == "skipped") return "Not saved to memory";
+    if (argOf(r, "status") != "success") return "";
+    static const std::map<std::string, std::string> skillVerbs = {
+        {"load_skill", "Loaded"}, {"unload_skill", "Closed"}, {"install_skill", "Installed"}, {"remove_skill", "Removed"}};
+    if (const auto verb = skillVerbs.find(tool); verb != skillVerbs.end()) {
+        const std::string skill = argOf(r, "name");
+        return verb->second + (skill.empty() ? " the skill" : " the " + clip(skill, 120) + " skill");
+    }
+    // A private memory gets a fixed sentence. The Agent UI words it the same way (event_narration.py).
+    if (r.value("sensitive", json()) == true) {
+        if (tool == "remember") return "Saved a private memory";
+        if (tool == "update_memory") return "Updated a private memory";
+        if (tool == "forget") return "Forgot a private memory";
+    }
+    if (tool == "remember" && argOf(r, "message").empty()) return "Saved to memory";
+    if (tool == "update_memory" && argOf(r, "message").empty()) return "Updated the memory";
+    if (tool == "forget") {
+        const std::string text = argOf(r, "erased");
+        return text.empty() ? "Forgot a memory" : "Forgot: " + clip(text, 180);
     }
     return "";
 }
 
-// A result with no line of text, as "key: value" pairs instead of its JSON.
-std::string plainPairs(const json& result) {
-    std::string out;
-    for (const auto& [key, value] : result.items()) {
-        if (!value.is_primitive() || value.is_null()) continue;
-        std::string word = key;
-        std::replace(word.begin(), word.end(), '_', ' ');
-        if (!out.empty()) out += ", ";
-        out += word + ": " + (value.is_string() ? value.get<std::string>() : dumps(value));
+// "3 memories" for a result whose only news is a list; "" when it has none a person would know.
+std::string countLine(const json& result) {
+    static const std::vector<std::array<const char*, 3>> lists = {
+        {"results", "result", "results"},       {"memories", "memory", "memories"},
+        {"skills", "skill", "skills"},          {"tools", "tool", "tools"},
+        {"automations", "automation", "automations"}, {"suggestions", "suggestion", "suggestions"},
+        {"documents", "document", "documents"}, {"tables", "table", "tables"},
+        {"files", "file", "files"},             {"matches", "match", "matches"},
+        {"messages", "message", "messages"},    {"resources", "resource", "resources"},
+        {"bookmarks", "bookmark", "bookmarks"}, {"rows", "row", "rows"},
+        {"items", "item", "items"},             {"entries", "entry", "entries"}};
+    for (const auto& [key, one, many] : lists) {
+        if (!result.contains(key) || !result[key].is_array()) continue;
+        const auto n = static_cast<long long>(result[key].size());
+        return n == 0 ? std::string("No ") + many : counted(n, one, many);
     }
-    return out;
+    return "";
 }
 
 // Set while building a prompt's uncut copy, which the terminal UI scrolls through.
@@ -518,10 +566,12 @@ std::string toolResultPreview(const std::string& tool, const json& result) {
                 return clip(result[key].get<std::string>(), 200);
             }
         }
-        const std::string pairs = plainPairs(result);
-        return pairs.empty() ? "Done" : clip(pairs, 200);
+        // Never the fields themselves: they can hold a skill's text or anything else meant for the model.
+        if (argOf(result, "status") == "error" || result.contains("error")) return "Failed";
+        const std::string count = countLine(result);
+        return count.empty() ? "Done" : count;
     }
-    return clip(dumps(result), 200);
+    return result.is_array() || result.is_null() ? "Done" : clip(dumps(result), 200);
 }
 
 } // namespace gaia

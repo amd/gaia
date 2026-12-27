@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <gaia/approval_text.h>
+#include <gaia/file_changes.h>
 #include <gaia/media_tools.h>
 #include <gaia/tool_registry.h>
 
@@ -12,9 +13,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <random>
+#include <set>
 #include <thread>
 
+#include "../src/sha256.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/wait_until.h"
@@ -107,6 +111,53 @@ struct Dir {
     }
 };
 
+struct MediaUndo {
+    std::shared_ptr<TurnRecorder> turn;
+
+    MediaUndo(ToolRegistry& tools, const fs::path& home)
+        : turn(std::make_shared<TurnRecorder>("chat", "20260102030405-0123abcd", (home / "undo").u8string())) {
+        tools.setChangeRecorder(turn);
+    }
+
+    static std::string bytes(const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    }
+
+    static std::string checksum(const std::string& data) {
+        Sha256 sha;
+        sha.update(data.data(), data.size());
+        return sha.hex();
+    }
+
+    void expectFiles(const std::map<fs::path, std::string>& expected) const {
+        turn->finish();
+        const auto folder = fs::u8path(turn->directory());
+        if (expected.empty()) {
+            EXPECT_FALSE(fs::exists(folder));
+            return;
+        }
+        std::ifstream input(folder / "manifest.json");
+        ASSERT_TRUE(input);
+        const auto manifest = json::parse(input);
+        EXPECT_TRUE(manifest.at("untracked").empty()) << manifest;
+        std::map<fs::path, std::string> actual;
+        for (const auto& entry : manifest.at("files")) {
+            const auto path = fs::u8path(entry.at("path").get<std::string>());
+            EXPECT_FALSE(entry.at("existed").get<bool>());
+            EXPECT_TRUE(entry.at("after_exists").get<bool>());
+            const auto data = bytes(path);
+            EXPECT_EQ(entry.at("after_size"), data.size());
+            EXPECT_EQ(entry.at("after_sha256"), checksum(data));
+            const auto blob = folder / "blobs" / entry.at("after_blob").get<std::string>();
+            EXPECT_EQ(bytes(blob), data);
+            EXPECT_TRUE(actual.emplace(path, entry.at("tool").get<std::string>()).second);
+        }
+        ASSERT_EQ(actual.size(), expected.size());
+        for (const auto& [path, tool] : expected) EXPECT_EQ(actual.at(fs::canonical(path)), tool);
+    }
+};
+
 }  // namespace
 
 TEST(MediaToolsTest, RegisteredOnlyWhenConfigured) {
@@ -168,6 +219,7 @@ TEST(MediaToolsTest, OnlyApprovedInstalledLocalMeshModelsReceiveTheImage) {
             return mode == "cancelled" ? nullptr : slot;
         };
         MediaTools::registerAll(tools, o);
+        MediaUndo undo(tools, home.path());
         if (mode == "off" || mode == "no-images") {
             EXPECT_FALSE(tools.hasTool("generate_3d_model"));
             continue;
@@ -190,6 +242,7 @@ TEST(MediaToolsTest, OnlyApprovedInstalledLocalMeshModelsReceiveTheImage) {
         if (mode != "local") {
             EXPECT_EQ(result["status"], mode == "deny" ? "denied" : "error") << result;
             EXPECT_FALSE(fs::exists(out));
+            undo.expectFiles({});
             if (mode == "unauthorized") EXPECT_NE(result.dump().find("LEMONADE_API_KEY"), std::string::npos);
             continue;
         }
@@ -216,6 +269,7 @@ TEST(MediaToolsTest, OnlyApprovedInstalledLocalMeshModelsReceiveTheImage) {
             EXPECT_EQ(tools.executeTool("generate_3d_model", changed)["status"], "error");
         }
         EXPECT_EQ(server.meshPosts.load(), 1);
+        undo.expectFiles({{target, "generate_3d_model"}});
     }
 }
 
@@ -489,6 +543,7 @@ TEST(MediaToolsTest, TimedRecordingRefinesExportsAndAnalyzesUsingOriginalTimesta
     };
     ToolRegistry reg;
     MediaTools::registerAll(reg, opts);
+    MediaUndo undo(reg, d.path);
     int confirmations = 0;
     reg.setConfirmCallback([&](const std::string&, const json&) {
         ++confirmations;
@@ -535,6 +590,14 @@ TEST(MediaToolsTest, TimedRecordingRefinesExportsAndAnalyzesUsingOriginalTimesta
     EXPECT_EQ(progress.back()["stage"], 5);
     EXPECT_EQ(progress.back()["percent"], 100);
     EXPECT_EQ(progress.back()["state"], 1);
+    undo.expectFiles({{d.path / "speech.txt", "transcribe_media"},
+                      {d.path / "speech.txt.timing.json", "transcribe_media"},
+                      {d.path / "speech.transcript.md", "refine_transcript"},
+                      {d.path / "speech.transcript.md.timing.json", "refine_transcript"},
+                      {d.path / "speech.srt", "export_transcript"},
+                      {d.path / "speech.vtt", "export_transcript"},
+                      {d.path / "speech.timestamped.txt", "export_transcript"},
+                      {d.path / "speech.analysis.md", "analyze_transcript"}});
 }
 
 TEST(MediaToolsTest, TimedTranscriptRejectsBadTimingsAndChecksInputSidecarAndDestination) {
@@ -550,6 +613,7 @@ TEST(MediaToolsTest, TimedTranscriptRejectsBadTimingsAndChecksInputSidecarAndDes
     opts.checkPath = [&](const std::string& p) { return fs::u8path(p) == refused ? "Blocked" : ""; };
     ToolRegistry reg;
     MediaTools::registerAll(reg, opts);
+    MediaUndo undo(reg, d.path);
     reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
     EXPECT_EQ(reg.executeTool("export_transcript", path)["status"], "error");
     std::ofstream(side) << R"({"segments":[{"start":12,"end":4,"text":"Speech"}]})";
@@ -564,6 +628,86 @@ TEST(MediaToolsTest, TimedTranscriptRejectsBadTimingsAndChecksInputSidecarAndDes
     std::ofstream(dest) << "keep";
     EXPECT_EQ(reg.executeTool("export_transcript", path)["status"], "error");
     EXPECT_EQ(fs::file_size(dest), 4u);
+    undo.expectFiles({});
+}
+
+TEST(MediaToolsTest, FailedUndoSnapshotWarnsAndDoesNotAdoptALaterEdit) {
+    Dir d;
+    const auto src = d.path / "speech.txt";
+    std::ofstream(src) << "Speech";
+    std::ofstream(d.path / "speech.txt.timing.json") << R"({"segments":[{"start":0,"end":4,"text":"Speech"}]})";
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    MediaUndo undo(reg, d.path);
+    undo.turn->noteUntracked("shell", "earlier command");
+    const auto history = fs::u8path(undo.turn->directory());
+    std::ofstream(history / "blobs") << "block the snapshot folder";
+    const auto result = reg.executeTool("export_transcript", {{"transcript_path", src.u8string()}});
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_TRUE(result.contains("undo_warning")) << result;
+    const auto dest = d.path / "speech.srt";
+    ASSERT_TRUE(fs::is_regular_file(dest));
+    std::ofstream(dest) << "User edit";
+    ASSERT_TRUE(fs::remove(history / "blobs"));
+    undo.turn->finish();
+    std::ifstream input(history / "manifest.json");
+    const auto manifest = json::parse(input);
+    EXPECT_TRUE(manifest.at("files").empty()) << manifest;
+    EXPECT_EQ(manifest.at("untracked").back().at("kind"), "export_transcript");
+}
+
+TEST(MediaToolsTest, ExportRecreatesAFileDeletedEarlierInTheTurnKeepingItsOriginal) {
+    Dir d;
+    const auto src = d.path / "speech.txt";
+    const auto dest = d.path / "speech.srt";
+    std::ofstream(src) << "Speech";
+    std::ofstream(d.path / "speech.txt.timing.json") << R"({"segments":[{"start":0,"end":4,"text":"Speech"}]})";
+    std::ofstream(dest) << "Original";
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    MediaUndo undo(reg, d.path);
+    std::set<std::string> watched;
+    ASSERT_TRUE(undo.turn->captureShellFiles({dest.u8string()}, "bash_execute", watched, true));
+    ASSERT_TRUE(fs::remove(dest));
+    undo.turn->reconcileShellChanges(watched);
+
+    const auto result = reg.executeTool("export_transcript", {{"transcript_path", src.u8string()}});
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_FALSE(result.contains("undo_warning")) << result;
+    undo.turn->finish();
+    const auto history = fs::u8path(undo.turn->directory());
+    const auto manifest = json::parse(MediaUndo::bytes(history / "manifest.json"));
+    EXPECT_TRUE(manifest.at("untracked").empty()) << manifest;
+    ASSERT_EQ(manifest.at("files").size(), 1u);
+    const auto& entry = manifest.at("files").front();
+    EXPECT_EQ(entry.at("existed"), true);
+    EXPECT_EQ(entry.at("after_exists"), true);
+    const auto blobs = history / "blobs";
+    EXPECT_EQ(MediaUndo::bytes(blobs / entry.at("before_blob").get<std::string>()), "Original");
+    const auto published = MediaUndo::bytes(dest);
+    EXPECT_EQ(MediaUndo::bytes(blobs / entry.at("after_blob").get<std::string>()), published);
+    EXPECT_EQ(entry.at("after_sha256"), MediaUndo::checksum(published));
+}
+
+TEST(MediaToolsTest, UndoChecksTheFinalizedHeaderAndTheStreamedPayload) {
+    Dir d;
+    ToolRegistry tools;
+    MediaUndo undo(tools, d.path);
+    const auto path = d.path / "output.bin";
+    const TurnRecorder::PublishedBytes expected{7, MediaUndo::checksum("data"), "hdr"};
+    for (const char* changed : {"newdata", "hdredit"}) {
+        std::ofstream(path, std::ios::binary) << changed;
+        EXPECT_THROW(undo.turn->notePublished(path.u8string(), "text_to_speech", expected), FileChangeError);
+    }
+    std::ofstream(path, std::ios::binary) << "hdrdata";
+    undo.turn->notePublished(path.u8string(), "text_to_speech", expected);
+    undo.expectFiles({{path, "text_to_speech"}});
 }
 
 TEST(MediaToolsTest, RefinementPreservesAcousticLabelsAndRefusesPartialResults) {
@@ -980,6 +1124,7 @@ TEST_F(AudioGenerationTest, DictatesAsWrittenOnlyAfterApprovalAndRejectsBadSelec
 }
 
 TEST_F(AudioGenerationTest, DictationRewritesTablesAndReportsOmittedFigures) {
+    MediaUndo undo(tools, home.path);
     approve();
     const auto source = home.path / "report.md";
     const auto script = home.path / "report.script.md";
@@ -1003,6 +1148,11 @@ TEST_F(AudioGenerationTest, DictationRewritesTablesAndReportsOmittedFigures) {
     args["output_path"] = (home.path / "report.mp3").u8string();
     EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
     EXPECT_EQ(requests, 1);
+    const auto audio = fs::u8path(result.at("audio_path").get<std::string>());
+    auto cachedScript = audio;
+    cachedScript.replace_extension(".script.md");
+    undo.expectFiles({{audio, "dictate_document"}, {home.path / "report.wav", "dictate_document"},
+                      {cachedScript, "dictate_document"}, {script, "dictate_document"}});
 }
 
 TEST_F(AudioGenerationTest, SpeechJoinsUtf8ChunksWithSavedSettingsInOnePlayableWave) {
@@ -1027,6 +1177,7 @@ TEST_F(AudioGenerationTest, SpeechJoinsUtf8ChunksWithSavedSettingsInOnePlayableW
 }
 
 TEST_F(AudioGenerationTest, SpeechMp3CopyNeedsApprovalAndPreservesExistingFiles) {
+    MediaUndo undo(tools, home.path);
     const auto out = home.path / "voice.mp3";
     json args = {{"text", "Hello"}, {"output_path", out.u8string()}, {"voice", "am_michael"}, {"speed", 0.75}};
     tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
@@ -1047,6 +1198,8 @@ TEST_F(AudioGenerationTest, SpeechMp3CopyNeedsApprovalAndPreservesExistingFiles)
     EXPECT_EQ(std::string((std::istreambuf_iterator<char>(input)), {}), frame + frame);
     EXPECT_EQ(tools.executeTool("text_to_speech", args)["status"], "error");
     EXPECT_EQ(requests, 2);
+    undo.expectFiles({{fs::u8path(result.at("audio_path").get<std::string>()), "text_to_speech"},
+                      {out, "text_to_speech"}});
 }
 
 TEST_F(AudioGenerationTest, SpeechRefusesMissingModelsInvalidSettingsAndRemoteEndpoints) {
@@ -1128,6 +1281,7 @@ TEST_F(AudioGenerationTest, RefusesUnsupportedRecipesArgumentsAndCancelledCallsB
 }
 
 TEST_F(AudioGenerationTest, ConfinesAndExclusivelyCreatesApprovedCopies) {
+    MediaUndo undo(tools, home.path);
     const auto path = home.path / "note.wav";
     const json args = {{"prompt", "rain"}, {"save_to", path.u8string()}, {"cfg", 2.1}, {"seed", 5}};
     tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
@@ -1155,9 +1309,13 @@ TEST_F(AudioGenerationTest, ConfinesAndExclusivelyCreatesApprovedCopies) {
     EXPECT_TRUE(raced.contains("copy_not_saved")) << raced;
     EXPECT_TRUE(fs::is_regular_file(fs::u8path(raced.at("audio_path").get<std::string>())));
     EXPECT_EQ(fs::file_size(competing), 5u);
+    undo.expectFiles({{fs::u8path(result.at("audio_path").get<std::string>()), "generate_sound_effect"},
+                      {path, "generate_sound_effect"},
+                      {fs::u8path(raced.at("audio_path").get<std::string>()), "generate_music"}});
 }
 
 TEST_F(AudioGenerationTest, RejectsBrokenResponsesAndCleansTheCache) {
+    MediaUndo undo(tools, home.path);
     contentType = "application/json";
     EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "test"}})["status"], "error");
     contentType = "audio/wav";
@@ -1166,6 +1324,7 @@ TEST_F(AudioGenerationTest, RejectsBrokenResponsesAndCleansTheCache) {
     wav.assign(50, 'x');
     EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "test"}})["status"], "error");
     EXPECT_TRUE(fs::is_empty(home.path / "cache" / "audio" / "generations"));
+    undo.expectFiles({});
 }
 
 }  // namespace
@@ -1346,6 +1505,7 @@ TEST(MediaToolsTest, ImageEditingRespectsLocalModelsPermissionsAndBatchIntegrity
     EXPECT_FALSE(fs::exists(out));
 
     const auto callsBefore = approvals;
+    MediaUndo undo(tools, home.path());
     const auto upscaled = tools.executeTool("upscale_image", upscale);
     ASSERT_EQ(upscaled.at("status"), "success") << upscaled;
     EXPECT_EQ(server.transformCalls.load(), 1);
@@ -1380,10 +1540,57 @@ TEST(MediaToolsTest, ImageEditingRespectsLocalModelsPermissionsAndBatchIntegrity
         EXPECT_EQ(read(file), png);
     }
     EXPECT_EQ(read(source), png);
+    undo.expectFiles({{first, "upscale_image"},
+                      {fs::u8path(edited.at("image_paths")[0].get<std::string>()), "edit_image"},
+                      {fs::u8path(edited.at("image_paths")[1].get<std::string>()), "edit_image"}});
     EXPECT_EQ(tools.executeTool("get_generation_history", json::object())["total_generations"], 2);
     clear();
     EXPECT_EQ(tools.executeTool("get_generation_history", json::object())["total_generations"], 0);
     EXPECT_EQ(read(first), png);
+}
+
+TEST(MediaToolsTest, UndoDoesNotClaimAnImageEditedWhileTheNextResultIsSaved) {
+    Dir d;
+    const auto source = d.path / "photo.png";
+    const auto out = d.path / "outputs";
+    const auto png = MediaTools::base64Decode(kTinyPngB64);
+    std::ofstream(source, std::ios::binary) << png;
+    ImageMockServer server;
+    server.modelsBody["data"].back()["downloaded"] = true;
+    server.generateBody = json{{"data", json::array({{{"b64_json", kTinyPngB64}}, {{"b64_json", kTinyPngB64}}})}}.dump();
+    MediaToolsOptions opts;
+    opts.enableImageTools = opts.enableImageEditing = true;
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), "test-key"}; };
+    opts.imageOutputDir = [&] { return out.u8string(); };
+    const auto caller = std::this_thread::get_id();
+    const std::string edited(png.size(), 'u');  // Same size, different bytes.
+    fs::path changed;
+    opts.cancelled = [&] {
+        if (std::this_thread::get_id() == caller && changed.empty() && fs::is_directory(out) && !fs::is_empty(out)) {
+            changed = fs::directory_iterator(out)->path();
+            std::ofstream(changed, std::ios::binary) << edited;
+        }
+        return false;
+    };
+    ToolRegistry tools;
+    MediaTools::registerAll(tools, opts);
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    MediaUndo undo(tools, d.path);
+    const auto result = tools.executeTool("edit_image", {{"image_path", source.u8string()}, {"prompt", "test"},
+                                                         {"size", "512x512"}, {"n", 2}});
+    ASSERT_EQ(result.at("status"), "success") << result;
+    ASSERT_TRUE(result.contains("undo_warning")) << result;
+    ASSERT_EQ(fs::canonical(changed).u8string(), result.at("image_paths")[0]);
+    EXPECT_EQ(MediaUndo::bytes(changed), edited);
+    undo.turn->finish();
+    const auto history = fs::u8path(undo.turn->directory());
+    const auto manifest = json::parse(MediaUndo::bytes(history / "manifest.json"));
+    EXPECT_EQ(manifest.at("untracked").at(0).at("kind"), "edit_image");
+    ASSERT_EQ(manifest.at("files").size(), 1u);
+    const auto& kept = manifest.at("files").front();
+    EXPECT_EQ(kept.at("path"), result.at("image_paths")[1]);
+    EXPECT_EQ(kept.at("after_sha256"), MediaUndo::checksum(png));
+    EXPECT_EQ(std::distance(fs::directory_iterator(history / "blobs"), fs::directory_iterator{}), 1);
 }
 
 TEST(MediaToolsTest, GenerateImageFailsLoudlyOnMissingModelHttpErrorsBadBase64AndTraversal) {

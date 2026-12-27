@@ -506,6 +506,8 @@ Show the user the run URL, the **release PR number** (`#$RELEASE_PR`), and the *
    curl -fsSL https://amd-gaia.ai/install.sh | GAIA_RELEASE_TAG=v<version>-rc1 sh
    ```
 
+   If this candidate is the first to ship a new installer asset, refresh the PR release fixture now (Phase 6, step 3), or PRs that expect the asset keep failing.
+
 5. **Problems → fix forward, then `-rc2`.** Land the fix on `main` through a normal PR, re-run Phase 3 on the new merged SHA, and tag `v<version>-rc2` from step 2. Never move or delete an RC tag — each one is a published version on PyPI and npm.
 
 ### Gate 3.5 — RC passed
@@ -603,7 +605,13 @@ Ask: **"`v<version>-rcN` passed testing on `<sha>`. Tag the final `v<version>` o
 
    **Then bring the Full Changelog up to the tag.** The notes are written before the tag, so they cannot list the notes commit itself or anything merged after it. `claude.yml`'s `release-notes` job runs once the final publishes and only reads: it fails, and files one issue keyed `release-notes/v<version>`, when `docs/releases/v<version>.mdx` is missing at the tag or the published body's `**N commits**` (or its listed lines) disagrees with `git log <previous-final>..v<version>`. It never writes notes, bumps `version.py`, pushes, or edits the release. To clear it: regenerate the list against the tag with the Phase 1 recipe, merge that in a PR, run `gh release edit v<version> --repo amd/gaia --notes-file <body>` with the corrected body, and re-run the job; a green run closes the issue.
 
-3. **Draft the Discord announcement.** Read the just-shipped release notes (`docs/releases/v<version>.mdx`) to populate the highlight list — reuse the `What's New` bullets near-verbatim plus any Bug Fix worth surfacing. Same *Notes format* rules apply: bullets, plain, factual, no emoji.
+3. **Refresh the PR release fixture.** PR builds test the installers and the download page against `tests/fixtures/github/releases.json`, which stays on the old release until someone rewrites it.
+   ```bash
+   GH_TOKEN=$(gh auth token) python installer/headless/refresh_release_fixture.py
+   ```
+   Open a PR with the result.
+
+4. **Draft the Discord announcement.** Read the just-shipped release notes (`docs/releases/v<version>.mdx`) to populate the highlight list — reuse the `What's New` bullets near-verbatim plus any Bug Fix worth surfacing. Same *Notes format* rules apply: bullets, plain, factual, no emoji.
 
    **The template and format rules live in**
    [`reference/discord-announcement.md`](reference/discord-announcement.md) — read it and

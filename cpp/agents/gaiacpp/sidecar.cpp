@@ -28,6 +28,7 @@
 
 #include <httplib.h>
 
+#include <gaia/approval_text.h>
 #include <gaia/automation_store.h>
 #include <gaia/console.h>
 #include <gaia/context_load.h>
@@ -63,6 +64,7 @@
 #include "question.h"
 #include "wire_util.h"
 #include "text_util.h"
+#include "think_tags.h"
 #include "settings.h"
 
 #ifndef GAIACPP_VERSION
@@ -266,16 +268,20 @@ struct TurnTally {
 // Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
+    explicit SidecarConsole(const GaiaAgent& agent) : agent_(agent) {}
+
     void attach(std::shared_ptr<Run> run, bool reasoning) {
         std::lock_guard<std::mutex> lock(mu_);
         run_ = std::move(run);
         reasoning_ = reasoning;
         tools_ = 0;
         measure_ = false;
+        resetStreamLocked();
     }
     void detach() {
         std::lock_guard<std::mutex> lock(mu_);
         run_.reset();
+        resetStreamLocked();
     }
     // Like the Python Lemonade provider, count streamed deltas only for
     // local llama.cpp models. Other backends can batch many tokens per delta.
@@ -319,22 +325,30 @@ public:
     void printToolUsage(const std::string& toolName) override {
         std::lock_guard<std::mutex> lock(mu_);
         first_.reset();  // a tool wait is not decoding time
-        tool_ = toolName;
+        tool_ = ranTool_ = toolName;
         if (toolName != kPlanTool) ++tools_;
     }
     void printToolComplete() override {}
     void prettyPrintJson(const json& data, const std::string& title) override {
-        std::string tool;
+        std::string tool, ranTool;
         {
             std::lock_guard<std::mutex> lock(mu_);
             tool = tool_;
+            if (title == "Tool Args" && tool == "call_tool" && data.contains("name") && data["name"].is_string()) {
+                ranTool_ = data["name"].get<std::string>();
+            }
+            ranTool = ranTool_;
         }
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
-            emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
+            const json call = {{"type", "tool_call"}, {"tool", tool},
+                               {"args", data.is_object() ? data : json::object()}};
+            const auto masked = agent_.maskedMemoryCall(call);
+            emit(masked ? *masked : call);
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},
+                  {"preview", toolResultPreview(ranTool, data)}});
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -375,14 +389,39 @@ public:
     void printFinalAnswer(const std::string&, const UsageStats&) override {}
     void printCompletion(int, int) override {}
     void printStreamToken(const std::string& token) override {
-        if (!token.empty()) written();
-        emit({{"type", "token"}, {"delta", token}});
+        if (token.empty()) return;
+        written();  // one model delta, even if it contains both answer text and a thought
+        std::shared_ptr<Run> run;
+        bool reasoning;
+        detail::ThinkParts parts;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (!run_) return;
+            run = run_;
+            reasoning = reasoning_;
+            parts = detail::splitThinkTags(token, inThink_, heldTag_);
+        }
+        for (const auto& [inside, piece] : parts.pieces) {
+            if (!inside || reasoning) run->push({{"type", inside ? "reasoning" : "token"}, {"delta", piece}});
+        }
     }
     void printStreamEnd() override {
-        std::lock_guard<std::mutex> lock(mu_);
-        first_.reset();
+        std::shared_ptr<Run> run;
+        std::string tail;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            run = run_;
+            // A possible tag prefix is ordinary text outside a thought. A retry starts a fresh stream.
+            if (!inThink_) tail.swap(heldTag_);
+            resetStreamLocked();
+        }
+        if (run && !tail.empty()) run->push({{"type", "token"}, {"delta", tail}});
     }
     void printAnswerRetracted(const std::string&) override {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            resetStreamLocked();
+        }
         emit({{"type", "status"},
               {"phase", "answer_check"},
               {"message", "Checking the answer"},
@@ -399,6 +438,11 @@ public:
     }
 
 private:
+    void resetStreamLocked() {
+        first_.reset();
+        inThink_ = false;
+        heldTag_.clear();
+    }
     // Exclude the wait for the first token. Report only counts, even when
     // reasoning is hidden, and never hold the console lock while publishing.
     void written() {
@@ -424,6 +468,7 @@ private:
         }
         run->push({{"type", "speed"}, {"tokens", tokens}, {"ms", elapsed}});
     }
+    const GaiaAgent& agent_;
     bool measure_ = false;
     int written_ = 0;
     std::optional<std::chrono::steady_clock::time_point> first_;
@@ -431,8 +476,10 @@ private:
     static constexpr const char* kPlanTool = "update_plan";
     std::mutex mu_;
     std::shared_ptr<Run> run_;
-    std::string tool_;
+    std::string tool_, ranTool_;
     bool reasoning_ = false;
+    bool inThink_ = false;
+    std::string heldTag_;
     int tools_ = 0;
 };
 
@@ -1163,7 +1210,7 @@ private:
             std::lock_guard<std::mutex> lock(raw->currentMu);
             return raw->bypass.load() || (raw->current && raw->current->skipPermissions);
         });
-        auto console = std::make_unique<SidecarConsole>();
+        auto console = std::make_unique<SidecarConsole>(*agent);
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
         // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
@@ -2720,8 +2767,7 @@ private:
                 // Only the whole chat can be summarized; a fitted one was already cut by the app.
                 cfg.historyCompaction = turnsComplete && historyCompactionEnabled();
                 s->agent->setConfig(cfg);
-                s->console->measureWriting(cfg.modelId, isLoopbackUrl(cfg.baseUrl) &&
-                                                       s->agent->resolveCloudProvider(cfg).empty());
+                const bool local = isLoopbackUrl(cfg.baseUrl) && s->agent->resolveCloudProvider(cfg).empty();
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
                     return std::any_of(roots.begin(), roots.end(),
@@ -2779,8 +2825,10 @@ private:
                     return runTool();
                 });
                 // Chats on one model reply side by side; a chat on another model waits for them to finish.
-                liveAgent->setModelGate([turns = modelTurns_, baseUrl = server.baseUrl](
+                liveAgent->setModelGate([turns = modelTurns_, baseUrl = server.baseUrl, console = s->console, local](
                                             const std::string& model, const std::function<bool()>& cancelled) {
+                    // Each request starts its own clock. A retry after reasoning alone has no answer stream to end.
+                    console->measureWriting(model, local);
                     // A hosted model loads nothing on this PC, so it never unloads another chat's.
                     if (isHostedModel(model, baseUrl)) return std::shared_ptr<void>(std::make_shared<int>(0));
                     return turns->enter(model, cancelled);

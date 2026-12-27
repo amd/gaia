@@ -71,6 +71,10 @@ over 200 MB unpacked, 500,000 rows or 2,000,000 cells is refused before it is
 opened (`SpreadsheetReadError`, status `workbook_too_large`), so a hostile file
 can't exhaust memory.
 
+Line breaks inside Excel cells become spaces so each row stays on one line.
+In a new session, the first time you index a workbook that an older reader
+cached, the SDK reads it again to refresh the saved text.
+
 Images are indexed by the text the vision model (`RAGConfig.vlm_model`) reads
 from them. If that model isn't available on Lemonade, or `use_vlm=False`,
 indexing an image fails with an error that says how to fix it. It never
@@ -218,6 +222,11 @@ indexed version remains available for queries. The agent's document search
 tools run this check themselves, so they never answer from an edited file's
 old text. `reindex_document(path)`, which the file watcher calls, takes the same
 path: searches keep answering from the old version while the new one embeds.
+
+After an update that changes how Word or PowerPoint files are read, the next
+`index_document()` in a new session reads an unchanged file again instead of
+loading its cached text. A PowerPoint whose images were read keeps its cached
+text until the vision model has read all of them again.
 
 Embedding dominates indexing time, so a thousand-page PDF on a CPU embedder
 takes minutes. Pass `progress_callback=lambda done, total: ...` to

@@ -247,7 +247,7 @@ def test_a_run_that_times_out_counts_as_a_try_and_says_so(loop, monkeypatch):
 
     waiting = GoalStore().get_goal(goal.id)
     assert waiting.status == "queued" and waiting.attempts == 1
-    assert "timed out" in waiting.progress_notes
+    assert "timed out after 0.3 seconds" in waiting.progress_notes
 
 
 def test_a_goal_run_counts_toward_cloud_spending(loop, monkeypatch):
@@ -264,6 +264,8 @@ def test_a_goal_run_counts_toward_cloud_spending(loop, monkeypatch):
 
 def test_a_reached_limit_stops_goal_runs_and_says_so(loop, monkeypatch):
     goal = _goal()
+    progress = "Read 3 of 5 files."
+    GoalStore().update_goal_status(goal.id, "queued", progress_notes=progress)
     runs = _sidecar(monkeypatch)
     spending.set_limit(loop._db, 0.01)
     spending.record_turn(
@@ -271,12 +273,100 @@ def test_a_reached_limit_stops_goal_runs_and_says_so(loop, monkeypatch):
     )
 
     _tick(loop)
+    _tick(loop)
 
     assert runs == []
+    assert loop._calls_this_hour == 0
+    assert not loop._db._conn.execute(
+        "SELECT 1 FROM messages WHERE role='autonomous'"
+    ).fetchone()
     held = GoalStore().get_goal(goal.id)
     assert held.status == "queued" and held.attempts == 0
-    assert "monthly limit" in held.progress_notes
+    assert held.progress_notes.startswith(progress + "\n")
+    assert held.progress_notes.count("monthly limit") == 1
     assert "Settings › Models › Model provider" in held.progress_notes
+
+    spending.set_limit(loop._db, None)
+    _tick(loop)
+    assert len(runs) == loop._calls_this_hour == 1
+    assert "monthly limit" not in GoalStore().get_goal(goal.id).progress_notes
+
+
+@pytest.mark.parametrize("outage", [True, False])
+def test_a_limit_note_expires_on_the_next_run(loop, monkeypatch, outage):
+    store = GoalStore()
+    goal = _goal()
+    progress = "Read 3 files.\nNot run: the optional step."
+    store.update_goal_status(goal.id, "queued", progress_notes=progress)
+    _sidecar(monkeypatch)
+
+    def relay(*_args, **_kwargs):
+        if outage:
+            raise helpers.ModelServerDownError("Offline")
+        raise RuntimeError("Could not read file 4.")
+
+    monkeypatch.setattr(helpers, "relay_one_prompt", relay)
+    spending.set_limit(loop._db, 0.01)
+    spending.record_turn(
+        loop._db, FLASH, {"input_tokens": 1_000_000, "output_tokens": 100_000}
+    )
+    _tick(loop)
+    spending.set_limit(loop._db, None)
+    _tick(loop)
+    goal = store.get_goal(goal.id)
+    reason = (
+        "Waiting for the model server: Offline"
+        if outage
+        else "The background run failed: Could not read file 4."
+    )
+    assert goal.progress_notes == f"{progress}\n{reason}"
+    assert goal.status == ("queued" if outage else "failed")
+    assert loop._calls_this_hour == 1
+
+
+def test_a_blocked_goal_cannot_use_a_call_if_its_note_cannot_be_saved(
+    loop, monkeypatch, caplog
+):
+    goal = _goal()
+    runs = _sidecar(monkeypatch)
+    loop._trigger_queue.put_nowait(AgentTrigger("idle_tick"))
+
+    def locked(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(GoalStore, "record_spending_limit", locked)
+    monkeypatch.setattr(spending, "limit_refusal", lambda *_: "Limit reached.")
+    _tick(loop)
+
+    assert "database is locked" in caplog.text
+    assert not runs and loop._calls_this_hour == 0
+    assert loop._trigger_queue.get_nowait().source == "idle_tick"
+    assert GoalStore().get_goal(goal.id) == goal
+    assert spending.month_report(loop._db)["turns"] == 0
+    assert not loop._db._conn.execute(
+        "SELECT 1 FROM messages WHERE role='autonomous'"
+    ).fetchone()
+
+
+def test_a_new_wait_replaces_only_an_actual_limit_notice(loop):
+    store = GoalStore()
+    goal = _goal()
+    spending.set_limit(loop._db, 0.01)
+    spending.record_turn(
+        loop._db, FLASH, {"input_tokens": 1_000_000, "output_tokens": 100_000}
+    )
+    refusal = spending.limit_refusal(loop._db, FLASH)
+    progress = (
+        "Spending limit reached: paused the ad campaign.\n"
+        "Not run: This month's cloud chats report still needs a review."
+    )
+    waiting = store.update_goal_status(
+        goal.id, "queued", progress_notes=f"{progress}\nNot run: {refusal}"
+    )
+    store.record_run_error(waiting, "Offline", server_down=True)
+    assert store.get_goal(goal.id).progress_notes == (
+        f"{progress}\nWaiting for the model server: Offline"
+    )
 
 
 def test_an_existing_goal_list_gains_the_retry_columns(gaia_home):

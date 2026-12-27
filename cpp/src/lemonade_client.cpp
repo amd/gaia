@@ -633,6 +633,7 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
                 if (flag == "--kv-unified" || flag == "-kvu") cap.sharedWindow = true;
             }
         }
+        cap.slotsStated = cap.slots > 0;
         // llama.cpp serves one request at a time unless told otherwise.
         if (cap.slots <= 0 && cap.recipe == "llamacpp") cap.slots = 1;
         if (cap.slots <= 0) cap.unknown = "the server reports no slot count for " + modelId;
@@ -661,6 +662,12 @@ int LemonadeClient::sideSlot(const std::string& modelId) {
     if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
     slotModel_.clear();
     return -1;
+}
+
+bool LemonadeClient::hasOneSlot(const std::string& modelId) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    const ModelCapacity cap = modelCapacity(modelId);
+    return cap.recipe == "llamacpp" && cap.slotsStated && cap.slots == 1;
 }
 
 LemonadeStatus LemonadeClient::getStatus() {

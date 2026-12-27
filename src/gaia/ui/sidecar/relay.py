@@ -58,8 +58,10 @@ from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
-    forget_result_narration,
     is_private_memory_write,
+    memory_result_narration,
+    private_memory_detail,
+    private_memory_summary,
     sanitize_memory_args,
     sanitize_memory_result,
     step_reason,
@@ -288,8 +290,13 @@ def _is_summary_view(data: Any) -> bool:
     )
 
 
-def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) -> str:
-    """Short, human summary for a ``tool_result`` — never a bare "Done"."""
+def _derive_summary(
+    tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE, preview: str = ""
+) -> str:
+    """Short, human summary for a ``tool_result`` — never a bare status word.
+
+    *preview* is the sidecar's own line, for a result whose fields say nothing readable.
+    """
     if _is_summary_view(data) and data["summary"]:
         # The sidecar already summarized it; re-summarizing names its keys.
         return data["summary"]
@@ -306,7 +313,16 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
                 return data["summary"] + " (word and semantic search)"
         return data["summary"]
     if isinstance(data, dict) and data:
-        return _summarize_tool_result(data)
+        words = _summarize_tool_result(data)
+        generic = ("", "Done", "success", "ok")
+        line = preview.strip()
+        # The number of visible matches alone omits private matches.
+        if tool == "recall" and data.get("sensitive_withheld") and line not in generic:
+            return line
+        if words not in generic:
+            return words
+        if line not in generic:
+            return line
     return f"Ran {_tool_label(tool, profile).lower()}"
 
 
@@ -850,23 +866,31 @@ def _dispatch_one(
             ran_tool = sent_tool
             tool, _ = as_flagship_call(sent_tool, None)
         data = normalize_native_result(event.get("data"))
+        preview = event.get("preview")
+        if not isinstance(preview, str):
+            preview = ""
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
+        private_summary = private_memory_summary(tool, data, was_sensitive)
+        data = sanitize_memory_result(tool, data, was_sensitive)
         if was_sensitive:
-            data = sanitize_memory_result(tool, data)
+            preview = ""  # it can quote the memory
         success = _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(ran_tool, data)
-            or _derive_summary(tool, data, profile),
+            "summary": private_summary
+            or native_result_summary(ran_tool, data)
+            or _derive_summary(tool, data, profile, preview),
             "success": success,
             "data": data if data is not None else {},
         }
-        finished = forget_result_narration(tool, data)
+        finished = memory_result_narration(tool, data)
         if finished:
             out["narration"] = finished
+        if masked := private_memory_detail(tool, data):
+            out["detail"] = _format_tool_args(tool, masked)
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
             out["latency_ms"] = latency_ms
