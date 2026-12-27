@@ -204,7 +204,7 @@ class _Session:
         self.gets: list = []
         self._body = body
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, proxies=None):
         self.gets.append(url)
         resp = requests.Response()
         resp.status_code = 200

@@ -21,6 +21,8 @@ import logging
 import math
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from gaia.this_pc import direct_mounts, follows_proxy
+
 logger = logging.getLogger(__name__)
 
 _ROUND = 3
@@ -111,6 +113,7 @@ def _loaded_chat_model(base_url: str, headers: Dict[str, str]) -> Optional[str]:
         timeout=5.0,
         headers=headers,
         verify=blocking_verify(base_url),
+        trust_env=follows_proxy(base_url),
     )
     resp.raise_for_status()
     for entry in resp.json().get("all_models_loaded") or []:
@@ -191,7 +194,10 @@ class ModelTokenCounter:
         from gaia.tls import blocking_verify
 
         self._client = httpx.Client(
-            timeout=10.0, headers=headers, verify=blocking_verify(base_url)
+            timeout=10.0,
+            headers=headers,
+            verify=blocking_verify(base_url),
+            mounts=direct_mounts(),
         )
         self._url = f"{base_url}/tokenize"
         #: ``time.monotonic()`` past which no further request is sent.

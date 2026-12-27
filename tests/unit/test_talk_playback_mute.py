@@ -270,16 +270,33 @@ def test_no_listener_without_a_terminal():
     assert client._stdin_listener is None
 
 
-def _fake_asr(recording=True, capture_failed=False):
-    asr = MagicMock()
-    asr.is_recording = recording
-    asr.capture_failed = capture_failed
-    asr.SILENCE_THRESHOLD = 0.003
-    asr.MIN_AUDIO_LENGTH = 8000.0
-    asr.RATE = 16000
-    asr.device_index = 0
-    asr.get_device_name.return_value = "Test Mic"
-    return asr
+class _Asr(_Mic):
+    """WhisperAsr's recording interface.
+
+    A plain class because two threads use it: a MagicMock builds ``__bool__`` on
+    first use, and a second thread can catch it half built.
+    """
+
+    SILENCE_THRESHOLD = 0.003
+    MIN_AUDIO_LENGTH = 8000.0
+    RATE = 16000
+    device_index = 0
+    mic_error = None
+    asr_error = None
+
+    def __init__(self, recording=True, capture_failed=False):
+        super().__init__()
+        self.is_recording = recording
+        self.capture_failed = capture_failed
+
+    def get_device_name(self):
+        return "Test Mic"
+
+    def start_recording(self):
+        pass
+
+    def stop_recording(self):
+        self.is_recording = False
 
 
 def _prepared_client(asr):
@@ -292,7 +309,7 @@ def _prepared_client(asr):
 
 
 def test_voice_loop_crash_propagates_instead_of_exiting_zero():
-    asr = _fake_asr()
+    asr = _Asr()
     client, fake_module = _prepared_client(asr)
     client.transcription_queue.put("hello")
 
@@ -304,7 +321,7 @@ def test_voice_loop_crash_propagates_instead_of_exiting_zero():
 
 
 def test_dead_microphone_propagates_with_device_hint():
-    asr = _fake_asr(recording=False, capture_failed=True)
+    asr = _Asr(recording=False, capture_failed=True)
     client, fake_module = _prepared_client(asr)
 
     async def processor(_text):
@@ -315,7 +332,7 @@ def test_dead_microphone_propagates_with_device_hint():
 
 
 def test_clean_stop_does_not_raise():
-    asr = _fake_asr(recording=False, capture_failed=False)
+    asr = _Asr(recording=False, capture_failed=False)
     client, fake_module = _prepared_client(asr)
 
     async def processor(_text):
