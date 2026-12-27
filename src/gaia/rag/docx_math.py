@@ -51,6 +51,9 @@ def equation_text(elem) -> str:
     if elem.tag in _SKIPPED:
         return ""
     name = elem.tag.rpartition("}")[2] if isinstance(elem.tag, str) else ""
+    if name and elem.find(f"{elem.tag}Pr/{_M}ctrlPr/{_W}del") is not None:
+        # Its bar or sign was deleted; what is left of its parts stays.
+        return "".join(equation_text(child) for child in elem)
     if name == "t":
         return elem.text or ""
     if name == "f":

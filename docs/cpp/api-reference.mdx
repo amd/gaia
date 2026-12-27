@@ -180,7 +180,7 @@ A call that failed after it was sent is never sent a second time: the server may
 
 ### Loop Detection
 
-The agent detects **infinite tool call loops** — when the LLM calls the same tool with the same arguments 4+ times in a row. A call that only reads (a `file_read`, or a shell command that only reads, such as `ls`) is caught sooner: repeating one with the same arguments, with no call in between that may have changed something, is not run, and the model is told it already has that result; repeating it again ends the turn. When the agent stops for a loop and the model gives no closing answer, it returns:
+The agent detects **infinite tool call loops** when the model calls the same tool with the same arguments four or more times in a row. A read such as `file_read` or `ls` is caught sooner. If no intervening call could have changed the result, the agent refuses the second read and ends the turn on the third. Once the agent clears a `file_read` or `read_tool_output` result from context, it allows one more read before stopping on a second eviction and retry. When the agent stops for a loop and the model gives no closing answer, it returns the following message.
 
 ```
 "Task stopped before it was finished: the model kept repeating the same tool call."
@@ -946,12 +946,12 @@ request is in flight; once it returns true the request is dropped and
 the wait for a first token. `maxResponseBytes` stops a GET at a byte limit and
 returns what arrived, with `truncated` set.
 
-`timeoutSec` is a read timeout: it restarts with every byte, so it never ends a
-reply from a server that keeps sending. `postWithLimits` does: it throws
-`HttpError` when the reply is still arriving `HttpReplyLimits::totalTimeoutSec`
-after the request started, or is larger than `maxBytes`. The time is checked as
-data arrives and silence is left to the read timeout, so with both set to the
-same value a reply ends within twice that. `LemonadeClient::chatCompletions`
+`timeoutSec` sets the read timeout. Each incoming byte restarts it.
+`postWithLimits` also limits the total time from the start of the request.
+It throws `HttpError` if the reply takes longer than
+`HttpReplyLimits::totalTimeoutSec`, whether the server keeps sending or
+goes quiet. It also throws if the reply exceeds `maxBytes`.
+`LemonadeClient::chatCompletions`
 uses it with its `timeoutSec` and `maxReplyBytes()` (64 MB unless
 `setMaxReplyBytes` changes it). `chatCompletionsStreaming` applies the same size
 limit, and takes its `timeoutSec` as the longest wait for new output: answer or

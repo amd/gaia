@@ -618,6 +618,17 @@ describe("agent ops", () => {
     });
   });
 
+  test("browser traces follow the GAIA folder unless an explicit log or opt-out wins", () => {
+    const { resolveTracePath } = require(path.join(PANE, "trace-log.cjs"));
+    const home = path.join(os.tmpdir(), "gaia relocated");
+    const expected = path.join(home, "logs", "browser-actions.jsonl");
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_CONFIG_DIR: "older" })).toBe(expected);
+    expect(resolveTracePath({ GAIA_CONFIG_DIR: home })).toBe(expected);
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_BROWSER_TRACE_LOG: "elsewhere.jsonl" })).toBe("elsewhere.jsonl");
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_BROWSER_TRACE_LOG: "off" })).toBeNull();
+    expect(resolveTracePath({ GAIA_HOME: home, JEST_WORKER_ID: "1" })).toBeNull();
+  });
+
   test("trace-log records bridge actions as JSONL without writing raw typed text, and skips ok tabs/list", async () => {
     const traceFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gaia-trace-")), "browser-actions.jsonl");
     tempDirs.push(path.dirname(traceFile));
@@ -838,6 +849,15 @@ describe("agent ops", () => {
     const res = await host.agentNavigate("chat-1", null, "back", ["http://localhost:5173", "https://docs.example"]);
     expect(nav.goBack).toHaveBeenCalled();
     expect(res).toMatchObject({ url: "https://docs.example/a", title: "Title of https://docs.example/a" });
+  });
+
+  test("back already moved when the follow-up read fails", async () => {
+    const { host, nav } = withHistory({ before: "https://docs.example/a" });
+    host.settle = async () => { throw new Error("read failed"); };
+    const res = await host.agentNavigate("chat-1", null, "back", ["http://localhost:5173", "https://docs.example"]);
+    expect(nav.goBack).toHaveBeenCalledTimes(1);
+    expect(res.uncertain).toBe(false);
+    expect(res.after).toEqual(["GAIA could not check the page afterwards."]);
   });
 
   test("a step that lands somewhere not approved never returns that page's address or title", async () => {
