@@ -96,6 +96,7 @@ app.whenReady().then(async () => {
     const story = lines.map((line) => `<p>${line.replace("story", "st<b>ory</b>")}</p>`).join("");
     const body = {
       "/box": `<style>html, body { margin: 0; height: 100%; overflow: hidden }</style><div style="height:100%;overflow:auto">${story}</div>`,
+      "/app": `<div style="position:fixed;inset:0;display:flex"><div style="width:200px;overflow:auto">${"<p>Folder</p>".repeat(900)}</div><div style="flex:1;overflow:auto">${story}</div></div>`,
       "/one": `<pre>${lines.join("\n")}</pre>`,
     }[req.url] || pinned + story;
     res.setHeader("Content-Type", "text/html").end(`<!doctype html><title>Story</title>${body}`);
@@ -208,7 +209,7 @@ app.whenReady().then(async () => {
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
   const long = {};
-  for (const name of ["page", "box", "one"]) {
+  for (const name of ["page", "box", "app", "one"]) {
     const top = await turn(["browser_open", { url: `http://127.0.0.1:${longPort}/${name}` }]);
     const down = await turn(["browser_scroll", { pages: 5 }]);
     const end = await turn(...Array(8).fill(["browser_scroll", { pages: 7 }]));

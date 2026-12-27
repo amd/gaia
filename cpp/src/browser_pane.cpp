@@ -272,12 +272,19 @@ constexpr const char* kSnapshotJs = R"JS(
     text: rawText.slice(0, maxTextChars),
     text_truncated: rawText.length > maxTextChars,
   };
-  const scrolled = () => {
-    if (window.scrollY > 0) return true;
-    // Many apps scroll a box inside a page that itself never moves.
-    return Array.from(document.querySelectorAll('*')).some((el) => el.scrollTop > 0 && el.clientHeight > window.innerHeight / 2);
+  // What scrolled: the page, or the largest box in it, as SCROLL_JS in input.cjs picks it.
+  const scroller = () => {
+    if (window.scrollY > 0) return document.body;
+    let box = null;
+    for (const el of document.querySelectorAll('*')) {
+      if (el.scrollHeight <= el.clientHeight || el.clientHeight <= window.innerHeight / 2) continue;
+      if (!/auto|scroll/.test(window.getComputedStyle(el).overflowY)) continue;
+      if (!box || el.clientWidth * el.clientHeight > box.clientWidth * box.clientHeight) box = el;
+    }
+    return box && box.scrollTop > 0 ? box : null;
   };
-  if (page.text_truncated && scrolled()) {
+  const scrolled = page.text_truncated ? scroller() : null;
+  if (scrolled) {
     const range = document.createRange();
     const isAbove = (node, at) => {
       range.setStart(node, at);
@@ -308,16 +315,17 @@ constexpr const char* kSnapshotJs = R"JS(
       into.last = r;
     };
     const walk = (node, into) => {
-      if (below.text.length > below.max) return;
+      if (into.text.length > into.max || (node === scrolled && into === pinned)) return;
       if (node.nodeType === Node.TEXT_NODE) { add(into, node); return; }
-      if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.nodeType === Node.ELEMENT_NODE && node !== scrolled) {
         const position = window.getComputedStyle(node).position;
         if (position === 'fixed' || position === 'sticky') into = pinned;
       }
       const slotted = node.tagName === 'SLOT' ? node.assignedNodes() : [];
       for (const child of slotted.length ? slotted : (node.shadowRoot || node).childNodes) walk(child, into);
     };
-    walk(document.body, below);
+    walk(scrolled, below);
+    if (scrolled !== document.body) walk(document.body, pinned);
     page.page_start = page.text;
     page.scrolled = true;
     const text = squash(below.text);
