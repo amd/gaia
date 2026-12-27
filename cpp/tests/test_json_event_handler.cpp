@@ -851,11 +851,56 @@ TEST(JsonEventStdio, PreviewAndNarrationAreTheStdioServersOwn) {
               "Added 7 bytes to a.txt");
     EXPECT_EQ(toolResultPreview("web_search", {{"results", json::array()}}), "No results found");
     EXPECT_EQ(toolResultPreview("x", {{"error", "nope"}, {"message", "m"}}), "nope");
-    EXPECT_EQ(toolResultPreview("x", {{"a_b", 1}, {"nested", {{"k", 1}}}}), "a b: 1");
+    EXPECT_EQ(toolResultPreview("x", {{"a_b", 1}, {"nested", {{"k", 1}}}}), "Done");
+    EXPECT_EQ(toolResultPreview("x", json::array({1, 2})), "Done");
     EXPECT_EQ(toolResultPreview("x", json::object()), "Done");
     EXPECT_EQ(toolResultPreview("x", std::string(300, 'y')), std::string(200, 'y') + "…");
     EXPECT_EQ(toolNarration("delegate_task", {{"tasks", json::array({1, 2})}}), "Handing 2 tasks to helpers");
     EXPECT_EQ(toolNarration("unknown_tool", json::object()), "");
+}
+
+// The replies these tools really send: fields for the model, with no line for a person.
+TEST(JsonEventStdio, AResultOfFieldsIsShownInWordsNeverAsItsFields) {
+    const json skill = {{"status", "success"}, {"name", "data-explore"}, {"directory", "C:\\s\\data-explore"},
+                        {"tier", "unverified"}, {"instructions", "# Data Explore\nAn LLM reading numbers"}};
+    EXPECT_EQ(toolResultPreview("load_skill", skill), "Loaded the data-explore skill");
+    EXPECT_EQ(toolResultPreview("some_new_tool", skill), "Done") << "an unknown tool shows none of its fields";
+    EXPECT_EQ(toolResultPreview("unload_skill", {{"status", "success"}, {"name", "coding"}}), "Closed the coding skill");
+    EXPECT_EQ(toolResultPreview("load_skill", {{"status", "error"}, {"error", "No skill"}}), "No skill");
+    EXPECT_EQ(toolResultPreview("search_tools", {{"status", "success"}, {"tools", json::array({"a", "b"})},
+                                                 {"skills", json::array({{{"name", "s"}}})}, {"docs", "a(x)"},
+                                                 {"next_step", "Call a tool above directly"}}),
+              "Found 2 tools and 1 skill");
+    EXPECT_EQ(toolResultPreview("search_tools", {{"status", "success"}, {"tools", json::array()},
+                                                 {"skills", json::array()}, {"message", "use search_skill_hub."}}),
+              "Nothing matches");
+    EXPECT_EQ(toolResultPreview("search_skill_hub", {{"status", "success"}, {"results", json::array({{{"name", "s"}}})}}),
+              "Found 1 skill");
+    EXPECT_EQ(toolResultPreview("remember", {{"status", "success"}, {"id", "9f"}}), "Saved to memory");
+    EXPECT_EQ(toolResultPreview("remember", {{"status", "skipped"}, {"message", "Not stored: tell them."}}),
+              "Not saved to memory");
+    EXPECT_EQ(toolResultPreview("recall", {{"status", "success"}, {"memories", json::array({{{"id", "9f"}}})}, {"count", 1}}),
+              "1 memory");
+    EXPECT_EQ(toolResultPreview("recall", {{"status", "success"}, {"memories", json::array()}, {"count", 0}}),
+              "No memories");
+    EXPECT_EQ(toolResultPreview("recall", {{"memories", json::array()}, {"sensitive_withheld", 1}}),
+              "1 private memory not shown");
+    EXPECT_EQ(toolResultPreview("recall", {{"memories", json::array({{{"id", "9f"}}})}, {"sensitive_withheld", 2}}),
+              "1 memory, 2 private memories not shown");
+    EXPECT_EQ(toolResultPreview("insert_data", {{"inserted", 3}, {"total_rows", 12}}), "Added 3 rows");
+    EXPECT_EQ(toolResultPreview("some_new_tool", {{"status", "error"}, {"error", json::object()}}), "Failed");
+    EXPECT_EQ(toolResultPreview("create_automation", {{"status", "success"}, {"id", "9f"}, {"message", "I'll remind you."}}),
+              "I'll remind you.");
+}
+
+TEST(JsonEventStdio, AToolRunThroughCallToolIsSummedUpAsThatTool) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.printToolUsage("call_tool");
+    h.prettyPrintJson({{"name", "unload_skill"}, {"arguments", {{"name", "coding"}}}}, "Tool Args");
+    h.prettyPrintJson({{"status", "success"}, {"name", "coding"}}, "Tool Result");
+    EXPECT_EQ(sink.events().back()["preview"], "Closed the coding skill");
 }
 
 TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {

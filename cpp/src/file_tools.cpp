@@ -1800,7 +1800,12 @@ std::string protectedWriteReason(const std::string& path) {
            "themselves.";
 }
 
+bool listsMcpServers(const fs::path& path) {
+    return gaia::detail::lowerAscii(detail::windowsOpenedName(path.filename().u8string())) == "mcp_servers.json";
+}
+
 bool landsWhereCodeRuns(const fs::path& resolved) {
+    if (listsMcpServers(resolved)) return true;
     for (const auto& part : resolved) {
         if (gaia::detail::lowerAscii(part.u8string()) == ".git") return true;
     }
