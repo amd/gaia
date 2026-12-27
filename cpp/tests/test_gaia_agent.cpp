@@ -8475,8 +8475,9 @@ TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
 }
 
 TEST(GaiaAgentTest, TheInboxIsSentOnlyWithAGaiaReadGrant) {
-    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS"), fast("GAIA_FAST");
     mode.set("1");
+    fast.set("0");
     Workdir home;
     testsupport::EnvGuard gaiaHome("GAIA_HOME");
     gaiaHome.set(home.path.u8string());
@@ -8490,9 +8491,13 @@ TEST(GaiaAgentTest, TheInboxIsSentOnlyWithAGaiaReadGrant) {
         mock.pushResponse(answer("Hi."));
         auto cfg = cfgFor(mock);
         cfg.nativeToolCalls = NativeToolCalls::Always;
-        GaiaAgent agent(cfg, optionsFor(w));
+        auto options = optionsFor(w);
+        // Exercise the grant check even on the small test model, which omits email by default.
+        options.allFeatures = true;
+        GaiaAgent agent(cfg, options);
         agent.processQuery("Hello.");
         EXPECT_TRUE(agent.toolRegistry().hasTool("list_inbox"));
+        EXPECT_TRUE(agent.toolRegistry().isEnabled("list_inbox"));
         return has(toolNamesIn(json::parse(mock.receivedBodies().back())), "list_inbox");
     };
     EXPECT_TRUE(inboxSent(R"({"microsoft": {"installed:gaia": ["https://graph.microsoft.com/Mail.Read"]}})"));
