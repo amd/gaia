@@ -266,6 +266,23 @@ _ADDED_GOAL_COLUMNS = {
 # ---------------------------------------------------------------------------
 
 
+_SERVER_WAIT = "Waiting for the model server: "
+_LIMIT_WAIT = "Not run: "
+
+
+def _run_note(progress: str, note: str) -> str:
+    """Replace only temporary reasons at the end of the saved progress."""
+    # The notes field also holds free text. Match the spending.limit_refusal
+    # notice used by existing clients, not arbitrary steps starting "Not run:".
+    pending = (_SERVER_WAIT, _LIMIT_WAIT + "This month's cloud chats have cost about $")
+    while progress:
+        earlier, _, last = progress.rpartition("\n")
+        if not last.startswith(pending):
+            break
+        progress = earlier
+    return f"{progress}\n{note}" if progress else note
+
+
 class GoalStore:
     """Structured store for agent goals and tasks with hierarchy and state tracking.
 
@@ -905,20 +922,17 @@ class GoalStore:
             )
             conn.commit()
 
+    def record_spending_limit(self, goal: Goal, reason: str) -> None:
+        """Leave the goal eligible as soon as the spending limit allows it."""
+        note = _LIMIT_WAIT + " ".join(reason.splitlines())
+        self.note_goal(goal, _run_note(goal.progress_notes, note))
+
     def record_run_error(self, goal: Goal, error: str, *, server_down: bool) -> None:
-        """Keep prior progress, replacing a temporary outage note on each run."""
-        waiting = "Waiting for the model server: "
-
-        def append(progress: str, note: str) -> str:
-            earlier, _, last = progress.rpartition("\n")
-            if last.startswith(waiting):
-                progress = earlier
-            return f"{progress}\n{note}" if progress else note
-
+        """Keep prior progress and replace any temporary wait on each run."""
         if server_down:
             # Keep a single line even when each retry adds a new report ID.
             detail = " ".join(error.splitlines())
-            self.note_goal(goal, append(goal.progress_notes, waiting + detail))
+            self.note_goal(goal, _run_note(goal.progress_notes, _SERVER_WAIT + detail))
             return
 
         # The goals API has a separate connection. Keep its latest progress
@@ -934,7 +948,7 @@ class GoalStore:
                 ).fetchone()
                 if row is None:
                     return
-                note = append(
+                note = _run_note(
                     row["progress_notes"], f"The background run failed: {error}"
                 )
                 conn.execute(

@@ -354,8 +354,8 @@ class AgentLoop:
             return LoopDirective("idle", reason="waiting after a failed run")
 
         # ── Hourly rate limit ────────────────────────────────────────────
-        # Check before the session/goal lookups so a spent budget short-circuits;
-        # the counter is only incremented once a tick reaches _execute_tick.
+        # Check before looking up a goal. A tick that returns without
+        # dispatching a request leaves this allowance alone.
         now = time.time()
         if now - self._hour_start > 3600:
             self._hour_start = now
@@ -450,15 +450,6 @@ class AgentLoop:
         store = GoalStore()
         for goal in goals:
             store.record_run_error(goal, error, server_down=server_down)
-
-    @staticmethod
-    def _note_goals(goals: List[Any], note: str) -> None:
-        """Show *note* on *goals* without changing their status."""
-        from gaia.agents.base.goal_store import GoalStore
-
-        store = GoalStore()
-        for goal in goals:
-            store.note_goal(goal, note)
 
     @staticmethod
     def _settle_goal(goal: Any, directive: Dict[str, Any], result: Any) -> None:
@@ -736,6 +727,17 @@ class AgentLoop:
         if stopped_for_foreground.is_set() and "model" not in result_holder:
             return None
 
+        if result_holder.get("limit"):
+            from gaia.agents.base.goal_store import GoalStore
+
+            # No model request means no autonomous turn or hourly call.
+            logger.warning("AgentLoop: goal not run: %s", result_holder["limit"])
+            try:
+                GoalStore().record_spending_limit(goals[0], result_holder["limit"])
+            except (sqlite3.Error, OSError):
+                logger.exception("AgentLoop: could not save the spending limit note")
+            return None
+
         # Save the autonomous tick as a message in the session DB
         # (stored as role="autonomous" — hidden from the UI by default)
         try:
@@ -752,11 +754,6 @@ class AgentLoop:
             # A cancel or foreground chat paused this tick: its error is
             # the stop itself, and sibling goals stay queued for the next tick.
             return LoopDirective("idle", reason="tick stopped for user")
-        if result_holder.get("limit"):
-            # Kept queued, not failed: raising the limit lets the goal run.
-            logger.warning("AgentLoop: goal not run: %s", result_holder["limit"])
-            self._note_goals(goals[:1], f"Not run: {result_holder['limit']}")
-            return LoopDirective("idle", reason="spending limit reached")
         if timed_out:
             # Stopped for running out of time, not failed: count it as a try.
             self._settle_goal(goals[0], {"reason": timed_out}, None)
