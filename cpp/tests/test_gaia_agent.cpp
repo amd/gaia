@@ -12917,6 +12917,54 @@ struct ScopedSearchUrl {
 };
 }  // namespace
 
+TEST(GaiaAgentTest, ARefusedSearchIsGivenUpSoonOnlyWhereSomeoneIsWatching) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    httplib::Server srv;
+    std::atomic<int> asked{0};
+    srv.Post("/s", [&](const httplib::Request&, httplib::Response& res) {
+        ++asked;
+        res.status = 202;
+        res.set_content("", "text/html");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread runner([&] { srv.listen_after_bind(); });
+    struct StopServer {
+        httplib::Server& s;
+        std::thread& t;
+        ~StopServer() { s.stop(); if (t.joinable()) t.join(); }
+    } stop{srv, runner};
+    ScopedSearchUrl env("http://127.0.0.1:" + std::to_string(port) + "/s");
+    AllowPrivateFetch allow;
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.unattended = true;  // full access answers approvals, but the person is still there
+    o.operatorApproved = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    bool nobody = false;
+    agent.setUnattendedCheck([&nobody] { return nobody; });
+    // Scheduled turns come between watched ones in the same chat.
+    for (const bool alone : {false, true, false}) {
+        SCOPED_TRACE(alone ? "nobody watching" : "someone watching");
+        nobody = alone;
+        asked = 0;
+        SkippedWaits::reset(true);
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"news\"}"}}]},"finish_reason":"tool_calls"}]})");
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"The search was refused."},"finish_reason":"stop"}]})");
+        agent.processQuery("any news?");
+        EXPECT_EQ(asked.load(), alone ? 5 : 2);
+    }
+}
+
 TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     struct SkippedWaits {
         SkippedWaits() { reset(true); }
