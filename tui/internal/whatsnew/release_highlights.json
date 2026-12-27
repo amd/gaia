@@ -15,7 +15,7 @@
         "GAIA doesn't place the same browser order twice",
         "You get an answer when the local model server crashes on a message"
       ],
-      "more": 39
+      "more": 50
     },
     {
       "version": "0.28.2",
