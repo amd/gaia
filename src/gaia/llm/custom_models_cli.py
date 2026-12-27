@@ -15,6 +15,10 @@ import json
 import sys
 from typing import Any, Dict
 
+from gaia.logger import get_logger
+
+log = get_logger(__name__)
+
 
 def add_subparser(subparsers) -> None:
     parser = subparsers.add_parser(
@@ -53,16 +57,25 @@ def _client():
     return LemonadeClient(verbose=False)
 
 
+def _no_answer(error: Exception) -> _ServerError:
+    import requests
+
+    log.info("The local model server did not answer: %s", error)
+    refused = isinstance(error.__cause__, requests.exceptions.ConnectionError)
+    detail = "" if refused else f" ({error})"
+    return _ServerError(
+        f"The local model server did not answer{detail}. Start it with "
+        "`gaia daemon start`, then try again."
+    )
+
+
 def _system_info() -> Dict[str, Any]:
     from gaia.llm.lemonade_client import LemonadeClientError
 
     try:
         return _client().get_system_info()
     except (LemonadeClientError, OSError) as e:
-        raise _ServerError(
-            f"The local model server did not answer ({e}). Start it with "
-            "`gaia daemon start`, then try again."
-        ) from e
+        raise _no_answer(e) from e
 
 
 def _catalog(client) -> list:
@@ -71,10 +84,7 @@ def _catalog(client) -> list:
     try:
         return client.list_models(show_all=True).get("data") or []
     except (LemonadeClientError, OSError) as e:
-        raise _ServerError(
-            f"The local model server did not answer ({e}). Start it with "
-            "`gaia daemon start`, then try again."
-        ) from e
+        raise _no_answer(e) from e
 
 
 def _delete_from_lemonade(entry: Dict[str, Any]) -> None:

@@ -512,7 +512,9 @@ def prepare(root: Path, dest: Path) -> Workspace:
                 "or fix the link, or run from a folder without it."
             ) from e
     if skipped:
-        log.warning("--attempts: linked folders not copied: %s", ", ".join(skipped))
+        names = ", ".join(skipped)
+        log.warning("--attempts: linked folders not copied: %s", names)
+        print(f"⚠️  gaia -p: linked folders not copied: {names}", file=sys.stderr)
     baseline = {rel: _fingerprint(p) for rel, p in _walk(dest).items()}
     return Workspace(top=dest, cwd=dest, baseline=baseline, real=root, skipped=skipped)
 
@@ -747,6 +749,8 @@ def run_attempts(
                 record.get("error") or record.get("status"),
                 "\n".join(record.get("stderr_tail") or []),
             )
+            reason = record.get("error") or record.get("status")
+            print(f"⚠️  gaia -p: attempt {k} failed: {reason}", file=sys.stderr)
         if not written:
             raise AttemptsError(
                 f"every attempt failed; the last said: {records[-1].get('error')}"

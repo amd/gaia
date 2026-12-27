@@ -330,10 +330,15 @@ class GaiaLogger:
             ):
                 handler.setStream(sys.stderr)
 
+    def quiet_console(self):
+        """Keep log records off the console, for a command that prints its own
+        messages. The log file still gets every record."""
+        self.console_handler.setLevel(logging.CRITICAL)
+
     def configure_agent_console(self, *, debug):
         """Keep an interactive agent's stdout to its answer.
 
-        Diagnostics go to stderr — warnings and errors only, unless ``debug`` —
+        Diagnostics go to stderr — warnings and errors at most, unless ``debug`` —
         so ``gaia chat -q ... > answer.txt`` captures just the answer. The log
         file keeps every INFO record either way, and ``GAIA_AGENT_LOG``
         retargets it.
@@ -341,7 +346,9 @@ class GaiaLogger:
         # Not setStream(): it flushes the old stream, which may already be
         # closed; StreamHandler flushes per record, so nothing is pending.
         self.console_handler.stream = sys.stderr
-        self.console_handler.setLevel(logging.DEBUG if debug else logging.WARNING)
+        self.console_handler.setLevel(
+            logging.DEBUG if debug else max(self.console_handler.level, logging.WARNING)
+        )
         override = os.environ.get(AGENT_LOG_ENV, "").strip()
         if override:
             self.set_log_file(Path(override).expanduser())
