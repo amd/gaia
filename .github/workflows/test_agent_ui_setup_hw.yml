@@ -148,6 +148,7 @@ jobs:
           path: ${{ runner.temp }}\gaiacpp-release
 
       - name: Set up GAIA through the Agent UI, from an empty home
+        id: cold_setup
         shell: powershell
         timeout-minutes: 160
         env:
@@ -192,6 +193,10 @@ jobs:
           $code = $LASTEXITCODE
           Pop-Location
 
+          # Capture this run's /system-info before teardown, including on failure.
+          python util/agent_ui_setup_hw_summary.py --gaia-home $env:GAIA_HOME --probe-memory
+          if ($LASTEXITCODE -ne 0) { Write-Warning "Could not record Lemonade's GPU memory." }
+
           # Only what this step started: the backend, the daemon setup started,
           # then GAIA's own Lemonade. The daemon owns that Lemonade, which
           # refuses to stop while it runs.
@@ -205,13 +210,13 @@ jobs:
           if ($code -ne 0) { throw "Setup did not finish through the Agent UI on real hardware; the Playwright output above names the screen, and the screenshots, trace and backend log are uploaded." }
           if ($teardown) { throw "Setup passed, but teardown left GAIA running on this runner: $($teardown -join '; '). The command output above says why." }
 
-      # A pass or fail means little without the configuration behind it: Loom
-      # on this pool faults where a default-carve-out Halo passes (#10981).
+      # Keep Windows and Lemonade readings separate on both passes and failures (#10981).
       - name: Name the hardware and model this run used
         if: always()
         shell: powershell
         env:
           GAIA_HOME: ${{ runner.temp }}\gaia_home
+          SETUP_IGPU_MEMORY: ${{ steps.cold_setup.outputs.igpu_memory }}
         run: |
           $display = '{4d36e968-e325-11ce-bfc1-08002be10318}'
           $gpu = @()
