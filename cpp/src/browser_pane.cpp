@@ -248,12 +248,13 @@ constexpr const char* kSnapshotJs = R"JS(
   // The words around one of several same-named controls, up to where the next one begins.
   const contextOf = (item) => {
     if (item.same.length < 2) return '';
-    for (let up = item.el.parentElement; up && up !== document.body; up = up.parentElement) {
-      if (item.same.some((other) => other !== item && up.contains(other.el))) return '';
-      const around = squash(up.innerText);
-      if (around && around.toLowerCase() !== item.name.toLowerCase()) return around.slice(0, maxNameChars);
+    let card = item.el;
+    for (let up = card.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (item.same.some((other) => other !== item && up.contains(other.el))) break;
+      card = up;
     }
-    return '';
+    const around = squash(card.innerText);
+    return around.toLowerCase() === item.name.toLowerCase() ? '' : around.slice(0, maxNameChars);
   };
   const elements = [];
   for (const item of found) {

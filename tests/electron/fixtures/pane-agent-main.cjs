@@ -91,7 +91,7 @@ app.whenReady().then(async () => {
   });
   // 200 products, each with the same button, and more links below them than the list holds.
   const storePort = await listen((_req, res) => {
-    const rows = Array.from({ length: 200 }, (_, i) => `<li>Product ${i + 1} <b>$${i + 1}</b><button onclick="cart.textContent += ' got-${i + 1}'">Add to cart</button></li>`);
+    const rows = Array.from({ length: 200 }, (_, i) => `<li>Product ${i + 1} <div><b>$${i + 1}</b><button onclick="cart.textContent += ' got-${i + 1}'">Add to cart</button></div></li>`);
     res.setHeader("Content-Type", "text/html").end(
       `<!doctype html><title>Store</title><p id="cart" style="position:fixed;top:0;right:0">Cart:</p><ul>${rows.join("")}</ul><a href="/help">Help</a>${Array.from({ length: 150 }, (_, i) => ` <a href="/about/${i}">About ${i}</a>`).join("")}`
     );
