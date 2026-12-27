@@ -29,6 +29,7 @@ class DocumentCoordinator {
 public:
     using Check = Preparation::Check;
     using Stop = std::function<bool()>;
+    using Snapshot = Preparation::Snapshot;
     enum class State { Queued, Running, Paused, Ready, Failed, Cancelled, Expired };
     struct Status {
         State state;
@@ -91,35 +92,58 @@ public:
     // off-thread and report revoked grants, superseded revisions and embedding source changes.
     // Own its captured state: cancellation does not join a callback already in progress.
     // Keep the queue alive through every Turn and install, and cancel before detaching a grant.
-    Ticket submit(const std::string& path, uint64_t generation, Check check) {
+    Ticket submit(const std::string& path, uint64_t generation, Check check,
+                  std::optional<Snapshot> snapshot = {}) {
         const auto file = Preparation::checkedPath(path, check);
         const auto revision = Revision::of(file, generation);
-        Ticket ticket;
-        ticket.grant_ = std::make_shared<Grant>(this, std::move(check));
         std::lock_guard<std::mutex> lock(mu_);
         prune();
         for (const auto& job : jobs_) {
-            if (job->status.state != State::Failed && job->revision == revision) {
-                if (job->grants.size() >= 64) throw std::runtime_error("Too many requests for this document.");
-                job->grants.push_back(ticket.grant_);
-                ticket.job_ = job;
-                return ticket;
-            }
+            if (job->status.state == State::Failed || !(job->revision == revision)) continue;
+            if (job->snapshot.has_value() != snapshot.has_value() ||
+                (snapshot && (snapshot->path != job->snapshot->path || snapshot->sha256 != job->snapshot->sha256)))
+                throw std::invalid_argument("Request a new document revision for a different copy.");
+            return admit(job, std::move(check));
         }
         if (jobs_.size() >= limits_.jobs && !evictOldest())
             throw std::runtime_error("The document preparation queue is full. Try again after a document finishes.");
-        auto job = std::make_shared<Job>(revision);
-        job->grants.push_back(ticket.grant_);
-        ticket.job_ = job;
+        auto job = std::make_shared<Job>(revision, std::move(snapshot));
+        auto ticket = admit(job, std::move(check));
         jobs_.push_back(std::move(job));
         changed_.notify_all();
         return ticket;
     }
 
+    // Join exactly the work the app accepted, including its original failure. A retry for
+    // the same file must never stand in for a cancelled, failed or expired request.
+    // A waiter needs both grants. Its Stop leaves the upload intact, but withdrawing
+    // the library grant revokes every waiter using it.
+    Ticket join(Ticket source, const std::string& path, uint64_t generation, Check check) {
+        auto& origin = own(source);
+        if (origin.cancelled()) throw std::runtime_error("Document preparation cancelled.");
+        if (origin.source) throw std::invalid_argument("Join the original document preparation.");
+        const auto job = source.job_.lock();
+        if (!job) throw std::runtime_error("Document preparation expired. Request it again.");
+        const auto file = Preparation::checkedPath(path, check);
+        if (origin.cancelled()) throw std::runtime_error("Document preparation cancelled.");
+        job->revision.verify(file, generation);
+        if (const auto why = origin.check(file); !why.empty()) {
+            cancel(source);
+            throw std::runtime_error(why);
+        }
+        // Recheck after both callbacks, either of which can revoke the source.
+        std::lock_guard<std::mutex> publication(origin.publication());
+        std::lock_guard<std::mutex> lock(mu_);
+        prune();
+        if (origin.cancelled()) throw std::runtime_error("Document preparation cancelled.");
+        if (job->expired) throw std::runtime_error("Document preparation expired. Request it again.");
+        return admit(job, std::move(check), source.grant_);
+    }
+
     Status status(Ticket ticket) {
         const auto& grant = own(ticket);
         const auto job = ticket.job_.lock();
-        if (grant.cancelled) return {State::Cancelled, ""};
+        if (grant.cancelled()) return {State::Cancelled, ""};
         if (!job) return {State::Expired, ""};
         if (!grant.check(job->revision.file).empty()) {
             cancel(ticket);
@@ -129,7 +153,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mu_);
             prune();
-            if (grant.cancelled) return {State::Cancelled, ""};
+            if (grant.cancelled()) return {State::Cancelled, ""};
             if (job->expired) return {State::Expired, ""};
             snapshot = job->status;
         }
@@ -153,18 +177,37 @@ public:
         changed_.notify_all();
     }
 
+    // The upload keeps its own ticket. Only the winning index_document callback
+    // can join it for this turn. Its workspace and live agent checks stay here on
+    // the calling thread. Only the independently owned lease can run on workers.
+    json indexViaTool(ToolRegistry& tools, DocumentIndex& target, Ticket upload, std::string path,
+                      uint64_t generation, Check lease, const Check& current, const Stop& stop = {}) {
+        const Admission admission(*this, upload);
+        return Preparation::indexViaTool(tools, target, path, [&](const Check& workspace, auto& evicted) {
+            if (!current) throw std::invalid_argument("Check the receiving chat before reuse.");
+            if (stop && stop()) throw std::runtime_error("Document preparation cancelled.");
+            const auto receiving = [&](const std::string& file) {
+                if (const auto why = workspace(file); !why.empty()) return why;
+                return current(file);
+            };
+            auto waiter = join(upload, path, generation, std::move(lease));
+            return install(std::move(waiter), target, path, generation, receiving, evicted, stop);
+        });
+    }
+
     // The synchronous check belongs to the receiving agent's guarded index_document call.
     // Check its current provider generation (including endpoint), not just the model name.
     // No agent, folder or model lock may be held while waiting for the worker.
     size_t install(Ticket ticket, DocumentIndex& target, const std::string& path, uint64_t generation,
                    const Check& current, std::vector<std::string>& evicted, const Stop& stop = {}) {
         auto& grant = own(ticket);
+        if (grant.cancelled()) throw std::runtime_error("Document preparation cancelled.");
         const auto file = Preparation::checkedPath(path, current);
         const auto job = ticket.job_.lock();
         if (!job) throw std::runtime_error("Document preparation expired. Request it again.");
         const auto verify = [&] {
             if (stop && stop()) cancel(ticket);
-            if (grant.cancelled) throw std::runtime_error("Document preparation cancelled.");
+            if (grant.cancelled()) throw std::runtime_error("Document preparation cancelled.");
             job->revision.verify(file, generation);
             if (const auto why = grant.check(file); !why.empty()) {
                 cancel(ticket);
@@ -176,10 +219,19 @@ public:
         verify();
         // A callback can revoke this ticket. Run it before taking the publication lock.
         Preparation::checkedPath(file, current);
+        // The ready job no longer needs its staging file. Check the actual authorized
+        // attachment, including an edit that preserved the size and timestamp.
+        if (job->snapshot) {
+            verify();
+            if (FileStateTracker::hashFile(file) != job->snapshot->sha256)
+                throw std::runtime_error("The document changed during preparation. Request the new version.");
+            verify();
+            Preparation::checkedPath(file, current);
+        }
         if (stop && stop()) cancel(ticket);
-        std::lock_guard<std::mutex> lock(grant.publish);
+        std::lock_guard<std::mutex> lock(grant.publication());
         return Preparation::install(target, file, prepared, [&](const std::string& name) {
-            if (grant.cancelled) return std::string("Document preparation cancelled.");
+            if (grant.cancelled()) return std::string("Document preparation cancelled.");
             job->revision.verify(name, generation);
             return std::string();
         }, evicted);
@@ -231,24 +283,39 @@ private:
 
     struct Grant {
         const DocumentCoordinator* owner;
-        Check check;
+        const Check authorized;
+        const std::shared_ptr<Grant> source;
         std::mutex publish;
-        std::atomic<bool> cancelled{false};
+        std::atomic<bool> revoked{false};
 
-        Grant(const DocumentCoordinator* queue, Check authorized) : owner(queue), check(std::move(authorized)) {}
+        Grant(const DocumentCoordinator* queue, Check check, std::shared_ptr<Grant> upload)
+            : owner(queue), authorized(std::move(check)), source(std::move(upload)) {}
+
+        std::string check(const std::string& file) const {
+            if (source) {
+                if (const auto why = source->authorized(file); !why.empty()) return why;
+            }
+            return authorized(file);
+        }
+
+        bool cancelled() const { return revoked || (source && source->revoked); }
+        std::mutex& publication() { return source ? source->publish : publish; }
 
         void revoke() {
-            std::lock_guard<std::mutex> lock(publish);
-            cancelled = true;
+            std::lock_guard<std::mutex> lock(publication());
+            revoked = true;
         }
     };
 
     struct Job {
-        explicit Job(Revision r) : revision(std::move(r)) {}
+        Job(Revision r, std::optional<Snapshot> source)
+            : revision(std::move(r)), snapshot(std::move(source)) {}
         const Revision revision;
+        const std::optional<Snapshot> snapshot;
         std::vector<std::weak_ptr<Grant>> grants;
         Status status{State::Queued, ""};
         size_t waiting = 0;
+        size_t admitting = 0;
         bool expired = false;
         Preparation::File prepared;
         std::exception_ptr error;
@@ -256,12 +323,40 @@ private:
         Clock::time_point finished;
 
         bool complete() const { return prepared || error; }
+        bool idle() const { return !admitting && !waiting; }
         bool active() const {
             return std::any_of(grants.begin(), grants.end(), [](const auto& ref) {
                 const auto grant = ref.lock();
-                return grant && !grant->cancelled;
+                return grant && !grant->cancelled();
             });
         }
+    };
+
+    // A job can finish during a policy or workspace check. Reserve it against
+    // idle eviction only. Leave every error, grant check and promotion to the
+    // guarded callback, so even a stale ticket cannot preempt a refusal.
+    struct Admission {
+        DocumentCoordinator& queue;
+        std::shared_ptr<Job> job;
+
+        Admission(DocumentCoordinator& owner, const Ticket& upload) : queue(owner) {
+            const auto& grant = upload.grant_;
+            if (!grant || grant->owner != &queue || grant->source || grant->cancelled()) return;
+            std::lock_guard<std::mutex> lock(queue.mu_);
+            queue.prune();
+            if (auto selected = upload.job_.lock(); selected && !selected->expired) {
+                job = std::move(selected);
+                ++job->admitting;
+            }
+        }
+        ~Admission() {
+            if (!job) return;
+            std::lock_guard<std::mutex> lock(queue.mu_);
+            --job->admitting;
+            queue.prune();
+        }
+        Admission(const Admission&) = delete;
+        Admission& operator=(const Admission&) = delete;
     };
 
     Grant& own(const Ticket& ticket) const {
@@ -270,11 +365,21 @@ private:
         return *ticket.grant_;
     }
 
+    // Called under mu_ after pruning revoked and released grants.
+    Ticket admit(const std::shared_ptr<Job>& job, Check check, std::shared_ptr<Grant> source = {}) {
+        if (job->grants.size() >= 64) throw std::runtime_error("Too many requests for this document.");
+        Ticket ticket;
+        ticket.grant_ = std::make_shared<Grant>(this, std::move(check), std::move(source));
+        ticket.job_ = job;
+        job->grants.push_back(ticket.grant_);
+        return ticket;
+    }
+
     // Called under mu_. A completed entry with active readers lives until they have taken it.
     bool evictOldest() {
         auto victim = jobs_.end();
         for (auto i = jobs_.begin(); i != jobs_.end(); ++i) {
-            if (!(*i)->complete() || (*i)->waiting) continue;
+            if (!(*i)->complete() || !(*i)->idle()) continue;
             if (victim == jobs_.end() || (*i)->finished < (*victim)->finished) victim = i;
         }
         if (victim == jobs_.end()) return false;
@@ -290,21 +395,21 @@ private:
             auto& j = **it;
             j.grants.erase(std::remove_if(j.grants.begin(), j.grants.end(), [](const auto& ref) {
                 const auto grant = ref.lock();
-                return !grant || grant->cancelled;
+                return !grant || grant->cancelled();
             }), j.grants.end());
             if (j.expired || j.grants.empty() ||
-                (!j.waiting && j.complete() && (j.bytes > limits_.bytes || now - j.finished >= limits_.lifetime))) {
+                (j.idle() && j.complete() && (j.bytes > limits_.bytes || now - j.finished >= limits_.lifetime))) {
                 j.expired = true;
                 it = jobs_.erase(it);
             } else {
-                if (!j.waiting) bytes += j.bytes;
+                if (j.idle()) bytes += j.bytes;
                 ++it;
             }
         }
         while (bytes > limits_.bytes) {
             if (!evictOldest()) break;
             bytes = 0;
-            for (const auto& j : jobs_) if (!j->waiting) bytes += j->bytes;
+            for (const auto& j : jobs_) if (j->idle()) bytes += j->bytes;
         }
     }
 
@@ -354,7 +459,7 @@ private:
         for (;;) {
             for (const auto& ref : grants) {
                 const auto grant = ref.lock();
-                if (!grant || grant->cancelled) continue;
+                if (!grant || grant->cancelled()) continue;
                 try {
                     if (!grant->check(revision.file).empty()) grant->revoke();
                 } catch (...) {
@@ -362,7 +467,7 @@ private:
                     denied = std::current_exception();
                     grant->revoke();
                 }
-                if (grant->cancelled) continue;
+                if (grant->cancelled()) continue;
                 revision.verify(revision.file, revision.generation);
                 return;
             }
@@ -392,7 +497,7 @@ private:
                 step("checking", 0, 0);
                 return std::string();
             };
-            prepared = Preparation::prepare(reader_, job->revision.file, check, step);
+            prepared = Preparation::prepare(reader_, job->revision.file, check, step, job->snapshot);
             step("finishing", 0, 0);
             bytes = Preparation::bytes(prepared);
         } catch (const Yield&) {
@@ -424,7 +529,7 @@ private:
             while (!job->complete()) {
                 lock.unlock();
                 if (stop && stop()) cancel(ticket);
-                if (ticket.grant_->cancelled) throw std::runtime_error("Document preparation cancelled.");
+                if (ticket.grant_->cancelled()) throw std::runtime_error("Document preparation cancelled.");
                 lock.lock();
                 if (!job->complete()) changed_.wait_for(lock, std::chrono::milliseconds(25));
             }

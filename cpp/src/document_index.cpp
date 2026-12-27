@@ -28,6 +28,8 @@
 #include "gaia/secrets.h"
 #include "gaia/visible_text.h"
 #include "gaia/web_tools.h"
+#include "document_preparation.h"
+#include "tool_invocation.h"
 #include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
@@ -2657,6 +2659,11 @@ size_t DocumentIndex::preparedBytes(const PreparedFile& prepared) {
 
 std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(
     const std::string& file, const Checkpoint& checkpoint) const {
+    return prepareFile(file, checkpoint, [&](auto* missing) { return extractPages(file, missing); });
+}
+
+std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(
+    const std::string& file, const Checkpoint& checkpoint, const ReadPages& read) const {
     size_t capacity;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2673,7 +2680,7 @@ std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(
     // Other readers number chapters or slides, which are not PDF page numbers.
     const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
     if (checkpoint) checkpoint("reading", 0, 0);
-    auto pages = extractPages(file, &content->withoutText);
+    auto pages = read(&content->withoutText);
     size_t pageIndex = 0;
     for (const auto& [page, text] : pages) {
         if (checkpoint && pageIndex % 32 == 0) checkpoint("chunking", pageIndex, pages.size());
@@ -3206,6 +3213,41 @@ std::vector<std::string> DocumentIndex::passages(const std::string& path) const 
     return out;
 }
 
+namespace {
+
+// Bind the install to one request in this module, never to model-visible arguments
+// or mutable state on the index. Nested executions have their own invocation.
+struct PreparedCall {
+    DocumentIndex& target;
+    const std::string& path;
+    const detail::DocumentPreparation::Install& install;
+    const json request;
+    PreparedCall* previous;
+    bool entered = false;
+    inline static thread_local PreparedCall* pending = nullptr;
+
+    PreparedCall(DocumentIndex& index, const std::string& file, const detail::DocumentPreparation::Install& use)
+        : target(index), path(file), install(use), request{{"path", file}}, previous(pending) { pending = this; }
+    ~PreparedCall() { pending = previous; }
+    PreparedCall(const PreparedCall&) = delete;
+    PreparedCall& operator=(const PreparedCall&) = delete;
+
+    static PreparedCall* selected() {
+        return pending && detail::ToolInvocation::requested(pending->request) ? pending : nullptr;
+    }
+};
+
+}  // namespace
+
+json detail::DocumentPreparation::indexViaTool(ToolRegistry& tools, DocumentIndex& target, const std::string& path,
+                                               const Install& install) {
+    PreparedCall call(target, path, install);
+    auto result = tools.executeTool("index_document", call.request);
+    if (!call.entered && result.is_object() && result.value("status", "") == "success")
+        return {{"status", "error"}, {"error", "The prepared document was not indexed by this chat."}};
+    return result;
+}
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
     registerTools(registry, std::move(checkPath), 0);
@@ -3230,6 +3272,13 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     index.policy = ToolPolicy::ALLOW;
     index.callback = [this, checkPath, mode](const json& args) -> json {
         const std::string path = paths::expandUser(args.value("path", ""));
+        auto* prepared = PreparedCall::selected();
+        if (prepared) {
+            if (prepared->entered || !detail::ToolInvocation::checked(args) || &prepared->target != this ||
+                !checkPath || prepared->path != path || !fs::u8path(path).is_absolute())
+                return {{"status", "error"}, {"error", "Cannot verify this prepared document for this chat."}};
+            prepared->entered = true;
+        }
         if (checkPath) {
             const std::string why = checkPath(path);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
@@ -3241,6 +3290,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             return {{"status", "error"}, {"error", path + " holds GAIA's own copies for undo, which are never indexed."}};
         }
         if (fs::is_directory(fs::u8path(path), ec)) {
+            if (prepared)
+                return {{"status", "error"}, {"error", "A prepared document must be one file."}};
             targets = indexableFiles(path, true, &skipped, args.value("recursive", true));
         } else {
             targets.push_back(path);
@@ -3262,7 +3313,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 // Use the same absolute path as the index. The UI server can
                 // have a different working directory from this agent.
                 const auto file = fs::absolute(fs::u8path(t)).lexically_normal().u8string();
-                const size_t n = indexFile(t, evicted);
+                const size_t n = prepared ? prepared->install(checkPath, evicted) : indexFile(t, evicted);
                 total += n;
                 json entry = {{"file", file}, {"chunks", n}};
                 if (const auto blank = pagesWithoutText(t); !blank.empty()) {

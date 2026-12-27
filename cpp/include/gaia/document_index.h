@@ -206,6 +206,9 @@ private:
     size_t indexFile(const std::string& path, std::vector<std::string>& evicted);
     using Checkpoint = std::function<void(const char* stage, size_t done, size_t total)>;
     std::shared_ptr<const PreparedFile> prepareFile(const std::string& file, const Checkpoint& checkpoint) const;
+    using ReadPages = std::function<std::vector<std::pair<int, std::string>>(std::vector<int>*)>;
+    std::shared_ptr<const PreparedFile> prepareFile(const std::string& file, const Checkpoint& checkpoint,
+                                                    const ReadPages& read) const;
     static size_t preparedBytes(const PreparedFile& prepared);
     size_t installPrepared(const std::string& file, const PreparedFile& prepared, std::vector<std::string>& evicted);
     void removeFileLocked(const std::string& file, std::vector<std::string>* evicted = nullptr);
