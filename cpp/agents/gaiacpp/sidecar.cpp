@@ -983,11 +983,13 @@ private:
                 return {{"status", "error"}, {"error", "Cannot ask another question now"}};
             run->frames.push_back(frame(card));
             run->questionId = id;
+            const auto asked = std::chrono::steady_clock::now();
             run->cv.notify_all();
             lock.unlock();
             session->agent->releaseNpu();
             lock.lock();
             run->cv.wait_for(lock, wait, [&] { return run->cancelled || !run->answer.empty(); });
+            session->agent->recordQuestionWait(asked);
             run->questionId.clear();
             std::string answer;
             answer.swap(run->answer);
@@ -1000,7 +1002,8 @@ private:
         }));
     }
 
-    void ensureAgent(Session& s, const ModelServer& server, bool questions, int turnWindow) {
+    void ensureAgent(Session& s, const ModelServer& server, const Run& request, int turnWindow) {
+        const bool questions = request.canAsk;
         const std::set<std::string> roots = s.effectiveRoots();
         const int requestedWindow = turnWindow > 0 ? turnWindow : opts_.ctxSize;
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
@@ -1008,6 +1011,7 @@ private:
             (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
             (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
+            s.agent->setAppSurface(request.surface);
             AgentConfig cfg = s.agent->config();
             server.configure(cfg, requestedWindow);
             s.agent->setConfig(cfg);
@@ -1096,6 +1100,8 @@ private:
         o.sessionId = s.temporary ? "" : s.id;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        // applyLaunchConfig loads the configured skill set before the first turn.
+        agent->setAppSurface(request.surface);
         agent->setSkillFullAccess([raw] { return raw->bypass.load(); });
         if (s.agent) agent->inheritSkillUnloads(*s.agent);
         agent->setMemorySessionId(s.temporary ? "" : s.id);
@@ -2487,7 +2493,11 @@ private:
                 try {
                     server = modelServer(true);
                 } catch (const GaiaServerStartFailed& e) {
-                    throw ServerDown(e.what(), true);  // the app offers its own Start
+                    if (surfaceOf(run->surface) == Surface::App) {
+                        std::cerr << "[gaiacpp] " << e.what() << std::endl;
+                        throw ServerDown(e.appMessage, true);
+                    }
+                    throw ServerDown(e.what(), true);
                 }
                 {
                     LemonadeClient probe(server.baseUrl);
@@ -2512,7 +2522,7 @@ private:
                         const std::string folder = chatFolder(*s, workdir);
                         if (!folder.empty()) fs::current_path(folder, moveEc);
                     }
-                    ensureAgent(*s, server, run->canAsk, ctxSize);
+                    ensureAgent(*s, server, *run, ctxSize);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
                         if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file", "search_documentation"});
@@ -2650,7 +2660,6 @@ private:
                 }
                 s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->setVisionReader(visionModel, visionUnavailable);
-                s->agent->setAppSurface(run->surface);
                 s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 compactBrowserSnapshots(history);
