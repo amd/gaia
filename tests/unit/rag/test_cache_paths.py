@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from gaia import config
@@ -55,14 +56,23 @@ def test_cache_operations_share_one_folder(tmp_path, monkeypatch, profile, overr
     rag._save_cache(path, data)
     assert rag._verify_and_load_cache(path) == data
     (expected / "unrelated.json").write_text("keep", encoding="utf-8")
+    (expected / "unrelated.npy").write_bytes(b"keep")
+    vectors = rag._vectors_path(data["chunks"])
+    rag._save_vectors(vectors, np.ones((1, 2)))
+    assert Path(vectors).resolve().parent == expected.resolve()
+    np.testing.assert_array_equal(rag._load_vectors(vectors, 1), [[1, 1]])
 
-    owned = {Path(path).resolve(), Path(path + ".sig").resolve()}
-    sdk.forget_cached_document(digest, [], cache_dir=override)
+    owned = {
+        Path(path).resolve(),
+        Path(path + ".sig").resolve(),
+        Path(vectors).resolve(),
+    }
+    sdk.forget_cached_document(digest, [rag.config.embedding_model], cache_dir=override)
     assert set(removed) == owned
     removed.clear()
     rag.clear_cache()
     assert set(removed) == owned
-    assert locks == [expected.resolve()] * 4
+    assert locks == [expected.resolve()] * 6
     assert not list(Path.home().iterdir())
 
 
@@ -99,6 +109,23 @@ def test_unknown_user_prefix_stays_literal(monkeypatch, tmp_path, profile):
     )
     rag.clear_cache()
     assert [p.parent for p in locks] == [(tmp_path / relative).resolve()]
+
+
+def test_relative_override_follows_the_working_directory(
+    tmp_path, monkeypatch, profile
+):
+    rag = _rag(cache_dir="project-cache")
+    before = Path(rag._vectors_path(["sample"])).resolve()
+    assert before.parent == tmp_path / "project-cache"
+    monkeypatch.chdir(Path.home())
+    locks = []
+    monkeypatch.setattr(
+        sdk, "file_lock", lambda path: locks.append(path.parent) or nullcontext()
+    )
+    rag.clear_cache()
+    after = Path(rag._vectors_path(["sample"])).resolve()
+    assert locks == [after.parent] == [Path.home() / "project-cache"]
+    assert before.name == after.name
 
 
 def test_default_is_bound_when_the_config_is_created(tmp_path, monkeypatch, profile):

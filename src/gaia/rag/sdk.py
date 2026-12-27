@@ -1573,8 +1573,8 @@ class RAGSDK:
     def _chunking_fingerprint(self) -> str:
         """Short hash of the settings that shape the chunks a cache entry holds.
 
-        The embedder is deliberately absent: the cache stores text and chunks,
-        never vectors, and every load re-embeds with the configured model.
+        The chunk key excludes the embedder. A separate vector file is keyed
+        by the embedding model and the normalized text of the chunks.
         ``EMBED_MAX_CHARS`` is in it because it caps how long a chunk is cut.
         """
         spec = json.dumps(
@@ -6026,12 +6026,13 @@ Answer:"""
     def clear_cache(self):
         """Delete the files this cache wrote from ``config.cache_dir``.
 
-        Only chunk caches, signatures, image retry markers and ``*_extracted.md``
-        are removed; anything else in the directory is left alone.
+        Removes chunk caches, signatures, image retry markers, extracted
+        Markdown and saved embedding vectors (``vectors_*.npy``). A relative
+        path follows the current working directory.
 
         Raises:
-            ValueError: If ``cache_dir`` resolves to ``$HOME`` or the GAIA home
-                directory, which hold far more than the RAG cache.
+            ValueError: If the path refers to the user home, GAIA home
+                or GAIA config directory.
         """
         # An expanded profile variable can introduce a literal tilde.
         configured = Path(self.config.cache_dir)
