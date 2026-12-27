@@ -81,6 +81,6 @@ export const askedFilesUnseen = (asked: AskedFiles): boolean => asked.files.some
 
 /** The files a folder card names, when it asks to read several (`kind: "files"`). */
 export function askedPaths(args: Record<string, unknown> | undefined): string[] {
-    const paths = args?.kind === 'files' ? args.paths : null;
+    const paths = args?.kind === 'files' ? args.paths : args?._places;
     return Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string') : [];
 }

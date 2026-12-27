@@ -379,7 +379,7 @@ def test_an_auto_check_asks_the_person_as_soon_as_the_engine_dies(held_request, 
     assert not release.is_set()  # The verdict came while the request was still held.
     assert not verdict.allow
     assert verdict.code == "check_failed"
-    assert "model server stopped" in verdict.reason
+    assert "model server stopped" in verdict.detail
     loads.assert_not_called()
 
 
@@ -398,7 +398,9 @@ def test_stop_ends_an_auto_check_that_is_waiting(held_request):
     mock.add_callback(responses.POST, f"{BASE}/chat/completions", callback=hold)
     verdict = _review(stopped=sent.is_set)
     assert not release.is_set()
-    assert "turn was stopped" in verdict.reason
+    assert not verdict.allow
+    assert verdict.code == "check_failed"
+    assert "turn was stopped" in verdict.detail
 
 
 @responses.activate

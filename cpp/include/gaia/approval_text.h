@@ -21,6 +21,8 @@ using json = nlohmann::json;
 
 /// The action name of a prompt to let a path in: its card has no `risk` and no "always".
 constexpr const char* kPathAccessPrompt = "allow_path_access";
+/// The "always" of a command's card that lists places outside the chat's folders: they open for the chat.
+constexpr const char* kPlacesGrant = "these places";
 
 /// The action name of one prompt for several new files in one folder: `{"folder", "files": [{"path",
 /// "content", "append"?, "new_line"?}]}`. Its own name, so a client that can't list them shows them raw.

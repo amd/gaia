@@ -36,6 +36,7 @@ issue #2109 plan for the full rationale.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import uuid
@@ -45,6 +46,7 @@ from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
+    PLACES_ARG,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
     is_mcp_tool_name,
@@ -574,10 +576,18 @@ def _dispatch_one(
             if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict):
                 named = event_args.get("paths")
                 opens = named if isinstance(named, list) else [event_args.get("path")]
+            context = event.get("prompt_context")
+            places = context.get("places") if isinstance(context, dict) else None
+            places = places if isinstance(places, list) else []
             handler.set_relay_confirmation(
                 confirm_id,
                 always_scope or None,
-                [path for path in opens if isinstance(path, str)],
+                # Where each leads now: the yes is to that, not to a link put there later.
+                {
+                    path: os.path.realpath(path)
+                    for path in opens
+                    if isinstance(path, str)
+                },
                 grant_tool(tool),
                 str(event.get("always_label") or "") or None,
                 changes_scope or None,
@@ -620,8 +630,11 @@ def _dispatch_one(
             # and resolved path from args, as in-process, so prompt_context goes
             # back there.
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
-            context = event.get("prompt_context")
+            for own in (SITE_ARG, PLACES_ARG):
+                args.pop(own, None)  # GAIA's to say, never the model's
             if isinstance(context, dict):
+                if places:
+                    args[PLACES_ARG] = places
                 # A connector's tool receives no folder: the card must not suggest one was sent.
                 if context.get("working_directory") and not is_mcp_tool_name(tool):
                     args["working_directory"] = str(context["working_directory"])
@@ -629,14 +642,15 @@ def _dispatch_one(
                     args[RISK_NOTE_ARG] = str(context["risk_note"])
                 if context.get("site"):
                     args[SITE_ARG] = str(context["site"])
-                if context.get("file_path"):
-                    args["file_path"] = str(context["file_path"])
                 if isinstance(context.get("script"), dict):
                     args[SCRIPT_ARG] = context["script"]
                 # What GAIA checked, in place of the model's own spelling.
                 if isinstance(context.get("shown_args"), dict):
                     args.update(context["shown_args"])
             _, args = as_flagship_call(tool, args)
+            # After the rename, so the model's own spelling can't replace it.
+            if isinstance(context, dict) and context.get("file_path"):
+                args["file_path"] = str(context["file_path"])
             # Only the agent's own finding counts, never one among the arguments.
             args.pop(NEW_FILES_ARG, None)
             new_files = context.get("new_files") if isinstance(context, dict) else None
@@ -677,6 +691,14 @@ def _dispatch_one(
             handler._emit(request)
             return False
 
+    if etype == "status" and isinstance(event.get("opened_places"), list):
+        from gaia.ui import session_environment
+
+        # A command's places, opened for the chat: sent once its answer is final.
+        for path in event["opened_places"]:
+            if isinstance(path, str) and session_id:
+                session_environment.note_approved_path(session_id, path)
+        return False
     if etype == "status" and isinstance(event.get("plan"), dict):
         plan_event = _plan_event(event["plan"])
         if plan_event:

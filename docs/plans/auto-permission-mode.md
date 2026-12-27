@@ -24,7 +24,7 @@ the person at each prompt with a classifier model. The parts GAIA copies:
 | Claude Code | GAIA's Auto |
 |---|---|
 | Tier 1: read-only tools and the user's allow rules skip the classifier | Tools that are not gated already run unasked; "always allow" grants still apply |
-| Tier 2: file edits inside the project skip the classifier | File edits inside the chat's folders skip the check, under the same rules as the TUI's "accept edits" (never `.git`, hidden files, folders on `PATH`) |
+| Tier 2: file edits inside the project skip the classifier | File edits inside the chat's folders skip the check, under the same rules as the TUI's "accept edits" (never `.git`, hidden files, folders on `PATH`). So does a lone `sleep` |
 | Tier 3: shell, web, external tools and paths outside the project go to the classifier | Every other gated call goes to the check, shell commands included |
 | The classifier sees the user's messages and the tool calls, never tool output or the agent's prose | The same, so a web page or file can't talk the check into a yes |
 | Two stages: a fast yes/no that errs towards blocking, then reasoning only for flagged calls | The same: a one-word first pass, then a short reasoned verdict only when the first pass flags the call |

@@ -5,12 +5,13 @@ import { act } from 'react';
 import { createRoot } from 'test-renderer';
 
 import type { GaiaNotification } from '@webui/types/agent';
+import { CHAT_ONLY_ANSWERS, chatOnlyScope, type ChatOnlyKind } from '@webui/utils/permissionPrompts.core';
 
 import { PermissionPrompt } from './PermissionPrompt';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const buttons: Record<string, { onPress: () => void }> = {};
+const buttons: Record<string, { onPress: () => void; variant?: string }> = {};
 
 jest.mock('react-native-reanimated', () => {
     const { View } = jest.requireActual('react-native');
@@ -32,7 +33,7 @@ jest.mock('@/ui', () => {
             buttons[p.label] = p;
             return null;
         },
-        Disclosure: ({ children }: { children?: unknown }) => children ?? null,
+        Disclosure: ({ open, children }: { open: boolean; children?: unknown }) => open ? children : null,
         HScroll: Pass,
         Icon: () => null,
         Notice: ({ message }: { message: string }) => <RNText>{message}</RNText>,
@@ -66,11 +67,13 @@ function prompt(fields: Partial<GaiaNotification>): GaiaNotification {
     };
 }
 
-async function mount(p: GaiaNotification, onAnswer = jest.fn(), onExpired = jest.fn()) {
+async function mount(p: GaiaNotification, repeats = 0) {
+    const onAnswer = jest.fn();
+    const onExpired = jest.fn();
     for (const k of Object.keys(buttons)) delete buttons[k];
     const r = createRoot({ textComponentTypes: ['Text', 'RCTText'] });
     await act(async () => {
-        r.render(<PermissionPrompt prompt={p} onAnswer={onAnswer} onExpired={onExpired} />);
+        r.render(<PermissionPrompt prompt={p} repeats={repeats} onAnswer={onAnswer} onExpired={onExpired} />);
     });
     return { onAnswer, onExpired, shown: () => JSON.stringify(r.container.toJSON()) };
 }
@@ -91,6 +94,80 @@ describe('PermissionPrompt', () => {
         await mount(prompt({ tool: 'allow_path_access', toolArgs: { path: '/x', kind: 'folder' } }));
         expect(Object.keys(buttons).some((label) => label.startsWith('Always allow'))).toBe(false);
         expect(buttons['Allow for this chat']).toBeDefined();
+    });
+
+    it('lists the command’s places and keeps a one-time answer primary even after repeats', async () => {
+        const places = ['/Old Stuff', '/Third Place'];
+        const note = "This command reaches outside this chat's folders: `/Old Stuff`, `/Third Place`. It goes online.";
+        const { shown, onAnswer } = await mount(prompt({
+            tool: 'run_shell_command',
+            alwaysScope: 'these places',
+            toolArgs: { command: 'cp a b', _places: places, _risk_note: note },
+        }), 3);
+        const lasting = 'Allow these places for this chat';
+        expect(Object.keys(buttons)).toEqual(['Allow once', lasting, 'Deny']);
+        expect(buttons['Allow once'].variant).toBe('primary');
+        expect(buttons[lasting].variant).toBe('secondary');
+        expect(shown()).toContain("It reaches these places outside the chat's folders:");
+        for (const place of places) expect(shown()).toContain(place);
+        expect(shown()).not.toContain('This command reaches outside');
+        expect(shown()).toContain('It goes online.');
+        act(() => buttons[lasting].onPress());
+        expect(onAnswer.mock.calls).toEqual([['always']]);
+    });
+
+    it('shows the places even when the command has no lasting answer', async () => {
+        const { shown } = await mount(prompt({
+            tool: 'run_shell_command',
+            alwaysScope: undefined,
+            toolArgs: { command: 'ls a', _places: ['/Private'] },
+        }), 2);
+        expect(shown()).toContain("It reaches these places outside the chat's folders:");
+        expect(shown()).toContain('/Private');
+        expect(Object.keys(buttons)).toEqual(['Allow once', 'Deny']);
+    });
+
+    it('offers no lasting answer when an older relay did not send the places', async () => {
+        await mount(prompt({
+            tool: 'run_shell_command',
+            alwaysScope: 'these places',
+            toolArgs: { command: 'ls a' },
+        }), 2);
+        expect(Object.keys(buttons)).toEqual(['Allow once', 'Deny']);
+    });
+
+    it('keeps the working folder and shows hidden characters in a command’s places', async () => {
+        const path = '/outside\u200B';
+        const { shown } = await mount(prompt({
+            tool: 'run_shell_command',
+            alwaysScope: 'these places',
+            toolArgs: {
+                command: 'ls ../outside',
+                working_directory: '/work',
+                _places: [path],
+                _risk_note: "This command reaches outside this chat's folders: `" + path + "`.",
+            },
+        }));
+        expect(shown()).toContain('/work');
+        expect(shown()).toContain('/outside[U+200B]');
+        expect(shown()).not.toContain('This command reaches outside');
+    });
+
+    // A Record, so a new kind doesn't compile until it has a scope here.
+    const SCOPES: Record<ChatOnlyKind, string> = {
+        new: 'new files in /home/me/Tabs',
+        reading: 'reading files in /home/me/Tabs',
+        places: 'these places',
+    };
+    it.each(Object.entries(SCOPES) as [ChatOnlyKind, string][])('words the lasting answer of kind %s', async (kind, scope) => {
+        expect(chatOnlyScope(scope)?.kind).toBe(kind);
+        await mount(prompt({ alwaysScope: scope, toolArgs: { command: 'ls', _places: ['/other'] } }), 3);
+        const [once, label, deny] = Object.keys(buttons);
+        expect([once, deny]).toEqual(['Allow once', 'Deny']);
+        expect(label.replace(/[\u2066-\u2069]/g, '')).toBe(
+            { new: 'Allow new files in Tabs for this chat', reading: 'Allow reading files in Tabs for this chat', places: 'Allow these places for this chat' }[kind],
+        );
+        expect(buttons[label].variant).toBe(CHAT_ONLY_ANSWERS[kind].suggest ? 'primary' : 'secondary');
     });
 
     it('hides the buttons at the deadline and reports it once', async () => {

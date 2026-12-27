@@ -117,6 +117,12 @@ public:
     /// Under GAIA_ALLOWED_PATHS only the part of it inside the setting is added.
     void addRoot(const std::string& path);
 
+    /// addRoot() for a place the user said yes to, as it was resolved then: false, and nothing opens,
+    /// when it leads somewhere else now.
+    bool openPlace(const std::string& place);
+    /// Whether `place`, already resolved, still leads to itself: no link was put in its way since.
+    static bool leadsToItself(const std::string& place);
+
     /// Replace the refusal's closing advice, for a host with no --allow-dir.
     void setRemedy(std::string remedy);
 
@@ -126,6 +132,9 @@ public:
 
     /// This workspace with the read-only roots added as roots, for judging a read and never a write.
     std::shared_ptr<const Workspace> forReading() const;
+
+    /// This workspace with `places` open too, for the one command the user allowed them for.
+    std::shared_ptr<const Workspace> with(const std::vector<std::string>& places) const;
 
     /// True when `real` (as locate() resolves it) lies only in a read-only root of a forReading()
     /// view: it may be read there, never made or changed.
@@ -220,6 +229,8 @@ public:
         std::function<std::shared_ptr<const Workspace>(const std::string& command)> scopeFor = nullptr);
 
 private:
+    /// A copy with the same folders, as they were resolved: a view never follows a link put there since.
+    std::shared_ptr<Workspace> view() const;
     std::string refusal(const std::string& path) const;
     /// The part of `root` (spelled) inside GAIA_ALLOWED_PATHS: itself, the entries it holds, or nothing.
     std::vector<std::string> withinCeiling(const std::string& root) const;

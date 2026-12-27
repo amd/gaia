@@ -13,6 +13,7 @@ ledger, so a file the agent wrote never reached the chat's Outputs.
 
 from __future__ import annotations
 
+import os
 import threading
 from types import SimpleNamespace
 
@@ -369,7 +370,9 @@ def test_gaiacpp_folder_card_reaches_the_ui_and_its_path_is_kept():
     assert prompt["confirm_id"] == "c-cpp"
     assert prompt["args"] == {"path": "/Users/me/Music", "kind": "folder"}
     assert "always_scope" not in prompt
-    assert kept[-1] == ("c-cpp", None, ["/Users/me/Music"])
+    # Kept with where it leads at the time of the card.
+    leads_to = os.path.realpath("/Users/me/Music")
+    assert kept[-1] == ("c-cpp", None, {"/Users/me/Music": leads_to})
 
 
 def test_prompt_only_keys_never_reach_the_wire_args():

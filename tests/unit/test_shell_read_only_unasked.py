@@ -586,6 +586,31 @@ def test_listed_programs_are_pinned_to_their_path_location(tmp_path, monkeypatch
     assert (text, listed) == ("npm test", False)
 
 
+def test_a_wait_never_runs_a_sleep_from_the_working_folder(
+    tmp_path, monkeypatch, fake_os_name
+):
+    """Auto mode runs ``sleep 5`` with nobody asked, so only PATH may supply it."""
+    work, bin_ = tmp_path / "work", tmp_path / "bin"
+    work.mkdir()
+    bin_.mkdir()
+    (work / "sleep.bat").write_text("")
+    monkeypatch.setenv("PATHEXT", ".EXE;.BAT")
+    monkeypatch.setenv("PATH", str(bin_))
+    fake_os_name(st, "nt")
+    # What shutil.which answers on Windows when GAIA itself runs in that folder.
+    for found in (None, os.path.join(os.curdir, "sleep.bat")):
+        monkeypatch.setattr(st.program_lookup, "resolve", lambda _name, at=found: at)
+        assert st._is_missing_program("sleep", str(work))
+    # With none on PATH, cmd.exe is still told not to search its folder.
+    assert st._pin_listed_programs("sleep 5", str(work)) == ("sleep 5", True)
+    assert st._listed_reads_only([["sleep", "5"]])
+
+    (bin_ / "sleep.exe").write_text("")
+    assert not st._is_missing_program("sleep", str(work))
+    text, listed = st._pin_listed_programs("sleep 5", str(work))
+    assert (text, listed) == (f'"{bin_ / "sleep.exe"}" 5', True)
+
+
 def test_the_cmd_launcher_runs_chcp_and_cmd_by_path(monkeypatch):
     monkeypatch.setenv("SystemRoot", r"C:\Win")
     monkeypatch.delenv("COMSPEC", raising=False)
@@ -607,7 +632,11 @@ def test_a_listed_step_tells_cmd_not_to_search_its_folder(tmp_path, monkeypatch)
         raise Stop
 
     monkeypatch.setattr(st.subprocess, "Popen", fake_popen)
-    for command, expected in (("git log -1", "1"), ("npm test", None)):
+    for command, expected in (
+        ("git log -1", "1"),
+        ("sleep 5", "1"),
+        ("npm test", None),
+    ):
         steps, error = st._parse_line(command, bypass_gates=False)
         assert error is None
         with pytest.raises(Stop):

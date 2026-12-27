@@ -983,7 +983,7 @@ protected:
 TEST_F(ReservedArgsTest, EachReservedNameIsRefusedBeforeTheCard) {
     registerConnectorTool();
     for (const std::string name : {"_risk_note", "_scratch_dir", "_needs_person", "_rerun_question", "_exact_text",
-                                   "_resolved_file_path", "_script", "_site", "_shown", "_grant", "_new_files"}) {
+                                   "_resolved_file_path", "_script", "_site", "_places", "_shown", "_grant", "_new_files"}) {
         json args = {{"text", "hi"}};
         args[name] = "value";
         expectRefused("mcp_notes_send", args, name);
@@ -1041,7 +1041,7 @@ TEST_F(ReservedArgsTest, GaiasOwnNoteStillShowsOnTheCard) {
 TEST_F(ReservedArgsTest, ABuiltInToolRefusesEachReservedNameBeforeTheCard) {
     registerBuiltIn("bash_execute", {makeParam("command", ToolParamType::STRING, true)});
     for (const std::string name : {"_risk_note", "_scratch_dir", "_needs_person", "_rerun_question", "_exact_text",
-                                   "_resolved_file_path", "_script", "_site", "_shown", "_grant", "_new_files"}) {
+                                   "_resolved_file_path", "_script", "_site", "_places", "_shown", "_grant", "_new_files"}) {
         json args = {{"command", "make"}};
         args[name] = "value";
         expectRefused("bash_execute", args, name, "bash_execute");

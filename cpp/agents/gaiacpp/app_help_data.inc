@@ -2788,6 +2788,22 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 A command that reaches outside the chat's folders",
+     "GAIA asks once per command, not once per folder. The question shows the command,\n"
+         "every place it reaches outside the chat's folders, and why it asks:\n"
+         "\n"
+         "- **Allow once** lets this command use those places, this time only. The next\n"
+         "  command that needs them asks again\n"
+         "- **Allow these places for this chat** also opens them for the rest of the chat.\n"
+         "  It isn't offered when one of them is a system folder, a hidden or private one\n"
+         "  such as `.ssh`, or a whole drive or your home folder\n"
+         "- **Deny** refuses all of them, and GAIA doesn't ask about them again in that turn\n"
+         "\n"
+         "If the command would reach a different place by the time you answer, GAIA asks\n"
+         "again with the new list.",
+     "",
+     ""},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Several files in one question",
      "When GAIA saves files in a folder this chat can't use yet, one question covers\n"
          "them. If it writes them in one step, the card lists every file: open a name to\n"
@@ -2863,6 +2879,8 @@ constexpr SectionEntry kSections[] = {
          "  the action, never the tool output or the agent's replies, so text planted in\n"
          "  a file or a web page can't talk it into a yes. When you asked for that exact\n"
          "  action, it usually runs, though a delete may still get a question.\n"
+         "- **No check needed.** Saving in the chat's folders and a command that only\n"
+         "  waits (`sleep 45`), for up to 5 minutes, just run.\n"
          "- **Decks and workbooks.** A starter skill's new file in the chat's folder is\n"
          "  saved like any other file. Changing a deck or workbook GAIA didn't make in\n"
          "  this chat, or that changed since, still asks.\n"
@@ -2873,13 +2891,18 @@ constexpr SectionEntry kSections[] = {
          "  folder's instructions, installing or signing in to a tool's CLI, saving a\n"
          "  skill, sharing with a coding app, erasing memory, anything GAIA's own checks\n"
          "  would otherwise refuse, and an action too long for the check to read whole.\n"
-         "- **When it can't check.** If the model isn't loaded or stops, the check fails or the\n"
-         "  answer can't be read, GAIA asks and says why. A failed check is never a yes.\n"
-         "  After a minute with no answer, GAIA asks you.\n"
-         "  The reason is shown in the app's language, and the model writes its own in\n"
-         "  the language you wrote in.\n"
-         "  A local chat is never checked by a cloud model.\n"
-         "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
+         "  Saving a file in the chat's own folder never asks because the file is long.\n"
+         "- **When it can't check.** GAIA asks you if the model is unavailable, the\n"
+         "  check fails, the answer is unreadable or a minute passes without an answer.\n"
+         "  A failed check is never a yes. Open **Details** or **Technical details**\n"
+         "  on the card to see why.\n"
+         "  GAIA gives reasons in the app's language. The model writes in yours.\n"
+         "  A local chat is never checked by a cloud model.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode \342\200\272 How Auto decides, and what it always asks about",
+     "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
          "  ran without a question.\n"
          "\n"
          "Auto uses the model for each action it checks, so a turn with many commands\n"
@@ -5552,9 +5575,10 @@ constexpr SectionEntry kSections[] = {
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
      "A command GAIA doesn't run unasked \342\200\224 `python script.py`, `git commit`, `npm test`\n"
-         "with no skill loaded for it \342\200\224 gets this prompt rather than an error. `a` covers\n"
-         "that one command family (`git commit`, `python (any script)`) for the session and\n"
-         "nothing wider, until `/clear` starts the conversation over or `/sessions`\n"
+         "with no skill loaded for it \342\200\224 gets this prompt. When the prompt names a command\n"
+         "family, `a` covers only that family (`git commit`, `python (any script)`). When\n"
+         "it names **these places**, `a` grants access to the listed folders instead.\n"
+         "The grant lasts until `/clear` starts the conversation over or `/sessions`\n"
          "reopens another one. If you deny it, the agent is told that this one command is off:\n"
          "it must not run it through another tool or script, and it carries on with the\n"
          "rest of the task by other means and says what it could not do.\n"
@@ -5599,7 +5623,7 @@ constexpr SectionEntry kSections[] = {
      "| Key | What it does |\n"
          "|---|---|\n"
          "| `y` | Run it this once |\n"
-         "| `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \\| tail`), never a different program. A command that runs code it does not show says so \342\200\224 `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)`. Choosing `a` for Python code covers later Python code in this session, including `python -c` and scripts in files. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. |\n"
+         "| `a`, then `Enter` | Run it and grant the scope the prompt names for this session. When the prompt says **these places**, GAIA can read and change files in every listed location. `a` highlights the choice and `Enter` confirms it. `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \\| tail`), never a different program. A command that runs code it does not show says so \342\200\224 `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)`. Choosing `a` for Python code covers later Python code in this session, including `python -c` and scripts in files. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. |\n"
          "| `c`, then `Enter` | When the prompt offers it, allow changes to files in the named folder for this session. Files outside the chat still need permission to open. |\n"
          "| `n` / `Esc` | Don't run it. The agent is told you said no |\n"
          "| `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |",
@@ -5773,7 +5797,15 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The first line is a risk badge \342\200\224 `READ`, `WRITE`, `RUNS CODE` or\n"
          "`DESTRUCTIVE` \342\200\224 and the question. A prompt to let GAIA into a file or folder\n"
-         "outside the chat's folders is headed `ACCESS`. When GAIA saves new files there,\n"
+         "outside the chat's folders is headed `ACCESS`. When a shell command needs\n"
+         "approval, its `RUNS CODE` card lists the places it reaches outside those\n"
+         "folders. **y** allows them for this command only. If the card offers\n"
+         "**these places**, **a** then **Enter** lets GAIA read and change files\n"
+         "in all the listed places for this session. It can still ask before running\n"
+         "another command. A system folder, a private folder or a whole drive rules\n"
+         "out that lasting answer.\n"
+         "\n"
+         "When GAIA saves new files outside the chat's folders,\n"
          "one `WRITE` prompt lists the files from that step. **a** then **Enter** covers\n"
          "new files directly in that folder for this session. When a daemon prompt also\n"
          "offers **c**, choose **c** then **Enter** to allow changes in that folder.\n"
@@ -5788,8 +5820,8 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 When GAIA asks permission",
-     "**y** runs it once, **a** then **Enter** runs it and stops asking about that\n"
-         "kind of call for the session, **n** or **esc** denies. Typing a message while the\n"
+     "**y** runs it once. When offered, **a** then **Enter** grants exactly what\n"
+         "the card names for this session. **n** or **esc** denies. Typing a message while the\n"
          "prompt is up never answers it \342\200\224 see\n"
          "When the agent asks first. Denying is a normal outcome, not an\n"
          "error \342\200\224 the agent is told you said no to that one action, doesn't do the same\n"

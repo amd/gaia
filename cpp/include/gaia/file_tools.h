@@ -57,7 +57,7 @@ GAIA_API std::string programExtensions();
 
 /// cmd.exe runs a git.bat in the current folder before the real git: true when `target`'s
 /// extension is one of `pathext` (";"-separated) and a program of its name is in a folder
-/// on `pathList` (the PATH format of this platform).
+/// on `pathList` (the PATH format of this platform). `sleep` counts on every PC.
 GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::string& pathList,
                               const std::string& pathext);
 

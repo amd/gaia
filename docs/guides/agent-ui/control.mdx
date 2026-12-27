@@ -541,6 +541,23 @@ Trusting a project folder asks once per folder: GAIA saves the answer, and
 
 </Accordion>
 
+<Accordion title="A command that reaches outside the chat's folders">
+
+GAIA asks once per command, not once per folder. The question shows the command,
+every place it reaches outside the chat's folders, and why it asks:
+
+- **Allow once** lets this command use those places, this time only. The next
+  command that needs them asks again
+- **Allow these places for this chat** also opens them for the rest of the chat.
+  It isn't offered when one of them is a system folder, a hidden or private one
+  such as `.ssh`, or a whole drive or your home folder
+- **Deny** refuses all of them, and GAIA doesn't ask about them again in that turn
+
+If the command would reach a different place by the time you answer, GAIA asks
+again with the new list.
+
+</Accordion>
+
 <Accordion title="Several files in one question">
 
 When GAIA saves files in a folder this chat can't use yet, one question covers
@@ -614,6 +631,8 @@ question then says why it stopped.
   the action, never the tool output or the agent's replies, so text planted in
   a file or a web page can't talk it into a yes. When you asked for that exact
   action, it usually runs, though a delete may still get a question.
+- **No check needed.** Saving in the chat's folders and a command that only
+  waits (`sleep 45`), for up to 5 minutes, just run.
 - **Decks and workbooks.** A starter skill's new file in the chat's folder is
   saved like any other file. Changing a deck or workbook GAIA didn't make in
   this chat, or that changed since, still asks.
@@ -624,11 +643,12 @@ question then says why it stopped.
   folder's instructions, installing or signing in to a tool's CLI, saving a
   skill, sharing with a coding app, erasing memory, anything GAIA's own checks
   would otherwise refuse, and an action too long for the check to read whole.
-- **When it can't check.** If the model isn't loaded or stops, the check fails or the
-  answer can't be read, GAIA asks and says why. A failed check is never a yes.
-  After a minute with no answer, GAIA asks you.
-  The reason is shown in the app's language, and the model writes its own in
-  the language you wrote in.
+  Saving a file in the chat's own folder never asks because the file is long.
+- **When it can't check.** GAIA asks you if the model is unavailable, the
+  check fails, the answer is unreadable or a minute passes without an answer.
+  A failed check is never a yes. Open **Details** or **Technical details**
+  on the card to see why.
+  GAIA gives reasons in the app's language. The model writes in yours.
   A local chat is never checked by a cloud model.
 - **What it ran.** The activity shows one **Auto** chip listing the actions that
   ran without a question.

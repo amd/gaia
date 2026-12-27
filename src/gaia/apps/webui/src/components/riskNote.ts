@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { ref, type MessageKey, type Param } from '../i18n/registry';
-import type { Translate } from '../i18n/useT';
+import type { Translate } from '../i18n/translator';
 
 /** Fast and light's note on a shell command it can't check (cpp `shellApprovalNote`). */
 const UNCHECKED = /^GAIA can't check where this command reads or writes: (.+)\. It can reach files outside the folders this chat may use(, and GAIA can't tell whether it goes online)?\.$/s;
@@ -12,6 +12,12 @@ const FORWARDED = /^This sends (\S+) to (\S+), another site\.$/;
 
 export function isForwardedNote(note: string): boolean {
     return FORWARDED.test(note.trim());
+}
+
+/** The note less its sentence on the *places* a command reaches (cpp `outsidePlacesNote`): the card lists them itself. */
+export function withoutPlaces(note: string, places: string[]): string {
+    const sentence = `This command reaches outside this chat's folders: ${places.map((p) => `\`${p}\``).join(', ')}.`;
+    return places.length && note.startsWith(sentence) ? note.slice(sentence.length).trim() : note;
 }
 
 /** Its most common reasons; a program name is the only part that varies. */
