@@ -4005,7 +4005,7 @@ TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
 // What every first turn sends before the user's words: the system prompt and the tool list. It is
 // read in full on every new chat, model switch and cache miss, so its size is time to first
 // token on every device. Raising a budget needs a reason in the PR; a cut lowers it to the new size.
-TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
+TEST(GaiaAgentTest, ANewChatSendsNoMoreThanTheLastRelease) {
     Workdir w;
     Workdir home;
     const std::string prevHome = getEnvVar("GAIA_HOME");
@@ -4017,40 +4017,74 @@ TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
             else testsupport::setEnv("GAIA_HOME", prev);
         }
     } restore{prevHome};
-
-    // An app chat lists the skills GAIA ships, so they count too.
     const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
     ASSERT_TRUE(fs::is_directory(hub)) << hub.u8string();
     fs::copy(hub, home.path / "skills", fs::copy_options::recursive);
 
-    // Characters, about four to a token: what v0.28.2 sent. A new chat must not start slower than the last release.
-    const std::map<std::string, size_t> budget = {{"full", 46700}, {"compact", 37600}};
-    for (const auto& [tier, limit] : budget) {
+    // What v0.28.2 sent, in characters, about four to a token. All of it is read before the first word.
+    struct Sent {
+        size_t instructions, skills, tools;
+        size_t total() const { return instructions + skills + tools; }
+    };
+    struct Case {
+        std::string model;
+        bool inApp;
+        Sent before;
+    };
+    const std::vector<Case> cases = {
+        {"Gemma-4-E4B-it-GGUF", true, {13682, 7819, 17441}},
+        {"Gemma-4-E4B-it-GGUF", false, {14047, 7081, 16579}},
+        {"Qwen4-35B-A3B-GGUF", true, {15019, 7931, 25029}},
+        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}},
+    };
+    for (const auto& c : cases) {
+        const std::string name = c.model + (c.inApp ? " in the app" : " with -p");
         bench::MockLlmServer mock;
         mock.pushResponse(answer("Hi."));
         AgentConfig cfg = cfgFor(mock);
-        cfg.featureTier = tier;
+        cfg.modelId = c.model;
+        cfg.headless = !c.inApp;
         GaiaAgent::Options o = optionsFor(w);
         o.skills = true;
         o.webTools = true;
+        o.stepList = o.desktop = c.inApp;
+        if (c.inApp) {
+            o.transcribeModel = "Whisper-Large-v3-Turbo";
+            o.localTranscription = true;
+        }
+        o.unattended = o.operatorApproved = o.fullAccess = !c.inApp;
         {
             CwdGuard cwd(w.path);
             GaiaAgent agent(cfg, o);
             agent.processQuery("Hello");
         }
-        ASSERT_EQ(mock.receivedBodies().size(), 1u) << tier;
+        ASSERT_EQ(mock.receivedBodies().size(), 1u) << name;
         const json body = json::parse(mock.receivedBodies()[0]);
-        const std::string system = body["messages"][0]["content"];
+        std::string system = body["messages"][0]["content"];
         // The environment block names this test's folders, so it is left out of the count.
         const size_t env = system.find("## Environment");
-        ASSERT_NE(env, std::string::npos) << tier;
-        const size_t tools = body.contains("tools") ? body["tools"].dump().size() : 0;
-        const size_t sent = env + tools;
-        std::cout << "[prompt budget] " << tier << ": system " << env << " + tools " << tools << " = " << sent
-                  << " chars (budget " << limit << ")\n";
-        EXPECT_LE(sent, limit) << "The " << tier << " prompt grew to " << sent << " characters, past its budget of "
-                               << limit << ", so every new chat would start slower than in the last release. "
-                               << "Shorten or hold back text elsewhere.";
+        ASSERT_NE(env, std::string::npos) << name;
+        system.resize(env);
+        const size_t skills = system.find("==== SKILLS ====");
+        ASSERT_NE(skills, std::string::npos) << name;
+        const size_t listed = (std::min)(system.find("==== AVAILABLE TOOLS ===="), system.size());
+        const Sent now{skills, listed - skills, system.size() - listed + body["tools"].dump().size()};
+        const auto part = [](const char* what, size_t is, size_t was) {
+            return std::string(what) + " " + std::to_string(is) + " (v0.28.2: " + std::to_string(was) + ")";
+        };
+        const std::string parts = part("instructions", now.instructions, c.before.instructions) + ", " +
+                                  part("skill list", now.skills, c.before.skills) + ", " +
+                                  part("tools", now.tools, c.before.tools) + ", " +
+                                  part("total", now.total(), c.before.total());
+        std::cout << "[first request] " << name << ": " << parts << "\n";
+        std::string sizes;
+        for (const auto& tool : body["tools"]) {
+            sizes += " " + tool["function"]["name"].get<std::string>() + " " + std::to_string(tool.dump().size());
+        }
+        // One percent of slack for small wording fixes.
+        EXPECT_LE(now.total() * 100, c.before.total() * 101)
+            << "A new chat on " << name << " sends more than v0.28.2 did, so its first word comes later: " << parts
+            << ". Shorten or hold back text elsewhere. Tools sent:" << sizes;
     }
 }
 
