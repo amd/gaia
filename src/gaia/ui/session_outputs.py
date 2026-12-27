@@ -134,13 +134,19 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
 
     for answer in db.get_turn_summaries(session_id):
         mid, at, summary = answer["id"], answer["created_at"], answer["summary"]
-        for f in summary.get("files") or []:
-            add_file(f["path"], mid, at)
+        # Keep the media row and its undo state even when the file list
+        # also includes the same write or its cached original.
         for out in summary.get("outputs") or []:
+            undone = False
             if out["kind"] in ("image", "audio") and out.get("path"):
-                changes.pop((mid, _key(out["path"])), None)
+                key = (mid, _key(out["path"]))
+                recorded = changes.pop(key, None)
+                undone = bool(recorded and recorded["undone"])
+                seen_writes.add(key)
                 if out.get("copy_of"):
-                    changes.pop((mid, _key(out["copy_of"])), None)
+                    original = (mid, _key(out["copy_of"]))
+                    seen_writes.add(original)
+                    changes.pop(original, None)
             items.append(
                 _item(
                     out["kind"],
@@ -150,8 +156,11 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
                     message_id=mid,
                     created_at=at,
                     ref=out.get("ref"),
+                    undone=undone,
                 )
             )
+        for f in summary.get("files") or []:
+            add_file(f["path"], mid, at)
     # Files a turn changed that its summary doesn't list: deletions, and work
     # whose summary was not recorded.
     for (mid, _), recorded in list(changes.items()):

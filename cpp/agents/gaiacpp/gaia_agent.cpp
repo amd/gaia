@@ -10830,14 +10830,19 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     return false;
 }
 
-std::set<std::string> GaiaAgent::untrackedFileTools() const {
-    std::set<std::string> names;
-    // These tools record their actual changes or note untracked work themselves.
+bool GaiaAgent::recordsOwnFileChanges(const std::string& tool) {
     static const std::set<std::string> tracked = {
         "file_write", "file_edit", "bash_execute", "download_file", "install_cli",
-        "take_screenshot", "generate_image", "wait_for_condition"};
+        "take_screenshot", "generate_image", "edit_image", "upscale_image", "generate_3d_model",
+        "generate_music", "generate_sound_effect", "text_to_speech", "dictate_document",
+        "transcribe_media", "refine_transcript", "analyze_transcript", "export_transcript", "wait_for_condition"};
+    return tracked.count(tool) != 0;
+}
+
+std::set<std::string> GaiaAgent::untrackedFileTools() const {
+    std::set<std::string> names;
     for (const auto& c : turnToolCalls()) {
-        if (!c.executed || tracked.count(c.name)) continue;
+        if (!c.executed || recordsOwnFileChanges(c.name)) continue;
         const auto* info = tools().findTool(c.name);
         if (info && info->mcpServer) continue;
         if (mayChangeFiles({{c.name, c.args, c.output, c.succeeded}})) names.insert(c.name);

@@ -11694,6 +11694,16 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
 }
 
+TEST(ToolAccess, PublishedMediaAndTranscriptsRecordTheirOwnFileChanges) {
+    for (const char* name : {"edit_image", "upscale_image", "generate_3d_model", "generate_music",
+                             "generate_sound_effect", "text_to_speech", "dictate_document", "transcribe_media",
+                             "refine_transcript", "analyze_transcript", "export_transcript"}) {
+        ASSERT_TRUE(toolAccess(name)) << name;
+        EXPECT_TRUE(GaiaAgent::recordsOwnFileChanges(name)) << name;
+    }
+    EXPECT_FALSE(GaiaAgent::recordsOwnFileChanges("custom_writer"));
+}
+
 TEST(ToolAccess, OnlyTheseChangesMayBeAnsweredWithoutAPerson) {
     // A mode or a saved "always" may answer these. Every other gated change waits for a person:
     // name a tool here only when that is meant.

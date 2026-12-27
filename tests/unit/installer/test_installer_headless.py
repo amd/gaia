@@ -48,6 +48,15 @@ resolve = _load("resolve_release")
 journey = _load("journey")
 fake = _load("fake_model_server")
 propose = _load("propose_thresholds")
+refresh = _load("refresh_release_fixture")
+
+# Read from the file, so refreshing it needs no edit here. Newest version first.
+FIXTURE_TAGS = [
+    r["tag_name"] for r in json.loads(FIXTURE.read_text(encoding="utf-8"))["releases"]
+]
+FIXTURE_PREVIOUS = next(tag for tag in FIXTURE_TAGS[1:] if "-rc" not in tag)
+# Only candidates attach these; a final takes the published agent from the hub.
+SIDECARS = {"sidecar-linux-x64", "sidecar-darwin-arm64", "sidecar-darwin-x64"}
 
 
 def _journey(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -697,31 +706,29 @@ class TestResolveReleaseFixture:
 
     def test_list_releases_comes_from_the_fixture(self):
         releases = resolve.list_releases()
-        assert [release["tag_name"] for release in releases] == [
-            "v0.26.1-rc2",
-            "v0.26.0",
-        ]
+        assert [release["tag_name"] for release in releases] == FIXTURE_TAGS
 
     def test_pick_default_and_previous_stable_use_the_fixture(self):
         releases = resolve.list_releases()
         tag = resolve.pick_default(releases)
-        assert tag == "v0.26.1-rc2"
-        assert resolve.previous_stable(releases, tag)["tag_name"] == "v0.26.0"
+        assert tag == FIXTURE_TAGS[0]
+        assert resolve.previous_stable(releases, tag)["tag_name"] == FIXTURE_PREVIOUS
 
     def test_release_assets_come_from_the_fixture(self):
-        assets = resolve.release_assets("v0.26.1-rc2")
+        tag = FIXTURE_TAGS[0]
+        assets = resolve.release_assets(tag)
         assert assets is not None
-        assert "gaia-0.26.1-rc.2-win-x64-setup.exe" in assets
+        assert f"gaia-{resolve.asset_version(tag)}-win-x64-setup.exe" in assets
         assert resolve.release_assets("v9.9.9") is None
 
     def test_main_writes_the_fixture_release_without_network(self, tmp_path):
         out = tmp_path / "release.json"
         assert resolve.main(["--out", str(out)]) == 0
         info = json.loads(out.read_text(encoding="utf-8"))
-        assert info["tag"] == "v0.26.1-rc2"
-        assert info["prev_tag"] == "v0.26.0"
-        assert info["requires_native"] is False
-        assert info["missing"] == {}
+        assert info["tag"] == FIXTURE_TAGS[0]
+        assert info["prev_tag"] == FIXTURE_PREVIOUS
+        assert info["requires_native"] is True
+        assert set(info["missing"]) == (set() if info["prerelease"] else SIDECARS)
         assert info["urls"]
         for name, url in info["urls"].items():
             assert url == (
@@ -777,6 +784,119 @@ class TestResolveReleaseFixture:
         monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(bad))
         with pytest.raises(SystemExit, match="without a string tag_name"):
             resolve.list_releases()
+
+
+# ── refreshing the release fixture ────────────────────────────────────────────
+
+
+class TestRefreshReleaseFixture:
+    def _release(self, tag, complete=True):
+        names = resolve.expected_assets(tag)
+        have = [names[i] for i in [*resolve.required(tag), "wheel"]]
+        return {
+            "tag_name": tag,
+            "draft": False,
+            "prerelease": "-rc" in tag,
+            "published_at": "2026-12-01T00:00:00Z",
+            "html_url": f"https://github.com/amd/gaia/releases/tag/{tag}",
+            "body": "notes",
+            "assets": [
+                {
+                    "name": name,
+                    "browser_download_url": f"https://example.invalid/{tag}/{name}",
+                    "size": 1,
+                    "download_count": 2,
+                    "uploader": {"login": "someone"},
+                }
+                for name in (have if complete else have[1:])
+            ],
+        }
+
+    def _tags(self, *releases):
+        return [r["tag_name"] for r in refresh.select(list(releases))]
+
+    def test_an_open_candidate_and_the_final_before_it(self):
+        assert self._tags(
+            self._release("v0.28.0"),
+            self._release("v0.28.2-rc9"),
+            self._release("v0.28.1"),
+            self._release("v0.28.2-rc10"),
+        ) == ["v0.28.2-rc10", "v0.28.1"]
+
+    def test_right_after_a_final_the_upgrade_rows_keep_an_older_one(self):
+        tags = self._tags(
+            self._release("v0.28.2"),
+            self._release("v0.28.2-rc10"),
+            self._release("v0.28.1"),
+            self._release("v0.28.0"),
+        )
+        assert tags == ["v0.28.2", "v0.28.2-rc10", "v0.28.1"]
+
+    def test_a_release_still_attaching_is_skipped(self):
+        assert self._tags(
+            self._release("v0.28.2-rc11", complete=False),
+            self._release("v0.28.2-rc10"),
+            self._release("v0.28.1"),
+        ) == ["v0.28.2-rc10", "v0.28.1"]
+
+    def test_main_writes_what_the_resolver_reads_back(self, monkeypatch, tmp_path):
+        live = [self._release("v0.28.2-rc10"), self._release("v0.28.1")]
+        monkeypatch.setattr(
+            refresh.resolve,
+            "_get",
+            lambda url: (
+                live
+                if "/releases" in url
+                else {"stargazers_count": 5, "forks_count": 6, "id": 7}
+            ),
+        )
+        out = tmp_path / "releases.json"
+        # A set fixture must not become its own source.
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(FIXTURE))
+        assert refresh.main(["--out", str(out)]) == 0
+        assert b"\r" not in out.read_bytes()
+        data = json.loads(out.read_text(encoding="utf-8"))
+        assert data["repo"] == {"stargazers_count": 5, "forks_count": 6}
+        assert "body" not in data["releases"][0]
+        assert "uploader" not in data["releases"][0]["assets"][0]
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(out))
+        assert resolve.pick_default(resolve.list_releases()) == "v0.28.2-rc10"
+
+    def test_right_after_a_final_only_the_sidecars_are_missing(
+        self, monkeypatch, tmp_path
+    ):
+        releases = [
+            self._release("v0.28.3"),
+            self._release("v0.28.3-rc3"),
+            self._release("v0.28.2"),
+        ]
+        fixture = tmp_path / "releases.json"
+        repo = {"stargazers_count": 5, "forks_count": 6}
+        fixture.write_text(json.dumps(refresh.build(repo, releases)), encoding="utf-8")
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(fixture))
+        out = tmp_path / "release.json"
+        assert resolve.main(["--out", str(out)]) == 0
+        info = json.loads(out.read_text(encoding="utf-8"))
+        assert (info["tag"], info["prev_tag"]) == ("v0.28.3", "v0.28.2")
+        assert set(info["missing"]) == SIDECARS
+
+    def test_a_failed_read_leaves_the_fixture_alone(self, monkeypatch, tmp_path):
+        out = tmp_path / "releases.json"
+        out.write_text("old", encoding="utf-8")
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", "")
+
+        def fail(url):
+            raise RuntimeError("rate limited")
+
+        monkeypatch.setattr(refresh.resolve, "_get", fail)
+        with pytest.raises(RuntimeError, match="rate limited"):
+            refresh.main(["--out", str(out)])
+        assert out.read_text(encoding="utf-8") == "old"
+
+    def test_the_checked_in_fixture_has_the_shape_the_script_writes(self):
+        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        assert data["about"] == refresh.ABOUT
+        assert refresh.build(data["repo"], data["releases"]) == data
 
 
 # ── phase records and the gate ───────────────────────────────────────────────
@@ -1429,6 +1549,12 @@ class TestWorkflow:
         fixture = step["env"]["GAIA_GITHUB_FIXTURE"]
         assert "github.event_name == 'pull_request'" in fixture
         assert "tests/fixtures/github/releases.json" in fixture
+
+    def test_known_failure_schedule_is_not_checked_on_pull_requests(self):
+        wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        steps = wf["jobs"]["summary"]["steps"]
+        step = next(s for s in steps if "check-known" in s.get("run", ""))
+        assert step["if"] == "always() && github.event_name != 'pull_request'"
 
 
 class TestScriptsRefuseOutsideCi:
