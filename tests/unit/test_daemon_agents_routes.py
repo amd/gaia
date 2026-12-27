@@ -243,6 +243,28 @@ def test_atomic_write_json_concurrent_threads_do_not_collide(daemon_home, tmp_pa
     assert not list(tmp_path.glob(".state.json.*.tmp"))
 
 
+def test_atomic_write_json_fails_at_once_on_permission_error_creating_temp(
+    daemon_home, tmp_path, monkeypatch
+):
+    from gaia.daemon import paths
+
+    target = tmp_path / "denied.json"
+    calls = 0
+
+    def _open(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(paths.os, "open", _open)
+
+    with pytest.raises(PermissionError, match="access denied"):
+        paths.atomic_write_json(target, {"ok": True})
+
+    assert calls == 1
+    assert not list(tmp_path.glob(".denied.json.*.tmp"))
+
+
 def test_new_registry_error_classes_are_sidecar_errors():
     from gaia.daemon.sidecars.errors import (
         CapacityError,
