@@ -162,7 +162,10 @@ def run_add(
         item = _build(name, prompt, say, every, at, check, alert, quiet, now)
         if days:
             if not item.repeats:
-                raise store.AutomationError("--days is for a repeating automation.")
+                raise store.AutomationError(
+                    "--days needs a repeat: add --every 1d to run on those days, or leave "
+                    "out --days for a one-time reminder."
+                )
             item.days = parse_days(days)
             item.next_at = on_allowed_day(
                 item.next_at, item.every_seconds, item.days, item.clock

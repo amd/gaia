@@ -1528,7 +1528,8 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
             throw std::invalid_argument("A reminder needs its message: put what the user will read in 'say'.");
         }
         if (!days.empty()) {
-            throw std::invalid_argument("'days' is for a repeating automation.");
+            throw std::invalid_argument("'days' needs a repeat: add every='1d' to run on those days, or leave out "
+                                        "'days' for a one-time reminder.");
         }
         item.kind = kKindReminder;
         item.prompt = prompt;

@@ -512,6 +512,8 @@ TEST(AutomationStoreTest, AReminderIsSavedAsAskedOrRefusedWithTheOneThingToChang
     EXPECT_EQ(cards, 0) << "nobody is asked about a call that can't be right";
     const json silent = create(json::object());
     EXPECT_NE(silent.value("error", "").find("put what the user will read in 'say'"), std::string::npos) << silent;
+    const json oneOff = create({{"prompt", "Stretch"}, {"days", "mon-fri"}});
+    EXPECT_NE(oneOff.value("error", "").find("add every='1d'"), std::string::npos) << oneOff;
     EXPECT_TRUE(store.list().empty());
 
     const json saved = create({{"say", "Water the garden"}});
