@@ -415,10 +415,7 @@ gaia eval agent --output-format markdown
 | Run specific scenario | `--scenario` | all |
 | Run specific category | `--category` | all |
 
-**Typical costs:**
-- Single scenario: $0.02 -- $0.10
-- Full benchmark (all scenarios): $1.00 -- $5.00 (scenarios whose corpus files aren't on disk are skipped)
-- Architecture audit: $0.00 (no LLM calls)
+**Typical costs:** see [Typical Costs](/guides/eval-ci#typical-costs) in the CI/CD Integration guide for the per-scenario and full-benchmark figures, including the scenario count and model behind each one. The architecture audit costs $0.00 (no LLM calls).
 
 <Tip>
   Start with `--audit-only` (free) to understand expected failures, then run individual categories to control costs during development.
