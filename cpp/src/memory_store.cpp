@@ -160,6 +160,9 @@ constexpr AddedColumn kAddedColumns[] = {
 };
 
 constexpr size_t kMaxFact = 2000;  // MAX_CONTENT_LENGTH
+constexpr const char* kDuplicate =
+    "SELECT id FROM knowledge WHERE content = ? AND category = ? AND context = 'global' "
+    "AND superseded_by IS NULL";
 constexpr size_t kMaxTurn = 4000;  // MAX_TURN_LENGTH
 constexpr const char* kCredentialWithheld =
     "[redacted: this memory looks like a credential. Use /memory to review or remove it.]";
@@ -621,6 +624,13 @@ std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId,
                                          const std::string& now);
 }  // namespace
 
+bool MemoryStore::repeatsPrivateFact(const std::string& content, const std::string& category) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto dup = db_->prepare(std::string(kDuplicate) + " AND sensitive");
+    dup.bindAll(firstChars(content, kMaxFact), chatCategoryNote(category).empty() ? category : "fact");
+    return dup.step();
+}
+
 std::string MemoryStore::remember(const std::string& rawContent, const std::string& category,
                                   const std::string& domain, const std::string& entity,
                                   bool sensitive, const std::string& rawDueAt, bool correction,
@@ -651,9 +661,7 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
     std::string existing;
     {
         // The same statement twice is one memory, refreshed.
-        auto dup = db_->prepare(
-            "SELECT id FROM knowledge WHERE content = ? AND category = ? AND context = 'global' "
-            "AND superseded_by IS NULL");
+        auto dup = db_->prepare(kDuplicate);
         dup.bindAll(content, category);
         if (dup.step()) existing = dup.columnText(0);
     }

@@ -86,6 +86,9 @@ public:
                          bool sensitive = false, const std::string& dueAt = "", bool correction = false,
                          std::vector<MemoryEntry>* replaced = nullptr);
 
+    /// Whether the chat's remember call would refresh a private entry. Does not count as a recall.
+    bool repeatsPrivateFact(const std::string& content, const std::string& category);
+
     /// Keyword search when `query` is set, else the newest entries; filters optional.
     /// When `countAsUse` is true, each returned row bumps use_count, confidence (+0.02,
     /// max 1.0) and last_used, matching Python's MemoryStore.recall(count_as_use=True).

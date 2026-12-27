@@ -378,6 +378,36 @@ void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
     rebuildSystemPrompt();
 }
 
+std::optional<json> GaiaAgent::privateRememberCall(const json& event) const {
+    if (event.value("type", "") != "tool_call") return std::nullopt;
+    const auto tool = detail::lowerAscii(event.value("tool", ""));
+    const auto& args = event.at("args");
+    const bool wrapped = tool == "call_tool";
+    if (wrapped) {
+        if (!args.contains("name") || !args["name"].is_string() ||
+            detail::lowerAscii(args["name"].get<std::string>()) != "remember") return std::nullopt;
+    } else if (tool != "remember") return std::nullopt;
+
+    // A repeat keeps the stored privacy. Check before the row goes out, without changing
+    // what runs. The registry also understands wrapped arguments sent as JSON text.
+    if (memory_ && !memoryOff()) {
+        try {
+            const auto save = tools().callIdentity(
+                "remember", wrapped ? tools().callIdentity("call_tool", args).at("arguments") : args);
+            if (!save.value("sensitive", false) &&
+                !memory_->repeatsPrivateFact(save.value("fact", ""), save.value("category", "fact"))) {
+                return std::nullopt;
+            }
+        } catch (const std::exception&) {
+            std::cerr << "gaiacpp: hiding the save details because memory privacy could not be checked.\n";
+        }
+    }
+    json masked = event;
+    const json hidden = {{"fact", "[private]"}, {"sensitive", true}};
+    masked["args"] = wrapped ? json{{"name", args["name"]}, {"arguments", hidden}} : hidden;
+    return masked;
+}
+
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);

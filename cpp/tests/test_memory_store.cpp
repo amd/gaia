@@ -157,6 +157,17 @@ TEST(MemoryStoreTest, RememberingAFactAgainAsSensitiveMakesItSensitive) {
     EXPECT_EQ(m.recall("cycling", "", 10, true).size(), 1u) << "a domain not given is kept";
 }
 
+TEST(MemoryStoreTest, PrivateRepeatMatchesTheStoredCategoryAndLength) {
+    MemoryStore m(":memory:");
+    const std::string fact = "My favourite colour is " + std::string(2000, 'a');
+    const auto id = m.remember(fact, "fact", "", "", true);
+    EXPECT_TRUE(m.repeatsPrivateFact(fact + " extra", "todo"));
+    EXPECT_TRUE(m.repeatsPrivateFact(fact, "profile"));
+    EXPECT_FALSE(m.repeatsPrivateFact(fact, "preference"));
+    EXPECT_TRUE(m.forget(id));
+    EXPECT_FALSE(m.repeatsPrivateFact(fact, "fact"));
+}
+
 // A memory marked sensitive reaches the model only when the user's own message this turn asks
 // for it; nothing the model passes can list it.
 TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) {
