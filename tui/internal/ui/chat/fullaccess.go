@@ -12,8 +12,8 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/theme"
 )
 
-// Full-access mode: the agent runs every confirmation-gated tool — shell
-// commands, file writes — without asking.
+// Full access lets the agent run commands and change files without the
+// usual prompts. Some actions still require a person.
 //
 // Three rules shape the whole implementation:
 //
@@ -31,8 +31,7 @@ import (
 //     is acting without them.
 
 const (
-	fullAccessBannerText = "FULL ACCESS — the agent runs every tool " +
-		"without asking, shell guardrails off. /full-access off to stop."
+	fullAccessBannerText = "FULL ACCESS — commands can run and files can be deleted without asking. /full-access off to stop."
 	// Shown when the terminal is too narrow for the sentence. Still says the
 	// two things that matter: what is on, and that it is dangerous.
 	fullAccessBannerShort = "FULL ACCESS ON"
@@ -72,13 +71,10 @@ func (m ChatModel) armFullAccess() (tea.Model, tea.Cmd) {
 	m.messages = append(m.messages, Message{
 		Role: RoleStatus,
 		Content: "[!] Full access would let " + m.agentName +
-			" run every tool with no prompt — shell commands, file writes, " +
-			"anything it decides to do — for the rest of this session.\n" +
-			"    It also takes the shell guardrails off: it can run any " +
-			"program, delete files, redirect output and reach any folder, " +
-			"and nothing is refused. That is arbitrary code execution with " +
-			"your account. git is unrestricted, including push and history " +
-			"rewrites.\n" +
+			" run commands and change or delete files without the usual prompts for this session.\n" +
+			"    Commands run with your account's permissions. They can push commits or rewrite Git history.\n" +
+			"    The local GAIA agent still asks about folders outside this chat, commands it cannot check " +
+			"and actions that need your approval, such as installing a skill.\n" +
 			"    Type /full-access confirm to turn it on, or /full-access off at any " +
 			"time to turn it back off. Once it has been on, Shift+Tab switches " +
 			"straight to it.\n" +
@@ -122,7 +118,7 @@ func (m ChatModel) setFullAccess(enabled bool) (tea.Model, tea.Cmd) {
 		m.messages = append(m.messages, Message{
 			Role: RoleStatus,
 			Content: "[!] FULL ACCESS IS ON. " + m.agentName +
-				" will run tools without asking until you type /full-access off.",
+				" can run commands and delete files without asking. Type /full-access off to stop.",
 		})
 	} else {
 		m.messages = append(m.messages, Message{
@@ -170,6 +166,7 @@ func (m ChatModel) applyLaunchFullAccess() ChatModel {
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: "Could not read the saved full-access setting: " + savedConfig.Err.Error(),
+			Startup: true,
 		})
 	} else if savedConfig.Enabled {
 		reason = "Full access is ON for every session (full_access in your GAIA config)"
@@ -177,7 +174,8 @@ func (m ChatModel) applyLaunchFullAccess() ChatModel {
 	}
 	m.messages = append(m.messages, Message{
 		Role:    RoleStatus,
-		Content: "[!] " + reason + ": " + m.agentName + " runs tools without asking.\n    " + undo,
+		Content: "[!] " + reason + ": " + m.agentName + " can run commands and delete files without asking.\n    " + undo,
+		Startup: true,
 	})
 	return m
 }
@@ -213,6 +211,6 @@ func (m ChatModel) setFullAccessDefault(enabled bool) (tea.Model, tea.Cmd) {
 // WithNotice appends one status line before the first frame, for a launch that
 // has something to say about how it was started.
 func (m ChatModel) WithNotice(text string) ChatModel {
-	m.messages = append(m.messages, Message{Role: RoleStatus, Content: text})
+	m.messages = append(m.messages, Message{Role: RoleStatus, Content: text, Startup: true})
 	return m
 }

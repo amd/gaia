@@ -25,12 +25,18 @@ func readInputs(ctx context.Context, msgs chan<- Msg, input io.Reader) error {
 func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) error {
 	var ps coninput.ButtonState                 // keep track of previous mouse state
 	var ws coninput.WindowBufferSizeEventRecord // keep track of the last window size event
+	var vt ConsoleVT
+	var units []uint16
 	for {
 		events, err := peekAndReadConsInput(con)
 		if err != nil {
 			return err
 		}
 		var msgs []Msg // GAIA patch: gathered for the whole read, so a paste can be joined
+		flushVT := func(more bool) {
+			msgs = append(msgs, vt.Decode(units, more)...)
+			units = units[:0]
+		}
 		for _, event := range events {
 			switch e := event.Unwrap().(type) {
 			case coninput.KeyEventRecord:
@@ -38,6 +44,16 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 					continue
 				}
 
+				// GAIA patch: ConPTY sends VT input as UTF-16 records without a virtual key.
+				if e.VirtualKeyCode != 0 {
+					flushVT(false)
+				}
+				if e.VirtualKeyCode == 0 || vt.pasting() {
+					for i := 0; i < int(e.RepeatCount); i++ {
+						units = append(units, uint16(e.Char))
+					}
+					continue
+				}
 				for i := 0; i < int(e.RepeatCount); i++ {
 					eventKeyType := keyType(e)
 					var runes []rune
@@ -57,6 +73,7 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 				}
 			case coninput.WindowBufferSizeEventRecord:
 				if e != ws {
+					flushVT(false)
 					ws = e
 					msgs = append(msgs, WindowSizeMsg{
 						Width:  int(e.Size.X),
@@ -64,6 +81,7 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 					})
 				}
 			case coninput.MouseEventRecord:
+				flushVT(false)
 				event := mouseEvent(ps, e)
 				if event.Type != MouseUnknown {
 					msgs = append(msgs, event)
@@ -75,6 +93,17 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 				continue
 			}
 		}
+
+		// A read can cut an escape sequence after ESC. A lone Esc must still work.
+		var more bool
+		if len(units) > 0 && units[len(units)-1] == '\x1b' {
+			n, err := coninput.GetNumberOfConsoleInputEvents(con.conin)
+			if err != nil {
+				return fmt.Errorf("count pending console events: %w", err)
+			}
+			more = n > 0
+		}
+		flushVT(more)
 
 		// Send all messages to the channel
 		for _, msg := range JoinTypedRuns(msgs) { // GAIA patch

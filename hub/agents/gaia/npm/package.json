@@ -1,8 +1,8 @@
 {
   "name": "@amd-gaia/gaia",
-  "version": "0.3.15",
+  "version": "0.4.0",
   "type": "module",
-  "description": "One command to run GAIA: fetches and SHA-256 verifies the flagship agent sidecar and the terminal UI, then launches them. Local and private by default on AMD Ryzen AI, with cloud models when you choose them.",
+  "description": "Run GAIA with the native gaiacpp engine and terminal UI, or embed the engine's HTTP server in a Node app. Downloads are SHA-256 verified.",
   "author": "AMD AI Group",
   "license": "MIT",
   "repository": {

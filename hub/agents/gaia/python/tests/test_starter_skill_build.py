@@ -213,12 +213,54 @@ def test_wheel_from_checkout_ships_every_starter_skill(checkout, tmp_path):
     wheel = _backend(checkout, "build_wheel", tmp_path / "dist")
     with zipfile.ZipFile(wheel) as archive:
         assert _skills_in(archive.namelist()) == STARTERS | OWNED
+        assert not any(
+            name.startswith("gaia_reference/") for name in archive.namelist()
+        )
+        for module in ("agent", "chat_agent", "stdio", "server"):
+            source = archive.read(f"gaiapy/{module}.py")
+            assert b"gaia_reference" not in source
+        assert "gaiapy/export_openapi.py" not in archive.namelist()
+        assert "gaiapy/_api_models.py" not in archive.namelist()
+        archive.extractall(tmp_path / "installed")
+
+    # An isolated interpreter loads the built wheel against the matching core.
+    import gaia
+
+    probe = """
+import sys
+from pathlib import Path
+sys.path[:0] = sys.argv[1:]
+sys.modules['gaia_reference'] = None
+import gaiapy
+from gaia_agent.agent import GaiaAgent
+from gaiapy.chat_agent import ChatAgent
+from gaiapy import stdio, entry
+from gaia.gaiacpp_client import GaiaAgent as Native
+assert Path(gaiapy.__file__).parent.parent == Path(sys.argv[1])
+assert Native is GaiaAgent is ChatAgent is gaiapy.GaiaAgent
+assert isinstance(gaiapy.build_gaia().factory(), Native)
+assert stdio.main is entry.main
+"""
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            probe,
+            str(tmp_path / "installed"),
+            str(Path(gaia.__file__).resolve().parents[1]),
+        ],
+        check=True,
+        cwd=tmp_path,
+        timeout=60,
+    )
 
 
 def test_wheel_built_from_the_sdist_ships_every_starter_skill(checkout, tmp_path):
     sdist = _backend(checkout, "build_sdist", tmp_path / "sdist")
     with tarfile.open(sdist) as archive:
         assert _skills_in(archive.getnames()) == STARTERS | OWNED
+        assert not any("/gaia_reference/" in name for name in archive.getnames())
         safe = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
         archive.extractall(tmp_path / "unpacked", **safe)
     (unpacked,) = (tmp_path / "unpacked").iterdir()
@@ -226,6 +268,47 @@ def test_wheel_built_from_the_sdist_ships_every_starter_skill(checkout, tmp_path
     wheel = _backend(unpacked, "build_wheel", tmp_path / "dist")
     with zipfile.ZipFile(wheel) as archive:
         assert _skills_in(archive.namelist()) == STARTERS | OWNED
+        assert not any(
+            name.startswith("gaia_reference/") for name in archive.namelist()
+        )
+        for module in ("agent", "chat_agent", "stdio", "server"):
+            source = archive.read(f"gaiapy/{module}.py")
+            assert b"gaia_reference" not in source
+        assert "gaiapy/export_openapi.py" not in archive.namelist()
+        assert "gaiapy/_api_models.py" not in archive.namelist()
+        archive.extractall(tmp_path / "installed")
+
+    # An isolated interpreter loads the built wheel against the matching core.
+    import gaia
+
+    probe = """
+import sys
+from pathlib import Path
+sys.path[:0] = sys.argv[1:]
+sys.modules['gaia_reference'] = None
+import gaiapy
+from gaia_agent.agent import GaiaAgent
+from gaiapy.chat_agent import ChatAgent
+from gaiapy import stdio, entry
+from gaia.gaiacpp_client import GaiaAgent as Native
+assert Path(gaiapy.__file__).parent.parent == Path(sys.argv[1])
+assert Native is GaiaAgent is ChatAgent is gaiapy.GaiaAgent
+assert isinstance(gaiapy.build_gaia().factory(), Native)
+assert stdio.main is entry.main
+"""
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            probe,
+            str(tmp_path / "installed"),
+            str(Path(gaia.__file__).resolve().parents[1]),
+        ],
+        check=True,
+        cwd=tmp_path,
+        timeout=60,
+    )
 
 
 def _plant_skill(skills: Path) -> None:

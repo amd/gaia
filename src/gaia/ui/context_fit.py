@@ -23,15 +23,10 @@ from gaia.logger import get_logger
 logger = get_logger(__name__)
 
 #: Why summaries can't fold this chat's older turns, as the panel names it.
-BLOCKER_HARNESS = "harness"
 BLOCKER_LOCKED = "locked"
 BLOCKER_OFF = "off"
 
 _BLOCKER_TEXT = {
-    BLOCKER_HARNESS: (
-        "Fast and light (gaiacpp) summarizes older turns itself when the next "
-        "message needs the room, so change the size without summarizing first."
-    ),
     BLOCKER_LOCKED: (
         "Chat summaries are off because GAIA_HISTORY_COMPACTION is set to off. "
         "Unset it and restart GAIA to summarize older turns first."
@@ -51,21 +46,15 @@ class ContextFitError(Exception):
         self.status = status
 
 
-def summaries_blocker(agent_type: str) -> Optional[str]:
+def summaries_blocker() -> Optional[str]:
     """Why this chat's older turns can't be summarized, or None when they can."""
     from gaia.agents.base.history_compaction import (
         compaction_enabled,
         compaction_env_override,
     )
-    from gaia.daemon.sidecars import fetch
-
-    from ._chat_helpers import _turn_program
 
     if not compaction_enabled():
         return BLOCKER_LOCKED if compaction_env_override() is False else BLOCKER_OFF
-    # gaiacpp folds the turns it is sent itself; this panel can't fold them for it.
-    if _turn_program(agent_type) == fetch.NATIVE_FLAGSHIP:
-        return BLOCKER_HARNESS
     return None
 
 
@@ -92,7 +81,19 @@ def _target(db, session_id: str) -> Tuple[dict, Any, Optional[str]]:
     return session, agent, model
 
 
-def _chat_turns(db, session_id: str, agent: Any, model: str) -> List[list]:
+def _native_chat(session: dict, agent: Any) -> bool:
+    from .security import FLAGSHIP_AGENT_ID
+    from .sidecar.profiles import profile_for
+
+    profile = profile_for(session.get("agent_type") or "chat")
+    return (
+        agent is None and profile is not None and profile.agent_id == FLAGSHIP_AGENT_ID
+    )
+
+
+def _chat_turns(
+    db, session_id: str, agent: Any, model: str, *, native: bool
+) -> List[list]:
     """The chat's whole transcript as the agent answering it reads it."""
     from gaia.agents.base.history import text_tool_history, transcript_turns
     from gaia.llm.lemonade_client import uses_native_tool_calls
@@ -101,8 +102,11 @@ def _chat_turns(db, session_id: str, agent: Any, model: str) -> List[list]:
 
     if agent is not None:
         return model_turns(agent, db, session_id)
-    # As the relay sends them and the sidecar reads them (``_as_model_turns``).
     turns = transcript_turns(model_context_messages(db, session_id))
+    # The flagship receives the original tool messages over the wire even
+    # when the model uses text tools. Bind the saved prefix to those bytes.
+    if native:
+        return turns
     return turns if uses_native_tool_calls(model) else text_tool_history(turns)
 
 
@@ -156,15 +160,16 @@ def context_fit(db, session_id: str, ctx_size: Optional[int] = None) -> Dict[str
     )
 
     session, agent, model = _target(db, session_id)
-    blocker = summaries_blocker(session.get("agent_type") or "chat")
+    blocker = summaries_blocker()
     summaries = {"available": blocker is None, "blocker": blocker}
     if not _local(model):
         return {"model": model, "local": False, "summaries": summaries}
-    turns = _chat_turns(db, session_id, agent, model)
+    native = _native_chat(session, agent)
+    turns = _chat_turns(db, session_id, agent, model, native=native)
     overhead, measured = _overhead(session_id, agent)
     try:
         window = model_context_window(model)
-        history = replayed_cost(f"session:{session_id}", turns)
+        history = replayed_cost(f"session:{session_id}", turns, native=native)
     except CompactionError as e:
         raise ContextFitError(503, f"Couldn't read this chat's summary: {e}") from e
     except _sizing_errors() as e:
@@ -258,10 +263,11 @@ def compact_chat(db, session_id: str, ctx_size: int) -> Dict[str, Any]:
         raise ContextFitError(
             422, "A cloud model's context window is its provider's; nothing to fit."
         )
-    blocker = summaries_blocker(session.get("agent_type") or "chat")
+    blocker = summaries_blocker()
     if blocker is not None:
         raise ContextFitError(409, _BLOCKER_TEXT[blocker])
-    turns = _chat_turns(db, session_id, agent, model)
+    native = _native_chat(session, agent)
+    turns = _chat_turns(db, session_id, agent, model, native=native)
     overhead, _ = _overhead(session_id, agent)
     budget = local_history_budget(ctx_size, overhead)
     client = LemonadeClient(base_url=LemonadeManager.get_base_url(), verbose=False)
@@ -283,7 +289,7 @@ def compact_chat(db, session_id: str, ctx_size: int) -> Dict[str, Any]:
                     "and try again; gaia.log says why. The context size was not "
                     "changed.",
                 )
-            done = compact_now(fold_agent, turns, budget)
+            done = compact_now(fold_agent, turns, budget, native=native)
     except CompactionError as e:
         logger.error("Summarizing chat %s before a resize failed: %s", session_id, e)
         raise ContextFitError(

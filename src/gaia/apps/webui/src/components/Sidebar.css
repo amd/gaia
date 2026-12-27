@@ -147,6 +147,10 @@
     flex-shrink: 0;
 }
 
+.sb-nav-item > .status-eyes {
+    margin: 1px;
+}
+
 .sb-nav-item > svg:not(.duo) {
     color: var(--text-secondary);
 }

@@ -37,6 +37,7 @@ import json
 import logging
 from typing import Callable, Dict, List, Optional, Tuple
 
+from gaia.agents.base.surfaces import agent_surface, in_app
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.agents.tools._email.outgoing import OutgoingMessage
 from gaia.agents.tools._email.phishing import (
@@ -62,8 +63,6 @@ from gaia.agents.tools._email.waiting import (
 )
 from gaia.agents.tools.connect_card import (
     CONNECTORS_SETTINGS,
-    agent_surface,
-    in_app,
     token_fault,
     with_connect_card,
     with_connect_remedy,
@@ -232,7 +231,7 @@ def _thread_key(message: Dict) -> str:
 
 def _not_connected(provider: str, app: bool = False) -> str:
     if app:
-        return f"not connected. It is connected under {CONNECTORS_SETTINGS}"
+        return f"not connected. Open {CONNECTORS_SETTINGS} to connect it"
     return f"not connected. Run `gaia connectors connect {provider}`"
 
 
@@ -366,7 +365,7 @@ def _write_scopes(provider: str, operation: str, app: bool = False) -> Tuple[str
         raise MailboxError(
             f"This {name} connection lacks {' '.join(missing)}, which GAIA needs "
             f"to {'send' if operation == OPERATION_SEND else 'draft'} mail. Nothing "
-            f"was changed. Reconnect {name} in Settings -> Connectors and approve "
+            f"was changed. Reconnect {name} under {CONNECTORS_SETTINGS} and approve "
             "reading, composing and sending mail, leaving that option ticked on "
             f"{name}'s consent screen. In a terminal: `gaia connectors connect "
             f"{provider} --scopes {' '.join(union)}`. See {_EMAIL_DOCS_URL}",
@@ -523,6 +522,19 @@ class EmailToolsMixin:
 
     def _email(self):
         """The mailbox backend for this agent, built on first use."""
+        from gaia.agents.tools._email import fixture
+
+        eval_mailbox = fixture.fixture_path()
+        if (
+            eval_mailbox
+            and self._email_backend is not None
+            and not fixture.is_attached()
+        ):
+            # The eval admin endpoint can detach the fixture after this agent or
+            # mail helper already opened it. Drop the cached backend so reads go
+            # through the normal detached error path.
+            self._email_backend = None
+            self._email_backend_is_owned = False
         if self._email_backend is None:
             self._email_backend = self._build_email_backend()
             self._email_backend_is_owned = True
@@ -667,7 +679,7 @@ class EmailToolsMixin:
             )
         return states
 
-    def register_email_tools(self) -> None:
+    def register_email_tools(self, *, registry=None) -> None:
         """Register read-only email tools."""
         from gaia.agents.base.tools import tool
 
@@ -702,16 +714,17 @@ class EmailToolsMixin:
         def _clamp(limit: int) -> int:
             return max(1, min(int(limit), _MAX_LIMIT))
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def check_mailbox_access() -> str:
             """Check whether a mailbox is connected and readable.
 
             Call this first when the user asks about email and you are
-            unsure a mailbox is set up, or after an email tool fails.
+            unsure a mailbox is set up, or an email tool fails without
+            naming a fix.
 
             `alternatives` non-empty means another usable mailbox lost on
             precedence; the user switches by removing GAIA's access to the
-            active one under Settings > Connectors.
+            active one under Connectors in the sidebar.
 
             Returns the address and folder counts, or an error naming what
             to fix.
@@ -738,7 +751,7 @@ class EmailToolsMixin:
             except Exception as exc:  # surfaced, not swallowed
                 return _fail(exc, "check_mailbox_access")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_inbox(limit: int = 25, unread_only: bool = False) -> str:
             """List recent email in the inbox, newest first.
 
@@ -771,7 +784,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "list_inbox")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def search_email(query: str, limit: int = 25) -> str:
             """Find a sender, receipt, or thread the user half-remembers, in any
             folder. Relevance order, NOT newest-first.
@@ -930,7 +943,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "search_email")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def read_email(message_id: str) -> str:
             """Read one message in full, including its body.
 
@@ -979,7 +992,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "read_email")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_mail_folders() -> str:
             """List mail folders with their unread and total message counts.
 
@@ -995,7 +1008,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "list_mail_folders")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def get_thread(thread_id: str) -> str:
             """Read a whole conversation: every message, oldest first, with bodies.
 
@@ -1091,7 +1104,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "get_thread")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_connected_mailboxes() -> str:
             """Report which mailboxes are connected, and which one mail tools use.
 
@@ -1133,7 +1146,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "list_connected_mailboxes")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_waiting_on_you(max_inbox: int = 0, min_age_hours: int = 0) -> str:
             """Find inbox threads where the user owes a reply, most overdue first.
 

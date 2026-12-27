@@ -158,11 +158,12 @@ func TestTurnedOffThisSessionSaysTheSessionKeepsIt(t *testing.T) {
 	}
 }
 
-func TestTheNativeAgentHoldsItBack(t *testing.T) {
+func TestNativeDeveloperModeExplainsTheMissingService(t *testing.T) {
+	t.Setenv("GAIA_ENGINEERING_PYTHON", "")
 	f := &fakeStore{cfg: preflight.DeveloperModeConfig{Enabled: true}}
 	got := view(newWith(f.store(), Session{ModelID: RecommendedModel, Native: true}, 120, 40))
-	if !strings.Contains(got, "gaiacpp can't work on GAIA's code") || !strings.Contains(got, "/agent gaiapy") {
-		t.Errorf("gaiacpp must be named as what stops it:\n%s", got)
+	if !strings.Contains(got, "GAIA_ENGINEERING_PYTHON") || strings.Contains(got, "/agent gaiapy") {
+		t.Errorf("missing service must be explained:\n%s", got)
 	}
 }
 
@@ -197,9 +198,9 @@ func TestAnUnreadableSettingIsShownNotReadAsOff(t *testing.T) {
 func TestLaunchFlagsAreShown(t *testing.T) {
 	old := launch
 	defer func() { launch = old }()
-	SetLaunch(Launch{Diagnostics: true, TracePath: "/tmp/t.jsonl", ControlAPI: true})
+	SetLaunch(Launch{Diagnostics: true, LogPath: "/g/logs/gaia-tui.log", TracePath: "/tmp/t.jsonl", ControlAPI: true})
 	got := view(newWith((&fakeStore{}).store(), Session{}, 120, 40))
-	for _, want := range []string{"Diagnostics log on", "Event trace on /tmp/t.jsonl", "Control API on"} {
+	for _, want := range []string{"Diagnostics log on /g/logs/gaia-tui.log", "Event trace on /tmp/t.jsonl", "Control API on"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}

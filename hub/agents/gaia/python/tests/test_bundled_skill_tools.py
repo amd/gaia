@@ -19,7 +19,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from gaiapy.agent import _bundled_skill_roots
+from gaia_reference.agent import _bundled_skill_roots
 
 from gaia.skills.audit import audit_skill
 from gaia.skills.capture import code_is_deferred
@@ -52,7 +52,7 @@ CODE_SKILLS = [d for d in _bundled_skill_dirs() if _ships_code(d)]
 
 @pytest.fixture(scope="module")
 def flagship():
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+    from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
     return GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
 
@@ -166,9 +166,10 @@ def test_the_send_email_skill_asks_before_any_mail_leaves_on_the_flagship(
     flagship, tmp_path
 ):
     """The drafting and sending tools stay off the list until the skill loads;
-    then every send, draft edit and draft deletion waits for a person, and a
-    new draft or a draft listing does not."""
+    then every send and every new, changed or deleted draft waits for a person,
+    and a draft listing does not."""
     gated = (
+        "create_draft",
         "send_now",
         "send_draft",
         "reply_to_message",
@@ -186,8 +187,7 @@ def test_the_send_email_skill_asks_before_any_mail_leaves_on_the_flagship(
     try:
         for name in gated:
             assert flagship._tool_requires_confirmation(f"send-email/{name}", {})
-        for name in ("create_draft", "list_drafts"):
-            assert not flagship._tool_requires_confirmation(f"send-email/{name}", {})
+        assert not flagship._tool_requires_confirmation("send-email/list_drafts", {})
     finally:
         assert flagship.unload_skill("send-email")
 
@@ -195,7 +195,7 @@ def test_the_send_email_skill_asks_before_any_mail_leaves_on_the_flagship(
 def test_the_browser_pane_skill_is_gated_on_the_flagship(tmp_path):
     """Its tools stay off the list until it loads; browser_eval then asks every
     time, and the others ask through the browser gate, by site and control."""
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+    from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
     from gaia.agents.base.tools import _TOOL_REGISTRY
     from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
@@ -315,7 +315,7 @@ def test_the_freeze_bundles_every_starter_skill():
 
 def test_the_freeze_lands_skills_where_the_frozen_agent_looks():
     """``gaiapy/skills`` is ``_SKILLS_DIR`` relative to the package."""
-    from gaiapy.agent import _SKILLS_DIR
+    from gaia_reference.agent import _SKILLS_DIR
 
     assert freeze.SKILLS_DEST == f"{_SKILLS_DIR.parent.name}/{_SKILLS_DIR.name}"
 

@@ -44,13 +44,13 @@ import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
-    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName,
-    formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
-    skillName, thoughtLabel, toTimeline,
+    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, cutShort,
+    finishedToolNarration, formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableArgRows, readableListValue,
+    skillName, stageItemStatuses, stageUnderWay, stepResultText, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
-import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
+import { localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
@@ -78,6 +78,10 @@ interface ToolMeta extends ToolLabels {
 }
 
 /** Each known tool's icon; its labels are `tool.<name>.done` / `.active` in src/i18n/locales. */
+type ActivityTool = {
+    [K in MessageKey]: K extends `tool.${infer Name}.done` ? (`tool.${Name}.active` extends MessageKey ? Name : never) : never;
+}[MessageKey];
+
 const TOOL_ICON: Record<string, LucideIcon> = {
     // File operations
     search_file: Search,
@@ -102,6 +106,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_image: ImageIcon,
     answer_question_about_image: ImageIcon,
     generate_image: ImageIcon,
+    edit_image: ImageIcon,
+    upscale_image: ImageIcon,
+    generate_3d_model: ImageIcon,
     take_screenshot: ImageIcon,
     // RAG & documents
     query_documents: BookOpen,
@@ -161,7 +168,7 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     pause_automation: Clock,
     resume_automation: Clock,
     remove_automation: Clock,
-};
+} satisfies Partial<Record<ActivityTool, LucideIcon>>;
 
 // A tool added here without its labels would show a raw key; say so at load instead.
 for (const name of Object.keys(TOOL_ICON)) {
@@ -243,7 +250,7 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     const prefix = `${tEn(activeKey)}: `;
     if (!step.narration.startsWith(prefix)) return null;
     const detail = step.narration.slice(prefix.length);
-    if (bare === 'forget' && detail === '[private]') return t('tool.forget.doneSensitive');
+    if (bare === 'forget' && detail === '[private]') return t('tool.forget.donePrivate');
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
@@ -276,23 +283,17 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
-        const present = tEn(`tool.${bare}.active` as MessageKey);
+        const activeKey = `tool.${bare}.active` as MessageKey;
+        const present = tEn(activeKey);
         if (step.narration === present) return toolFallbackLabel(step, t);
         // A command row names what it ran, and says "Ran" once it has.
         if (COMMAND_TOOLS.has(bare) && step.narration?.startsWith(`${present}: `)) {
             const detail = markStrayDirection(step.narration.slice(present.length + 2));
             return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
         }
-        // "Searching web: q" says "Searched web: q" once it worked; a failed call keeps its words.
-        if (settled && ranFine(step) && step.narration && !step.modelTitle) {
-            const doneKey = `tool.${bare}.done` as MessageKey;
-            for (const said of presentForms(present)) {
-                if (step.narration === said) return t(doneKey);
-                if (step.narration.startsWith(`${said}: `)) {
-                    const detail = markStrayDirection(step.narration.slice(said.length + 2));
-                    return t.bare('live.toolAction', { action: t(doneKey), detail: compactDetail(detail) });
-                }
-            }
+        if (settled && ranFine(step)) {
+            const finished = finishedToolNarration(step, t, bare);
+            if (finished) return finished;
         }
     }
     // GAIA's own plain title for a command, in the chosen language; a model's own title stays as written.
@@ -300,17 +301,12 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
         const titled = localizeCommandTitle(t, step.narration, settled && !step.active && ranFine(step));
         if (titled) return titled;
     }
-    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
+    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare) : toolFallbackLabel(step, t);
 }
 
 /** A finished call that worked: its row can say what it did, in the past tense. */
 function ranFine(step: AgentStep): boolean {
     return step.success === true || (step.success == null && !!step.result);
-}
-
-/** A tool's present-tense label as GAIA's UI writes it, and as the backend may ("Searching the web"). */
-function presentForms(present: string): string[] {
-    return [present, ...Object.entries(TOOL_ACTION_ALIASES).filter(([, key]) => tEn(key) === present).map(([said]) => said)];
 }
 
 /** What a call that never ran would have done, in plain words ("Running command: ls -la", "Listing files in src"); none for a bare tool label. */
@@ -321,7 +317,7 @@ function notRunTitle(step: AgentStep, bare: string | undefined, t: Translate): s
         const titled = localizeCommandTitle(t, step.narration);
         if (titled) return titled;
     }
-    return localizeNarration(t, compactNarration(markStrayDirection(step.narration)));
+    return localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare);
 }
 
 const COMPACT_DETAIL_CHARS = 48;
@@ -544,40 +540,6 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
     return result;
 }
 
-/** A call with no outcome once the turn ended was cut short (Stop, timeout). */
-function cutShort(calls: AgentStep[]): boolean {
-    const last = calls[calls.length - 1];
-    return !!last && !last.active && last.success == null && !last.result;
-}
-
-/**
- * The model's stage list as the checklist shows it. Once the turn is over a stage is
- * done if the model ticked it off, work ran under it (`worked`), or it was the one under
- * way when the answer came (the answer closes it); the rest were never started. A list
- * the model posted once and never ticked (`neverTicked`) says nothing about which stages
- * it did, so an answer closes all of them. A failed stage shows failed, and the stage a
- * turn stopped on shows stopped.
- */
-export function stageItemStatuses(
-    statuses: StageStatus[],
-    running: boolean,
-    stoppedShort: boolean,
-    failedIndices?: boolean[],
-    worked?: boolean[],
-    neverTicked = false,
-): PlanItemStatus[] {
-    const activeIndex = stageUnderWay(statuses);
-    const anyFailed = !running && Boolean(failedIndices?.some(Boolean));
-    return statuses.map((s, i) => {
-        if (!running && failedIndices?.[i]) return 'failed';
-        if (s === 'completed') return 'done';
-        if (running) return s === 'in_progress' ? 'running' : 'pending';
-        if (neverTicked && !stoppedShort && !anyFailed) return 'done';
-        if (i === activeIndex && !anyFailed) return stoppedShort ? 'stopped' : 'done';
-        return worked?.[i] ? 'done' : 'pending';
-    });
-}
-
 export const isStageList = (s: AgentStep) => s.type === 'plan' && !!s.stageStatuses?.length && !!s.planSteps?.length;
 
 /** The tool whose lists are the stages; never a step of its own. */
@@ -592,13 +554,6 @@ const stageTexts = (list: AgentStep) =>
     list.planNarrations?.length === list.planSteps!.length ? list.planNarrations! : list.planSteps!;
 
 const stageKey = (text: string) => text.trim().toLowerCase();
-
-/** The stage a list has under way: the one in progress, else the first not done, else its last. */
-function stageUnderWay(marks: StageStatus[]): number {
-    const at = marks.indexOf('in_progress');
-    const next = at >= 0 ? at : marks.findIndex((m) => m !== 'completed');
-    return next >= 0 ? next : marks.length - 1;
-}
 
 /** The model's stages (its latest list), each with the steps taken while it was the one in progress. */
 export interface StageView {
@@ -673,7 +628,7 @@ export function formatElapsed(seconds: number): string {
 }
 
 export {
-    argRows, autoApprovalMode, formatToolLatency, readableListValue, thoughtLabel, toTimeline,
+    argRows, autoApprovalMode, formatToolLatency, readableListValue, stageItemStatuses, thoughtLabel, toTimeline,
 } from '../utils/agentActivity.core';
 export type { TimelineItem } from '../utils/agentActivity.core';
 
@@ -1794,7 +1749,9 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 title={
                     ran ? markStrayDirection(ran)
                     : waiting || live ? toolRowText(step, t)
-                    : step.narration && step.narration !== line ? markStrayDirection(step.narration) : undefined
+                    : step.narration && step.narration !== line
+                        ? localizeNarration(t, markStrayDirection(step.narration), step.tool && bareToolName(step.tool))
+                        : undefined
                 }
             >
                 <div className="flow-tool-left">
@@ -1854,7 +1811,7 @@ function stepInput(step: ActivityRow): string | undefined {
     }
     // The model's short reason is the row's title, never part of what ran.
     const all = argRows(step.detail);
-    const rows = all.filter((r) => r.key !== 'description');
+    const rows = readableArgRows(step).filter((r) => r.key !== 'description');
     const command = rows.find((r) => r.key === 'command' || (!r.key && rows.length === 1));
     if (command && isCommand) return command.value;
     if (rows.length === 0) return undefined;
@@ -1902,7 +1859,7 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
             )}
             {step.result && !output && !step.mcpOutput && (
                 <div className={`flow-io flow-io-out ${failed ? 'is-error' : ''}`}>
-                    <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
+                    <StepResult text={stepResultText(step.result, t)} renderShort={(text) => linkifyPaths(text, t)} />
                 </div>
             )}
             {step.retrievalChunks && step.retrievalChunks.length > 0 && <ChunksView chunks={step.retrievalChunks} />}

@@ -36,6 +36,7 @@ from gaia.daemon.constants import AUTH_SCHEME
 from gaia.daemon.errors import DaemonError
 from gaia.daemon.timeouts import agent_read_timeout
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -277,6 +278,7 @@ def _best_effort_cancel(inst, agent_id: str, run_id: str) -> None:
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             timeout=_CANCEL_TIMEOUT,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         logger.warning(
@@ -493,6 +495,7 @@ def run_query(
             json=payload,
             stream=True,
             timeout=(_CONNECT_TIMEOUT, agent_read_timeout()),
+            proxies=proxies_for(url),
         ) as response:
             if response.status_code != 200:
                 raise DaemonError(
@@ -575,6 +578,7 @@ def _require_run_scoped_support(
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             timeout=_CONNECT_TIMEOUT,
+            proxies=proxies_for(url),
         )
         response.raise_for_status()
         body = response.json()
@@ -604,10 +608,8 @@ def _require_run_scoped_support(
         f"{_flag_names(missing)} needs a GAIA agent that speaks contract {need} "
         "or newer or lists the flag, and the one GAIA's background service runs "
         f"speaks {api or 'an unknown version'} and doesn't, so it would run the "
-        "turn without it. Update GAIA. Or, if the agent is gaiacpp (the default, "
-        "or `flagship_agent` in ~/.gaia/config.json), run the turn on the Python "
-        "agent: `gaia config set flagship_agent gaiapy`, then `gaia daemon stop-agent gaia` once nothing "
-        "else is answering, and run gaia -p again."
+        "turn without it. Update GAIA, then run `gaia daemon stop-agent gaia` "
+        "when the agent is idle so the next turn uses the new version."
     )
 
 

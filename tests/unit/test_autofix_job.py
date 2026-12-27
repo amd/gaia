@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -258,6 +259,15 @@ def test_model_text_never_reaches_stdout(run_check):
     assert "::error::injected" in summary
 
 
+def test_bug_label_for_fix_branches():
+    config = yaml.safe_load((ROOT / ".github/labeler.yml").read_text(encoding="utf-8"))
+    patterns = config["bug"][0]["head-branch"]
+    for branch in ("fix/docx-equations", "autofix/issue-11592", "hotfix/startup"):
+        assert any(re.search(pattern, branch) for pattern in patterns)
+    for branch in ("prefix/other", "feature/fix/docs", "autofix/issue-x"):
+        assert not any(re.search(pattern, branch) for pattern in patterns)
+
+
 def test_a_bug_label_from_triage_reaches_auto_fix():
     handoff = yaml.safe_load(CLAUDE_YML.read_text(encoding="utf-8"))["jobs"][
         "triage-autofix-handoff"
@@ -352,8 +362,8 @@ def test_an_existing_fix_skips_the_run_and_says_so_on_the_issue(run_step, tmp_pa
     assert "did not run" in summary
     log = (tmp_path / "gh.log").read_text(encoding="utf-8")
     assert "issue comment 42 --repo amd/gaia" in log
-    assert "Auto-fix didn't start: PR #77 by @maint is open and mentions it" in log
-    assert "re-add the `bug` label" in log
+    assert "PR #77 by @maint is open and mentions this issue" in log
+    assert "re-add" not in log
 
 
 @needs_bash
@@ -1042,8 +1052,12 @@ def test_publish_pushes_opens_the_pr_and_links_it_on_the_issue(run_publish):
     assert pushed
     create = next(line for line in calls.splitlines() if line.startswith("pr create"))
     assert "--head autofix/issue-42" in create and "--base main" in create
+    assert "--label bug" in create
     assert "--draft" not in create
-    assert posted.startswith("Opened #901 with a fix.\n\n**What was fixed:**")
+    assert posted.startswith(
+        "A fix is ready for review in PR #901.\n\n**What was fixed:**"
+    )
+    assert posted.rstrip().endswith("<!-- gaia-fix-pr: 901 -->")
 
 
 @needs_bash

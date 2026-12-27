@@ -3,15 +3,15 @@
 
 """Unit tests for the eval-only Claude provider opt-in (GAIA_EVAL_AGENT_PROVIDER).
 
-The opt-in exists so `gaia eval agent --agent-type gaia` can drive a
-Claude-backed agent on machines that must never start Lemonade (plan §5c).
+The opt-in lets evaluations run in-process registry agents on Claude without
+contacting Lemonade. The native agent's daemon does not take this override.
 The contract under test, per CLAUDE.md's assert-the-shape rule:
 
 - env unset  -> kwargs identical to today (no use_claude / claude_model keys)
 - claude + model -> use_claude=True and claude_model reach create_agent
 - claude without model -> ValueError naming BOTH env vars
 - any other value -> ValueError listing the valid values
-- never a silent fallback to Lemonade
+- never a silent fallback to Lemonade, including native and legacy sessions
 
 The registry is mocked throughout — no real agent, no Lemonade.
 """
@@ -145,7 +145,7 @@ def _make_db():
 
 
 def _make_registry():
-    """A registry holding a real wheel-installed ``gaia`` registration.
+    """A registry holding a wheel-installed evaluation agent.
 
     Returns an actual ``AgentRegistration`` rather than a bare ``True``: chat
     dispatch reads ``is_sidecar`` off it to decide in-process vs relay, and a
@@ -156,8 +156,8 @@ def _make_registry():
 
     registry = MagicMock()
     registry.get.return_value = AgentRegistration(
-        id="gaia",
-        name="GAIA",
+        id="eval-agent",
+        name="Evaluation agent",
         description="",
         source="installed",
         conversation_starters=[],
@@ -183,7 +183,7 @@ def _make_registry():
     return registry, captured
 
 
-def _call_non_streaming(agent_type="gaia"):
+def _call_non_streaming(agent_type="eval-agent"):
     import gaia.ui._chat_helpers as _helpers
     from gaia.ui._chat_helpers import _get_chat_response
     from gaia.ui.models import ChatRequest
@@ -214,6 +214,7 @@ def test_registry_receives_claude_kwargs_when_opted_in(monkeypatch):
         _call_non_streaming()
 
     kwargs = captured["kwargs"]
+    assert captured["agent_id"] == "eval-agent"
     assert kwargs["use_claude"] is True
     assert kwargs["claude_model"] == "claude-haiku-4-5"
 
@@ -230,5 +231,72 @@ def test_registry_receives_no_claude_kwargs_by_default(monkeypatch):
         _call_non_streaming()
 
     kwargs = captured["kwargs"]
+    assert captured["agent_id"] == "eval-agent"
     assert "use_claude" not in kwargs
     assert "claude_model" not in kwargs
+
+
+@pytest.mark.parametrize("agent_type", ["gaia", "chat"])
+@pytest.mark.parametrize(
+    "provider,model,reason",
+    [
+        ("claude", "claude-haiku-4-5", "--use-claude"),
+        ("claude", None, _EVAL_CLAUDE_MODEL_ENV),
+        ("misplaced-private-value", None, "Set it to claude"),
+    ],
+)
+def test_native_chat_refuses_an_unsupported_eval_provider_before_saving(
+    monkeypatch, agent_type, provider, model, reason
+):
+    from fastapi.testclient import TestClient
+
+    from gaia.agents.registry import AgentRegistry
+    from gaia.ui import _chat_helpers as chat
+    from gaia.ui.server import create_app
+
+    monkeypatch.setenv(_EVAL_PROVIDER_ENV, provider)
+    if model:
+        monkeypatch.setenv(_EVAL_CLAUDE_MODEL_ENV, model)
+    else:
+        monkeypatch.delenv(_EVAL_CLAUDE_MODEL_ENV, raising=False)
+    registry = AgentRegistry()
+    registry.register_sidecar("gaia", "GAIA", [])
+    monkeypatch.setattr(chat, "_agent_registry", registry)
+    client = TestClient(create_app(db_path=":memory:"))
+    db = client.app.state.db
+    sid = db.create_session(agent_type=agent_type)["id"]
+    with (
+        patch.object(chat, "_load_for_sidecar_turn") as load,
+        patch("gaia.ui.sidecar.daemon_client.acquire_handle") as acquire,
+    ):
+        response = client.post(
+            "/api/chat/send",
+            json={"session_id": sid, "message": "hello", "stream": True},
+        )
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert _EVAL_PROVIDER_ENV in detail and reason in detail
+    assert "misplaced-private-value" not in detail
+    assert db.get_messages(sid) == []
+    assert db.turns_in_progress() == []
+    load.assert_not_called()
+    acquire.assert_not_called()
+
+
+def test_a_background_native_prompt_cannot_ignore_the_eval_provider(monkeypatch):
+    from gaia.ui._chat_helpers import relay_one_prompt
+    from gaia.ui.sse_handler import SSEOutputHandler
+
+    monkeypatch.setenv(_EVAL_PROVIDER_ENV, "claude")
+    monkeypatch.setenv(_EVAL_CLAUDE_MODEL_ENV, "claude-haiku-4-5")
+    with patch("gaia.ui.sidecar.daemon_client.acquire_handle") as acquire:
+        with pytest.raises(RuntimeError, match=_EVAL_PROVIDER_ENV):
+            relay_one_prompt(
+                SSEOutputHandler(background_mode=True),
+                "hello",
+                agent_type="gaia",
+                model_id=_DB_DEFAULT,
+                memory="off",
+                max_steps=1,
+            )
+    acquire.assert_not_called()

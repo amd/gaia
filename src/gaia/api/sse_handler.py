@@ -298,6 +298,10 @@ class SSEOutputHandler(OutputHandler):
             )
             return True
 
+        return self.refuse_tool(tool_name)
+
+    def refuse_tool(self, tool_name: str) -> bool:
+        """A native prompt still requiring human input cannot be answered over HTTP."""
         message = (
             f"Refused to run '{tool_name}': it requires explicit user approval, "
             "and the OpenAI-compatible API has no channel to ask for it. Run "

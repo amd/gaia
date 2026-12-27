@@ -58,10 +58,10 @@ for _mod in (
 
 _loaded_before_import = set(sys.modules)
 
-# Import once: ``gaiapy.chat_agent`` resolves its numpy/pypdf/etc.
+# Import once: ``gaia_reference.chat_agent`` resolves its numpy/pypdf/etc.
 # references at this point, so the cached module keeps working even after
 # we remove the stubs from ``sys.modules`` below.
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 # Roll back the temporary stubs AND evict GAIA modules that bound them so
 # subsequent tests get a fresh import that resolves against the real
@@ -71,7 +71,7 @@ for _mod in _stubbed_modules:
 if _stubbed_modules:
     for _gaia_mod in (
         "gaia.rag.sdk",
-        "gaiapy.chat_agent",
+        "gaia_reference.chat_agent",
         "gaia.agents.tools.rag_tools",
     ):
         # Already imported, it bound nothing fake; evicting it would
@@ -157,10 +157,10 @@ def test_chat_system_prompt_within_budget(
     version, machine, home = _PLATFORMS[os_name]
     agent = _make_agent(profile, n_indexed)
     with (
-        patch("gaiapy.chat_agent.platform.system", return_value=os_name),
-        patch("gaiapy.chat_agent.platform.version", return_value=version),
-        patch("gaiapy.chat_agent.platform.machine", return_value=machine),
-        patch("gaiapy.chat_agent.Path.home", return_value=home),
+        patch("gaia_reference.chat_agent.platform.system", return_value=os_name),
+        patch("gaia_reference.chat_agent.platform.version", return_value=version),
+        patch("gaia_reference.chat_agent.platform.machine", return_value=machine),
+        patch("gaia_reference.chat_agent.Path.home", return_value=home),
     ):
         prompt = agent._get_system_prompt()
     budget = _BUDGET_CHARS[(profile, n_indexed)]
@@ -193,10 +193,10 @@ def test_prompt_says_speech_is_off_only_where_it_is_withheld(
     monkeypatch.setattr(gaia.config, "_current_platform", lambda: platform_id)
     version, machine, home = _PLATFORMS[os_name]
     with (
-        patch("gaiapy.chat_agent.platform.system", return_value=os_name),
-        patch("gaiapy.chat_agent.platform.version", return_value=version),
-        patch("gaiapy.chat_agent.platform.machine", return_value=machine),
-        patch("gaiapy.chat_agent.Path.home", return_value=home),
+        patch("gaia_reference.chat_agent.platform.system", return_value=os_name),
+        patch("gaia_reference.chat_agent.platform.version", return_value=version),
+        patch("gaia_reference.chat_agent.platform.machine", return_value=machine),
+        patch("gaia_reference.chat_agent.Path.home", return_value=home),
     ):
         for (profile, n_indexed), budget in _BUDGET_CHARS.items():
             prompt = _make_agent(profile, n_indexed)._get_system_prompt()

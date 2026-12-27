@@ -18,12 +18,15 @@ import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { refreshTurnChanges } from '../../hooks/useTurnChanges';
+import { keptCopiesNote } from '../../utils/keptCopies';
 import { announceUndo, useUndoEvents } from '../../utils/undoEvents';
 import { untrackedWarning } from '../../utils/untrackedWork';
 import { DiffCard } from '../render/DiffCard';
+import { UndoVersions } from '../UndoVersions';
 import { PanelSection } from './PanelSection';
 import { useSessionPanelStore } from '../../stores/sessionPanelStore';
-import { isCodeFile } from './sessionFocus';
+import { fileKey, isCodeFile } from './sessionFocus';
+import { useLatestRead } from '../../hooks/useLatestRead';
 import type { ChatFileChange, GitRepo, SessionChanges, SessionGit } from '../../types/sessionPanel';
 import { ref, type MessageKey, type Param } from '../../i18n/registry';
 import { tEn, useT, type Translate } from '../../i18n/useT';
@@ -60,23 +63,19 @@ const CHANGE_LABEL: Record<ChatFileChange['change'], MessageKey> = {
     deleted: 'chg.deleted',
 };
 
-interface ChangesSectionProps {
-    sessionId: string;
-    busy: boolean;
-    onJumpToMessage: (messageId: number) => boolean;
-}
-
-export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSectionProps) {
-    const t = useT();
+export function useChanges(sessionId: string, busy: boolean) {
     const [changes, setChanges] = useState<SessionChanges | null>(null);
     const [error, setError] = useState<Param | null>(null);
     // Kept here: after Undo all the list empties, and the result must stay readable.
     const [undone, setUndone] = useState<string | null>(null);
 
+    const begin = useLatestRead();
     const load = useCallback(() => {
+        const lands = begin();
         Promise.resolve()
             .then(() => api.getSessionChanges(sessionId))
             .then((res) => {
+                if (!lands()) return;
                 const loaded = expectShape(res, (r) => Array.isArray(r.files), "list of this chat's changes");
                 setChanges(loaded);
                 useSessionPanelStore.getState().setSignals(sessionId, {
@@ -86,14 +85,29 @@ export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSect
                 setError(null);
             })
             .catch((err) => {
+                if (!lands()) return;
                 log.ui.warn(`Could not total what session=${sessionId} changed`, err);
                 setError(requestErrorParam(err));
             });
-    }, [sessionId]);
+    }, [begin, sessionId]);
     useEffect(load, [load]);
     useTurnEnd(busy, () => { setUndone(null); load(); });
     useUndoEvents(sessionId, load);
 
+    return { changes, error, load, undone, setUndone };
+}
+
+interface ChangesSectionProps {
+    sessionId: string;
+    busy: boolean;
+    data: ReturnType<typeof useChanges>;
+    outputPaths: ReadonlySet<string> | null;
+    onJumpToMessage: (messageId: number) => boolean;
+}
+
+export function ChangesSection({ sessionId, busy, data, outputPaths, onJumpToMessage }: ChangesSectionProps) {
+    const t = useT();
+    const { changes, error, load, undone, setUndone } = data;
     const empty = !changes || changes.files.length === 0;
     // Nothing is shown for chats that changed no files.
     if (!error && empty && !undone) return null;
@@ -111,6 +125,7 @@ export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSect
                     sessionId={sessionId}
                     busy={busy}
                     changes={changes}
+                    unlisted={outputPaths ? changes.files.filter((file) => !outputPaths.has(fileKey(file.path))) : []}
                     onChanged={load}
                     onUndone={setUndone}
                     onJumpToMessage={onJumpToMessage}
@@ -121,12 +136,37 @@ export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSect
     );
 }
 
+export function ChangeDetails({ file, showLabel }: { file: ChatFileChange; showLabel: boolean }) {
+    const t = useT();
+    return (
+        <>
+            {(showLabel || file.additions != null || file.message_ids.length > 1) && (
+                <span className="sp-meta">
+                    {showLabel && t(CHANGE_LABEL[file.change])}
+                    {file.additions != null && <>
+                        {showLabel && ' · '}
+                        <span className="sp-add">+{file.additions}</span> <span className="sp-del">−{file.deletions}</span>
+                    </>}
+                    {file.message_ids.length > 1 && <>
+                        {(showLabel || file.additions != null) && ' · '}
+                        {t('chg.turns', { n: file.message_ids.length })}
+                    </>}
+                </span>
+            )}
+            {file.changed_since && (
+                <span className="sp-warn-text"><AlertTriangle size={11} aria-hidden="true" /> {t('chg.outside', { when: file.changed_since })}</span>
+            )}
+        </>
+    );
+}
+
 type UndoPhase = 'idle' | 'confirm' | 'working' | 'conflict' | 'done';
 
-function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMessage }: {
+function ChangesBody({ sessionId, busy, changes, unlisted, onChanged, onUndone, onJumpToMessage }: {
     sessionId: string;
     busy: boolean;
     changes: SessionChanges;
+    unlisted: ChatFileChange[];
     onChanged: () => void;
     onUndone: (text: string) => void;
     onJumpToMessage: (messageId: number) => boolean;
@@ -135,13 +175,15 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
     const [reviewing, setReviewing] = useState(false);
     const [phase, setPhase] = useState<UndoPhase>('idle');
     const [message, setMessage] = useState<string | null>(null);
+    const [originals, setOriginals] = useState<string[]>([]);
     const count = changes.files.length;
+    const choices = changes.files.filter((f) => f.turn_start);
 
     const undoAll = async (force: boolean) => {
         setPhase('working');
         setMessage(null);
         try {
-            const result = await api.undoAllChanges(sessionId, force);
+            const result = await api.undoAllChanges(sessionId, force, originals);
             const parts = [];
             if (result.restored.length) parts.push(`restored ${plural(result.restored.length, 'file')}`);
             if (result.removed.length) parts.push(`removed ${plural(result.removed.length, 'new file')}`);
@@ -149,6 +191,7 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
             if (result.kept_folders.length) {
                 text += ` Kept ${plural(result.kept_folders.length, 'folder')} the chat created, because they now hold other files.`;
             }
+            text += keptCopiesNote(result.kept_copies, tEn);
             setMessage(text);
             setPhase('done');
             onUndone(text);
@@ -170,21 +213,14 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
                 )}
             </p>
             {changes.pending && <p className="sp-meta">{t('chg.pending')}</p>}
-            <ul className="sp-list">
-                {changes.files.map((f) => {
+            {unlisted.length > 0 && <ul className="sp-list">
+                {unlisted.map((f) => {
                     const latest = f.message_ids[f.message_ids.length - 1];
                     return (
                         <li key={f.path} className="sp-change">
                             <div className="sp-item-text">
                                 <span className="sp-item-name" dir="ltr" title={visibleName(f.path)}>{visibleName(baseName(f.path))}</span>
-                                <span className="sp-meta">
-                                    {t(CHANGE_LABEL[f.change])}
-                                    {f.additions != null && <> · <span className="sp-add">+{f.additions}</span> <span className="sp-del">−{f.deletions}</span></>}
-                                    {f.message_ids.length > 1 && ` · ${t('chg.turns', { n: f.message_ids.length })}`}
-                                </span>
-                                {f.changed_since && (
-                                    <span className="sp-warn-text"><AlertTriangle size={11} aria-hidden="true" /> {t('chg.outside', { when: f.changed_since })}</span>
-                                )}
+                                <ChangeDetails file={f} showLabel />
                             </div>
                             {latest != null && (
                                 <button
@@ -200,7 +236,7 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
                         </li>
                     );
                 })}
-            </ul>
+            </ul>}
             {changes.incomplete && (
                 <p className="sp-warn-text" role="note">
                     <AlertTriangle size={11} aria-hidden="true" /> {untrackedWarning(changes.untracked, { inChat: true }, t)}
@@ -214,7 +250,7 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
                     <button
                         type="button"
                         className="sp-action"
-                        onClick={() => setPhase('confirm')}
+                        onClick={() => { setOriginals([]); setPhase('confirm'); }}
                         disabled={phase === 'working' || busy}
                         title={busy ? t('chg.wait') : undefined}
                     >
@@ -224,7 +260,9 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
             </div>
             {phase === 'confirm' && (
                 <div className="sp-confirm" role="group" aria-label={t('chg.confirmLabel')}>
-                    {t(count === 1 ? 'chg.confirm.one' : 'chg.confirm.other', { files: filesRef(count) })}
+                    {choices.length
+                        ? <UndoVersions files={choices} text={t('chg.versions')} originals={originals} onChange={setOriginals} />
+                        : t(count === 1 ? 'chg.confirm.one' : 'chg.confirm.other', { files: filesRef(count) })}
                     <span className="sp-actions-row">
                         <button type="button" className="sp-action is-danger" onClick={() => void undoAll(false)}>{t('chg.undoAll')}</button>
                         <button type="button" className="sp-action" onClick={() => setPhase('idle')}>{t('sp.cancel')}</button>

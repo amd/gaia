@@ -12,7 +12,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from gaia.agents.base.call_risk import EXACT_TEXT_ARG, RISK_NOTE_ARG
+from gaia.agents.base.call_risk import EXACT_TEXT_ARG, NEW_FILES_ARG, RISK_NOTE_ARG
 from gaia.agents.base.person_approval import visible, visible_strict
 from gaia.agents.base.tool_grants import (
     NAME_ARGS,
@@ -270,8 +270,9 @@ def edit_is_inside(target: str, roots: Tuple[str, ...]) -> bool:
     Never auto-accepted, even inside a workspace: anything under ``.git`` (a
     hook or config runs on the next git command), any hidden file or folder
     (``.bashrc``, ``.envrc``, ``.github/workflows`` run code on their own), a
-    file in a folder on ``PATH``, and on Windows a file cmd.exe would run in
-    place of a real program (``git.bat`` in the folder a command runs from).
+    file in a folder on ``PATH``, a project's ``mcp_servers.json`` (GAIA starts
+    the programs it names), and on Windows a file cmd.exe would run in place of
+    a real program (``git.bat`` in the folder a command runs from).
     A home folder or drive root is never a workspace: started there, every
     file the user owns would be "inside".
     """
@@ -282,7 +283,7 @@ def edit_is_inside(target: str, roots: Tuple[str, ...]) -> bool:
         resolved = os.path.realpath(target)
     except (OSError, ValueError):
         return False
-    if lands_where_code_runs(resolved):
+    if lands_where_code_runs(target) or lands_where_code_runs(resolved):
         return False
     for root in roots:
         real_root = os.path.realpath(root)
@@ -794,9 +795,12 @@ class OutputHandler(ABC):
         """
         if not (self.accept_edits or self.workspace_access):
             return False
-        if tool_name not in PATH_TOOLS:
-            return False
         if isinstance(tool_args, dict) and tool_args.get(RISK_NOTE_ARG):
+            return False
+        saves = tool_args.get(NEW_FILES_ARG) if isinstance(tool_args, dict) else None
+        if saves:
+            return all(edit_is_inside(f, self.edit_roots) for f in saves)
+        if tool_name not in PATH_TOOLS:
             return False
         target = edit_target(tool_args)
         return bool(target) and edit_is_inside(target, self.edit_roots)

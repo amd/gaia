@@ -14,7 +14,7 @@ import pytest
 # WebClient / BrowserToolsMixin tests below don't need it, so import it lazily
 # and skip only the ChatAgent integration class when the wheel is absent.
 try:
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 except ImportError:
     ChatAgent = ChatAgentConfig = None
 
@@ -1365,8 +1365,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
         assert agent._web_client is not None
@@ -1381,8 +1381,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
         assert agent._web_client is None
@@ -1399,8 +1399,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
         assert agent._web_client._timeout == 60
@@ -1417,8 +1417,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
 
@@ -1438,8 +1438,8 @@ class TestChatAgentBrowserIntegration:
             enable_scratchpad=False,
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(config)
 
@@ -1686,21 +1686,21 @@ process.stdout.write(JSON.stringify(snap));
         img = tmp_path / "shot.png"
         img.write_bytes(b"png")
         driver = PaneDriver.__new__(PaneDriver)
-        driver._act = MagicMock()
-        driver._target = MagicMock(
-            return_value={"frameId": None, "selector": '[data-gaia-ref="g9e29"]'}
-        )
-        driver.snapshot = MagicMock(
+        driver._act = MagicMock(
             return_value={
                 "url": "https://chrome.google.com",
                 "elements": [],
                 "text": "",
             }
         )
+        driver._target = MagicMock(
+            return_value={"frameId": None, "selector": '[data-gaia-ref="g9e29"]'}
+        )
 
         snap = driver.upload("g9e29", [str(img)])
         driver._act.assert_called_once_with(
             {"kind": "upload", "files": [str(img.resolve())]},
             {"frameId": None, "selector": '[data-gaia-ref="g9e29"]'},
+            True,
         )
         assert snap["url"] == "https://chrome.google.com"

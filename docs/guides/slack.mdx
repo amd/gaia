@@ -18,9 +18,9 @@ locally the whole time; Slack carries the conversation, not the work.
   tool loop at all — a Slack message reaches the flagship agent's full tool surface.
 
   Shell commands, file writes, and code execution **pause and ask you first**: they arrive
-  in Slack as Allow / Deny buttons, and nothing runs until you press one. **Reading does
-  not ask.** Whoever is on the allowlist can read the files the agent can read — your home
-  directory, by default — and your indexed documents.
+  in Slack as Allow / Deny buttons, and nothing runs until you press one. **Reading in the
+  folder the bridge was started in does not ask.** Whoever is on the allowlist can read the
+  files there and your indexed documents. Any other folder asks first.
 </Warning>
 
 ## Why Socket Mode
@@ -89,10 +89,12 @@ Send a direct message. The reply streams in place, and a line underneath names t
 that ran.
 
 - **Share a file** and it is saved to `~/.gaia/slack/inbox/`, and the agent is told where,
-  so it can open or index it before answering.
-- **Ask for a file back** and a file the agent writes — with `write_file`, `edit_file`, or
-  another file-writing tool — under an upload root (your home directory by default) is
+  so it can open or index it before answering. Opening a file you shared does not ask.
+- **Ask for a file back** and a file the agent writes or edits under an upload root (your home directory by default) is
   uploaded to the thread once the write succeeds.
+- **Generated audio, images and screenshots** require approval each time. When the tool is
+  enabled, ask it to save the result inside an upload root. The bridge sends the finished
+  media file up to 25 MB. For dictation it attaches only the audio.
 - **A message sent mid-answer is queued**, not dropped. The agent handles one turn at a
   time, and you are told where you are in line.
 - **A turn that makes no progress for 75 minutes is stopped**, so a stuck answer cannot
@@ -148,7 +150,8 @@ Useful flags on `start`:
 
 - `--deny-gated-tools` — refuse every tool that would ask, instead of offering buttons.
 - `--upload-root PATH` — restrict where a file may be uploaded from (repeatable).
-- `--agent-command` — point at a specific agent build instead of `gaia-agent` on PATH.
+- `--agent-command` — run a command of your own as the agent. By default the bridge runs
+  the same verified `gaiacpp` engine as the apps.
 - `--background` — write a PID file so `gaia slack stop` can find the process.
 
 Tokens can also come from `GAIA_SLACK_BOT_TOKEN` and `GAIA_SLACK_APP_TOKEN`, which take
