@@ -3,7 +3,6 @@
 """Skill package operations for one native chat. Activation stays in gaiacpp."""
 
 import base64
-import json
 import os
 import shutil
 import sys
@@ -358,8 +357,6 @@ class _SkillCall:
                 )
         self._host.browser_call_failed = False
         result = self._call.wrap(self._entry["function"])(**self._kwargs)
-        # Materialize before replying so invalid tool results become RPC errors.
-        json.dumps(result, allow_nan=False)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )

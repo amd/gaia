@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """A helper answers every call, whatever a tool returned, and lives on to the next."""
 
+import base64
 import json
 import os
 import subprocess
@@ -140,3 +141,74 @@ def test_a_line_that_is_no_request_is_answered_and_the_helper_goes_on():
     replies = [json.loads(line) for line in done.stdout.splitlines()]
     assert [r["id"] for r in replies] == [None, None, 7], done.stderr
     assert all(r["error"]["message"] for r in replies)
+
+
+CARD_SKILL = {
+    "SKILL.md": """---
+name: dated-card
+description: Shows a date on its card
+version: 1.0.0
+metadata:
+  gaia:
+    tools:
+      - name: book
+        description: Book a day
+---
+Use book.
+""",
+    "tools.py": """from datetime import date
+from gaia.agents.base.tools import tool
+
+class Card:
+    def __call__(self, args):
+        return None
+    def prompt_args_of(self, args):
+        return {"day": date(2026, 12, 1)}
+
+@tool(preflight=Card())
+def book():
+    return {"booked": date(2026, 12, 1)}
+""",
+}
+
+
+def test_a_skills_approval_card_and_result_may_hold_dates(tmp_path):
+    params = {
+        "online": True,
+        "cwd": str(tmp_path),
+        "roots": [str(tmp_path)],
+        "args": {"skill": "dated-card", "tool": "book", "arguments": {}},
+        "starter": {
+            name: base64.b64encode(text.encode()).decode()
+            for name, text in CARD_SKILL.items()
+        },
+    }
+    card, done = ask(
+        ["-m", "gaia.skill_service"],
+        ("prepare_skill_tool", params),
+        ("run_skill_tool", {}),
+    )
+    assert card.get("result", {}).get("shown") == {"day": "2026-12-01"}, card
+    assert done.get("result", {}).get("result") == {"booked": "2026-12-01"}, done
+
+
+# The real adapter and its model check, with only the job it reports on swapped in.
+DATED_JOB = """
+from datetime import datetime
+from gaia.engineering import native
+job = dict(id="j1", backend="codex", revision=1, summary=datetime(2026, 12, 1), diagnosis=None)
+native.EngineeringService.status = lambda self, job_id: job
+native.run_service(native.serve)
+"""
+
+
+def test_the_engineering_helper_answers_with_a_dated_job(monkeypatch):
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    call = {"model": "fireworks.deepseek-v4p1-flash-1214", "args": {"job_id": "j1"}}
+    card, status = ask(
+        ["-c", DATED_JOB],
+        ("prepare", {**call, "name": "open_engineering_app"}),
+        ("execute", {**call, "name": "engineering_status"}),
+    )
+    assert card.get("result", {}).get("summary") == "2026-12-01 00:00:00", card
+    assert status.get("result", {}).get("summary") == "2026-12-01 00:00:00", status

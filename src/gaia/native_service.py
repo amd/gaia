@@ -50,8 +50,8 @@ def _error_text(exc):
         return f"The tool ended early (exit code {exc.code})"
     try:
         return _plain(str(exc)) or type(exc).__name__
-    except Exception:  # an error that can't describe itself still gets its name
-        return type(exc).__name__
+    except Exception as broken:
+        return f"{type(exc).__name__} (unreadable: {type(broken).__name__})"
 
 
 def serve_requests(reader, writer, dispatch):
