@@ -1576,9 +1576,21 @@ std::string docxText(const std::string& path) {
     struct Block {
         std::string_view kind;
         std::string text;
+        char separator = '\n';  // Blocks within a table cell stay in its row.
+        std::string boxes{};
         bool hasCell = false;
         bool hasText = false;
         bool deleted = false;
+
+        void appendBlock(std::string& out, std::string&& value) const {
+            if (value.empty()) return;
+            if (out.empty()) {
+                out = std::move(value);
+            } else {
+                out += separator;
+                out += value;
+            }
+        }
     };
     std::vector<Block> blocks(1);
     OfficeEquation equation;
@@ -1605,17 +1617,17 @@ std::string docxText(const std::string& path) {
             continue;
         }
         if (kind != WordTag::Word || equation.active()) continue;
-        if (tag.local == "p" || tag.local == "tr" || tag.local == "tc") {
+        if (tag.local == "p" || tag.local == "tr" || tag.local == "tc" || tag.local == "txbxContent") {
             if (!tag.closing) {
                 if (blocks.size() >= 128) invalid();
-                blocks.push_back({tag.local, {}});
+                blocks.push_back({tag.local, {}, tag.local == "tc" ? ' ' : blocks.back().separator});
                 if (!tag.selfClosing) continue;
             }
             if (blocks.size() == 1 || blocks.back().kind != tag.local) invalid();
             auto part = std::move(blocks.back());
             blocks.pop_back();
             auto& parent = blocks.back();
-            budget.parsed(part.text.size());
+            budget.parsed(part.text.size() + part.boxes.size());
             if (part.kind == "tc") {
                 if (parent.kind != "tr") invalid();
                 if (parent.hasCell) parent.text += " | ";
@@ -1624,10 +1636,14 @@ std::string docxText(const std::string& path) {
                 parent.text += part.text;
             } else {
                 if (part.kind == "tr" && (part.deleted || !part.hasText)) continue;
-                if (part.kind == "p") part.text = detail::trim(part.text);
-                if (part.text.empty()) continue;
-                if (!parent.text.empty() && parent.kind != "p") parent.text += parent.kind == "tc" ? ' ' : '\n';
-                parent.text += part.text;
+                if (part.kind == "p") {
+                    part.text = detail::trim(part.text);
+                    part.appendBlock(part.text, std::move(part.boxes));
+                }
+                // Keep the runs on either side of a drawing together. A nested
+                // paragraph without a text box is still inline content.
+                if (parent.kind == "p" && part.kind != "txbxContent") parent.text += part.text;
+                else parent.appendBlock(parent.kind == "p" ? parent.boxes : parent.text, std::move(part.text));
             }
             continue;
         }
