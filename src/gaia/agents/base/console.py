@@ -270,8 +270,9 @@ def edit_is_inside(target: str, roots: Tuple[str, ...]) -> bool:
     Never auto-accepted, even inside a workspace: anything under ``.git`` (a
     hook or config runs on the next git command), any hidden file or folder
     (``.bashrc``, ``.envrc``, ``.github/workflows`` run code on their own), a
-    file in a folder on ``PATH``, and on Windows a file cmd.exe would run in
-    place of a real program (``git.bat`` in the folder a command runs from).
+    file in a folder on ``PATH``, a project's ``mcp_servers.json`` (GAIA starts
+    the programs it names), and on Windows a file cmd.exe would run in place of
+    a real program (``git.bat`` in the folder a command runs from).
     A home folder or drive root is never a workspace: started there, every
     file the user owns would be "inside".
     """
@@ -282,7 +283,7 @@ def edit_is_inside(target: str, roots: Tuple[str, ...]) -> bool:
         resolved = os.path.realpath(target)
     except (OSError, ValueError):
         return False
-    if lands_where_code_runs(resolved):
+    if lands_where_code_runs(target) or lands_where_code_runs(resolved):
         return False
     for root in roots:
         real_root = os.path.realpath(root)

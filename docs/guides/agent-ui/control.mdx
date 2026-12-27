@@ -660,10 +660,10 @@ from writing anywhere else, and everything outside them asks as in Ask.
 - **Shell commands** that start in those folders run without asking, inside a
   sandbox the operating system enforces, with no network: they can write only
   the chat's folders, the agent's scratch folder and a private `/tmp`, and in
-  those folders nothing that runs code on its own, the same files an edit
-  asks about: hidden files and folders (`.envrc`, `.vscode`, `.husky`,
-  `.github`), what git runs (`.git/hooks`, `.git/config`, a submodule's hooks)
-  and folders on your `PATH`. What a command creates at such a path is moved
+  those folders nothing that runs code on its own: hidden files and folders
+  (`.envrc`, `.vscode`, `.husky`, `.github`), what git runs (`.git/hooks`,
+  `.git/config`, a submodule's hooks), a project's `mcp_servers.json` and
+  folders on your `PATH`. What a command creates at such a path is moved
   out of the folder once it ends, into `~/.gaia/workspace-set-aside`, and the
   agent is told to ask you instead. Caches tools rebuild (`.pytest_cache`,
   `.next`, a folder marked `CACHEDIR.TAG`) and `node_modules` stay writable.

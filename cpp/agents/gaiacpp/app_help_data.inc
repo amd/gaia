@@ -2874,10 +2874,10 @@ constexpr SectionEntry kSections[] = {
          "- **Shell commands** that start in those folders run without asking, inside a\n"
          "  sandbox the operating system enforces, with no network: they can write only\n"
          "  the chat's folders, the agent's scratch folder and a private `/tmp`, and in\n"
-         "  those folders nothing that runs code on its own, the same files an edit\n"
-         "  asks about: hidden files and folders (`.envrc`, `.vscode`, `.husky`,\n"
-         "  `.github`), what git runs (`.git/hooks`, `.git/config`, a submodule's hooks)\n"
-         "  and folders on your `PATH`. What a command creates at such a path is moved\n"
+         "  those folders nothing that runs code on its own: hidden files and folders\n"
+         "  (`.envrc`, `.vscode`, `.husky`, `.github`), what git runs (`.git/hooks`,\n"
+         "  `.git/config`, a submodule's hooks), a project's `mcp_servers.json` and\n"
+         "  folders on your `PATH`. What a command creates at such a path is moved\n"
          "  out of the folder once it ends, into `~/.gaia/workspace-set-aside`, and the\n"
          "  agent is told to ask you instead. Caches tools rebuild (`.pytest_cache`,\n"
          "  `.next`, a folder marked `CACHEDIR.TAG`) and `node_modules` stay writable.\n"
@@ -3058,7 +3058,9 @@ constexpr SectionEntry kSections[] = {
      "settings.connectors"},
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers",
-     "The agent supports the **Model Context Protocol** in both directions: connect external tools to expand what it can do, or expose the Agent UI so other AI tools can drive it.",
+     "Use **Check** on a connector to see whether its server starts. If the saved settings differ from the catalog, GAIA skips the check. Open **Details** to see which setting differs. Back up any custom settings, then follow the steps on the tile to restore the catalog settings.\n"
+         "\n"
+         "The agent supports the **Model Context Protocol** in both directions: connect external tools to expand what it can do, or expose the Agent UI so other AI tools can drive it.",
      "",
      ""},
     {"agent_ui",

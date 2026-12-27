@@ -340,7 +340,7 @@ describe("a step the page already got never comes back as a failure", () => {
     cdp.send.mockImplementation((_method, p) => (p && p.type === type ? Promise.resolve(then()).then(() => ({})) : Promise.resolve({})));
 
   test.each([
-    ["opens a tab on another site", ({ wc }) => wc.windowOpenHandler({ url: `${STRANGER}/secret?x=1` }), /opened a new tab \(tab-2\) on https:\/\/shop\.example, which the user hasn't approved/],
+    ["opens a tab on another site", ({ wc }) => wc.windowOpenHandler({ url: `${STRANGER}/secret?x=1` }), /opened a new tab \(tab-2\) on https:\/\/shop\.example, which the user hasn't approved.*switch_to="tab-2", then browser_snapshot, which asks the user first/],
     ["opens a tab on its own site", ({ wc }) => wc.windowOpenHandler({ url: "http://127.0.0.1:5000/two" }), /opened a new tab \(tab-2\) on http:\/\/127\.0\.0\.1:5000\. GAIA is still on the tab/],
     ["tries to leave for another site", ({ wc }) => wc.emit("will-navigate", { url: `${STRANGER}/pay?id=7`, preventDefault() {} }), /tried to go to https:\/\/shop\.example, which the user hasn't approved/],
     ["lands on another site", ({ wc }) => { wc.getURL = () => `${STRANGER}/secret`; wc.getTitle = () => "secret"; }, /page is now on https:\/\/shop\.example, which the user hasn't approved/],
