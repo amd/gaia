@@ -562,6 +562,7 @@ struct Session {
     document_history::Replay documentReplay;
     std::set<std::string> indexed;      // attached documents already indexed
     std::set<std::string> libraryFiles; // tool results awaiting the app's next attachment list
+    std::string libraryRun;             // only this completed turn may report failed additions
     std::map<std::string, FileStamp> readAt;  // each document as it was when last read; outlives the agent
     std::set<std::string> skillsUsed;   // skills this chat was given, for the idle review
     bool scoped = false;                // ever given a folder or file: never falls back to home
@@ -1923,6 +1924,27 @@ private:
             sendJson(res, 200,
                      {{"session_id", sid}, {"queued", true}, {"delivery", running ? "running" : "next_turn"}});
         });
+        // A failed library addition never became an attachment. Exclude only paths
+        // this run reported. This route never opens a file or grants access to one.
+        server_.Post(R"(/v1/gaia/sessions/([^/]+)/unlisted-documents)", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            auto s = sessionFor(req.matches[1], res);
+            if (!s) return;
+            const json body = parseBoundedJsonOrDiscarded(req.body);
+            if (!body.contains("run_id") || !body["run_id"].is_string() || !validSessionId(body["run_id"].get<std::string>()) ||
+                !body.contains("files") || !body["files"].is_array() || body["files"].empty()) {
+                return sendDetail(res, 422, "Supply the run_id and a list of unlisted files.");
+            }
+            for (const auto& file : body["files"]) {
+                if (!file.is_string() || file.get_ref<const std::string&>().empty())
+                    return sendDetail(res, 422, "Each unlisted file needs a path.");
+            }
+            std::lock_guard<std::mutex> starting(s->startMu);
+            if (s->busy.load() || s->libraryRun.empty() || body["run_id"] != s->libraryRun)
+                return sendDetail(res, 409, "This run is no longer awaiting library updates.");
+            for (const auto& file : body["files"]) s->libraryFiles.erase(file.get_ref<const std::string&>());
+            sendJson(res, 200, {{"ok", true}});
+        });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/workspace)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string sid = req.matches[1];
@@ -2118,7 +2140,8 @@ private:
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
-                                         {"document_status", true}, {"turns_complete", true}, {"end_session", true}}; }
+                                         {"document_status", true}, {"unlisted_documents", true},
+                                         {"turns_complete", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -2701,6 +2724,9 @@ private:
                 // The app can attach a copy, or remove an indexed file before we ever see
                 // it on the attachment list. A tool result changes no file or folder grants.
                 const bool syncLibrary = hasDocuments && run->surface == "agent_ui";
+                // Close the prior run before sync can remove any text. On interruption
+                // the next sync retries the paths, but late feedback cannot restore them.
+                if (syncLibrary) s->libraryRun.clear();
                 s->console->attach(run, reasoning, syncLibrary ? &s->libraryFiles : nullptr);
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 // As the turn begins: memory erased while it runs must not be refilled from it.
@@ -2734,10 +2760,22 @@ private:
                     const CommandCancelScope stopReaders([run] { return run->cancelled.load(); });
                     // A turn can stop before reading its attachments. Keep the reported paths
                     // until sync finishes, and never count a tool result as a stamped attachment.
-                    if (syncLibrary) {
+                    if (syncLibrary && !s->libraryFiles.empty()) {
                         if (auto* docs = s->agent->documents()) {
+                            // Match DocumentIndex::FileLess, including case on Windows. A
+                            // symlink and its target can have separate entries in the index.
+                            const auto key = [](const std::string& path) {
+                                const auto name = fs::u8path(path).lexically_normal().u8string();
+#ifdef _WIN32
+                                return detail::lowerAscii(name);
+#else
+                                return name;
+#endif
+                            };
+                            std::set<std::string> attached;
+                            for (const auto& file : s->docRoots) attached.insert(key(file));
                             for (const auto& file : s->libraryFiles) {
-                                if (!s->docRoots.count(file) && !s->indexed.count(file)) docs->removeFile(file);
+                                if (!attached.count(key(file))) docs->removeFile(file);
                             }
                         }
                     }
@@ -2749,7 +2787,10 @@ private:
                         throw std::runtime_error("cancelled");
                     }
                     if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
-                    if (syncLibrary) s->libraryFiles.clear();
+                    if (syncLibrary) {
+                        s->libraryFiles.clear();
+                        s->libraryRun = run->id;
+                    }
                 }
                 AgentConfig cfg = s->agent->config();
                 const bool requestedHybrid =

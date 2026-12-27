@@ -8005,6 +8005,23 @@ TEST_F(GaiacppSidecar, RemovingANewlyIndexedDocumentBeforeTheNextMessageDropsIts
     auto kept = chat("kept");
     kept["documents"].push_back(file.string());
     ASSERT_NO_FATAL_FAILURE(search("still-attached", kept, true));
+#ifdef _WIN32
+    // The index compares Windows filenames case-insensitively. Reindexing the
+    // attached file as EXHIBIT.TXT must not drop the still attached entry.
+    mock().pushResponse(toolReply("index_document", {{"path", "EXHIBIT.TXT"}}));
+    mock().pushResponse(answerReply("Indexed the exhibit again."));
+    {
+        Turn t(port_, queryBody("index-case", "Index EXHIBIT.TXT.", kept));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int i = indexOf(events, "tool_result", 0,
+                              [](const json& e) { return e.value("tool", "") == "index_document"; });
+        ASSERT_GE(i, 0) << t.describe();
+        ASSERT_EQ(events[i]["data"].value("status", ""), "success") << events[i].dump();
+    }
+    ASSERT_NO_FATAL_FAILURE(search("same-file", kept, true));
+#endif
     ASSERT_NO_FATAL_FAILURE(index("interrupted"));
     auto blocked = chat("interrupted");
     blocked["documents"].push_back(file.string());
@@ -8016,6 +8033,11 @@ TEST_F(GaiacppSidecar, RemovingANewlyIndexedDocumentBeforeTheNextMessageDropsIts
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
         ASSERT_TRUE(events.back().value("failed", false)) << t.describe();
     }
+    // The old run must not exempt a file from retry after an interrupted turn.
+    const json late = {{"run_id", "index-interrupted"}, {"files", json::array({file.string()})}};
+    const auto stale = send("POST", "/v1/gaia/sessions/interrupted/unlisted-documents", bearer(), late.dump());
+    ASSERT_TRUE(stale);
+    EXPECT_EQ(stale->status, 409) << stale->body;
     ASSERT_NO_FATAL_FAILURE(search("after-stop", chat("interrupted"), false));
     ASSERT_NO_FATAL_FAILURE(index("terminal"));
     ASSERT_NO_FATAL_FAILURE(search("independent-index", chat("terminal"), true));
@@ -8024,6 +8046,55 @@ TEST_F(GaiacppSidecar, RemovingANewlyIndexedDocumentBeforeTheNextMessageDropsIts
     auto missing = chat("missing");
     missing["documents"].push_back(file.string());
     ASSERT_NO_FATAL_FAILURE(search("failed-read", missing, false));
+}
+
+TEST_F(GaiacppSidecar, OnlyRejectedLibraryAdditionsStaySearchableAfterImmediateRemoval) {
+    const auto unlisted = work_ / "README";
+    const auto removed = work_ / "accepted.md";
+    std::ofstream(unlisted) << "The project identifier is VXQ417.\n";
+    std::ofstream(removed) << "The project identifier is BAD852.\n";
+    mock().pushResponse(toolReply("index_document", {{"path", unlisted.string()}}));
+    mock().pushResponse(toolReply("index_document", {{"path", removed.string()}}));
+    mock().pushResponse(answerReply("Indexed both files."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "project identifier"}}));
+    mock().pushResponse(answerReply("I found one identifier."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto version = send("GET", "/v1/gaia/version", bearer());
+    ASSERT_TRUE(version);
+    EXPECT_TRUE(json::parse(version->body).at("capabilities").value("unlisted_documents", false));
+    const json chat = {{"session_id", "unlisted"}, {"surface", "agent_ui"}, {"documents", json::array()},
+                       {"allowed_paths", json::array({work_.string()})}, {"working_directory", work_.string()}};
+    {
+        Turn t(port_, queryBody("index-pair", "Index README and accepted.md.", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(std::count_if(events.begin(), events.end(), [](const json& e) {
+            return e.value("type", "") == "tool_result" && e.value("tool", "") == "index_document" &&
+                   e.at("data").value("status", "") == "success";
+        }), 2) << t.describe();
+    }
+    const auto report = [&](const std::string& run, const json& files, int status) {
+        const json body = {{"run_id", run}, {"files", files}};
+        const auto r = send("POST", "/v1/gaia/sessions/unlisted/unlisted-documents", bearer(), body.dump());
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, status) << r->body;
+    };
+    ASSERT_NO_FATAL_FAILURE(report("prior", json::array({removed.string()}), 409));
+    ASSERT_NO_FATAL_FAILURE(report("index-pair", json::array({removed.string(), 17}), 422));
+    ASSERT_NO_FATAL_FAILURE(report("index-pair", json::array({unlisted.string()}), 200));
+    ASSERT_NO_FATAL_FAILURE(report("index-pair", json::array({unlisted.string()}), 200));
+    Turn t(port_, queryBody("after-pair", "Check the project identifier.", chat));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int i = indexOf(events, "tool_result", 0,
+                          [](const json& e) { return e.value("tool", "") == "query_documents"; });
+    ASSERT_GE(i, 0) << t.describe();
+    const auto data = events[i]["data"].dump();
+    EXPECT_NE(data.find("VXQ417"), std::string::npos) << data;
+    EXPECT_EQ(data.find("BAD852"), std::string::npos) << data;
+    ASSERT_NO_FATAL_FAILURE(report("index-pair", json::array({removed.string()}), 409));
 }
 
 TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
