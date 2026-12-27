@@ -2353,6 +2353,9 @@ TEST(MemoryStoreTest, AStatedSecretIsMaskedInTheStoredTurnAndInSearch) {
         Database raw(db.string());
         auto s = raw.prepare("SELECT content FROM conversations ORDER BY id");
         while (s.step()) rows.push_back(s.columnText(0));
+        // A time may hold the same digits as a secret, and is no leak.
+        raw.execute("UPDATE conversations SET timestamp = CASE role WHEN 'user' THEN '2026-12-26T21:45:43.004821+00:00' "
+                    "ELSE '2026-12-26T21:45:43.411100+00:00' END");
     }
     ASSERT_EQ(rows.size(), 2u);
     for (const auto& row : rows) {
@@ -2365,8 +2368,9 @@ TEST(MemoryStoreTest, AStatedSecretIsMaskedInTheStoredTurnAndInSearch) {
     ASSERT_EQ(turns.size(), 2u);
     ToolRegistry reg;
     m.registerTools(reg);
-    const json found = reg.executeTool("search_past_conversations", json{{"query", "trip notes"}});
+    json found = reg.executeTool("search_past_conversations", json{{"query", "trip notes"}});
     ASSERT_EQ(found["count"], 2) << found.dump();
+    for (auto& result : found["results"]) ASSERT_EQ(result.erase("timestamp"), 1u) << found.dump();
     for (const auto& secret : stated) {
         for (const auto& t : turns) EXPECT_EQ(t.content.find(secret), std::string::npos) << t.content;
         EXPECT_EQ(found.dump().find(secret), std::string::npos) << found.dump();
