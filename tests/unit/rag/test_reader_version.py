@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""An unchanged Word or PowerPoint file is read again after its reader changes."""
+"""An unchanged Office document is read again after its reader changes."""
 
 from __future__ import annotations
 
@@ -34,6 +34,14 @@ def _pptx(path):
     deck.save(str(path))
 
 
+def _xlsx(path):
+    openpyxl = pytest.importorskip("openpyxl")
+    workbook = openpyxl.Workbook()
+    workbook.active.append(["Note", "Month"])
+    workbook.active.append([NEW_TEXT, "May"])
+    workbook.save(str(path))
+
+
 def _image_pptx(path, slides, titled=True):
     """A deck with one picture on each slide."""
     _picture_deck(path, [1] * slides, titled=titled)
@@ -56,7 +64,7 @@ def _picture_deck(path, counts, titled=True):
     deck.save(str(path))
 
 
-_WRITERS = {".docx": _docx, ".pptx": _pptx}
+_WRITERS = {".docx": _docx, ".pptx": _pptx, ".xlsx": _xlsx}
 
 
 @pytest.fixture(params=sorted(_WRITERS))
@@ -141,6 +149,17 @@ def test_text_from_an_older_reader_is_read_again(tmp_path, document, older, meth
     result, served = _index(tmp_path, document)
     assert result["from_cache"]
     assert NEW_TEXT in served
+
+
+def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path):
+    workbook = tmp_path / "report.xlsx"
+    _xlsx(workbook)
+    _cache_older_text(tmp_path, workbook, xlsx_reader=1)
+
+    result, served = _index(tmp_path, workbook)
+    assert not result.get("from_cache")
+    assert NEW_TEXT in served
+    assert _index(tmp_path, workbook)[0]["from_cache"]
 
 
 def test_raising_a_reader_version_reads_the_file_again(tmp_path, document):

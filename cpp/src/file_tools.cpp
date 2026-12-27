@@ -738,7 +738,9 @@ void FileIOTools::registerAll(ToolRegistry& registry) {
 // fileRead
 // ---------------------------------------------------------------------------
 
-ToolInfo FileIOTools::fileRead() {
+ToolInfo FileIOTools::fileRead() { return fileRead({}); }
+
+ToolInfo FileIOTools::fileRead(std::function<std::string(const std::string&)> otherReader) {
     ToolInfo info;
     info.name = "file_read";
     info.shortDescription =
@@ -760,7 +762,7 @@ ToolInfo FileIOTools::fileRead() {
         {"metadata", ToolParamType::BOOLEAN, false,
          "Instead of a full read, return size, timestamps, type, text preview and available table, log, image or PDF details."},
     };
-    info.callback = doFileRead;
+    info.callback = [otherReader = std::move(otherReader)](const json& args) { return doFileRead(args, otherReader); };
     return info;
 }
 
@@ -1057,7 +1059,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
     return out;
 }
 
-json FileIOTools::doFileRead(const json& args) {
+json FileIOTools::doFileRead(const json& args, const std::function<std::string(const std::string&)>& otherReader) {
     static constexpr size_t kMaxReadBytes = 32 * 1024;
     static constexpr size_t kChunkBytes = 64 * 1024;
 
@@ -1233,10 +1235,14 @@ json FileIOTools::doFileRead(const json& args) {
                         {"path", path}};
         }
         if (kind == TextKind::Binary) {
+            const std::string reader =
+                otherReader ? otherReader(gaia::detail::lowerAscii(fs::u8path(path).extension().u8string())) : "";
             return json{{"error", path + " is not a text file (" + std::to_string(totalBytes) +
-                                      " bytes of binary data). Don't guess what it says: inspect it with a program "
-                                      "suited to its format (a PDF, Office or image library, or `file`), or tell the "
-                                      "user it can't be read as text."},
+                                      " bytes of binary data). " +
+                                      (!reader.empty() ? reader
+                                                       : "Don't guess what it says: inspect it with a program "
+                                                         "suited to its format (a PDF, Office or image library, or "
+                                                         "`file`), or tell the user it can't be read as text.")},
                         {"path", path}};
         }
         if (auto* turn = FileChangeScope::current()) turn->noteRead(path, hash);

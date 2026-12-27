@@ -5755,11 +5755,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::string provider = resolveCloudProvider(cfg);
         return provider.empty() || provider == "venice";
     };
+    // With one slot, the check would push the chat out of the model server's memory.
+    const auto stageCheckEvictsChat = [&] {
+        return std::any_of(messages.begin(), messages.end(),
+                           [](const Message& m) { return m.role == MessageRole::ASSISTANT; }) &&
+               lemonade_.hasOneSlot(cfg.modelId);
+    };
     if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
-        countWords(userInput) >= 4 && stageCheckFits()) {
+        countWords(userInput) >= 4 && stageCheckFits() && !stageCheckEvictsChat()) {
         try {
             if (!cfg.modelId.empty()) ensureTurnModelLoaded(cfg);
+            // What is asked stands at one end of a paste; reading all of it would hold up the reply.
+            const std::string request =
+                utf8Ends(userInput, 1500, "\n[... the middle of this long message is left out ...]\n");
             json gateReq = {
                 {"model", cfg.modelId},
                 {"stream", false},
@@ -5803,7 +5812,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      {{"role", "assistant"},
                       {"content",
                        R"({"stages": ["Locate auth token checks in the repo", "Read the implementation and tests", "Summarize how token checking works"]})"}},
-                     {{"role", "user"}, {"content", userInput}},
+                     {{"role", "user"}, {"content", request}},
                  })},
             };
             const std::string provider = resolveCloudProvider(cfg);
