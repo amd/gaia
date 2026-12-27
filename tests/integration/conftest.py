@@ -54,3 +54,27 @@ def boathouse_pdf(tmp_path):
     page.drawString(72, 680, "Lock up by nine.")
     page.save()
     return path
+
+
+@pytest.fixture
+def meter_docx(tmp_path):
+    """Use the same tracked Word equation in Python and native chat (#11592)."""
+    from docx import Document
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    path = tmp_path / "meter.docx"
+    doc = Document()
+    paragraph = doc.add_paragraph("Kestrel meter calibration. The reference signal is ")
+    paragraph._p.append(
+        parse_xml(
+            f'<m:oMath {nsdecls("m", "w")}>'
+            "<m:r><m:t>V=</m:t></m:r>"
+            '<w:del w:id="1" w:author="Editor"><m:r><m:t>2741</m:t></m:r></w:del>'
+            '<w:ins w:id="2" w:author="Editor"><m:r><m:t>6385</m:t></m:r></w:ins>'
+            "</m:oMath>"
+        )
+    )
+    paragraph.add_run(" millivolts.")
+    doc.save(path)
+    return path

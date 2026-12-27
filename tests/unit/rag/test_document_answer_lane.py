@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.fixtures.word_reading import QUESTION, current_reading
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -28,6 +30,7 @@ def test_rag_lane_runs_the_sdk_checks_with_the_model_it_installs(trigger):
     assert not any("test_chat_rag_pdf_chat_e2e" in line for line in commands)
     for path in (
         "tests/integration/test_chat_rag_pdf_chat_e2e.py",
+        "tests/fixtures/word_reading.py",
         ".github/workflows/eval_flagship.yml",
     ):
         assert path in workflow["on"][trigger]["paths"]
@@ -54,6 +57,8 @@ def test_document_cli_runs_on_the_native_build_before_its_server_stops():
     assert int(job["timeout-minutes"]) >= limits + 10  # Reserve time for setup.
     assert any(step.get("id") == "task_model" for step in steps[:i])
     assert any(step.get("name") == "Measure dynamic tool loading" for step in steps[:i])
+    # Each native chat gets ten minutes. Leave room for setup too.
+    assert int(steps[i]["timeout-minutes"]) >= 22
     condition = steps[i]["if"]
     assert "!cancelled()" in condition
     for dependency in ("native", "task_model"):
@@ -70,3 +75,33 @@ def test_document_cli_runs_on_the_native_build_before_its_server_stops():
     )
     assert steps[i]["env"]["GAIA_REQUIRE_LEMONADE"] == "1"
     assert steps[i]["env"]["GAIA_RAG_TEST_MODEL"] == "${{ env.TASK_MODEL }}"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["6385", "6385mV", "V=6,385 mV.", "The signal is **6385** millivolts.", "6385.0"],
+)
+def test_word_answer_accepts_the_reference_reading(answer):
+    assert current_reading(answer)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "",
+        QUESTION,
+        "The value is missing.",
+        "2741",
+        "2,741mV",
+        "6385 mV, previously 2741mV",
+        "6,385.7",
+        "6385.7",
+        "6385e2",
+        "-6385",
+        "\u22126385mV",
+        "16385",
+        "63850",
+    ],
+)
+def test_word_answer_rejects_missing_deleted_and_inexact_values(answer):
+    assert not current_reading(answer)

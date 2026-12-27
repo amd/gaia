@@ -1,9 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""`gaia chat --index <pdf> --query` against a real Lemonade, as a user types it.
-
-The native agent must read a reference that appears only inside the PDF.
-"""
+"""Check that native chat loads a document at startup and answers from it."""
 
 import os
 import re
@@ -12,9 +9,12 @@ import sys
 
 import pytest
 
+from tests.fixtures.word_reading import QUESTION, current_reading
 
-@pytest.mark.integration
-def test_chat_answers_from_an_indexed_pdf(rag_answer_model, boathouse_pdf, tmp_path):
+pytestmark = pytest.mark.integration
+
+
+def _chat(model, path, question):
     proc = subprocess.run(
         [
             sys.executable,
@@ -22,24 +22,43 @@ def test_chat_answers_from_an_indexed_pdf(rag_answer_model, boathouse_pdf, tmp_p
             "gaia.cli",
             "chat",
             "--model",
-            rag_answer_model,
+            model,
             "--index",
-            str(boathouse_pdf),
+            str(path),
             "--query",
-            "According to the indexed PDF, what is the service reference for the Halvorsen boathouse?",
+            question,
         ],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=600,
-        cwd=tmp_path,
-        env={**os.environ, "GAIA_HOME": str(tmp_path / "gaia"), "PYTHONUTF8": "1"},
+        cwd=path.parent,
+        env={**os.environ, "GAIA_HOME": str(path.parent / "gaia"), "PYTHONUTF8": "1"},
         check=False,
     )
     shown = f"exit {proc.returncode}\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}"
     assert proc.returncode == 0, shown
-    # A model can discover the PDF by itself. Check that --index loaded it at startup.
-    indexed = rf"Indexed {re.escape(str(boathouse_pdf))} \([1-9]\d* passages?\)"
+    # A model can discover the file by itself. Check that --index loaded it at startup.
+    indexed = rf"Indexed {re.escape(str(path))} \([1-9]\d* passages?\)"
     assert re.search(indexed, proc.stderr), shown
-    assert "7319-KESTREL" in proc.stdout, shown
+    return proc.stdout
+
+
+def test_chat_answers_from_an_indexed_pdf(rag_answer_model, boathouse_pdf):
+    answer = _chat(
+        rag_answer_model,
+        boathouse_pdf,
+        "According to the indexed PDF, what is the service reference for the Halvorsen boathouse?",
+    )
+    assert "7319-KESTREL" in answer, answer[-500:]
+
+
+def test_chat_reads_the_current_word_equation(rag_answer_model, meter_docx):
+    """The Python reader and native chat have separate Word parsers."""
+    answer = _chat(
+        rag_answer_model,
+        meter_docx,
+        QUESTION,
+    )
+    assert current_reading(answer), answer[-500:]
