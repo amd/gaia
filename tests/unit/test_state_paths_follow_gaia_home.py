@@ -136,6 +136,65 @@ def test_stores_expand_only_a_tilde_in_the_original_path(
     assert not (user / ".gaia").exists()
 
 
+def test_reference_agent_uses_the_selected_store_defaults(tmp_path, monkeypatch):
+    from gaia_reference.chat_agent import ChatAgentConfig
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GAIA_HOME", "$PROFILE_DIR")
+    monkeypatch.setenv("PROFILE_DIR", "~/selected")
+    profile = tmp_path / "~" / "selected"
+    config = ChatAgentConfig()
+    assert Path(config.filesystem_index_path) == profile / "file_index.db"
+    assert Path(config.scratchpad_db_path) == profile / "scratchpad.db"
+    custom = ChatAgentConfig(filesystem_index_path="~/custom/files.db")
+    assert custom.filesystem_index_path == "~/custom/files.db"
+
+
+@pytest.mark.parametrize("name", ["GAIA_HOME", "GAIA_CONFIG_DIR"])
+def test_profile_roots_follow_the_selected_directory(tmp_path, monkeypatch, name):
+    from gaia import security
+    from gaia.agents.base.workspace_sandbox import hidden_paths
+    from gaia.home import gaia_home
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GAIA_HOME", raising=False)
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    monkeypatch.setenv(name, "$PROFILE_DIR")
+    monkeypatch.setenv("PROFILE_DIR", "~/selected")
+    profile = (tmp_path / "~" / "selected").resolve()
+    (profile / "chat").mkdir(parents=True)
+    assert gaia_home().resolve() == profile
+    assert str(profile) in security._gaia_state_dirs()
+    assert str(profile) in hidden_paths()
+    assert str(profile / "devices") in security._secret_directories()
+    assert security._chat_data_root(profile / "chat" / "uploads") == profile / "chat"
+
+
+def test_audio_tool_and_media_view_use_the_same_profile(tmp_path, monkeypatch):
+    from gaia import config
+    from gaia.agents.tools import audio_generation_tools
+    from gaia.home import gaia_home
+    from gaia.ui.generated_media import media_dir
+
+    monkeypatch.chdir(tmp_path)
+    user = tmp_path / "user"
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(user))
+    monkeypatch.setenv("GAIA_HOME", "$PROFILE_DIR")
+    monkeypatch.setenv("PROFILE_DIR", "~/selected")
+    monkeypatch.setattr(config, "GAIA_CONFIG_DIR", gaia_home())
+    monkeypatch.setattr(audio_generation_tools, "LemonadeClient", lambda **_: None)
+    monkeypatch.setattr("gaia.agents.base.tools.tool", lambda **_: lambda fn: fn)
+
+    host = audio_generation_tools.AudioGenerationToolsMixin()
+    host.init_audio_generation()
+    assert host.audio_gen_output_dir == media_dir("audio").resolve()
+    assert host.audio_gen_output_dir.is_dir()
+    assert not user.exists()
+    host.init_audio_generation(output_dir="~/custom")
+    assert host.audio_gen_output_dir == (user / "custom").resolve()
+
+
 def test_embedded_client_follows_the_server_when_a_variable_contains_tilde(
     tmp_path, monkeypatch
 ):
