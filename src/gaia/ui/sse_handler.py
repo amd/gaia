@@ -1549,7 +1549,7 @@ class SSEOutputHandler(OutputHandler):
                     "chunks": structured_chunks,
                 }
 
-        connect = chat_connect_card(data, success)
+        connect = chat_connect_card(self._last_tool_name or "", data, success)
         if connect is not None:
             # A relaying host reads the outcome and the summary off this payload.
             event["summary"] = connect["display_message"]

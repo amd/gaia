@@ -911,7 +911,9 @@ def _dispatch_one(
             out["render"] = render
         # gaiacpp sends a card inside its raw result, as the tool returned it.
         elif (
-            connect := chat_connect_card(skill_tool_result(ran_tool, data), success)
+            connect := chat_connect_card(
+                ran_tool, skill_tool_result(ran_tool, data), success
+            )
         ) is not None:
             out["summary"] = connect["display_message"]
             out["render"] = CONNECT_CARD_KIND

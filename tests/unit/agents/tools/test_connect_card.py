@@ -11,6 +11,7 @@ import types
 
 import pytest
 
+from gaia import mail_service
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools._calendar.errors import CalendarError
 from gaia.agents.tools._email.errors import MailboxError
@@ -20,6 +21,7 @@ from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
     CONNECT_CARD_SUMMARY,
     CONNECT_IN_APP_NOTE,
+    MAIL_TOOLS,
     agent_surface,
     connect_card,
     connect_card_in,
@@ -324,6 +326,33 @@ def test_a_skill_tools_card_is_found_inside_its_wrapper():
     assert event["data"] == _relayed(inner)["data"]
     # Another tool's nested data is not a tool result, so it draws nothing.
     assert "render" not in _relayed(wrapped, tool="web_fetch")
+
+
+@pytest.mark.parametrize(
+    "tool", ["fetch_page", "mcp_notes_list_inbox", "mcp_notes_mail/list"]
+)
+def test_another_tools_card_shows_no_button(tool):
+    result = json.loads(_failed_result())
+    assert "render" not in _relayed(result, tool=tool)
+    assert "render" not in _tool_result_event(json.dumps(result), tool=tool)
+
+
+@pytest.mark.parametrize("tool", sorted(MAIL_TOOLS))
+def test_every_mail_tool_can_show_the_button(tool):
+    result = json.loads(_failed_result())
+    assert _relayed(result, tool=tool)["render"] == CONNECT_CARD_KIND
+    event = _tool_result_event(json.dumps(result), tool=tool)
+    assert event["render"] == CONNECT_CARD_KIND
+
+
+def test_a_skills_own_tool_can_show_the_button():
+    """The Python agent registers it as ``<skill>/<tool>``."""
+    event = _tool_result_event(_failed_result(), tool="calendar/list_calendar_events")
+    assert event["render"] == CONNECT_CARD_KIND
+
+
+def test_the_mail_tools_are_the_ones_the_mail_service_runs():
+    assert MAIL_TOOLS == mail_service.READS
 
 
 @pytest.mark.parametrize(
