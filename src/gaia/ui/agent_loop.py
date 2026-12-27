@@ -59,7 +59,8 @@ _TICK_TIMEOUT = int(os.environ.get("GAIA_AGENT_TICK_TIMEOUT", "300"))
 _FOLLOWUP_GRACE_SECONDS = 10.0
 
 # Runs that end with a goal neither done nor failed before it is marked failed,
-# and the wait after the first such run (doubled after each one after it).
+# and the wait after the first such run (doubled after each one after it). A run
+# that hits an error holds every goal for that first wait.
 GOAL_MAX_TRIES = 3
 GOAL_FIRST_RETRY_SECONDS = 300
 # Runs in a row that end asking to check back later before the goal is marked
@@ -110,6 +111,14 @@ class LoopDirective:
     reason: str = ""
 
 
+def _model_server_down(exc: BaseException) -> bool:
+    """Whether a run failed because nothing answered at the model server."""
+    from gaia.llm.lemonade_client import LemonadeServerDownError
+    from gaia.ui._chat_helpers import ModelServerDownError
+
+    return isinstance(exc, (ModelServerDownError, LemonadeServerDownError))
+
+
 # ── AgentLoop ────────────────────────────────────────────────────────────────
 
 
@@ -131,6 +140,8 @@ class AgentLoop:
         # Rate limiting
         self._hour_start: float = time.time()
         self._calls_this_hour: int = 0
+        # No goal runs before this (monotonic): the pause after a failed run.
+        self._next_run_at: float = 0.0
         # A timed-out tick's agent thread that ignored the stop, per session.
         self._lingering_ticks: Dict[str, asyncio.Future] = {}
         # Track in-flight tick (prevents overlapping runs)
@@ -160,6 +171,7 @@ class AgentLoop:
         self._trigger_queue = asyncio.Queue()
         self._stop_event = asyncio.Event()
         self._running_lock = asyncio.Lock()
+        self._next_run_at = 0.0
         self._loop_task = asyncio.create_task(self._loop(), name="agent-loop")
         self._tick_task = asyncio.create_task(self._tick_loop(), name="agent-tick")
         logger.info("AgentLoop started (tick_interval=%ds)", _TICK_INTERVAL)
@@ -256,6 +268,17 @@ class AgentLoop:
                 await self._process_trigger(trigger)
             except Exception as exc:
                 logger.error("AgentLoop tick error: %s", exc, exc_info=True)
+            self._drop_queued_ticks()
+
+    def _drop_queued_ticks(self) -> None:
+        """Drop idle ticks that queued up during a run; the next one is due anyway."""
+        kept = []
+        while not self._trigger_queue.empty():
+            trigger = self._trigger_queue.get_nowait()
+            if trigger.source != "idle_tick":
+                kept.append(trigger)
+        for trigger in kept:
+            self._trigger_queue.put_nowait(trigger)
 
     async def _tick_loop(self) -> None:
         """Periodic idle-tick generator."""
@@ -326,6 +349,10 @@ class AgentLoop:
         agent_mode = resolve_agent_mode(self._db)
         if agent_mode == "manual":
             return LoopDirective("paused", reason="agent_mode=manual")
+
+        # ── Pause after a failed run ─────────────────────────────────────
+        if time.monotonic() < self._next_run_at:
+            return LoopDirective("idle", reason="waiting after a failed run")
 
         # ── Hourly rate limit ────────────────────────────────────────────
         # Check before the session/goal lookups so a spent budget short-circuits;
@@ -597,6 +624,7 @@ class AgentLoop:
             except Exception as exc:
                 logger.error("AgentLoop tick execution failed: %s", exc, exc_info=True)
                 result_holder["error"] = str(exc)
+                result_holder["server_down"] = _model_server_down(exc)
             finally:
                 try:
                     # Here, not after the wait: a run that outlives its timeout
@@ -715,8 +743,15 @@ class AgentLoop:
             self._settle_goal(goals[0], {"reason": timed_out}, None)
             return LoopDirective("idle", reason="tick timed out")
         if result_holder["error"]:
-            # Only the first goal ran; siblings stay queued. Idle, not continue:
-            # one outage would otherwise fail them all back to back.
+            # Only the first goal ran; its siblings stay queued.
+            self._next_run_at = time.monotonic() + GOAL_FIRST_RETRY_SECONDS
+            if result_holder.get("server_down"):
+                # Not the goal's fault: it runs again once the server answers.
+                self._note_goals(
+                    goals[:1],
+                    f"Waiting for the model server: {result_holder['error']}",
+                )
+                return LoopDirective("idle", reason="model server down")
             self._fail_goals(goals[:1], result_holder["error"])
             return LoopDirective("idle", reason="tick failed")
 
