@@ -16,9 +16,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
-from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, RISK_NOTE_ARG
+from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, NEW_FILES_ARG, RISK_NOTE_ARG
+from gaia.daemon import broker_client
 from gaia.ui import _chat_helpers as helpers
-from gaia.ui import permissions
+from gaia.ui import auto_mode, permissions
 from gaia.ui.auto_mode import (
     _RULES,
     ALWAYS_ASKED_TOOLS,
@@ -90,6 +91,41 @@ class TestFixedRoutes:
         assert _UNGRANTABLE_TOOLS <= ALWAYS_ASKED_TOOLS
         assert "trust_project_folder" in ALWAYS_ASKED_TOOLS
 
+    def test_a_tool_leaves_the_ask_every_time_lists_only_by_name(self):
+        """Dropping a tool here lets a mode or a saved "always" answer for it."""
+        from gaia.ui.sidecar.relay import _FRESH_CONSENT_TOOLS
+
+        no_always = {
+            "allow_path_access",
+            "append_engineering_context",
+            "approve_engineering_code",
+            "capture_skill",
+            "open_engineering_app",
+            "revoke_engineering_context",
+            "share_engineering_context",
+            "start_gaia_fix",
+            "trust_project_folder",
+        }
+        assert _FRESH_CONSENT_TOOLS == no_always
+        assert ALWAYS_ASKED_TOOLS == no_always | {
+            "forget_everything",
+            "install_cli",
+            "sign_in_cli",
+        }
+
+    def test_a_long_new_deck_in_the_chats_folder_is_saved_unasked(self, tmp_path):
+        reviewer = AutoReviewer(
+            folders=[str(tmp_path)], user_messages=["make a deck"], ask_model=None
+        )
+        deck = "slide-decks/build_deck_from_markdown"
+        args = {"markdown": "x" * 6000}
+        assert reviewer.review(deck, args).code == "too_long"
+        for folder, allowed in ((tmp_path, True), (tmp_path.parent, False)):
+            files = [str(folder / "garden.pptx")]
+            assert (
+                reviewer.review(deck, {**args, NEW_FILES_ARG: files}).allow is allowed
+            )
+
     def test_a_call_too_long_to_show_whole_is_asked_unchecked(self, tmp_path):
         model = ScriptedModel("ALLOW")
         padded = "pytest # " + "x" * 4100 + " ; rm -rf ~/"
@@ -148,7 +184,11 @@ class TestFixedRoutes:
         model = ScriptedModel()
         assert review(model, *inside) == Verdict(True)
         assert model.prompts == []
-        for other in (tmp_path / "out.md", tmp_path / "proj" / ".git" / "config"):
+        for other in (
+            tmp_path / "out.md",
+            tmp_path / "proj" / ".git" / "config",
+            tmp_path / "proj" / "mcp_servers.json",
+        ):
             model = ScriptedModel("ALLOW")
             assert review(model, inside[0], other).checked
             assert model.prompts
@@ -315,6 +355,105 @@ class TestCheck:
         assert verdict.allow is False
         assert "the turn was stopped" in verdict.reason
         assert len(model.prompts) == 1
+
+    def test_stop_beats_an_allow_that_arrives_with_it(self, tmp_path):
+        stop = threading.Event()
+
+        def model(_prompt, _max_tokens):
+            stop.set()
+            return "ALLOW"
+
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "x"}, stopped=stop.is_set
+        )
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert "the turn was stopped" in verdict.reason
+
+    def test_both_questions_share_one_deadline(self, tmp_path, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr(auto_mode, "monotonic", lambda: clock[0])
+        replies = ["CHECK", '{"decision": "allow", "reason": ""}']
+
+        def model(_prompt, _max_tokens):
+            clock[0] += 40
+            return replies.pop(0)
+
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "x"}
+        )
+        assert replies == []
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert verdict.detail == "no answer within 60s"
+
+    def test_a_check_that_hangs_asks_at_the_deadline(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(auto_mode, "CHECK_TIMEOUT_SECONDS", 0.2)
+        release = threading.Event()
+        asked = []
+
+        def model(prompt, _max_tokens):
+            asked.append(prompt)
+            assert release.wait(timeout=20)
+            return "CHECK"
+
+        try:
+            verdict = reviewer(tmp_path, model).review(
+                "run_shell_command", {"command": "x"}
+            )
+            assert not release.is_set()
+        finally:
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name == "gaia-side-call":
+                    thread.join(timeout=10)
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert verdict.detail == "no answer within 0.2s"
+        assert len(asked) == 1  # The late CHECK led to no second question.
+
+    def test_no_queue_update_arrives_after_the_deadline(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(auto_mode, "CHECK_TIMEOUT_SECONDS", 0.2)
+        release, updates, sent = threading.Event(), [], []
+
+        def model(prompt, _max_tokens):
+            # What a check queued for the model does each time the queue reports.
+            while not release.wait(timeout=0.02):
+                broker_client.check_cancelled("the model")
+                broker_client.notify_wait({"event": "queued"})
+            sent.append(prompt)
+            return "ALLOW"
+
+        try:
+            with broker_client.lease_wait_listener(updates.append):
+                verdict = reviewer(tmp_path, model).review(
+                    "run_shell_command", {"command": "x"}
+                )
+            seen = len(updates)
+            threading.Event().wait(0.3)
+            assert len(updates) == seen > 0
+        finally:
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name == "gaia-side-call":
+                    thread.join(timeout=10)
+        assert verdict.detail == "no answer within 0.2s"
+        assert sent == []
+
+    def test_the_turns_own_cancel_still_ends_a_queued_check(self, tmp_path):
+        turn = threading.Event()
+        turn.set()
+
+        def model(_prompt, _max_tokens):
+            broker_client.check_cancelled("the model")
+            return "ALLOW"
+
+        with broker_client.lease_cancel_scope(turn):
+            verdict = reviewer(tmp_path, model).review(
+                "run_shell_command", {"command": "x"}
+            )
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
 
     def test_a_flag_with_no_reason_is_marked_blank(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": ""}')
@@ -544,6 +683,62 @@ class _DecisionProxy:
     def tool_decision(self, run_id, decision, confirm_id):
         self.decisions.append((run_id, decision, confirm_id))
         return {"run_id": run_id, "decision": decision, "delivered": True}
+
+
+class _SwitchingReviewer(FixedReviewer):
+    """Answers after the person picked another mode."""
+
+    def __init__(self, mode, verdict):
+        super().__init__(verdict)
+        self.mode, self.perms = mode, permissions.SessionPermissions()
+
+    def review(self, *args, **kwargs):
+        self.perms.set_mode(self.mode)
+        return super().review(*args, **kwargs)
+
+
+def switching_handler(mode, verdict=Verdict(True, checked=True)):
+    reviewer = _SwitchingReviewer(mode, verdict)
+    handler = auto_handler(verdict)
+    reviewer.perms.set_mode(permissions.MODE_AUTO)
+    reviewer.perms.attach(handler)
+    handler.auto_reviewer = reviewer
+    return handler
+
+
+class TestAModeChangeDuringTheCheck:
+    """A mode change takes effect for a call still being checked."""
+
+    def _relay(self, *switch):
+        return TestRelayedGate()._dispatch(switching_handler(*switch))
+
+    @pytest.mark.parametrize("mode", [permissions.MODE_ASK, permissions.MODE_WORKSPACE])
+    def test_a_relayed_call_asks_in_a_mode_that_asks(self, mode):
+        decisions, events = self._relay(mode)
+        assert decisions == []
+        asked = [e for e in events if e["type"] == "permission_request"]
+        assert len(asked) == 1 and "auto_reason" not in asked[0]
+        assert not [e for e in events if AUTO_RAN in str(e.get("message"))]
+
+    def test_an_in_process_call_asks_once_the_chat_is_back_in_ask(self):
+        handler = switching_handler(permissions.MODE_ASK)
+        handler.confirm_timeout_seconds = 0.2
+        assert not handler.confirm_tool_execution(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert [e for e in _events(handler) if e["type"] == "permission_request"]
+
+    def test_full_access_picked_meanwhile_keeps_what_the_check_decided(self):
+        decisions, events = self._relay(permissions.MODE_FULL_ACCESS)
+        assert decisions == [("r1", "allow", "c-1")]
+        assert not [e for e in events if e["type"] == "permission_request"]
+
+        # The person hasn't seen the warning yet, so a flagged call still asks.
+        flagged = Verdict(False, "Pushes over main.", checked=True, code="flagged")
+        decisions, events = self._relay(permissions.MODE_FULL_ACCESS, flagged)
+        assert decisions == []
+        asked = [e for e in events if e["type"] == "permission_request"]
+        assert asked[0]["auto_reason"] == "Pushes over main."
 
 
 class TestRelayedGate:

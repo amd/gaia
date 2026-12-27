@@ -28,6 +28,8 @@ NPM_11_CI = re.compile(r"npx -y npm@11(?:\.\d+\.\d+ ci --ignore-scripts| ci)")
 
 # workflow, job, existing npm cache path (None where the job has no cache)
 CASES = [
+    (".github/workflows/build_agents.yml", "draft-contract", None),
+    (".github/workflows/test_mobile.yml", "test-android-transport", None),
     (
         ".github/workflows/admin_worker_ci.yml",
         "test",

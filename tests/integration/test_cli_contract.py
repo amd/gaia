@@ -29,6 +29,7 @@ import pytest
 
 from gaia.cli import build_parser
 from gaia.utils.process_tree import kill_pid_tree
+from tests.fixtures.daemons import TIED_TO_THIS_RUN, stop_daemons_in
 from tests.fixtures.fake_lemonade import ANSWER, FakeLemonade
 
 REPO = Path(__file__).resolve().parents[2]
@@ -208,9 +209,8 @@ def _env(home: Path, base_url: str) -> dict:
         PYTHONIOENCODING="utf-8",
         NO_PROXY="127.0.0.1,localhost",
         NO_COLOR="1",
+        **TIED_TO_THIS_RUN,
     )
-    # A daemon a command starts dies with this test process at the latest.
-    env["GAIA_DAEMON_EXIT_WITH_PID"] = str(os.getpid())
     return env
 
 
@@ -232,22 +232,10 @@ def _run(args: list, home: Path, base_url: str) -> Run:
             kill_pid_tree(proc.pid)
             proc.wait(timeout=30)
             code = None
-    _stop_daemon(home)
+    stop_daemons_in(home / ".gaia")
     stdout = out_path.read_text(encoding="utf-8", errors="replace")
     stderr = err_path.read_text(encoding="utf-8", errors="replace")
     return Run(code, stdout + stderr, stdout)
-
-
-def _stop_daemon(home: Path) -> None:
-    """Stop the daemon a command started in *home*; several start one."""
-    host = home / ".gaia" / "host"
-    if not (host / "instance.json").exists():
-        return
-    from gaia.daemon.strays import find_daemons, same_home, stop_daemon
-
-    for daemon in find_daemons():
-        if daemon.home is not None and same_home(daemon.home, host):
-            stop_daemon(daemon)
 
 
 def _server() -> FakeLemonade:

@@ -58,6 +58,49 @@ class TestRestore:
         assert target.read_bytes() == original
         assert result["restored"] == [str(target)]
 
+    def test_original_choice_is_per_file_and_cannot_bypass_safety_checks(
+        self, root, work
+    ):
+        import hashlib
+
+        a, b = work / "a", work / "b"
+        with _record(root) as rec:
+            for path in (a, b):
+                path.write_bytes(b"reviewed")
+                fs.before_change(path, "file_edit")
+                path.write_bytes(b"final")
+        folder = root / SID / rec.turn_id
+        manifest = folder / fs.MANIFEST
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        for entry in data["files"]:
+            entry["turn_start"] = {
+                "existed": True,
+                "before_blob": "first",
+                "before_sha256": hashlib.sha256(b"original").hexdigest(),
+                "before_size": 8,
+                "mode": entry["mode"],
+                "created_dirs": [],
+            }
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(fs.SnapshotError, match="not in this turn"):
+            fs.restore_turn(
+                SID, rec.turn_id, True, root, original_paths=[str(work / "other")]
+            )
+        blob = folder / "blobs" / "first"
+        blob.write_bytes(b"damaged")
+        with pytest.raises(fs.SnapshotError, match="checksum"):
+            fs.restore_turn(SID, rec.turn_id, True, root, original_paths=[str(a)])
+        assert a.read_bytes() == b.read_bytes() == b"final"
+        blob.write_bytes(b"original")
+        b.write_bytes(b"later")
+        with pytest.raises(fs.RestoreConflict):
+            fs.restore_turn(SID, rec.turn_id, root=root, original_paths=[str(a)])
+        assert a.read_bytes() == b"final"
+        assert b.read_bytes() == b"later"
+        fs.restore_turn(SID, rec.turn_id, True, root, original_paths=[str(a)])
+        assert a.read_bytes() == b"original"
+        assert b.read_bytes() == b"reviewed"
+
     def test_created_file_and_its_new_folders_are_removed(self, root, work):
         target = work / "new" / "deeper" / "made.md"
         with _record(root) as rec:

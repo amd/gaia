@@ -37,7 +37,11 @@ SOURCE_CAPTION = {
     metering.API_EQUIVALENT: "API-equivalent",
     metering.HARNESS_COUNTS: "harness counts",
 }
-HARNESS_LABEL = {"gaia": "GAIA", "claude-code": "Claude Code"}
+HARNESS_LABEL = {
+    "gaia": "GAIA",
+    "gaiacpp": "GAIA (gaiacpp)",
+    "claude-code": "Claude Code",
+}
 
 FOOTNOTES = {
     metering.METERED: "Metered: the provider's own billing meter, a snapshot before "
@@ -304,7 +308,7 @@ def render_html(rows: Sequence[Row], title: str) -> str:
     body = []
     previous = None
     for index, row in enumerate(rows):
-        klass = "gaia" if row.harness == "gaia" else "cc"
+        klass = "gaia" if row.harness in ("gaia", "gaiacpp") else "cc"
         if index == 0:
             klass += " ref"
         if previous is not None and row.model != previous:

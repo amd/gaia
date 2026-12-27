@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Bell, Brain, ChevronLeft, ChevronRight, Cpu, Loader2, Plug, ShieldCheck, SlidersHorizontal, Sparkles, Wrench, X, type LucideIcon } from 'lucide-react';
+import { Bell, Brain, ChevronLeft, ChevronRight, Cpu, Loader2, Plug, Power, ShieldCheck, SlidersHorizontal, Sparkles, Wrench, X, type LucideIcon } from 'lucide-react';
 import { useChatStore, type SettingsJump, type SettingsSection } from '../../stores/chatStore';
 import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { MOBILE_MAX_PX } from '../../utils/constants';
+import { formatShortcut } from '../../utils/platform';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
 import { ImageSettings } from './ImageSettings';
@@ -28,6 +29,7 @@ import { useT, type Translate } from '../../i18n/useT';
 import { SetupSettings } from './SetupSettings';
 import { AboutSettings } from './AboutSettings';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { browserPaneApi } from '../../stores/browserPaneStore';
 import { useDeviceStore } from '../../stores/deviceStore';
 import { searchSettings, type SearchEntry } from './settingsSearch';
 import { groupOf, hasOwnPage, pageLabel, sectionLabel, SETTINGS_GROUPS, type SettingsGroupId } from './settingsGroups';
@@ -74,7 +76,9 @@ function whereText(t: Translate, hit: SearchEntry): string {
 /** One settings window with eight groups on the left. On a phone the list and a page take turns. */
 export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => void }) {
     const t = useT();
-    const section = useChatStore((s) => s.settingsSection);
+    const requested = useChatStore((s) => s.settingsSection);
+    // A stale desktop link in a web session opens Abilities, the Browser page's parent.
+    const section = requested === 'browser' && !browserPaneApi() ? groupOf(requested).shown[0] : requested;
     const open = useChatStore((s) => s.openSettings);
     const close = useChatStore((s) => s.closeSettings);
     const jump = useChatStore((s) => s.settingsJump);
@@ -191,6 +195,9 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const cameFrom = jump && jump.section === section ? jump.from : undefined;
     const backTo = cameFrom ?? (ownPage ? group.shown[0] : undefined);
 
+    // macOS has Quit in its own menu bar.
+    const canQuit = !!window.gaiaWindow?.quit && window.gaiaWindow.titleBar !== 'mac';
+
     const searching = query.trim() !== '';
     const hits = searching ? searchSettings(query, t.locale) : [];
     const pick = (hit: SearchEntry) => {
@@ -201,6 +208,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
         // The arrow keys belong to the search field and its results while they are in use.
         if (searching || e.target instanceof HTMLInputElement) return;
+        // Quit is not a page to move between.
+        if ((e.target as HTMLElement).closest('.settings-nav-quit')) return;
         const homes = SETTINGS_GROUPS.map((g) => g.shown[0]);
         // Moving through a phone's list only moves focus: opening a page would replace the list.
         const at = listOnly ? homes.findIndex((id) => id === (e.target as HTMLElement).dataset.section) : homes.indexOf(group.shown[0]);
@@ -311,6 +320,13 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                             </button>
                         );
                     })}
+                    {canQuit && (
+                        <button type="button" className="settings-nav-item settings-nav-group settings-nav-quit" onClick={() => void window.gaiaWindow?.quit?.()}>
+                            <Power size={18} className="settings-nav-icon" aria-hidden="true" />
+                            <span className="settings-nav-label">{t('shortcuts.quit')}</span>
+                            <kbd dir="ltr" aria-hidden="true">{formatShortcut('Mod+Q')}</kbd>
+                        </button>
+                    )}
                 </nav>}
                 {!listOnly && <div className="settings-body" role={phone ? 'region' : undefined} aria-label={phone ? t(pageLabel(section)) : undefined}>
                     {closeButton}

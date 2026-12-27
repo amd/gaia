@@ -28,8 +28,5 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
     if (event.type === 'tool_start' && event.model_title) {
         return { ...step, modelTitle: true };
     }
-    if (event.type === 'plan' && event.stage_statuses) {
-        return { ...step, stageStatuses: event.stage_statuses };
-    }
     return step;
 }

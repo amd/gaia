@@ -15,12 +15,13 @@ import (
 
 // ForAgentOptions configures the transport built by ForAgent.
 type ForAgentOptions struct {
+	// DeveloperMode enables the engineering service separately from --dev diagnostics.
+	DeveloperMode bool
 	// Dev is developer mode (the TUI's --dev). It turns on the subprocess
 	// transport's stderr diagnostics and appends the agent's DevArgs to its
 	// argv, so the child logs verbosely too.
 	Dev bool
-	// Model / MaxSteps override the sidecar defaults on the daemon transport.
-	// Ignored by the subprocess transport, which takes its model via BinaryArgs.
+	// Model overrides the flagship model on both transports. MaxSteps is for the daemon.
 	Model    string
 	MaxSteps int
 	// Logf receives transport diagnostics. Never given a token.
@@ -30,14 +31,12 @@ type ForAgentOptions struct {
 	// leaves it false so an agent that needs an answer says so and stops,
 	// instead of parking until the question times out.
 	Interactive bool
-	// FullAccess starts the agent with confirmation prompts OFF: every
-	// gated tool runs without asking. Off unless the launch explicitly asked
-	// for it, and the UI must say so on every frame while it is on.
+	// FullAccess bypasses ordinary approval prompts. Actions requiring a fresh
+	// decision still ask. The UI shows this mode on every frame while enabled.
 	FullAccess bool
 	// Workspace starts the agent in workspace mode (see WorkspaceSetter):
 	// set for a folder the user trusted with /workspace always. A subprocess
 	// agent gets --workspace; a daemon one carries it on its first /query.
-	// Never for a native agent, which has no such mode.
 	Workspace bool
 	// UseClaude routes the agent's inference to Anthropic's Claude API instead
 	// of the local Lemonade backend — the conversation leaves the machine.
@@ -59,19 +58,19 @@ type ForAgentOptions struct {
 	SessionKind string
 }
 
-// Flags the flagship's stdio child takes for a listed session. Must match
-// gaiapy.stdio's parser; pinned by tests/fixtures/stdio/gaia_stdio_wire.json.
+// The session flags match gaiacpp's main.cpp and are pinned by
+// tests/fixtures/stdio/gaia_stdio_wire.json.
 const (
 	HistoryFileFlag = "--history-file"
 	SessionKindFlag = "--session-kind"
 )
 
 // HistoryFileEnv pins the flagship's transcript to one file for every launch
-// (gaiapy.stdio reads the same variable as --history-file's default).
+// (gaiacpp reads the same variable as --history-file's default).
 const HistoryFileEnv = "GAIA_HISTORY_FILE"
 
 // FullAccessFlag is the argument that starts a subprocess agent with
-// prompts off. Must match the flag gaiapy.stdio's parser declares, and
+// prompts off. Must match the flag gaiacpp's parser declares, and
 // SubprocessClient.FullAccessAtLaunch scans argv for exactly this string.
 // Deliberately the same name as the TUI's own flag: an agent too old to know
 // it exits on the unrecognized argument instead of starting with prompts on
@@ -81,12 +80,12 @@ const FullAccessFlag = "--full-access"
 
 // AcceptEditsFlag starts a subprocess agent in "accept edits" mode. Only ever
 // added on a respawn, to carry a mode the user picked with Shift+Tab over to
-// the replacement child; must match gaiapy.stdio's parser.
+// the replacement child; must match gaiacpp's parser.
 const AcceptEditsFlag = "--accept-edits"
 
 // WorkspaceFlag starts a subprocess agent in workspace mode: at launch in a
 // folder the user trusted, and on a respawn to carry the mode over. Must match
-// gaiapy.stdio's parser; SubprocessClient.WorkspaceAtLaunch scans argv for it.
+// gaiacpp's parser; SubprocessClient.WorkspaceAtLaunch scans argv for it.
 const WorkspaceFlag = "--workspace"
 
 // UseClaudeFlag is the argument that points a subprocess agent at Anthropic's
@@ -99,12 +98,8 @@ const UseClaudeFlag = "--use-claude"
 // UseClaudeFlag, followed by the model id as its own argv entry.
 const ClaudeModelFlag = "--claude-model"
 
-// NativeClaudeUnavailable is what a user is told when Claude is asked of the
-// native agent, which has no Claude provider. One text for the launch flag and
-// for /model, so the two cannot disagree.
-const NativeClaudeUnavailable = "Claude models are not available with the native GAIA agent (gaiacpp). " +
-	"Choose a model your Lemonade server offers instead — one on this PC, or a cloud " +
-	"provider such as Fireworks AI or the AMD LLM Gateway — with /provider."
+// NativeClaudeUnavailable applies to an in-session change of provider.
+const NativeClaudeUnavailable = "To switch providers, restart GAIA with --use-claude --claude-model ID for Anthropic or without --use-claude for Lemonade."
 
 // ForAgent builds the transport a catalog entry declares.
 //
@@ -147,7 +142,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			Logf:        opts.Logf,
 			Interactive: opts.Interactive,
 			Trace:       opts.Trace,
-			Workspace:   opts.Workspace && !opts.FullAccess && !agent.Native,
+			Workspace:   opts.Workspace && !opts.FullAccess,
 		}), nil
 
 	case catalog.TransportSubprocess:
@@ -173,11 +168,8 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		if opts.FullAccess {
 			args = append(append([]string{}, args...), FullAccessFlag)
 		}
-		if opts.Workspace && !opts.FullAccess && !agent.Native {
+		if opts.Workspace && !opts.FullAccess {
 			args = append(append([]string{}, args...), WorkspaceFlag)
-		}
-		if opts.UseClaude && agent.Native {
-			return nil, errors.New(NativeClaudeUnavailable)
 		}
 		if opts.UseClaude {
 			extra := []string{UseClaudeFlag}
@@ -187,9 +179,10 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			args = append(append([]string{}, args...), extra...)
 		}
 		model := opts.Model
-		if model == "" && agent.Native && agent.ID == catalog.FlagshipID {
-			// gaiacpp reads no GAIA config: name GAIA's local chat model, which
-			// on a small PC is not the Gemma it would otherwise start on.
+		if agent.Native && opts.UseClaude {
+			model = ""
+		} else if model == "" && agent.Native && agent.ID == catalog.FlagshipID {
+			// Pass the app’s hardware-aware local model choice to the native child.
 			model = lemonade.LocalChatModel()
 		}
 		if model != "" {
@@ -198,28 +191,46 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			}
 			args = append(append([]string{}, args...), "--model", model)
 		}
-		// Before the session flags: gaiacpp doesn't take them and exits on an unknown argument.
 		if agent.Native {
-			// gaiacpp reads no GAIA config, so the parts /features switched off go on its command line.
+			// Pass the features disabled by /features to the native child.
 			setup, err := harnessSetup()
 			if err != nil {
 				return nil, fmt.Errorf("cannot start agent %q: the saved features cannot be read: %w", agent.ID, err)
 			}
 			flags, leftOn := catalog.GaiacppFlags(setup), []string(nil)
-			if len(flags) > 0 {
-				// Only now: with every part on there is no flag to check.
-				known, err := gaiacppKnownFlags(bin)
+			var known map[string]bool
+			if len(flags) > 0 || opts.HistoryFile != "" || opts.Interactive {
+				known, err = gaiacppKnownFlags(bin)
 				if err != nil {
 					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
 				}
 				flags, leftOn = catalog.GaiacppFlagsItTakes(setup, known)
 			}
 			args = append(append([]string{}, args...), flags...)
+			if opts.Interactive && known["--stdio-questions"] {
+				args = append(args, "--stdio-questions")
+			}
+			if opts.HistoryFile != "" {
+				switch {
+				case !known[HistoryFileFlag] || !known[SessionKindFlag]:
+					// Reopening a session with it is refused before this; a new chat still runs.
+					if opts.Logf != nil {
+						opts.Logf("this gaiacpp is older than the terminal app and keeps no sessions: this chat will not be in /sessions until GAIA is updated")
+					}
+				default:
+					args = append(args, HistoryFileFlag, opts.HistoryFile)
+					if opts.SessionKind != "" {
+						args = append(args, SessionKindFlag, opts.SessionKind)
+					}
+				}
+			}
 			if len(leftOn) > 0 && opts.Logf != nil {
 				opts.Logf("this gaiacpp is older than the terminal app and cannot turn off %s: those stay on in the agent until it is updated (run gaia init)",
 					strings.Join(leftOn, ", "))
 			}
-			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
+			sub := NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf)
+			sub.developerMode = opts.Interactive && opts.DeveloperMode && !opts.UseClaude
+			return sub, nil
 		}
 		if opts.HistoryFile != "" {
 			args = append(append([]string{}, args...), HistoryFileFlag, opts.HistoryFile)

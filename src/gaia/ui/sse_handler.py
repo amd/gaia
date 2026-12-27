@@ -21,7 +21,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
@@ -70,10 +70,12 @@ from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
-    forget_result_narration,
     format_count,
     grant_phrase,
     is_private_memory_write,
+    memory_result_narration,
+    private_memory_detail,
+    private_memory_summary,
     sanitize_memory_args,
     sanitize_memory_result,
     step_reason,
@@ -278,6 +280,13 @@ _ENVELOPE_KEYS = frozenset(
 # when the model adds a key of its own.
 _ENVELOPE_MARKER_KEYS = frozenset({"thought", "tool_args", "answer", "__tool_calls__"})
 _ENVELOPE_LEAD_RE = re.compile(r'\{\s*"(\w+)"\s*:')
+_AFTER_NEWLINE = re.compile(r"\n[^\S\n]*(?=\{)")
+_TOOL_FENCE_END = re.compile(r"`{3,}[ \t]*(?:\r?\n)?")
+# Agent.embedded_tool_candidates pairs literal triples, regardless of indentation.
+_BACKTICKS = re.compile(r"```")
+_OBJECT_START = re.compile(r'\{\s*"')
+_TOOL_KEY = re.compile(r'"tool"\s*:')
+_AFTER_PROLOGUE = re.compile(r"(?:</think>|\n)[ \t]*(?=\{)")
 _ENVELOPE_LEAD_PARTIAL_RE = re.compile(r'\{\s*(?:"\w*(?:"\s*)?)?')
 _FENCE_OPEN_RE = re.compile(r"```[ \t]*(?:json|JSON)?[ \t]*\r?\n")
 _FENCE_OPEN_PARTIAL_RE = re.compile(
@@ -298,9 +307,12 @@ def _skip_ws(text: str, i: int) -> int:
     return i
 
 
-def _json_object_end(text: str, start: int, resume: Optional[tuple] = None) -> tuple:
+def _json_object_end(
+    text: str, start: int, resume: Optional[tuple] = None, *, depth: int = 0
+) -> tuple:
     """Index just past the ``{...}`` opening at *start*, or None if unclosed.
 
+    Start at depth one to scan just the fields after a streamed answer.
     String-aware, so a brace or an escaped quote inside a value never ends it.
     Also returns the scan state, so a caller whose text only grew can pass it
     back as *resume* instead of rescanning a long envelope on every token. The
@@ -312,7 +324,7 @@ def _json_object_end(text: str, start: int, resume: Optional[tuple] = None) -> t
             resume
         )
     else:
-        pos, depth, in_str, esc = start, 0, False, False
+        pos, in_str, esc = start, False, False
         expect_key, key_start, last_key, tool_seen, ans = False, 0, "", False, None
     for j in range(pos, len(text)):
         c = text[j]
@@ -386,14 +398,23 @@ def _leading_envelope(
     end, scan = _json_object_end(text, i, resume[1] if resume else None)
     if end is None:
         return (_ENV_OPEN, 0, 0, 0, (i, scan))
-    consumed = end
+    consumed = _after_envelope(text, end, fenced, end_of_stream)
+    if consumed is None:
+        return pending
+    return (_ENV_COMPLETE, i, end, consumed, None)
+
+
+def _after_envelope(
+    text: str, end: int, fenced: bool, end_of_stream: bool
+) -> Optional[int]:
+    """Skip a closing fence, waiting if only part of it arrived."""
     if fenced:
         close = _FENCE_CLOSE_RE.match(text, end)
         if close is not None:
-            consumed = close.end()
-        elif not end_of_stream and _FENCE_CLOSE_PARTIAL_RE.fullmatch(text, end):
-            return pending
-    return (_ENV_COMPLETE, i, end, consumed, None)
+            return close.end()
+        if not end_of_stream and _FENCE_CLOSE_PARTIAL_RE.fullmatch(text, end):
+            return None
+    return end
 
 
 def _parse_envelope(obj_text: str) -> Optional[Dict[str, Any]]:
@@ -450,7 +471,9 @@ _MARKUP_FAMILIES: tuple = (
 )
 _MARKUP_OPEN_RE = re.compile("|".join(f"(?:{o.pattern})" for o, _ in _MARKUP_FAMILIES))
 _LINE_START_OPENERS = frozenset(o.pattern for o, _ in _MARKUP_FAMILIES[4:7])
-_FENCE_MARK_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# Match the same indented backticks whether spaces and tabs arrive with
+# the marker or in a preceding chunk. Tildes keep Markdown's indent rule.
+_FENCE_MARK_RE = re.compile(r"[ \t]*(`{3,})| {0,3}(~{3,})")
 # One tag of a call written as Qwen-style XML. An opener cut off before its ">"
 # runs to the end; <function_calls> and <parameters> are other words.
 _CALL_TAG_RE = re.compile(
@@ -483,6 +506,89 @@ def strip_tool_call_markup(text: str) -> str:
     return "".join(kept).strip(" \t\r\n")
 
 
+class _FencedReply:
+    """Keep a possible call for the parser while ordinary script lines stream."""
+
+    def __init__(self, text: str, closed: bool, shown: int = 0):
+        self.parts = [text]
+        self.tail = None if closed else text[max(3, len(text) - 2) :]
+        self.shown = shown
+        self._line: List[str] = []
+        self._pending: List[str] = []
+        self._brace = False
+        self._depth = 0
+        self._hold = False
+
+    @staticmethod
+    def may_call(block: str) -> bool:
+        """Check a closed block once before releasing it as an example."""
+        if "{" not in block:
+            return False
+        # The apparent close can be backticks inside a quoted argument,
+        # even before the tool name. JSON strings cannot span raw newlines.
+        last = block[block.rfind("\n") + 1 :]
+        if re.sub(r"\\.", "", last).count('"') % 2:
+            return True
+        if '"tool"' not in block:
+            return False
+        from gaia.agents.base.agent import Agent
+
+        calls = Agent.embedded_tool_candidates(block)
+        return bool(calls.fenced or calls.cut_off)
+
+    def _scan_objects(self, line: str) -> bool:
+        """Return whether an object is still open after this complete line."""
+        # A lone brace can also start a function. Only a quoted key on
+        # the next nonblank line makes it a possible JSON object.
+        if not self._depth and self._brace and line.startswith('"'):
+            self._depth = 1
+        self._brace = line.endswith("{")
+        pos = 0
+        while True:
+            if not self._depth:
+                lead = _OBJECT_START.search(line, pos)
+                if not lead:
+                    return self._brace
+                pos = lead.start()
+            # A JSON string cannot span raw newlines. Only the depth
+            # carries over. Check for more objects after each closing brace.
+            end, scan = _json_object_end(line, pos, depth=self._depth)
+            self._depth = scan[1]
+            if end is None:
+                return True
+            pos = end
+
+    def progress(self, text: str) -> str:
+        """Scan each complete line once, including lines split between tokens."""
+        if self._hold:
+            return ""
+        ready = []
+        *lines, last = text.split("\n")
+        for piece in lines:
+            self._line.append(piece)
+            line = "".join(self._line)
+            self._line.clear()
+            self._pending.append(line + "\n")
+            body = line.strip()
+            if not body or self._scan_objects(body):
+                continue
+            if body.endswith(("=", "(", "[", ":", ",", "\\")):
+                continue
+            # Do not show the opening fence, comments or a wrapper alone.
+            if not self.shown and body.startswith(("```", "#", "//", "/*", "*")):
+                continue
+            pending = "".join(self._pending)
+            self._pending.clear()
+            if "{" in pending and _TOOL_KEY.search(pending):
+                self._hold = True
+                return "".join(ready)
+            self.shown += len(pending)
+            ready.append(pending)
+        if last:
+            self._line.append(last)
+        return "".join(ready)
+
+
 def _fence_after(
     text: str, fence: Optional[str], line_start: bool
 ) -> "tuple[Optional[str], bool]":
@@ -497,13 +603,34 @@ def _fence_after(
         if line_start:
             mark = _FENCE_MARK_RE.match(line)
             if mark is not None:
-                run = mark.group(1)
+                run = mark[1] or mark[2]
                 if fence is None:
                     fence = run
                 elif run[0] == fence[0] and len(run) >= len(fence):
                     fence = None
             line_start = not line.strip(" \t")
     return fence, line_start
+
+
+def _strip_json_artifact(pattern: "re.Pattern", text: str) -> str:
+    """Keep JSON examples in Markdown when cleaning a final or saved reply."""
+    # A response wrapped in a leading JSON fence can itself be protocol.
+    if ("```" not in text and "~~~" not in text) or _FENCE_OPEN_RE.match(
+        text, _skip_ws(text, 0)
+    ):
+        return pattern.sub("", text)
+
+    fence, line_start, pos = None, True, 0
+
+    def replace(match: "re.Match") -> str:
+        nonlocal fence, line_start, pos
+        # Some patterns also match whitespace and backticks before the object.
+        brace = text.index("{", match.start(), match.end())
+        fence, line_start = _fence_after(text[pos:brace], fence, line_start)
+        pos = brace
+        return match[0] if fence is not None else ""
+
+    return pattern.sub(replace, text)
 
 
 # Leftover tags of a call whose opener streamed before this filter saw it.
@@ -694,12 +821,9 @@ class SSEOutputHandler(OutputHandler):
     blocking_confirmation = True
     asks_past_preapproval = True
 
-    #: How long to wait for a decision. A host that can actually deliver one
-    #: raises this — a person reading a prompt routinely takes longer than a
-    #: minute — but must not set it to ``None``: an unanswerable question with
-    #: no bound is a turn that never ends, which reads as a hang rather than as
-    #: the refusal it effectively is. See ``gaiapy.stdio.PermissionState``,
-    #: whose backstop deliberately outlasts its client's own bound.
+    #: Keep a finite deadline so an unanswered prompt cannot stall a turn
+    #: indefinitely. The sidecar relay also uses this value to tell the UI
+    #: when a pending confirmation expires.
     #:
     #: Class-level so a handler built with ``__new__`` — which callers that only
     #: need the confirmation gate do, to skip the queue setup — still has a
@@ -808,6 +932,9 @@ class SSEOutputHandler(OutputHandler):
         self._markup_tool: Optional[str] = None
         self._markup_chars = 0
         self._call_progress_next = 0.0
+        # JSON after narration could be a tool call or part of an example.
+        self._fenced_json: Optional[_FencedReply] = None
+        self._unfenced_tool_seen = False
         # Code-fence and line-start state of the text shown so far this reply.
         self._shown_fence: Optional[str] = None
         self._shown_line_start = True
@@ -817,6 +944,17 @@ class SSEOutputHandler(OutputHandler):
         self._text_since_tool = ""
         # Set while streaming the value of a {"answer": "..."} reply.
         self._answer_stream: Optional[JsonStringStreamDecoder] = None
+        self._answer_fenced = False
+        self._answer_tail_scan: Optional[tuple] = None
+        # The first line after a complete answer may contain a duplicate.
+        self._answer_line: Optional[str] = None
+        # The answer field and the visible text from this model call, for
+        # matching the parsed answer before final checks replace the stream.
+        self.streamed_json_answer: Optional[Tuple[str, str]] = None
+        self._reply_chunks: List[str] = []
+        self._answer_start: Optional[int] = None
+        self._answer_end: Optional[int] = None
+        self._answer_gap = ""
         # Tool confirmation state (blocking until frontend responds)
         self._confirm_lock = threading.Lock()
         self._confirm_event: Optional[threading.Event] = None
@@ -904,6 +1042,8 @@ class SSEOutputHandler(OutputHandler):
         self.delivered_answer: str = ""
         # What this turn's tools used, wrote and contacted, for the side rail.
         self.turn_ledger = TurnLedger()
+        # The relay finishes before library registration. Keep only this turn's callback.
+        self.report_unlisted_documents: Optional[Callable[[List[str]], None]] = None
         # The diff print_diff drew for the call in flight; its result carries it.
         self._pending_diff_card: Optional[Dict[str, Any]] = None
         # Live line for a draft answer a check is replacing; the draft is taken
@@ -944,6 +1084,10 @@ class SSEOutputHandler(OutputHandler):
                     self._emit_stages(event.get("args"))
                 return
         if etype == "chunk":
+            if self._answer_gap:
+                event["content"] = self._answer_gap + event["content"].lstrip()
+                self._answer_gap = ""
+            self._reply_chunks.append(event.get("content") or "")
             self._shown_fence, self._shown_line_start = _fence_after(
                 event.get("content") or "", self._shown_fence, self._shown_line_start
             )
@@ -952,11 +1096,14 @@ class SSEOutputHandler(OutputHandler):
             # gaiacpp sends its checklist call as the plan alone, with no tool_start.
             self._flush_commentary()
         elif etype == "answer":
+            if event.get("streamed"):
+                self._reply_chunks.append(event["content"])
             self._text_since_tool = ""
         elif etype in ("thinking", "status") and event.get("retracts_answer"):
             # The text shown since the last tool was reasoning, or a reply that
             # was cut off; either way it is not commentary.
             self._text_since_tool = ""
+            self._reply_chunks.clear()
             self._shown_fence, self._shown_line_start = None, True
         if etype == "context_usage":
             # Streamed reports carry the panel's rows too, so it can follow them.
@@ -1010,6 +1157,12 @@ class SSEOutputHandler(OutputHandler):
         self._raw_line_start = True
         self._call_progress_next = 0.0
         self._reply_saw_think = False
+        self._reply_chunks.clear()
+        self._fenced_json = None
+        self._unfenced_tool_seen = False
+        self._answer_start = None
+        self._answer_end = None
+        self._answer_gap = ""
 
     def _elapsed(self) -> float:
         if self._start_time is None:
@@ -1123,6 +1276,15 @@ class SSEOutputHandler(OutputHandler):
 
     # === Tool Execution Methods ===
 
+    def report_indexed_document(self, path: str, chunks: int) -> None:
+        """Deliver the background result as a complete call on this stream."""
+        self.print_tool_usage("index_document")
+        self.pretty_print_json({"file_path": path}, "Arguments")
+        self.pretty_print_json(
+            {"status": "success", "file_path": path, "num_chunks": chunks}, "Result"
+        )
+        self.print_tool_complete()
+
     def record_tool_started(self, tool_name: str) -> None:
         """Note a tool starting in the turn's ledger and start its timer."""
         self._tool_count += 1
@@ -1225,11 +1387,14 @@ class SSEOutputHandler(OutputHandler):
         # fence-injection hack, #1000, removed here).
         render_card = self._render_card_payload(data)
 
-        if self._last_tool_sensitive:
-            data = sanitize_memory_result(self._last_tool_name, data)
+        was_private = self._last_tool_sensitive
+        private_summary = private_memory_summary(
+            self._last_tool_name, data, was_private
+        )
+        data = sanitize_memory_result(self._last_tool_name, data, was_private)
 
         # For tool results, provide a detailed summary
-        summary = _summarize_tool_result(data)
+        summary = private_summary or _summarize_tool_result(data)
         success = not tool_result_failed(data)
         latency_ms = self.record_tool_result(data, success)
         event = {
@@ -1240,10 +1405,16 @@ class SSEOutputHandler(OutputHandler):
             "summary": summary,
             "success": success,
         }
-        # The row names the memory forget removed, which its arguments only identify.
-        finished = forget_result_narration(self._last_tool_name, data)
+        # Only the result says which memory forget removed, or that one is private.
+        finished = memory_result_narration(self._last_tool_name, data)
         if finished:
             event["narration"] = finished
+        if masked := private_memory_detail(self._last_tool_name, data):
+            event["detail"] = _format_tool_args(self._last_tool_name, masked)
+        # A relayed write needs the stored flag too. Masking an edit's
+        # arguments as a precaution doesn't make the stored entry private.
+        if success and private_summary and data.get("sensitive") is True:
+            event["sensitive"] = True
         # A relayed result is reduced to this event, and a "skipped" save
         # must not reach the chat's Outputs as made.
         if isinstance(data, dict) and isinstance(data.get("status"), str):
@@ -1500,6 +1671,20 @@ class SSEOutputHandler(OutputHandler):
         self._emit({"type": "status", "status": "working", "message": message})
 
     def restart_answer(self, message: str) -> None:
+        # A retry can interrupt an escape, a thought or a tool tag mid-token.
+        self._reset_reply_state()
+        self.streamed_json_answer = None
+        self._answer_stream = None
+        self._answer_tail_scan = None
+        self._answer_line = None
+        self._stream_buffer = ""
+        self._envelope_scan = None
+        self._broken_envelope_head = ""
+        self._json_filtered = False
+        self._in_thinking = False
+        self._thinking_streamed = False
+        self._markup_close = None
+        self._markup_pending = ""
         self.delivered_answer = ""
         self._emit(
             {
@@ -1569,7 +1754,10 @@ class SSEOutputHandler(OutputHandler):
         # Media-producing tools return a verified local path.  The client gets
         # it through a typed card rather than scraping a model-written path out
         # of prose, so opening it cannot become an agent-output execution sink.
+        "generate_3d_model": "media",
         "generate_image": "media",
+        "edit_image": "media",
+        "upscale_image": "media",
         "generate_music": "media",
         "generate_sound_effect": "media",
         "text_to_speech": "media",
@@ -1726,10 +1914,10 @@ class SSEOutputHandler(OutputHandler):
             answer = _clean_answer_json(answer.strip())
             # Strip any trailing {"answer": "..."} JSON blob that some models
             # append to their plain-text response.
-            answer = _ANSWER_JSON_SUB_RE.sub("", answer)
-            answer = _RAG_RESULT_JSON_SUB_RE.sub("", answer)
-            answer = _TOOL_CALL_JSON_SUB_RE.sub("", answer)
-            answer = _THOUGHT_JSON_SUB_RE.sub("", answer)
+            answer = _strip_json_artifact(_ANSWER_JSON_SUB_RE, answer)
+            answer = _strip_json_artifact(_RAG_RESULT_JSON_SUB_RE, answer)
+            answer = _strip_json_artifact(_TOOL_CALL_JSON_SUB_RE, answer)
+            answer = _strip_json_artifact(_THOUGHT_JSON_SUB_RE, answer)
             answer = answer.strip()
             if answer and scope_line:
                 answer = f"{answer}\n\n{scope_line}"
@@ -1816,16 +2004,21 @@ class SSEOutputHandler(OutputHandler):
     def _take_leading_envelopes(self, end_of_stream: bool) -> bool:
         """Consume response envelopes at the head of the stream buffer.
 
-        Holds an envelope until its closing brace however long it runs (a
-        ``write_file`` call carries the whole file), then drops it; its
-        ``answer``, if any, is emitted as the answer. The thought, goal and
+        Stream the answer string as soon as it starts. Hold other envelopes
+        until their closing brace, even for a long file write. The thought, goal and
         plan reach the user through ``print_thought``/``print_goal``/
         ``print_plan`` once the agent parses the full reply.
 
         Returns True when the caller must keep buffering.
         """
         if self._json_filtered:
-            # The gap after a dropped envelope separates it from nothing.
+            # A hidden block may have separated the answer from its next line.
+            if self._answer_end == len(self._reply_chunks) and not self._answer_gap:
+                if self._stream_buffer.isspace() and not end_of_stream:
+                    return True
+                self._answer_gap = self._stream_buffer[
+                    : _skip_ws(self._stream_buffer, 0)
+                ]
             self._stream_buffer = self._stream_buffer.lstrip()
         if self._broken_envelope_head:
             if not self._stream_buffer.startswith(self._broken_envelope_head):
@@ -1841,12 +2034,20 @@ class SSEOutputHandler(OutputHandler):
             else:
                 self._report_envelope_progress()
                 return True
-        if self._envelope_scan is None and self._shown_fence is not None:
-            return False  # JSON inside a code block is the answer's own content
         while self._stream_buffer:
-            # A reply that opens with its answer streams that answer as it
-            # arrives (case 1b in print_streaming_text), not once it closes.
-            if _ANSWER_FIRST_RE.match(self._stream_buffer):
+            if self._envelope_scan is None and self._is_code_example(
+                self._stream_buffer
+            ):
+                # A real envelope may follow the closing fence in this token.
+                if self._split_inline_envelope(end_of_stream):
+                    continue
+                return False
+            # A later tool envelope can share this token with the answer.
+            if self._answer_end is None and _ANSWER_FIRST_RE.match(self._stream_buffer):
+                start = json_string_field_start(self._stream_buffer, "answer")
+                if start is not None:
+                    self._start_answer_stream(start)
+                    return True
                 self._envelope_scan = None
                 return False
             resume = self._envelope_scan
@@ -1867,20 +2068,20 @@ class SSEOutputHandler(OutputHandler):
                     continue
                 return False
             if state == _ENV_PENDING:
+                if (
+                    end_of_stream
+                    and self._answer_end is not None
+                    and self._stream_buffer.strip() == "```"
+                ):
+                    self._stream_buffer = ""
+                    return True
                 return not end_of_stream
             if state == _ENV_OPEN:
                 answer_start = scan[1][-1] if scan else None
-                if answer_start is not None:
+                if answer_start is not None and self._answer_end is None:
                     # The answer streams as it arrives; the thought before it
                     # is dropped and the structure after it is the decoder's tail.
-                    raw_value = self._stream_buffer[answer_start:]
-                    self._stream_buffer = ""
-                    self._envelope_scan = None
-                    self._json_filtered = True
-                    self._answer_stream = JsonStringStreamDecoder()
-                    self._emit_answer_text(self._answer_stream.feed(raw_value))
-                    if end_of_stream:
-                        self._answer_stream = None
+                    self._start_answer_stream(answer_start)
                     return True
                 if not end_of_stream:
                     self._report_envelope_progress()
@@ -1901,25 +2102,44 @@ class SSEOutputHandler(OutputHandler):
                 # trusted to have found its end, so the reply is held whole.
                 self._broken_envelope_head = self._stream_buffer[:256]
                 return self._take_leading_envelopes(end_of_stream)
-            answer = envelope.get("answer")
-            if not (isinstance(answer, str) and answer.strip()):
+            if "tool" in envelope and not self._stream_buffer[:start].strip():
+                self._unfenced_tool_seen = True
+            # The parser keeps the first answer. Treat another as a duplicate.
+            answer = envelope.get("answer") if self._answer_end is None else None
+            has_answer = isinstance(answer, str) and bool(answer.strip())
+            if not has_answer:
+                if self._reply_chunks and not self._answer_gap:
+                    # Keep the gap before a hidden block for the next visible text.
+                    self._answer_gap = self._stream_buffer[
+                        : _skip_ws(self._stream_buffer, 0)
+                    ]
                 # A native envelope carries the model's own words beside the
                 # call in "content"; dropping them would lose the framing of
                 # why it called a tool, so they are the answer here.
                 if isinstance(envelope.get("__tool_calls__"), list):
                     content = envelope.get("content")
                     answer = content if isinstance(content, str) else None
+            if has_answer:
+                self._begin_json_answer()
             if isinstance(answer, str) and answer.strip():
                 # Mid-turn text, not the printed answer: streamed so the
                 # canonical translator folds it to a token instead of ending
                 # the turn here without the printed answer's usage.
-                self._emit({"type": "answer", "content": answer, "streamed": True})
+                if has_answer and self._answer_start:
+                    # An answer event would replace the prose already shown.
+                    self._emit_answer_text(answer)
+                else:
+                    self._emit({"type": "answer", "content": answer, "streamed": True})
             logger.debug("Filtered response envelope: %s", self._stream_buffer[:100])
-            rest = self._stream_buffer[consumed:].lstrip()
+            rest = self._stream_buffer[consumed:]
             self._stream_buffer = ""
             self._json_filtered = True
+            if has_answer:
+                # A whole envelope gets the same duplicate check as a split one.
+                self._answer_line = rest
+                return True
             # Text that arrived in the envelope's last token skipped the markup filter.
-            self._stream_buffer = self._filter_tool_markup(rest, end_of_stream)
+            self._stream_buffer = self._filter_tool_markup(rest, end_of_stream).lstrip()
         return False
 
     def _split_inline_envelope(self, end_of_stream: bool) -> bool:
@@ -1929,16 +2149,14 @@ class SSEOutputHandler(OutputHandler):
         the head of the buffer. True when the buffer now starts with it.
         """
         buf = self._stream_buffer
-        pos = 0
-        while True:
-            nl = buf.find("\n", pos)
-            if nl < 0:
-                break
-            i = _skip_ws(buf, nl + 1)
-            pos = nl + 1
-            if i >= len(buf) or buf[i] != "{":
-                continue
-            if self._fence_at(buf[: nl + 1])[0] is not None:
+        # Carry the fence state forward. A long code block can contain a
+        # brace on every line, and rescanning the prefix each time is quadratic.
+        fence, line_start, pos = self._shown_fence, self._shown_line_start, 0
+        for match in _AFTER_NEWLINE.finditer(buf):
+            i = match.end()
+            fence, line_start = _fence_after(buf[pos:i], fence, line_start)
+            pos = i
+            if fence is not None:
                 continue  # a JSON line in a code block is the answer's content
             if _leading_envelope(buf[i:], end_of_stream)[0] == _ENV_NONE:
                 continue
@@ -2035,7 +2253,7 @@ class SSEOutputHandler(OutputHandler):
         """
         text = self._markup_pending + text
         self._markup_pending = ""
-        if self._markup_close is None and self._in_open_envelope():
+        if self._markup_close is None and self._in_open_envelope(text):
             # Markup inside an envelope is string content; what follows the
             # envelope is filtered once the envelope is consumed.
             _, self._raw_line_start = _fence_after(text, None, self._raw_line_start)
@@ -2104,14 +2322,28 @@ class SSEOutputHandler(OutputHandler):
         )
         return "".join(out)
 
-    def _in_open_envelope(self) -> bool:
-        """Whether the stream buffer holds the start of a response envelope."""
+    def _is_code_example(self, text: str) -> bool:
+        # A leading fenced envelope can be protocol. After visible prose
+        # the executable call has already been removed before streaming.
+        # Immediately after a JSON answer it may still close the wrapper.
+        return self._shown_fence is not None or (
+            bool(self._reply_chunks)
+            and self._answer_end != len(self._reply_chunks)
+            and text.lstrip().startswith("```")
+        )
+
+    def _in_open_envelope(self, text: str) -> bool:
+        """Filter a token that opens an envelope only after consuming the envelope."""
         if self._envelope_scan is not None:
             return True
-        buf = self._stream_buffer
-        if not buf.lstrip().startswith("{"):
+        buf = self._stream_buffer or text
+        if self._is_code_example(buf) or not buf.lstrip().startswith(("{", "```")):
             return False
-        return _leading_envelope(buf, False)[0] in (_ENV_PENDING, _ENV_OPEN)
+        state = _leading_envelope(buf, False)[0]
+        if self._stream_buffer:
+            return state in (_ENV_PENDING, _ENV_OPEN)
+        # Filtering twice reorders a partial markup tag held after the JSON.
+        return state in (_ENV_OPEN, _ENV_COMPLETE)
 
     def _strip_stray_tags(self, unshown: str, text: str) -> str:
         """*text* minus leftover markup tags, except inside a code block."""
@@ -2147,14 +2379,224 @@ class SSEOutputHandler(OutputHandler):
                     break
                 return m.start(), fam.end(), make_close(fam)
 
+    def _begin_json_answer(self) -> None:
+        if self._reply_chunks:
+            gap = (
+                self._answer_gap
+                or self._stream_buffer[: _skip_ws(self._stream_buffer, 0)]
+            )
+            if gap:
+                self._emit({"type": "chunk", "content": gap})
+        self._answer_start = len(self._reply_chunks)
+
+    def _start_answer_stream(self, start: int) -> None:
+        self._begin_json_answer()
+        self._answer_fenced = self._stream_buffer.lstrip().startswith("`")
+        self._answer_tail_scan = None
+        self._answer_stream = JsonStringStreamDecoder()
+        raw = self._stream_buffer[start:]
+        self._stream_buffer = ""
+        self._envelope_scan = None
+        self._json_filtered = True
+        self._emit_answer_text(self._answer_stream.feed(raw))
+
+    def _consume_answer_tail(self, end_of_stream: bool) -> None:
+        """Resume after the outer brace and optional fence, never inside a later field."""
+        while True:
+            if self._answer_stream is not None and self._answer_stream.closed:
+                tail = self._answer_stream.tail
+                end, scan = _json_object_end(tail, 0, self._answer_tail_scan, depth=1)
+                if end is None:
+                    self._answer_tail_scan = scan
+                    return
+                consumed = _after_envelope(
+                    tail, end, self._answer_fenced, end_of_stream
+                )
+                if consumed is None:
+                    return
+                self._answer_line = tail[consumed:]
+                self._answer_stream = None
+                self._answer_tail_scan = None
+            if self._answer_line is None:
+                return
+            rest = self._answer_line
+            first, newline, following = rest.partition("\n")
+            if not newline and not end_of_stream:
+                return
+            self._answer_line = None
+            if _ANSWER_JSON_RE.search(first):
+                # Drop only the duplicate line. A later line may share this token.
+                rest = newline + following
+            if not rest.strip() and not end_of_stream:
+                self._answer_line = rest
+                return
+            self._answer_end = len(self._reply_chunks)
+            if rest.strip():
+                # Only restore the separator if something visible follows.
+                self._answer_gap = rest[: _skip_ws(rest, 0)]
+                self._print_streaming_text(rest, end_of_stream)
+
     def print_streaming_text(self, text_chunk: str, end_of_stream: bool = False):
         try:
-            self._print_streaming_text(text_chunk, end_of_stream)
+            if self._answer_line is not None:
+                self._answer_line += text_chunk or ""
+            elif self._answer_stream is None:
+                self._print_streaming_text(text_chunk, end_of_stream)
+            else:
+                self._emit_answer_text(self._answer_stream.feed(text_chunk or ""))
+
+            # An inline second answer is a duplicate, so wait for the end
+            # of that line. Prose on a fresh line can stream immediately.
+            if end_of_stream or "\n" in (self._answer_line or text_chunk or ""):
+                self._consume_answer_tail(end_of_stream)
         finally:
             if end_of_stream:
+                self._answer_stream = None
+                self._answer_tail_scan = None
+                self._answer_line = None
+                self.streamed_json_answer = None
+                if self._answer_start is not None and self._answer_end is not None:
+                    body = "".join(
+                        self._reply_chunks[self._answer_start : self._answer_end]
+                    )
+                    self.delivered_answer = "".join(self._reply_chunks)
+                    self.streamed_json_answer = (body, self.delivered_answer)
                 self._reset_reply_state()
 
+    def _hold_fenced_json(self, text: str, end_of_stream: bool) -> str:
+        """A second call can turn the first into an example. Wait for that choice."""
+        held = self._fenced_json
+        shown = 0
+        if held:
+            held.parts.append(text)
+            if not end_of_stream:
+                if held.tail is None:
+                    return ""  # A complete call still needs the parser's final choice.
+                probe = held.tail + text
+                if "```" not in probe:
+                    held.tail = probe[-2:]
+                    return held.progress(text)
+            text = raw = "".join(held.parts)
+            self._fenced_json = None
+            shown = held.shown
+        else:
+            raw = self._markup_pending + text
+            if (
+                "```" not in raw
+                or self._markup_close
+                or self._unfenced_tool_seen
+                or self._answer_end == len(self._reply_chunks)
+            ):
+                return text
+        if not held or not end_of_stream:
+            pos = 0
+            narrated = bool(self._reply_chunks)
+            thinking = self._in_thinking
+            fence, line_start = self._fence_at(self._answer_gap + self._stream_buffer)
+            # Markup filtering may have delayed a complete closing marker.
+            # Only a partial marker can open a new block on the next token.
+            skip = 3 if not held and self._markup_pending.startswith("```") else 0
+            for marker in _BACKTICKS.finditer(raw, skip):
+                start = marker.start()
+                if start < pos:
+                    continue
+                prefix = raw[pos:start]
+                narrated = narrated or bool(prefix.strip())
+                thinking = thinking and THINK_CLOSE not in prefix
+                fence, line_start = _fence_after(prefix, fence, line_start)
+                pos = start
+                if not (held and start == 0) and (fence or thinking or not narrated):
+                    continue
+                close = raw.find("```", marker.end())
+                if (
+                    close != -1
+                    and not end_of_stream
+                    and not _FencedReply.may_call(raw[start : close + 3])
+                ):
+                    pos = close + 3
+                    fence, line_start = None, False
+                    continue
+                self._markup_pending = ""
+                text = raw[start:]
+                if start:
+                    # We already matched these fences, including the close
+                    # of a script whose opening lines may have been emitted.
+                    self._emit_streaming_chunk(raw[shown:start], False)
+                    shown = 0
+                    if self._answer_stream is not None or self._answer_line is not None:
+                        self.print_streaming_text(text)
+                        return ""
+                    if self._unfenced_tool_seen or self._answer_end == len(
+                        self._reply_chunks
+                    ):
+                        return text
+                if not end_of_stream:
+                    self._fenced_json = _FencedReply(text, close != -1, shown)
+                    return "" if close != -1 else self._fenced_json.progress(text)
+                break
+            else:
+                return text[shown:]
+        if '"tool"' in text:
+            from gaia.agents.base.agent import Agent
+
+            span = Agent.embedded_tool_candidates(text).single_fence
+            if span:
+                start, brace, end = span
+                # An ordinary config can have a "tool" setting. Apply the
+                # same protocol checks as for JSON outside Markdown.
+                obj = text[brace:end]
+                if _parse_envelope(obj) is None and not _is_malformed_envelope(
+                    obj, _ENVELOPE_LEAD_RE.match(obj)
+                ):
+                    return text[shown:]
+                # The selected object may be nested. Remove through its
+                # closing fence, preserving later blank lines and indentation.
+                close = _TOOL_FENCE_END.search(text, end)
+                # An unpaired inline mention ("Use ``` to fence.") may
+                # precede a separate call. Keep the words on its own line.
+                if close is None and not shown and not self._raw_line_start:
+                    first_line = text.find("\n", start, brace)
+                    if (
+                        first_line != -1
+                        and text.startswith(("``` ", "```\t"), start)
+                        and "{" not in text[start:first_line]
+                        and not text[first_line:brace].strip()
+                    ):
+                        return text[: first_line + 1] + text[end:]
+                if shown > start:
+                    # A script may contain a later call. Close the visible
+                    # example without ever streaming the call's arguments.
+                    return text[close.start() :] if close else "```"
+                return text[shown:start] + text[close.end() if close else end :]
+        return text[shown:]
+
     def _print_streaming_text(self, text_chunk: str, end_of_stream: bool) -> None:
+        text_chunk = self._hold_fenced_json(text_chunk or "", end_of_stream)
+        self._emit_streaming_chunk(text_chunk, end_of_stream)
+
+    def _emit_streaming_chunk(self, text_chunk: str, end_of_stream: bool) -> None:
+        # A model can send reasoning or a line of prose and an answer in one
+        # token. Filter the prefix first so '<', backticks and tag examples in
+        # the JSON string go straight to the decoder, even across a split.
+        if (
+            text_chunk
+            and "{" in text_chunk
+            and self._markup_close is None
+            and self._envelope_scan is None
+            and not self._stream_buffer.strip()
+            and self._shown_fence is None
+        ):
+            raw = self._markup_pending + text_chunk
+            boundary = _AFTER_PROLOGUE.search(raw)
+            if boundary and not raw.lstrip().startswith(("{", "```")):
+                start = boundary.end()
+                if (
+                    self._fence_at(raw[:start])[0] is None
+                    and _leading_envelope(raw[start:], False)[0] != _ENV_NONE
+                ):
+                    self._markup_pending = ""
+                    self._print_streaming_text(raw[:start], False)
+                    text_chunk = raw[start:]
         if text_chunk or (
             end_of_stream and (self._markup_pending or self._markup_close is not None)
         ):
@@ -2164,13 +2606,13 @@ class SSEOutputHandler(OutputHandler):
             # LLMs sometimes emit as text content before the tool is invoked.
             self._stream_buffer += text_chunk
 
-            # Inside a JSON answer string: decode escapes as they arrive and
-            # drop the closing `"}` structure that follows the value.
-            if self._answer_stream is not None:
-                self._emit_answer_text(self._answer_stream.feed(self._stream_buffer))
-                self._stream_buffer = ""
-                if end_of_stream:
-                    self._answer_stream = None
+            # A thinking block after the answer must not expose the JSON
+            # before it as ordinary text when both arrive in one token.
+            if (
+                not self._in_thinking
+                and self._stream_buffer.lstrip().startswith(("{", "`"))
+                and self._take_leading_envelopes(end_of_stream)
+            ):
                 return
 
             # ── Handle <think>...</think> blocks ──────────────────────
@@ -2237,7 +2679,9 @@ class SSEOutputHandler(OutputHandler):
                         before = self._stream_buffer[:open_idx]
                         before = _THOUGHT_JSON_SUB_RE.sub("", before)
                         before = _TOOL_CALL_JSON_SUB_RE.sub("", before)
-                        if before.strip():
+                        if before.strip() or (
+                            before and self._reply_chunks and not self._json_filtered
+                        ):
                             self._json_filtered = False
                             self._emit({"type": "chunk", "content": before})
                         else:
@@ -2260,6 +2704,18 @@ class SSEOutputHandler(OutputHandler):
                 return
 
             stripped = self._stream_buffer.strip()
+
+            # The loose JSON checks below must respect the same fences as
+            # the envelope scanner, including a fence opened in this token.
+            brace = self._stream_buffer.find("{")
+            if (
+                brace >= 0
+                and self._fence_at(self._stream_buffer[:brace])[0] is not None
+            ):
+                self._json_filtered = False
+                self._emit({"type": "chunk", "content": self._stream_buffer})
+                self._stream_buffer = ""
+                return
 
             # Case 0: Buffer starts with "{" — hold until we can identify the
             # JSON type (tool call vs final answer).  The LLM outputs either
@@ -2319,13 +2775,7 @@ class SSEOutputHandler(OutputHandler):
             elif stripped.startswith("{") and '"answer"' in stripped:
                 value_start = json_string_field_start(self._stream_buffer, "answer")
                 if value_start is not None:
-                    raw_value = self._stream_buffer[value_start:]
-                    self._stream_buffer = ""
-                    self._json_filtered = True
-                    self._answer_stream = JsonStringStreamDecoder()
-                    self._emit_answer_text(self._answer_stream.feed(raw_value))
-                    if end_of_stream:
-                        self._answer_stream = None
+                    self._start_answer_stream(value_start)
                     return
                 if len(self._stream_buffer) > 4096:
                     # Safety: don't buffer forever
@@ -2419,8 +2869,6 @@ class SSEOutputHandler(OutputHandler):
             ):
                 self._emit({"type": "chunk", "content": self._stream_buffer})
             self._stream_buffer = ""
-        if end_of_stream:
-            self._answer_stream = None
 
     def _retract_as_reasoning(self, head: str) -> None:
         """A lone ``</think>`` ended reasoning that streamed as answer text.
@@ -2650,6 +3098,9 @@ class SSEOutputHandler(OutputHandler):
             "args": tool_args,
             "confirm_id": confirm_id,
         }
+        # Which connector an MCP tool belongs to, so the card can name it
+        # rather than repeat the packed registry id.
+        request.update(_mcp_identity(tool_name))
         if call_args is not None and call_args != tool_args:
             request["call_args"] = call_args
         if rerun_question is not None:
@@ -2771,7 +3222,7 @@ class SSEOutputHandler(OutputHandler):
             return Verdict(
                 False, "Auto mode can't check actions in this run.", code="no_model"
             )
-        return reviewer.review(
+        verdict = reviewer.review(
             tool_name,
             tool_args if isinstance(tool_args, dict) else {},
             risk,
@@ -2781,6 +3232,8 @@ class SSEOutputHandler(OutputHandler):
             ),
             stopped=self.cancelled.is_set,
         )
+        # The check takes seconds; a switch to a mode that asks counts at once.
+        return verdict if self.auto_mode or self.full_access else None
 
     def note_auto_ran(self, tool_name: str, tool_args: Any) -> None:
         """Say in the activity that Auto ran a gated call without asking.
@@ -3372,6 +3825,13 @@ class SSEOutputHandler(OutputHandler):
 
     def signal_done(self):
         """Signal that the agent has finished processing."""
+        if (
+            self._answer_stream is not None
+            or self._answer_line is not None
+            or self._answer_end is not None
+            or self._fenced_json
+        ):
+            self.print_streaming_text("", end_of_stream=True)
         # Flush any pending thinking content
         if self._in_thinking and self._stream_buffer:
             self._emit({"type": "thinking", "content": self._stream_buffer})
@@ -3558,7 +4018,7 @@ def _truncate_summary(text: str, limit: int = 200) -> str:
 
 
 def _seen_text_summary(data: Dict[str, Any]) -> Optional[str]:
-    """What an image tool read: ``answer`` (gaiacpp) or ``description`` (gaiapy)."""
+    """Read the native image tool's ``answer`` or a legacy ``description``."""
     for key in ("answer", "description"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
@@ -3677,9 +4137,8 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
         # instead, when the payload carries a countable collection (#2804).
         return _count_summary(data) or _seen_text_summary(data) or str(status)
 
-    # Generic fallback - show more useful info
-    keys = list(data.keys())[:6]
-    return f"Result with keys: {', '.join(keys)}"
+    # Never the fields themselves: a person can't read them.
+    return _count_summary(data) or "Done"
 
 
 def _tool_description(tool_name: str) -> str:
@@ -3759,14 +4218,14 @@ def clean_reply_text(text: str) -> str:
         return text
     original = text
     text = _strip_native_envelope(text)
-    text = _TOOL_CALL_JSON_SUB_RE.sub("", text)
+    text = _strip_json_artifact(_TOOL_CALL_JSON_SUB_RE, text)
     # _clean_answer_json MUST run before _THOUGHT_JSON_SUB_RE, or a leaked
     # {"thought":..., "answer":...} blob is stripped whole, answer included.
     text = _clean_answer_json(text)
-    text = _THOUGHT_JSON_SUB_RE.sub("", text)
-    text = _RAG_RESULT_JSON_SUB_RE.sub("", text)
+    text = _strip_json_artifact(_THOUGHT_JSON_SUB_RE, text)
+    text = _strip_json_artifact(_RAG_RESULT_JSON_SUB_RE, text)
     # Mixed content: plain text followed by a duplicate {"answer": "..."} wrapper.
-    text = _ANSWER_JSON_SUB_RE.sub("", text)
+    text = _strip_json_artifact(_ANSWER_JSON_SUB_RE, text)
     text = _fix_double_escaped(text)
     # 3+ closing braces at the end are a leaked nested tool result.
     text = re.sub(r"\}{3,}\s*$", "", text).strip()

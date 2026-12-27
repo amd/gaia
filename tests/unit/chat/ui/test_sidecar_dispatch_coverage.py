@@ -140,7 +140,7 @@ def test_no_profile_without_a_spec(agent_id):
     assert agent_id in builtin_specs()
 
 
-# ── Relay vs in-process is an INSTALL-KIND question, not an id question ─────
+# The native flagship always relays. Other profiles can still use wheel factories.
 
 
 class TestRelayDecision:
@@ -149,11 +149,10 @@ class TestRelayDecision:
         registry = _Registry(_registration("gaia", is_sidecar=True))
         assert _should_relay_to_sidecar("gaia", registry) is True
 
-    def test_wheel_install_of_the_flagship_runs_in_process(self):
-        """A real factory exists; forcing it through the daemon would break
-        the dev/source path and `gaia eval agent`."""
+    def test_the_flagship_wheel_still_relays(self):
+        """The Python SDK is a client. Even a legacy factory must use the daemon."""
         registry = _Registry(_registration("gaia", is_sidecar=False))
-        assert _should_relay_to_sidecar("gaia", registry) is False
+        assert _should_relay_to_sidecar("gaia", registry) is True
 
     # The two below pin defence in depth, not a reachable path:
     # _agent_type_unknown rejects an unresolvable flagship before dispatch
@@ -163,12 +162,20 @@ class TestRelayDecision:
         # The daemon can fetch and start a sidecar the registry never saw.
         assert _should_relay_to_sidecar("gaia", _Registry(None)) is True
 
-    def test_a_wheel_that_failed_to_import_would_report_that_instead(self):
-        """The registry knows WHY it is missing. Relaying would swap that
-        answer for whatever the daemon says about a sidecar nobody installed."""
+    def test_a_broken_flagship_wheel_cannot_disable_the_native_agent(self):
         registry = _Registry(None)
         registry.load_error = "ImportError: No module named 'faiss'"
-        assert _should_relay_to_sidecar("gaia", registry) is False
+        assert _should_relay_to_sidecar("gaia", registry) is True
+
+    @pytest.mark.parametrize("import_failed", [False, True])
+    def test_other_wheels_keep_their_own_factory_or_import_error(self, import_failed):
+        registry = _Registry(_registration("other", is_sidecar=False))
+        if import_failed:
+            registry = _Registry(None)
+            registry.load_error = "ImportError: No module named 'faiss'"
+        with patch("gaia.ui._chat_helpers.profile_for") as profile:
+            profile.return_value.agent_id = "other"
+            assert _should_relay_to_sidecar("other", registry) is False
 
     def test_non_sidecar_agent_never_relays(self):
         assert _should_relay_to_sidecar("my-custom-agent", _Registry(None)) is False

@@ -138,6 +138,7 @@ func TestMemoryResolvesForARealHubInstalledFlagship(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, catalog.SentinelName), []byte(sentinel), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)

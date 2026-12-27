@@ -11,8 +11,9 @@ Today that is bubblewrap (``bwrap``) on Linux. Inside the fence:
 - nothing that runs code on its own can be changed, by the rules a file edit
   is held to (:func:`gaia.agents.base.console.edit_is_inside`): every hidden
   file and folder in the workspace (``.envrc``, ``.vscode``, ``.husky``,
-  ``.github``), a folder on ``PATH``, and in a git folder what git runs or
-  reads programs from (``hooks``, ``config``, a worktree's ``commondir``).
+  ``.github``), a folder on ``PATH``, a project's ``mcp_servers.json``, and in
+  a git folder what git runs or reads programs from (``hooks``, ``config``, a
+  worktree's ``commondir``).
   Those are mounted read-only; what a command creates at such a path is set
   aside once it exits (:class:`WorkspaceGuard`). Exceptions, searched by
   neither rule: ``node_modules``, folders marked as caches (``CACHEDIR.TAG``)
@@ -43,7 +44,11 @@ import threading
 import time
 from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from gaia.agents.base.write_safety import is_too_broad_folder, path_folders
+from gaia.agents.base.write_safety import (
+    PROJECT_MCP_FILE,
+    is_too_broad_folder,
+    path_folders,
+)
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -292,7 +297,7 @@ def hidden_paths() -> List[str]:
     from gaia.security import SECRET_DIRECTORIES
 
     home = os.path.expanduser("~")
-    candidates = {str(gaia_home()), *SECRET_DIRECTORIES}
+    candidates = {str(gaia_home().absolute()), *SECRET_DIRECTORIES}
     candidates.update(os.path.join(home, *parts) for parts in _HOME_SECRET_FILES)
     candidates.update(os.path.join(home, *parts) for parts in _HOME_SECRET_FOLDERS)
     uid = os.getuid() if hasattr(os, "getuid") else 0
@@ -453,11 +458,12 @@ def _search(
 
     The rules a file edit is held to (:func:`gaia.agents.base.console.edit_is_inside`):
     each hidden file or folder (searched no deeper: the whole of it counts), in
-    each git folder what git runs or reads programs from, and each ``PATH``
-    folder inside the workspace. Not searched: ``node_modules``, the hidden
-    folders in :data:`REGENERATED`, and folders tagged as caches; after a run,
-    *caches* are the ones found before it, so a tag the command wrote hides
-    nothing. A folder that can't be listed is named in ``unreadable``.
+    each git folder what git runs or reads programs from, each
+    ``mcp_servers.json``, and each ``PATH`` folder inside the workspace. Not
+    searched: ``node_modules``, the hidden folders in :data:`REGENERATED`, and folders
+    tagged as caches; after a run, *caches* are the ones found before it, so a
+    tag the command wrote hides nothing. A folder that can't be listed is
+    named in ``unreadable``.
 
     Raises:
         FenceUnavailable: *capped* and more than :data:`MAX_SEARCHED` entries
@@ -507,6 +513,8 @@ def _search(
                         gitdirs.extend(_git_folders_in(entry.path, found))
                     else:
                         found.append(entry.path)
+                elif name.lower() == PROJECT_MCP_FILE:
+                    found.append(entry.path)
                 elif name not in _NOT_SEARCHED and entry.is_dir(follow_symlinks=False):
                     stack.append(entry.path)
     for gitdir in gitdirs:

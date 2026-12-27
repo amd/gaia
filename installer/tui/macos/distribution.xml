@@ -22,10 +22,9 @@
 <installer-gui-script minSpecVersion="2">
     <title>GAIA Terminal UI @VERSION@</title>
 
-    <!-- macOS 11 Big Sur is the floor: it is the first release with arm64
-         support, so a single minimum covers both slices we ship. -->
+    <!-- Both Go 1.26 and the native agent target macOS 12. -->
     <allowed-os-versions>
-        <os-version min="11.0"/>
+        <os-version min="12.0"/>
     </allowed-os-versions>
 
     <!-- System volume only. /usr/local/bin is not relocatable, so offering a

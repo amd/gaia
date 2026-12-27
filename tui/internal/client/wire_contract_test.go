@@ -102,6 +102,13 @@ func TestPermissionDecisionsMatchTheSharedFixture(t *testing.T) {
 	}
 }
 
+func TestStdioRefusesTheHTTPOnlyChangesGrant(t *testing.T) {
+	c, stdin := startedWithRecorder()
+	if err := c.RespondToolPermission("c1", PermissionAlwaysChanges); err == nil || stdin.Len() != 0 {
+		t.Fatalf("unexpected stdio grant: %q, err=%v", stdin.String(), err)
+	}
+}
+
 func TestQuerySentinelsMatchTheSharedFixture(t *testing.T) {
 	f := loadStdioWireFixture(t)
 	if clearConversationQuery != f.Stdin.QuerySentinels.ClearConversation.Query {
