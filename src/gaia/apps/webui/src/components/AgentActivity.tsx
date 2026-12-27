@@ -33,7 +33,9 @@ import {
     Clock,
     type LucideIcon,
 } from 'lucide-react';
+import type { Components } from 'react-markdown';
 import { drawMarkdown } from './render/drawMarkdown';
+import { isolateFilenames } from './render/filenameDirection';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
@@ -1657,10 +1659,16 @@ function FlowDone({ step }: { step: AgentStep }) {
 
 // ── Flow: a note the agent wrote between steps ────────────────────────────
 
+const NOTE_COMPONENTS: Components = {
+    p: ({ children }) => <p>{isolateFilenames(children)}</p>,
+    li: ({ children, className }) => <li className={className}>{isolateFilenames(children)}</li>,
+};
+
 function FlowNote({ text, className = 'flow-note' }: { text: string; className?: string }) {
     const note = useMemo(() => drawMarkdown({
         remarkPlugins: [remarkGfm],
         rehypePlugins: [rehypeRemoteImageLinks],
+        components: NOTE_COMPONENTS,
         disallowedElements: [...SAFE_DISALLOWED_ELEMENTS],
         urlTransform: safeUrlTransform,
         children: text,

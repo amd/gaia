@@ -89,6 +89,18 @@ describe('browser pre-tool commentary', () => {
         expect(screen.queryByText('Checking current tab first.')).toBeNull();
     });
 
+    it.each([
+        ['التقرير.pdf is ready.', 'ltr'],
+        ['**الجدول.xls** is ready.', 'ltr'],
+        ['الجدول.xls جاهز.', 'rtl'],
+        ['الجدول.xls', 'rtl'],
+    ])('reads the caption in a note starting with a filename: %s', (text, dir) => {
+        const rows = [commentary(1, text), toolCall(2, 'file_read', 'Reading file: config.yaml')];
+        const { container } = render(<AgentActivity steps={rows} isActive={false} />);
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
+        expect(container.querySelector('.flow-note')?.matches(':dir(' + dir + ')')).toBe(true);
+    });
+
     it.each(['file_read', 'read_file'])('keeps non-browser commentary before web_search and %s as top-level notes', (readTool) => {
         const webNote = 'Searching the web for release notes.';
         const fileNote = 'Checking the local config file next.';
