@@ -24,6 +24,7 @@
 #include <gaia/approval_text.h>
 #include <gaia/agent_events.h>
 #include <gaia/context_eviction.h>
+#include <gaia/file_changes.h>
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
@@ -228,6 +229,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         if (!skills_) {
             // Skills are off: nothing is listed for the model to pick, only the named set loads.
             skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
+            skills_->setAppGuidance(useAppGuidance());
             setSkillLoader(skills_.get());
         }
         loadSkillSet();
@@ -784,7 +786,9 @@ std::string fileStamps(const std::vector<std::string>& paths) {
         const fs::path path = fs::u8path(p);
         const auto size = fs::file_size(path, ec);
         if (ec) {
-            out += "-;";
+            // file_size fails for directories too. Removing or moving one
+            // must be distinguishable from naming a path that never existed.
+            out += fs::is_directory(path, ec) ? "d;" : "-;";
             continue;
         }
         const auto written = fs::last_write_time(path, ec);
@@ -1639,7 +1643,7 @@ void GaiaAgent::registerTools() {
             if (tool.name == "bash_execute" && !timedOutSuiteFolders_.empty()) {
                 const auto suite = optionalSuiteFolder(asRun, folder);
                 if (suite && timedOutSuiteFolders_.count(*suite)) {
-                    return json{{"status", "error"}, {"executed", false},
+                    return json{{"status", "error"}, {"executed", false}, {"suite_timed_out", true},
                                 {"error", "Not run. The broad test run already timed out. Check only the tests "
                                           "that cover the change. If the answer format permits, report that the "
                                           "full suite did not finish."}};
@@ -1697,6 +1701,7 @@ void GaiaAgent::registerTools() {
                                 {"hint", "Tell the user it was not done and why. Don't reach the address another way."}};
                 }
             }
+            if (tool.name == "bash_execute") snapshotShellTargets(asRun, folder);
         }
         if (tool.name == "bash_execute" && args.contains("command") && args["command"].is_string() &&
             task_checks::commentedPythonStatements(turnRequest(), args["command"].get_ref<const std::string&>())) {
@@ -3284,11 +3289,19 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 " tool. Start a regular GAIA chat to research a topic.");
         }
         if (!skills_ || !options_.skills) {
+            if (appSurface_ == "agent_ui") {
+                throw std::runtime_error("Research needs skills, which are off for this chat. "
+                                         "You can still ask about the topic in regular chat.");
+            }
             throw std::runtime_error(
                 "Research needs the research-report skill, and skills are off for this run (--no-skills).");
         }
         skills_->refresh();
         if (!skills_->isLoaded("research-report") && !skills_->loadSkill("research-report")) {
+            if (appSurface_ == "agent_ui") {
+                throw std::runtime_error("Research couldn't load the research-report skill. "
+                                         "Check Settings > Abilities > Skills or ask about the topic in regular chat.");
+            }
             throw std::runtime_error(
                 "Research needs the research-report skill, and it could not be loaded. "
                 "Install it with `gaia skill install research-report`.");
@@ -3314,6 +3327,16 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    // The desktop has no gaia command. Give the model the remedy this chat actually offers.
+    if (appSurface_ == "agent_ui" && name == "forget_everything" && result.is_object() &&
+        result.value("status", "") == "cleared") {
+        std::string message = "Erased everything GAIA remembered about you and your chats, past conversations "
+                              "included. Lessons learned for skills are kept. ";
+        if (canReachTool("undo_skill_changes")) {
+            message += "To undo learned changes to a skill, ask in chat and name the skill. ";
+        }
+        result["message"] = message + "Chats in the sidebar, including this one, stay until you delete them there.";
+    }
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && (!result.contains("cancelled") || result["cancelled"] == false) &&
         (!result.contains("executed") || result["executed"] == true) &&
@@ -3476,6 +3499,30 @@ void GaiaAgent::onTurnEnd() {
 }
 
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
+    if (call.name == "bash_execute") {
+        std::optional<ShellCheck> check;
+        {
+            std::lock_guard<std::mutex> lock(turnListingMu_);
+            check.swap(pendingShellCheck_);
+        }
+        if (call.executed && check) {
+            // A bounded walk can skip the very subtree a patch changed. It
+            // provides positive evidence for scripts, never a veto on an edit.
+            // The exit code belongs to the whole line. A failing test after
+            // an applied patch does not undo that patch.
+            const bool likelyEdit = (check->editCommand && call.ok()) ||
+                                    (check->editBeforeLast && !call.commandFailure.empty());
+            bool changed = likelyEdit || fileStamps(check->files) != check->before;
+            if (!changed && check->folderBefore) {
+                const auto after = shellFolderState(check->folder);
+                changed = after && after != check->folderBefore;
+            }
+            if (changed) {
+                std::lock_guard<std::mutex> lock(turnListingMu_);
+                lastShellChange_ = turnToolCalls().size();
+            }
+        }
+    }
     if (!memory_ || memoryOff() || memoryPrivate() || memorySessionId_.empty()) return;
     if (call.name == "forget_everything") {
         // As Python's finally does: work after the wipe counts from the new erase count.
@@ -3669,6 +3716,8 @@ void GaiaAgent::onTurnStart() {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
         pendingGuardRemovals_.clear();
+        pendingShellCheck_.reset();
+        lastShellChange_ = 0;
     }
     // Pick the run's starting set once, from its first request, before anything
     // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
@@ -7106,7 +7155,7 @@ struct RunnerAt {
     size_t at = 0, length = 0;       // the runner's match in the command
     size_t partFrom = 0, partTo = 0; // the part of the command it starts
 };
-std::optional<RunnerAt> runnerAt(const std::string& command);
+std::optional<RunnerAt> runnerAt(const std::string& command, const std::regex& runner = testRunnerWords());
 
 // A built test program run by path. Without output it proves nothing: it may have run no test.
 bool runsTestBinary(const std::string& command) {
@@ -7300,7 +7349,7 @@ std::string withoutInertText(const std::string& command) {
 }
 
 // Where a test runner starts a command (see RunnerAt).
-std::optional<RunnerAt> runnerAt(const std::string& command) {
+std::optional<RunnerAt> runnerAt(const std::string& command, const std::regex& runner) {
     const std::string text = withoutInertText(command);
     static const std::regex lead(
         R"(^(?:\s+|[A-Za-z_]\w*=\S*\s+|(?:then|do|else|if|while|until|time|nohup|exec|command|xvfb-run)\s+|[!{]\s*)"
@@ -7338,7 +7387,7 @@ std::optional<RunnerAt> runnerAt(const std::string& command) {
             for (const size_t start : starts) {
                 std::smatch m;
                 const std::string rest = text.substr(start, (std::min)(to - start, kMost));
-                if (std::regex_search(rest, m, testRunnerWords(), std::regex_constants::match_continuous)) {
+                if (std::regex_search(rest, m, runner, std::regex_constants::match_continuous)) {
                     return RunnerAt{start, static_cast<size_t>(m.length(0)), from, to};
                 }
             }
@@ -7672,12 +7721,16 @@ bool onlyShowsText(const std::string& command) {
 }
 
 #define GAIA_SOURCE_EXT R"(\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift))"
+bool namesSourceFile(const std::string& path) {
+    static const std::regex source(GAIA_SOURCE_EXT R"($)", std::regex::icase);
+    return std::regex_search(path, source);
+}
+
 // A copy or move onto a source file, or a recursive copy into a folder. A backup (`*.bak`,
 // `x_backup.py`, a `backup/` folder) or a copy into a temp folder leaves the code as it was.
 bool copiesOverCode(const std::string& segment) {
     static const std::regex verb(R"(^(?:cp|mv|copy|move|Copy-Item|Move-Item|cpi|mi)$)", std::regex::icase);
     static const std::regex copyVerb(R"(^(?:cp|copy|Copy-Item|cpi)$)", std::regex::icase);
-    static const std::regex source(GAIA_SOURCE_EXT R"($)", std::regex::icase);
     static const std::regex backup(R"((?:^|[/\\._-])(?:backups?|bak|orig)(?:[/\\._-]|$))", std::regex::icase);
     static const std::regex scratch(R"(^(?:/tmp|/var/tmp|\$TMPDIR|\$env:TE?MP|%TE?MP%)(?:[/\\]|$))",
                                     std::regex::icase);
@@ -7713,7 +7766,7 @@ bool copiesOverCode(const std::string& segment) {
         dest = args.back();
     }
     if (std::regex_search(dest, backup) || std::regex_search(dest, scratch)) return false;
-    return std::regex_search(dest, source) || (recursive && std::regex_match(words[0], copyVerb));
+    return namesSourceFile(dest) || (recursive && std::regex_match(words[0], copyVerb));
 }
 
 // Output sent into a source file: the target of a `>` or `>>`, or a file a PowerShell write names.
@@ -9745,7 +9798,7 @@ std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
            "), and no test run since the last change covered all of it (the runs covered: " + named +
            "). A change can break another package's tests too: run `cd " + at + " && cargo" +
            (usedToolchain.empty() ? "" : " +" + usedToolchain) + " test --workspace" + extra +
-           "`, fix whatever fails, then give your whole final answer again. If the workspace can't build as "
+           "`, fix whatever fails, then give a short answer with the result. If the workspace can't build as "
            "a whole (a dependency missing offline), add `--exclude <package>` for only the packages that "
            "can't build, and never test through hand-run rustc or prebuilt artifacts in place of cargo: "
            "they test the old code.";
@@ -10484,10 +10537,215 @@ bool GaiaAgent::changesOutsideUndo(const std::string& tool, const json& args) {
     return !readsOnly(tool, args) || readsThatAdd.count(tool);
 }
 
+// A request may name several absolute paths, with an input before the output. Keep the
+// individual scans within requestedOutputs' limit even on a long task description.
+std::vector<std::string> GaiaAgent::namedTaskFiles() const {
+    std::set<std::string> files;
+    const auto here = fs::u8path(workingFolder());
+    auto add = [&](const std::string& name) {
+        if (name.empty() || files.size() >= 64) return;
+        const auto path = here / fs::u8path(paths::expandUser(paths::fromShellPath(name)));
+        files.insert(path.lexically_normal().u8string());
+    };
+    const auto& request = turnRequest();
+    add(findNextClaimedPath(request, 0).path);
+    for (size_t i = 0; i < request.size() && files.size() < 64; i += 1600) {
+        // An absolute path can reach the edge of a window. u8path on
+        // Windows rejects even one partial character.
+        const size_t start = utf8Boundary(request, i);
+        const size_t end = utf8Boundary(request, start + 2000);
+        const auto chunk = request.substr(start, end - start);
+        for (const auto& path : requestedOutputs(chunk)) add(path);
+        for (const auto& path : requestPaths(chunk)) add(path);
+        if (end == request.size()) break;
+    }
+    return {files.begin(), files.end()};
+}
+
+// A patch or an inline script need not name the files it edits in the command line.
+// Compare metadata only, within the same entry limit as the directory tree tool. A
+// large or unreadable folder still has the explicit target and edit-command checks below.
+std::optional<std::string> GaiaAgent::shellFolderState(const std::string& folder) const {
+    // Stop between entries on a slow volume, even well below the entry limit.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    const fs::path dir = fs::u8path(folder);
+    const auto home = paths::homeDir();
+    std::error_code ec;
+    if (dir.empty() || dir == dir.root_path() || (workspace_ && !workspace_->checkPath(folder).empty()) ||
+        (!home.empty() && fs::equivalent(dir, fs::u8path(home), ec)) || isFileLink(folder) ||
+        isScratchEdit(folder, scratchDir_)) return std::nullopt;
+    std::vector<std::string> entries;
+    size_t seen = 0;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (++seen > 4096 || std::chrono::steady_clock::now() >= deadline || isCancelled()) return std::nullopt;
+        const auto name = it->path().filename().u8string();
+        const auto path = it->path().u8string();
+        const auto status = it->symlink_status(ec);
+        if (ec) return std::nullopt;
+        if (listing::excluded(name) || fs::is_symlink(status)) {
+            it.disable_recursion_pending();
+        } else if (fs::is_directory(status)) {
+            if (name == "build" || name == "target" || name == "dist" || it.depth() >= 6 || isFileLink(path))
+                it.disable_recursion_pending();
+        } else if (fs::is_regular_file(status) && needsFileCheckForPath(name)) {
+            const auto size = it->file_size(ec);
+            if (ec) return std::nullopt;
+            const auto time = it->last_write_time(ec);
+            if (ec) return std::nullopt;
+            // libc++ can use a 128-bit file clock. This in-process comparison only
+            // needs the low ticks, including the finest resolution of the filesystem.
+            const auto ticks = static_cast<unsigned long long>(time.time_since_epoch().count());
+            entries.push_back(path + '\0' + std::to_string(size) + ":" + std::to_string(ticks));
+        }
+    }
+    if (ec) return std::nullopt;
+    std::sort(entries.begin(), entries.end());
+    std::string state;
+    for (const auto& entry : entries) state += entry + '\0';
+    return state;
+}
+
+namespace {
+bool runsBuild(const std::string& command) {
+    static const std::regex build(
+        R"((?:^|[/\\])(?:(?:cmake|[gn]?make|ninja|msbuild|gradlew?|mvnw?|gcc|g\+\+|clang(?:\+\+)?|cl|rustc|javac))"
+        R"((?:\.exe|\.bat)?(?=\s|$)|(?:cargo|go|dotnet|swift|bazel|npm|pnpm|yarn|bun|uv)\s+(?:run\s+)?build\b)"
+        R"(|(?:build|test)\.(?:sh|ps1|bat|cmd)\b))",
+        std::regex::icase);
+    return runnerAt(command, build).has_value();
+}
+
+bool runsTests(const std::string& command) {
+    if (namesTestRunner(command)) return true;
+    for (const auto& segment : shellSegments(withoutInertText(command))) {
+        if (cargoTestAt(segment) != std::string::npos) return true;
+    }
+    return false;
+}
+
+bool previewsPatch(const std::string& part) {
+    // git apply --stat normally reports only, but --apply also writes the patch.
+    bool report = false, apply = false;
+    for (const auto& word : shellWords(part)) {
+        if (word == "--") break;
+        if (word == "--dry-run") return true;
+        if (word == "--apply") apply = true;
+        if (word == "--stat" || word == "--numstat" || word == "--summary" || word == "--check") report = true;
+    }
+    return report && !apply;
+}
+}  // namespace
+
+// A successful exit alone is not evidence of a change. Keep checking shell calls
+// during the review, which may itself change a file after the first complete answer.
+void GaiaAgent::snapshotShellTargets(const std::string& command, const std::string& folder) {
+    const auto cfg = config();
+    if (!cfg.headless || !cfg.finalCheck || isReadOnlyShellCommand(command)) return;
+    ShellCheck check;
+    auto taskPath = [&](const std::string& path) {
+        return (!workspace_ || workspace_->checkPath(path).empty()) && !isScratchEdit(path, scratchDir_);
+    };
+    for (const auto& path : namedTaskFiles()) {
+        if (taskPath(path)) check.files.push_back(path);
+    }
+    const auto judged = judgeShellCommand(command, folder, {}, nullptr);
+    for (const auto& path : judged.writes.paths) {
+        const auto target = paths::fromShellPath(path);
+        if (needsFileCheckForPath(target) && taskPath(target)) check.files.push_back(target);
+    }
+    // cp and mv into an existing directory can overwrite a child without
+    // changing the directory itself. For a whole subtree there is no single
+    // child to compare (an empty name means the contents of "source/.").
+    for (const auto& [dest, names] : judged.writes.into) {
+        const auto target = paths::fromShellPath(dest);
+        std::error_code ec;
+        if (!taskPath(target) || !fs::is_directory(fs::u8path(target), ec)) continue;
+        for (const auto& name : names) {
+            const auto child = fs::u8path(target) / fs::u8path(name);
+            if (!taskPath(child.u8string())) continue;
+            if (name.empty() || fs::is_directory(child, ec)) check.editCommand = true;
+            else if (needsFileCheckForPath(name)) check.files.push_back(child.u8string());
+        }
+    }
+    const auto dir = paths::fromShellPath(folder);
+    check.folder = dir.empty() || (workspace_ && !workspace_->contains(dir)) ? workingFolder() : dir;
+    // Ignore caches from verification alone. A patch or script in a
+    // different segment can still edit an unnamed source file.
+    if (!judged.writes.complete) {
+        bool compare = false, sawEdit = false;
+        for (const auto& part : shellSegments(withoutInertText(command))) {
+            if (part.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+            if (sawEdit) check.editBeforeLast = true;
+            if (shellChangesCode(part)) {
+                compare = true;
+                if (!onlyShowsText(part) && !previewsPatch(part)) sawEdit = true;
+            } else if (!runsTests(part) && !runsBuild(part) && !isReadOnlyShellCommand(part)) {
+                compare = true;
+            }
+        }
+        check.editCommand = check.editCommand || sawEdit;
+        if (compare) check.folderBefore = shellFolderState(check.folder);
+    }
+    check.before = fileStamps(check.files);
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    pendingShellCheck_ = std::move(check);
+}
+
 bool GaiaAgent::turnMayHaveChangedFiles() const {
-    std::vector<CallSeen> seen;
-    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
-    return mayChangeFiles(seen);
+    return changedFilesSince(0);
+}
+
+bool GaiaAgent::changedFilesSince(size_t firstCall) const {
+    for (size_t i = firstCall; i < turnToolCalls().size(); ++i) {
+        const auto& c = turnToolCalls()[i];
+        if (!c.executed || !c.succeeded) continue;
+        if (c.name == "file_write" || c.name == "file_edit") {
+            const auto path = (fs::u8path(workingFolder()) / fs::u8path(strArg(c.args, "path"))).lexically_normal();
+            if (isScratchEdit(path.u8string(), scratchDir_)) continue;
+            if (firstCall > 0 || needsFileCheckForPath(path.u8string())) return true;
+            for (const auto& named : namedTaskFiles()) {
+                if (comparablePath(named) == comparablePath(path.u8string())) return true;
+            }
+        } else if (c.name == "download_file" || c.name == "generate_image") {
+            return true;
+        }
+    }
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    return lastShellChange_ > firstCall;
+}
+
+bool GaiaAgent::verificationRefused() const {
+    bool testsBlocked = false, buildBlocked = false;
+    for (const auto& c : turnToolCalls()) {
+        if (c.name != "bash_execute" || (c.executed && !testsBlocked && !buildBlocked)) continue;
+        if (!c.executed) {
+            // Skipping a repeat of a slow suite still leaves focused checks available.
+            // Leave any earlier, genuine refusal in force.
+            const auto result = parseBoundedJsonOrDiscarded(c.output);
+            if (result.contains("suite_timed_out") && result["suite_timed_out"] == true) continue;
+        }
+        const auto command = strArg(c.args, "command");
+        // Installing dependencies and running tests can share a call.
+        // The install alone neither blocks nor clears a verification.
+        for (const auto& part : shellSegments(command)) {
+            if (onlySetsUpRunner(part) || onlyShowsText(part)) continue;
+            if (runsTests(part)) {
+                if (!c.executed) {
+                    testsBlocked = true;
+                } else if (testsBlocked) {
+                    // A failed assertion proves the runner is available.
+                    // A missing executable or empty suite does not.
+                    const auto run = readShellRun(c.output);
+                    if (run.ran && !run.interrupted() && readRunnerSummary(run.text, command).ran)
+                        testsBlocked = false;
+                }
+            } else if (runsBuild(part) && (!c.executed || c.ok())) {
+                buildBlocked = !c.executed;
+            }
+        }
+    }
+    return testsBlocked || buildBlocked;
 }
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
@@ -10531,14 +10789,19 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     return announcedStepNote(reviewedPart(answer), seen);
 }
 
+bool GaiaAgent::canReachTool(const std::string& name) const {
+    if (!featureAvailable(name)) return false;
+    if (tools().isListed(name)) return true;
+    // Dynamic discovery can still reach a held-back tool. An explicitly
+    // hidden tool or an unavailable dispatcher must not prompt advice.
+    return featureAvailable("call_tool") && tools().isListed("call_tool") &&
+           featureAvailable("search_tools") && tools().isListed("search_tools") &&
+           std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
+}
+
 bool GaiaAgent::canCheckGitHub() const {
     if (options_.webOff || !options_.webTools || (options_.internetOff && options_.internetOff->load())) return false;
-    const auto listed = [this](const char* name) { return featureAvailable(name) && tools().isListed(name); };
-    if (!listed("bash_execute") || !featureAvailable("check_cli_setup")) return false;
-    if (tools().isListed("check_cli_setup")) return true;
-    // On-demand tools remain callable through the registry's dispatcher.
-    return listed("call_tool") && listed("search_tools") &&
-           std::find(heldBackTools_.begin(), heldBackTools_.end(), "check_cli_setup") != heldBackTools_.end();
+    return featureAvailable("bash_execute") && tools().isListed("bash_execute") && canReachTool("check_cli_setup");
 }
 
 bool GaiaAgent::suggestTestRun() const {
@@ -10645,7 +10908,7 @@ bool onlyTestEvidence(const std::string& request, const std::vector<GaiaAgent::C
 }
 
 // Called on the live tool log after an edit and on the review snapshot before
-// answering. A refusal or timeout takes priority over any earlier result.
+// answering. Any real test result can recover from a refusal. Keep timeouts distinct.
 template <typename Calls>
 PriorTests priorTests(const Calls& calls) {
     auto state = PriorTests::NoRun;
@@ -10654,11 +10917,16 @@ PriorTests priorTests(const Calls& calls) {
         const auto cmd = call.args.find("command");
         if (cmd == call.args.end() || !cmd->is_string()) continue;
         const auto& command = cmd->template get_ref<const std::string&>();
-        if (!namesTestRunner(command)) continue;
+        const auto runner = runnerAt(command);
+        if (!runner || onlySetsUpRunner(command.substr(runner->partFrom, runner->partTo - runner->partFrom)) ||
+            onlyShowsText(command)) continue;
         const auto run = readShellRun(call.output);
-        if (!run.ran || run.interrupted()) return PriorTests::Interrupted;
-        if (state == PriorTests::NoRun && !onlyShowsText(command) && readRunnerSummary(run.text, command).ran)
-            state = PriorTests::Ran;
+        if (run.interrupted()) return PriorTests::Interrupted;
+        if (!run.ran) {
+            state = PriorTests::Interrupted;
+            continue;
+        }
+        if (readRunnerSummary(run.text, command).ran) state = PriorTests::Ran;
     }
     return state;
 }
@@ -10747,7 +11015,8 @@ std::optional<std::string> GaiaAgent::reviewCorrection(const std::string& answer
     const auto& calls = turnToolCalls();
     if (!suggestTestRun() || asksForNoAction(turnRequest()) ||
         !(task_checks::requiresPassingTests(turnRequest()) || task_checks::asksForTestRepair(turnRequest())) ||
-        correctionWasDeclined() || priorTests(calls) == PriorTests::Interrupted) return {};
+        correctionWasDeclined() || priorTests(calls) == PriorTests::Interrupted ||
+        (config().headless && verificationRefused())) return {};
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
     if (firstNewCall >= seen.size() ||
@@ -10991,6 +11260,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     if (gap && suiteTimedOut) {
         notes.push_back("The suite timed out. Do not retry it. Remove the unsupported pass claim. "
                         "Use the existing output and omit any uncertain counts or lists.");
+    } else if (gap && config().headless && verificationRefused()) {
+        notes.push_back("A test or build command was refused. Do not retry it. Report the limitation "
+                        "and only the checks that actually completed.");
     } else if (gap && priorTests(seen) == PriorTests::Interrupted) {
         notes.push_back("A test command was refused or interrupted. Do not retry it. Report the limitation "
                         "and only the checks that actually completed.");
@@ -11325,7 +11597,7 @@ constexpr const char* kBrowserBrowseSystemPrompt = R"(You are a focused autonomo
 Reply with ONLY a single JSON object choosing one action:
 - {"action":"open","url":"<https-url>","note":"<fact>"}
 - {"action":"click","ref":"g1e3","note":"<fact>"}
-- {"action":"type","ref":"g1e5","text":"<input>","press_enter":true,"note":"<fact>"}
+- {"action":"type","ref":"g1e5","text":"<input>","press_enter":true,"note":"<fact>"} (on a select, text is the option to choose; never click a select)
 - {"action":"scroll","direction":"down","pages":0.8,"note":"<fact>"}
 - {"action":"back","note":"<fact>"}
 - {"action":"find","text":"<query>","note":"<fact>"}
@@ -11708,7 +11980,9 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         parseFailures = 0;
 
         const json& cmd = *parsedCmd;
-        const std::string action = detail::lowerAscii(cmd["action"].get<std::string>());
+        // Step results name the outer tools (browser_tabs); the worker's own actions have no prefix.
+        std::string action = detail::lowerAscii(cmd["action"].get<std::string>());
+        if (action.rfind("browser_", 0) == 0) action.erase(0, 8);
 
         const std::string stepNote =
             (action != "note" && cmd.contains("note") && cmd["note"].is_string())
@@ -12081,7 +12355,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 {"done", false},
                 {"approval_needed", true},
                 {"browsing_stopped", true},
-                {"note", "The page navigated to a new site/subdomain that needs approval. Call browser_open or browser_browse with the new origin/URL directly so the user can approve it once, or ask the user how to proceed."},
+                {"note", "This went to a site the user hasn't approved. The steps already taken are done; don't repeat them. To read a new tab, call browser_tabs with its id in switch_to, then browser_snapshot, which asks the user first. For a blocked address, call browser_open with that full address. A site's bare address is a different page and says nothing about what was done."},
                 {"steps_taken", stepsTaken},
                 {"summary", lastFeedback},
                 {"urls", collectedUrls},
