@@ -797,6 +797,11 @@ private:
     void enforceMcpToolLimit();
     Options options_;
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
+    struct PartialSummary {
+        std::string label;
+        std::vector<std::string> pages;
+    };
+    std::map<std::string, PartialSummary> turnPartialSummaries_;  // latest coverage by indexed path
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts

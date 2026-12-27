@@ -1346,6 +1346,7 @@ void GaiaAgent::registerTools() {
                               {"total_words", sections.words}, {"model_calls", budget.calls}};
                 const auto pages = docs_->pageCoverage(file, revision, sections.endBytes.at(result.sections - 1));
                 const bool partial = sections.cut || !result.failure.empty();
+                if (!partial) turnPartialSummaries_.erase(file);
                 if (partial || !pages.withoutText.empty()) {
                     std::string why;
                     if (partial) {
@@ -1359,15 +1360,19 @@ void GaiaAgent::registerTools() {
                     } else {
                         why = "This summary covers all indexed text.";
                     }
+                    PartialSummary coverage{why, {}};
                     const auto include = [&](const char* key, const char* label, const std::string& range) {
                         if (range.empty()) return;
                         reply[key] = range;
-                        why += " " + std::string(label) + " " + range + ".";
+                        coverage.pages.push_back(std::string(label) + " " + range + ".");
+                        why += " " + coverage.pages.back();
                     };
                     include("pages_covered", "Covered pages", pages.covered);
                     include("pages_partial", "Partly covered page", pages.partial);
                     include("pages_missing", "Skipped pages", pages.missing);
                     include("pages_without_text", "Pages with no readable text", pages.withoutText);
+                    // Keep only GAIA's coverage facts, before adding failure text and model instructions.
+                    if (partial) turnPartialSummaries_[file] = std::move(coverage);
                     if (!result.failure.empty()) why += " " + result.failure;
                     if (sections.cut) {
                         why += " The document is longer than " + std::to_string(document_summary::kMaxSections) +
@@ -3665,6 +3670,7 @@ bool mentionsDocument(const std::string& request) {
 
 void GaiaAgent::onTurnStart() {
     timedOutSuiteFolders_.clear();
+    turnPartialSummaries_.clear();
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
@@ -8099,7 +8105,7 @@ bool requestedSuite(const std::string& request) {
     return task_checks::requestsSuiteRun(request) && !std::regex_search(request, focused);
 }
 
-bool allowsTimeoutDetail(const std::string& request) {
+bool allowsAnswerDetail(const std::string& request) {
     // A format instruction limits the answer. The file type or "change only X" does not.
     static const std::regex constrained = detail::longTextRegex(
         R"(\b(?:answer|reply|respond|return|say|output|print)\s+(?:(?:in|with|as|a|an|valid|raw)\s+){0,3})"
@@ -10486,13 +10492,40 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
     }
     if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
-    if (!timedOutSuiteFolders_.empty() && allowsTimeoutDetail(turnRequest()) && !reportsSuiteTimeout(reviewed)) {
-        const std::string timeout = "The full test suite did not finish before the timeout";
-        if (gaps.empty()) return ClaimGap{timeout + ".", ClaimGap::Kind::Unconfirmed};
-        gaps.push_back(timeout);
+    std::string out;
+    if (!turnPartialSummaries_.empty() && allowsAnswerDetail(turnRequest())) {
+        static const std::regex partialLabel = detail::longTextRegex(
+            R"((?:^|[.!?\n])\s{0,16}[#* -]{0,8}(?:(?:(?:this|here) is (?:a )?)?partial summary|)"
+            R"((?:(?:this|the) )?summary is partial)\b)", std::regex::icase);
+        // One file's warning cannot account for a second file with the same page ranges.
+        const auto summaries = std::count_if(seen.begin(), seen.end(), [](const CallSeen& call) {
+            return call.name == "summarize_document" && call.succeeded;
+        });
+        const bool labelled = summaries == 1 && std::regex_search(reviewed, partialLabel);
+        const std::string shown = summaries == 1 ? detail::lowerAscii(reviewed) : "";
+        for (const auto& [path, coverage] : turnPartialSummaries_) {
+            const auto file = fs::u8path(path).filename().u8string();
+            std::string note = labelled ? "" : coverage.label;
+            for (const auto& page : coverage.pages) {
+                if (shown.find(detail::lowerAscii(page)) != std::string::npos) continue;
+                if (!note.empty()) note += " ";
+                note += page;
+            }
+            if (note.empty()) continue;
+            if (!out.empty()) out += "\n";
+            out += json(file).dump() + " — " + note;
+        }
     }
-    if (gaps.empty()) return std::nullopt;
-    std::string out = "I couldn't confirm all of this:\n";
+    if (!timedOutSuiteFolders_.empty() && allowsAnswerDetail(turnRequest()) && !reportsSuiteTimeout(reviewed)) {
+        const std::string timeout = "The full test suite did not finish before the timeout";
+        if (gaps.empty()) out += (out.empty() ? "" : "\n\n") + timeout + ".";
+        else gaps.push_back(timeout);
+    }
+    if (gaps.empty() && out.empty()) return std::nullopt;
+    if (!gaps.empty()) {
+        if (!out.empty()) out += "\n\n";
+        out += "I couldn't confirm all of this:\n";
+    }
     for (std::string why : gaps) {
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
@@ -10590,7 +10623,7 @@ PytestTimeout pytestTimeout(const std::vector<GaiaAgent::CallSeen>& calls) {
 bool needsTimeoutDetail(const std::string& request, const std::string& answer,
                         const std::string& item, bool replacingAnswer) {
     const auto name = item.substr(item.rfind("::") + 2);
-    return allowsTimeoutDetail(request) &&
+    return allowsAnswerDetail(request) &&
            (replacingAnswer || answer.find(name.substr(0, name.find('['))) == std::string::npos);
 }
 

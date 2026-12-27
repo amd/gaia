@@ -2618,6 +2618,72 @@ TEST(GaiaAgentTest, DocumentSummaryDeadlineIncludesTheWaitForTheModel) {
     EXPECT_FALSE(fresh.contains("note"));
 }
 
+TEST(GaiaAgentTest, FirstAnswerReportsOnlyPartialDocumentCoverageStillMissingThisTurn) {
+    for (const std::string mode : {"omitted", "split", "labelled", "some", "denial", "complete",
+                                   "retry", "other", "json"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, optionsFor(w));
+        const auto file = w.path / "mixed.pdf";
+        std::ofstream(file, std::ios::binary) << test::pdfWithBlankPages();
+        agent.documents()->indexFile(file.string());
+        if (mode == "other") {
+            const auto other = w.path / "other.pdf";
+            std::ofstream(other, std::ios::binary) << test::pdfWithBlankPages();
+            agent.documents()->indexFile(other.string());
+        }
+        mock.pushResponse(toolCallResponse("summarize_document",
+            {{"file_path", "mixed.pdf"}, {"max_words_per_section", mode == "split" ? 2 : 5}}));
+        mock.pushResponse(answer("Deposit $40"));
+        auto second = json::parse(answer("Same deposit"));
+        if (mode != "complete") second["choices"][0]["finish_reason"] = "length";
+        mock.pushResponse(second.dump());
+        mock.pushResponse(answer("The deposit is forty dollars."));
+        const bool secondCall = mode == "retry" || mode == "other";
+        if (secondCall) {
+            mock.pushResponse(toolCallResponse("summarize_document",
+                {{"file_path", mode == "other" ? "other.pdf" : "mixed.pdf"}, {"max_words_per_section", 20}}, "retry"));
+            mock.pushResponse(answer("Both pages record the same deposit."));
+        }
+        std::string modelAnswer = "The deposit is forty dollars.";
+        if (mode == "labelled") modelAnswer =
+            "Partial summary. Covered pages 1. Skipped pages 4. Pages with no readable text 2-3, 5. Deposit $40.";
+        if (mode == "some") modelAnswer = "Partial summary. Covered pages 1. Deposit $40.";
+        if (mode == "denial") modelAnswer = "This is not a partial summary. Deposit $40.";
+        if (mode == "json") modelAnswer = R"({"deposit":40})";
+        mock.pushResponse(answer(modelAnswer));
+        const auto result = agent.processQuery(mode == "json" ? "Summarize mixed.pdf. Respond in JSON."
+                                                              : "Summarize the whole document.");
+        const auto shown = result.value("result", "");
+        EXPECT_EQ(mock.receivedBodies().size(), secondCall ? 7u : 5u) << result.dump();
+        if (mode == "omitted" || mode == "split" || mode == "some" || mode == "denial" || mode == "other") {
+            EXPECT_NE(shown.find(modelAnswer), std::string::npos);
+            if (mode == "some") {
+                EXPECT_EQ(shown.find("This is a partial summary"), std::string::npos);
+                EXPECT_EQ(shown.find("Covered pages 1."), shown.rfind("Covered pages 1."));
+            } else {
+                EXPECT_NE(shown.find("This is a partial summary"), std::string::npos) << shown;
+            }
+            EXPECT_NE(shown.find(mode == "split" ? "Partly covered page 1." : "Covered pages 1."), std::string::npos);
+            EXPECT_NE(shown.find("Skipped pages 4."), std::string::npos);
+            EXPECT_NE(shown.find("Pages with no readable text 2-3, 5."), std::string::npos);
+            EXPECT_EQ(shown.find("Say so when you use it"), std::string::npos);
+            EXPECT_EQ(shown.find("cut short"), std::string::npos);
+            EXPECT_NE(shown.find("mixed.pdf"), std::string::npos);
+            EXPECT_EQ(shown.find("other.pdf"), std::string::npos);
+            EXPECT_EQ(shown.find(w.path.u8string()), std::string::npos);
+            EXPECT_TRUE(result.value("caveats_only", false));
+        } else {
+            EXPECT_EQ(shown, modelAnswer);
+        }
+        mock.pushResponse(answer("Forty dollars."));
+        EXPECT_EQ(agent.processQuery("How much was the deposit?").value("result", ""), "Forty dollars.");
+    }
+}
+
 TEST(GaiaAgentTest, DocumentSummaryStopsBeforeAnotherSlowCallAndDoesNotAffectTheNextTurn) {
     // With a shorter turn, leave its last 30 seconds for the answer.
     for (int limit : {0, 120}) {
@@ -2639,8 +2705,12 @@ TEST(GaiaAgentTest, DocumentSummaryStopsBeforeAnotherSlowCallAndDoesNotAffectThe
             {{"file_path", "book.txt"}, {"max_words_per_section", 2}, {"summary_type", "bullets"}}));
         mock.pushResponse(answer("violet-628, 24 chapters"));
         mock.pushResponse(answer("- Code violet-628"));
-        mock.pushResponse(answer("Partial summary of the first section only. Code violet-628."));
+        const std::string answerText = limit ? "Code violet-628." : "Partial summary of the first section only. Code violet-628.";
+        mock.pushResponse(answer(answerText));
         const auto first = agent.processQuery("Summarize the whole document.");
+        const auto shown = first.value("result", "");
+        if (limit) EXPECT_NE(shown.find("partial summary of the first section only."), std::string::npos);
+        else EXPECT_EQ(shown, answerText);
         const auto bodies = mock.receivedBodies();
         ASSERT_EQ(bodies.size(), 4u) << first.dump();
         EXPECT_NE(bodies[2].find("only this part of the document"), std::string::npos);
