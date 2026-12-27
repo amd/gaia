@@ -1625,6 +1625,10 @@ def test_a_count_of_a_total_supports_only_the_stated_ratio():
     "source",
     [
         "(In millions)\n| Revenue | 26,044 |",
+        "(In millions)\n\n| Revenue | 26,044 |",
+        "Income statement (in millions)\n\n| Revenue | 26,044 |",
+        "(in millions, except per share data)\n| Revenue | 26,044 |",
+        "Income statement ($ in millions, except per-share amounts)\n| Revenue | 26,044 |",
         "(In millions)\n| 2024 | 26,044 |",
         "($ in millions)\n| Revenue | 26,044 |",
         "Revenue ($ in millions) | 26,044",
@@ -1642,6 +1646,10 @@ def test_a_table_scale_can_be_a_caption_or_follow_a_currency(source):
     [
         "| Metric ($B) | 2024 | 2023 |\n|---|---|---|\n| Revenue | 293.5 | 281.7 |",
         "Metric ($B),2024,2023\nRevenue,293.5,281.7",
+        "| Metric ($B) | FY2024 | FY2023 |\n| Revenue | 293.5 | 281.7 |",
+        "| Metric ($B) | Q1 | Q2 |\n| Revenue | 293.5 | 281.7 |",
+        "| Metric ($B) | Q1 FY2024 | Q2 FY2024 |\n| Revenue | 293.5 | 281.7 |",
+        "| Metric ($B) | FY 2024 Q1 | FY 2024 Q2 |\n| Revenue | 293.5 | 281.7 |",
         "Revenue ($B) | 281.7 | 293.5",
     ],
 )
@@ -1655,14 +1663,143 @@ def test_row_scales_cover_all_years_but_never_the_year_labels(source):
     "source",
     [
         "(In millions)\n| Cache (MB) | 26,044 |",
+        "(in millions, except per share data)\n| Earnings per share | 26,044 |",
+        "(in millions, except per share data)\n| EPS | 26,044 |",
+        "Income statement (in millions)\n\n| Cache (MB) | 26,044 |",
         "(In millions)\n| Revenue | Cache (MB) |\n|---|---|\n| 1.5 | 26,044 |",
         "(In millions)\nUnrelated text\n| Revenue | 26,044 |",
-        "(In millions)\n\n| Revenue | 26,044 |",
         "Revenue ($M) | 4.2 | Cache (MB) | 26,044",
     ],
 )
 def test_a_financial_scale_stops_at_unrelated_labels_or_tables(source):
     assert content_findings("Revenue was $26,044 million.", [_run_python(source)])
+
+
+def test_a_caption_cannot_reach_across_evidence_sources():
+    caption = _rec("fetch_page", {}, "Income statement (in millions)")
+    other = _rec("fetch_page", {}, "| Count | 26,044 |")
+    assert content_findings("Revenue was $26,044 million.", [caption, other])
+    assert content_findings("Revenue was $26,044 million.", [other], "(In millions)")
+
+
+@pytest.mark.parametrize("op", ["/", " ÷ ", " divided by ", " out of ", " of "])
+def test_an_explicit_fraction_supports_its_own_percentage(op):
+    records = [_run_python("35 passed, 40 total")]
+    row = f"| unit | 35{op}40 | 87.5% |"
+    assert content_findings(row, records) == []
+    assert content_findings(row.replace("87.5%", "88.1%"), records)
+    assert content_findings(row, [_run_python("40 total")])
+    assert content_findings(f"| unit | 35{op}0 | 87.5% |", [_run_python("35 and 0")])
+
+
+@pytest.mark.parametrize("wrong", ["$87.50", "0.875%", "87.5", "87.5 ms"])
+def test_an_explicit_fraction_does_not_mix_rates_with_amounts(wrong):
+    records = [_run_python("35 passed, 40 total")]
+    assert content_findings(f"| unit | 35/40 | {wrong} |", records)
+    assert content_findings(f"| unit | 35/40 | 87.5% | {wrong} |", records)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "| unit | 35/40 | $0.88 |",
+        "| unit | 35 | 40 | €0.88 |",
+        "35 out of 40. The fee is $0.88.",
+        "35 of 40. The fee is 0.88 USD.",
+        "| Rates | 35.0% | 12.5% | $47.50 |",
+        "| Rates | 35.0% | 12.5% | $23.75 |",
+        "| Rates | 35.0% | 12.5% | $22.50 |",
+        "| Rates | 35.0% | 12.5% | $1.25 | $47.50 |",
+    ],
+)
+def test_a_fee_cannot_come_from_counts_or_rates_alone(answer):
+    records = [_run_python("35 passed, 40 total, 35.0% and 12.5%, bonus $1.25")]
+    assert content_findings(answer, records)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The unit cost is $35.00 / 40 = $0.88.",
+        "| unit | $35.00 | 40 | $0.88 |",
+        "| unit | $35 | 40 | $0.88 |",
+        "The unit cost is 35.00 USD divided by 40, or 0.88 USD.",
+        "The fee is $35.00 plus $12.50, so $47.50.",
+        "| Fees | $35.00 | $12.50 | $47.50 |",
+    ],
+)
+def test_dividing_a_price_or_combining_fees_still_supports_money(answer):
+    records = [_run_python("$35.00 for 40 units, delivery $12.50")]
+    assert content_findings(answer, records) == []
+
+
+def test_a_fraction_in_evidence_can_support_a_rate_but_not_the_same_price():
+    records = [_run_python("rate=0.875")]
+    assert content_findings("| Rate | 87.5% |", records) == []
+    assert content_findings("| Rate | 87.5% | $87.50 |", records)
+    assert content_findings("| Rate | $87.50 | 87.5% |", records)
+
+
+def test_two_grounded_percentages_can_sum_to_a_combined_percentage():
+    report = "| A | B | Combined |\n|---|---|---|\n| 12.5% | 25.0% | 37.5% |"
+    records = [_run_python("12.5%, 25.0%")]
+    assert content_findings(report, records) == []
+    assert content_findings(report.replace("37.5%", "37.8%"), records)
+    assert content_findings(report.replace("12.5%", "$12.50"), records)
+
+
+def test_fraction_requires_an_exact_small_count():
+    records = [_run_python("$35.20 and 40 total")]
+    assert content_findings("| unit | 35 out of 40 | 87.5% |", records)
+
+
+@pytest.mark.parametrize("unit", ["(%)", "[%]"])
+def test_a_percent_label_overrides_a_financial_caption(unit):
+    caption = "Income statement (in millions)\n"
+    amount = "Revenue was $12.4 million."
+    row = f"| Metric | FY2024 |\n| Operating margin {unit} | 12.4 |"
+    column = f"| Year | Operating margin {unit} |\n| 2024 | 12.4 |"
+    assert content_findings(amount, [_run_python(caption + row)])
+    assert content_findings(amount, [_run_python(caption + column)])
+    rates = f"| Tests | Rate {unit} |\n|---|---|\n| 35/40 | 87.5 |"
+    assert content_findings(rates, [_run_python("35 passed, 40 total")]) == []
+
+
+@pytest.mark.parametrize("date", ["3/8/2025", "03/08/2025", "2025/3/8"])
+def test_dates_with_slashes_do_not_support_percentages(date):
+    records = [_run_python(f"ran on {date}")]
+    assert content_findings(f"| Test date | {date} | 37.5% |", records)
+
+
+@pytest.mark.parametrize("result", ["23.75%", "22.5%", "47.5%"])
+def test_two_percentages_support_their_mean_difference_or_sum(result):
+    records = [_run_python("35.0% and 12.5%")]
+    row = f"| Measures | 35.0% | 12.5% | {result} |"
+    assert content_findings(row, records) == []
+    assert content_findings(row.replace(result, "28.9%"), records)
+
+
+def test_space_before_the_percent_sign_keeps_the_ratio():
+    records = [_run_python("35 passed, 40 total")]
+    assert (
+        content_findings("35 of 40 (87.5 %).\n\n| Rate |\n|---|\n| 87.5% |", records)
+        == []
+    )
+
+
+def test_diluted_income_per_common_share_is_not_scaled():
+    source = (
+        "Income statement (in millions, except per share data)\n\n"
+        "| Metric | FY2024 | FY2023 |\n| Diluted net income per common share | 2.4 | 3.1 |"
+    )
+    assert content_findings("Revenue was $2.4 million.", [_run_python(source)])
+
+
+def test_a_count_out_of_a_total_can_be_spelled_out_in_prose():
+    records = [_run_python("3 failed, 8 runs")]
+    report = "3 out of 8 (37.5%).\n\n| Rate |\n|---|\n| 37.5% |"
+    assert content_findings(report, records) == []
+    assert content_findings(report.replace("37.5%", "24.0%"), records)
 
 
 def test_a_column_scale_does_not_carry_over_to_another_tool_result():

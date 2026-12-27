@@ -803,7 +803,8 @@ _PURE_VALUE = re.compile(
     re.I,
 )
 #: A column's unit: "median (µs)", "size [MB]".
-_HEADER_UNIT = re.compile(rf"[(\[]\s*({_UNIT})\s*[)\]]", re.I)
+_HEADER_UNIT = re.compile(rf"[(\[]\s*({_UNIT}|%)\s*[)\]]", re.I)
+_PERCENT_SUFFIX = re.compile(r"[ \t]*%")
 #: A unit right after a number in prose: "0.342 ms".
 _PROSE_UNIT = re.compile(rf"\s?({_UNIT})(?![\w/])", re.I)
 #: A number with an explicit unit in evidence: "0.3417 ms", "1572864 B".
@@ -835,7 +836,7 @@ class _Value:
     text: str
     number: Optional[float]
     decimals: int
-    #: A key of ``_UNIT_SCALES`` when the answer states one.
+    #: A percentage, a monetary amount or a key of _UNIT_SCALES.
     unit: Optional[str] = None
     #: The figure as written before its scale: 293.5 of "$293.5B".
     mantissa: Optional["_Value"] = None
@@ -851,7 +852,7 @@ def _value(text: str, unit: Optional[str] = None) -> _Value:
 
 def _unit(text: Optional[str]) -> Optional[str]:
     key = (text or "").lower()
-    return key if key in _UNIT_SCALES else None
+    return key if key == "%" or key in _UNIT_SCALES else None
 
 
 _MAGNITUDES: Dict[str, float] = {
@@ -905,6 +906,13 @@ def _scaled_amounts(text: str) -> List["tuple[re.Match[str], _Value]"]:
     return found
 
 
+def _cell_number(match: "re.Match[str]", column_unit: Optional[str]) -> _Value:
+    label = _unit(match[2]) or column_unit
+    if any(c in match.string[: match.start(1)] for c in "$€£¥"):
+        label = "money"
+    return _value(match[1], label)
+
+
 def _cell_value(cell: str, column_unit: Optional[str] = None) -> Optional[_Value]:
     date = _PURE_DATE.match(cell)
     if date:
@@ -912,8 +920,8 @@ def _cell_value(cell: str, column_unit: Optional[str] = None) -> Optional[_Value
     match = _PURE_VALUE.match(cell)
     if not match:
         return None
-    value = _value(match.group(1), _unit(match.group(2)) or column_unit)
-    if match.group(2) == "%" or value.decimals or abs(value.number) >= 100:
+    value = _cell_number(match, column_unit)
+    if value.unit == "%" or value.decimals or abs(value.number) >= 100:
         return value
     return None  # counts, week numbers, ordinals: too common to judge
 
@@ -970,7 +978,8 @@ def _prose_values(text: str) -> List[_Value]:
     for match in grouped + plain:
         raw = match.group(0)
         after = text[match.end() : match.end() + 1]
-        if after == "+" or not ("." in raw or "," in raw or after == "%"):
+        percent = _PERCENT_SUFFIX.match(text, match.end())
+        if after == "+" or not ("." in raw or "," in raw or percent):
             continue  # "3.11+" is a version floor
         lead = text[max(0, match.start() - 24) : match.start()]
         if (
@@ -980,7 +989,10 @@ def _prose_values(text: str) -> List[_Value]:
         ):
             continue
         unit = _PROSE_UNIT.match(text, match.end())
-        values.append(_value(raw, _unit(unit.group(1)) if unit else None))
+        label = _unit(unit.group(1)) if unit else None
+        if _is_money_number(text, match.start(), match.end()):
+            label = "money"
+        values.append(_value(raw, "%" if percent else label))
     return values
 
 
@@ -1090,8 +1102,18 @@ def _source_numbers(text: str) -> Set[float]:
 _SCALE_HEADER = re.compile(
     r"[(\[]\s*(?:in\s+)?"
     rf"(?:(?:(?:US|C|A)?[$€£¥]|{_MONEY_SUFFIX})\s*(?:in\s+)?([a-z]+?)s?|"
-    r"(thousand|million|billion|trillion|bn)s?)\s*[)\]]",
+    r"(thousand|million|billion|trillion|bn)s?)"
+    r"(?:\s*,\s*except\s+per[- ]share(?:\s+(?:data|amounts|figures))?)?\s*[)\]]",
     re.I,
+)
+
+
+_FISCAL_YEAR = r"(?:FY\s*)?(?:19|20)\d{2}"
+_PERIOD_HEADER = re.compile(
+    rf"(?:{_FISCAL_YEAR}(?:\s*Q[1-4])?|Q[1-4](?:\s*{_FISCAL_YEAR})?)", re.I
+)
+_PER_SHARE = re.compile(
+    r"\b(?:EPS|per[- ](?:(?:common|ordinary|preferred)[- ])?share)\b", re.I
 )
 
 
@@ -1102,10 +1124,16 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
     separator = caption = None
     columns = {}
     for line in text.splitlines():
-        if _TABLE_RULE.match(line):
+        if _TABLE_RULE.match(line) or (caption and not line.strip()):
             continue
         heading = _SCALE_HEADER.search(line)
-        if heading and heading[0] == line.strip():
+        # A caption may include a title. A scaled cell in a header row
+        # still belongs only to its own column.
+        if (
+            heading
+            and not line[heading.end() :].strip()
+            and not re.search(r"[|,\t]", line[: heading.start()])
+        ):
             caption = _MAGNITUDES.get((heading[1] or heading[2]).lower())
             separator = None
             continue
@@ -1141,21 +1169,22 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
                 elif (
                     caption
                     and not _HEADER_UNIT.search(cell)
+                    and not _PER_SHARE.search(cell)
                     and cell.strip().lower() not in ("year", "date", "fy")
                 ):
                     columns[i] = caption
-            # "Metric ($B) | 2024 | 2023" names columns, not amounts.
-            years = [
+            # "Metric ($B) | FY2024 | FY2023" names columns, not amounts.
+            periods = [
                 i
                 for i, cell in enumerate(cells)
-                if re.fullmatch(r"(?:19|20)\d{2}", cell.strip())
+                if _PERIOD_HEADER.fullmatch(cell.strip())
             ]
             label_scale = caption or columns.get(0)
             caption = None
-            if 0 in years:
-                columns.pop(0, None)  # the year may instead label each row
-            elif label_scale and years and separator in ("|", ",", "\t"):
-                columns = {i: label_scale for i in years}
+            if 0 in periods:
+                columns.pop(0, None)  # the period may instead label each row
+            elif label_scale and periods and separator in ("|", ",", "\t"):
+                columns = {i: label_scale for i in periods}
                 continue
             if not any(_PURE_VALUE.match(cell) for cell in cells):
                 continue
@@ -1169,7 +1198,7 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
                     elif scale:
                         columns[i] = scale
                 separator = None
-        if _HEADER_UNIT.search(cells[0]):
+        if _HEADER_UNIT.search(cells[0]) or _PER_SHARE.search(cells[0]):
             continue
         for i, scale in columns.items():
             if i < len(cells):
@@ -1204,7 +1233,8 @@ def _ungroup_prices(text: str) -> str:
 class _Corpus:
     """Every number and date the turn's evidence holds."""
 
-    def __init__(self, text: str):
+    def __init__(self, *sources: str):
+        text = "\n\n".join(sources)
         self.dates = set(_DATE.findall(text))
         text = _DATE.sub(" ", text)
         # A bare "2,184.0" can be a CSV row or 2184. Keep both readings.
@@ -1216,7 +1246,10 @@ class _Corpus:
         }
         # "$293.5B" in a source also holds 293,500,000,000.
         self.numbers.update(value.number for _, value in _scaled_amounts(text))
-        self._scaled_columns = set(_scaled_column_amounts(text))
+        # A blank line may follow a caption, but a new source always ends it.
+        self._scaled_columns = {
+            amount for source in sources for amount in _scaled_column_amounts(source)
+        }
         # Each unit-tagged number in its dimension's base unit (seconds, bytes).
         self.quantities: Dict[str, Set[float]] = {}
         for match in _SOURCE_QUANTITY.finditer(text):
@@ -1225,7 +1258,7 @@ class _Corpus:
             self.quantities.setdefault(dimension, set()).update(
                 number * f for f in factors if math.isfinite(number * f)
             )
-        self._rounded: Dict[int, Set[int]] = {}
+        self._rounded: Dict[Tuple[int, bool], Set[int]] = {}
 
     def holds(self, value: _Value) -> bool:
         if value.number is None:
@@ -1241,7 +1274,7 @@ class _Corpus:
 
     def _holds_converted(self, value: _Value) -> bool:
         """*value* rounds from an evidence quantity in another unit of its dimension."""
-        if value.unit is None:
+        if value.unit not in _UNIT_SCALES:
             return False
         dimension, factors = _UNIT_SCALES[value.unit]
         return any(
@@ -1252,17 +1285,18 @@ class _Corpus:
 
     def _holds_number(self, value: _Value) -> bool:
         places = value.decimals
-        if places not in self._rounded:
+        percent = value.unit == "%"
+        if (places, percent) not in self._rounded:
             scale = 10**places
-            # 0.45 in the output may be shown as 45%; halves round either way.
-            self._rounded[places] = {
+            # The fractional source 0.45 can supply 45%, never a price of $45.
+            self._rounded[places, percent] = {
                 key
                 for n in self.numbers
-                for shown in (n * scale, n * 100 * scale)
+                for shown in ((n * scale, n * 100 * scale) if percent else (n * scale,))
                 if math.isfinite(shown)
                 for key in (math.floor(shown + 0.5), round(shown))
             }
-        return round(value.number * 10**places) in self._rounded[places]
+        return round(value.number * 10**places) in self._rounded[places, percent]
 
     def sources(self, value: _Value) -> List[float]:
         """The evidence numbers *value* is a rounding of."""
@@ -1279,9 +1313,9 @@ def _rounds_to(number: float, value: _Value) -> bool:
 def _derived(
     value: _Value,
     operands: Sequence[Set[float]],
+    prices: Set[float],
     *,
     same_row: bool = False,
-    percent: bool = False,
 ) -> bool:
     """*value* is one arithmetic step from two grounded values the answer shows.
 
@@ -1289,8 +1323,13 @@ def _derived(
     a value with its own source would ground its double, its half, 1 and 100%.
     Distinct cells in a row can explicitly repeat a count (e.g. 3 of 3).
     """
+    percent = value.unit == "%"
     for i, left in enumerate(operands):
         for right in operands[i + 1 :]:
+            # A fee needs a price among the two operands. A ratio of counts
+            # or the sum of two percentages cannot supply one.
+            if value.unit == "money" and not (left & prices or right & prices):
+                continue
             if not same_row and left & right:
                 continue
             for a in left:
@@ -1298,9 +1337,7 @@ def _derived(
                     results = [] if percent else [a + b, abs(a - b), a * b, (a + b) / 2]
                     for x, y in ((a, b), (b, a)):
                         if y:
-                            results.append(100 * x / y)
-                            if not percent:
-                                results.append(x / y)
+                            results.append(100 * x / y if percent else x / y)
                     if any(_rounds_to(r, value) for r in results):
                         return True
     return False
@@ -1313,25 +1350,26 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
     results, unsupported = set(), set()
     for row in _table_rows(_FENCE.sub("\n", answer).splitlines()):
         operands, claims = [], []
+        prices = set()
         has_count = False
         for cell, unit in row:
             match = _PURE_VALUE.match(cell)
             if not match:
                 continue
-            value = _value(match[1], _unit(match[2]) or unit)
-            if not value.decimals and abs(value.number) < 100 and not match[2]:
+            value = _cell_number(match, unit)
+            if not value.decimals and abs(value.number) < 100 and not value.unit:
                 # Counts must be exact. A price of 3.12 cannot supply a quantity of 3.
                 if value.number in corpus.numbers:
                     operands.append({value.number})
                     has_count = True
             elif corpus.holds(value):
                 operands.append({value.number})
+                if value.unit == "money":
+                    prices.add(value.number)
             else:
-                claims.append((value, match[2] == "%"))
-        for value, percent in claims:
-            if has_count and _derived(
-                value, operands[:20], same_row=True, percent=percent
-            ):
+                claims.append(value)
+        for value in claims:
+            if has_count and _derived(value, operands[:20], prices, same_row=True):
                 results.add(value)
             else:
                 unsupported.add(value)
@@ -1340,11 +1378,22 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
 
 
 def _total_of(value: _Value, grounded: Sequence[_Value]) -> bool:
-    """*value* is the sum of every grounded value the answer shows to its precision."""
+    """Totals, plus differences and means of two stated percentages."""
+    if value.unit == "%":
+        rates = [v.number for v in grounded if v.unit == "%"][:20]
+        for i, left in enumerate(rates):
+            for right in rates[i + 1 :]:
+                if any(
+                    _rounds_to(n, value)
+                    for n in (left + right, abs(left - right), (left + right) / 2)
+                ):
+                    return True
     parts = [
         v.number
         for v in grounded
-        if v.number is not None and v.decimals == value.decimals and v.unit is None
+        if v.number is not None
+        and v.decimals == value.decimals
+        and v.unit == value.unit
     ]
     return len(parts) > 2 and _rounds_to(sum(parts), value)
 
@@ -1361,13 +1410,17 @@ def _computation_failed(records: Sequence[Dict[str, Any]]) -> bool:
     return bool(scripts) and not any(_ran(r) and not r.get("failed") for r in scripts)
 
 
+#: Calendar components are not the operands of a fraction.
+_SLASH_DATE = re.compile(
+    r"(?<!\d)(?:\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/(?:\d{4}|\d{2}))(?!\d)"
+)
 #: Match grouped amounts first so "1,500.00" is one operand.
 _OPERAND = re.compile(rf"{_GROUPED.pattern}|{_PLAIN.pattern}")
 #: Between two stated operands, e.g. "342 us × 2" or "2 tickets at $19.95".
 _CALCULATION = re.compile(
-    rf"[ \t]*(?:(?:{_UNIT})[ \t]*)?"
+    rf"[ \t]*(?:(?:{_UNIT}|{_MONEY_SUFFIX})[ \t]*)?"
     r"(?:(?:[^\W\d_]+[ \t]+){0,2}(?P<product>[*@×]|x|times|multiplied by|at)"
-    r"|(?P<op>[+/÷−-]|divided by|plus|minus|of))[ \t]*"
+    r"|(?P<op>[+/÷−-]|divided by|plus|minus|out of|of))[ \t]*"
     rf"(?:(?P<currency>{_CURRENCY})[ \t]*)?",
     re.I,
 )
@@ -1375,52 +1428,62 @@ _CALCULATION = re.compile(
 
 def _arithmetic_evidence(
     answer: str, corpus: _Corpus
-) -> Tuple[List[_Value], List[float]]:
+) -> Tuple[List[_Value], Dict[Optional[str], List[float]]]:
     """A bare small count contributes only to a calculation that uses it."""
-    text = _DATE.sub(" ", answer)
+    text = _SLASH_DATE.sub(" ", _DATE.sub(" ", answer))
     stated = []
-    results = []
+    results: Dict[Optional[str], List[float]] = {None: [], "%": [], "money": []}
     previous = None
     for match in _OPERAND.finditer(text):
         unit = _PROSE_UNIT.match(text, match.end())
-        value = _value(match[0], _unit(unit[1]) if unit else None)
+        label = _unit(unit[1]) if unit else None
+        if _is_money_number(text, match.start(), match.end()) or (
+            match.start() and text[match.start() - 1] in "$€£¥"
+        ):
+            label = "money"
+        value = _value(
+            match[0], "%" if _PERCENT_SUFFIX.match(text, match.end()) else label
+        )
         if not corpus.holds(value):
             previous = None
             continue
-        if (
-            value.decimals
-            or abs(value.number) >= 100
-            or text.startswith("%", match.end())
-            or unit
-            or (match.start() and text[match.start() - 1] in "$€£¥")
-        ):
+        if value.decimals or abs(value.number) >= 100 or value.unit:
             stated.append(value)
-        if previous and len(results) < 20:
-            left, a = previous
+        elif value.number not in corpus.numbers:
+            # A rounded price is not evidence of that many runs.
+            previous = None
+            continue
+        if previous and len(results[None]) < 20:
+            left, prior = previous
+            a = prior.number
             op = _CALCULATION.fullmatch(text, left.end(), match.start())
             b = value.number
             if op:
+                result = None
                 symbol = (op["op"] or "").lower()
                 if op["product"]:
                     # "at" states a rate in a price or standalone quantity line.
                     if (
                         op["product"].lower() != "at"
                         or op["currency"]
-                        or _is_money_number(text, match.start(), match.end())
+                        or value.unit == "money"
                         or not left.start()
                         or text[left.start() - 1] == "\n"
                     ):
-                        results.append(a * b)
-                elif symbol in ("/", "÷", "divided by", "of"):
+                        result = a * b
+                elif symbol in ("/", "÷", "divided by", "out of", "of"):
                     if b:
-                        results.append(a / b)
-                        if symbol == "of":
-                            results.append(100 * a / b)
+                        result = a / b
+                        results["%"].append(100 * a / b)
                 elif symbol in ("-", "−", "minus"):
-                    results.append(a - b)
+                    result = a - b
                 else:
-                    results.append(a + b)
-        previous = match, value.number
+                    result = a + b
+                if result is not None:
+                    results[None].append(result)
+                    if "money" in (prior.unit, value.unit):
+                        results["money"].append(result)
+        previous = match, value
     return stated, results
 
 
@@ -1442,9 +1505,10 @@ def content_findings(
     if not values:
         return []
     # A source table's headings must not carry over to a different tool.
-    corpus = _Corpus("\n\n".join([context] + [evidence_text(r) for r in records]))
+    corpus = _Corpus(context, *(evidence_text(r) for r in records))
     grounded = [v for v in values if corpus.holds(v)]
     stated, calculated = _arithmetic_evidence(answer, corpus)
+    prices = {v.number for v in grounded + stated if v.unit == "money"}
     row_results = _row_calculations(answer, corpus)
     by_value: Dict[float, Set[float]] = {}
     for v in grounded + stated:
@@ -1452,13 +1516,15 @@ def content_findings(
             by_value.setdefault(v.number, {v.number}).update(corpus.sources(v))
     operands = list(by_value.values())
     # Prose summing up a file the turn wrote is the deliverable check's to note.
-    written = _Corpus(
-        ""
+    written = (
+        _Corpus()
         if _tables_and_prose(answer)[0]
-        else "\n\n".join(
-            observed_text(r.get("args") or {})
-            for r in records
-            if _name(r) in WRITE_TOOLS
+        else _Corpus(
+            *(
+                observed_text(r.get("args") or {})
+                for r in records
+                if _name(r) in WRITE_TOOLS
+            )
         )
     )
     missing = [
@@ -1470,9 +1536,11 @@ def content_findings(
         and not (
             v.number is not None
             and (
-                _derived(v, operands)
+                _derived(v, operands, prices)
                 or _total_of(v, grounded)
-                or any(_rounds_to(n, v) for n in calculated)
+                or any(
+                    _rounds_to(n, v) for n in calculated.get(v.unit, calculated[None])
+                )
             )
         )
     ]
