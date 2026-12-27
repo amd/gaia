@@ -115,4 +115,5 @@ test("on a site that is always allowed, only what can't be undone asks", async (
   const on = `on http://127.0.0.1:${riskyPort}`;
   assert.deepEqual(rest.Continue.asked, [`Click the button "Continue", which shows "Delete account", ${on}`]);
   assert.match(rest.Coupon.asked[0], /press Enter in the field "Coupon".* which Enter may press/);
+  assert.match(rest.Promo.asked[0], /The page has "Place order", which Enter may press/, "the page has more than GAIA lists");
 });

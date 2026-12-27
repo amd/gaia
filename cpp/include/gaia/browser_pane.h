@@ -146,8 +146,8 @@ public:
     /// True if clicking `ref` needs the user's yes every time, whatever they allowed for the site.
     bool isDestructiveRef(const std::string& ref) const;
 
-    /// The label of an irreversible control on the page that Enter may press, or "".
-    std::string enterMayPress() const;
+    /// Why pressing Enter in `ref` needs the user's yes every time, as a sentence for the card, or "".
+    std::string enterRisk(const std::string& ref) const;
 
     /// The approval card's sentence for a browser_click or browser_type call: the element as the latest
     /// snapshot named it, quoted and capped, on the site the desktop app says is open.
@@ -220,6 +220,7 @@ private:
     std::map<std::string, RefMeta> refMeta_;      // ref -> metadata from latest snapshot
     std::map<std::string, RefMeta> prevRefMeta_;  // ref -> metadata from previous snapshot
     std::string lastSnapshotUrl_;
+    std::vector<std::string> unlistedLabels_;  // controls the latest snapshot had no room for
     std::string lastClickUrl_;
     std::string lastClickSlot_;
     int sameSlotClickStreak_ = 0;

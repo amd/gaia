@@ -164,8 +164,14 @@ constexpr const char* kSnapshotJs = R"JS(
   };
   // What the eye reads on a control whose accessible name says something else.
   const shownOf = (el, name) => {
-    const shown = clean(el.tagName === 'INPUT' ? el.value : el.innerText);
-    return shown && shown !== name ? shown : '';
+    const words = [el.tagName === 'INPUT' ? el.value : el.innerText, el.getAttribute('title')].map(clean);
+    return Array.from(new Set(words)).filter((w) => w && w !== name).join(', ');
+  };
+  // False for a script behind an address that goes nowhere, such as "#!".
+  const leads = (el) => {
+    if (el.tagName !== 'A' || !(el.getAttribute('href') || '').trim() || el.protocol === 'javascript:') return false;
+    if (el.href.split('#')[0] !== window.location.href.split('#')[0] || !el.href.includes('#')) return true;
+    return el.hash.length > 1 && document.getElementById(el.hash.slice(1)) !== null;
   };
   const collect = (root, out) => {
     for (const el of root.querySelectorAll('*')) {
@@ -198,6 +204,11 @@ constexpr const char* kSnapshotJs = R"JS(
   const buttonLabelCounts = Object.create(null);
   const seenLinkKey = new Map();
   let truncated = false;
+  const unlisted = new Set();
+  const leaveOut = (el, name) => {
+    truncated = true;
+    if (!leads(el) && unlisted.size < 1000) unlisted.add(name).add(shownOf(el, name));
+  };
   let n = 0;
   for (const el of collect(document, [])) {
     if (!visible(el)) continue;
@@ -239,18 +250,19 @@ constexpr const char* kSnapshotJs = R"JS(
         }
         continue;
       }
-      if (elements.length >= maxElements) { truncated = true; break; }
+      if (elements.length >= maxElements) { leaveOut(el, name); continue; }
       const ref = 'g' + gen + 'e' + (++n);
       el.setAttribute(attr, ref);
       const rec = { ref, role, name, href };
       const shown = shownOf(el, name);
       if (shown) rec.shown = shown;
+      if (leads(el)) rec.leads = true;
       if (isDisabled(el)) rec.disabled = true;
       elements.push(rec);
       seenLinkKey.set(linkKey, { el, ref, area });
       continue;
     }
-    if (elements.length >= maxElements) { truncated = true; break; }
+    if (elements.length >= maxElements) { leaveOut(el, name); continue; }
     const ref = 'g' + gen + 'e' + (++n);
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
@@ -259,7 +271,7 @@ constexpr const char* kSnapshotJs = R"JS(
       const shown = shownOf(el, name);
       if (shown) rec.shown = shown;
     }
-    if (tag === 'a' && (el.getAttribute('href') || '').trim().length > 1 && el.protocol !== 'javascript:') rec.leads = true;
+    if (leads(el)) rec.leads = true;
     if (isDisabled(el)) rec.disabled = true;
     if (el.checked || el.getAttribute('aria-checked') === 'true') rec.checked = true;
     if (el.getAttribute('aria-selected') === 'true') rec.selected = true;
@@ -281,6 +293,7 @@ constexpr const char* kSnapshotJs = R"JS(
     title: document.title || '',
     elements,
     truncated,
+    unlisted: Array.from(unlisted).filter(Boolean),
     text: rawText.slice(0, maxTextChars),
     text_truncated: rawText.length > maxTextChars,
   };
@@ -758,7 +771,8 @@ std::string foldedWords(const std::string& label) {
     while (pos < label.size()) {
         const uint32_t cp = nextUtf8Codepoint(label, pos);
         if (isDroppedInvisibleOrCombining(cp)) continue;
-        const unsigned char c = static_cast<unsigned char>(foldFenceCodepoint(cp));
+        if (cp == 0xDF) out.push_back('s');  // German sharp s reads as "ss"
+        const unsigned char c = cp == 0xDF ? 's' : static_cast<unsigned char>(foldFenceCodepoint(cp));
         if (std::isalnum(c)) {
             out.push_back(static_cast<char>(c));
         } else if (out.back() != ' ') {
@@ -782,13 +796,18 @@ bool hasArabicActionWord(const std::string& label) {
         "\xD8\xAD\xD8\xB0\xD9\x81",  // delete
         "\xD8\xA7\xD8\xAD\xD8\xB0\xD9\x81",  // delete!
         "\xD8\xB4\xD8\xB1\xD8\xA7\xD8\xA1",  // buying
-        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1",  // buy
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x8A",  // buy
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // buy now
+        "\xD8\xA5\xD9\x86\xD8\xB4\xD8\xA7\xD8\xA1\x20\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",  // create account
+        "\xD8\xA7\xD8\xB7\xD9\x84\xD8\xA8\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // order now
+        "\xD8\xA3\xD8\xB1\xD8\xB3\xD9\x84",  // send!
+        "\xD9\x85\xD8\xB3\xD8\xAD",  // erase
+        "\xD9\x86\xD8\xB4\xD8\xB1",  // publish
         "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9",  // pay
         "\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9",  // payment
         "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84",  // send
         "\xD8\xAA\xD8\xA3\xD9\x83\xD9\x8A\xD8\xAF",  // confirm
         "\xD8\xA5\xD8\xB2\xD8\xA7\xD9\x84\xD8\xA9",  // remove
-        "\xD9\x86\xD8\xB4\xD8\xB1\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // publish now
         "\xD8\xAA\xD8\xAD\xD9\x88\xD9\x8A\xD9\x84",  // transfer
     };
     return std::any_of(std::begin(kWords), std::end(kWords),
@@ -803,18 +822,22 @@ bool isIrreversibleBrowserLabel(const std::string& label) {
         "pay now", "pay and", "confirm payment", "complete purchase", "purchase", "buy now", "place order", "order now",
         "confirm order", "checkout", "check out", "transfer", "withdraw", "send money", "donate", "delete",
         "permanently", "deactivate", "close account", "terminate", "erase", "wipe", "cancel subscription",
-        "unsubscribe", "send email", "send message", "publish", "send invite", "create account", "remove account",
+        "unsubscribe", "create an account", "create your account", "create my account", "cancel my subscription",
+        "cancel your subscription", "cancel membership", "send email", "send message", "publish", "send invite", "create account", "remove account",
         "revoke", "leave organization", "leave organisation", "leave team", "leave workspace", "reset", "discard",
         // German
         "loschen", "jetzt kaufen", "jetzt bestellen", "kostenpflichtig bestellen", "zahlungspflichtig bestellen",
         "jetzt bezahlen", "zur kasse", "uberweisen", "abo kundigen", "konto erstellen", "zurucksetzen",
-        "nachricht senden", "veroffentlichen",
+        "nachricht senden", "veroffentlichen", "jetzt zahlen", "kundigen", "bestellung abschicken", "bestellung aufgeben",
+        "kauf abschliessen", "konto schliessen",
         // Spanish
         "eliminar", "borrar", "comprar ahora", "pagar ahora", "realizar pedido", "confirmar pedido", "transferir",
-        "cancelar suscripcion", "crear cuenta", "restablecer", "enviar mensaje", "publicar",
+        "cancelar suscripcion", "cancelar la suscripcion", "cancelar mi suscripcion", "crear cuenta", "crear una cuenta",
+        "realizar compra", "finalizar pedido", "tramitar pedido", "realizar pago", "cerrar cuenta", "restablecer", "enviar mensaje", "publicar",
         // Brazilian Portuguese
         "excluir", "apagar", "comprar agora", "pagar agora", "finalizar compra", "fazer pedido",
-        "cancelar assinatura", "criar conta", "redefinir", "enviar mensagem",
+        "cancelar assinatura", "cancelar a assinatura", "criar conta", "criar uma conta", "concluir compra",
+        "encerrar conta", "redefinir", "enviar mensagem",
     };
     static const std::regex kAmount(R"( (pay|purchase|buy|subscribe)( (usd|eur|gbp|cad|aud|inr|jpy|now|for))* \d)");
     const std::string words = foldedWords(label);
@@ -1226,6 +1249,12 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         return true;
     };
 
+    std::vector<std::string> unlisted;
+    for (const auto& frame : res["frames"]) {
+        if (!frame.value("ok", false) || !frame.contains("value") || !frame["value"].is_object()) continue;
+        for (const auto& label : frame["value"].value("unlisted", json::array())) unlisted.push_back(label.get<std::string>());
+    }
+
     json merged = mainFrame["value"];
     json filteredElements = json::array();
     if (merged.contains("elements") && merged["elements"].is_array()) {
@@ -1283,6 +1312,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         std::lock_guard<std::mutex> lock(mu_);
         prevRefMeta_ = std::move(refMeta_);
         refMeta_ = std::move(nextMeta);
+        unlistedLabels_ = std::move(unlisted);
         if (!url.empty() && url != lastSnapshotUrl_) {
             lastSnapshotUrl_ = url;
             pagesSeen_.clear();
@@ -2094,28 +2124,28 @@ std::string BrowserPaneSession::roleForRef(const std::string& ref) const {
 
 bool BrowserPaneSession::isDestructive(const RefMeta& meta) {
     // A link that only leads somewhere may have "buy" or "order" in its headline. Anything else a page calls a link acts.
-    const auto risky = meta.role == "link" && (meta.leads || !meta.href.empty()) ? isIrreversibleBrowserLabel
+    const auto risky = meta.role == "link" && meta.leads ? isIrreversibleBrowserLabel
                                                                                  : isDestructiveBrowserLabel;
     return risky(meta.label) || risky(meta.shown);
 }
 
 bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
     if (ref.empty()) return false;
-    // The snapshot has no name for what the user picked, so its label can't clear it.
-    if (isPickRef(inFrameRef(ref))) return true;
     std::lock_guard<std::mutex> lock(mu_);
+    // Without a name, as for an element the user picked, nothing says it is safe.
     const auto meta = lookupRefMetaLocked(ref);
-    return meta && isDestructive(*meta);
+    return !meta || isDestructive(*meta);
 }
 
-std::string BrowserPaneSession::enterMayPress() const {
+std::string BrowserPaneSession::enterRisk(const std::string& ref) const {
     std::lock_guard<std::mutex> lock(mu_);
-    for (const auto& [ref, meta] : refMeta_) {
-        for (const std::string& label : {meta.label, meta.shown}) {
-            if (isIrreversibleBrowserLabel(label)) return label;
-        }
+    if (!lookupRefMetaLocked(ref)) return "GAIA hasn't read this field's page, so it can't tell what Enter may press";
+    std::vector<std::string> labels = unlistedLabels_;
+    for (const auto& [_, meta] : refMeta_) {
+        if (!meta.leads) labels.insert(labels.end(), {meta.label, meta.shown});
     }
-    return "";
+    const auto risky = std::find_if(labels.begin(), labels.end(), isIrreversibleBrowserLabel);
+    return risky == labels.end() ? "" : "The page has " + quotedForCard(*risky) + ", which Enter may press";
 }
 
 std::string BrowserPaneSession::actSummary(const std::string& tool, const json& args) {
@@ -2160,9 +2190,9 @@ std::string BrowserPaneSession::actSummary(const std::string& tool, const json& 
     if (meta && meta->role == "select") return "Choose " + quotedForCard(text) + " in " + target;
     const bool enter = args.value("press_enter", false);
     if (text.empty()) return (enter ? "Clear and press Enter in " : "Clear ") + target;
-    const std::string pressed = enter ? enterMayPress() : "";
+    const std::string risk = enter ? enterRisk(ref) : "";
     return "Type " + quotedForCard(text) + (enter ? " and press Enter in " : " into ") + target +
-           (pressed.empty() ? "" : ". The page has " + quotedForCard(pressed) + ", which Enter may press");
+           (risk.empty() ? "" : ". " + risk);
 }
 
 std::string BrowserPaneSession::windowRefusal() const {
@@ -2314,8 +2344,8 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
-                if (const std::string pressed = pressEnter ? enterMayPress() : ""; !pressed.empty()) {
-                    stoppedReason = "Enter may press \"" + pressed + "\", which requires fresh confirmation; call browser_type directly.";
+                if (const std::string risk = pressEnter ? enterRisk(ref) : ""; !risk.empty()) {
+                    stoppedReason = risk + ". That requires fresh confirmation; call browser_type directly.";
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
@@ -2537,7 +2567,8 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
         info.grantScope = [session](const json& args) -> std::string {
-            if (args.value("press_enter", false) && !session->enterMayPress().empty()) return "";
+            const std::string ref = detail::trimAllSpace(args.value("ref", ""));
+            if (args.value("press_enter", false) && !session->enterRisk(ref).empty()) return "";
             try {
                 const std::string origin = session->currentOrigin();
                 return origin.empty() ? "" : "site:" + origin;

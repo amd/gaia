@@ -92,9 +92,11 @@ app.whenReady().then(async () => {
   // Each control that can't be undone says so on the page, one way or another.
   const riskyPort = await listen((req, res) => {
     const did = "onclick=\"p.textContent += ' did:' + this.id\"";
-    res.setHeader("Content-Type", "text/html").end(
+    const links = Array.from({ length: 130 }, (_, i) => `<a href="/${i}">Item ${i}</a> `).join("");
+    if (req.url === "/many") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Promo">${links}<button>Place order</button>`);
+    return res.setHeader("Content-Type", "text/html").end(
       `<meta charset="utf-8"><title>Account</title><p id="p"></p><button id="safe" ${did}>Show more</button>
-       <button id="aslink" role="link" ${did}>Submit</button><a id="hash" href="#" ${did}>Send</a>
+       <button id="aslink" role="link" ${did}>Submit</button><a id="hash" href="#!" ${did}>Send</a>
        <button id="hidden" aria-label="Continue" ${did}>Delete account</button>
        <button id="other" ${did}>Konto l\u00f6schen</button><a href="/gone">Delete my profile</a>
        <form onsubmit="p.textContent += ' ordered'; return false"><input aria-label="Coupon"><button>Place order</button></form>`
@@ -213,10 +215,10 @@ app.whenReady().then(async () => {
   always = true;
   risky.site = (await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/` }])).asked;
   always = false;
-  for (const name of ["Show more", "Submit", "Send", "Continue", "Konto l\u00f6schen", "Delete my profile", "Coupon"]) {
-    const page = await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/` }], ["browser_snapshot", {}]);
+  for (const name of ["Show more", "Submit", "Send", "Continue", "Konto l\u00f6schen", "Delete my profile", "Coupon", "Promo"]) {
+    const page = await turn(["browser_open", { url: `http://127.0.0.1:${riskyPort}/${name === "Promo" ? "many" : ""}` }], ["browser_snapshot", {}]);
     const [, at] = new RegExp(`(g\\d+e\\d+)\\W+(?:button|link|textbox)\\W+${name}`).exec(page.said.at(-1)) || [];
-    const step = name === "Coupon" ? ["browser_type", { ref: at, text: "TEN", press_enter: true }] : ["browser_click", { ref: at }];
+    const step = /Coupon|Promo/.test(name) ? ["browser_type", { ref: at, text: "TEN", press_enter: true }] : ["browser_click", { ref: at }];
     const batch = await turn(["browser_batch", { steps: [{ tool: step[0].slice(8), args: step[1] }] }]);
     risky[name] = { asked: (await turn(step)).asked, batch: batch.said.join() };
   }

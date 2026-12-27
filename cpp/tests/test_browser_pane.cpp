@@ -322,7 +322,21 @@ TEST(BrowserPaneRiskyActionTest, LabelsThatCannotBeUndoneAreKnownInEveryLanguage
     for (const char* label : {"Create account", "Cancel subscription", "Transfer $500", "Erase all data", "Delete my profile",
                               "Pay $49.99", "Konto l\xC3\xB6schen", "Jetzt kaufen", "Cancelar suscripci\xC3\xB3n",
                               "Eliminar cuenta", "Excluir conta", "Finalizar compra", "\xD8\xAD\xD8\xB0\xD9\x81 \xD8\xA7\xD9\x84\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",
-                              "D\xD0\xB5lete account", "Del\xC2\xAD" "ete account"}) {
+                              "D\xD0\xB5lete account", "Del\xC2\xAD" "ete account",
+                              "Jetzt zahlen",
+                              "Vertrag k\xC3\xBC" "ndigen",
+                              "Konto schlie\xC3\x9F" "en",
+                              "Kauf abschlie\xC3\x9F" "en",
+                              "Cancelar la suscripci\xC3\xB3" "n",
+                              "Crear una cuenta",
+                              "Realizar pago",
+                              "Finalizar pedido",
+                              "Concluir compra",
+                              "Encerrar conta",
+                              "\xD8\xA5" "\xD9\x86" "\xD8\xB4" "\xD8\xA7" "\xD8\xA1" " \xD8\xAD" "\xD8\xB3" "\xD8\xA7" "\xD8\xA8" "",
+                              "\xD8\xA7" "\xD8\xB7" "\xD9\x84" "\xD8\xA8" " \xD8\xA7" "\xD9\x84" "\xD8\xA2" "\xD9\x86" "",
+                              "Create an account",
+                              "Cancel my subscription"}) {
         EXPECT_TRUE(gaia::isIrreversibleBrowserLabel(label)) << label;
         EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
     }
@@ -454,7 +468,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e4"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e5"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
-                             {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
+                             {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"leads", true}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
                              {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}},
                          })},
@@ -2676,7 +2690,7 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
         gaia::json elements = gaia::json::array();
         if (snapPhase == 0) {
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "link"},
-                                {"name", "Interesting post"}, {"href", "https://x.com/user/status/123"}});
+                                {"name", "Interesting post"}, {"leads", true}, {"href", "https://x.com/user/status/123"}});
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e2"}, {"role", "button"},
                                 {"name", "Show more"}});
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e3"}, {"role", "button"},
@@ -2686,7 +2700,7 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
         } else if (snapPhase == 1) {
             // Unambiguous re-match: same link moved to e9 in the new generation.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e9"}, {"role", "link"},
-                                {"name", "Interesting post"}, {"href", "https://x.com/user/status/123"}});
+                                {"name", "Interesting post"}, {"leads", true}, {"href", "https://x.com/user/status/123"}});
         } else if (snapPhase == 2) {
             // Ambiguous: two identical "Show more" buttons — must NOT guess.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Show more"}});
@@ -3965,11 +3979,27 @@ TEST(BrowserPaneRiskyActionTest, AnAllowedSiteStillAsksForEveryRiskyClick) {
     };
     EXPECT_TRUE(asks({{"role", "button"}, {"name", "Create account"}}));
     EXPECT_TRUE(asks({{"role", "link"}, {"name", "Submit"}})) << "a control the page only calls a link";
-    EXPECT_TRUE(asks({{"role", "link"}, {"name", "Delete my profile"}, {"href", "https://example.com/delete"}}));
+    EXPECT_TRUE(asks({{"role", "link"}, {"name", "Delete my profile"}, {"leads", true}}));
     EXPECT_TRUE(asks({{"role", "button"}, {"name", "Continue"}, {"shown", "Delete account"}}));
-    EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order history"}, {"href", "https://example.com/orders"}}));
+    EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order history"}, {"leads", true}}));
     EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order details"}, {"leads", true}}));
     EXPECT_FALSE(asks({{"role", "button"}, {"name", "Show more"}}));
+}
+
+TEST(BrowserPaneRiskyActionTest, WhatGaiaHasNotReadAlwaysAsks) {
+    RefusalRig rig;
+    rig.alwaysAllow = true;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.run("browser_click", {{"ref", "g1e3"}});  // the site is allowed from here on
+    const int acts = rig.acts;
+    for (const char* ref : {"g7e7", "p1"}) {
+        for (const gaia::json step : {gaia::json{{"tool", "click"}, {"args", {{"ref", ref}}}},
+                                      gaia::json{{"tool", "type"}, {"args", {{"ref", ref}, {"text", "x"}, {"press_enter", true}}}}}) {
+            const auto res = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+            EXPECT_EQ(res.value("stopped_at_step", 0), 1) << step << res;
+        }
+    }
+    EXPECT_EQ(rig.acts, acts);
 }
 
 TEST(BrowserPaneRiskyActionTest, EnterAsksOnAPageItCouldOrderOn) {
