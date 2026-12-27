@@ -742,20 +742,18 @@ ToolInfo FileIOTools::fileRead() {
     ToolInfo info;
     info.name = "file_read";
     info.description =
-        "Read the contents of a file. Optionally specify a line range with "
-        "start_line and end_line (1-based, inclusive). The returned "
-        "content_hash anchors later edits: file_write and file_edit refuse to "
-        "touch the file if it changed after this read.";
+        "Read a file, or only some of its lines. file_write and file_edit refuse "
+        "to touch a file that changed after this read.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to read"},
+         "File to read"},
         {"start_line", ToolParamType::INTEGER, /*required=*/false,
-         "First line to read (1-based, inclusive). Omit to start from the beginning."},
+         "First line to read, counted from 1"},
         {"end_line", ToolParamType::INTEGER, /*required=*/false,
-         "Last line to read (1-based, inclusive). Omit to read to the end."},
+         "Last line to read, included"},
         {"metadata", ToolParamType::BOOLEAN, false,
-         "Instead of a full read, return size, timestamps, type, text preview and available table, log, image or PDF details."},
+         "Instead of the text, return size, dates, type, a preview and any table, log, image or PDF details"},
     };
     info.callback = doFileRead;
     return info;
@@ -2191,19 +2189,17 @@ ToolInfo FileIOTools::fileEdit() {
     ToolInfo info;
     info.name = "file_edit";
     info.description =
-        "Perform surgical string replacement in a file. old_string must match "
-        "exactly one place — include enough surrounding lines to make it "
-        "unique. Rejected if it matches nowhere, if it matches more than once, "
-        "or if the file changed on disk after the last file_read — in every "
-        "case the file is left untouched.";
+        "Replace text in a file. old_string must match exactly one place: include "
+        "enough surrounding lines to make it unique. If it doesn't, or the file "
+        "changed after the last file_read, the file is left untouched.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to edit"},
+         "File to edit"},
         {"old_string", ToolParamType::STRING, /*required=*/true,
-         "The exact text to search for and replace"},
+         "The exact text to replace"},
         {"new_string", ToolParamType::STRING, /*required=*/true,
-         "The text to replace old_string with"},
+         "The text to put in its place"},
     };
     info.callback = doFileEdit;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };

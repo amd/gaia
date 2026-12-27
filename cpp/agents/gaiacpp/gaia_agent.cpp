@@ -637,18 +637,15 @@ void GaiaAgent::registerPlanTool() {
     ToolInfo info;
     info.name = "update_plan";
     info.description =
-        "Show the user a short checklist of the steps of a multi-step task and tick them off as you work. "
-        "Call it before the first step of a task that needs three or more tool calls, then again each time "
-        "a step finishes, sending every step with its status. Skip it for a question, a single lookup or "
-        "anything done in one or two calls. It does no work itself.";
+        "Show the user a checklist of a task's steps, before the first step of a task that needs three or more "
+        "tool calls, and again each time a step finishes. It does no work itself.";
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
     info.parameters = {
         {"items",
          ToolParamType::ARRAY,
          true,
-         "Every step in order, each a few plain words with its status. Exactly one step is in_progress while "
-         "work remains.",
+         "Every step in order, every time. Exactly one is in_progress while work remains.",
          json{{"type", "array"},
               {"items",
                {{"type", "object"},

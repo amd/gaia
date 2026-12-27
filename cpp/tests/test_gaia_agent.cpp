@@ -30,6 +30,7 @@
 #include "../agents/gaiacpp/context7.h"
 #include "support/mock_mcp_tools_server.h"
 #include "../agents/gaiacpp/bash_tools.h"
+#include "../agents/gaiacpp/question.h"
 #include <gaia/file_tools.h>
 #include <gaia/media_tools.h>
 #include <gaia/process.h>
@@ -4032,9 +4033,9 @@ TEST(GaiaAgentTest, ANewChatSendsNoMoreThanTheLastRelease) {
         Sent before;
     };
     const std::vector<Case> cases = {
-        {"Gemma-4-E4B-it-GGUF", true, {13682, 7819, 17441}},
+        {"Gemma-4-E4B-it-GGUF", true, {14807, 7819, 17441}},
         {"Gemma-4-E4B-it-GGUF", false, {14047, 7081, 16579}},
-        {"Qwen4-35B-A3B-GGUF", true, {15019, 7931, 25029}},
+        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}},
         {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}},
     };
     for (const auto& c : cases) {
@@ -4056,6 +4057,10 @@ TEST(GaiaAgentTest, ANewChatSendsNoMoreThanTheLastRelease) {
         {
             CwdGuard cwd(w.path);
             GaiaAgent agent(cfg, o);
+            if (c.inApp) {
+                agent.setAppSurface("agent_ui");
+                agent.toolRegistry().registerTool(questionTool(std::chrono::minutes(5), nullptr));
+            }
             agent.processQuery("Hello");
         }
         ASSERT_EQ(mock.receivedBodies().size(), 1u) << name;
