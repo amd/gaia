@@ -2295,7 +2295,8 @@ bool askedToKeepPrivate(const std::string& userText) {
 }
 
 bool holdsCredential(const std::string& text) {
-    return !MemoryStore::refusalFor(text).empty() || redactCredentials(text) != text;
+    // A public repository address may include a login name without a password.
+    return !MemoryStore::refusalFor(text).empty() || holdsCredentials(text);
 }
 
 // Whether a tool result may quote a memory. The stored entry decides, never one call's arguments.

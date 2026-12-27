@@ -879,6 +879,21 @@ TEST(MemoryStoreTest, Tools) {
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
 }
 
+TEST(MemoryStoreTest, RecallKeepsAPublicRepositoryAddressWithALoginName) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const std::string fact = "My dotfiles repo is ssh://git@github.com/ana/dotfiles";
+    const json saved = reg.executeTool("remember", json{{"fact", fact}});
+    ASSERT_EQ(saved["status"], "success") << saved.dump();
+    EXPECT_FALSE(saved.contains("sensitive"));
+    EXPECT_EQ(toolResultPreview("remember", saved), "Saved to memory");
+
+    const json found = reg.executeTool("recall", json{{"query", "dotfiles"}});
+    ASSERT_EQ(found["count"], 1) << found.dump();
+    EXPECT_EQ(found["memories"][0]["content"], fact);
+}
+
 // The stored entry's private flag decides what a result may quote, not one call's arguments.
 TEST(MemoryStoreTest, APrivateMemoryStaysUnquotedWhenALaterCallDoesNotSayItIsPrivate) {
     MemoryStore m(":memory:");
