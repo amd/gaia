@@ -33,6 +33,12 @@ const CAUSE: Record<string, Parameters<Translate>[0]> = {
     server_crashed: 'setup.test.why.serverCrashed',
 };
 
+function failureReason(row: SetupTest, ownServer: boolean): MessageKey {
+    if (ownServer && row.kind === 'broken') return 'setup.test.why.brokenYours';
+    if (ownServer && row.kind === 'window') return 'setup.test.why.windowYours';
+    return CAUSE[row.cause ?? ''] ?? WHY[row.kind ?? ''] ?? 'setup.test.why.other';
+}
+
 const NATIVE = 'gaiacpp';
 
 /** The real chat ran on gaiacpp and that agent, not the model, failed it. */
@@ -142,7 +148,7 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
                                     {/* A plain reason first; the engine's own words, paths and codes, behind Details. */}
                                     <p>{onNative(r)
                                         ? t('setup.test.why.agentNative', { name: NATIVE })
-                                        : t(r.kind === 'broken' && !onDownloadAgain ? 'setup.test.why.brokenYours' : CAUSE[r.cause ?? ''] ?? WHY[r.kind ?? ''] ?? 'setup.test.why.other')}</p>
+                                        : t(failureReason(r, !onDownloadAgain))}</p>
                                     {/* The agent's own words, in view: they say what to fix. */}
                                     {onNative(r) && r.agent_error && !r.agent_problem && (
                                         <p className="setup-result-error-said">{t('setup.test.agentSaid', { name: NATIVE })} <bdi dir="ltr">{r.agent_error}</bdi></p>

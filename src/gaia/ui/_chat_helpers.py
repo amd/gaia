@@ -30,7 +30,7 @@ import unicodedata
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Dict, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, Iterable, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -3268,6 +3268,24 @@ def _restore_model_history(
         )
 
 
+def _app_readiness_hint(hint: str) -> str:
+    """Keep the probe's diagnosis, leaving host-specific launch commands to the CLI."""
+    from gaia.llm.surface_hints import (
+        AGENT_UI_OWN_SERVER_START_HINT,
+        AGENT_UI_SERVER_RESTART_HINT,
+        CLI_START_ADVICE_PREFIX,
+    )
+
+    # Readiness status appears before a reply. Only a finished model_server_down
+    # reply has a Start button. Explain what the pending turn will do instead.
+    reason, manual_start, _ = hint.partition(CLI_START_ADVICE_PREFIX)
+    if manual_start:
+        return reason + AGENT_UI_OWN_SERVER_START_HINT + "."
+    return _agent_ui_wording(hint).replace(
+        AGENT_UI_SERVER_RESTART_HINT, AGENT_UI_OWN_SERVER_START_HINT + "."
+    )
+
+
 def _probe_is_only_unreachable(init_body: dict | None) -> bool:
     """True when the sidecar's ``/init`` 503 is ONLY "cannot reach Lemonade".
 
@@ -3936,12 +3954,13 @@ def _dispatch_sidecar_query(
         )
         return
     elif status_code != 200:
-        hint = (init_body or {}).get("hint")
+        raw_hint = (init_body or {}).get("hint")
+        hint = _app_readiness_hint(str(raw_hint)) if raw_hint else ""
         if profile.readiness_is_blocking or not _probe_is_only_unreachable(init_body):
             msg = (
                 f"The {profile.display_name} agent isn't ready yet"
-                + (f": {str(hint).rstrip('.')}." if hint else ".")
-                + f" {AGENT_UI_SETUP_HINT}"
+                + (f": {hint.rstrip('.')}." if hint else ".")
+                + ("" if AGENT_UI_SETUP_HINT in hint else f" {AGENT_UI_SETUP_HINT}")
             )
             # A readiness failure ends the turn. Persist its reason with
             # the reply, so reopening the chat cannot leave a blank message.
@@ -3960,17 +3979,14 @@ def _dispatch_sidecar_query(
         logger.info(
             "chat: %s sidecar reported not ready (continuing): %s",
             agent_type,
-            hint or "no hint given",
+            raw_hint or "no hint given",
         )
         if hint:
             # GAIA is open here, so a "start GAIA" remedy is swapped for the app's.
             sse_handler._emit(
                 {
                     "type": "status",
-                    "message": (
-                        f"Readiness check reported: {_agent_ui_wording(hint)} "
-                        "— continuing."
-                    ),
+                    "message": f"Readiness check reported: {hint} — continuing.",
                 }
             )
 
@@ -4760,6 +4776,7 @@ def _turn_summary(
     message: str,
     answer_event: Optional[dict],
     relayed_location: InferenceLocation | None = None,
+    attached_documents: Iterable[str] = (),
 ) -> dict:
     """The side rail's account of this turn (see :mod:`gaia.ui.turn_summary`).
 
@@ -4782,6 +4799,7 @@ def _turn_summary(
                 else ()
             ),
             display_names=upload_display_names(message),
+            attached_documents=attached_documents,
             usage=answer_event,
         )
     except Exception as exc:  # pylint: disable=broad-except
@@ -5015,7 +5033,9 @@ def _failed_turn_program(
     """
     from gaia.daemon.sidecars import fetch
 
-    if failure in _NOT_THE_AGENTS_FAULT:
+    from .sidecar.relay import PROVIDER_FAILURES
+
+    if failure in _NOT_THE_AGENTS_FAULT or failure in PROVIDER_FAILURES.values():
         return None
     if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
         return None
@@ -7367,7 +7387,11 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 inference_stats["measured_model"] = ran_on
             # The model that wrote this answer, so a later model switch can't relabel it.
             # A relayed turn has no agent here, but ran on the model it sent.
-            answered_by = result_holder.get("model") or model_id
+            answered_by = (
+                (answer_event or {}).get("provider_model")
+                or result_holder.get("model")
+                or model_id
+            )
             if answered_by:
                 inference_stats = {**(inference_stats or {}), "model": answered_by}
             # The side rail prices the same totals the footer shows, including
@@ -7385,6 +7409,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 summary_usage,
                 # A relayed turn ran on the model it sent; with none, the sidecar picked.
                 relayed_location=turn_location if model_id else None,
+                attached_documents=rag_file_paths,
             )
             if spending.never_answered(unanswered, inference_stats):
                 spending.mark_no_reply(turn_summary)
@@ -7551,6 +7576,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     result_holder.get("agent"),
                     request.message,
                     _usage_from_stats(empty_stats),
+                    attached_documents=rag_file_paths,
                     relayed_location=(
                         _turn_location(
                             _ran_on(

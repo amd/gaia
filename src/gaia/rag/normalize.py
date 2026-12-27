@@ -21,6 +21,8 @@ _NON_ASCII_DIGIT = re.compile(r"(?![0-9])\d")
 def search_form(text: str) -> str:
     """``text`` with compatibility forms folded (NFKC), no Arabic vowel marks,
     and every script's digits written 0-9."""
+    if text.isascii():  # nothing to fold, and a big table is scanned at no cost
+        return text
     text = unicodedata.normalize("NFKC", text)
     text = _ARABIC_MARKS.sub("", text).translate(_FOLDS)
     return _NON_ASCII_DIGIT.sub(lambda m: str(unicodedata.digit(m.group())), text)

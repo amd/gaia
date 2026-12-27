@@ -38,7 +38,8 @@ MessageRole roleFromString(const std::string& s) {
     throw std::runtime_error("Unknown message role: " + s);
 }
 
-/// Get the current UTC time as an ISO 8601 string.
+/// Get the current UTC time as an ISO 8601 string, to the microsecond: list() sorts by it, and
+/// two short runs can save within one second.
 std::string nowIso8601() {
     auto now = std::chrono::system_clock::now();
     auto time = std::chrono::system_clock::to_time_t(now);
@@ -49,7 +50,9 @@ std::string nowIso8601() {
     gmtime_r(&time, &tm);
 #endif
     std::ostringstream oss;
-    oss << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
+    const auto micros =
+        std::chrono::duration_cast<std::chrono::microseconds>(now - std::chrono::system_clock::from_time_t(time)).count();
+    oss << std::put_time(&tm, "%Y-%m-%dT%H:%M:%S") << '.' << std::setw(6) << std::setfill('0') << micros << 'Z';
     return oss.str();
 }
 

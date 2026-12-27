@@ -42,8 +42,33 @@ async function run() {
   }
 }
 
+const DONE = "This step is done; don't do it again.";
+// The page that closed itself can take the click's reply with it.
+const UNCONFIRMED = "This step was sent but not confirmed, so it may have been done. " +
+  "Don't do it again unless the page shows it wasn't.";
+
+let result;
+const ran = () => (result ||= run());
+
+test("a step the page got is reported as done, whatever the page does next", async () => {
+  const { acted, strangerPort, shopPort } = await ran();
+  for (const [name, { orders, said, url }] of Object.entries(acted)) {
+    assert.equal(orders, 1, `${name}: ordered ${orders} times. ${said}`);
+    // Late leaves only once GAIA has read the page, so there is nothing to tell.
+    if (name !== "Late") {
+      const correct = name === "Close" ? [DONE, UNCONFIRMED] : [DONE];
+      assert.ok(correct.some((words) => said.includes(words)), `${name}: ${said}`);
+    }
+    assert.doesNotMatch(said, /Tool execution failed|Nothing was done|secret/, name);
+    if (name === "Popup" || name === "Leave") {
+      assert.match(said, new RegExp(`127\\.0\\.0\\.1:${strangerPort}, which the user hasn't approved`), name);
+      assert.equal(url, `http://127.0.0.1:${shopPort}/?${name}`, "GAIA stays on its page");
+    }
+  }
+});
+
 test("GAIA never asks to open an address the pane refuses, and still asks for one it opens", async () => {
-  const got = await run();
+  const got = await ran();
   for (const [route, { asked, said }] of Object.entries(got.refused)) {
     assert.deepEqual(asked, [], `${route} asked for approval`);
     assert.match(said.join(), new RegExp(`port ${got.gaiaPort}\\. Use another port`), route);

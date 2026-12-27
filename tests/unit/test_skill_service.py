@@ -3,13 +3,14 @@
 """Native package helper delegates only audited operations."""
 
 import base64
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 from gaia.skill_service import SkillService
-from gaia.skills import hub, install
+from gaia.skills import capture, hub, install
 
 
 @pytest.fixture
@@ -37,7 +38,10 @@ def test_service_refuses_other_methods_and_offline_fetches(packages, tmp_path):
     assert result["status"] == "error" and "GAIA_ALLOWED_PATHS" in result["error"]
 
 
-def test_catalog_offline_warning_and_install_verification(packages, monkeypatch):
+@pytest.mark.parametrize("surface", ["cli", "agent_ui"])
+def test_catalog_offline_warning_and_install_verification(
+    packages, monkeypatch, surface
+):
     monkeypatch.setattr(
         hub,
         "search_skills",
@@ -47,7 +51,7 @@ def test_catalog_offline_warning_and_install_verification(packages, monkeypatch)
             generated_at="2026-01-02",
         ),
     )
-    params = {"args": {"query": "example"}, "online": True}
+    params = {"args": {"query": "example"}, "online": True, "surface": surface}
     found = packages.dispatch("search_skill_hub", params)
     assert "offline" in found["warning"]
     assert found["results"][0]["version"] == "1.2.0"
@@ -63,6 +67,112 @@ def test_catalog_offline_warning_and_install_verification(packages, monkeypatch)
     assert failed["status"] == "error"
     assert "invalid checksum" in failed["error"]
     assert "example" in packages._skills_failed_verification[1]
+
+
+@pytest.mark.parametrize(
+    "method,args,app_hint,cli_hint",
+    [
+        ("search_skill_hub", {"query": "notes"}, "no offline copy", "GAIA_HUB_URL"),
+        ("install_skill", {"name": "notes"}, "skill name", "gaia skill search"),
+        (
+            "capture_skill",
+            {"source": "https://test.invalid/skills/notes/1.0.0/SKILL.md"},
+            "signature",
+            "gaia skill install",
+        ),
+        ("remove_skill", {"name": "notes"}, "Nothing was removed", "gaia skill list"),
+    ],
+)
+def test_native_package_errors_use_each_requests_surface(
+    packages, monkeypatch, method, args, app_hint, cli_hint
+):
+    from gaia.hub.catalog import CatalogError
+
+    def offline_catalog(**kwargs):
+        raise CatalogError("no catalog")
+
+    def missing_manifest(url):
+        raise FileNotFoundError(url)
+
+    monkeypatch.setenv("GAIA_HUB_URL", "https://test.invalid")
+    monkeypatch.setattr(hub, "load_index", offline_catalog)
+    monkeypatch.setattr(hub, "fetch_bytes", missing_manifest)
+    params = {"args": args, "online": True, "cwd": str(Path.cwd())}
+    for surface in ("agent_ui", "tui"):
+        reply = packages.dispatch(method, {**params, "surface": surface})
+        assert reply["status"] == "error"
+        assert app_hint in reply["error"]
+        assert "gaia skill" not in reply["error"]
+        assert "GAIA_HUB_URL" not in reply["error"]
+        assert "list_skills" not in reply["error"]
+
+    # A caller that sends no surface gets CLI details even after an app call.
+    assert cli_hint in packages.dispatch(method, params)["error"]
+    assert not (packages.skill_manager.user_root / "notes").exists()
+
+
+@pytest.mark.parametrize("method", ["install_skill", "remove_skill"])
+@pytest.mark.parametrize(
+    "damaged,cli_hint",
+    [
+        (b"{ invalid", "gaia skill install"),
+        (b"\xff", "not readable JSON"),
+        (b'{"skills": {"notes": {"name": "notes"}}}', "missing 'name'"),
+        (b'{"schema_version": 99}', "schema v99"),
+    ],
+)
+def test_native_package_rejects_unreadable_installation_record(
+    packages, monkeypatch, method, damaged, cli_hint
+):
+    from gaia.skills.lock import LOCK_FILENAME
+
+    def unexpected_download(url):
+        pytest.fail(f"Contacted {url} before reading the skill installation record")
+
+    monkeypatch.setattr(hub, "fetch_bytes", unexpected_download)
+    root = packages.skill_manager.user_root
+    installed = root / "notes" / "SKILL.md"
+    installed.parent.mkdir(parents=True)
+    original = b"---\nname: notes\ndescription: Notes.\n---\nKeep this skill.\n"
+    installed.write_bytes(original)
+    lock = root / LOCK_FILENAME
+    lock.write_bytes(damaged)
+    name = "new-notes" if method == "install_skill" else "notes"
+    params = {"args": {"name": name}, "online": True}
+    for surface in ("agent_ui", "cli"):
+        reply = packages.dispatch(method, {**params, "surface": surface})
+        assert reply["status"] == "error"
+        assert reply["error_type"] == "SkillValidationError"
+        message = reply["error"]
+        if surface == "agent_ui":
+            assert "installation record" in message
+            assert "delete" not in message.lower() and "gaia skill" not in message
+            assert str(lock) not in message
+        else:
+            assert cli_hint in message and str(lock) in message
+        assert lock.read_bytes() == damaged
+        assert installed.read_bytes() == original
+        assert not (root / "new-notes").exists()
+
+
+def test_native_capture_keeps_code_deferred_on_both_surfaces(packages, monkeypatch):
+    captured = capture.CaptureResult(
+        name="notes",
+        path=packages.skill_manager.user_root / "notes",
+        tier="experimental",
+        source_kind="path",
+        origin="notes",
+        has_code=True,
+        deferred_tools=["write_note"],
+    )
+    monkeypatch.setattr(capture, "capture_skill", lambda *a, **kw: captured)
+    params = {"args": {"source": "notes"}, "online": True, "cwd": str(Path.cwd())}
+    app = packages.dispatch("capture_skill", {**params, "surface": "agent_ui"})
+    cli = packages.dispatch("capture_skill", {**params, "surface": "cli"})
+    assert app["deferred_tools"] == cli["deferred_tools"] == ["write_note"]
+    assert "Chat cannot enable this code" in app["code_inert"]
+    assert "gaia skill promote" not in str(app)
+    assert "gaia skill promote notes" in cli["code_inert"]
 
 
 def call_tool(service, params):
@@ -135,6 +245,105 @@ def test_skill_tool_uses_bound_workspace_and_audited_bytes(packages, installed_t
         "uncertain": [],
     }
     assert Path("imported").exists()
+
+
+@pytest.fixture
+def helper_tool(installed_tool):
+    """The ledger skill, reading through a package it ships beside tools.py."""
+    from gaia.skills.drift import relock
+
+    directory = Path(installed_tool["directory"])
+    package = directory / "ledgerkit"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "first.py").write_text("NAME = 'first'\n")
+    (package / "second.py").write_text("NAME = 'second'\n")
+    (directory / "tools.py").write_text(
+        """import ledgerkit
+from gaia.agents.base.tools import tool
+@tool
+def check_ledger(file_path: str):
+    if file_path == "ledger":
+        from ledgerkit import first as part
+    elif file_path == "second":
+        from ledgerkit import second as part
+    else:
+        raise ValueError("no such ledger")
+    return {"value": part.NAME}
+""",
+        encoding="utf8",
+    )
+    relock(directory.parent)
+    return installed_tool
+
+
+def _read(service, params, file_path):
+    params["args"]["arguments"]["file_path"] = file_path
+    return call_tool(service, params)["result"]["value"]
+
+
+def test_each_call_imports_the_skills_current_helpers(packages, helper_tool):
+    from gaia.skills.drift import relock
+
+    assert _read(packages, helper_tool, "ledger") == "first"
+    assert _read(packages, helper_tool, "second") == "second"
+    directory = Path(helper_tool["directory"])
+    (directory / "ledgerkit" / "first.py").write_text("NAME = 'updated'\n")
+    relock(directory.parent)
+    assert _read(packages, helper_tool, "ledger") == "updated"
+
+
+def _starter_params(params):
+    folder = Path(params["directory"])
+    bundle = {}
+    for path in folder.rglob("*"):
+        if path.is_file():
+            encoded = base64.b64encode(path.read_bytes()).decode()
+            bundle[path.relative_to(folder).as_posix()] = encoded
+    return {**params, "starter": bundle}
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+@pytest.mark.parametrize("ending", ["success", "tool", "import", "cancel"])
+def test_a_call_leaves_no_helpers_loaded(
+    packages, helper_tool, monkeypatch, ending, elsewhere
+):
+    from gaia.skills.drift import relock
+    from gaia.skills.errors import SkillValidationError
+
+    if elsewhere:
+        # Loaded from another folder: the call must not use it, nor lose it.
+        for name in ("ledgerkit", "ledgerkit.first"):
+            other = ModuleType(name)
+            other.NAME = "elsewhere"
+            monkeypatch.setitem(sys.modules, name, other)
+        sys.modules["ledgerkit"].first = sys.modules["ledgerkit.first"]
+    names = ("ledgerkit", "ledgerkit.first", "gaia_skill_test_ledger_tools")
+    before = [sys.modules.get(name) for name in names]
+
+    if ending == "success":
+        assert _read(packages, helper_tool, "ledger") == "first"
+    elif ending == "tool":
+        with pytest.raises(ValueError, match="no such ledger"):
+            _read(packages, helper_tool, "missing")
+    elif ending == "import":
+        directory = Path(helper_tool["directory"])
+        with (directory / "tools.py").open("a") as tools:
+            tools.write("raise RuntimeError('broken skill')\n")
+        relock(directory.parent)
+        with pytest.raises(SkillValidationError, match="broken skill"):
+            _read(packages, helper_tool, "ledger")
+    else:
+        packages.dispatch("prepare_skill_tool", _starter_params(helper_tool))
+        assert "gaia-skill-call-" in sys.modules["ledgerkit"].__file__
+        packages.dispatch("cancel_skill_tool", {})
+
+    assert [sys.modules.get(name) for name in names] == before
+    assert not [
+        name
+        for name, module in list(sys.modules.items())
+        if "gaia-skill-call-" in str(getattr(module, "__dict__", {}).get("__file__"))
+    ]
 
 
 def test_installed_code_waits_for_the_yes(packages, installed_tool):
