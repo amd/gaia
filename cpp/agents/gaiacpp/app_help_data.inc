@@ -3327,7 +3327,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Close, quit and restart \342\200\272 What happens to work in progress, by case",
-     "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.",
+     "A program GAIA started in the background for a chat, such as a server, ends when GAIA does. One with a window of its own, such as an editor or a terminal you asked for, stays open. A command the reply ran may also have started work that keeps going without GAIA, such as a job on another computer. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.",
      "",
      ""},
     {"agent_ui",
@@ -3360,7 +3360,7 @@ constexpr SectionEntry kSections[] = {
          "  The chat on screen and a chat whose page waits on a box never lose their\n"
          "  pages this way.\n"
          "- **Deleting a chat** closes its tabs and stops the dev servers only it was\n"
-         "  using.\n"
+         "  using, and anything else its commands left running in the background.\n"
          "- **Address bar.** Type a full address or just a host. `example.com` opens\n"
          "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
          "  open over http, so local dev servers work as typed.\n"
@@ -3616,6 +3616,11 @@ constexpr SectionEntry kSections[] = {
          "  deleting a chat stops the servers no other chat has asked for. GAIA in one\n"
          "  chat sees, stops and reads the logs of only the servers it started or reused\n"
          "  in that chat.\n"
+         "- **So does anything a command leaves running in the background.** A server or\n"
+         "  other program with no window keeps running after the answer, and ends when\n"
+         "  you delete the chat or GAIA closes. An app or terminal window you asked GAIA\n"
+         "  to open is yours and stays open. A server you start from the command line with\n"
+         "  `gaia -p` isn't part of a chat, so it stays up after the run ends.\n"
          "- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n"
          "  stops the servers it left running, checking each process is still the one\n"
          "  it started.",

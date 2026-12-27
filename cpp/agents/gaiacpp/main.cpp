@@ -1990,6 +1990,7 @@ int runStdio(const Cli& cli) {
         so.exitWhenHostGone = true;
         so.historyFile = cli.historyFile;
         so.sessionKind = cli.sessionKind;
+        if (!cli.apiRequest) gaia::BashTools::defaultSession().endBackgroundPrograms();
         gaia::StdioServer server(agent, std::cin, wire, so);
         g_agent = &agent;
         const int code = server.run();

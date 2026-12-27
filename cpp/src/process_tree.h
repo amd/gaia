@@ -3,7 +3,18 @@
 
 #pragma once
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include "win_utf8.h"
+
+namespace gaia {
+
+/// A job whose processes, and all they start, end when its last handle closes, so also when this
+/// process ends in any way. Null when Windows refuses; GetLastError() says why.
+HANDLE killOnCloseJob();
+
+}  // namespace gaia
+
+#else
 
 #include <sys/types.h>
 

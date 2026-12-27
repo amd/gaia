@@ -49,6 +49,8 @@
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+
+#include "support/ticking_program.h"
 #include "support/wait_until.h"
 
 using gaia::json;
@@ -2762,6 +2764,48 @@ TEST_F(GaiacppSidecar, AnAutomationRemembersTheChatItWasAskedForIn) {
     const json saved = json::parse(in);
     ASSERT_EQ(saved["automations"].size(), 1u) << saved.dump();
     EXPECT_EQ(saved["automations"][0].value("session_id", ""), "chat-auto") << saved.dump();
+}
+
+TEST_F(GaiacppSidecar, AServerRunsUntilItsOwnChatIsDeleted) {
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    const json folders = json::array({work_.string()});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const std::string chat : {"one", "two"}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", testsupport::startTicking(chat, posix)}}));
+        mock().pushResponse(answerReply("started"));
+        ASSERT_TRUE(runTurn(*this, port_, "run-" + chat, "chat-" + chat, folders, "allow"));
+    }
+    for (int turn = 0; turn < 3; ++turn) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", "echo hello"}}));
+        mock().pushResponse(answerReply("Hello."));
+        runTurn(*this, port_, "later-" + std::to_string(turn), "chat-one", folders, "");
+        EXPECT_TRUE(testsupport::stillTicking(work_ / "one")) << "ended by a later turn, " << turn;
+    }
+    const auto remove = [&](const std::string& chat) {
+        auto gone = send("DELETE", "/v1/gaia/sessions/" + chat, bearer());
+        ASSERT_TRUE(gone);
+        ASSERT_EQ(gone->status, 200) << gone->body;
+    };
+    ASSERT_NO_FATAL_FAILURE(remove("chat-two"));
+    EXPECT_FALSE(testsupport::stillTicking(work_ / "two")) << "it outlived its chat";
+    EXPECT_TRUE(testsupport::stillTicking(work_ / "one")) << "it ended with another chat";
+    ASSERT_NO_FATAL_FAILURE(remove("chat-one"));
+    EXPECT_FALSE(testsupport::stillTicking(work_ / "one")) << "it outlived its chat";
+}
+
+TEST_F(GaiacppSidecar, AServerAOneShotRunStartedOutlivesTheRun) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    mock().pushResponse(toolReply("bash_execute", {{"command", testsupport::startTicking("beat", posix)}}));
+    mock().pushResponse(answerReply("started"));
+    {
+        Turn t(port_, queryBody("run-once", "start the server", {{"skip_permissions", true}, {"working_directory", work_.string()},
+                                                                 {"allowed_paths", json::array({work_.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    EXPECT_TRUE(testsupport::stillTicking(work_ / "beat")) << "it ended with the run";
+    testsupport::stopTicking(work_ / "beat");
 }
 
 TEST_F(GaiacppSidecar, AlwaysOnAShellCommandCoversThatScopeInThatChatOnly) {

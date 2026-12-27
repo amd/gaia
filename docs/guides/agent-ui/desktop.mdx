@@ -110,7 +110,7 @@ Chats, documents and schedules are saved on disk as you go. Closing the window o
 
 GAIA never re-runs an interrupted reply by itself: it may already have run tools, and running them twice is not safe. Send the message again to retry, or press **Try again** under the reply. While GAIA is still starting, Try again leaves the question and the reply as they are and says to try again in a moment.
 
-A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.
+A program GAIA started in the background for a chat, such as a server, ends when GAIA does. One with a window of its own, such as an editor or a terminal you asked for, stays open. A command the reply ran may also have started work that keeps going without GAIA, such as a job on another computer. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.
 
 </Accordion>
 
@@ -142,7 +142,7 @@ The shortcut works while you're typing in a page in the pane too.
   The chat on screen and a chat whose page waits on a box never lose their
   pages this way.
 - **Deleting a chat** closes its tabs and stops the dev servers only it was
-  using.
+  using, and anything else its commands left running in the background.
 - **Address bar.** Type a full address or just a host. `example.com` opens
   over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC
   open over http, so local dev servers work as typed.
@@ -397,6 +397,11 @@ the top of the project. When that file exists, GAIA uses it:
   deleting a chat stops the servers no other chat has asked for. GAIA in one
   chat sees, stops and reads the logs of only the servers it started or reused
   in that chat.
+- **So does anything a command leaves running in the background.** A server or
+  other program with no window keeps running after the answer, and ends when
+  you delete the chat or GAIA closes. An app or terminal window you asked GAIA
+  to open is yours and stays open. A server you start from the command line with
+  `gaia -p` isn't part of a chat, so it stays up after the run ends.
 - **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch
   stops the servers it left running, checking each process is still the one
   it started.

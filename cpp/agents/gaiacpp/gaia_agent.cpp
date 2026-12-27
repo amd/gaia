@@ -3511,6 +3511,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    (options_.shell ? *options_.shell : BashTools::defaultSession()).reviewBackgroundPrograms();
     if (code_ && isCancelled()) code_->cancelBackground();
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();

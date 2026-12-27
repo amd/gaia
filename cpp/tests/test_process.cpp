@@ -3,6 +3,7 @@
 
 #include "support/env.h"
 #include "support/unique_temp.h"
+#include "support/ticking_program.h"
 #include "support/wait_until.h"
 #include <gtest/gtest.h>
 #include <gaia/process.h>
@@ -17,7 +18,9 @@
 #include <system_error>
 #include <thread>
 #include <vector>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <csignal>
 #endif
 
@@ -622,6 +625,139 @@ TEST(ProcessRunnerTest, ACommandThatLeavesABackgroundProcessStillReturns) {
     EXPECT_NE(result.stdout_output.find("started"), std::string::npos) << result.stdout_output;
     EXPECT_LT(waited, std::chrono::seconds(12)) << "the read waited for the process left in the background";
 }
+
+// Leaves a program behind that adds to `beat` until it is stopped, five minutes at most.
+static std::string startTicking(const fs::path& beat, const std::string& as = "") {
+#ifdef _WIN32
+    return "start \"\" /b cmd /c \"for /l %%i in (1,1,300) do @(echo x>>" + beat.string() + "&ping -n 2 127.0.0.1 >nul)\"";
+#else
+    return as + " sh -c 'i=0; while [ $i -lt 1500 ]; do echo x >> \"" + beat.string() +
+           "\"; sleep 0.2; i=$((i+1)); done' >/dev/null 2>&1 &";
+#endif
+}
+
+using testsupport::stillTicking;
+
+static size_t bytesIn(const fs::path& file) {
+    std::error_code ec;
+    const auto size = fs::file_size(file, ec);
+    return ec ? 0 : static_cast<size_t>(size);
+}
+
+TEST_F(ShellSessionTest, WhatACommandLeavesRunningEndsWithItsSessionAndNotBefore) {
+    const fs::path mine = dirA_ / "mine", other = dirA_ / "other";
+    ShellSession second;
+    second.endBackgroundPrograms();
+    ASSERT_EQ(second.run(startTicking(other), 20000).exitCode, 0);
+    {
+        ShellSession first;
+        first.endBackgroundPrograms();
+        ASSERT_EQ(first.run(startTicking(mine), 20000).exitCode, 0);
+        ASSERT_EQ(first.run("echo later", 20000).exitCode, 0);
+        first.reset();
+        EXPECT_TRUE(stillTicking(mine)) << "the end of a command, or a reset, ended it";
+    }
+    EXPECT_FALSE(stillTicking(mine)) << "it outlived its session";
+    EXPECT_TRUE(stillTicking(other)) << "another session's program ended too";
+}
+
+#ifdef _WIN32
+// The command that runs the helper test `name`, below, in a process of its own.
+static std::string helperCommand(const std::string& name) {
+    std::wstring self(32768, L'\0');
+    self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
+    return "\"" + fs::path(self).string() + "\" --gtest_also_run_disabled_tests --gtest_filter=ProcessTestHelper.DISABLED_" + name;
+}
+
+// Starts a program that adds to $GAIA_TEST_BEAT for `seconds`. Returns the id of its first thread.
+static DWORD startProgram(DWORD flags, int seconds) {
+    std::wstring line = L"cmd /c \"for /l %i in (1,1," + std::to_wstring(seconds) + L") do @(echo x>>" +
+                        fs::path(std::getenv("GAIA_TEST_BEAT")).wstring() + L"&ping -n 2 127.0.0.1 >nul)\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    EXPECT_TRUE(CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &si, &pi));
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return pi.dwThreadId;
+}
+
+TEST(ProcessTestHelper, DISABLED_InItsOwnConsole) { startProgram(CREATE_NEW_CONSOLE, 20); }
+
+TEST(ProcessTestHelper, DISABLED_NotYetRunning) {
+    std::ofstream(std::string(std::getenv("GAIA_TEST_BEAT")) + ".thread") << startProgram(CREATE_SUSPENDED, 300);
+}
+
+// A chat whose program is still starting when the command that started it ends.
+TEST(ProcessTestHelper, DISABLED_ChatWithASlowStarter) {
+    const std::string beat = std::getenv("GAIA_TEST_BEAT");
+    ShellSession session;
+    session.endBackgroundPrograms();
+    ASSERT_EQ(session.run(helperCommand("NotYetRunning"), 30000).exitCode, 0);
+    DWORD id = 0;
+    std::ifstream(beat + ".thread") >> id;
+    HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, id);
+    ASSERT_NE(thread, nullptr);
+    ResumeThread(thread);
+    CloseHandle(thread);
+    ASSERT_TRUE(stillTicking(beat));
+    if (std::getenv("GAIA_TEST_KILLED")) {
+        session.reviewBackgroundPrograms();
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+}
+
+TEST_F(ShellSessionTest, AProgramStillStartingWhenItsCommandEndsBelongsToTheSession) {
+    for (const std::string how : {"ended", "killed"}) {
+        const fs::path beat = dirA_ / how;
+        std::map<std::string, std::string> env{{"GAIA_TEST_BEAT", beat.string()}};
+        if (how == "killed") env["GAIA_TEST_KILLED"] = "1";
+        const auto r = ProcessRunner::run(helperCommand("ChatWithASlowStarter"), 60000, "", env);
+        ASSERT_EQ(r.exitCode, 0) << r.stdout_output;
+        ASSERT_GT(bytesIn(beat), 0u) << "it never ran";
+        EXPECT_FALSE(stillTicking(beat)) << "it outlived a session that was " << how;
+    }
+}
+
+TEST_F(ShellSessionTest, AProgramInAConsoleOfItsOwnIsLeftOpen) {
+    const fs::path beat = dirA_ / "terminal";
+    {
+        ShellSession session;
+        session.endBackgroundPrograms();
+        session.setEnv("GAIA_TEST_BEAT", beat.string());
+        const auto r = session.run(helperCommand("InItsOwnConsole"), 30000);
+        ASSERT_EQ(r.exitCode, 0) << r.stdout_output;
+        ASSERT_TRUE(stillTicking(beat));
+    }
+    EXPECT_TRUE(stillTicking(beat)) << "a terminal the user asked for was closed with the chat";
+    testsupport::waitUntil([&] { return bytesIn(beat) >= 60; }, "the program to finish", std::chrono::seconds(40));
+}
+#elif defined(__linux__)
+// A windowed program is known by the display library it loads; here any library by that name.
+TEST_F(ShellSessionTest, AProgramThatMayShowAWindowIsLeftOpen) {
+    fs::path library;
+    std::ifstream maps("/proc/self/maps");
+    for (std::string line; std::getline(maps, line) && library.empty();) {
+        if (line.find("/libm.so") != std::string::npos) library = line.substr(line.find('/'));
+    }
+    if (library.empty()) GTEST_SKIP() << "no libm to stand in for a display library";
+    const fs::path display = dirA_ / "libX11.so.6", beat = dirA_ / "window", pid = dirA_ / "pid";
+    fs::copy_file(library, display);
+    {
+        ShellSession session;
+        session.endBackgroundPrograms();
+        ASSERT_EQ(session.run("LD_PRELOAD=" + display.string() + startTicking(beat) + " echo $! > " + pid.string(), 20000)
+                      .exitCode, 0);
+        ASSERT_TRUE(stillTicking(beat));
+    }
+    EXPECT_TRUE(stillTicking(beat)) << "an app the user asked for was closed with the chat";
+    long id = 0;
+    std::ifstream(pid) >> id;
+    if (id > 1) ::kill(static_cast<pid_t>(id), SIGKILL);
+}
+#endif
 
 TEST_F(ShellSessionTest, ASessionWhoseFolderWasDeletedGoesBackToItsStart) {
     ShellSession session(dirB_.string());

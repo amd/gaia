@@ -1122,7 +1122,10 @@ private:
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
         o.memoryPrivate = s.memoryPrivate;
-        if (!s.shell) s.shell = BashTools::newSession();
+        if (!s.shell) {
+            s.shell = BashTools::newSession();
+            if (!s.temporary) s.shell->endBackgroundPrograms();
+        }
         o.shell = s.shell;
         o.sessionId = s.temporary ? "" : s.id;
         Session* raw = &s;

@@ -35,6 +35,7 @@
 #include "support/mock_llm_server.h"
 #include "support/file_age.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/ticking_program.h"
 #include "support/wait_until.h"
 
 using gaia::json;
@@ -1132,6 +1133,17 @@ TEST_F(GaiacppCli, SkipPermissionsRunsACommandGaiaCantCheck) {
 }
 
 // Starting a -p run is the operator's yes: a write and a program GAIA can't look inside both run.
+TEST_F(GaiacppCli, AServerAHeadlessRunStartedIsStillUpAfterTheRun) {
+    bench::MockLlmServer mock;
+    const std::string start = testsupport::startTicking("beat", !gaia::BashTools::detectShell().empty());
+    mock.pushResponse(withUsage(toolCall("bash_execute", json{{"command", start}}.dump()), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("started"), 100, 0, 5));
+    const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check");
+    ASSERT_EQ(r.exitCode, 0) << r.stdout_output << r.stderr_output;
+    EXPECT_TRUE(testsupport::stillTicking(dir_ / "work" / "beat")) << "it ended with the run";
+    testsupport::stopTicking(dir_ / "work" / "beat");
+}
+
 TEST_F(GaiacppCli, APlainHeadlessRunRunsAWriteAndACommandGaiaCantCheck) {
     const bool posix = !gaia::BashTools::detectShell().empty();
     const fs::path work = dir_ / "work";
