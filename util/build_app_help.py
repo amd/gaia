@@ -317,7 +317,7 @@ def render_cpp() -> str:
 
 
 def render_cases() -> str:
-    """What the Python tool answers for each case topic, section text as its size."""
+    """The complete answers, including each instruction as shown to the user."""
     from types import SimpleNamespace
 
     from gaia.agents.tools.app_help_tools import AppHelpToolsMixin
@@ -330,8 +330,6 @@ def render_cases() -> str:
     for topic in CASE_TOPICS:
         for surface in CASE_SURFACES:
             result = _Agent(surface)._app_help(topic)
-            for section in result["sections"]:
-                section["text_bytes"] = len(section.pop("text").encode("utf-8"))
             cases.append({"topic": topic, "surface": surface, "result": result})
     return json.dumps({"cases": cases}, ensure_ascii=False, indent=2) + "\n"
 

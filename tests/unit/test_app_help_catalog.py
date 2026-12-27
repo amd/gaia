@@ -62,6 +62,25 @@ def test_gaiacpps_catalog_is_current():
         )
 
 
+def test_a_different_instruction_of_the_same_size_changes_the_reference(monkeypatch):
+    from gaia.agents.tools.app_help_tools import AppHelpToolsMixin
+
+    builder = _builder()
+    original = AppHelpToolsMixin._app_help
+
+    def instruction(text):
+        def answer(agent, topic):
+            result = original(agent, topic)
+            if result["sections"]:
+                result["sections"][0]["text"] = text
+            return result
+
+        monkeypatch.setattr(AppHelpToolsMixin, "_app_help", answer)
+        return builder.render_cases()
+
+    assert instruction("Turn it on.") != instruction("Turn it up.")
+
+
 def test_the_answers_gaiacpp_is_held_to_cover_every_topic_on_every_surface(tmp_path):
     out = tmp_path / "cases.json"
     subprocess.run(
@@ -75,6 +94,9 @@ def test_the_answers_gaiacpp_is_held_to_cover_every_topic_on_every_surface(tmp_p
         for topic in builder.CASE_TOPICS
         for surface in builder.CASE_SURFACES
     ]
+    for case in cases:
+        for section in case["result"]["sections"]:
+            assert section.get("text", "").strip(), (case["topic"], case["surface"])
     found = {c["topic"] for c in cases if c["result"]["sections"]}
     assert found == set(builder.CASE_TOPICS) - {"xyzzy frobnicate"}
 

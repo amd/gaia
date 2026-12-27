@@ -13,19 +13,6 @@
 
 using namespace gaia;
 
-namespace {
-
-// The result with each section's text given as its size, as the Python answers hold it.
-json sized(json result) {
-    for (auto& section : result["sections"]) {
-        section["text_bytes"] = section["text"].get<std::string>().size();
-        section.erase("text");
-    }
-    return result;
-}
-
-}  // namespace
-
 TEST(AppHelpTest, AnswersEveryCaseAsThePythonToolDoes) {
     // Written from this checkout's guides just before the test, so they can't be out of date.
     const char* path = std::getenv("GAIA_APP_HELP_CASES");
@@ -37,7 +24,8 @@ TEST(AppHelpTest, AnswersEveryCaseAsThePythonToolDoes) {
     const json all = json::parse(in)["cases"];
     ASSERT_TRUE(all.is_array() && !all.empty()) << path;
     for (const auto& c : all) {
-        const json got = sized(appHelp(c["topic"], c["surface"].get<std::string>()));
+        // Matching byte counts can hide different instructions.
+        const json got = appHelp(c["topic"], c["surface"].get<std::string>());
         EXPECT_EQ(got, c["result"]) << c["surface"] << " / " << c["topic"] << "\ngaiacpp:\n"
                                     << got.dump(2) << "\nPython:\n"
                                     << c["result"].dump(2);

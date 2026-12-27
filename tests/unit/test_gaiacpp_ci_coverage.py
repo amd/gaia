@@ -292,6 +292,8 @@ def test_gaiacpps_app_help_is_held_to_the_python_answers_on_every_os():
         assert {
             "src/gaia/agents/tools/__init__.py",
             "src/gaia/agents/tools/app_help*.py",
+            "src/gaia/agents/tools/connect_card.py",
+            "src/gaia/agents/base/surfaces.py",
             "util/build_app_help.py",
         } <= set(paths), event
 
