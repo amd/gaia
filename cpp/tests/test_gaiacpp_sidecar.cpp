@@ -47,6 +47,7 @@
 #include "gaia/memory_store.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
+#include "support/library_upload.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
 #include "support/wait_until.h"
@@ -7291,6 +7292,363 @@ TEST_F(GaiacppSidecar, CallToolOnAFolderUsingToolTakesTheWorkingFolder) {
     ASSERT_TRUE(blocker.waitDone()) << blocker.describe();
     const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     EXPECT_GT(waited, 5.0) << "call_tool ran a folder-using tool without taking the working folder";
+}
+
+TEST_F(GaiacppSidecar, EmptyStagingDirectoryWithoutAChatDatabaseDoesNotBlockOrdinaryAttachments) {
+    fs::create_directories(root_ / "home" / "document-preparations");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto database = root_ / "home" / "chat" / "gaia_chat.db";
+    ASSERT_FALSE(fs::exists(database));
+    mock().pushResponse(answerReply("Read directly."));
+    Turn ordinary(port_, queryBody("direct", "Hello.", {{"surface", "agent_ui"}, {"session_id", "first"},
+                                  {"documents", json::array({(work_ / "note.txt").u8string()})}}));
+    ASSERT_TRUE(ordinary.waitDone()) << ordinary.describe();
+    const auto events = ordinary.events();
+    ASSERT_EQ(events.back().value("answer", ""), "Read directly.") << ordinary.describe();
+    const auto result = indexOf(events, "tool_result");
+    ASSERT_GE(result, 0) << ordinary.describe();
+    EXPECT_EQ(events[result].at("data").at("status"), "ok");
+    EXPECT_FALSE(fs::exists(database));
+}
+
+class GaiacppPreparedDocument : public GaiacppSidecar {
+protected:
+    void SetUp() override {
+        GaiacppSidecar::SetUp();
+        file = work_ / "report.TXT";
+        copy = root_ / "home" / "document-preparations" / (std::string(32, 'c') + ".TXT");
+        db = std::make_unique<gaia::Database>((root_ / "home" / "chat" / "gaia_chat.db").u8string());
+        testsupport::libraryUpload(*db, file, copy, {"document", 17, lease});
+        mock().setModelsList(R"({"data":[{"id":"embeddinggemma-300m-GGUF","recipe":"llamacpp"},
+                                          {"id":"embed-gemma-300m-FLM","recipe":"flm"}]})");
+        mock().setEmbeddingResponse(R"({"data":[{"index":0,"embedding":[1.0,0.0]}]})");
+    }
+
+    void TearDown() override {
+        db.reset();
+        GaiacppSidecar::TearDown();
+    }
+
+    void launch(const testsupport::EnvOverrides& overrides = {}, const std::vector<std::string>& args = {}) {
+        testsupport::EnvOverrides env{{"HOME", root_.string()}, {"USERPROFILE", root_.string()},
+                                      {"GAIA_ALLOWED_PATHS", std::nullopt}, {"GAIA_SKILL_SUGGEST", std::string("0")},
+                                      {"GAIA_SKILL_AUTOLOAD", std::string("0")}};
+        for (const auto& [name, value] : overrides) env[name] = value;
+        ASSERT_NO_FATAL_FAILURE(startSidecar(env, "", args));
+    }
+
+    json post(const std::string& action, int expected = 200) {
+        auto result = send("POST", endpoint + action, bearer(), reference.dump());
+        if (!result) {
+            ADD_FAILURE() << "Document route did not reply";
+            return json::object();
+        }
+        if (expected) EXPECT_EQ(result->status, expected) << result->body;
+        else EXPECT_TRUE(result->status == 200 || result->status == 202) << result->body;
+        EXPECT_EQ(result->body.find(lease), std::string::npos);
+        EXPECT_EQ(result->body.find(copy.filename().u8string()), std::string::npos);
+        EXPECT_EQ(result->body.find("morning"), std::string::npos);
+        const auto status = json::parse(result->body);
+        if (result->status < 300) EXPECT_EQ(status.at("revision"), 17);
+        return status;
+    }
+
+    bool ready() {
+        return waitUntil([&] {
+            const auto status = post("status");
+            return status.value("state", "") == "ready" && status.value("source_closed", false);
+        }, seconds(10));
+    }
+
+    json turn(const std::string& id, const std::string& session = "first") {
+        return queryBody(id, "Hello.", {{"session_id", session}, {"surface", "agent_ui"},
+                                         {"documents", json::array({file.u8string()})}});
+    }
+
+    Hold& blockEmbedding() {
+        holds_.push_back(std::make_unique<Hold>());
+        mock().holdNextEmbedding(holds_.back()->promise.get_future().share());
+        return *holds_.back();
+    }
+
+    fs::path file, copy;
+    std::unique_ptr<gaia::Database> db;
+    const std::string endpoint = "/v1/gaia/document-preparations/";
+    const std::string lease = std::string(64, 'a');
+    const json reference = {{"document_id", "document"}, {"revision", 17}, {"lease", lease}};
+};
+
+TEST_F(GaiacppPreparedDocument, OnlyTheAuthenticatedExactGrantCanStartWorkAndACancelMayArriveFirst) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    for (const std::string action : {"prepare", "status", "cancel"}) {
+        auto rejected = send("POST", endpoint + action, bearer("wrong"), reference.dump());
+        ASSERT_TRUE(rejected);
+        EXPECT_EQ(rejected->status, 401);
+    }
+    const json malformed = {{"path", file.u8string()}, {"model", "other"}, {"revision", 0},
+                                          {"lease", "short"}, {"document_id", nullptr}};
+    for (const auto& [key, value] : malformed.items()) {
+        json extra = reference;
+        extra[key] = value;
+        auto rejected = send("POST", endpoint + "prepare", bearer(), extra.dump());
+        ASSERT_TRUE(rejected);
+        EXPECT_EQ(rejected->status, 422) << rejected->body;
+        EXPECT_EQ(rejected->body.find(lease), std::string::npos);
+    }
+    auto oversized = send("POST", endpoint + "prepare", bearer(), std::string(1025, ' '));
+    ASSERT_TRUE(oversized);
+    EXPECT_EQ(oversized->status, 413);
+    const json stale = {{"document_id", "wrong"}, {"revision", 18},
+                                          {"lease", std::string(64, 'b')}};
+    for (const auto& [key, value] : stale.items()) {
+        json wrong = reference;
+        wrong[key] = value;
+        auto denied = send("POST", endpoint + "prepare", bearer(), wrong.dump());
+        ASSERT_TRUE(denied);
+        EXPECT_EQ(denied->status, 404) << denied->body;
+    }
+    post("status", 404);
+    const auto stopped = post("cancel");
+    EXPECT_EQ(stopped.at("state"), "cancelled");
+    EXPECT_TRUE(stopped.at("source_closed"));
+    EXPECT_EQ(post("cancel"), stopped);
+    EXPECT_EQ(post("prepare"), stopped);
+    EXPECT_EQ(mock().modelsRequestCount(), 0);
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
+TEST_F(GaiacppPreparedDocument, DisabledDocumentsRefusePreparationBeforeInspectingTheServer) {
+    ASSERT_NO_FATAL_FAILURE(launch({}, {"--no-documents"}));
+    post("prepare", 403);
+    EXPECT_EQ(mock().modelsRequestCount(), 0);
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
+TEST_F(GaiacppPreparedDocument, AClosedCopyFromAnotherHostIsExpiredBeforeAnyModelProbe) {
+    db->execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    ASSERT_TRUE(fs::remove(copy));
+    ASSERT_NO_FATAL_FAILURE(launch());
+    const auto status = post("prepare");
+    EXPECT_EQ(status.at("state"), "expired");
+    EXPECT_TRUE(status.at("source_closed"));
+    EXPECT_EQ(mock().modelsRequestCount(), 0);
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
+TEST_F(GaiacppPreparedDocument, UnrelatedExplicitAttachmentKeepsTheDirectReader) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    post("prepare", 0);
+    ASSERT_TRUE(ready());
+    mock().pushResponse(answerReply("Ordinary document."));
+    auto body = turn("ordinary");
+    body["documents"] = json::array({(work_ / "note.txt").u8string()});
+    Turn ordinary(port_, body);
+    ASSERT_TRUE(ordinary.waitDone()) << ordinary.describe();
+    ASSERT_EQ(ordinary.events().back().value("answer", ""), "Ordinary document.") << ordinary.describe();
+    const auto embeddings = mock().embeddingRequests();
+    ASSERT_EQ(embeddings.size(), 2u);
+    EXPECT_NE(embeddings.back().find("hello from the work folder"), std::string::npos);
+    EXPECT_EQ(post("status").at("state"), "ready");
+}
+
+TEST_F(GaiacppPreparedDocument, AnUnreadableSessionProjectionCannotTurnAGrantIntoADirectRead) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    post("prepare", 0);
+    ASSERT_TRUE(ready());
+    db->execute("DROP VIEW native_document_sessions_v1");
+    const auto probes = mock().modelsRequestCount();
+    Turn blocked(port_, turn("broken-projection"));
+    ASSERT_TRUE(blocked.waitDone()) << blocked.describe();
+    const auto events = blocked.events();
+    ASSERT_TRUE(events.back().value("failed", false)) << blocked.describe();
+    EXPECT_NE(events.back().value("answer", "").find("Cannot verify this library document"), std::string::npos);
+    EXPECT_EQ(countOf(events, "tool_call"), 0);
+    EXPECT_EQ(mock().modelsRequestCount(), probes);
+    EXPECT_EQ(mock().requestCount(), 0);
+    EXPECT_EQ(mock().embeddingRequests().size(), 1u);
+}
+
+TEST_F(GaiacppPreparedDocument, ExpiredInheritedAttachmentsAskForAnExplicitListAndEitherReplyRecovers) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    for (const std::string session : {"first", "second"}) {
+        mock().pushResponse(answerReply("Attached."));
+        Turn initial(port_, turn("attached-" + session, session));
+        ASSERT_TRUE(initial.waitDone()) << initial.describe();
+        ASSERT_EQ(initial.events().back().value("answer", ""), "Attached.") << initial.describe();
+    }
+    ASSERT_TRUE(ready());
+    db->execute("UPDATE copies SET expires_at = 0");
+    const auto probes = mock().modelsRequestCount();
+    for (const std::string session : {"first", "second"}) {
+        auto inherited = turn("implicit-" + session, session);
+        inherited.erase("documents");
+        Turn stale(port_, inherited);
+        ASSERT_TRUE(stale.waitDone()) << stale.describe();
+        const auto events = stale.events();
+        ASSERT_TRUE(events.back().value("failed", false)) << stale.describe();
+        EXPECT_NE(events.back().value("answer", "").find("current attachment list"), std::string::npos);
+        EXPECT_NE(events.back().value("answer", "").find("\"documents\": []"), std::string::npos);
+        EXPECT_EQ(countOf(events, "tool_call"), 0);
+    }
+    EXPECT_EQ(mock().modelsRequestCount(), probes);
+    EXPECT_EQ(mock().requestCount(), 2);
+    EXPECT_EQ(mock().embeddingRequests().size(), 1u);
+    mock().pushResponse(answerReply("Refreshed."));
+    Turn refreshed(port_, turn("fresh"));
+    ASSERT_TRUE(refreshed.waitDone()) << refreshed.describe();
+    EXPECT_EQ(refreshed.events().back().value("answer", ""), "Refreshed.") << refreshed.describe();
+    EXPECT_EQ(mock().embeddingRequests().size(), 2u);
+    auto detached = turn("detach", "second");
+    detached["documents"] = json::array();
+    mock().pushResponse(answerReply("Cleared."));
+    Turn cleared(port_, detached);
+    ASSERT_TRUE(cleared.waitDone()) << cleared.describe();
+    EXPECT_EQ(cleared.events().back().value("answer", ""), "Cleared.") << cleared.describe();
+    EXPECT_EQ(countOf(cleared.events(), "tool_call"), 0);
+    EXPECT_EQ(mock().embeddingRequests().size(), 2u);
+}
+
+TEST_F(GaiacppPreparedDocument, LateKeywordCatalogueCannotExpireAnAlreadySelectedEmbeddingJob) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    mock().setModelsList(R"({"data":[]})");
+    Hold older;
+    auto snapshot = mock().holdNextCatalogue(older.promise.get_future().share());
+    auto request = std::async(std::launch::async, [&] {
+        return send("POST", endpoint + "prepare", bearer(), reference.dump());
+    });
+    const auto reached = snapshot.wait_for(seconds(3));
+    if (reached != std::future_status::ready) older.release();
+    ASSERT_EQ(reached, std::future_status::ready);
+    mock().setModelsList(R"({"data":[{"id":"embeddinggemma-300m-GGUF","recipe":"llamacpp"}]})");
+    post("prepare", 0);
+    older.release();
+    const auto stale = request.get();
+    ASSERT_TRUE(stale);
+    EXPECT_EQ(stale->status, 503) << stale->body;
+    ASSERT_TRUE(ready());
+    EXPECT_EQ(post("prepare").at("state"), "ready");
+    EXPECT_EQ(mock().embeddingRequests().size(), 1u);
+}
+
+TEST_F(GaiacppPreparedDocument, AnInPlaceEditWithTheOldTimestampCannotReuseInstalledPassages) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    mock().pushResponse(answerReply("Original."));
+    Turn first(port_, turn("original"));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_EQ(first.events().back().value("answer", ""), "Original.") << first.describe();
+    ASSERT_TRUE(ready());
+    const auto original = fs::last_write_time(file);
+    std::ofstream(file) << "evening";
+    fs::last_write_time(file, original);
+    Turn edited(port_, turn("edited"));
+    ASSERT_TRUE(edited.waitDone()) << edited.describe();
+    EXPECT_TRUE(edited.events().back().value("failed", false)) << edited.describe();
+    EXPECT_EQ(mock().requestCount(), 1);
+    EXPECT_EQ(mock().embeddingRequests().size(), 1u);
+}
+
+TEST_F(GaiacppPreparedDocument, EarlyForegroundAndLateDispatchShareOneReadAfterTheCopyIsRemoved) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    mock().pushResponse(answerReply("First chat."));
+    Turn first(port_, turn("early"));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_EQ(first.events().back().value("answer", ""), "First chat.") << first.describe();
+    ASSERT_TRUE(ready());
+    db->execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    ASSERT_TRUE(fs::remove(copy));
+    const int probes = mock().modelsRequestCount();
+    EXPECT_EQ(post("prepare").at("state"), "ready");
+    EXPECT_EQ(mock().modelsRequestCount(), probes);
+    mock().pushResponse(toolReply("query_documents", {{"query", "time"}}));
+    mock().pushResponse(answerReply("Second chat."));
+    Turn second(port_, turn("late", "second"));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    ASSERT_EQ(second.events().back().value("answer", ""), "Second chat.") << second.describe();
+    const auto requests = mock().embeddingRequests();
+    ASSERT_EQ(requests.size(), 2u) << second.describe();
+    EXPECT_NE(requests.front().find("morning"), std::string::npos);
+    EXPECT_NE(requests.back().find("time"), std::string::npos);
+    const auto messages = modelRequests();
+    ASSERT_GE(messages.size(), 3u);
+    EXPECT_NE(messages.back().dump().find("morning"), std::string::npos);
+    for (const auto& msg : messages) {
+        EXPECT_EQ(msg.dump().find(lease), std::string::npos);
+        EXPECT_EQ(msg.dump().find(copy.filename().u8string()), std::string::npos);
+    }
+    EXPECT_TRUE(mock().receivedPullBodies().empty());
+}
+
+TEST_F(GaiacppPreparedDocument, UnrelatedTurnPausesNewWorkThenOneUploadServesTwoChatsAcrossStop) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    auto& answer = hold();
+    auto& embedding = blockEmbedding();
+    Turn unrelated(port_, queryBody("busy", "Hello.", {{"session_id", "other"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() == 1; }, seconds(10)));
+    EXPECT_EQ(post("prepare", 202).at("state"), "queued");
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+    answer.release();
+    ASSERT_TRUE(unrelated.waitDone()) << unrelated.describe();
+    ASSERT_TRUE(waitUntil([&] { return !mock().embeddingRequests().empty(); }, seconds(10)));
+    const auto running = post("status");
+    EXPECT_EQ(running.at("stage"), "embedding");
+    EXPECT_EQ(running.at("done"), 0);
+    EXPECT_EQ(running.at("total"), 1);
+    EXPECT_FALSE(running.at("source_closed"));
+    mock().pushResponse(answerReply("Kept reading."));
+    Turn first(port_, turn("stopped")), second(port_, turn("waiting", "second"));
+    ASSERT_TRUE(first.waitType("tool_call", seconds(10))) << first.describe();
+    ASSERT_TRUE(second.waitType("tool_call", seconds(10))) << second.describe();
+    const auto cancel = send("POST", "/v1/gaia/query/stopped/cancel", bearer());
+    ASSERT_TRUE(cancel && cancel->status == 200);
+    ASSERT_TRUE(first.waitDone(seconds(10))) << first.describe();
+    EXPECT_EQ(first.events().back().value("answer", "missing"), "") << first.describe();
+    EXPECT_EQ(mock().requestCount(), 1);
+    embedding.release();
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(second.events().back().value("answer", ""), "Kept reading.") << second.describe();
+    EXPECT_EQ(mock().embeddingRequests().size(), 1u);
+    ASSERT_TRUE(ready());
+}
+
+TEST_F(GaiacppPreparedDocument, DetachDuringAJoinCannotPublishOrCancelAnotherSessionsUpload) {
+    ASSERT_NO_FATAL_FAILURE(launch());
+    auto& embedding = blockEmbedding();
+    Turn first(port_, turn("read-first"));
+    ASSERT_TRUE(waitUntil([&] { return !mock().embeddingRequests().empty(); }, seconds(10)));
+    db->execute("DELETE FROM chats WHERE session_id = 'first'");
+    embedding.release();
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_TRUE(first.events().back().value("failed", false)) << first.describe();
+    EXPECT_EQ(mock().requestCount(), 0);
+    ASSERT_TRUE(ready());
+    mock().pushResponse(answerReply("Still attached."));
+    Turn second(port_, turn("read-second", "second"));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(second.events().back().value("answer", ""), "Still attached.") << second.describe();
+    EXPECT_EQ(mock().embeddingRequests().size(), 1u);
+}
+
+TEST_F(GaiacppPreparedDocument, RewritingAStateFileKeepsTheJobButChangingItsKeyExpiresOnlyTheOldLease) {
+    writeGaiaServer(mock().port(), "fixture-key");
+    ASSERT_NO_FATAL_FAILURE(launch(daemonEnv()));
+    post("prepare", 0);
+    ASSERT_TRUE(ready());
+    db->execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    ASSERT_TRUE(fs::remove(copy));
+    writeGaiaServer(mock().port(), "fixture-key");
+    mock().pushResponse(answerReply("Same provider."));
+    Turn first(port_, turn("before-rotation"));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_EQ(first.events().back().value("answer", ""), "Same provider.") << first.describe();
+    EXPECT_EQ(post("prepare").at("state"), "ready");
+    writeGaiaServer(mock().port(), "next-key");
+    Turn second(port_, turn("after-rotation"));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_TRUE(second.events().back().value("failed", false)) << second.describe();
+    EXPECT_EQ(post("prepare").at("state"), "expired");
+    EXPECT_EQ(mock().embeddingRequests().size(), 1u);
+    EXPECT_EQ(mock().requestCount(), 1);
+    EXPECT_TRUE(mock().receivedPullBodies().empty());
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsUsesLocalEmbeddingsAndRebuildsOnDeviceChange) {

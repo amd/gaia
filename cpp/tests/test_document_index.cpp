@@ -26,6 +26,7 @@
 #include "document_grant.h"
 #include "document_preparation.h"
 #include "support/env.h"
+#include "support/library_upload.h"
 #include "support/mock_llm_server.h"
 #include "support/pdf_with_blank_pages.h"
 
@@ -1077,27 +1078,7 @@ struct LibraryProfile {
     LibraryProfile() {
         profile.set(home.u8string());
         allowed.clear();
-        fs::create_directories(copy.parent_path());
-#ifndef _WIN32
-        fs::permissions(copy.parent_path(), fs::perms::owner_all);
-#endif
-        std::ofstream(file) << "morning";
-        fs::copy_file(file, copy);
-        projection::File original, staged;
-        original.open(file);
-        staged.open(copy);
-        db.execute(
-            "CREATE TABLE copies(document_id TEXT, revision INTEGER, lease TEXT, filepath TEXT, file_hash TEXT, "
-            "file_size INTEGER, file_mtime REAL, original_id TEXT, expires_at INTEGER, snapshot TEXT, snapshot_id TEXT);"
-            "CREATE TABLE chats(session_id TEXT);"
-            "INSERT INTO chats VALUES ('first'), ('second');"
-            "CREATE VIEW native_document_grants_v1 AS SELECT * FROM copies "
-            "WHERE expires_at > CAST(strftime('%s','now') AS INTEGER);"
-            "CREATE VIEW native_document_sessions_v1 AS SELECT session_id, document_id, filepath, revision "
-            "FROM chats CROSS JOIN native_document_grants_v1;");
-        db.run("INSERT INTO copies VALUES(?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now') + 300, ?, ?)",
-               ref.documentId, ref.revision, ref.lease, file.u8string(), FileStateTracker::hashFile(file.u8string()),
-               original.size, original.mtime, original.identity, copy.filename().u8string(), staged.identity);
+        testsupport::libraryUpload(db, file, copy, ref);
     }
 
     bool reaches(Coordinator& queue, const Upload& upload, JobState state) const {
@@ -1403,6 +1384,103 @@ TEST(DocumentIndexTest, OwnerDoesNotRepeatExpiredWorkAndReclaimsWithdrawnLeasesA
     fixture.db.execute("DELETE FROM copies");
     owner.sweep(id);
     EXPECT_THROW(owner.status(id, another), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, EarlyRefusalsReclaimOnlyVerifiedWithdrawalsWithOrWithoutAProvider) {
+    for (const bool active : {false, true}) {
+        SCOPED_TRACE(active);
+        LibraryProfile fixture;
+        Coordinator::Limits limits;
+        limits.jobs = 1;
+        Owner owner(allowDocument, limits, Owner::Lifetime::AppLease);
+        if (active) owner.configure([] { return keywordProvider(); });
+        ASSERT_TRUE(owner.refusePending(fixture.ref).sourceClosed);
+        auto fresh = fixture.ref;
+        ++fresh.revision;
+        fresh.lease.assign(64, 'd');
+        EXPECT_THROW(owner.refusePending(fresh), Owner::Full);
+        fixture.db.execute("UPDATE copies SET file_size = -1");
+        EXPECT_THROW(owner.refusePending(fresh), std::runtime_error);
+        EXPECT_TRUE(owner.poll(fixture.ref));
+        EXPECT_FALSE(owner.poll(fresh));
+        fixture.db.run("UPDATE copies SET revision = ?, lease = ?, file_size = 7", fresh.revision, fresh.lease);
+        EXPECT_EQ(owner.refusePending(fresh).progress.state, JobState::Cancelled);
+        EXPECT_FALSE(owner.poll(fixture.ref));
+        EXPECT_TRUE(owner.poll(fresh));
+        EXPECT_EQ(owner.active() != 0, active);
+    }
+}
+
+TEST(DocumentIndexTest, RefusalPressureWaitsForAWithdrawnAdmissionToClose) {
+    LibraryProfile fixture;
+    Coordinator::Limits limits;
+    limits.jobs = 1;
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    Owner owner([&](const std::string&) {
+        entered.set_value();
+        return gate.wait_for(std::chrono::seconds(10)) == std::future_status::ready ? "" : "Timed out";
+    }, limits, Owner::Lifetime::AppLease);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    auto preparing = std::async(std::launch::async, [&] { return owner.prepare(id, fixture.ref); });
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    auto fresh = fixture.ref;
+    ++fresh.revision;
+    fresh.lease.assign(64, 'd');
+    fixture.db.run("UPDATE copies SET revision = ?, lease = ?", fresh.revision, fresh.lease);
+    EXPECT_THROW(owner.refusePending(fresh), Owner::Full);
+    EXPECT_FALSE(owner.status(id, fixture.ref).sourceClosed);
+    release.set_value();
+    EXPECT_THROW(preparing.get(), std::runtime_error);
+    EXPECT_EQ(owner.refusePending(fresh).progress.state, JobState::Cancelled);
+    EXPECT_FALSE(owner.poll(fixture.ref));
+}
+
+TEST(DocumentIndexTest, EvictingTheSharedCopyAfterInstallDoesNotRevokeTheReceivingChat) {
+    LibraryProfile fixture;
+    Coordinator::Limits limits;
+    limits.bytes = 0;
+    Owner owner(allowDocument, limits, Owner::Lifetime::AppLease);
+    Owner::Turn turn(owner);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    ToolRegistry tools;
+    DocumentIndex target({}, "", {}, true);
+    target.registerTools(tools, allowDocument);
+    const auto installed = owner.indexViaTool(id, tools, target, "first", fixture.file.u8string(),
+                                               allowDocument, stopIfStuck());
+    ASSERT_TRUE(installed);
+    ASSERT_EQ(installed->value("status", ""), "success") << installed->dump();
+    EXPECT_EQ(owner.status(id, fixture.ref).progress.state, JobState::Expired);
+    EXPECT_TRUE(owner.mayKeepInstalled(id, fixture.ref));
+    EXPECT_FALSE(target.query("morning").empty());
+    owner.cancel(id, fixture.ref);
+    EXPECT_FALSE(owner.mayKeepInstalled(id, fixture.ref));
+}
+
+TEST(DocumentIndexTest, StaleCatalogueReplyCannotReplaceTheProviderOrCancelAnotherUpload) {
+    LibraryProfile fixture;
+    Owner owner(allowDocument, {}, Owner::Lifetime::AppLease);
+    Owner::Turn turn(owner);
+    const auto first = owner.configure([] { return keywordProvider(1); });
+    EXPECT_EQ(owner.prepare(first, fixture.ref).progress.state, JobState::Queued);
+    const auto next = owner.configure([] { return keywordProvider(2); });
+    const auto expired = owner.poll(fixture.ref);
+    ASSERT_TRUE(expired);
+    EXPECT_TRUE(expired->sourceClosed);
+    EXPECT_EQ(expired->progress.state, JobState::Expired);
+    EXPECT_EQ(owner.prepare(next, fixture.ref).progress.state, JobState::Expired);
+
+    auto fresh = fixture.ref;
+    ++fresh.revision;
+    fresh.lease.assign(64, 'b');
+    fixture.db.run("UPDATE copies SET revision = ?, lease = ?", fresh.revision, fresh.lease);
+    ASSERT_EQ(owner.prepare(next, fresh).progress.state, JobState::Queued);
+    EXPECT_THROW(owner.configure([] { return keywordProvider(1); }, [] { return false; }), std::runtime_error);
+    EXPECT_EQ(owner.active(), next);
+    EXPECT_EQ(owner.status(next, fresh).progress.state, JobState::Queued);
+    owner.sweep(next);
+    EXPECT_FALSE(owner.poll(fixture.ref));
+    EXPECT_EQ(owner.status(next, fresh).progress.state, JobState::Queued);
 }
 
 TEST(DocumentIndexTest, AnEarlyLibraryAttachmentFindsTheExactUploadAndOutlivesItsCopy) {

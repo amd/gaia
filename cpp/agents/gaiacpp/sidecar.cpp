@@ -54,6 +54,7 @@
 #include "delegation.h"
 #include "embedded_skills.h"
 #include "skill_suggester.h"
+#include "sidecar_documents.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "model_turns.h"
@@ -441,6 +442,8 @@ private:
 // A document as it stood on disk; the default is one that couldn't be read.
 struct FileStamp {
     bool exists = false;
+    int64_t revision = 0;  // A new library upload can preserve both size and timestamp.
+    uint64_t change = 0;
     std::uintmax_t size = 0;
     fs::file_time_type modified{};
     // Result of reading this version, not part of its identity. A later
@@ -461,7 +464,8 @@ struct FileStamp {
         return stamp;
     }
     bool operator!=(const FileStamp& o) const {
-        return exists != o.exists || size != o.size || modified != o.modified;
+        return exists != o.exists || size != o.size || modified != o.modified ||
+               revision != o.revision || change != o.change;
     }
 };
 
@@ -501,6 +505,8 @@ struct Session {
     std::string declinedRun;
     document_history::Replay documentReplay;
     std::set<std::string> indexed;      // attached documents already indexed
+    uint64_t documentGeneration = 0;   // the provider bound to this agent's prepared passages
+    std::map<std::string, int64_t> librarySelection;  // survives a failed read, Stop and agent rebuild
     std::map<std::string, FileStamp> readAt;  // each document as it was when last read; outlives the agent
     std::set<std::string> skillsUsed;   // skills this chat was given, for the idle review
     bool scoped = false;                // ever given a folder or file: never falls back to home
@@ -599,6 +605,9 @@ struct ModelServer {
     std::string apiKey;
     ServerOrigin origin;
     std::string embeddingModel;
+    std::string wantedEmbedding;
+    uint64_t documentProbe = 0;
+    uint64_t process = 0;
     bool usersServer = false;  // a saved external server is never resized
     bool shared = false;       // a named server may belong to another application
 
@@ -612,13 +621,13 @@ struct ModelServer {
 
 // Embedding sends every passage, even those never quoted in the chat. Only
 // use a downloaded, unambiguous local recipe on this machine. Never pull one.
-std::string documentEmbedder(LemonadeClient& client, const std::string& url, const std::string& requested) {
-    const std::string model = requested.empty() ? savedEmbeddingModel() : requested;
-    const auto selected = localEmbeddingModel(client, url, model);
-    if (!selected.empty()) return selected;
-    if (!requested.empty())
+void selectDocumentEmbedder(LemonadeClient& client, ModelServer& server, const std::string& requested,
+                            uint64_t probe) {
+    server.documentProbe = probe;
+    server.wantedEmbedding = requested.empty() ? savedEmbeddingModel() : requested;
+    server.embeddingModel = localEmbeddingModel(client, server.baseUrl, server.wantedEmbedding);
+    if (server.embeddingModel.empty() && !requested.empty())
         throw std::runtime_error("Document search requires a downloaded local model on this PC: " + requested);
-    return {};
 }
 
 struct ServerDown : std::runtime_error {
@@ -780,6 +789,7 @@ public:
             stopLearning_ = true;
             if (learnerThread_.joinable()) learnerThread_.join();
             if (mcpIdleThread_.joinable()) mcpIdleThread_.join();
+            stopTurns();
         };
         try {
             server_.listen_after_bind();
@@ -804,15 +814,7 @@ private:
             std::_Exit(1);
         }).detach();
         stopLearning_ = true;
-        do {
-            std::vector<std::shared_ptr<Run>> open;
-            {
-                std::lock_guard<std::mutex> lock(runsMu_);
-                for (const auto& r : runs_) open.push_back(r.second);
-            }
-            for (const auto& r : open) r->cancel();
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        } while (turnsOpen());
+        stopTurns();
         if (learnerThread_.joinable()) learnerThread_.join();
         decltype(sessions_) closing;
         {
@@ -821,6 +823,19 @@ private:
         }
         closing.clear();
         std::_Exit(0);
+    }
+
+    void stopTurns() {
+        do {
+            std::vector<std::shared_ptr<Run>> open;
+            {
+                std::lock_guard<std::mutex> lock(runsMu_);
+                for (const auto& r : runs_) open.push_back(r.second);
+            }
+            for (const auto& r : open) r->cancel();
+            if (!open.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        } while (turnsOpen());
+        preparations_.disable();
     }
 
     static std::string loadToken() {
@@ -981,6 +996,8 @@ private:
             m.origin = {source, namedBy};
         }
         m.apiKey = keyForNamedServer(own, m.baseUrl, lemonadeKey_, m.origin);
+        if (m.origin.source == ServerSource::GaiaRunning || m.origin.gaiaKey)
+            m.process = static_cast<uint64_t>(own.runningPid);
         m.usersServer = isUsersServer(m.baseUrl);
         m.shared = !named.empty() && !m.usersServer && isSharedLemonade(m.baseUrl, own);
         return m;
@@ -1029,12 +1046,112 @@ private:
         }));
     }
 
-    void ensureAgent(Session& s, const ModelServer& server, const Run& request, int turnWindow) {
+    void documentOptions(GaiaAgent::Options& o, const ModelServer& server) const {
+        o.documents = !opts_.noDocuments;
+        o.chunkSize = opts_.chunkSize;
+        o.chunkOverlap = opts_.chunkOverlap;
+        o.maxChunks = opts_.maxChunks;
+        o.embeddingModel = server.embeddingModel;
+        o.documentsOff = opts_.noDocuments;
+    }
+
+    // No model request on a status check or timer. Settings may have
+    // changed while a turn waited, even if the model name did not.
+    bool documentServerCurrent(uint64_t id, const AgentConfig* agent = nullptr,
+                               const detail::DocumentProvider* candidate = nullptr) {
+        if ((!id && !candidate) || stopLearning_) return false;
+        const auto latest = modelServer();
+        if (!isLoopbackUrl(latest.baseUrl) || latest.origin.source == ServerSource::GaiaStopped) return false;
+        AgentConfig cfg;
+        latest.configure(cfg, opts_.ctxSize);
+        GaiaAgent::Options options;
+        documentOptions(options, latest);
+        const auto wanted = opts_.embeddingModel.empty() ? savedEmbeddingModel() : opts_.embeddingModel;
+        if (candidate) return candidate->matches(cfg, latest.origin, latest.shared, options, latest.process, wanted);
+        const auto matches = [&](const AgentConfig& binding) {
+            return preparations_.matches(id, binding, latest.origin, latest.shared, options, latest.process, wanted);
+        };
+        return matches(cfg) && (!agent || matches(*agent));
+    }
+
+    uint64_t bindDocuments(const ModelServer& server) {
+        AgentConfig cfg;
+        server.configure(cfg, opts_.ctxSize);
+        GaiaAgent::Options options;
+        documentOptions(options, server);
+        auto candidate = detail::DocumentProvider::fromCatalogue(cfg, server.origin, server.shared, options,
+                                                                  server.process, server.wantedEmbedding);
+        return preparations_.configure([&] { return std::move(candidate); },
+                                       [&] { return documentServerCurrent(0, nullptr, &candidate); }, server.documentProbe);
+    }
+
+    void maintainDocuments() {
+        const auto id = preparations_.active(true);
+        if (!id) return;
+        try {
+            if (!documentServerCurrent(id)) return preparations_.invalidate(id);
+        } catch (const std::exception&) {
+            // Don't let a transient verification failure kill the idle loop,
+            // or log a private library path or model-server diagnostic.
+            preparations_.invalidate(id);
+            logLine("Document preparation stopped because its settings could not be verified.");
+            return;
+        }
+        try {
+            preparations_.sweep(id);
+        } catch (const std::exception&) {
+            // An unavailable row is no reason to revoke other uploads.
+            if (preparations_.active() == id) logLine("Cannot check document expiry. Retrying on the next sweep.");
+        }
+    }
+
+    void documentRequest(const httplib::Request& req, httplib::Response& res) {
+        namespace docs = sidecar_documents;
+        if (!admit(req, res, true)) return;
+        if (!docs::supported(opts_)) return sendDetail(res, 403, "Document preparation is disabled.");
+        if (req.body.size() > 1024) return sendDetail(res, 413, "Document request too large.");
+        const auto ref = docs::request(req.body);
+        if (!ref) return sendDetail(res, 422, "Expected a document ID, revision and lease.");
+        const std::string action = req.matches[1];
+        try {
+            auto status = preparations_.poll(*ref, action == "cancel");
+            if (!status) {
+                if (action == "status") return sendDetail(res, 404, "No matching document preparation.");
+                const auto row = docs::library::read(&*ref);
+                if (!row) return sendDetail(res, 404, "No matching document preparation.");
+                if (action == "cancel") return sendJson(res, 200, docs::progress(preparations_.refusePending(*ref)));
+                if (row->copy.empty()) {
+                    // A previous host acknowledged closure. It took the index with it.
+                    return sendJson(res, 200, docs::progress({ref->revision, {docs::State::Expired, ""}, true}));
+                }
+                auto server = modelServer();  // Background work never starts a stopped server.
+                if (!isLoopbackUrl(server.baseUrl) || server.origin.source == ServerSource::GaiaStopped)
+                    return sendDetail(res, 409, "Document preparation requires a running local server.");
+                LemonadeClient probe(server.baseUrl);
+                probe.setApiKey(server.apiKey);
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                probe.setAbortCheck([this, deadline] {
+                    return stopLearning_ || std::chrono::steady_clock::now() >= deadline;
+                });
+                selectDocumentEmbedder(probe, server, opts_.embeddingModel, preparations_.beginProbe());
+                status = preparations_.prepare(bindDocuments(server), *ref);
+            }
+            sendJson(res, action == "prepare" && !status->sourceClosed ? 202 : 200, docs::progress(*status));
+        } catch (const docs::Owner::Full&) {
+            sendDetail(res, 429, "Document preparation is at capacity.");
+        } catch (const std::exception&) {
+            sendDetail(res, 503, "Cannot verify the document or its local search settings.");
+        }
+    }
+
+    void ensureAgent(Session& s, const ModelServer& server, const Run& request, int turnWindow,
+                     uint64_t documentGeneration = 0) {
         const bool questions = request.canAsk;
         const std::set<std::string> roots = s.effectiveRoots();
         const int requestedWindow = turnWindow > 0 ? turnWindow : opts_.ctxSize;
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
-        if (s.agent && s.questions == questions && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
+        if (s.agent && s.documentGeneration == documentGeneration && s.questions == questions &&
+            s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
             (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
             (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
@@ -1092,13 +1209,8 @@ private:
         o.learning = opts_.learning;
         o.stepList = !opts_.noStepList;
         o.memory = !opts_.noMemory;
-        o.documents = !opts_.noDocuments;
         o.mcpToolLimit = opts_.mcpToolLimit;
-        o.chunkSize = opts_.chunkSize;
-        o.chunkOverlap = opts_.chunkOverlap;
-        o.maxChunks = opts_.maxChunks;
-        o.embeddingModel = server.embeddingModel;
-        o.documentsOff = opts_.noDocuments;
+        documentOptions(o, server);
         o.desktop = !s.temporary;
         o.vision = !opts_.noVision;
         o.browser = !opts_.noBrowser && !o.webOff;
@@ -1248,6 +1360,7 @@ private:
         // What a host posted to the old agent still waits for this chat's next step.
         if (s.agent) agent->adoptEvents(*s.agent);
         s.agent = std::move(agent);
+        s.documentGeneration = documentGeneration;
         s.console = consolePtr;
         s.questions = questions;
         s.builtWith = roots;
@@ -1638,6 +1751,8 @@ private:
             sendJson(res, 200, {{"apiVersion", kApiVersion}, {"version", GAIACPP_VERSION}, {"agent", "gaia"},
                                 {"capabilities", capabilities()}, {"harness_settings", harnessSettings()}});
         });
+        server_.Post(R"(/v1/gaia/document-preparations/(prepare|status|cancel))",
+                     [this](const httplib::Request& req, httplib::Response& res) { documentRequest(req, res); });
         server_.Get("/v1/gaia/init", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             InitProbeResult r;
@@ -2466,6 +2581,7 @@ private:
         run->timeLimit = timeLimit;
         run->canAsk = !run->unattended && !timeLimit && body.contains("can_answer_questions") &&
                       body["can_answer_questions"] == true;
+        auto documentTurn = std::make_unique<sidecar_documents::Owner::Turn>(preparations_);
         {
             std::lock_guard<std::mutex> lock(runsMu_);
             if (runs_.count(runId)) throw BadRequest(409, "Duplicate run_id " + runId);
@@ -2551,7 +2667,7 @@ private:
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
                      hasDocuments, attachedFiles, heldNote,
-                     reasoning, hasTurns, turnsComplete, workdir, changes]() mutable {
+                     reasoning, hasTurns, turnsComplete, workdir, changes, documentTurn = std::move(documentTurn)]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2565,6 +2681,30 @@ private:
                 terminal = {{"type", "final"}, {"answer", ""}};
             } else try {
                 busy.emplace();
+                sidecar_documents::Selection selected;
+                if (!s->temporary && !run->unattended && run->surface == "agent_ui" &&
+                    !s->memoryPrivate->load() && sidecar_documents::supported(opts_) && !documents.empty()) {
+                    const CommandCancelScope stopSelection([run] { return run->cancelled.load(); });
+                    try {
+                        selected = sidecar_documents::select(s->id, documents);
+                    } catch (const std::exception&) {
+                        throw UnreadableAttachment(detail::library_document::unavailable);
+                    }
+                }
+                // An omitted list inherits the prior selection. Without its
+                // grant it must not silently turn into a direct file read.
+                if (!hasDocuments) {
+                    for (const auto& [file, revision] : s->librarySelection) {
+                        if (!s->docRoots.count(file)) continue;
+                        const auto current = selected.find(file);
+                        if (current == selected.end() || current->second.ref.revision != revision)
+                            throw UnreadableAttachment("The saved library selection is out of date. "
+                                "Send the current attachment list in documents, or send \"documents\": [] "
+                                "to continue without attachments.");
+                    }
+                }
+                s->librarySelection.clear();
+                for (const auto& [file, row] : selected) s->librarySelection.emplace(file, row.ref.revision);
                 // Probe the model server before taking folderMu_ so network latency never stalls other chats.
                 ModelServer server;
                 try {
@@ -2584,10 +2724,18 @@ private:
                     const std::string down = serverDownReason(probe, server.origin, surfaceOf(run->surface), &nothing);
                     if (!down.empty()) throw ServerDown(down, nothing);
                     if (!opts_.noDocuments && (!documents.empty() || !opts_.embeddingModel.empty())) {
-                        server.embeddingModel = documentEmbedder(probe, server.baseUrl, opts_.embeddingModel);
+                        selectDocumentEmbedder(probe, server, opts_.embeddingModel, preparations_.beginProbe());
                     }
                 }
                 if (run->cancelled) throw std::runtime_error("cancelled");
+                uint64_t documentGeneration = 0;
+                if (!selected.empty()) {
+                    try {
+                        documentGeneration = bindDocuments(server);
+                    } catch (const std::exception&) {
+                        throw UnreadableAttachment(detail::library_document::unavailable);
+                    }
+                }
                 // Hold folderMu_ only for setup that reads or changes fs::current_path
                 // (SkillLibrary discovery and enterWorkingDirectory).
                 {
@@ -2599,7 +2747,7 @@ private:
                         const std::string folder = chatFolder(*s, workdir);
                         if (!folder.empty()) fs::current_path(folder, moveEc);
                     }
-                    ensureAgent(*s, server, *run, ctxSize);
+                    ensureAgent(*s, server, *run, ctxSize, documentGeneration);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
                         if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file", "search_documentation"});
@@ -2668,7 +2816,7 @@ private:
                 {
                     // Attachments are read before the agent installs its command cancellation scope.
                     const CommandCancelScope stopReaders([run] { return run->cancelled.load(); });
-                    const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history,
+                    const std::string unreadable = indexDocuments(*s, documents, hasDocuments, selected, history,
                                                                   lostDocuments, refreshedDocuments);
                     if (run->cancelled) {
                         // Files read again before the stop are current next turn, so record their stale results now.
@@ -2737,6 +2885,10 @@ private:
                 }
                 s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->setVisionReader(visionModel, visionUnavailable);
+                if (!selected.empty()) {
+                    verifyPrepared(*s, selected);
+                    selected.clear();
+                }
                 s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 compactBrowserSnapshots(history);
@@ -3036,6 +3188,7 @@ private:
                 s->current.reset();
             }
             s->turnLock = nullptr;
+            documentTurn.reset();
             {
                 std::lock_guard<std::mutex> lock(runsMu_);
                 runs_.erase(run->id);  // the stream keeps its own reference
@@ -3141,11 +3294,40 @@ private:
         return "";
     }
 
+    static bool indexAvailable(Session& s) {
+        const auto& tools = s.agent->toolRegistry();
+        const auto* tool = tools.findTool("index_document");
+        return s.agent->documents() && tool && tool->enabled && tool->policy == ToolPolicy::ALLOW &&
+               !tools.isWithheld("index_document");
+    }
+
+    // Check again after other attachments or model setup had time to block.
+    // The sidecar never authorizes a path on the strength of a cached index.
+    void verifyPrepared(Session& s, const sidecar_documents::Selection& selected) {
+        namespace library = detail::library_document;
+        for (const auto& [file, row] : selected) {
+            try {
+                const auto cfg = s.agent->config();
+                library::require(indexAvailable(s) && s.indexed.count(file) &&
+                                 documentServerCurrent(s.documentGeneration, &cfg));
+                const auto grant = detail::LibraryUpload::lookup(s.id, file, row.reader);
+                library::require(grant && *grant == row.ref &&
+                                 sidecar_documents::changeStamp(row) == s.readAt.at(file).change);
+                library::require(preparations_.mayKeepInstalled(s.documentGeneration, row.ref));
+            } catch (const std::exception&) {
+                if (auto* docs = s.agent->documents()) docs->removeFile(file);
+                s.indexed.erase(file);
+                throw UnreadableAttachment(library::unavailable);
+            }
+        }
+    }
+
     // Attached documents are synced before the turn: detached files leave the index and new ones
     // are indexed, as is one that changed on disk since. Returns what to tell the user when one can't
     // be read on this PC at all; the model would only guess its way around that. `lost` gets the
     // attached documents that have no text to search now, as the index names them.
     std::string indexDocuments(Session& s, const std::vector<std::string>& documents, bool hasDocuments,
+                               const sidecar_documents::Selection& selected,
                                const std::vector<Message>& history, std::set<std::string>& lost,
                                std::set<std::string>& refreshed) {
         s.agent->setDocumentNote("");
@@ -3172,6 +3354,11 @@ private:
         auto add = [](std::string& list, const std::string& item) { list += (list.empty() ? "" : ", ") + item; };
         for (const auto& d : documents) {
             now[d] = FileStamp::of(d);
+            const auto managed = selected.find(d);
+            if (managed != selected.end()) {
+                now[d].revision = managed->second.ref.revision;
+                now[d].change = sidecar_documents::changeStamp(managed->second);
+            }
             const auto read = s.readAt.find(d);
             const bool differs = read != s.readAt.end() && read->second != now[d];
             if (!s.indexed.count(d) || differs || !now[d].exists) {
@@ -3240,7 +3427,26 @@ private:
             const auto read = s.readAt.find(d);
             const std::vector<std::string> before = docs ? docs->passages(d) : std::vector<std::string>();
             const std::vector<std::string> seen = document_history::passagesSeen(history, file);
-            json r = s.agent->toolRegistry().executeTool("index_document", {{"path", d}});
+            auto& tools = s.agent->toolRegistry();
+            const auto managed = selected.find(d);
+            json r;
+            if (managed == selected.end()) {
+                r = tools.executeTool("index_document", {{"path", d}});
+            } else try {
+                const auto current = [&](const std::string& path) -> std::string {
+                    const auto cfg = s.agent->config();
+                    if (path != d || !s.docRoots.count(path) || !indexAvailable(s) ||
+                        !documentServerCurrent(s.documentGeneration, &cfg)) return detail::library_document::unavailable;
+                    return {};
+                };
+                detail::library_document::require(indexAvailable(s));
+                auto result = preparations_.indexViaTool(s.documentGeneration, tools, *docs, s.id, d, current,
+                    [] { return CommandCancelScope::requested(); }, &managed->second);
+                detail::library_document::require(result.has_value());
+                r = std::move(*result);
+            } catch (const std::exception&) {
+                r = {{"status", "error"}, {"error", detail::library_document::unavailable}};
+            }
             const bool ok = r.value("status", "") != "error" && !r.contains("error");
             if (ok) {
                 s.indexed.insert(d);
@@ -3304,6 +3510,9 @@ private:
                 add(gone, err.rfind("Can't index ", 0) == 0 ? err.substr(12) : name + ": " + err);
             }
             failed.push_back({{"document", name}, {"file", d}, {"error", err}});
+            // A selected upload failed its reader or admission checks. Never
+            // have the model retry it as an ordinary file on this turn.
+            if (managed != selected.end() && unreadable.empty()) unreadable = err;
         }
         if (indexed.empty() && failed.empty()) return "";
         noteDocuments();
@@ -3437,9 +3646,14 @@ private:
         const auto idle = std::chrono::seconds(opts_.mcpIdleSeconds);
         const auto every = std::min<std::chrono::milliseconds>(std::chrono::seconds(30), idle / 2);
         auto next = std::chrono::steady_clock::now() + every;
+        auto documentsAt = std::chrono::steady_clock::now();
         while (!stopLearning_.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             const auto now = std::chrono::steady_clock::now();
+            if (now >= documentsAt) {
+                maintainDocuments();
+                documentsAt = now + std::chrono::seconds(1);
+            }
             if (now < next) continue;
             next = now + every;
             std::vector<std::shared_ptr<Session>> unused;
@@ -3549,6 +3763,9 @@ private:
     }
 
     SidecarOptions opts_;
+    sidecar_documents::Owner preparations_{
+        [](const std::string& file) { return Workspace({file}).checkPath(file); },
+        {}, sidecar_documents::Owner::Lifetime::AppLease};
     const bool fast_ = fastModeEnabled();
     std::mutex unmatchedMu_;
     std::set<std::string> unmatchedSaid_;  // config globs already reported as matching nothing

@@ -638,6 +638,7 @@ GaiaServer runningGaiaServer() {
                            pidAlive(state["pid"].get<long long>());
         if (port && alive) {
             s.runningPort = port;
+            if (state.contains("pid") && state["pid"].is_number_integer()) s.runningPid = state["pid"].get<long long>();
             if (state.contains("api_key") && state["api_key"].is_string()) {
                 s.runningKey = gaia::detail::trim(state["api_key"].get<std::string>());
             }
@@ -829,6 +830,7 @@ GaiaServer startStoppedGaiaServer(GaiaServer s) {
             "GAIA couldn't find a running model server after startup. " + startGaia(Surface::App));
     }
     s.runningPort = running.runningPort;
+    s.runningPid = running.runningPid;
     s.runningKey = running.runningKey;
     s.baseUrl = portUrl(s.runningPort);
     s.origin = {ServerSource::GaiaRunning, s.lemonadeDir.u8string()};

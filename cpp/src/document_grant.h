@@ -98,7 +98,7 @@ struct File {
         return {digits.rbegin(), digits.rend()};
     }
 
-    void open(const fs::path& file, bool pin = false) {
+    void open(const fs::path& file, bool pin = false, uint64_t* change = nullptr) {
         checkPath(file);
         handle = CreateFileW(file.c_str(), pin ? GENERIC_READ : FILE_READ_ATTRIBUTES,
                              pin ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -110,6 +110,11 @@ struct File {
                 !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
                 GetFileInformationByHandleEx(handle, FileIdInfo, &id, sizeof(id)));
         identity = std::to_string(id.VolumeSerialNumber) + ":" + index(id.FileId);
+        if (change) {
+            FILE_BASIC_INFO times{};
+            require(GetFileInformationByHandleEx(handle, FileBasicInfo, &times, sizeof(times)));
+            *change = static_cast<uint64_t>(times.ChangeTime.QuadPart);
+        }
         size = (uint64_t{info.nFileSizeHigh} << 32) | info.nFileSizeLow;
         const auto& time = info.ftLastWriteTime;
         const auto ticks = (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime;
@@ -122,7 +127,7 @@ struct File {
         if (handle >= 0) ::close(handle);
     }
 
-    void open(const fs::path& file, bool pin = false) {
+    void open(const fs::path& file, bool pin = false, uint64_t* change = nullptr) {
         checkPath(file);
         struct stat info {};
         if (pin) {
@@ -136,9 +141,13 @@ struct File {
         size = static_cast<uint64_t>(info.st_size);
 #ifdef __APPLE__
         const auto& time = info.st_mtimespec;
+        const auto& modified = info.st_ctimespec;
 #else
         const auto& time = info.st_mtim;
+        const auto& modified = info.st_ctim;
 #endif
+        if (change)
+            *change = static_cast<uint64_t>(modified.tv_sec) * 1000000000u + static_cast<uint64_t>(modified.tv_nsec);
         mtime = static_cast<double>(time.tv_sec) + static_cast<double>(time.tv_nsec) / 1e9;
     }
 #endif
@@ -329,8 +338,9 @@ public:
         bool sourceClosed;
     };
 
-    static std::optional<Reference> lookup(const std::string& session, const std::string& selected) {
-        const auto row = library_document::read(nullptr, session, selected);
+    static std::optional<Reference> lookup(const std::string& session, const std::string& selected,
+                                           const std::shared_ptr<library_document::Reader>& reader = {}) {
+        const auto row = library_document::read(nullptr, session, selected, reader);
         if (!row) return {};
         return row->ref;
     }
@@ -368,10 +378,12 @@ public:
     // Each call joins with its own ticket only inside the authorized tool.
     // Stop detaches that waiter. A library withdrawal revokes the source.
     json indexViaTool(Queue& queue, ToolRegistry& tools, DocumentIndex& target, const std::string& session,
-                      const std::string& selected, const Check& receiving, const Queue::Stop& stop = {}) const {
-        const auto attached = [ref = ref_, session, selected](const std::string& file) -> std::string {
+                      const std::string& selected, const Check& receiving, const Queue::Stop& stop = {},
+                      std::shared_ptr<library_document::Reader> reader = {}) const {
+        if (!reader) reader = std::make_shared<library_document::Reader>();
+        const auto attached = [ref = ref_, session, selected, reader](const std::string& file) -> std::string {
             if (session.empty() || selected != file) return library_document::unavailable;
-            const auto grant = LibraryUpload::lookup(session, selected);
+            const auto grant = LibraryUpload::lookup(session, selected, reader);
             return grant && *grant == ref ? "" : library_document::unavailable;
         };
         return queue.indexViaTool(tools, target, ticket_, selected, ref_.revision, attached, receiving, stop);
