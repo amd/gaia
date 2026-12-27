@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import tempfile
+import threading
+import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from gaia.env import child_env
@@ -13,6 +16,39 @@ from gaia.env import child_env
 # In particular, never inherit key stores, account tokens, proxies, a custom
 # model URL, Git configuration overrides, PYTHONPATH or an existing GAIA home.
 _OS = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE"}
+
+
+class Revocation(threading.Event):
+    """Recheck policy while a worker runs, without a polling thread per repair."""
+
+    def __init__(self, require):
+        super().__init__()
+        self.require = require
+        self.next_check = 0
+
+    def is_set(self):
+        now = time.monotonic()
+        if not super().is_set() and now >= self.next_check:
+            self.next_check = now + 0.5
+            try:
+                self.require()
+            except Exception:
+                # An unreadable grant is a revoked grant. launch() kills the process tree.
+                self.set()
+        return super().is_set()
+
+
+current_stop = ContextVar("developer_stop", default=None)
+
+
+@contextmanager
+def while_enabled(require):
+    require()
+    token = current_stop.set(Revocation(require))
+    try:
+        yield
+    finally:
+        current_stop.reset(token)
 
 
 @contextmanager

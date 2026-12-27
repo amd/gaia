@@ -28,6 +28,8 @@ class EngineeringService:
     """Host methods grant consent; the MCP adapter exposes only scoped operations."""
 
     def __init__(self, root: Path | None = None, *, developer_mode: bool | None = None):
+        from gaia.developer_mode import require
+
         enabled = (
             developer_mode
             if developer_mode is not None
@@ -37,6 +39,7 @@ class EngineeringService:
             raise PermissionError(
                 "Engineering is only available in developer mode; explicitly enable --developer-mode"
             )
+        require(explicit=developer_mode is True)
         self.store = JobStore(root)
         self.root = self.store.root
         # A custom profile must not share worktrees with the normal installation.

@@ -25,6 +25,16 @@ def add_parser(subparsers) -> None:
         "doctor", help="Check Git, gaiacpp, Fireworks and your GitHub login and fork"
     )
     commands.add_parser("setup", help="Prepare the official repository cache")
+    tester = commands.add_parser(
+        "self-test",
+        help="Run synthetic GAIA checks against a clean copy of official main",
+    )
+    tester.add_argument("--suite", choices=("quick", "ui", "all"), default="quick")
+    tester.add_argument(
+        "--repair",
+        action="store_true",
+        help="Ask GAIA on Fireworks to repair the first reproduced fault and run its tests. No push.",
+    )
     for action, help_text in (
         ("review", "Show the complete local patch"),
         ("verify", "Run the repair's focused tests in an isolated profile"),
@@ -40,6 +50,11 @@ def add_parser(subparsers) -> None:
             )
     commands.add_parser("findings", help="List local, categorized developer findings")
     commands.add_parser("repairs", help="List recent managed repairs")
+    auto = commands.add_parser(
+        "proposals",
+        help="Allow up to two synthetic Fireworks proposals per day for repeated errors. No test execution or push.",
+    )
+    auto.add_argument("state", choices=["on", "off", "status"])
     report = commands.add_parser(
         "report", help="Classify feedback locally without sending it"
     )
@@ -251,11 +266,35 @@ def _review(args):
 def run(args) -> None:
     from gaia import developer_mode
 
+    if args.engineering_action == "self-test":
+        developer_mode.require(explicit=args.developer_mode)
+        from gaia.engineering.repairs import Repairs
+        from gaia.engineering.self_test import SelfTests
+        from gaia.engineering.service import EngineeringService
+
+        tests = SelfTests(
+            Repairs(
+                EngineeringService(args.root, developer_mode=True),
+                explicit=args.developer_mode,
+            )
+        )
+        result = tests.run(args.suite, repair=args.repair)
+        print(json.dumps(result, indent=2))
+        if result["status"] != "passed":
+            raise SystemExit(1)
+        return
+
     if args.engineering_action in ("review", "verify", "publish"):
         _review(args)
         return
 
-    if args.engineering_action in ("findings", "repairs", "report", "dismiss"):
+    if args.engineering_action in (
+        "findings",
+        "repairs",
+        "report",
+        "dismiss",
+        "proposals",
+    ):
         developer_mode.require(explicit=args.developer_mode)
         from gaia.engineering.findings import Finding, Findings
         from gaia.engineering.repairs import Repairs
@@ -265,6 +304,15 @@ def run(args) -> None:
         findings = Findings(service.root)
         if args.engineering_action == "repairs":
             result = Repairs(service, explicit=args.developer_mode).list()
+        elif args.engineering_action == "proposals":
+            from gaia.engineering.observations import Proposals
+
+            proposals = Proposals(Repairs(service, explicit=args.developer_mode))
+            result = (
+                proposals.status()
+                if args.state == "status"
+                else proposals.configure(args.state == "on")
+            )
         else:
             if args.engineering_action == "report":
                 findings.record([Finding.feedback(_problem(args.problem))])

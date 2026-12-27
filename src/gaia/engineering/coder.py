@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 import uuid
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
@@ -15,12 +16,13 @@ from typing import Callable, List, Optional, Sequence
 
 from gaia import developer_mode
 from gaia.engineering import preflight
-from gaia.engineering.isolation import isolated_profile
+from gaia.engineering.isolation import Revocation, isolated_profile
 from gaia.engineering.service import EngineeringService
 from gaia.env import child_env, without_git_overrides
 from gaia.frozen import is_frozen
 from gaia.gaiacpp_client import find_gaiacpp
 from gaia.llm.local_only import CloudDisabledError, assert_provider_permitted
+from gaia.utils import process_tree
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 
 GAIA = developer_mode.CODER_GAIA
@@ -140,7 +142,9 @@ def brief(problem: str) -> str:
         "Repair the following behavior in this GAIA source worktree:\n\n"
         f"{problem.strip()}\n\n"
         "Make a focused implementation change and add a regression test. "
-        "If the task names files, read them directly in parallel and work only in the named files. "
+        "Read the named files directly in parallel. Limit changes to relevant source and paired tests. "
+        "Python and skill edits require a tests/unit/test_*.py regression. "
+        "For C++ extend an existing cpp/tests/test_*.cpp suite. For UI add a .test.tsx regression. "
         "For a small change aim for 2 reads and 2 edits. Avoid unrelated exploration. "
         "Check assertions and literal error messages against the implementation before finishing. "
         "Never echo malformed settings, secrets, private text or local paths. "
@@ -255,6 +259,39 @@ def changed_files(worktree: Path, base: str) -> List[str]:
     return sorted({line for line in (tracked + "\n" + new).splitlines() if line})
 
 
+def _run_coder(argv, *, require, **options):
+    """Keep prompts off the command line and stop the owned process on opt-out."""
+    with tempfile.TemporaryDirectory(prefix="gaia-coder-") as tmp:
+        prompt = Path(tmp) / "request"
+        prompt.write_text(options["input"], encoding="utf8")
+        output = prompt.with_name("output")
+        require()
+        try:
+            code, timed_out = process_tree.launch(
+                argv,
+                env=options["env"],
+                cwd=Path(options["cwd"]),
+                timeout_s=options["timeout"],
+                stdin_path=prompt,
+                stdout_path=output,
+                stderr_path=prompt.with_name("error"),
+                stop=Revocation(require),
+                hide_window=True,
+                kill_leftovers=True,
+            )
+        except process_tree.Stopped:
+            raise CoderError(
+                "Developer mode or cloud permission was revoked."
+            ) from None
+        if timed_out:
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        if output.stat().st_size > 2 * 1024 * 1024:
+            raise CoderError("The coder returned an oversized result.")
+        return subprocess.CompletedProcess(
+            argv, code, output.read_text(encoding="utf8"), ""
+        )
+
+
 def start_fix(
     problem: str,
     *,
@@ -263,11 +300,13 @@ def start_fix(
     repo: Optional[Path] = None,
     worktrees_dir: Optional[Path] = None,
     time_limit_s: int = DEFAULT_TIME_LIMIT_S,
-    runner: Runner = subprocess.run,
+    runner: Optional[Runner] = None,
     service: Optional[EngineeringService] = None,
     fix_id: Optional[str] = None,
     explicit: bool = False,
     previous_tree: Optional[str] = None,
+    expected_base: Optional[str] = None,
+    require_grant: Optional[Callable[[], None]] = None,
 ) -> FixResult:
     """Run a public-source task. A manual --repo run cannot be published by GAIA."""
     developer_mode.require(explicit=explicit)
@@ -302,6 +341,10 @@ def start_fix(
             if previous_tree
             else repository.ensure_clone()["head"]
         )
+        if expected_base and not previous_tree and base != expected_base:
+            raise CoderError(
+                "Official source changed. Rerun the self-test on the new revision."
+            )
         info = repository.create_worktree(job, base)
         result = FixResult(
             info["path"],
@@ -345,11 +388,18 @@ def start_fix(
         ) as env:
             if coder == GAIA:
                 env.update(FIREWORKS_API_KEY=key, GAIA_DEVELOPER_MODE="1")
-            developer_mode.require(explicit=explicit)
-            assert_provider_permitted(
-                "Fireworks" if coder == GAIA else "the Claude Code CLI"
-            )
-            proc = runner(
+
+            def permitted():
+                developer_mode.require(explicit=explicit)
+                assert_provider_permitted(
+                    "Fireworks" if coder == GAIA else "the Claude Code CLI"
+                )
+                if require_grant is not None:
+                    require_grant()
+
+            permitted()
+            launch = runner or _run_coder
+            proc = launch(
                 argv,
                 cwd=str(worktree),
                 capture_output=True,
@@ -360,6 +410,7 @@ def start_fix(
                 timeout=time_limit_s + 15,
                 check=False,
                 env=env,
+                **({"require": permitted} if runner is None else {}),
                 **windows_hidden_popen_kwargs(),
             )
     except subprocess.TimeoutExpired:

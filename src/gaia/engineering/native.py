@@ -7,6 +7,7 @@ from __future__ import annotations
 from gaia import developer_mode
 from gaia.engineering import coder
 from gaia.engineering.findings import Finding, Findings
+from gaia.engineering.observations import Proposals
 from gaia.engineering.repairs import Repairs
 from gaia.engineering.service import EngineeringService
 from gaia.native_service import run_service, serve_requests
@@ -20,7 +21,14 @@ class EngineeringHost:
         self.findings = Findings(self.service.root)
         self.repairs = Repairs(self.service)
         self.fixes = set()
+        self.observed = set()
         self.pending = None
+
+    def observe(self, events):
+        result = Proposals(self.repairs).observe(events)
+        self.observed.update(event.code for event in events)
+        if result:
+            self.fixes.add(result["fix_id"])
 
     def prepare(self, name, args, previous=None):
         # Build the entire approval from known fields. Ignore any model-supplied
@@ -88,7 +96,9 @@ class EngineeringHost:
                 return self.service.status(job)
             return {
                 "status": "ready",
-                "findings": self.findings.list(),
+                "findings": [
+                    Finding.from_code(code).summary() for code in sorted(self.observed)
+                ],
                 "message": "Engineering service ready. Use Developer settings to review a repair.",
             }
         if name == "gaia_fix_status":
@@ -141,7 +151,7 @@ def serve(reader, writer):
             codes = params["codes"]
             if not isinstance(codes, list) or not 1 <= len(codes) <= 12:
                 raise ValueError("Invalid observation batch")
-            host.findings.record([Finding.from_code(code) for code in codes])
+            host.observe([Finding.from_code(code) for code in codes])
             return {"recorded": True}
         if method == "prepare":
             return host.prepare(params["name"], params["args"], params.get("previous"))

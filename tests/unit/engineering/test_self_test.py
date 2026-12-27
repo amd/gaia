@@ -1,0 +1,123 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Real local Git export, recorded outcomes and synthetic follow-up checks."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from gaia.engineering import checks, self_test
+from gaia.engineering.findings import Findings
+from gaia.engineering.repairs import Repairs
+from gaia.engineering.repository import Repository
+from gaia.engineering.service import EngineeringService
+
+
+@pytest.fixture
+def tests(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    service = EngineeringService(tmp_path / "user", developer_mode=True)
+    remote = tmp_path / "fixture"
+    remote.mkdir()
+    (remote / "fixture").write_text("fake source")
+    for op in (["init", "-q"], ["add", "fixture"], ["commit", "-qm", "example"]):
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid", *op],
+            cwd=remote,
+            check=True,
+            capture_output=True,
+        )
+    (remote / "ignored").write_text("private-8934")
+    service.repository = Repository(tmp_path / "cache", remote=str(remote))
+    return self_test.SelfTests(Repairs(service))
+
+
+def test_clean_source_and_each_scenario_in_a_disposable_profile(tests, monkeypatch):
+    homes = set()
+
+    def exercise(folder, names, env):
+        assert (folder / "fixture").read_text() == "fake source"
+        assert not (folder / "ignored").exists() and not (folder / ".git").exists()
+        assert names[0] in self_test.CASES.values()
+        assert "FIREWORKS_API_KEY" not in env and "GH_TOKEN" not in env
+        homes.add(env["HOME"])
+        return checks.Check("pytest", "passed", 4)
+
+    monkeypatch.setattr(checks, "python_tests", exercise)
+    result = tests.run()
+    assert result["status"] == "passed" and not result["findings"]
+    assert tests.list() == [result]
+    assert len(homes) == len(self_test.CASES)
+    assert not any(Path(p).exists() for p in homes)
+    assert [item["suite"] for item in result["checks"]] == list(self_test.CASES)
+
+
+def test_only_reproduced_faults_become_repairs(tests, monkeypatch):
+    started = []
+
+    def repair(record, task, **kwargs):
+        assert kwargs["run_tests"] is True and record["coder"] == "gaia"
+        assert record["case"] == "inbox"
+        assert "test_mail_service.py" in task and "private-8934" not in task
+        started.append(record)
+
+    monkeypatch.setattr(tests.repairs, "repair", repair)
+
+    def exercise(folder, names, env):
+        if names[0] == self_test.CASES["developer"]:
+            return checks.Check("pytest", "unavailable")
+        return checks.Check("pytest", "assertion", 0, 1)
+
+    monkeypatch.setattr(checks, "python_tests", exercise)
+    result = tests.run(repair=True)
+    assert result["status"] == "failed"
+    assert result["findings"] == ["inbox/failed", "mail-read/failed", "skills/failed"]
+    assert len(started) == 1 and result["base"] == started[0]["expected_base"]
+    assert result["fix_id"] == started[0]["fix_id"]
+    assert len(Findings(tests.repairs.service.root).list()) == 3
+
+
+def test_layout_diagnosis_is_finite_and_requires_evidence(tests, monkeypatch):
+    monkeypatch.setattr(
+        self_test.visual, "check_ui", lambda *a: [checks.Check("ui", "failed", 5, 1)]
+    )
+    result = tests.run("ui")
+    assert not result["findings"]
+    monkeypatch.setattr(
+        self_test.visual,
+        "assessments",
+        lambda p: [dict(scene="phone-dark", issues=["layout"])],
+    )
+    result = tests.run("ui")
+    assert result["status"] == "failed" and "fix_id" not in result
+    assert result["findings"] == ["interface/layout"]
+
+
+def test_refuse_arbitrary_suite_and_stop_on_opt_out(tests, monkeypatch):
+    with pytest.raises(ValueError):
+        tests.run("private-command")
+    with pytest.raises(ValueError):
+        tests.get("../private")
+
+    def opt_out(*args):
+        monkeypatch.setenv("GAIA_DEVELOPER_MODE", "0")
+        return checks.Check("pytest", "assertion", 0, 1)
+
+    monkeypatch.setattr(checks, "python_tests", opt_out)
+    result = tests.run(repair=True)
+    assert result["status"] == "error" and len(result["checks"]) == 1
+    assert not result["findings"] and not list(tests.repairs.root.glob("*.json"))
+    with pytest.raises(PermissionError):
+        tests.run()
+
+
+def test_private_exception_is_not_a_defect_report(tests, monkeypatch):
+    def fail(*a):
+        raise ValueError("private-8934")
+
+    monkeypatch.setattr(checks, "python_tests", fail)
+    result = tests.run(repair=True)
+    assert "private-8934" not in json.dumps(tests.list())
+    assert result["status"] == "error" and "fix_id" not in result

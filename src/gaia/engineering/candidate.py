@@ -46,22 +46,26 @@ class Candidate:
         )
 
     def export(self, repo: Repository, folder: Path):
-        """Materialize only the reviewed Git objects. No .git, ignored files, profile or live installation."""
-        if folder.exists():
-            raise ValueError("A candidate needs an empty destination")
-        folder.mkdir(mode=0o700)
-        with tempfile.TemporaryDirectory(dir=repo.root) as tmp:
-            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
-            args = (
-                "-C",
-                str(folder),
-                "--git-dir",
-                str(repo.repo),
-                "--work-tree",
-                str(folder),
-            )
-            repo.git(*args, "read-tree", self.tree, extra_env=env)
-            repo.git(*args, "checkout-index", "--all", extra_env=env)
+        export_tree(repo, self.tree, folder)
+
+
+def export_tree(repo: Repository, revision: str, folder: Path):
+    """Materialize only the reviewed Git objects. No .git, ignored files, profile or live installation."""
+    if not SHA.fullmatch(revision) or folder.exists():
+        raise ValueError("A candidate needs an empty destination")
+    folder.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(dir=repo.root) as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        args = (
+            "-C",
+            str(folder),
+            "--git-dir",
+            str(repo.repo),
+            "--work-tree",
+            str(folder),
+        )
+        repo.git(*args, "read-tree", revision, extra_env=env)
+        repo.git(*args, "checkout-index", "--all", extra_env=env)
 
 
 def _check_source(repo: Repository, key: str, base: str) -> Path:

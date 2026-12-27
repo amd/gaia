@@ -13,6 +13,7 @@ from gaia import developer_mode
 from gaia.engineering import coder
 from gaia.engineering.candidate import capture
 from gaia.engineering.findings import Finding
+from gaia.engineering.observations import Proposals
 from gaia.engineering.service import EngineeringService
 from gaia.engineering.store import atomic_json, private_directory, read_json
 
@@ -90,6 +91,8 @@ class Repairs:
             time_limit_s=time_limit_s,
             explicit=self.explicit,
             previous_tree=previous_tree,
+            expected_base=record.get("expected_base"),
+            require_grant=Proposals(self).require if record.get("automatic") else None,
         )
         revision = None
         if not result.exit_code and record["coder"] == coder.GAIA:
@@ -175,9 +178,27 @@ class Repairs:
         return result
 
     def start(
-        self, finding: Finding, chosen: str, model: str, *, run_tests: bool = True
+        self,
+        finding: Finding,
+        chosen: str,
+        model: str,
+        *,
+        run_tests: bool = True,
+        automatic: bool = False,
     ) -> dict:
+        if automatic:
+            Proposals(self).require()
+            if (
+                run_tests
+                or chosen != coder.GAIA
+                or model != developer_mode.RECOMMENDED_MODEL
+            ):
+                raise PermissionError(
+                    "Automatic proposals only allow file edits by GAIA"
+                )
         record = self.create(finding, chosen)
+        if automatic:
+            self.save(record, automatic=True)
 
         def work():
             try:
@@ -185,6 +206,7 @@ class Repairs:
                     record,
                     finding.task(),
                     model=model,
+                    time_limit_s=120 if automatic else coder.DEFAULT_TIME_LIMIT_S,
                     run_tests=run_tests and chosen == coder.GAIA,
                 )
             except Exception:

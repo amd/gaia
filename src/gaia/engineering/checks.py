@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from gaia.engineering.candidate import Candidate, current
-from gaia.engineering.isolation import isolated_profile
+from gaia.engineering.isolation import current_stop, isolated_profile, while_enabled
 from gaia.engineering.repository import repository_lock
 from gaia.frozen import is_frozen
 from gaia.utils import process_tree
@@ -40,6 +40,9 @@ def run(cmd, folder, env, timeout=150):
     """Collect output only in the disposable profile. Return no process text to a model."""
     out = Path(env["TMP"]) / "stdout.txt"
     err = out.with_name("stderr.txt")
+    stop = current_stop.get()
+    if stop is not None:
+        stop.require()
     code, timed_out = process_tree.launch(
         cmd,
         cwd=folder,
@@ -48,6 +51,7 @@ def run(cmd, folder, env, timeout=150):
         stdout_path=out,
         stderr_path=err,
         kill_leftovers=True,
+        stop=stop,
         hide_window=True,
     )
     if timed_out:
@@ -78,7 +82,9 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
     if importlib.util.find_spec("pytest_asyncio") is not None:
         args.extend(["-p", "pytest_asyncio.plugin"])
     child = dict(env, PYTHONPATH=str(folder / "src"))
-    # Isolation supplies an empty GAIA home. Test the default switch too.
+    # HOME and USERPROFILE already point at the disposable profile. Let tests
+    # supply GAIA_CONFIG_DIR without a higher-priority GAIA_HOME overriding it.
+    child.pop("GAIA_HOME", None)
     child.pop("GAIA_DEVELOPER_MODE", None)
     status, tail = run([*args, "--", *tests], folder, child)
     if status == "timeout":
@@ -203,7 +209,10 @@ def plan(candidate: Candidate) -> dict:
 def verify(repairs, key: str, revision: str) -> dict:
     """After explicit permission to execute code, grade the exact snapshot and recheck it."""
     repairs.require()
-    with repository_lock(repairs.path(key).with_suffix(".lock")):
+    with (
+        while_enabled(repairs.require),
+        repository_lock(repairs.path(key).with_suffix(".lock")),
+    ):
         candidate = current(repairs, key, revision)
         record = repairs.get(key)
         if record["status"] in ("checking", "publishing"):
@@ -214,6 +223,17 @@ def verify(repairs, key: str, revision: str) -> dict:
         try:
             try:
                 selected = plan(candidate)
+                if case := record.get("case"):
+                    from gaia.engineering.self_test import CASES, UI_TEST
+
+                    if case == "interface":
+                        if not selected["ui"] or UI + UI_TEST in candidate.files:
+                            raise ValueError("Preserve the original browser regression")
+                        selected["vitest"].append(UI_TEST)
+                    else:
+                        if CASES[case] in candidate.files or not selected["pytest"]:
+                            raise ValueError("Preserve the original failing suite")
+                        selected["pytest"].append(CASES[case])
             except ValueError:
                 results.append(Check("regression", "no_tests"))
             else:

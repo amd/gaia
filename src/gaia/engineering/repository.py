@@ -133,6 +133,9 @@ class Repository:
             )
 
     def ensure_clone(self) -> dict:
+        from gaia.engineering.store import private_directory
+
+        private_directory(self.root)
         with repository_lock(self.root / "repository.lock", timeout=self.timeout):
             if self.repo.parent.resolve() != self.repo.parent:
                 raise ValueError("Source cache cannot be a symlink")

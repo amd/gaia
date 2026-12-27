@@ -1,0 +1,193 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Run a fixed set of synthetic GAIA scenarios on a clean source export."""
+
+from __future__ import annotations
+
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from gaia import developer_mode
+from gaia.engineering import checks, visual
+from gaia.engineering.candidate import export_tree
+from gaia.engineering.findings import Finding, Findings
+from gaia.engineering.isolation import isolated_profile, while_enabled
+from gaia.engineering.repairs import ID, Repairs
+from gaia.engineering.repository import repository_lock
+from gaia.engineering.store import atomic_json, private_directory, read_json
+
+# These names and pointers are maintained by GAIA. An exception message, DOM
+# string, command line, traceback or filename from a test cannot enter the brief.
+CASES = {
+    "developer": "tests/unit/test_developer_mode.py",
+    "inbox": "tests/unit/test_mail_service.py",
+    "mail-read": "tests/unit/agents/tools/test_email_thread_tools.py",
+    "skills": "tests/unit/test_skills_consume.py",
+}
+UI_TEST = "src/components/settings/__tests__/DeveloperSettings.test.tsx"
+SUITES = ("quick", "ui", "all")
+
+
+def regression(finding: Finding) -> str:
+    if finding.area in CASES:
+        return (
+            f"An assertion in {CASES[finding.area]} failed on the clean source. "
+            "Read this suite and its implementation first. Fix the implementation. "
+            "Leave this suite unchanged and add a separate focused regression."
+        )
+    return (
+        "A synthetic Agent UI check failed in light or dark theme. "
+        "Check chat and the Advanced settings panel at desktop and mobile widths. "
+        "Do not change fixtures or existing assertions."
+    )
+
+
+def reproduce(item, scenes):
+    if item.suite in CASES and item.status == "assertion":
+        return Finding(item.suite, "failed")
+    if item.suite == "ui" and item.status == "failed":
+        for scene in scenes:
+            if "layout" in scene["issues"]:
+                return Finding("interface", "layout")
+            if set(scene["issues"]) & {"keyboard", "runtime", "empty"}:
+                return Finding("interface", "failed")
+    return None
+
+
+class SelfTests:
+    """Share small verdicts between the CLI and Developer settings, never test logs."""
+
+    def __init__(self, repairs: Repairs):
+        self.repairs = repairs
+        self.repairs.require()
+        self.root = private_directory(repairs.service.root / "self-tests")
+
+    def path(self, key: str) -> Path:
+        if not isinstance(key, str) or not ID.fullmatch(key):
+            raise ValueError("Invalid self-test ID")
+        return self.root / f"{key}.json"
+
+    def get(self, key):
+        self.repairs.require()
+        result = read_json(self.path(key))
+        if result.get("test_id") != key:
+            raise ValueError("Invalid self-test record")
+        return result
+
+    def list(self):
+        self.repairs.require()
+        files = sorted(
+            self.root.glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True
+        )
+        return [self.get(p.stem) for p in files[:10] if ID.fullmatch(p.stem)]
+
+    def _create(self, suite, repair):
+        self.repairs.require()
+        if suite not in SUITES or type(repair) is not bool:
+            raise ValueError("Select a self-test suite")
+        record = dict(
+            test_id=uuid.uuid4().hex,
+            suite=suite,
+            repair=repair,
+            status="running",
+            checks=[],
+            scenes=[],
+            findings=[],
+        )
+        atomic_json(self.path(record["test_id"]), record)
+        return record
+
+    def start(self, suite, *, repair=False):
+        record = self._create(suite, repair)
+        threading.Thread(
+            target=self._work, args=(record,), name="gaia-self-test", daemon=True
+        ).start()
+        return dict(test_id=record["test_id"], status="running")
+
+    def run(self, suite="quick", *, repair=False):
+        return self._work(self._create(suite, repair))
+
+    def _work(self, record):
+        start = time.monotonic()
+        try:
+            with (
+                while_enabled(self.repairs.require),
+                repository_lock(self.root / "suite.lock", timeout=0),
+            ):
+                self._check(record)
+        except Exception:
+            # Environment and subprocess exceptions can contain private information.
+            record.update(
+                status="error",
+                error="Cannot complete self-tests. Check prerequisites and retry one suite at a time.",
+            )
+        record["duration_s"] = round(time.monotonic() - start, 2)
+        atomic_json(self.path(record["test_id"]), record)
+        return record
+
+    def _check(self, record):
+        key = record["test_id"]
+        repo = self.repairs.service.repository
+        self.repairs.require()
+        record["base"] = repo.ensure_clone()["head"]
+        results = []
+        with tempfile.TemporaryDirectory(prefix="gaia-self-") as tmp:
+            folder = Path(tmp) / "source"
+            export_tree(repo, record["base"], folder)
+            if record["suite"] in ("quick", "all"):
+                for name, path in CASES.items():
+                    self.repairs.require()
+                    with isolated_profile() as env:
+                        item = replace(
+                            checks.python_tests(folder, [path], env), suite=name
+                        )
+                    results.append(item)
+                    record["checks"].append(asdict(item))
+                    atomic_json(self.path(key), record)
+            if record["suite"] in ("ui", "all"):
+                self.repairs.require()
+                with isolated_profile() as env:
+                    items = visual.check_ui(
+                        folder, [UI_TEST], env, self.root / key, repo.root / "tools"
+                    )
+                results.extend(items)
+                record["checks"].extend(asdict(item) for item in items)
+                record["scenes"] = visual.assessments(self.root / key)
+        self.repairs.require()
+        passed = bool(results) and all(
+            item.status == "passed" and item.passed > 0 for item in results
+        )
+        problems = [
+            finding
+            for item in results
+            if (finding := reproduce(item, record["scenes"]))
+        ]
+        if problems:
+            Findings(self.repairs.service.root).record(problems)
+            record["findings"] = [finding.code for finding in problems]
+            if record["repair"]:
+                finding = problems[0]
+                job = self.repairs.create(finding, developer_mode.CODER_GAIA)
+                self.repairs.save(job, case=finding.area, expected_base=record["base"])
+                record["fix_id"] = job["fix_id"]
+                atomic_json(self.path(key), record)
+                try:
+                    self.repairs.repair(
+                        job,
+                        finding.task() + "\n" + regression(finding),
+                        model=developer_mode.RECOMMENDED_MODEL,
+                        run_tests=True,
+                    )
+                except Exception:
+                    self.repairs.save(
+                        job,
+                        status="failed",
+                        error="Could not complete the self-test repair.",
+                    )
+                    raise
+        # A candidate can pass while upstream is still broken. Keep both results.
+        record["status"] = "passed" if passed else "failed"
