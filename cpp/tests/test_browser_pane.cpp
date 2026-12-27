@@ -3878,6 +3878,8 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
             const bool uncertain = t.dropped || t.reply.value("uncertain", false);
             EXPECT_EQ(res.value("uncertain", false), uncertain) << res.dump();
             EXPECT_EQ(res.value("partial", false), t.reply.contains("did")) << res.dump();
+            const bool named = tool != "browser_scroll" && !uncertain && !t.reply.contains("did");
+            EXPECT_EQ(rig.agent->browserPane()->takeLastActionTarget(), named ? "\"About\"" : "");
             const std::string message = res.value("message", "");
             if (uncertain || t.reply.contains("did")) {
                 EXPECT_EQ(message.find("This step is done"), std::string::npos) << message;

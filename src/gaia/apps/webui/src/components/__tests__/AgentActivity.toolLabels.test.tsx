@@ -7,6 +7,7 @@ import { AgentActivity, consolidateSteps, failureText, toolRowText } from '../Ag
 import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
 import { toolResultUpdates } from '../../utils/toolEvents.core';
+import { toolRowText as phoneRowText } from '../../utils/agentActivity.core';
 
 vi.mock('../../services/api');
 
@@ -325,4 +326,19 @@ it('keeps clicks on different things apart, and groups repeats of one', () => {
     const rows = consolidateSteps([click(1, '"Menu"'), click(2, '"Visit"'), click(3, '"Visit"')], false);
 
     expect(rows.map((r) => [r.params?.target, r.count ?? 1])).toEqual([['"Menu"', 1], ['"Visit"', 2]]);
+});
+
+it('keeps page text out of an unnamed field step on desktop and phone', () => {
+    const field = (id: number, target?: string): AgentStep => ({
+        ...step('browser_type'), id, detail: 'ref: e3',
+        ...toolResultUpdates({ type: 'tool_result', target, data: { snapshot: 'Comment private draft' } }),
+    });
+    const rows = consolidateSteps([field(1, '"Email address"'), field(2)], false);
+
+    expect(rows).toHaveLength(2);
+    for (const title of [toolRowText, phoneRowText]) {
+        expect(title(rows[0])).toContain('Email address');
+        expect(title(rows[1])).not.toContain('Email address');
+    }
+    expect(JSON.stringify(rows)).not.toContain('private draft');
 });

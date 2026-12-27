@@ -178,11 +178,11 @@ private:
         std::string role;
         std::string href;
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
-        bool namedByContent = false;  // the label is the field's own text, so it can be typed text
+        bool namedByContent = false;  // the label contains the field's text
     };
 
-    /// Keep the name of the element an action just used, for takeLastActionTarget.
-    void noteTarget(const std::optional<RefMeta>& target);
+    /// Keep a safe label for takeLastActionTarget only when the page confirmed the step.
+    void noteTarget(const std::optional<RefMeta>& target, const json& reply);
     json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
                       int pollIntervalMs, std::string& lastUrl);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
