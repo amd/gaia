@@ -50,6 +50,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace gaia {
 
@@ -1115,6 +1116,20 @@ bool relayedConnectionDrop(const std::exception& e) {
     return fault && fault->said == kReplyProviderClosed;
 }
 
+/// Whether the model's engine died under the request or its connection dropped. Lemonade says so in
+/// words, inside a stream that began with HTTP 200; every other failure keeps its own message.
+bool engineDied(const std::exception& e) {
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    if (http && http->transport() == TransportFailure::Dropped) return true;
+    const std::string text = detail::lowerAscii(relayedText(e));
+    return text.find("backend watchdog") != std::string::npos ||
+           text.find("crashed before streaming") != std::string::npos || relayedConnectionDrop(e);
+}
+
+constexpr const char* kEngineReloads =
+    "The model stopped working and is being loaded again. The request is then sent once more; "
+    "this can take a few minutes.";
+
 /// Why a reply broke off, for the user. The address and socket error belong in the log.
 std::string replyCutCause(const std::exception& e, const std::string& baseUrl) {
     const auto* http = dynamic_cast<const HttpError*>(&e);
@@ -1715,6 +1730,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                     const auto& choice = responseJson["choices"][0];
                     if (choice.contains("message")) {
                         const auto& message = choice["message"];
+                        const auto reason = choice.find("finish_reason");
+                        const auto finish = reason != choice.end() && reason->is_string()
+                                                ? reason->get<std::string>() : std::string();
                         if (nativeTools && message.contains("tool_calls")
                             && !message["tool_calls"].is_null()
                             && !message["tool_calls"].empty()) {
@@ -1723,11 +1741,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                 text = message["content"].get<std::string>();
                             }
                             return {text, extractUsage(responseJson),
-                                    parseToolCallsArray(message["tool_calls"])};
+                                    parseToolCallsArray(message["tool_calls"]), finish};
                         }
                         if (message.contains("content") && message["content"].is_string()) {
                             return {message["content"].get<std::string>(),
-                                    extractUsage(responseJson), {}};
+                                    extractUsage(responseJson), {}, finish};
                         }
                     }
                 }
@@ -2095,6 +2113,25 @@ bool filledTheWindow(const UsageStats& usage, const AgentConfig& cfg, long windo
            used >= window - window / 50;
 }
 
+// The same request, a little longer. A graphics driver can crash the model server on a prompt of one
+// exact length, so the same request sent again would crash it again. The addition has a line of its own,
+// where the model can't take it for part of a name.
+std::vector<Message> lengthened(std::vector<Message> messages) {
+    constexpr const char* kExtra = "\n\xE2\x80\x8B";  // zero-width space: chat templates trim a bare newline
+    if (messages.empty()) return messages;
+    Message& last = messages.back();
+    if (!last.parts) {
+        last.content += kExtra;
+    } else {
+        for (auto part = last.parts->rbegin(); part != last.parts->rend(); ++part) {
+            if (part->kind != ContentPart::Kind::TEXT) continue;
+            part->text += kExtra;
+            break;
+        }
+    }
+    return messages;
+}
+
 // Shorten the model's own long replies, oldest first, keeping the newest message whole.
 size_t trimLongReplies(std::vector<Message>& messages) {
     constexpr size_t kKeepHead = 600, kKeepTail = 300, kLong = 1500;
@@ -2341,10 +2378,16 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         if (paidBy_) paidBy_->addTokens(spent);
         discardedUsage_ += usage;
     };
+    bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
+    bool reloaded = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
-            LlmResult r = callLlm(messages, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
+            // Keep the ordinary request by reference. Only a crash retry needs a copy.
+            const auto send = [&](const std::vector<Message>& request) {
+                return callLlm(request, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
+            };
+            LlmResult r = sendLonger ? send(lengthened(messages)) : send(messages);
             // Asking again with the history as it is would leave the reply no more room than this one had.
             // Text someone watched arrive stands; so does a call that came through whole.
             const bool wholeCall = std::any_of(r.toolCalls.begin(), r.toolCalls.end(), [](const auto& call) {
@@ -2519,29 +2562,37 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                         : partial->byProvider ? partial->cause
                                                               : std::string();
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
-            const bool transient = refusal == WindowRefusal::SharedPool || isTransientLlmFailure(e) ||
+            // Only a model on this PC, before anything of the reply arrived.
+            const bool died = refusal == WindowRefusal::None && !partial && !(cfg.streaming && firstPieceAt_) &&
+                              engineDied(e) && isLoopbackUrl(cfg.baseUrl) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
+            const bool transient = refusal == WindowRefusal::SharedPool || died || isTransientLlmFailure(e) ||
                                    (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
                 throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
+            // Lemonade loads a dead engine again before it answers; a dropped connection may need no reload.
+            const bool reloads = died && !(http && http->transport() == TransportFailure::Dropped);
             // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
             const int allowed = fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
-            if (attempt >= allowed) {
+            // An engine that dies again at another length would only be reloaded to die once more.
+            if (reloads ? reloaded || cfg.llmRetries < 1 : attempt >= allowed) {
                 throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
-            ++attempt;
+            if (reloads) reloaded = true;
+            else ++attempt;
             ++turnLlmRetries_;
+            if (died) sendLonger = true;
             std::optional<int> retryAfter;
             if (http && (http->status() == 429 || http->status() == 503)) {
                 retryAfter = retry::retryAfterSeconds(http->retryAfter(), std::time(nullptr));
             }
-            int waitMs = retry::retryWaitMs(attempt, retryAfter, randomFraction());
+            int waitMs = retry::retryWaitMs(std::max(attempt, 1), retryAfter, randomFraction());
             // Under a time limit the wait is cut to a quarter of the time left, and with under 3 s
             // left no retry is made: the backoff alone (2, 4, 8, 16, 30 s) once ran a 45 s task to
             // 106 s while its closing answer kept failing. A step's time left is counted to its
@@ -2555,13 +2606,17 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 }
                 waitMs = std::min(waitMs, std::max(1000, static_cast<int>(left * 1000 / 4)));
             }
-            if (!dropped.empty() && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
-            console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
-                                                    : dropped + " Retry ") +
-                                   std::to_string(attempt) + "/" +
-                                   std::to_string(allowed) + " in " +
-                                   std::to_string((waitMs + 999) / 1000) + "s" +
-                                   (retryAfter ? " (Retry-After)" : ""));
+            if ((reloads || !dropped.empty()) && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
+            if (reloads) {
+                console_->printKeyedWarning(kEngineReloads, "live.modelReloading", json::object());
+            } else {
+                console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
+                                                        : dropped + " Retry ") +
+                                       std::to_string(attempt) + "/" +
+                                       std::to_string(allowed) + " in " +
+                                       std::to_string((waitMs + 999) / 1000) + "s" +
+                                       (retryAfter ? " (Retry-After)" : ""));
+            }
             // Woken by the clock, not by counting naps: a runner that oversleeps each nap (macOS
             // timer coalescing) turned a 2.5 s wait into 4 s.
             const auto wakeAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
@@ -3289,6 +3344,41 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
 bool Agent::reviewsAnswers() const {
     const AgentConfig cfg = config();
     return cfg.headless && cfg.finalCheck;
+}
+
+bool Agent::needsFileCheck(const ToolCallRecord& c) {
+    if (!c.executed || !c.succeeded) return false;
+    static const std::set<std::string> kPlain = {
+        "file_read",         "file_search",       "list_directory",   "list_files",   "remember",
+        "recall",            "update_memory",     "forget",           "create_automation",
+        "edit_automation",   "list_automations",  "pause_automation", "resume_automation",
+        "remove_automation", "update_plan"};
+    if (kPlain.count(c.name)) return false;
+    if (c.name != "file_write" && c.name != "file_edit") return true;
+    return needsFileCheckForPath(pathArgument(c.args));
+}
+
+bool Agent::needsFileCheckForPath(const std::string& file) {
+    const std::filesystem::path path = std::filesystem::u8path(file);
+    // Build and dependency lists end in .txt too.
+    const std::string name = detail::lowerAscii(path.filename().u8string());
+    if (name == "cmakelists.txt" || name.rfind("requirements", 0) == 0 || name.rfind("constraints", 0) == 0) {
+        return true;
+    }
+    static const std::set<std::string> kPlainExt = {".txt", ".md", ".csv", ".tsv", ".log", ".rtf"};
+    return !kPlainExt.count(detail::lowerAscii(path.extension().u8string()));
+}
+
+bool Agent::turnMayHaveChangedFiles() const {
+    return std::any_of(turnToolCalls_.begin(), turnToolCalls_.end(), needsFileCheck);
+}
+
+bool Agent::changedFilesSince(size_t firstCall) const {
+    for (size_t i = firstCall; i < turnToolCalls_.size(); ++i) {
+        const auto& c = turnToolCalls_[i];
+        if (c.executed && c.succeeded && (c.name == "file_write" || c.name == "file_edit")) return true;
+    }
+    return false;
 }
 
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
@@ -5655,7 +5745,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool checkAsked = false;
     bool wholeSuiteAsked = false;
     std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
-    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+    size_t callsBeforeCheck = 0;
+    auto reviewOnce = [&](const std::string& answer, const std::string& finish) -> std::optional<Message> {
         // An answer sent back for review has acted on any handed-back think: it is retired, and the
         // reply to the review gets the whole budget.
         if (std::optional<Message> m = reviewCore(answer)) {
@@ -5664,46 +5755,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
         // With less, the answer stands rather than risk a check that runs into the step or time limit.
-        if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || cancelRequested() ||
-            stepsTaken + 5 > stepsLimit) {
+        if (!cfg.headless || !cfg.finalCheck || finish == "length" || checkAsked || toolsWorked == 0 ||
+            cancelRequested() || stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
-        // Reads beside shell commands that wrote no file, such as a scratch clone to search, are a lookup.
-        const auto readOrShell = [&](const ToolCallRecord& c) {
-            return c.name == "bash_execute" || onlyReads(tools_.findTool(c.name), c.name, c.args);
-        };
-        if ((turnToolCalls_.size() <= 1 || std::all_of(turnToolCalls_.begin(), turnToolCalls_.end(), readOrShell)) &&
-            !turnMayHaveChangedFiles()) {
-            return std::nullopt;
-        }
-        // Saving a note or a list, setting a reminder: nothing ran and no code changed, so there is
-        // nothing a check could run, and a small model answers it with a recital of the check.
-        const auto plainCall = [](const ToolCallRecord& c) {
-            static const std::set<std::string> kPlain = {
-                "file_read",         "file_search",       "list_directory",   "list_files",   "remember",
-                "recall",            "update_memory",     "forget",           "create_automation",
-                "edit_automation",   "list_automations",  "pause_automation", "resume_automation",
-                "remove_automation", "update_plan"};
-            if (kPlain.count(c.name)) return true;
-            if (c.name != "file_write" && c.name != "file_edit") return false;
-            const std::filesystem::path path = std::filesystem::u8path(pathArgument(c.args));
-            // Build and dependency lists end in .txt too, and a change there wants the check.
-            const std::string name = detail::lowerAscii(path.filename().u8string());
-            if (name == "cmakelists.txt" || name.rfind("requirements", 0) == 0 || name.rfind("constraints", 0) == 0) {
-                return false;
-            }
-            static const std::set<std::string> kPlainExt = {".txt", ".md", ".csv", ".tsv", ".log", ".rtf"};
-            return kPlainExt.count(detail::lowerAscii(path.extension().u8string())) > 0;
-        };
-        if (std::all_of(turnToolCalls_.begin(), turnToolCalls_.end(), plainCall)) return std::nullopt;
         if (turnDeadline_ && turnClock() >
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
             return std::nullopt;
         }
+        if (!checked("turnMayHaveChangedFiles", [&] { return turnMayHaveChangedFiles(); })) return std::nullopt;
+        const bool refused = checked("verificationRefused", [&] { return verificationRefused(); });
+        callsBeforeCheck = turnToolCalls_.size();
         // The record, not the answer's word: tests that ran on part of a multi-package project are
         // sent back once with the command for the whole of it (`cargo test -p` a dozen times, never
         // the workspace, can leave the one existing test a change broke unrun).
-        if (!wholeSuiteAsked) {
+        if (!wholeSuiteAsked && !refused) {
             wholeSuiteAsked = true;
             if (const std::optional<std::string> note =
                     checked("partialSuiteNote", [&] { return partialSuiteNote(); })) {
@@ -5723,8 +5789,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         console_->printAnswerRetracted("Answer sent back once to be checked against the task");
         Message m;
         m.role = MessageRole::USER;
-        m.content =
+        m.content = refused ?
+            "[Check before finishing] A test or build command was refused and cannot run here. "
+            "Do not retry it or try another way to run it. Re-read the changed files once against "
+            "the task, fix any gaps you find and report what could not be checked if the format permits. " :
             "[Check before finishing] Check this turn's work once now, before you finish. "
+            "Use results that still apply after the last change. Never repeat a refused command. "
             "1) Re-read the task and list every requirement, limit and expected output it states: names, "
             "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
             "program and any checker or test the task names. When practical, run the project's whole existing test suite "
@@ -5758,18 +5828,22 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "task's own definition, command or tool for it where it gives one, not from your own design's "
             "variables. A failure a check reports is real until the task's own wording shows "
             "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
-            "missing. Test files you added only to check your work: remove them unless the task asks for "
-            "tests, and any you keep must build on their "
-            "own. Last, after any commit, rename or deletion, build and verify the affected tests on "
-            "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
-            "not only that it checks out. This check is GAIA's, not the user's request: never describe it, "
-            "list its steps or quote it in the answer.";
+            "missing. Tests must build on their own. ";
+        m.content += "Keep tests for behavior you added or fixed, even when tests weren't requested. "
+                     "Remove only throwaway scripts you created for verification. ";
+        if (!refused) {
+            m.content += "After any commit, rename or deletion, build and verify the affected tests on "
+                         "exactly what you leave. ";
+        }
+        m.content += "Give the result itself in the user's requested format. Include all requested detail "
+                     "and otherwise be brief. "
+                     "Keep this check private and never describe it, list its steps or quote it in the answer.";
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
-    auto withUnresolved = [&](std::string answer) {
+    auto withUnresolved = [&](std::string answer, bool recheck = false) {
         std::string notes;
-        if (answerSentBack) {
+        if (answerSentBack || recheck) {
             const std::optional<std::string> still =
                 checked("unresolvedClaims", [&] { return unresolvedClaims(answer); });
             if (still && !still->empty()) {
@@ -5800,6 +5874,22 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Streamed text is already on screen; otherwise the note prints with the answer.
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
         return answer + "\n\n" + notes;
+    };
+    auto keepCheckedAnswer = [&] {
+        // A review tool can move or delete an output the earlier answer correctly reported.
+        finalAnswer = withUnresolved(answerBeforeCheck, turnToolCalls_.size() > callsBeforeCheck);
+        if (checked("changedFilesSince", [&] { return changedFilesSince(callsBeforeCheck); })) {
+            incomplete = true;
+            stoppedShort = true;
+            finalAnswer += "\n\n[The final check changed files after this answer and stopped before "
+                           "the changes could be verified.]";
+        }
+        Message reply;
+        reply.role = MessageRole::ASSISTANT;
+        reply.content = finalAnswer;
+        messages.push_back(std::move(reply));
+        console_->printWarning("The final check did not finish. Keeping the last complete answer.");
+        if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, totalUsage);
     };
     // A run-budget stop ends the turn as a cancel does, under its own name; an answer is never relabelled.
     RunBudget::Stop budgetStop = RunBudget::Stop::None;  // the limit that ended the turn, fixed when it stopped
@@ -6147,7 +6237,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (cut && !closing) cutReply(e);
             console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
             if (closing) {
-                connectionLost = relayedFault(e) != nullptr;
+                connectionLost = relayedFault(e) != nullptr || engineDied(e);
                 stopReason = "error";
                 break;
             }
@@ -6513,6 +6603,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             continue;
         }
 
+        if (llmResult.finishReason == "length" && !answerBeforeCheck.empty()) {
+            keepCheckedAnswer();
+            break;
+        }
+
         // Add LLM response to messages
         Message assistantMsg;
         assistantMsg.role = MessageRole::ASSISTANT;
@@ -6618,7 +6713,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // ---- Handle final answer ----
         if (parsed.answer.has_value()) {
-            if (auto pushback = reviewOnce(parsed.answer.value())) {
+            if (auto pushback = reviewOnce(parsed.answer.value(), llmResult.finishReason)) {
                 messages.push_back(*pushback);
                 continue;
             }
@@ -6743,7 +6838,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // No tool call and no answer — treat response as conversational
         if (!parsed.toolName.has_value() && !parsed.answer.has_value()) {
-            if (auto pushback = reviewOnce(response)) {
+            if (auto pushback = reviewOnce(response, llmResult.finishReason)) {
                 messages.push_back(*pushback);
                 continue;
             }
@@ -6792,7 +6887,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // After a reply that used the whole limit, a full-size second try costs minutes more.
                 AgentConfig closingCfg = shortNext ? shortCfg : cfg;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
-                if (!droppedBy.empty()) closingCfg.llmRetries = 0;  // the step used up the retries
+                if (!droppedBy.empty() || connectionLost) closingCfg.llmRetries = 0;  // the step used up the retries
                 // After thinks that ran on, the wrap-up is short and is not stopped part-way: it is all
                 // that is left of the turn.
                 if (endedBy == "budget" || endedBy == "limit") {
@@ -6819,7 +6914,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 } else if (p.toolName.has_value() || p.malformedToolCall.has_value()) {
                     text.clear();  // a tool call written as text is not an answer
                 }
-                if (!text.empty()) {
+                if (!text.empty() && (closingResult.finishReason != "length" || answerBeforeCheck.empty())) {
                     Message reply;
                     reply.role = MessageRole::ASSISTANT;
                     reply.content = text;
@@ -6830,7 +6925,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     }
                 }
             } catch (const TimeLimitReached& e) {
-                if (cfg.useNativeToolCalls() && e.partial.find_first_not_of(" \t\r\n") != std::string::npos) {
+                if (answerBeforeCheck.empty() && cfg.useNativeToolCalls() &&
+                    e.partial.find_first_not_of(" \t\r\n") != std::string::npos) {
                     finalAnswer = withUnresolved(e.partial + "\n\n[This answer was cut off at the time limit.]");
                 } else {
                     console_->printError(std::string("Closing answer failed: ") + e.what());
@@ -6855,7 +6951,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         // The check ran out of room: the answer it checked stands, and the turn finished with it.
         const bool checkedAnswerStands = finalAnswer.empty() && !answerBeforeCheck.empty();
-        if (checkedAnswerStands) finalAnswer = withUnresolved(answerBeforeCheck);
+        if (checkedAnswerStands) keepCheckedAnswer();
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
                               ? "Task stopped before it was finished: the model kept repeating the same tool call."
