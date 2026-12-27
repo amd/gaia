@@ -5,7 +5,20 @@
 
 #pragma once
 
+#include <chrono>
+#include <stdexcept>
+#include <string>
+
 namespace gaia::detail {
+
+/// Keep the server diagnostic for MCP clients. GAIA's own helpers need the
+/// actual deadline without guessing from elapsed time or parsing that text.
+class StdioTimeout : public std::runtime_error {
+public:
+    StdioTimeout(std::chrono::milliseconds duration, const std::string& message)
+        : std::runtime_error(message), limit(duration) {}
+    const std::chrono::milliseconds limit;
+};
 
 /// The longest "timeout" (seconds) an MCP server's config may ask for; same cap as the
 /// Python client's MAX_SERVER_TIMEOUT_S.

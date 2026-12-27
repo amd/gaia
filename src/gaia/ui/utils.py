@@ -111,9 +111,6 @@ def unsupported_type_message(filename: str) -> str:
     )
 
 
-# Threshold for switching to background indexing
-LARGE_FILE_THRESHOLD = 5 * 1024 * 1024  # 5 MB
-
 # Both an explicit add and a watched edit leave the same retryable library row.
 EMBEDDER_MISSING_HINT = (
     "The document search model isn't downloaded. Add it in "
@@ -875,10 +872,12 @@ def forget_document_cache(file_hash: str) -> int:
     """
     from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS, DEFAULT_EMBEDDING_MODEL
     from gaia.rag.sdk import forget_cached_document
+    from gaia.utils.thread_switching import fast_thread_switching
 
     models = {dc.embedding_model for dc in DEFAULT_DEVICE_CONFIGS}
     models.add(DEFAULT_EMBEDDING_MODEL)
-    return len(forget_cached_document(file_hash, sorted(models)))
+    with fast_thread_switching():
+        return len(forget_cached_document(file_hash, sorted(models)))
 
 
 def refuse_while_busy(

@@ -31,6 +31,7 @@ import requests
 
 from gaia.audio.lemonade_service import MODEL_PULL_TIMEOUT, LemonadeAudioService
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 from gaia.tool_cancellation import run_cancellable
 
 log = get_logger(__name__)
@@ -926,6 +927,7 @@ class LemonadeASRClient(LemonadeAudioService):
                     data=data,
                     headers=self._headers(),
                     timeout=self.timeout,
+                    proxies=proxies_for(url),
                 )
             )
         except requests.ConnectionError as e:

@@ -183,7 +183,7 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 | `-p`, `--print [prompt]` | With no prompt, GAIA reads stdin. Empty input or an interactive terminal with no prompt is an error. With a prompt or `--prompt-file`, [piped text goes to the model with it](/cpp/gaia-agent#piping-text-in). GAIA waits up to three seconds on an open, empty pipe before warning on stderr. The Python launcher passes piped data to the same native reader. Hybrid routing uses the prompt alone to choose the model. With `--attempts`, every draft and the final turn receive the same input. |
 | `--model <id>` | Local or cloud model to run. Omit to use GAIA's saved model. |
 | `--yes`, `-y` | Download the run's model without asking when it is not downloaded yet. Needed where nobody can answer the question: a script, a piped prompt, redirected stderr |
-| `--output-format text\|json\|stream-json` | `text` (default) prints the answer alone; `json` prints one JSON object (below); `stream-json` prints one JSON line per step as the run happens, then that same object as the last line (below) |
+| `--output-format text\|json\|stream-json` | `text` (default) prints the answer alone. `json` prints one result object. `stream-json` prints step and status lines followed by that same object |
 | `--quiet` | No step trace on stderr, only the answer or record. A failed run still prints its one-line reason to stderr |
 | `--verbose` | With `--output-format json`: add the turn's full `conversation` (every model message and tool call) |
 | `--max-steps <n>` | Positive integer that caps steps for this run. Defaults to the [agent step limit](#agent-step-limit) |
@@ -219,7 +219,7 @@ subcommand instead.
 
 **JSON output.** `--output-format json` prints a result object with `is_error`, `status`, `result`, and usage counts on a completed turn. A saved run also returns a `session_id`. See [Headless runs](/cpp/gaia-agent#headless-runs) for the full schema and error kinds.
 
-**Streaming output.** `--output-format stream-json` prints progress as newline-delimited JSON and ends with the result record. For a single native run, each step has `"schema": "gaiacpp.step/1"` and a `step` number. Several tool calls can share one step. `--quiet` suppresses the progress trace on stderr. A failure still reports its reason.
+**Streaming output.** `--output-format stream-json` prints progress as newline-delimited JSON and ends with the result record. In a single native run, progress lines use `"schema": "gaiacpp.step/1"`. Model and tool calls have a `step` number, which several tool calls can share. Lines with `"kind": "status"` carry a `phase` and `message` but no `step`. `--quiet` suppresses progress on stderr. A failure still reports its reason.
 
 **Exit codes.** A successful run exits 0, including a completed answer that reports only caveats. A failed run exits 1, a usage error exits 2 and an interrupted run exits 130. For details, see the [wire protocol](/spec/gaiacpp-wire-protocol).
 
@@ -2009,9 +2009,11 @@ does. `LEMONADE_AMD_API_KEY` in **Lemonade's** environment still takes
 precedence over a stored token; if both are set, Lemonade says so rather than
 silently choosing.
 
-Chat with Claude models (`amd.Claude-*`) skips Lemonade for the gateway's Anthropic route,
-which caches prompts; `test` uses that route for them too. Set
-`GAIA_GATEWAY_ANTHROPIC_BASE_URL` if your gateway isn't AMD's. See
+The GAIA agent (`gaia chat`, `gaia -p` and both apps) re-sends the whole chat to Claude
+models (`amd.Claude-*`) at full price on every step, without prompt caching. `gaia prompt`,
+`gaia talk` and `gaia gateway test` skip Lemonade for the gateway's Anthropic route,
+which caches prompts. Set `GAIA_GATEWAY_ANTHROPIC_BASE_URL` for them if your gateway
+isn't AMD's. See
 [Claude models and prompt caching](/guides/llm-gateway#claude-models-and-prompt-caching).
 
 When a gateway model answers HTTP 404, GAIA records it. `status` and `models` then
@@ -2072,7 +2074,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `hybrid_classifier_model` | _(the cheap model)_ | Model that labels each turn for `hybrid` |
 | `hybrid_classifier_timeout` | `15` | Seconds `hybrid` waits for the label (1-120) before running the turn on the strong model |
 | `hybrid_policy` | `quality` | How readily `hybrid` uses the cheap model: `quality` or `balanced`, which also sends medium-difficulty code changes to the cheap model — cheaper, with a measurable quality cost on harder fixes. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
-| `flagship_agent` | unset | GAIA runs `gaiacpp` on every platform. The legacy value `gaiapy` resolves to the same executable. An unavailable binary produces a launch error. |
+| `flagship_agent` | unset | GAIA runs `gaiacpp` on every platform. The legacy value `gaiapy` is now part of `gaiacpp`: setting it saves `gaiacpp` and says so. An unavailable binary produces a launch error. |
 | `harness_mode` | unset | Which parts of the agent run: `light` (chat, files, code and the web), `balanced` (adds memory, document search and skills) or `full` (everything). Unset is Automatic: by installed RAM (16 GB or less Light, up to 32 GB Balanced, more Full), Light for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat runs on a cloud model. `gaia config set harness_mode auto` (or `default`, or empty) goes back to Automatic. Shared by both apps: Settings › Abilities › Features in the Agent UI, `/features` in the terminal UI. See [Features](/guides/features) |
 | `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory":true}'`. Windows PowerShell 5.1 needs `'{\"memory\":true}'` and Command Prompt needs `"{\"memory\":true}"`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
 | `features_notice_seen` | `false` | Suppresses the one-time notice after Automatic drops from a previous Full launch to Light or Balanced. Set when either app acknowledges the notice or changes Features, and on a first launch already below Full (which has no notice) |
@@ -4723,7 +4725,7 @@ despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `--logging-level` | string | INFO | Logging verbosity [DEBUG, INFO, WARNING, ERROR, CRITICAL] |
+| `--logging-level` | string | - | Show log lines from this level up on stderr [DEBUG, INFO, WARNING, ERROR, CRITICAL]. One-shot commands normally keep details in `~/.gaia/gaia.log`. `skill` and `agent` still show warnings. Servers, voice chat and evals keep showing log lines. With `-p`, use `--debug` instead |
 | `-v, --version` | flag | - | Show program's version and exit |
 | `--no-lemonade-check` | flag | - | Skip the Lemonade server reachability check (CI/testing without Lemonade) |
 

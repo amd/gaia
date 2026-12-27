@@ -309,7 +309,7 @@ jobs:
           fi
 
       - name: Build (Release)
-        run: cmake --build cpp/build --config Release --parallel
+        run: cmake --build cpp/build --config Release --parallel 4
 
       - name: Verify the Mac executable architecture before running it
         if: runner.os == 'macOS'

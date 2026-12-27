@@ -57,7 +57,8 @@ class TestUploadRoute:
         from gaia.ui.server import create_app
 
         monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
-        return TestClient(create_app(db_path=":memory:"))
+        with TestClient(create_app(db_path=":memory:")) as c:
+            yield c
 
     @staticmethod
     def _upload(client, name, content):
@@ -67,7 +68,7 @@ class TestUploadRoute:
             headers={"x-gaia-ui": "1", "x-gaia-client": "agent-ui"},
         )
 
-    def test_a_real_workbook_uploads(self, client):
+    def test_a_real_workbook_uploads(self, client, settled_document):
         with (
             patch.object(RAGSDK, "_load_embedder", return_value=None),
             patch.object(RAGSDK, "_encode_texts", side_effect=_fake_encode),
@@ -75,24 +76,23 @@ class TestUploadRoute:
             resp = self._upload(
                 client, "lab_results.xlsx", (FIXTURES / "lab_results.xlsx").read_bytes()
             )
+            row = settled_document(client, resp)
 
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["chunk_count"] > 0
+        assert row["chunk_count"] > 0
 
-    def test_a_corrupt_workbook_is_a_422_with_a_remedy(self, client):
+    def test_a_corrupt_workbook_says_the_remedy(self, client, settled_document):
         resp = self._upload(client, "labs.xlsx", b"this is not a zip archive")
 
-        assert resp.status_code == 422, resp.text
-        detail = resp.json()["detail"]
-        assert detail["status"] == "corrupted"
-        assert "labs.xlsx" in detail["message"]
-        assert "save it again as .xlsx" in detail["message"]
+        row = settled_document(client, resp)
+        assert (row["indexing_status"], row["error_kind"]) == ("failed", "corrupted")
+        assert "labs.xlsx" in row["last_error"]
+        assert "save it again as .xlsx" in row["last_error"]
 
-    def test_an_empty_workbook_is_a_422(self, client, tmp_path):
+    def test_an_empty_workbook_says_so(self, client, settled_document, tmp_path):
         path = tmp_path / "blank.xlsx"
         openpyxl.Workbook().save(path)
 
         resp = self._upload(client, "blank.xlsx", path.read_bytes())
 
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["detail"]["status"] == "empty_file"
+        row = settled_document(client, resp)
+        assert (row["indexing_status"], row["error_kind"]) == ("failed", "empty_file")

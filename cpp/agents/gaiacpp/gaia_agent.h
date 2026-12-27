@@ -32,6 +32,8 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "mail_tools.h"
+
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -55,6 +57,8 @@ public:
     };
 
     struct Options {
+        /// Documents, Desktop and the like, for tests. Empty: where the system says they are.
+        std::vector<std::pair<std::string, std::filesystem::path>> userFolders;
         bool browser = true;
         bool fileTools = true;
         bool scratchpad = true;
@@ -65,7 +69,8 @@ public:
         std::shared_ptr<WebRequestSchedule> webSchedule;
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
-        std::chrono::milliseconds searchPatience = SearchPatience::kDefault;
+        // A turn the unattended check says nobody watches gets SearchPatience::kDefault instead.
+        std::chrono::milliseconds searchPatience = SearchPatience::kWatched;
         bool searchPatiencePerCall = false;  // --mcp: calls come one by one, with no turn around them
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
@@ -229,6 +234,9 @@ public:
     /// What changed on disk in the attached documents since they were last read, for the next
     /// turn's context; "" for nothing. Not in the system prompt, which must stay the same.
     void setDocumentNote(std::string note);
+
+    /// Display-only attachment metadata, never part of the request or recorded turn.
+    void setHeldDocumentNote(std::string note);
 
     /// Whether the background goal loop may be running this turn. Unset = never, so
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
@@ -402,6 +410,8 @@ protected:
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
+    bool canSuggestFileWrites() override;
+    std::vector<std::string> pendingOutputFiles() override;
     std::optional<std::string> reviewCorrection(const std::string& answer, size_t firstNewCall) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
@@ -412,6 +422,8 @@ protected:
     bool turnMayHaveChangedFiles() const override;
     bool changedFilesSince(size_t firstCall) const override;
     bool verificationRefused() const override;
+    bool wantsCodeEdit() const override;
+    bool isStandaloneTestRun(const json& args, const json& result) const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -440,7 +452,7 @@ public:
         if (clearScratchpad_) clearScratchpad_();
         if (clearEngineering_) clearEngineering_();
         if (clearBrowser_) clearBrowser_();
-        if (clearMail_) clearMail_();
+        if (mail_.clear) mail_.clear();
         if (clearSkillPackages_) clearSkillPackages_();
     }
 
@@ -782,6 +794,10 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    /// The prompt's line about the user's folders. Only a model known to be local is told a path that says more
+    /// than the home path does.
+    std::string describeUserFolders();
+    std::string userFolders_;  // that line as the turn began; under turnListingMu_
     std::string runInstructions() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
@@ -797,6 +813,7 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
@@ -806,6 +823,11 @@ private:
     std::vector<std::string> namedTaskFiles() const;
     Options options_;
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
+    struct PartialSummary {
+        std::string label;
+        std::vector<std::string> pages;
+    };
+    std::map<std::string, PartialSummary> turnPartialSummaries_;  // latest coverage by indexed path
     mutable std::mutex turnListingMu_;
     struct ShellCheck {
         std::vector<std::string> files;
@@ -955,7 +977,7 @@ private:
     std::function<void()> clearScratchpad_;
     std::function<void()> clearEngineering_;
     std::function<void()> clearBrowser_;
-    std::function<void()> clearMail_;
+    MailTools mail_;
     std::function<void()> clearSkillPackages_;
     std::function<bool()> unattendedCheck_;
     std::function<bool()> fullAccessCheck_;
@@ -973,6 +995,7 @@ private:
     void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     std::string documentNote_;                   // see setDocumentNote; guarded by turnListingMu_
+    std::string heldDocumentNote_;               // transient model context, guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {

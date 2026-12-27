@@ -20,7 +20,7 @@ The framework handles failures at every layer — LLM connection, JSON parsing, 
 
 ### LLM Connection Failures
 
-A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error, a cloud provider that drops the connection before any answer text arrived, or HTTP 408, 409, 425, 429 or 5xx. A server certificate that fails TLS verification (untrusted, expired, self-signed or for another host) is not transient: the run ends on the first attempt. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
+A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error, a cloud provider that drops the connection before any answer text arrived, or HTTP 408, 409, 425, 429 or 5xx. A server certificate that fails TLS verification (untrusted, expired, self-signed or for another host) is not transient: the run ends on the first attempt. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once, except that a model on this PC that crashes before replying gets one more try (none when `llmRetries` is 0).
 
 ```
 Call LLM → fails → wait, retry (up to llmRetries) → still failing → return error result
@@ -37,7 +37,7 @@ The return value on LLM failure:
 }
 ```
 
-A run that a model call failed also returns `error_kind` when `errorKindOf` names the failure (`model_unreachable`, `model_missing`, `auth`, `refused` or `limit`). A run also returns `llm_calls` and `tool_calls` (counts), `cleared_tool_results` and `cleared_tool_tokens` (old tool results cleared from the request to stay inside the window, and the tokens that freed), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time; a tool call also carries its arguments with credentials masked, `ok`, and `refused` when it never ran. `ok` is false for a tool that reported an error and for a `bash_execute` command that exited non-zero, hit its time limit or was stopped, unless the result marks the exit `expected_exit`; `tool_errors` counts both.
+A run that a model call failed also returns `error_kind` when `errorKindOf` names the failure (`model_unreachable`, `model_missing`, `auth`, `refused` or `limit`). A failed run also returns `failure_log`, for a host's log: the reason in `result` without the list of work done, any tool call it quotes or the model server's own words, for which it has `failureForLog`'s fixed ones. A reply that was cut off has `reply_cut` instead. A run also returns `llm_calls` and `tool_calls` (counts), `cleared_tool_results` and `cleared_tool_tokens` (old tool results cleared from the request to stay inside the window, and the tokens that freed), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time; a tool call also carries its arguments with credentials masked, `ok`, and `refused` when it never ran. `ok` is false for a tool that reported an error and for a `bash_execute` command that exited non-zero, hit its time limit or was stopped, unless the result marks the exit `expected_exit`; `tool_errors` counts both.
 
 Your application should check the `status` field (`success`, `incomplete` when the turn stopped short but `result` holds a closing answer, `error` or `cancelled`) — there is no exception to catch. HTTP timeouts: 30s connection, 120s read.
 
@@ -45,7 +45,7 @@ Your application should check the `status` field (`success`, `incomplete` when t
 
 `maxTurnTokens` and `maxTurnSeconds` cap one `processQuery()` turn; 0 (the default) is no limit, and each turn starts with the whole budget.
 
-- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent; an agent your own tool runs inside a turn counts once you call `helper.countTokensToward(parent)`. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
+- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent; an agent your own tool runs inside a turn counts once you call `helper.countTokensToward(parent)`. An ordinary reply that reaches the limit still runs its tool calls, then the agent stops before the next model call. The optional closing file batch runs only if tokens remain after its proposal arrives. A server that reports no token counts can't be held to it, and the agent warns once.
 - **Seconds** count from the start of the turn, and also end a model call, a shell command or an MCP call in flight, and a wait at a `JsonEventOutputHandler` approval card (refused, never approved).
 - From a config file, `maxTurnTokens` must be a whole number and `maxTurnSeconds` a number; anything else is refused naming the key. A negative token count from a model server counts as zero.
 
@@ -180,7 +180,11 @@ A call that failed after it was sent is never sent a second time: the server may
 
 ### Loop Detection
 
-The agent detects **infinite tool call loops** when the model calls the same tool with the same arguments four or more times in a row. A read such as `file_read` or `ls` is caught sooner. If no intervening call could have changed the result, the agent refuses the second read and ends the turn on the third. Once the agent clears a `file_read` or `read_tool_output` result from context, it allows one more read before stopping on a second eviction and retry. When the agent stops for a loop and the model gives no closing answer, it returns the following message.
+The agent detects **infinite tool call loops** when the model calls the same tool with the same arguments four or more times in a row. A read such as `file_read` or `ls` is caught sooner. If the result is unchanged, the agent refuses the second identical read and ends the turn on the third. A cleared file, output page or repeatable shell read can be retrieved once more. Another attempt after a second eviction ends the turn.
+
+For different calls that read overlapping lines of one file, the model sees a range marker in place of unchanged lines still in view when this shortens the result. This applies to `file_read` and simple shell reads. The command still goes through normal approval and execution. The recorded result and saved history keep the original text.
+
+When the agent stops for a loop and the model gives no closing answer, it returns the following message.
 
 ```
 "Task stopped before it was finished: the model kept repeating the same tool call."
