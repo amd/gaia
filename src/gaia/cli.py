@@ -1286,7 +1286,7 @@ def build_parser(argv=None):
         choices=["text", "json", "stream-json"],
         default=None,
         help="With -p: text (default) prints the answer; json prints one result object "
-        "with steps, tool calls and tokens; stream-json prints one JSON line per step, "
+        "with steps, tool calls and tokens; stream-json prints step and status lines, "
         "then the final record",
     )
     parser.add_argument(

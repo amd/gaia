@@ -660,6 +660,15 @@ TEST(WebSearchRateLimit, AWatchedSearchStopsAtTheSecondRefusalAndNamesTheKeyOnce
     EXPECT_EQ(s.served.load(), 2);
     EXPECT_TRUE(has(second, "the web search was refused, so nothing in it was looked up just now")) << second;
     EXPECT_FALSE(has(second, "TAVILY_API_KEY")) << second;
+
+    // A fresh turn gets another 90 seconds, but the second refusal still asks for two minutes.
+    const auto waited = WebTools::searchWaitSkippedForTests();
+    patience->refill();
+    const json next = search(endpoint, patience);
+    EXPECT_TRUE(next.value("search_unavailable", false)) << next.dump();
+    EXPECT_GT(next.value("retry_after_seconds", 0), 90);
+    EXPECT_EQ(WebTools::searchWaitSkippedForTests(), waited);
+    EXPECT_EQ(s.served.load(), 2);
 }
 
 // DuckDuckGo refused gaiacpp's second search when it came within 12 seconds, from a new process too.

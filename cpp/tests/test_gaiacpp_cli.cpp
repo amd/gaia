@@ -237,7 +237,7 @@ TEST_F(GaiacppCli, StreamJsonShowsEachStepThenTheFinalRecordOnStdout) {
     EXPECT_EQ(lines.back()["status"], "success");
 }
 
-// A search DuckDuckGo refuses waits up to ten minutes, which must not look like a hang.
+// A headless search can wait between retries for minutes. Show progress while it waits.
 TEST_F(GaiacppCli, AWaitForSearchIsSaidOnStderrAndInTheStream) {
     const std::string said = "DuckDuckGo is limiting searches. Trying again in ";
     httplib::Server search;
@@ -250,6 +250,7 @@ TEST_F(GaiacppCli, AWaitForSearchIsSaidOnStderrAndInTheStream) {
     const std::string site = "http://127.0.0.1:" + std::to_string(port);
     env["GAIA_WEB_SEARCH_URL"] = site + "/s";
     env["GAIA_WEB_FETCH_ALLOW_PRIVATE"] = "1";
+    env["GAIA_STEP_LOG"] = "";
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
     fs::create_directories(dir_ / "gaia-home");
@@ -263,7 +264,8 @@ TEST_F(GaiacppCli, AWaitForSearchIsSaidOnStderrAndInTheStream) {
         mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
         const gaia::ProcessResult r = gaia::ProcessRunner::run(
             bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
-                " --native-tools always --no-memory --no-skills --no-final-check --output-format " + how,
+                " --native-tools always --no-memory --no-skills --no-final-check --output-format " + how +
+                (how == "stream-json" ? " --trace" : ""),
             60000, (dir_ / "work").string(), env);
         EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
         EXPECT_EQ(r.stderr_output.find(said) != std::string::npos, how != "text --quiet") << r.stderr_output;
@@ -273,6 +275,8 @@ TEST_F(GaiacppCli, AWaitForSearchIsSaidOnStderrAndInTheStream) {
             const json parsed = json::parse(line, nullptr, false);
             if (!parsed.is_object() || parsed.value("kind", "") != "status") continue;
             ++statusLines;
+            EXPECT_EQ(parsed.value("schema", ""), "gaiacpp.step/1");
+            EXPECT_FALSE(parsed.contains("step"));
             EXPECT_EQ(parsed["phase"], "web_search");
             EXPECT_EQ(parsed["message"].get<std::string>().rfind(said, 0), 0u) << line;
         }
@@ -293,6 +297,21 @@ TEST_F(GaiacppCli, AWaitForSearchIsSaidOnStderrAndInTheStream) {
     EXPECT_EQ(r.stdout_output.find("gave up"), std::string::npos) << r.stdout_output;
     search.stop();
     serving.join();
+
+    // An automatic trace identifies the wait without copying the progress message.
+    bool traced = false;
+    for (const auto& file : fs::directory_iterator(dir_ / "gaia-home" / "traces")) {
+        std::ifstream log(file.path());
+        for (std::string line; std::getline(log, line);) {
+            const auto entry = json::parse(line);
+            if (entry.value("kind", "") != "status") continue;
+            traced = true;
+            EXPECT_EQ(entry.value("phase", ""), "web_search");
+            EXPECT_FALSE(entry.contains("message"));
+            EXPECT_FALSE(entry.contains("step"));
+        }
+    }
+    EXPECT_TRUE(traced);
 }
 
 // One reader takes both agents: select(.type == "result") finds the record, and only the record.

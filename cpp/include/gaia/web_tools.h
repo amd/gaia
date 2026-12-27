@@ -63,7 +63,7 @@ private:
 /// one of these share its time, so many in one answer don't each wait the whole of it.
 struct GAIA_API SearchPatience {
     static constexpr std::chrono::milliseconds kDefault{11 * 60 * 1000};  // tries after 1, 3, 6 and 10 minutes
-    /// With a person watching, who can ask again: one more try after a minute, then the answer.
+    /// A watched turn can wait out the first minute, but a longer cooldown may rule out another try.
     static constexpr std::chrono::milliseconds kWatched{90 * 1000};
 
     explicit SearchPatience(std::chrono::milliseconds limit = kDefault,

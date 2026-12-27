@@ -77,7 +77,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 |---|---|---|---|
 | `-p`, `--print [PROMPT]` | A prompt, or none to read stdin | `-p` | One headless run. Text piped in beside a prompt [goes to the model with it](/cpp/gaia-agent#piping-text-in). Put `--` before a prompt that looks like a flag |
 | `--prompt-file FILE` | A file | `-p` | Reads the prompt from a file. Implies `-p`; not with an inline prompt |
-| `--output-format FMT` | `text` (default), `json`, `stream-json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless-p); `stream-json` prints one step line per model call and tool call as each finishes, then that record as the last line |
+| `--output-format FMT` | `text` (default), `json`, `stream-json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless-p). `stream-json` prints numbered model and tool calls, any unnumbered `status` lines, then the result record |
 | `--verbose` | | `-p --output-format json` | Adds the conversation, including potentially sensitive tool inputs and outputs, to the result |
 | `--stats`, `--show-stats` | | Interactive, `-p` | Prints elapsed time and token counts per model call |
 | `--trace` | | Interactive, `-p` | Saves step timings to `GAIA_STEP_LOG` or a new file under `$GAIA_HOME/traces` |
@@ -369,7 +369,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_SKILL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA skill package service |
 | `GAIA_SKILL_SUGGEST` | gaiacpp | configured local embedder | `1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model |
 | `GAIA_SKILL_SUGGEST_TAU` | gaiacpp | `0.37` | Minimum similarity for a skill suggestion |
-| `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
+| `GAIA_STEP_LOG` | gaiacpp | - | Records model and tool calls as JSON Lines. With `stream-json`, also records status messages |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |

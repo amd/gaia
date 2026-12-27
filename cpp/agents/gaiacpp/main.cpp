@@ -334,8 +334,8 @@ void printUsage() {
         "                            structured_result, else the run fails\n"
         "  --no-session-persistence  Don't save this run's session (no session_id)\n"
         "  --verbose                 Include conversation in JSON or stream-json result\n"
-        "  --output-format FMT       text (default), json, or stream-json (one JSON\n"
-        "                            line per step, then the final record)\n"
+        "  --output-format FMT       text (default), json, or stream-json (step and\n"
+        "                            status lines, then the final record)\n"
         "  --quiet                   With -p: no step trace on stderr, only the answer/record\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
@@ -1850,7 +1850,7 @@ std::string newPrintSessionId() {
 }
 
 // Keep explicit GAIA_STEP_LOG records intact. An automatically named trace
-// includes timings and counts only: tool arguments and errors can contain user data.
+// omits message text, tool arguments and errors because they can contain user data.
 // Returns the writer, for lines that are not steps; empty when nothing is written.
 std::function<void(const gaia::json&)> writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui) {
     std::string path = startupEnv()[gaia::Setting::StepLog];
@@ -1901,7 +1901,7 @@ std::function<void(const gaia::json&)> writeStepLog(gaia::GaiaAgent& agent, cons
         if (automatic) {
             for (const auto* key : {"kind", "step", "name", "ok", "wall_s", "ttft_s", "input_tokens",
                                     "output_tokens", "cached_tokens", "llm_retries", "rate_limited",
-                                    "native_tool_calls", "reply_chars", "result_chars"}) {
+                                    "native_tool_calls", "reply_chars", "result_chars", "phase"}) {
                 if (step.contains(key)) line[key] = step[key];
             }
         } else {
