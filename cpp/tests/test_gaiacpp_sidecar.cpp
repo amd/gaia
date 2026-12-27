@@ -9467,6 +9467,35 @@ TEST_F(GaiacppBrowserCards, AStepNamesWhatItUsedAndNeverWhatWasTyped) {
     EXPECT_EQ(targets, (std::vector<std::string>{menu, "\"Password\""}));
 }
 
+TEST_F(GaiacppBrowserCards, TheCallAndResultUseTheRegisteredBrowserNameForTheStep) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Menu"),
+                                                pageElement("g1e2", "textbox", "Town")})});
+    mock().pushResponse(toolReply("browser_open", {{"url", FakePane::kPage}}));
+    mock().pushResponse(toolReply("click", {{"ref", "g1e1"}}));
+    mock().pushResponse(toolReply("call_tool", {{"name", "Browser_Type"},
+                                                {"arguments", {{"ref", "g1e2"}, {"text", "Albany"}}}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-alias", "use the controls", {{"session_id", "chat-alias"}}));
+    while (auto card = nextCard(t)) decideFor("run-alias", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+
+    std::vector<std::string> calls, results;
+    for (const json& e : t.events()) {
+        const std::string type = e.value("type", "");
+        if (type == "tool_call") {
+            calls.push_back(e.at("tool"));
+            if (calls.back() == "call_tool") {
+                EXPECT_EQ(e.at("args").at("name"), "browser_type") << e;
+                EXPECT_EQ(e.dump().find("Albany"), std::string::npos) << e;
+            }
+        }
+        if (type == "tool_result") results.push_back(e.at("tool"));
+    }
+    EXPECT_EQ(calls, (std::vector<std::string>{"browser_open", "browser_click", "call_tool"}));
+    EXPECT_EQ(results, calls);
+}
+
 TEST_F(GaiacppBrowserCards, AStepThroughCallToolIsNamedAndNeverShowsWhatWasTyped) {
     FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "MENU"),
                                                 pageElement("g1e2", "password", "Password")})});

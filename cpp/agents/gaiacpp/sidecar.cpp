@@ -289,6 +289,10 @@ json argsForStep(const std::string& tool, const json& args) {
     return name.rfind("browser_", 0) == 0 && !typesNothing.count(name) ? shownBrowserArgs(args) : args;
 }
 
+bool hasBrowserTarget(const std::string& tool) {
+    return tool == "browser_click" || tool == "browser_type" || tool == "browser_upload";
+}
+
 // Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
@@ -369,6 +373,12 @@ public:
                 if (wrapped && data.contains("name") && data["name"].is_string()) {
                     ranTool_ = registered(data["name"].get<std::string>());
                 }
+                // The app selects the target label by the registered action. Keep the
+                // same name on both events, even if the model said "click" or "Type".
+                if (hasBrowserTarget(ranTool_)) {
+                    tool_ = wrapped ? "call_tool" : ranTool_;
+                    tool = tool_;
+                }
             }
             ranTool = ranTool_;
         }
@@ -377,6 +387,7 @@ public:
         if (title == "Tool Args") {
             json args = data.is_object() ? data : json::object();
             if (wrapped) {
+                if (hasBrowserTarget(ranTool)) args["name"] = ranTool;
                 if (args.contains("arguments")) args["arguments"] = argsForStep(ranTool, args["arguments"]);
             } else {
                 args = argsForStep(ranTool, args);
@@ -388,7 +399,7 @@ public:
             json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
                           {"preview", toolResultPreview(ranTool, data)}};
             const std::string target = actionTarget_ ? actionTarget_() : "";
-            if (!target.empty() && (ranTool == "browser_click" || ranTool == "browser_type" || ranTool == "browser_upload")) {
+            if (!target.empty() && hasBrowserTarget(ranTool)) {
                 event["target"] = target;
             }
             emit(std::move(event));
