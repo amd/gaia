@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -131,7 +132,7 @@ def fetch_bytes(url: str, timeout: int = _HTTP_TIMEOUT) -> bytes:
     # Lets the hub tell this client from a GAIA 0.24.1-or-older one, which
     # sends no version and installs whatever latest_version says.
     headers = {CORE_VERSION_HEADER: _running_core_version()}
-    resp = requests.get(url, timeout=timeout, headers=headers)
+    resp = requests.get(url, timeout=timeout, headers=headers, proxies=proxies_for(url))
     resp.raise_for_status()
     return resp.content
 
@@ -206,6 +207,7 @@ def download_artifact(
                 headers=headers,
                 stream=True,
                 timeout=(ARTIFACT_CONNECT_TIMEOUT_SECONDS, read_timeout),
+                proxies=proxies_for(url),
             ) as resp:
                 if resp.status_code in (416, 429) or resp.status_code >= 500:
                     body.clear()

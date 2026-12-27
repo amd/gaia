@@ -2385,6 +2385,26 @@ TEST(GaiacppStdioEdits, AnEditInTheHomeFolderIsJudgedThere) {
     EXPECT_FALSE(acceptsEdit("file_write", args, {fs::canonical(sibling).u8string()}));
 }
 
+TEST(GaiacppStdioEdits, ASkillCallCountsOnlyByTheFilesGaiaFoundItWouldAdd) {
+    testsupport::ScopedHome home;
+    fs::create_directories(home.path() / "project");
+    const fs::path project = fs::canonical(home.path() / "project");
+    const std::string inside = (project / "deck.pptx").u8string();
+    const std::string outside = (project.parent_path() / "deck.pptx").u8string();
+    const auto accepts = [&](const json& shown, const json& arguments = json::object()) {
+        return acceptsEdit("run_skill_tool",
+                           {{"skill", "slide-decks"}, {"tool", "build_deck"}, {"arguments", arguments}, {"_shown", shown}},
+                           {project.u8string()});
+    };
+    EXPECT_TRUE(accepts({{"_new_files", {inside}}}));
+    EXPECT_FALSE(accepts({{"_new_files", {inside, outside}}}));
+    EXPECT_FALSE(accepts({{"_new_files", json::array()}}));
+    EXPECT_FALSE(accepts({{"output_path", inside}}));
+    EXPECT_FALSE(accepts(json::object(), {{"_new_files", {inside}}})) << "the model's own list never counts";
+    EXPECT_FALSE(accepts({{"_new_files", inside}}));
+    EXPECT_FALSE(acceptsEdit("bash_execute", {{"_shown", {{"_new_files", {inside}}}}}, {project.u8string()}));
+}
+
 TEST(GaiacppStdioEdits, CanonicalizeTheFolderOnceWhenAcceptingEdits) {
     testsupport::ScopedHome home;
     const auto project = home.path() / "project";
@@ -2438,6 +2458,36 @@ TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     setenv("PATH", path.c_str(), 1);
 #endif
     EXPECT_TRUE(editIsInside((root / "tools" / "new-tool").string(), roots)) << "off PATH again";
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(GaiacppStdioEdits, AProjectsMcpServerListStillAsks) {
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path root = fs::weakly_canonical(fs::temp_directory_path()) / ("gaiacpp-mcp-" + std::to_string(rng()));
+    fs::create_directories(root / "app" / "server");
+    std::ofstream(root / "app" / "mcp_servers.json") << "{}";
+    const std::vector<std::string> roots = {root.string()};
+    const auto accepts = [&](const std::string& tool, const fs::path& path) {
+        return acceptsEdit(tool, {{"path", path.string()}}, roots);
+    };
+
+    EXPECT_FALSE(accepts("file_write", root / "mcp_servers.json"));
+    EXPECT_FALSE(accepts("file_write", root / "MCP_Servers.JSON"));
+    EXPECT_FALSE(accepts("file_write", root / "mcp_servers.json. "));
+    EXPECT_FALSE(accepts("file_write", root / "app" / "server" / "mcp_servers.json")) << "a nested project folder";
+    EXPECT_FALSE(accepts("file_edit", root / "app" / "mcp_servers.json")) << "a file already there";
+#ifndef _WIN32
+    std::ofstream(root / "app" / "servers.txt") << "{}";
+    fs::create_symlink(root / "app" / "servers.txt", root / "app" / "server" / "mcp_servers.json");
+    EXPECT_FALSE(accepts("file_write", root / "app" / "server" / "mcp_servers.json")) << "a link to another name";
+#endif
+
+    for (const char* name : {"settings.json", "package.json", "my_mcp_servers.json", "mcp_servers.json.md"}) {
+        EXPECT_TRUE(accepts("file_write", root / name)) << name;
+    }
+    EXPECT_TRUE(accepts("file_edit", root / "app" / "settings.json"));
 
     std::error_code ec;
     fs::remove_all(root, ec);
@@ -5696,6 +5746,23 @@ TEST_F(GaiacppStdioBinary, EventsReachTheRealBinaryWhileIdleAndDuringATurn) {
     expectCanonical(all);
     EXPECT_EQ(countTerminals(all), 2u);
     EXPECT_EQ(countInbox(all, "waiting"), 1u);
+}
+
+TEST_F(GaiacppStdioBinary, AContentSearchTellsTheModelALineInOtherUpperAndLowerCase) {
+    std::ofstream(dir_ / "work" / "travel.txt") << "Passport number: 0000\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_search", {{"pattern", "*"}, {"path", (dir_ / "work").string()}, {"content_pattern", "passport"}}));
+    mock.pushResponse(answer("done"));
+    auto child = spawn(mock.baseUrl());
+    child->send(json{{"gaia_query", "which file mentions my passport?"}}.dump());
+    ASSERT_TRUE(child->out.waitUntil([](const std::vector<std::string>& lines) {
+        const auto events = parseEvents(lines);
+        return std::any_of(events.begin(), events.end(), [](const json& e) { return e.is_object() && isTerminal(e); });
+    })) << seen(*child);
+    ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+    const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
+    EXPECT_NE(told.find("Passport number: 0000"), std::string::npos) << told;
+    EXPECT_NE(told.find("other_case"), std::string::npos) << told;
 }
 
 // 2,000 mutated post_event lines: stdout stays JSON Lines, nothing hangs or

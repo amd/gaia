@@ -23,11 +23,18 @@ dependencies:
     src/gaia/apps/webui/**: >-
       A real model download on a fresh Strix Halo, hours of a scarce
       self-hosted machine, so pull requests run it only when they change this
-      workflow. Changes to the setup screens are checked per PR against a fake
+      workflow or its summary. Setup screens are checked per PR against a fake
       Lemonade by test_setup_journey.yml, and this lane runs them on real
       hardware on RC tags, Mondays and main pushes that touch setup.
     .github/actions/setup-venv/**: >-
       Same reason as src/gaia/apps/webui/**.
+    src/gaia/llm/lemonade_client.py: &setup_memory >-
+      The optional memory report reads the running server after the setup
+      test. test_unit.yml runs test_agent_ui_setup_hw_summary.py on changes
+      to these helpers, including the authenticated request, home and config
+      checks. The hardware lane exercises them on RC tags and Mondays.
+    src/gaia/home.py: *setup_memory
+    src/gaia/config.py: *setup_memory
 
   test_sd.yml:
     src/gaia/audio/lemonade_asr.py: >-

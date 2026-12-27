@@ -176,7 +176,9 @@ curl http://127.0.0.1:8141/health
 ```
 
 It waits for `GET /health`, checks the contract version, and tears the whole
-process tree down on Ctrl+C. See [`SPEC.md`](./SPEC.md) for the endpoints.
+process tree down on Ctrl+C. If the agent stops on its own, `serve` says why and
+exits `1`, so a supervisor can restart it. See [`SPEC.md`](./SPEC.md) for the
+endpoints.
 
 The native sidecar reports `apiVersion: "2.27"`. Only `GET /health`,
 `GET /version` and `GET /v1/gaia/version` are public. Other routes require

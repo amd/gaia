@@ -36,6 +36,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/secure_random.h"
+#include "gaia/utf8.h"
 #include "text_util.h"
 #include "user_folders.h"
 #include "utf8_encode.h"
@@ -666,24 +667,25 @@ namespace {
 thread_local std::function<void()>* t_folderRelease = nullptr;
 }  // namespace
 
-void saveDownload(const std::string& path, const std::string& bytes) {
+static void saveNewFile(const std::string& path, const std::string& bytes, const std::string& tool) {
+    const bool download = tool == "download_file";
     std::string leftover;
-    const auto error = recordedWrite(path, "download_file", bytes, [&]() -> std::string {
+    const auto error = recordedWrite(path, tool, bytes, [&]() -> std::string {
         const auto target = fs::u8path(path);
-        fs::create_directories(target.parent_path());
-        const auto temp = target.parent_path() / (".gaia-download-" + secureRandomHex(32));
+        if (target.has_parent_path()) fs::create_directories(target.parent_path());
+        const auto temp = target.parent_path() / ((download ? ".gaia-download-" : ".gaia-write-") + secureRandomHex(32));
 #ifdef _WIN32
         auto* out = _wfopen(temp.c_str(), L"wbx");
 #else
         auto* out = std::fopen(temp.c_str(), "wbx");
 #endif
-        if (!out) return "Cannot create a temporary download beside " + path;
+        if (!out) return (download ? "Cannot create a temporary download beside " : "Cannot create a temporary file beside ") + path;
         const auto n = std::fwrite(bytes.data(), 1, bytes.size(), out);
         const auto closed = std::fclose(out);
         std::error_code ec;
         if (n != bytes.size() || closed != 0) {
             fs::remove(temp, ec);
-            return "Cannot finish writing the download";
+            return download ? "Cannot finish writing the download" : "Cannot finish writing " + path;
         }
         // A destination created while the transfer was running wins, including a dangling symlink.
         fs::create_hard_link(temp, target, ec);
@@ -697,7 +699,14 @@ void saveDownload(const std::string& path, const std::string& bytes) {
         return {};
     });
     if (!error.empty()) throw std::runtime_error(error);
-    if (!leftover.empty()) throw std::runtime_error("Download written but cannot remove temporary file: " + leftover);
+    if (!leftover.empty()) {
+        throw std::runtime_error(std::string(download ? "Download" : "File") +
+                                 " written but cannot remove temporary file: " + leftover);
+    }
+}
+
+void saveDownload(const std::string& path, const std::string& bytes) {
+    saveNewFile(path, bytes, "download_file");
 }
 
 WorkingFolderHandoff::WorkingFolderHandoff(std::function<void()> release)
@@ -1788,7 +1797,12 @@ std::string protectedWriteReason(const std::string& path) {
            "themselves.";
 }
 
+bool listsMcpServers(const fs::path& path) {
+    return gaia::detail::lowerAscii(detail::windowsOpenedName(path.filename().u8string())) == "mcp_servers.json";
+}
+
 bool landsWhereCodeRuns(const fs::path& resolved) {
+    if (listsMcpServers(resolved)) return true;
     for (const auto& part : resolved) {
         if (gaia::detail::lowerAscii(part.u8string()) == ".git") return true;
     }
@@ -2003,6 +2017,10 @@ void notePythonImports(json& result, const std::string& path, const std::string&
 } // namespace
 
 ToolInfo FileIOTools::fileWrite() {
+    return fileWrite({});
+}
+
+ToolInfo FileIOTools::fileWrite(std::function<bool()> createOnly) {
     ToolInfo info;
     info.name = "file_write";
     info.description =
@@ -2018,7 +2036,9 @@ ToolInfo FileIOTools::fileWrite() {
         {"new_line", ToolParamType::BOOLEAN, /*required=*/false,
          "With append, to add a line: start it on a new line. Not for parts of one file"},
     };
-    info.callback = doFileWrite;
+    info.callback = [createOnly = std::move(createOnly)](const json& args) {
+        return doFileWrite(args, createOnly && createOnly());
+    };
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
     info.grantFamily = kFileChangeFamily;
     info.draftArgument = "content";
@@ -2056,7 +2076,7 @@ FileIOTools::AppendLanding FileIOTools::appendLanding(const std::string& path, c
     return landing;
 }
 
-json FileIOTools::doFileWrite(const json& args) {
+json FileIOTools::doFileWrite(const json& args, bool createOnly) {
     try {
         const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
@@ -2084,6 +2104,7 @@ json FileIOTools::doFileWrite(const json& args) {
         bool keepCrlf = false;
         std::error_code existsEc;
         if (fs::exists(fs::u8path(path), existsEc) && !existsEc) {
+            if (createOnly) return json{{"error", "Not written. The file already exists: " + path}};
             const auto divergence = tracker.checkFile(path);
             if (divergence.diverged) {
                 return staleRejection(path, "file_write", divergence);
@@ -2129,15 +2150,19 @@ json FileIOTools::doFileWrite(const json& args) {
         const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
         whole += lineBreak;
         whole += content;
-        const auto writeError = recordedWrite(path, "file_write", whole, [&] {
-            if (filePath.has_parent_path()) {
-                std::error_code ec;
-                fs::create_directories(filePath.parent_path(), ec);
-                if (ec) return "Failed to create parent directories: " + ec.message();
-            }
-            return replaceFileContents(path, whole);
-        });
-        if (!writeError.empty()) return json{{"error", writeError}};
+        if (createOnly) {
+            saveNewFile(path, whole, "file_write");
+        } else {
+            const auto writeError = recordedWrite(path, "file_write", whole, [&] {
+                if (filePath.has_parent_path()) {
+                    std::error_code ec;
+                    fs::create_directories(filePath.parent_path(), ec);
+                    if (ec) return "Failed to create parent directories: " + ec.message();
+                }
+                return replaceFileContents(path, whole);
+            });
+            if (!writeError.empty()) return json{{"error", writeError}};
+        }
 
         tracker.recordWrite(path, whole);
 
@@ -2367,8 +2392,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
         "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
         "containing '/' is matched against the path relative to the search "
         "root, otherwise against the file name. Files excluded by .gitignore, "
-        ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
-        "content_pattern (substring match within file contents) or use recent_days for the latest files.";
+        ".git/info/exclude, and the .git directory are skipped. Use recent_days for the latest files "
+        "or content_pattern for a literal substring. The search ignores case only if it finds no exact match.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
@@ -2490,6 +2515,10 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
 
         json matches = json::array();
         int total = 0;
+        // Lines that differ from content_pattern only in upper and lower case: the answer when none is exact.
+        json otherCase = json::array();
+        int otherCaseTotal = 0;
+        const std::string foldedPattern = utf8CaseFold(contentPattern);
         int ignoredSkipped = 0;
         int unreadableFolders = 0;
         int unreadableFiles = 0;
@@ -2559,12 +2588,13 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             while (std::getline(in, line)) {
                 ++lineNum;
                 if (lineNum % 4096 == 0 && ended()) break;
-                if (line.find(contentPattern) == std::string::npos) continue;
-                ++total;
-                if (static_cast<int>(matches.size()) < maxResults) {
-                    std::string context = line;
-                    if (context.size() > 200) context = context.substr(0, 200) + "...";
-                    matches.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
+                const bool exact = line.find(contentPattern) != std::string::npos;
+                if (!exact && (total > 0 || utf8CaseFold(line).find(foldedPattern) == std::string::npos)) continue;
+                json& found = exact ? matches : otherCase;
+                ++(exact ? total : otherCaseTotal);
+                if (static_cast<int>(found.size()) < maxResults) {
+                    const std::string context = line.size() > 200 ? utf8Clip(line, 200) + "..." : line;
+                    found.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
                 }
             }
             if (in.bad() || (in.fail() && !in.eof())) ++unreadableFiles;
@@ -2576,12 +2606,14 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                                  std::chrono::duration_cast<Seconds>(key.first.time_since_epoch());
                 matches.push_back({{"path", key.second}, {"size_bytes", bytes}, {"age_seconds", age.count()}});
             }
+            const bool looser = total == 0 && otherCaseTotal > 0;
             json result{
-                {"matches", matches},
+                {"matches", looser ? otherCase : matches},
                 {"searched", searched.generic_u8string()},
-                {"total", total},
+                {"total", looser ? otherCaseTotal : total},
                 {"ignored_skipped", ignoredSkipped},
             };
+            if (looser) result["other_case"] = "No exact match in the lines searched. These matches differ only in case.";
             if (statSkipped > 0) result["metadata_unavailable"] = statSkipped;
             if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
             if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;

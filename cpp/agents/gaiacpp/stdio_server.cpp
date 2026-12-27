@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <gaia/approval_text.h>
 #include <gaia/console.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
@@ -169,7 +170,8 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     const std::string landing = resolveWriteTarget(target);
     if (landing.empty()) return false;
     const fs::path resolved = fs::u8path(landing);
-    if (landsWhereCodeRuns(resolved)) return false;
+    // The name as given too: a server list may be a link to a file with another name.
+    if (landsWhereCodeRuns(resolved) || listsMcpServers(fs::u8path(target))) return false;
     const std::string key = pathKey(resolved);
     for (const auto& r : roots) {
         const fs::path root = fs::u8path(r);
@@ -188,6 +190,14 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 
 bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
     if (args.contains("from_document")) return false;
+    // A shipped skill's call that only adds files here; GAIA's own check of the call sets the list.
+    if (tool == "run_skill_tool") {
+        const json files = cardCall(tool, args).args.value("_new_files", json::array());
+        return files.is_array() && !files.empty() &&
+               std::all_of(files.begin(), files.end(), [&](const json& file) {
+                   return file.is_string() && editIsInside(file.get<std::string>(), roots);
+               });
+    }
     if (tool == kWriteFilesPrompt) {
         if (!args.is_object() || !args.contains("files") || !args["files"].is_array()) return false;
         const json& files = args["files"];

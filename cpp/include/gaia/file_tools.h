@@ -61,8 +61,12 @@ GAIA_API std::string programExtensions();
 GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::string& pathList,
                               const std::string& pathext);
 
-/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH,
-/// or on Windows a file that shadows a program on PATH. The one rule for "always" folder
+/// Whether `path` names a folder's own MCP server list, however Windows may spell the name: GAIA starts the
+/// programs it lists.
+GAIA_API bool listsMcpServers(const std::filesystem::path& path);
+
+/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH, an MCP
+/// server list, or on Windows a file that shadows a program on PATH. The one rule for "always" folder
 /// grants and for accept-edits.
 GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 
@@ -239,6 +243,8 @@ public:
     /// since it was read.
     /// On error: {"error": string}
     static ToolInfo fileWrite();
+    /// The host can require atomic creation even when another process writes during approval.
+    static ToolInfo fileWrite(std::function<bool()> createOnly);
 
     /// file_edit: Surgical string replacement in a file.
     /// Args: {"path": string, "old_string": string, "new_string": string}
@@ -259,7 +265,9 @@ public:
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
     ///           "searched": string, "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
     ///           "incomplete"?: true, "unreadable_folders"?: int, "unreadable_files"?: int,
-    ///           "metadata_unavailable"?: int, "note"?: string}
+    ///           "metadata_unavailable"?: int, "note"?: string, "other_case"?: string}
+    /// A content search returns only exact matches if it finds any. Otherwise, "other_case" marks
+    /// lines that match when case is ignored.
     /// ignored_skipped counts entries excluded by ignore rules. The walk also skips .git itself.
     /// Stop (a CommandCancelScope on the calling thread) or `timeLimit` ends the walk; the
     /// matches found so far come back with "incomplete" and a note saying which ended it.
@@ -311,7 +319,7 @@ public:
 private:
     // Implementation callbacks
     static json doFileRead(const json& args);
-    static json doFileWrite(const json& args);
+    static json doFileWrite(const json& args, bool createOnly);
     static json doFileEdit(const json& args);
     static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);
 };

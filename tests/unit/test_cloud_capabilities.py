@@ -444,6 +444,30 @@ def test_a_write_interrupted_mid_payload_leaves_the_old_file(isolated, monkeypat
     assert len(list(isolated.parent.iterdir())) == 1
 
 
+def test_gateway_save_holds_the_windows_destination_lock(isolated, monkeypatch):
+    from gaia.daemon import paths
+    from gaia.llm.gateway import GatewayState
+
+    monkeypatch.setattr(paths, "_is_windows", lambda: True)
+    lock = paths._publication_lock(isolated)
+    replace = paths.os.replace
+    published = []
+
+    def publish(src, dst):
+        assert lock.locked()
+        published.append(src)
+        replace(src, dst)
+
+    monkeypatch.setattr(paths.os, "replace", publish)
+    with patch.object(paths.os, "chmod", wraps=paths.os.chmod) as chmod:
+        GatewayState(active_model="amd.Flash").save()
+    assert not lock.locked()
+    assert len(published) == 1
+    # The gateway tightens its temporary file before the rename only.
+    chmod.assert_called_once_with(published[0], 0o600)
+    assert GatewayState.load().active_model == "amd.Flash"
+
+
 def test_concurrent_writers_never_leave_a_torn_file(isolated):
 
     from gaia.llm.gateway import GatewayState
@@ -454,8 +478,6 @@ def test_concurrent_writers_never_leave_a_torn_file(isolated):
         for _ in range(20):
             try:
                 GatewayState(enabled_models=[f"m{i}"] * 200).save()
-            except PermissionError:
-                pass  # Windows: two renames racing; neither tears the file
             except Exception as e:  # noqa: BLE001 - asserted below
                 errors.append(e)
 
@@ -465,7 +487,7 @@ def test_concurrent_writers_never_leave_a_torn_file(isolated):
     for t in threads:
         t.join()
     assert errors == []
-    json.loads(isolated.read_text(encoding="utf-8"))  # whole, parseable
+    assert GatewayState.load().enabled_models in [[f"m{i}"] * 200 for i in range(4)]
     assert [p.name for p in isolated.parent.iterdir()] == [isolated.name]
 
 

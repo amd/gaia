@@ -1,6 +1,6 @@
 ---
 title: "Embed GAIA in your app"
-description: "Put the GAIA agent inside your own application. Start with gaiacpp, the native agent: an 11 to 19 MB binary that typically uses under 30 MB of memory, behind an OpenAI-compatible server, MCP or a headless command"
+description: "Put the GAIA agent inside your own application. Start with gaiacpp, the native agent: an 18 to 28 MB binary that typically uses under 30 MB of memory, behind an OpenAI-compatible server, MCP or a headless command"
 icon: "puzzle-piece"
 ---
 
@@ -32,13 +32,13 @@ page's decisions and commands, so you can ask it to do the integration.
 
 | | `gaiacpp` | Previous Python agent (historical baseline) |
 |---|---|---|
-| Download | 4.8 to 7.1 MB compressed; 11 MB (Windows), 14 MB (macOS), 19 MB (Linux) unpacked | 156 to 169 MB |
+| Download | 7.6 to 10.5 MB compressed; 18 MB (Windows), 22 MB (macOS), 28 MB (Linux) unpacked | 156 to 169 MB |
 | Peak memory on real tasks | 17 MB at the median and 47 MB at most, over 388 multi-step coding tasks | About 190 MB after its first turn, 208 MB after 40 |
-| Start-up | Under 50 ms to start and list its 40 tools | About 5 seconds before it reads its arguments |
+| Start-up | Under 50 ms to start and list its 38 tools | About 5 seconds before it reads its arguments |
 | One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
 
 <Accordion title="How these were measured">
-  - **Download:** the GAIA v0.27.1 release files. The Python agent's sizes are
+  - **Download:** the GAIA v0.28.2 release files. The Python agent's sizes are
     the binaries the npm package downloads.
   - **gaiacpp memory:** the `peak_rss_mb` field of `gaiacpp -p --output-format json`,
     over 388 coding tasks on Linux, a median of 36 steps each and up to 297.
@@ -95,7 +95,7 @@ curl -fL https://github.com/amd/gaia/releases/latest/download/gaiacpp-darwin-x64
 </CodeGroup>
 
 In a product, pin a release instead of `latest`
-(`releases/download/v0.27.1/...`) and check the file against
+(`releases/download/v0.28.2/...`) and check the file against
 `gaiacpp-SHA256SUMS.txt` from that release.
 
 Every route needs a model server. After `gaia init` (see [Install](/guides/install)),
@@ -201,7 +201,7 @@ include(FetchContent)
 FetchContent_Declare(
     gaia
     GIT_REPOSITORY https://github.com/amd/gaia.git
-    GIT_TAG        v0.27.1   # a release tag, not main
+    GIT_TAG        v0.28.2   # a release tag, not main
     SOURCE_SUBDIR  cpp
 )
 FetchContent_MakeAvailable(gaia)

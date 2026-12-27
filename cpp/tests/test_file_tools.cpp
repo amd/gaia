@@ -862,6 +862,17 @@ TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
     EXPECT_FALSE(landsWhereCodeRuns(work / "sub" / "new.txt"));
 }
 
+TEST_F(FileToolsTest, AnAlwaysForAFolderLeavesOutItsMcpServerList) {
+    const fs::path work = fs::path(writeFile("work/notes.txt", "n")).parent_path();
+    for (const char* name : {"mcp_servers.json", "MCP_SERVERS.json"}) {
+        EXPECT_TRUE(landsWhereCodeRuns(work / name)) << name;
+        EXPECT_EQ(FileIOTools::changeScope((work / name).string()), "") << name;
+        EXPECT_FALSE(FileIOTools::sharesCard((work / name).string())) << name;
+    }
+    EXPECT_FALSE(landsWhereCodeRuns(work / "settings.json"));
+    EXPECT_NE(FileIOTools::changeScope((work / "settings.json").string()), "");
+}
+
 // The check that rule runs on Windows, testable anywhere: every PATHEXT extension counts.
 TEST_F(FileToolsTest, AScriptNamedAfterAProgramOnPathShadowsIt) {
     const fs::path bin = fs::path(writeFile("bin/gaiatool.exe", "")).parent_path();
@@ -1409,6 +1420,65 @@ TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
     const json whole = FileIOTools::fileSearch().callback(args);
     EXPECT_EQ(whole.value("total", 0), 50);
     EXPECT_FALSE(whole.contains("incomplete")) << "a finished search says nothing about limits";
+}
+
+// A person writes "passport" and the file says "Passport".
+TEST_F(FileToolsTest, FileSearch_AContentSearchFallsBackToOtherUpperAndLowerCase) {
+    writeFile("case/a.txt", "nothing\nPassport number\n");
+    writeFile("case/b.txt", "PASSPORT office\n");
+    writeFile("case/c.txt", u8"\u00C9cole et \u00DCbung\n\u041C\u043E\u0441\u043A\u0432\u0430, \u0391\u03B8\u03AE\u03BD\u03B1\nsize 3\u00D74\n");
+    writeFile("case/d.txt", "Total.*Due (net)\nTotal amount due net\n");
+    writeFile("case/e.txt", u8"\u039A\u039F\u03A3\u039C\u039F\u03A3\n");
+    const auto search = [&](const std::string& text, int most = 50) {
+        return FileIOTools::fileSearch().callback(
+            {{"pattern", "*"}, {"path", (tempDir_ / "case").string()}, {"content_pattern", text}, {"max_results", most}});
+    };
+    json found = search("passport", 1);
+    EXPECT_EQ(found["total"], 2) << found.dump();
+    EXPECT_EQ(found["matches"].size(), 1u) << found.dump();
+    EXPECT_TRUE(found.contains("other_case")) << found.dump();
+
+    for (const char* exact : {"Passport", "PASSPORT"}) {
+        found = search(exact);
+        EXPECT_EQ(found["total"], 1) << exact << ": the exact letters come first: " << found.dump();
+        EXPECT_FALSE(found.contains("other_case")) << found.dump();
+    }
+    for (const std::string text : {u8"\u00E9COLE", u8"\u00FCbung", u8"\u041C\u041E\u0421\u041A\u0412\u0410",
+                                   u8"\u03B1\u03B8\u03AE\u03BD\u03B1", u8"\u03BA\u03BF\u03C3\u03BC\u03BF\u03C2"}) {
+        found = search(text);
+        EXPECT_EQ(found["total"], 1) << text;
+        EXPECT_TRUE(found.contains("other_case")) << text;
+    }
+    // An accent, or a sign that only looks like a letter, is not a matter of case.
+    for (const std::string text : {std::string("ecole"), std::string(u8"3\u00F74"), std::string("passport office number")}) {
+        EXPECT_EQ(search(text)["total"], 0) << text;
+    }
+    // The text is searched as written, never as a regular expression.
+    EXPECT_EQ(search("total.*due (net)")["total"], 1);
+    for (const char* expression : {"p.ssport", "^passport", "(passport|office)", "total.*net", "["}) {
+        EXPECT_EQ(search(expression)["total"], 0) << expression;
+    }
+}
+
+TEST_F(FileToolsTest, FileSearch_CaseMatchesKeepTheOriginalTextAndClipAtACharacterBoundary) {
+    const std::string prefix = "Passport" + std::string(191, 'x');
+    const auto file = writeFile("travel.txt", prefix + u8"\u00C9cole\n");
+    for (const char* query : {"passport", "Passport"}) {
+        const auto found = FileIOTools::fileSearch().callback({{"pattern", file}, {"content_pattern", query}});
+        ASSERT_EQ(found.at("matches").size(), 1u);
+        EXPECT_EQ(found.at("matches").at(0).at("context"), prefix + "...");
+        EXPECT_NO_THROW(found.dump());
+    }
+}
+
+TEST_F(FileToolsTest, FileSearch_AnExactMatchAfterTheLimitReplacesOtherCaseMatches) {
+    const auto file = writeFile("travel.txt", "Passport\nPASSPORT\npassport\npassport again\n");
+    const auto found = FileIOTools::fileSearch().callback(
+        {{"pattern", file}, {"content_pattern", "passport"}, {"max_results", 1}});
+    EXPECT_EQ(found.at("total"), 2);
+    ASSERT_EQ(found.at("matches").size(), 1u);
+    EXPECT_EQ(found.at("matches").at(0).at("line"), 3);
+    EXPECT_FALSE(found.contains("other_case"));
 }
 
 // A `**` search for text in every file of a large tree, as a model searches a cloned repository,

@@ -349,11 +349,10 @@ func init() {
 		panic(err) // only fails on a flag name that was never registered
 	}
 	rootCmd.PersistentFlags().BoolVar(&fullAccessFlag, "full-access", false,
-		"subprocess agents only: run every tool without asking for confirmation, "+
-			"with the shell guardrails off — the agent acts fully autonomously "+
-			"and can execute arbitrary code. Off by default; the TUI shows a "+
-			"persistent warning "+
-			"while it is on, and /full-access off turns it off mid-session")
+		"subprocess agents only: allow commands and file deletions without the usual prompts. "+
+			"The local GAIA agent still asks about outside folders, commands it cannot check "+
+			"and actions that require a person. Off by default. A warning stays on screen. "+
+			"Use /full-access off to turn it off mid-session")
 	// Retired name: registered only so passing it fails naming the new one.
 	rootCmd.PersistentFlags().BoolVar(&retiredBypassFlag, "bypass-permissions", false, "")
 	if err := rootCmd.PersistentFlags().MarkHidden("bypass-permissions"); err != nil {

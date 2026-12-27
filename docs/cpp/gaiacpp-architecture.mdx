@@ -4,7 +4,7 @@ description: "The architecture of gaiacpp and the gaia_core library: the parts, 
 icon: "diagram-project"
 ---
 
-`gaiacpp` is a thin product layer on the `gaia_core` C++ library. The library runs the agent loop, talks to the model, holds the tools and approvals, and keeps the conversation inside the model's window; `gaiacpp` adds the system prompt, about 40 tools, folder confinement and checks on the model's answers. Everything here applies to an agent you build on the library too, except where it says gaiacpp.
+`gaiacpp` is a thin product layer on the `gaia_core` C++ library. The library runs the agent loop, talks to the model, holds the tools and approvals, and keeps the conversation inside the model's window; `gaiacpp` adds the system prompt, its [built-in tools](/cpp/gaiacpp-reference#built-in-tools), folder confinement and checks on the model's answers. Everything here applies to an agent you build on the library too, except where it says gaiacpp.
 
 ## The parts
 
@@ -49,9 +49,13 @@ A **turn** is one request and everything done to answer it; a **step** is one mo
 1. **Start.** `processQuery()` refuses empty input and a second turn on the same agent, clears the last Stop, takes a snapshot of the settings, resets the run budget, and decides once whether tools go to the model natively or as text.
 2. **Each step.** Check whether to stop. Add any follow-up the user typed and any event a host posted. Rebuild the system prompt. Add a notice when steps run low. Call the model, retrying a failure that may pass.
 3. **The reply** is tool calls or text. All of a reply's tool calls (at most 24) are decoded before any runs.
-4. **Loop guard.** The agent refuses the fourth identical call in a row or the fourth repetition of a cycle of two or three calls (or a whole batch of up to 16). A second trip ends the turn with `stop_reason: "loop"`. For reads such as `file_read`, a search or a read-only shell command, the agent refuses the second identical call and stops on the third if no intervening call could have changed the result. A `file_read` or `read_tool_output` result cleared from context can be read once more. Another attempt after a second eviction ends the turn.
+4. **Loop guard.** The agent refuses the fourth identical call in a row or the fourth repetition of a cycle of two or three calls (or a whole batch of up to 16). A second trip ends the turn with `stop_reason: "loop"`. For an unchanged read such as `file_read`, a search or a read-only shell command, the agent refuses the second identical call and stops on the third. A cleared file, output page or repeatable shell read can be retrieved once more. Another attempt after a second eviction ends the turn.
 5. **Each tool call** goes through the [registry's checks](#tools-and-approvals), runs, and has secrets masked from its result before the model, the console or a log sees it.
-6. **The end.** Plain text is the answer. At the step limit, one call with tools switched off asks the model to sum up. The conversation is fitted to the window and the result returned with its [status and `stop_reason`](/spec/gaiacpp-wire-protocol#how-a-turn-ends).
+6. **The end.** Plain text is the answer. After empty replies or a loop, GAIA can spend one remaining step on a batch of native `file_write` calls before asking for the answer. It limits the schema and checks every call against the requested missing text files, then uses the usual approvals and undo recording. At the step limit, one call with tools switched off asks the model to sum up. The conversation is fitted to the window and the result returned with its [status and `stop_reason`](/spec/gaiacpp-wire-protocol#how-a-turn-ends).
+
+Within a turn, `VisibleFileReads` compares complete results by resolved file, modification time, size, line number and text. It omits unchanged lines still in the prompt only when the marker shortens the result. If eviction clears the first copy, the earliest remaining result shows those lines in the next request, including an overflow retry. The check covers `file_read`, `cat`, `head -n`, `tail -n +N`, `sed -n A,Bp`, bounded `awk` reads and `grep -n "" FILE | sed -n A,Bp`. It runs after approval and execution. Paging and saved history retain the original result.
+
+On long code changes, a short plan stays in ordinary message text when old reasoning is dropped. A single reminder after ten read-only steps prompts the model to start editing within the user's instructions. Neither note is saved for the next turn.
 
 **What can go wrong, and what happens:**
 
@@ -70,7 +74,7 @@ There is one question, asked everywhere: should this turn stop? It is yes when a
 
 - **Stop from the user:** `requestCancel()`, called on Ctrl+C, a `cancel` control, the Agent UI's Stop and a server client that disconnects.
 - **A host's own check:** `setCancelCheck(fn)` sets one; `addCancelCheck(fn, owner)` adds more. A check tied to an `owner` (a `std::weak_ptr`) never runs once the owner is destroyed, and adding again for the same owner replaces it. Unlike `requestCancel()`, a check isn't reset when a turn starts.
-- **The run budget:** `maxTurnTokens` (input plus output tokens over the turn's model calls, helpers' included, checked before each call) and `maxTurnSeconds` (from the turn's start; it also ends a model call or command in flight). The reply that crosses the token budget still has its tool calls run. Each turn starts with the whole budget.
+- **The run budget:** `maxTurnTokens` (input plus output tokens over the turn's model calls, helpers' included, checked before each call) and `maxTurnSeconds` (from the turn's start; it also ends a model call or command in flight). An ordinary reply that reaches the token limit still runs its tool calls. The optional closing file batch is checked again after the proposal arrives and cannot run if the budget is spent. Each turn starts with the whole budget.
 
 The model client, the shell, MCP calls, helpers, the embedding client, `wait_for_condition` and a wait at an approval card all ask that same question, so Stop reaches a model load, a streamed reply, a running command, an MCP call and an unanswered card alike; a card ended this way refuses its call, never approves it. `stopReason()` says which one fired, from any thread: `cancelled`, `token_limit_reached`, `time_limit_reached`, or empty. A budget stop ends the turn `incomplete` with that `stop_reason`; a user's Stop ends it `cancelled`. An MCP call or shell command a limit cut short carries `stop_reason` and `stopped_by` ("The turn reached its time limit; the user did not stop it.") in its result, so the model doesn't take it for the user's Stop.
 
