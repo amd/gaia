@@ -2520,6 +2520,15 @@ TEST(ModelLoadTest, HealthReportsThisClientsModelNotTheFirstOneListed) {
     // A client asking for a model the server lacks sees the server's chat model.
     LemonadeClient other(LemonadeClientConfig{mock.baseUrl(), "not-loaded", 65536, false});
     EXPECT_EQ(other.healthCheck().modelId, kToolCallingModel);
+
+    // The server can publish a display name and a separate id for the same chat model.
+    json catalog = json::parse(busyServerHealth("local", 8192));
+    catalog["all_models_loaded"].back()["id"] = kToolCallingModel;
+    mock.setHealth(catalog.dump());
+    const auto matched = client.healthCheck();
+    EXPECT_EQ(matched.modelId, kToolCallingModel);
+    EXPECT_EQ(matched.contextSize, 8192);
+    EXPECT_EQ(other.healthCheck().modelId, "local");
 }
 
 TEST(ModelLoadTest, AServerWithNothingLoadedIsRunning) {

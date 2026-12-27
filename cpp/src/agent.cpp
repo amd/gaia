@@ -5157,7 +5157,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (cfg.maxTokensFromWindow || cfg.usersServer) {
         // Another client may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
-        const bool loaded = h.running && h.modelId == cfg.modelId;
+        const bool loaded = h.running && modelIdsMatch(h.modelId, cfg.modelId);
         if (cfg.usersServer) {
             // A model that stays loaded sets the budget, larger or smaller; one about to be reloaded gets contextSize.
             const bool stays = loaded && !lemonade_.wouldReload(h.contextSize, cfg.contextSize);
@@ -5366,7 +5366,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (mayGrow && (cfg.maxTokens > evictWindow / 2 || historyTokens > budget * kFoldFraction ||
                     initialTokens(history, promptOverheadBytes) > requestRoom(evictWindow, cfg.replyTokenLimit()))) {
         const auto health = lemonade_.healthCheck();
-        if (health.running && health.modelId == cfg.modelId && health.contextSize > evictWindow) {
+        if (health.running && modelIdsMatch(health.modelId, cfg.modelId) && health.contextSize > evictWindow) {
             cfg.loadedContextSize = cappedLoadedWindow(cfg, health.contextSize, console_.get());
             evictWindow = cfg.servedWindow();
             budget = historyBudget(cfg, evictWindow, promptOverheadBytes);
@@ -5494,7 +5494,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!hostedAtStart) {
             // Another program may have loaded the model with a larger window than the configured one.
             const LemonadeHealth h = lemonade_.healthCheck();
-            const int loaded = h.running && h.modelId == cfg.modelId ? cappedLoadedWindow(cfg, h.contextSize) : 0;
+            const int loaded = h.running && modelIdsMatch(h.modelId, cfg.modelId) ? cappedLoadedWindow(cfg, h.contextSize) : 0;
             if (loaded > window) {
                 window = loaded;
                 room = requestRoom(window, cfg.replyTokenLimit());
@@ -7559,7 +7559,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!foldsHistory && window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
             // Another program may have loaded the model with a larger window than the configured one.
             const LemonadeHealth h = lemonade_.healthCheck();
-            if (h.running && h.modelId == cfg.modelId) window = (std::max)(window, cappedLoadedWindow(cfg, h.contextSize));
+            if (h.running && modelIdsMatch(h.modelId, cfg.modelId)) {
+                window = (std::max)(window, cappedLoadedWindow(cfg, h.contextSize));
+            }
             const long room = historyRoom(window, cfg.maxTokens);
             if (retain && tokens > room) {
                 const size_t keep = static_cast<size_t>(static_cast<double>(bytes) * room / tokens);

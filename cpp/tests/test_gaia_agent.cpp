@@ -4522,27 +4522,46 @@ TEST(GaiaAgentTest, ASmallWindowKeepsTheToolsTheCallerOrTheRequestNamed) {
 
 // The window of a model on the user's own server is known only once a turn has asked for it.
 TEST(GaiaAgentTest, AWindowLearnedAtTheFirstTurnShortensThatTurnsTools) {
-    Workdir w;
-    Workdir home;
-    testsupport::EnvGuard gaiaHome("GAIA_HOME");
-    testsupport::setEnv("GAIA_HOME", home.path.u8string());
-    bench::MockLlmServer mock;
-    AgentConfig cfg = cfgFor(mock);
-    cfg.featureTier = "full";
-    cfg.usersServer = true;
-    cfg.contextSize = 65536;
-    mock.setHealth(json{{"status", "ok"},
-                        {"all_models_loaded", json::array({{{"model_name", cfg.modelId}, {"recipe_options", {{"ctx_size", 8192}}}}})}}
-                       .dump());
-    mock.pushResponse(answer("Hi."));
-    CwdGuard cwd(w.path);
-    GaiaAgent::Options o = appOptions(w);
-    o.skills = false;
-    GaiaAgent agent(cfg, o);
-    agent.processQuery("Hello");
-    EXPECT_EQ(toolsSent(mock, 0).count("remember"), 0u);
-    const json body = json::parse(mock.receivedBodies().at(0));
-    EXPECT_EQ(body["messages"][0]["content"].get<std::string>().find("## How you sound"), std::string::npos);
+    const auto check = [](const std::string& requested, json entry, bool loaded = true) {
+        SCOPED_TRACE(requested + " on " + entry.dump());
+        Workdir w;
+        Workdir home;
+        testsupport::EnvGuard gaiaHome("GAIA_HOME");
+        testsupport::setEnv("GAIA_HOME", home.path.u8string());
+        bench::MockLlmServer mock;
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = requested;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.featureTier = "full";
+        cfg.usersServer = true;
+        cfg.maxTokensFromWindow = true;
+        cfg.contextSize = 65536;
+        entry["recipe_options"] = {{"ctx_size", 8192}};
+        mock.setHealth(json{{"status", "ok"}, {"all_models_loaded", json::array({entry})}}.dump());
+        mock.pushResponse(answer("Hi."));
+        CwdGuard cwd(w.path);
+        GaiaAgent::Options o = appOptions(w);
+        o.skills = false;
+        GaiaAgent agent(cfg, o);
+        agent.processQuery("Hello");
+        EXPECT_EQ(mock.loadRequestCount(), loaded ? 0 : 1);
+        const auto sent = mock.receivedBodies();
+        ASSERT_EQ(sent.size(), 1u);
+        const json body = json::parse(sent.front());
+        EXPECT_EQ(body["model"], requested);
+        EXPECT_EQ(body["max_tokens"], localMaxOutputTokens(loaded ? 8192 : cfg.contextSize));
+        if (loaded) {
+            EXPECT_EQ(toolsSent(mock, 0).count("remember"), 0u);
+            EXPECT_EQ(body["messages"][0]["content"].get<std::string>().find("## How you sound"), std::string::npos);
+        }
+    };
+    check("Gemma-4-E4B-it-GGUF", {{"model_name", "Gemma-4-E4B-it-GGUF"}});
+    check("finetune", {{"model_name", "user.finetune"}});
+    check("user.finetune", {{"model_name", "finetune"}});
+    check("finetune", {{"model_name", "FiNeTuNe"}});
+    check("finetune", {{"id", "user.finetune"}});
+    check("finetune", {{"model_name", "local"}, {"id", "finetune"}});
+    check("finetune", {{"model_name", "different"}}, false);  // another model cannot set this turn's window
 }
 
 TEST(GaiaAgentTest, WithNoToolsArrayTheResponseFormatStillComesBeforeWhatDiffersBetweenFolders) {
