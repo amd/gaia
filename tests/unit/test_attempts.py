@@ -43,8 +43,10 @@ def _write(path, text):
 
 
 @pytest.fixture
-def folder(tmp_path):
+def folder(tmp_path, monkeypatch):
     """A plain project folder (no git) with a rebuilt dir that must not be copied."""
+    # A worktree-local temp directory otherwise makes each attempt copy GAIA.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     root = tmp_path / "proj"
     _write(root / "pkg" / "a.py", "x = 1\n")
     _write(root / "README.md", "hello\n")
@@ -336,6 +338,7 @@ def test_ignored_files_count_toward_the_size_limit(repo, scratch, monkeypatch):
 
 
 def test_copy_skips_rebuilt_dirs_and_reports_nothing_untouched(folder, scratch):
+    assert attempts._git_top(folder) is None
     ws = attempts.prepare(folder, scratch / "w")
     assert (ws.cwd / "pkg" / "a.py").read_text(encoding="utf-8") == "x = 1\n"
     assert not (ws.cwd / "node_modules").exists()
