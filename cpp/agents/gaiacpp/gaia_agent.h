@@ -806,6 +806,11 @@ private:
     std::vector<std::string> namedTaskFiles() const;
     Options options_;
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
+    struct PartialSummary {
+        std::string label;
+        std::vector<std::string> pages;
+    };
+    std::map<std::string, PartialSummary> turnPartialSummaries_;  // latest coverage by indexed path
     mutable std::mutex turnListingMu_;
     struct ShellCheck {
         std::vector<std::string> files;
