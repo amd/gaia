@@ -216,6 +216,33 @@ def test_atomic_write_json_fails_at_once_when_the_error_is_not_transient(
     assert not list(tmp_path.glob(".somefile.json.*.tmp"))
 
 
+def test_atomic_write_json_concurrent_threads_do_not_collide(daemon_home, tmp_path):
+    from gaia.daemon import paths
+
+    target = tmp_path / "state.json"
+    errors = []
+
+    def writer(tid):
+        for i in range(40):
+            try:
+                paths.atomic_write_json(target, {"tid": tid, "i": i})
+            except Exception as exc:  # noqa: BLE001 — asserted empty below
+                errors.append((tid, i, type(exc).__name__, str(exc)))
+
+    threads = [threading.Thread(target=writer, args=(t,)) for t in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert target.exists()
+    with open(target, encoding="utf-8") as f:
+        data = json.load(f)
+    assert set(data) == {"tid", "i"}
+    assert not list(tmp_path.glob(".state.json.*.tmp"))
+
+
 def test_new_registry_error_classes_are_sidecar_errors():
     from gaia.daemon.sidecars.errors import (
         CapacityError,
