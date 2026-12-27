@@ -277,7 +277,7 @@ const std::vector<std::pair<std::string, std::string>> features = {
     {"transcribe_media", "transcribe recordings"}, {"refine_transcript", "refine transcripts"},
     {"dictate_document", "turn documents into speech"}, {"text_to_speech", "save speech to a file"},
     {"generate_music", "make music"}, {"generate_sound_effect", "make sound effects"},
-    {"browser_open", "open pages in the browser pane"}, {"list_inbox", "list inbox messages"},
+    {"browser_open", "open pages in GAIA's own browser"}, {"list_inbox", "list inbox messages"},
     {"search_email", "search email"}, {"read_email", "read email"},
     {"search_skill_hub", "search the skill library"}, {"install_skill", "install skills"},
 };
@@ -326,7 +326,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
                  "model list.";
     }
     if (block.empty()) return "";
-    return "\n\n## Only if asked for one of these\n" + block + " If asked, say so in a sentence and stop: don't work around it with the shell, "
+    return "\n\n## Only if asked for one of these\n" + block + " Never bring these up yourself. If asked, say so in a sentence and stop: don't work around it with the shell, "
                    "scripts or connector setup, and never make up a result.";
 }
 
