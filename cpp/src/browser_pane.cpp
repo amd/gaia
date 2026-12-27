@@ -337,8 +337,7 @@ std::string unreadFramesNote(const json& frames) {
         note += "\nNot read: this page embeds content from ";
         for (size_t i = 0; i < std::min(sites.size(), kMaxSites); ++i) note += (i ? ", " : "") + sites[i];
         if (sites.size() > kMaxSites) note += " and " + std::to_string(sites.size() - kMaxSites) + " more";
-        note += ", which the user hasn't approved. If the task needs it, call browser_snapshot with frame_site set to "
-                "that address, which asks the user first.";
+        note += ", which the user hasn't approved." + std::string(BrowserPaneSession::kFrameSiteHint);
     }
     if (siteless) note += "\nNot read: an embedded page with no site of its own, which GAIA can't read.";
     if (failed) note += "\nNot read: an embedded page that didn't answer.";
@@ -588,6 +587,13 @@ uint32_t nextUtf8Codepoint(const std::string& s, size_t& pos) {
     }
     ++pos;
     return 0xFFFD;
+}
+
+/// The first `left` characters of `text`, taken off `left`.
+std::string clipCharacters(const std::string& text, size_t& left) {
+    size_t pos = 0;
+    for (; pos < text.size() && left > 0; --left) nextUtf8Codepoint(text, pos);
+    return text.substr(0, pos);
 }
 
 bool isDroppedInvisibleOrCombining(uint32_t cp) {
@@ -1151,16 +1157,23 @@ json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
     return takeSnapshot(cursorLabel.empty() ? "Observing page..." : cursorLabel);
 }
 
-json BrowserPaneSession::snapshotWithFrame(const std::string& rawSite) {
-    const std::string site = browserOriginOf(normalizeBrowserUrl(rawSite));
-    checkInternetPolicy(site);
-    const json page = postBridge("origin", {{"sessionId", requireSessionId()}, {"tabId", nullptr}});
-    const json sites = page.value("frameOrigins", json::array());
-    if (site.empty() || std::find(sites.begin(), sites.end(), json(site)) == sites.end()) {
-        throw std::invalid_argument("The page embeds nothing from " + rawSite +
-                                    ". Call browser_snapshot without frame_site to read the page.");
+std::string BrowserPaneSession::frameRefusal(const std::string& rawSite) const {
+    try {
+        const std::string site = browserOriginOf(normalizeBrowserUrl(rawSite));
+        checkInternetPolicy(site);
+        const json page = postBridge("origin", {{"sessionId", requireSessionId()}, {"tabId", nullptr}});
+        const json sites = page.value("frameOrigins", json::array());
+        if (!site.empty() && std::find(sites.begin(), sites.end(), json(site)) != sites.end()) return "";
+        return "The page embeds nothing from " + rawSite + ". Call browser_snapshot without frame_site to read the page.";
+    } catch (const std::exception& e) {
+        return e.what();
     }
-    allowOrigin(site);
+}
+
+json BrowserPaneSession::snapshotWithFrame(const std::string& rawSite) {
+    // Again after the card: the page can change while it is open.
+    if (const std::string why = frameRefusal(rawSite); !why.empty()) throw std::invalid_argument(why);
+    allowOrigin(browserOriginOf(normalizeBrowserUrl(rawSite)));
     return snapshot();
 }
 
@@ -1244,8 +1257,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         if (const std::string text = val.value("text", ""); !text.empty() && frameChars == 0) {
             merged["frames_left_out"] = true;
         } else if (!text.empty()) {
-            const std::string shown = utf8Clip(text, frameChars);
-            frameChars -= std::min(frameChars, shown.size());
+            const std::string shown = clipCharacters(text, frameChars);
             frameTexts.push_back({{"site", frameOrigin}, {"text", shown},
                                   {"truncated", shown.size() < text.size() || val.value("text_truncated", false)}});
         }
@@ -1697,18 +1709,26 @@ json BrowserPaneSession::find(const std::string& text) {
     const json& val = res["frames"][0]["value"];
     constexpr size_t kMaxMatches = 10;
     std::ostringstream body;
-    size_t shown = 0;
+    std::vector<std::string> found;
+    size_t inPage = 0;
     for (size_t i = 0; i < res["frames"].size(); ++i) {
         const json& frame = res["frames"][i];
         if (!frame.value("ok", false) || !frame.contains("value") || !frame["value"].is_object()) continue;
         const std::string site = frameSiteOf(frame);
         for (const auto& m : frame["value"].value("matches", json::array())) {
-            if (++shown > kMaxMatches) break;
-            body << "- " << (i == 0 ? "" : "(embedded page" + (site.empty() ? "" : " from " + site) + ") ")
-                 << m.get<std::string>() << "\n";
+            found.push_back((i == 0 ? "- " : "- (embedded page" + (site.empty() ? "" : " from " + site) + ") ") +
+                            m.get<std::string>() + "\n");
         }
+        if (i == 0) inPage = found.size();
     }
-    if (shown == 0) body << "No matches found for \"" << text << "\".";
+    // Half the places are kept for embedded pages, so a long page can't hide what one of them says.
+    const size_t kept = kMaxMatches - std::min(found.size() - inPage, kMaxMatches / 2);
+    if (inPage > kept) found.erase(found.begin() + kept, found.begin() + inPage);
+    const bool leftOut = inPage > kept || found.size() > kMaxMatches;
+    if (found.size() > kMaxMatches) found.resize(kMaxMatches);
+    for (const std::string& line : found) body << line;
+    if (leftOut) body << "(more matches left out; search for a longer phrase)\n";
+    if (found.empty()) body << "No matches found for \"" << text << "\".";
     return {
         {"status", "ok"},
         {"url", val.value("url", "")},

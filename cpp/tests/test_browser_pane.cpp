@@ -3947,6 +3947,31 @@ TEST(BrowserPaneFrameTest, TextOfAnEmbeddedPageIsReadAndFound) {
     EXPECT_NE(found.find("Booking confirmed"), std::string::npos) << found;
 }
 
+TEST(BrowserPaneFrameTest, AFullPageOfMatchesDoesNotHideAnEmbeddedOne) {
+    RefusalRig rig;
+    gaia::json many = gaia::json::array();
+    for (int i = 0; i < 10; ++i) many.push_back("Air travel " + std::to_string(i));
+    const gaia::json frames = gaia::json::array(
+        {{{"frameId", nullptr}, {"url", "https://example.com/"}, {"ok", true}, {"value", {{"matches", many}}}},
+         {{"frameId", "1:2"}, {"url", "https://example.com/air"}, {"ok", true},
+          {"value", {{"matches", gaia::json::array({"Air quality: good"})}}}}});
+    rig.readReply = {{"frames", frames}};
+    const std::string found = rig.run("browser_find", {{"text", "air"}}).value("result", "");
+    EXPECT_NE(found.find("Air quality: good"), std::string::npos) << found;
+    EXPECT_NE(found.find("more matches left out"), std::string::npos) << found;
+}
+
+TEST(BrowserPaneFrameTest, TheLimitCountsCharactersNotBytes) {
+    RefusalRig rig;
+    std::string text;
+    for (int i = 0; i < 3000; ++i) text += "\xE6\xB0\x97";
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://example.com/ja"}, {"ok", true},
+                            {"value", {{"elements", gaia::json::array()}, {"text", text}}}});
+    const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
+    EXPECT_NE(page.find(text), std::string::npos);
+    EXPECT_EQ(page.find("(text truncated)"), std::string::npos);
+}
+
 TEST(BrowserPaneFrameTest, LongFramesShareOneLimit) {
     RefusalRig rig;
     for (int i = 0; i < 6; ++i) {
@@ -3976,6 +4001,7 @@ TEST(BrowserPaneFrameTest, AnUnapprovedEmbeddedSiteIsNamedAndReadOnlyOnceTheUser
     // Nothing to read there, so agreeing opens nothing.
     const auto absent = rig.run("browser_snapshot", {{"frame_site", "https://other.example"}});
     EXPECT_EQ(absent.value("status", ""), "error") << absent.dump();
+    EXPECT_EQ(rig.cards, before + 1) << "asked about a site the page doesn't embed";
     EXPECT_EQ(rig.lastRead["allowedOrigins"].dump().find("other.example"), std::string::npos);
 }
 
