@@ -1367,20 +1367,16 @@ async def _generate_session_title(
     return named
 
 
-async def _has_side_slot(base_url: str, model_id: str) -> bool:
-    """True when local *model_id* is loaded with a slot beside the conversation's."""
+async def _has_side_slot(base_url: str, model_id: str) -> Optional[bool]:
+    """Whether the model has a spare slot, or None if its health check failed."""
     from gaia.llm.lemonade_client import SIDE_SLOT, LemonadeClient, LemonadeClientError
 
     try:
         client = LemonadeClient(base_url=base_url, verbose=False)
         slots = await asyncio.to_thread(client.slot_count, model_id)
     except (LemonadeClientError, OSError) as exc:
-        logger.info(
-            "Auto-title: could not read %s's slots (%s); waiting for it once",
-            model_id,
-            exc,
-        )
-        return False
+        logger.info("Auto-title: could not read %s's slots (%s)", model_id, exc)
+        return None
     return slots > SIDE_SLOT
 
 
@@ -1604,9 +1600,10 @@ async def _maybe_update_session_title(
         with _AUTO_TITLE_LOCK:
             _AUTO_TITLE_RUNNING.discard(session_id)
     if new_title is None:
-        # With no slot of its own, every try stands between two of the chat's messages.
-        once = not _ui_cloud_provider(title_model) and not await _has_side_slot(
-            base_url, title_model
+        # A failed health check limits the wait this turn, but leaves later retries.
+        once = (
+            not _ui_cloud_provider(title_model)
+            and await _has_side_slot(base_url, title_model) is False
         )
         with _AUTO_TITLE_LOCK:
             _AUTO_TITLE_FAILURES[session_id] = (
