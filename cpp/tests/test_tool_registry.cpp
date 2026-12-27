@@ -776,6 +776,58 @@ TEST_F(CallGateTest, UnattendedAnswerDoesNotRun) {
     EXPECT_FALSE(ran);
 }
 
+TEST_F(ToolRegistryTest, AnMcpGrantIsChatOnlyAndNeverReloadedFromDisk) {
+    const std::string path =
+        std::filesystem::temp_directory_path().string() + "/gaia_test_mcp_chat_only";
+    auto store = std::make_shared<AllowedToolsStore>(path);
+    store->clearAll();
+    registry.setAllowedToolsStore(store);
+    int asked = 0;
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    const auto registerMcp = [](ToolRegistry& r) {
+        ToolInfo info;
+        info.name = "mcp_tide_tide_height";
+        info.description = "Connector tool";
+        info.policy = ToolPolicy::CONFIRM;
+        info.allowAlways = true;
+        info.mcpServer = "tide";
+        info.mcpToolName = "tide_height";
+        info.callback = [](const json&) -> json { return json{{"ran", true}}; };
+        r.registerTool(std::move(info));
+    };
+    registerMcp(registry);
+
+    EXPECT_EQ(registry.executeTool("mcp_tide_tide_height", json::object())["ran"], true);
+    EXPECT_EQ(asked, 1);
+    // The same chat is not asked again...
+    EXPECT_EQ(registry.executeTool("mcp_tide_tide_height", json::object())["ran"], true);
+    EXPECT_EQ(asked, 1);
+    // ...and it stays this chat's: the store lists it as a chat grant, never a
+    // permanent one, and a store reopened from the same file does not have it.
+    EXPECT_FALSE(store->isAlwaysAllowed("mcp:tide:tide_height"));
+    EXPECT_TRUE(store->isChatGrant("mcp:tide:tide_height"));
+    auto reopened = std::make_shared<AllowedToolsStore>(path);
+    EXPECT_FALSE(reopened->isChatGrant("mcp:tide:tide_height"));
+
+    // A fresh store from the same file, and a fresh registry, must ask again: a
+    // connector grant outlives no chat.
+    auto reloaded = std::make_shared<AllowedToolsStore>(path);
+    ToolRegistry next;
+    next.setAllowedToolsStore(reloaded);
+    int askedAgain = 0;
+    next.setConfirmCallback([&](const std::string&, const json&) {
+        ++askedAgain;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    registerMcp(next);
+    next.executeTool("mcp_tide_tide_height", json::object());
+    EXPECT_EQ(askedAgain, 1) << "a reloaded store carried an mcp: grant";
+    reloaded->clearAll();
+}
+
 // ---- A tool that checks its call before the card ----
 
 class ToolPreviewTest : public CallGateTest {

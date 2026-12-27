@@ -205,6 +205,7 @@ def test_stats_with_none_recorded_is_an_empty_state_not_an_error(
     "error, down",
     [
         ("Request failed: connection refused", True),
+        ("Request failed: certificate verification failed", False),
         ("Request failed with status 500: boom", False),
     ],
 )
