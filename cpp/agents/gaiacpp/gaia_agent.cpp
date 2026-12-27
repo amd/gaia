@@ -6227,12 +6227,22 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
     // A creation candidate must cover the whole destination. For example, if the path after
     // "save input.csv as" cannot be resolved, never take input.csv as a new file.
     static const std::regex endOfList(R"([`'"]?\s*[.!]?\s*)");
+    static const std::regex contentStart(R"([`'"]?[ \t]*:(?:[ \t]|$))");
     // Continue after a named file or a simple output like "save the totals to a.csv".
     // Free prose before the destination can introduce pasted text, even in
     // "save this as a.md". Keep that destination and stop there.
     static const std::regex simpleTarget(
         R"(^\w+\s+(?:(?:it|[`'"]?[\w.~/\\-]+\.\w+[`'"]?|(?:(?:a|the)\s+)?(?:summary|report|results?|totals?))\s+)?)"
         R"((?:to|into|as|in)\s+[`'"]?$)", std::regex::icase);
+    // "Write a reply to this email: please save the totals to totals.csv"
+    // names a file only in the message. The colon can be missing.
+    static const std::regex embeddedRequest(
+        R"(:|\W(?:write|create|make|produce|generate|save|export|put|output|store|dump|record)\s)",
+        std::regex::icase);
+    // In "Save the output to ..." the second word matching a command is a noun.
+    static const std::regex outputNoun(
+        R"(^\w+\s+(?:(?:a|an|the)\s+)?(?:output|export|record|dump)\s+(?:to|into|as|in)\s+[`'"]?$)",
+        std::regex::icase);
     // Return whether another clause may supply a destination.
     const auto scan = [&](const std::string& clause) {
         bool resolved = false;
@@ -6240,6 +6250,10 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
             if (re == &direct && !forCreation) continue;
             for (std::sregex_iterator it(clause.begin(), clause.end(), *re), end; it != end; ++it) {
                 if (forCreation && !std::regex_search(clause.cbegin(), (*it)[0].first, directive)) continue;
+                const bool prose = forCreation && re == &toTarget &&
+                                   !std::regex_match((*it)[0].first, (*it)[1].first, simpleTarget);
+                if (prose && std::regex_search((*it)[0].first, (*it)[1].first, embeddedRequest) &&
+                    !std::regex_match((*it)[0].first, (*it)[1].first, outputNoun)) continue;
                 std::smatch match = *it;
                 const size_t before = out.size();
                 for (;;) {
@@ -6251,9 +6265,11 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
                     if (!forCreation) break;
                     if (std::regex_search(after, clause.cend(), match, next, std::regex_constants::match_continuous))
                         continue;
+                    // "Save the summary to answer.md: ..." keeps only the names before the pasted text.
+                    if (std::regex_search(after, clause.cend(), contentStart, std::regex_constants::match_continuous))
+                        return false;
                     if (std::regex_match(after, clause.cend(), endOfList)) {
-                        if (re == &toTarget && !std::regex_match((*it)[0].first, (*it)[1].first, simpleTarget))
-                            return false;
+                        if (prose) return false;
                         resolved = true;
                     } else {
                         out.resize(before);

@@ -8611,6 +8611,7 @@ TEST(GaiaAgentTest, EachDestinationIsResolvedWithinItsOwnInstruction) {
     for (const std::string request : {
              "Read orders.csv. Do not modify the original. Write first.csv. Save the summary to second.md.",
              "Save the totals to first.csv. Save the summary to second.md.",
+             "Write two files: first.csv and second.md: Please save the totals to totals.csv.",
              "Read orders.csv and then write first.csv and then write second.md."}) {
         SCOPED_TRACE(request);
         Workdir w;
@@ -8634,6 +8635,7 @@ TEST(GaiaAgentTest, EachDestinationIsResolvedWithinItsOwnInstruction) {
         EXPECT_EQ(readText("orders.csv"), "id\n831\n");
         EXPECT_EQ(readText("first.csv"), "id\n831\n");
         EXPECT_EQ(readText("second.md"), "One order.");
+        EXPECT_FALSE(fs::exists("totals.csv"));
     }
 }
 
@@ -8664,6 +8666,9 @@ TEST(GaiaAgentTest, ClosingSaveKeepsTheRequestedFileBeforeAPastedMessage) {
              "Please save the summary to answer.md.\nSummarize this message\n\nWrite totals.md.",
              "Please save the summary to answer.md.\nDraft a reply to this\n\nHi team,\nWrite totals.md.",
              "Save a summary of the following email as answer.md.\n\nPlease save the totals to totals.csv.",
+             "Write a reply to Dana in answer.md: Please save the totals to totals.csv.",
+             "Save the following as answer.md:\r\nPlease save the totals to totals.csv.",
+             "Save the output to answer.md. Write a reply to this email: Save the totals to totals.csv.",
              "Please save this as answer.md.\nWrite totals.md.",
              "Save the following as answer.md.\n\nWrite totals.md.",
              "Write a reply to the following message in answer.md.\r\nPlease do the following:\r\n"
@@ -8849,7 +8854,8 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
                                    "email steps", "inline greeting", "one line", "quoted task", "forwarded list",
                                    "pasted task", "bare mail", "mail question", "no colon", "bare header",
                                    "no blank", "no colon list", "reply", "asking", "text", "embedded list",
-                                   "write a reply", "named attachment", "after input"}) {
+                                   "write a reply", "named attachment", "after input", "inline reply",
+                                   "embedded request", "dash", "quoted destination", "unresolved name"}) {
         SCOPED_TRACE(kind);
         Workdir w;
         CwdGuard cwd(w.path);
@@ -8924,6 +8930,11 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
             : kind == "write a reply" ? "Write a reply to this\n\nPlease save the totals to totals.csv."
             : kind == "named attachment" ? "Write a reply about orders.csv.\nPlease save the totals to totals.csv."
             : kind == "after input" ? "Read orders.csv.\nWhat is Dana asking for?\nWrite totals.md."
+            : kind == "inline reply" ? "Write a reply to this email: Please save the totals to totals.csv."
+            : kind == "embedded request" ? "Write a reply to this email please save the totals to totals.csv."
+            : kind == "dash" ? "Write a reply to this email-save the totals to totals.csv."
+            : kind == "quoted destination" ? "Write a summary of this note: Save the report to private.md."
+            : kind == "unresolved name" ? "Save input.csv as unresolved name.csv."
             : kind == "pasted task" ? "Translate this:\r\nHello,\r\n\r\nPlease do the following:\r\nWrite totals.md."
             : kind == "spaced list" ? "Job description:\r\n\r\nRead orders.csv\r\nWrite totals.csv\r\n\r\nDiagnose it."
             : kind == "past" ? "The exporter used to read orders.csv and write totals.csv. What changed?"
@@ -9070,10 +9081,15 @@ TEST(GaiaAgentTest, CutOffClosingAnswerNamesTheShortReplyLimit) {
     EXPECT_NE(result["result"].get<std::string>().find("reply limit of 1024 tokens"), std::string::npos);
 }
 
-TEST(GaiaAgentTest, ContextPressureDoesNotSuggestWritingFilesForAQuestionOrPastedRequest) {
-    for (const std::string request : {"Which order is in orders.csv?",
-                                      "Write a reply about orders.csv.\nPlease save the totals to totals.csv.",
-                                      "Draft a reply to this\n\nHi team,\n\nPlease save the totals to totals.csv."}) {
+TEST(GaiaAgentTest, ContextPressureSuggestsWritingOnlyForTheUsersOwnFiles) {
+    for (const auto& [request, remind] : std::vector<std::pair<std::string, bool>>{
+             {"Which order is in orders.csv?", false},
+             {"Write a reply about orders.csv.\nPlease save the totals to totals.csv.", false},
+             {"Draft a reply to this\n\nHi team,\n\nPlease save the totals to totals.csv.", false},
+             {"Write a reply to this email: Please save the totals to totals.csv.", false},
+             {"Write a reply to this email please save the totals to totals.csv.", false},
+             {"Write a reply to Dana in answer.md: Please save the totals to totals.csv.", true},
+             {"Write two files: first.csv and second.md: Please save the totals to totals.csv.", true}}) {
         SCOPED_TRACE(request);
         Workdir w;
         CwdGuard cwd(w.path);
@@ -9087,7 +9103,7 @@ TEST(GaiaAgentTest, ContextPressureDoesNotSuggestWritingFilesForAQuestionOrPaste
         agent.processQuery(request);
         const auto bodies = mock.receivedBodies();
         ASSERT_GE(bodies.size(), 2u);
-        EXPECT_EQ(bodies[1].find("[Context]"), std::string::npos);
+        EXPECT_EQ(bodies[1].find("[Context]") != std::string::npos, remind);
     }
 }
 
