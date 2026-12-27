@@ -1237,7 +1237,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         }
         std::string shows = merged.value("text", "");
         for (const auto& label : merged.value("known", json::array())) shows += "\n" + label.get<std::string>();
-        for (const auto& el : merged.contains("known") ? json::array() : merged["elements"]) {
+        for (const auto& el : merged["elements"]) {
+            if (merged.contains("known") && el.value("ref", "").rfind("f", 0) != 0) continue;
             shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
         }
         pageIsNew_ = pagesSeen_.insert(std::hash<std::string>{}(shows)).second;
