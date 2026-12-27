@@ -132,11 +132,11 @@ describe('ConnectAccountCard', () => {
             connectors: [connector('microsoft', false), connector('microsoft_work', false)],
         });
         render(<ConnectAccountCard data={card()} />);
-        expect(await screen.findByText(/work or school accounts in Settings/)).toHaveTextContent(
+        expect(await screen.findByText(/work or school accounts in Connectors/)).toHaveTextContent(
             'Chat can’t use their mail or calendars.',
         );
         expect(screen.queryByRole('button', { name: /Connect Microsoft 365/ })).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: 'Open Connectors in Settings' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Open Connectors' }));
         expect(useChatStore.getState().settingsSection).toBe('connectors');
         expect(mocked.authorizeConnector).not.toHaveBeenCalled();
         expect(window.open).not.toHaveBeenCalled();
@@ -333,7 +333,7 @@ describe('ConnectAccountCard', () => {
 
     it('opens Connectors in Settings from the card', async () => {
         render(<ConnectAccountCard data={card(['google'])} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Open Connectors in Settings' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Open Connectors' }));
         expect(useChatStore.getState().settingsSection).toBe('connectors');
         act(() => useChatStore.setState({ settingsSection: null }));
     });

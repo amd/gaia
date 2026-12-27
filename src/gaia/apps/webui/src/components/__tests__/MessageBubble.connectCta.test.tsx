@@ -49,6 +49,22 @@ describe('MessageBubble connect prompt', () => {
         expect(screen.queryByRole('region', { name: 'Connect email account' })).toBeNull();
     });
 
+    it('draws the Connect card under the finished answer, and other cards above it', () => {
+        const message = reply('No mailbox is connected.');
+        message.cards = [
+            { render: 'connect_account', data: { kind: 'connect_account', providers: ['google'] } },
+            { render: 'list', data: { items: ['another card'] } },
+        ];
+        const { rerender } = render(<MessageBubble message={message} />);
+        const answer = screen.getByText('No mailbox is connected.');
+        const follows = (el: Element) => !!(answer.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+        expect(follows(screen.getByRole('button', { name: 'Connect Google' }))).toBe(true);
+        expect(follows(screen.getByText('another card'))).toBe(false);
+
+        rerender(<MessageBubble message={message} isStreaming />);
+        expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull();
+    });
+
     it('does not add personal sign-in beside a work connector card based on reply text', () => {
         const message = reply('AUTH_REQUIRED: Microsoft is not currently connected.');
         message.cards = [{ render: 'connect_account', data: { kind: 'connect_account', providers: ['microsoft_work'] } }];

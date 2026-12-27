@@ -17,7 +17,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from gaia.daemon.sidecars import fetch
-from gaia.harness_cli import GAIACPP_PRINT_SWITCHES
+from gaia.harness_cli import GAIACPP_PRINT_SWITCHES, native_server_from_env
 
 # parseArgs in cpp/agents/gaiacpp/main.cpp consumes the next argument of
 # these switches even when it looks like a second switch. Include the
@@ -154,7 +154,7 @@ def external_key_env(
         return {}
     # external_api_key compares the complete normalized URL before touching
     # the credential store, including the port and any path prefix.
-    key = external_api_key(target_url or env.get("GAIA_BASE_URL") or url)
+    key = external_api_key(target_url or native_server_from_env(env) or url)
     if not key:
         return {}
     return {

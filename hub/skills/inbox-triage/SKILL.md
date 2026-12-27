@@ -2,7 +2,7 @@
 name: inbox-triage
 description: Triage a mailbox — group what arrived, judge what is urgent and what actually needs the user, and say what to do about it. Use when asked to triage or check mail, deal with email, go through the inbox, see what is unread, get a rundown of what came in, find what needs a reply, or work out which messages matter today.
 license: MIT
-version: 0.2.2
+version: 0.2.3
 metadata:
   gaia:
     security_tier: community
@@ -36,8 +36,8 @@ Never claim to have taken an action you cannot take.
 
 ## Procedure
 
-1. **Check access only if you need to.** If a mail tool fails, call
-   `check_mailbox_access` and relay what it says. Do not open with it on a
+1. **Check access only if you need to.** If a mail tool fails, relay the fix
+   it names; call `check_mailbox_access` only if it names none. Do not open with it on a
    normal request — it costs a round trip and tells the user nothing new.
    A question about *which* account is connected is answered by
    `list_connected_mailboxes`, never from memory.

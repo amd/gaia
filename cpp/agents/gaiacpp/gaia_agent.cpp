@@ -380,11 +380,16 @@ void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
 
 std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
     if (event.value("type", "") != "tool_call") return std::nullopt;
-    const auto tool = detail::lowerAscii(event.value("tool", ""));
+    // The tool that runs, found as the registry finds it: a call may use another case or a unique ending.
+    const auto resolved = [this](const std::string& name) -> std::string {
+        const std::string full = tools().resolveName(name);
+        return full.empty() ? detail::lowerAscii(name) : full;
+    };
+    const std::string tool = resolved(event.value("tool", ""));
     const auto& args = event.at("args");
     const bool wrapped = tool == "call_tool";
     if (wrapped && (!args.contains("name") || !args["name"].is_string())) return std::nullopt;
-    const std::string ran = wrapped ? detail::lowerAscii(args["name"].get<std::string>()) : tool;
+    const std::string ran = wrapped ? resolved(args["name"].get<std::string>()) : tool;
     if (ran != "remember" && ran != "update_memory") return std::nullopt;
 
     // An edit keeps the stored entry's privacy, which its arguments don't say, so its text never shows.
@@ -4103,9 +4108,9 @@ std::string GaiaAgent::capabilityNote() const {
             } else {
                 note += " Do not offer inbox access. It requires a connected mailbox with a read grant.";
                 if (appSurface() == "agent_ui") {
-                    note += " If asked about setup, use Settings > Connectors.";
+                    note += " If asked about setup, use Connectors in the sidebar.";
                 } else if (appSurface() == "tui") {
-                    note += " If asked about setup, use Settings > Connectors in the GAIA desktop app.";
+                    note += " If asked about setup, use Connectors in the GAIA desktop app's sidebar.";
                 } else {
                     note += " If asked about setup, use `gaia connectors connect google --grant-agent installed:gaia` or "
                             "`gaia connectors connect microsoft --grant-agent installed:gaia`.";
