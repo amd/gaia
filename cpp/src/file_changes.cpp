@@ -354,6 +354,15 @@ std::optional<Listing> walkFolder(const fs::path& folder, const FolderWatchLimit
     return found;
 }
 
+// A picture, recording or document: what a person asks for, not a script or a log.
+bool isResultFile(const fs::path& path) {
+    static const std::set<std::string> kinds = {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".pdf", ".docx", ".xlsx", ".pptx",
+        ".csv", ".tsv", ".odt", ".ods", ".odp", ".rtf", ".md", ".markdown", ".mdx", ".txt", ".html",
+        ".htm", ".wav", ".mp3", ".srt", ".vtt", ".glb"};
+    return kinds.count(detail::lowerAscii(path.extension().u8string())) != 0;
+}
+
 }  // namespace
 
 bool isFileLink(const std::string& path) {
@@ -908,6 +917,37 @@ void TurnRecorder::noteUntracked(const std::string& kind, const std::string& det
     saveNote();
 }
 
+void TurnRecorder::noteUntrackedOutputs(const std::string& kind, const std::string& detail,
+                                        const std::vector<std::string>& folders, fs::file_time_type start) {
+    constexpr std::size_t kMaxListed = 50;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) return;
+    const std::string text = utf8Clip(cleanUtf8(detail), kMaxDetailBytes);
+    json& all = manifest_["untracked"];
+    const auto note = std::find_if(all.rbegin(), all.rend(),
+                                   [&](const json& u) { return u["kind"] == kind && u["detail"] == text; });
+    if (note == all.rend()) return;
+    json& paths = (*note)["paths"];
+    const std::size_t had = paths.size();
+    for (const auto& folder : folders) {
+        std::error_code ec;
+        const fs::path real = realPath(fs::u8path(folder));
+        for (fs::directory_iterator it(real, ec), end; !ec && it != end && paths.size() < kMaxListed; it.increment(ec)) {
+            const fs::path path = it->path();
+            std::error_code gone;
+            if (!isResultFile(path) || !fs::is_regular_file(it->symlink_status(gone)) || gone) continue;
+            // A file only moved here keeps its older time.
+            const auto written = it->last_write_time(gone);
+            if (gone || written < start) continue;
+            const std::string name = path.u8string(), key = keyOf(path);
+            if (cleanUtf8(name) != name || known_.count(key)) continue;
+            if (!ownFolder_.empty() && key.rfind(ownFolder_, 0) == 0) continue;
+            if (std::find(paths.begin(), paths.end(), json(name)) == paths.end()) paths.push_back(name);
+        }
+    }
+    if (paths.size() != had) saveNote();
+}
+
 void TurnRecorder::saveResult(json& entry, const std::string& name, const PublishedBytes* expected) {
     const auto target = fs::u8path(entry["path"].get<std::string>());
     const auto blobs = fs::u8path(dir_) / "blobs";
@@ -980,13 +1020,7 @@ void TurnRecorder::markTemporary(const std::string& answer) {
     for (const auto& entry : manifest_["files"])
         if (!own(entry) && changed(entry)) elsewhere.insert(nameOf(entry));
 
-    static const std::set<std::string> results = {
-        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".pdf", ".docx", ".xlsx", ".pptx",
-        ".csv", ".tsv", ".odt", ".ods", ".odp", ".rtf", ".md", ".markdown", ".mdx", ".txt", ".html",
-        ".htm", ".wav", ".mp3", ".srt", ".vtt", ".glb"};
-    const auto result = [&](const json& entry) {
-        return results.count(fs::u8path(nameOf(entry)).extension().u8string()) != 0;
-    };
+    const auto result = [&](const json& entry) { return isResultFile(fs::u8path(nameOf(entry))); };
     // Explicitly published media and transcripts are outputs even when the
     // answer just says "Done". A script may likewise leave its only result
     // here. Keep that result visible without listing the script beside it.

@@ -2114,6 +2114,10 @@ constexpr SectionEntry kSections[] = {
          "subfolders, Undo can return the recorded files to their old locations. A\n"
          "folder above the limit or with a file GAIA can\342\200\231t copy may be left out.\n"
          "\n"
+         "A picture or document that a script saves straight into the folder it ran in is\n"
+         "listed under **Outputs**, but Undo leaves it there. Delete it yourself if you\n"
+         "don't want it.\n"
+         "\n"
          "Review the list of actions outside Undo before restoring files. A script\n"
          "can also write elsewhere. Installations, changes to connected services and\n"
          "other unrecorded effects remain after Undo.",

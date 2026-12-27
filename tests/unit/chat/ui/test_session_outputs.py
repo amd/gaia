@@ -183,6 +183,29 @@ def test_a_chart_a_command_made_is_listed_unless_it_was_a_leftover(
     assert (item["name"], item["openable"]) == ("chart.png", True)
 
 
+def test_a_chart_a_command_saved_by_name_alone_is_listed_and_undo_leaves_it(
+    client, session_id, tmp_path
+):
+    """The command may have moved the person's only copy there, so Undo must not delete it."""
+    chart = tmp_path / "sales_chart.png"
+    chart.write_bytes(b"png")
+    with fs.recording_turn(session_id) as rec:
+        fs.note_untracked("shell", "python chart.py", [str(chart)])
+    rec.link_message(_answer(client.app.state.db, session_id, _summary()))
+    url = f"/api/sessions/{session_id}"
+
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["name"], item["openable"], item["state"]) == (
+        "sales_chart.png",
+        True,
+        "present",
+    )
+    client.post(f"{url}/changes/{rec.turn_id}/undo", json={})
+    assert chart.exists()
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert item["state"] == "present"
+
+
 @pytest.mark.parametrize("edited", [False, True])
 def test_native_file_write_leftovers_stay_out_of_outputs_and_documents(
     client, session_id, tmp_path, edited, monkeypatch

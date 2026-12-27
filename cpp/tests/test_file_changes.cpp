@@ -996,6 +996,31 @@ TEST_F(FileChangesTest, AScriptThatSortsAFolderItNamesIsUndoneFileByFile) {
     EXPECT_EQ(entry(m, work_ / "inbox" / "texts" / "b.txt")["created_dirs"].size(), 1u);
 }
 
+TEST_F(FileChangesTest, AFileSavedByItsNameAloneIsListedButNotUndone) {
+    NEEDS_SHELL();
+    const std::string python = BashTools::findPython().command;
+    if (python.empty()) GTEST_SKIP() << "needs Python";
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    fs::create_directories(work_ / "bakery");
+    for (const char* name : {"sales.csv", "bakery/photo.png"}) {
+        put(work_ / fs::u8path(name), "mine");
+        fs::last_write_time(work_ / fs::u8path(name), old);
+    }
+    const auto listed = [&](const json& m) {
+        std::set<std::string> names;
+        for (const auto& u : m["untracked"])
+            for (const auto& p : u["paths"]) names.insert(fs::u8path(p.get<std::string>()).filename().u8string());
+        return names;
+    };
+    const json ran = shell(python + " -c \"open('chart.png', 'w').write('x'); open('run.log', 'w').write('x'); "
+                                    "import os; os.rename('bakery/photo.png', 'photo.png')\"");
+    ASSERT_EQ(ran["exit_code"], 0) << ran.dump();
+    ASSERT_EQ(shell("cd bakery && " + python + " -c \"open('menu.html', 'w').write('x')\"")["exit_code"], 0);
+    const json m = finished();
+    EXPECT_EQ(listed(m), (std::set<std::string>{"chart.png", "menu.html"})) << m.dump(1);
+    EXPECT_TRUE(m["files"].empty()) << "undo would delete a file the command only moved: " << m["files"].dump(1);
+}
+
 TEST_F(FileChangesTest, WorkingInAFolderDoesNotCopyIt) {
     NEEDS_SHELL();
     put(work_ / "project" / "main.c", "x");

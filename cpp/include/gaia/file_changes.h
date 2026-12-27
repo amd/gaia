@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -104,6 +105,11 @@ public:
     /// Work no copy was kept for: the turn is shown as "undo may be incomplete".
     /// Virtual so an agent that never records doesn't link the recorder.
     virtual void noteUntracked(const std::string& kind, const std::string& detail);
+
+    /// Add to that work's note the documents and media it wrote directly in `folders` since `start`.
+    /// Outputs lists them. Undo leaves them alone: the work may have moved the only copy there.
+    void noteUntrackedOutputs(const std::string& kind, const std::string& detail,
+                              const std::vector<std::string>& folders, std::filesystem::file_time_type start);
 
     /// Hide working files in GAIA's temporary folder from the change count.
     /// Keep published and named outputs, and the only copy of a result. Undo covers every file.

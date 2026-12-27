@@ -122,6 +122,7 @@ def _written_keys(db: ChatDatabase, session_id: str) -> set:
         for f in turn["files"]:
             if f["change"] in ("created", "edited"):
                 keys.add(_key(f["path"]))
+        keys.update(_key(path) for path in session_outputs.command_outputs(turn))
     keys.update(_key(path) for path in active_turn_written_files(session_id))
     return keys
 

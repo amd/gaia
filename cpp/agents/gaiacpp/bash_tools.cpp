@@ -152,14 +152,16 @@ constexpr std::uintmax_t kMaxScriptBytes = 1024 * 1024;
 class ShellChanges {
 public:
     // Throws FileChangeError when a copy can't be saved: the command must not run.
-    ShellChanges(ShellSession& session, const std::string& command) : command_(command) {
+    ShellChanges(ShellSession& session, const std::string& command) : session_(session), command_(command) {
         const bool posix = !BashTools::detectShell().empty();
         if (!FileChangeScope::current() || isReadOnlyShellCommand(command, posix, session.cwd()) ||
             classifyGhCommand(command, posix).access == GhAccess::Read) {
             return;
         }
         recording_ = true;
+        ranIn_.insert(session.cwd());
         if (!posix) {
+            complete_ = false;
             noteUntrackedWork("shell", command);
             return;
         }
@@ -171,6 +173,7 @@ public:
         const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;
         std::string source = inlineCode ? command : "";
         for (const auto& [language, script, cwd] : scripts) {
+            ranIn_.insert(cwd);
             if (language == "black") {
                 const auto path = hostPath(script);
                 if (!path.empty()) {
@@ -242,7 +245,15 @@ public:
                     complete_ = false;
                 }
             }
-            if (!complete_) noteUntrackedWork("shell", command_);
+            if (!complete_) {
+                noteUntrackedWork("shell", command_);
+                ranIn_.insert(session_.cwd());
+                std::vector<std::string> folders;
+                for (const auto& cwd : ranIn_) {
+                    if (auto folder = hostPath(cwd); !folder.empty()) folders.push_back(std::move(folder));
+                }
+                FileChangeScope::current()->noteUntrackedOutputs("shell", command_, folders, start_);
+            }
             return "";
         } catch (const std::exception& e) {
             return std::string("Undo may not cover what this command changed: ") + e.what();
@@ -351,7 +362,11 @@ private:
         if (watched) watches_.push_back(std::move(*watched));
     }
 
+    ShellSession& session_;
     const std::string command_;
+    // File systems stamp a write from a clock that can lag this one by a few milliseconds.
+    const fs::file_time_type start_ = fs::file_time_type::clock::now() - std::chrono::milliseconds(20);
+    std::set<std::string> ranIn_;  // folders a file saved by its bare name lands in
     bool recording_ = false;
     bool complete_ = true;
     FolderWatchLimits left_;

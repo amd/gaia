@@ -111,6 +111,11 @@ def output_history(
     return turns, answers
 
 
+def command_outputs(turn: Dict[str, Any]) -> List[str]:
+    """Files a command left where Undo can't take them back, but the person can open them."""
+    return [path for work in turn["untracked"] for path in work.get("paths") or ()]
+
+
 def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     """Everything the chat produced, newest first."""
     times = db.get_message_times(session_id)
@@ -126,6 +131,16 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
                 "undone": bool(turn["restored_at"]),
                 "at": turn["finished_at"] or turn["started_at"],
             }
+        for path in command_outputs(turn):
+            changes.setdefault(
+                (turn["message_id"], _key(path)),
+                {
+                    "path": path,
+                    "change": None,
+                    "undone": False,
+                    "at": turn["finished_at"] or turn["started_at"],
+                },
+            )
 
     items: List[Dict[str, Any]] = []
     newest_file: Dict[str, Dict[str, Any]] = {}
