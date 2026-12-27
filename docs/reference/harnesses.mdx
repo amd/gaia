@@ -295,7 +295,9 @@ python hub/agents/gaia/python/packaging/capability_matrix.py --compare-native /p
 ```
 
 Names alone cannot verify parity. For example, native `file_search` handles
-both glob and content queries, and browser tools depend on a reachable pane.
+both glob and content queries. For interactive sign-in, the Agent UI pane
+uses `browser_wait_for_login`. The [standalone browser](#browser-sessions)
+uses `browser_login`.
 
 ### Moving existing workflows
 
