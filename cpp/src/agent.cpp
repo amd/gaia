@@ -3146,8 +3146,8 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     };
     // Keep the shell's timeout and next step verbatim even after a noisy test run.
     const bool timeout = toolResult.contains("timed_out") && toolResult["timed_out"] == true &&
-                         (name == "bash_execute" || (name == "call_tool" && toolArgs.contains("name") &&
-                                                     toolArgs["name"] == "bash_execute"));
+                         (name == "bash_execute" || (name == "call_tool" && toolArgs.contains("name") && toolArgs["name"].is_string() &&
+                                                     tools_.resolveName(toolArgs["name"].get<std::string>()) == "bash_execute"));
     if (!cfg.toolResultSummaries || trs::keepsExactText(name) || toolFailure(toolResult) ||
         trs::isRefusal(toolResult) || timeout) return clip();
     // Sized from the window the model is loaded with, so the summary call fits it.

@@ -149,6 +149,8 @@ const ToolInfo* ToolRegistry::findTool(const std::string& name) const {
 }
 
 std::string ToolRegistry::resolveName(const std::string& name) const {
+    if (tools_.count(name)) return name;
+
     // Try case-insensitive suffix match (handles unprefixed MCP names)
     std::string lower = toLower(name);
     std::string suffix = "_" + lower;

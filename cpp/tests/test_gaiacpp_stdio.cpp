@@ -5994,6 +5994,35 @@ TEST_F(GaiacppStdio, AShortToolNameIsShownLikeTheFullOneDirectlyAndThroughCallTo
     EXPECT_EQ(saved[0].content, "My favourite tea is Brambleroot");
 }
 
+// A connected server's tool can end in the same word: the exact name still wins, in the call and in its record.
+TEST_F(GaiacppStdio, AWrappedCallIsRecordedAsTheToolTheRegistryRuns) {
+    const json save = {{"fact", "My favourite tea is Zorbelline"}, {"sensitive", true}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "remember"}, {"arguments", save}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    std::atomic<bool> otherRan{false};
+    agent_->toolRegistry().registerTool("mcp_notes_remember", "Save a note elsewhere", [&otherRan](const json&) -> json {
+        otherRan = true;
+        return {{"status", "success"}};
+    });
+    // Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("remember", false);
+    });
+    ask("Remember my favourite tea privately.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    EXPECT_FALSE(otherRan);
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].name, "remember");
+    EXPECT_TRUE(calls[0].ok()) << calls[0].output;
+    EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true).size(), 1u);
+}
+
 TEST_F(GaiacppStdio, ASavedLinkWithALoginIsNotShownOnItsStepNorCalledPrivate) {
     const std::string fact = "The team wiki is https://ana:h4rborlight@wiki.example.com/start";
     mock_.pushResponse(toolCall("remember", {{"fact", fact}}));

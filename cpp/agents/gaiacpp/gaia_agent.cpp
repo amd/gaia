@@ -382,7 +382,6 @@ std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
     if (event.value("type", "") != "tool_call") return std::nullopt;
     // The tool that runs, found as the registry finds it: a call may use another case or a unique ending.
     const auto resolved = [this](const std::string& name) -> std::string {
-        if (tools().findTool(name)) return name;
         const std::string full = tools().resolveName(name);
         return full.empty() ? detail::lowerAscii(name) : full;
     };
