@@ -21,6 +21,7 @@ from typing import Any, Optional, Union
 
 from gaia.agents.install_hints import missing_package_hint
 from gaia.agents.tools.file_edit import file_read_record, stamp_of
+from gaia.agents.tools.file_registration import file_tool
 from gaia.agents.tools.path_access import (
     missing_file_error,
     read_access_error,
@@ -375,8 +376,7 @@ class FileSystemToolsMixin:
 
         mixin = self  # Capture self for nested functions
 
-        # Shares its name with FileSearchToolsMixin.browse_directory.
-        @tool(atomic=True, override=True)
+        @file_tool(self, atomic=True)
         def browse_directory(
             path: str = ".",
             show_hidden: bool = False,
@@ -1244,8 +1244,7 @@ class FileSystemToolsMixin:
                 logger.error(f"Error searching files: {e}")
                 return f"Error searching files: {e}"
 
-        # Shares its name with the FileSearchToolsMixin and FileIOToolsMixin read_file.
-        @tool(atomic=True, override=True)
+        @file_tool(self, atomic=True)
         def read_file(
             file_path: str,
             lines: int = 100,

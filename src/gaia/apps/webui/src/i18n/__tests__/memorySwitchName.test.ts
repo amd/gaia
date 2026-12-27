@@ -4,9 +4,9 @@
 /** One memory switch, one name: the composer, Settings and the Memory dashboard all call it what Settings does. */
 
 import { describe, expect, it } from 'vitest';
-import { stripIsolates, translateBare } from '../registry';
+import { LOCALES, stripIsolates, translateBare } from '../registry';
 
-describe.each(['en', 'ar', 'de'])('the memory switch in %s', (code) => {
+describe.each(LOCALES.map((l) => l.meta.code))('the memory switch in %s', (code) => {
     const say = (key: Parameters<typeof translateBare>[1]) => stripIsolates(translateBare(code, key));
     const name = say('settings.memory.remember');
 

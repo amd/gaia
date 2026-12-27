@@ -104,6 +104,12 @@ AGENT_UI_SERVER_RESTART_HINT = (
 #: (ModelCheck.UnreachableGaiaServerSaysHowToStartGaia) pins the same sentence.
 NATIVE_SERVER_START_HINT = "Open GAIA, or run `gaia daemon start`, then try again."
 
+#: Python's readiness check appends this machine's launch command here.
+CLI_START_ADVICE_PREFIX = (
+    "GAIA starts it automatically — run `gaia daemon start` if the "
+    "background service is not running. Otherwise: "
+)
+
 #: How a user repairs GAIA's install (a missing or broken Lemonade Server).
 TUI_SETUP_HINT = "Run /setup in the TUI to repair GAIA's setup, then try again."
 AGENT_UI_SETUP_HINT = (
@@ -239,8 +245,36 @@ _AGENT_UI_COMMAND_REMEDIES = (
     ),
 )
 
+# The shared /init endpoint and the native agent's server checks can also
+# return these terminal remedies. Match the whole advice, never user commands.
+CLI_SERVER_REMEDIES = (
+    (
+        "Run `gaia init` to set GAIA up, or pass --base-url (or set LEMONADE_BASE_URL) "
+        "to a model server that is running.",
+        AGENT_UI_SETUP_HINT,
+    ),
+    (
+        "Run `gaia init` to set GAIA up, or pass --base-url with a Lemonade server's /api/v1 address.",
+        AGENT_UI_SETUP_HINT,
+    ),
+    (
+        "Run `gaia daemon restart`, then try again.",
+        "Choose Quit GAIA in Settings, then open GAIA again.",
+    ),
+    (
+        "Run `gaia daemon restart` to restart GAIA's model server, then try again.",
+        "Choose Quit GAIA in Settings, then open GAIA again.",
+    ),
+    (
+        "(see https://lemonade-server.ai or run `gaia init`)",
+        "(see https://lemonade-server.ai)",
+    ),
+)
+
+
 _SWAPS = {
     "agent_ui": (
+        *CLI_SERVER_REMEDIES,
         (CLI_LOCAL_ONLY_HINT, AGENT_UI_LOCAL_ONLY_HINT),
         (CLI_OWN_SERVER_START_HINT, AGENT_UI_OWN_SERVER_START_HINT),
         (CLI_VISION_DOWNLOAD_HINT, AGENT_UI_VISION_DOWNLOAD_HINT),
