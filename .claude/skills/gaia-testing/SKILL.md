@@ -5,9 +5,9 @@ description: "GAIA's multi-tier regression harness — runs unit, integration, a
 
 # GAIA Testing
 
-> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
-> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
-> for how to put it under test. Run this on gaiacpp before the Python harness.
+> **Test `gaiacpp` directly.** The `gaiapy` Python client runs the same engine.
+> When its API changes, test the client too. See
+> [One flagship engine](../../../CLAUDE.md#one-flagship-engine) for the commands.
 
 Test the way that catches regressions `pytest` misses: **unit → integration → real-world**, where the real-world tier drives the *real* interface on *real* hardware and returns screenshots, logs, traces, and timing as evidence. Features ship broken while CI is green — a RAG feature that worked in the backend but was hard-blocked in the UI, a release-note claim about a CLI command the source flatly contradicted. **Runtime observation plus source cross-checking is the point.**
 

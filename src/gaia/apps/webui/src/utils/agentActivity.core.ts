@@ -7,7 +7,7 @@ import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/reg
 import { tEn, type Translate } from '../i18n/translator';
 import type { AgentStep, StageStatus } from '../types';
 import { markStrayDirection, visibleName } from './calendarApproval.core';
-import { localizeNarration } from './liveStatus';
+import { TOOL_ACTION_ALIASES, localizeNarration } from './liveStatus';
 
 export const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
 
@@ -128,8 +128,33 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     const prefix = `${tEn(activeKey)}: `;
     if (!step.narration.startsWith(prefix)) return null;
     const detail = step.narration.slice(prefix.length);
-    if (bare === 'forget' && detail === PRIVATE_MEMORY_PLACEHOLDER) return t('tool.forget.doneSensitive');
+    if (bare === 'forget' && detail === PRIVATE_MEMORY_PLACEHOLDER) return t('tool.forget.donePrivate');
     return t.bare('live.toolAction', { action: t(doneKey), detail });
+}
+
+const PRIVATE_MEMORY_RESULTS: MessageKey[] = ['tool.remember.resultPrivate', 'tool.update_memory.resultPrivate', 'tool.forget.resultPrivate'];
+
+/** What an opened step says came back. GAIA's own fixed sentence for a private memory is shown in the UI's language. */
+export function stepResultText(result: string, t: Translate): string {
+    const key = PRIVATE_MEMORY_RESULTS.find((k) => tEn(k) === result);
+    return key ? t(key) : result;
+}
+
+/** Keep a successful search's detail and use the past tense for the action in both apps. */
+export function finishedToolNarration(step: AgentStep, t: Translate, bare: string): string | null {
+    if (!step.narration || step.modelTitle) return null;
+    const active = `tool.${bare}.active` as MessageKey;
+    const done = `tool.${bare}.done` as MessageKey;
+    const present = tEn(active);
+    const alias = TOOL_ACTION_ALIASES.get(active);
+    for (const said of alias && alias !== present ? [present, alias] : [present]) {
+        if (step.narration === said) return t(done);
+        if (step.narration.startsWith(`${said}: `)) {
+            const detail = markStrayDirection(step.narration.slice(said.length + 2));
+            return t.bare('live.toolAction', { action: t(done), detail: compactDetail(detail) });
+        }
+    }
+    return null;
 }
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
@@ -157,10 +182,15 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const detail = markStrayDirection(step.narration.slice(present.length + 2));
             return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
         }
+        if ((bare === 'query_documents' || bare === 'search_indexed_chunks') &&
+            (step.success === true || (step.success == null && step.result))) {
+            const finished = finishedToolNarration(step, t, bare);
+            if (finished) return finished;
+        }
     }
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
-    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
+    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare) : toolFallbackLabel(step, t);
 }
 
 const COMPACT_DETAIL_CHARS = 48;
@@ -716,6 +746,15 @@ export function argRows(detail: string): ArgRow[] {
         const row = ARG_ROW_RE.exec(part.trim());
         return row ? { key: row[1], value: readableListValue((row[2] ?? '').trim()) } : { value: part };
     });
+}
+
+/** A memory id, as _MEMORY_ID_RE in event_narration.py: the Python agent's UUID, or gaiacpp's "m" plus hex digits. */
+const MEMORY_ID_RE = /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|m[0-9a-f]{8,})$/i;
+
+/** The arguments worth reading on an opened step: a memory's id says nothing to a person. */
+export function readableArgRows(step: AgentStep): ArgRow[] {
+    const rows = argRows(step.detail ?? '');
+    return MEMORY_WRITE_ROWS.has(bareToolName(step.tool ?? '')) ? rows.filter((r) => !MEMORY_ID_RE.test(r.value)) : rows;
 }
 
 /** Whether `argRows` found a list of pairs worth a grid, rather than one plain value. */

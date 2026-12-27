@@ -456,6 +456,7 @@ def test_npu_profile_ignores_a_downloaded_gpu_last_model(lemonade, home, monkeyp
     )
     assert choice.model_id == NPU_DEFAULT_MODEL_NAME
     assert choice.user_set is False
+    assert InitCommand(profile="npu", yes=True)._chat_model(fake) == choice.model_id
 
     # The guard drops only GPU models, not every saved one.
     home.write_text(json.dumps({"last_provider": "local", "last_model": FLM}))
@@ -509,6 +510,90 @@ def test_check_says_there_is_no_chat_model_when_the_chat_model_is_skipped(
     ]
     # A cloud-backed session needs no local chat model.
     assert check_setup_status("gaia", skip_chat_model=True).ready
+
+
+@pytest.mark.parametrize(
+    "profile, skipped, expected",
+    [
+        ("sd", [], DEFAULT_MODEL_NAME),
+        ("sd", [DEFAULT_MODEL_NAME], None),
+        ("minimal", [], DEFAULT_MODEL_NAME),
+        ("minimal", [DEFAULT_MODEL_NAME], None),
+        ("vlm", [], DEFAULT_MODEL_NAME),
+        ("vlm", [DEFAULT_MODEL_NAME], None),
+        ("gaia", [], LARGE_DEFAULT_MODEL_NAME),
+    ],
+)
+def test_verify_uses_the_chat_model_in_the_download_plan(
+    profile, skipped, expected, lemonade, home, monkeypatch
+):
+    """A large PC can run Qwen, but some profiles always install Gemma."""
+    from gaia.llm import lemonade_manager
+    from gaia.llm.model_fit import FreeMemory
+
+    monkeypatch.setattr(
+        lemonade_client, "_free_memory_snapshot", lambda url: (FreeMemory(90, 90), {})
+    )
+    home.write_text(json.dumps({"skipped_models": skipped}))
+    fake = lemonade(
+        vram_gb=96,
+        extra=[("SDXL-Turbo", 6.5, [], "sd-cpp")],
+        downloaded=[
+            "SDXL-Turbo",
+            DEFAULT_MODEL_NAME,
+            LARGE_DEFAULT_MODEL_NAME,
+            EMBEDDER,
+        ],
+    )
+    cmd = InitCommand(profile=profile, yes=True)
+    plan = cmd._models_to_ensure(fake)
+    with (
+        patch.object(
+            lemonade_manager.LemonadeManager, "ensure_ready", return_value=True
+        ) as ready,
+        patch.object(cmd, "_test_model_inference", return_value=(True, None)) as tried,
+        patch.object(cmd, "_test_vision", return_value=(True, None)) as vision,
+    ):
+        assert cmd._verify_setup()
+
+    assert [c.args[1] for c in tried.call_args_list] == plan
+    if expected is None:
+        assert plan == (["SDXL-Turbo"] if profile == "sd" else [])
+        assert cmd._vision_test_model(fake) is None
+        ready.assert_not_called()
+        vision.assert_not_called()
+    else:
+        assert expected in plan
+        ready.assert_called_once()
+        assert ready.call_args.kwargs["model"] == expected
+        vision.assert_called_once_with(fake, expected)
+
+
+@pytest.mark.parametrize(
+    "vision, expected",
+    [(DEFAULT_MODEL_NAME, None), (LARGE_DEFAULT_MODEL_NAME, LARGE_DEFAULT_MODEL_NAME)],
+)
+def test_sd_verification_honors_a_skip_for_the_selected_vision_model(
+    vision, expected, lemonade, home
+):
+    home.write_text(
+        json.dumps({"vision_model": vision, "skipped_models": [DEFAULT_MODEL_NAME]})
+    )
+    fake = lemonade(
+        extra=[("SDXL-Turbo", 6.5, [], "sd-cpp")],
+        downloaded=["SDXL-Turbo", DEFAULT_MODEL_NAME, LARGE_DEFAULT_MODEL_NAME],
+    )
+    cmd = InitCommand(profile="sd", yes=True)
+    assert cmd._models_to_ensure(fake) == ["SDXL-Turbo"]
+    with (
+        patch.object(cmd, "_test_model_inference", return_value=(True, None)),
+        patch.object(cmd, "_test_vision", return_value=(True, None)) as tested,
+    ):
+        assert cmd._verify_setup()
+    if expected is None:
+        tested.assert_not_called()
+    else:
+        tested.assert_called_once_with(fake, expected)
 
 
 def test_verify_never_loads_a_skipped_chat_model(lemonade, home, monkeypatch):
@@ -625,8 +710,7 @@ def test_the_chat_model_line_counts_the_memory_kept_for_other_apps(monkeypatch):
     )
 
 
-def test_an_8gb_laptop_hears_the_2b_is_the_smallest_and_shares_memory(monkeypatch):
-    """With nothing left for models, the line must not read as "it doesn't fit"."""
+def test_an_8gb_laptop_hears_the_risk_and_cloud_option(monkeypatch):
     from gaia.installer import init_command
     from gaia.llm.model_fit import MachineCapacity
 
@@ -645,11 +729,10 @@ def test_an_8gb_laptop_hears_the_2b_is_the_smallest_and_shares_memory(monkeypatc
     said = []
     monkeypatch.setattr(cmd, "_print", lambda text, *a, **k: said.append(text))
     cmd._chat_model(object())
-    assert said[0] == (
-        f"   Chat model: {TINY_DEFAULT_MODEL_NAME}, the smallest model GAIA offers. "
-        "It shares memory with your other apps: this PC has 0 GB for models "
-        "once 10 GB is kept for other apps (AMD iGPU)"
-    )
+    assert TINY_DEFAULT_MODEL_NAME in said[0]
+    assert "0 GB for models" in said[0]
+    assert "may slow down" in said[0]
+    assert "cloud model" in said[0]
 
 
 def _laptop16(monkeypatch):
@@ -1254,6 +1337,40 @@ def test_server_only_still_saves_the_model_choice(clean_pc, monkeypatch, home):
     assert _gaia_init(monkeypatch, *flags) == 0
     assert fake.pulls == []
     assert _config(home)["default_model"] == TINY_DEFAULT_MODEL_NAME
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_only_an_installed_skipped_embedder_counts_in_init(
+    lemonade, home, monkeypatch, installed
+):
+    from gaia.installer.init_command import _floor_without_room, resolve_init_chat_model
+
+    fake = lemonade(vram_gb=2, downloaded=[EMBEDDER] if installed else [])
+    info = fake.get_system_info()
+    info["Physical Memory"] = "16 GB"
+    info["OS Version"] = "Windows 11 Pro"
+    info["devices"]["amd_igpu"]["virtual_mem_gb"] = 7
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: info)
+    _saved(home, harness_mode="full", skipped_models=[DEFAULT_EMBEDDING_MODEL])
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert _floor_without_room(fake, choice) is installed
+
+
+def test_plan_warns_about_a_tight_pick_before_any_download(
+    lemonade, monkeypatch, capsys
+):
+    fake = lemonade(vram_gb=2)
+    info = fake.get_system_info()
+    info["Physical Memory"] = "12 GB"
+    info["OS Version"] = "Windows 11 Pro"
+    info["devices"]["amd_igpu"]["virtual_mem_gb"] = 5
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: info)
+    assert _gaia_init(monkeypatch, "--plan") == 0
+    plan = capsys.readouterr().out
+    assert TINY_DEFAULT_MODEL_NAME in plan
+    assert "Leaves your other apps little memory" in plan
+    assert "gaia init --skip-models" in plan and "cloud model" in plan
+    assert not fake.pulls
 
 
 def test_plan_with_use_model_names_the_command_that_starts_the_server(

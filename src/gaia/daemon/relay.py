@@ -77,6 +77,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.daemon.timeouts import agent_read_timeout
 from gaia.logger import get_logger
+from gaia.this_pc import direct_mounts
 from gaia.tls import client_ssl_context
 from gaia.utils.background_tasks import spawn_background
 
@@ -214,7 +215,9 @@ async def _sidecar_capabilities(agent_id: str, base_url: str, bearer: str) -> di
     the turn then reports it, and a crashed one is restarted and asked again.
     """
     client = httpx.AsyncClient(
-        timeout=httpx.Timeout(CONNECT_TIMEOUT), verify=await client_ssl_context()
+        timeout=httpx.Timeout(CONNECT_TIMEOUT),
+        verify=await client_ssl_context(),
+        mounts=direct_mounts(),
     )
     try:
         reply = await client.get(
@@ -506,6 +509,7 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
             client = httpx.AsyncClient(
                 timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT),
                 verify=await client_ssl_context(),
+                mounts=direct_mounts(),
             )
             try:
                 upstream = await client.send(

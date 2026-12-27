@@ -54,8 +54,10 @@ Memory is on by default, in the terminal UI and the Agent UI alike. Turning it o
 ### Via the API (for headless / scripted setups)
 
 ```bash
+gaia_dir=${GAIA_HOME:-${GAIA_CONFIG_DIR:-$HOME/.gaia}}
+token_file=${GAIA_UI_TOKEN_FILE:-$gaia_dir/agent-ui-token}
 curl -X PUT http://localhost:4200/api/memory/settings \
-  -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" \
+  -H "Authorization: Bearer $(cat "$token_file")" \
   -H "Content-Type: application/json" \
   -H "X-Gaia-UI: 1" \
   -d '{"memory_enabled": false}'
@@ -64,7 +66,9 @@ curl -X PUT http://localhost:4200/api/memory/settings \
 Verify it stuck:
 
 ```bash
-curl -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" http://localhost:4200/api/memory/settings
+gaia_dir=${GAIA_HOME:-${GAIA_CONFIG_DIR:-$HOME/.gaia}}
+token_file=${GAIA_UI_TOKEN_FILE:-$gaia_dir/agent-ui-token}
+curl -H "Authorization: Bearer $(cat "$token_file")" http://localhost:4200/api/memory/settings
 # → {"memory_enabled": false, ...}
 ```
 
@@ -231,7 +235,7 @@ Agent: "You have a busy afternoon. By the way, your online course
 
 ### forget
 
-Removes one memory, by its ID or by your own words for it ("allergic to shellfish"). Words erase a memory only when exactly one clearly matches, and if that memory was saved more than once, every copy goes; otherwise nothing is erased and GAIA checks which one you meant. The chat's step names the memory that went ("Deleted from memory: Allergic to shellfish"), or reads "Deleted a sensitive memory" for a private one, whose text never leaves the memory store. GAIA won't learn it again from the old conversations that mentioned it. If you tell GAIA again later, it learns it again.
+Removes one memory, by its ID or by your own words for it ("allergic to shellfish"). Words erase a memory only when exactly one clearly matches, and if that memory was saved more than once, every copy goes; otherwise nothing is erased and GAIA checks which one you meant. The chat's step names the memory that went ("Deleted from memory: Allergic to shellfish"), or reads "Deleted a private memory" for a private one, whose text never leaves the memory store. GAIA won't learn it again from the old conversations that mentioned it. If you tell GAIA again later, it learns it again.
 
 ```
 You: "Forget what you know about the old deployment process"
@@ -357,6 +361,7 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | `recall` and past-conversation search | Returned | Returned only when your own message asks for them (for example "my private notes", or to forget one) |
 | Tool history args | Full args logged | Args redacted to keys only |
 | Memory page | Normal display | Hidden until clicked |
+| A chat's finished steps | May quote it | Say only "Saved a private memory", "Updated a private memory" or "Forgot a private memory", also when a later save repeats its words |
 | Chat titles in the sidebar | May name it | Never name it; a chat GAIA named after it goes back to "New Chat" when it is marked or forgotten (a title you typed is kept). A message that asks to keep something private ("Remember privately: ...") never names its chat, not even while GAIA answers it |
 | Terminal `/memory` view | Normal display | Shown in full, tagged `sensitive` -- not blurred |
 
@@ -445,7 +450,9 @@ background goal runs.
 The page opens on **What GAIA knows about you**: the facts, preferences, reminders and notes GAIA uses in every chat, grouped and in plain words, each with where it came from ("Picked up in a chat", "You added this").
 
 - **Edit** an item in place when it's wrong.
-- **Forget** an item in one click. Every copy of that fact goes with it, the page says how many entries went, and GAIA won't learn it again from old chats. A memory that only mentions the fact alongside something else stays. **Undo** restores all of them, except for a sensitive memory, which is gone for good.
+- **Forget** removes an item and its copies. The page says how many entries went, and GAIA won't learn them again from old chats.
+- Review any possible rewordings shown under the message. For example, after forgetting “I live in Calgary”, you may see “I'm based in Calgary, Alberta”. Click **Forget this too** beside each entry you want removed. Other entries stay available to later chats. GAIA can miss rewordings, so check the list for any that remain.
+- **Undo** restores the original item, its copies and the rewordings you chose. Sensitive memories have no Undo or suggestions.
 - **Add** something GAIA should know, like "I prefer short answers".
 - Items are newest change first. One added or changed today shows its time.
 - The page lists the 200 newest items first. With more, it says how many there are, and **Show more** lists the next 200.

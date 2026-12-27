@@ -76,6 +76,7 @@ struct GAIA_API ModelCapacity {
     bool sharedWindow = false;  // --kv-unified: every slot draws on the one window
     std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
     std::string unknown;  // why slots is 0 (empty when it is known)
+    bool slotsStated = false;  // its launch flags name the count
 };
 
 // ---- Composite status ----
@@ -216,6 +217,10 @@ public:
     /// to one slot, and llama.cpp holds a request pinned to a missing slot indefinitely.
     int sideSlot(const std::string& modelId);
 
+    /// Whether modelId was loaded on llama.cpp with `--parallel 1`, where any other request pushes
+    /// the chat out of the model server's memory. As Python's has_one_slot().
+    bool hasOneSlot(const std::string& modelId);
+
     /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
     /// @throws HttpError or json::parse_error when the server cannot answer.
     json serverProps();
@@ -311,6 +316,9 @@ public:
     /// @param ctxSize    Override ctx (-1 → use stored contextSize_; 0 → server default)
     /// @throws std::runtime_error if load fails
     void ensureModelLoaded(const std::string& modelName = "", int ctxSize = -1);
+
+    /// Keep the model's running window. If absent, load it at its last working size without saving options.
+    void keepModelWindow(const std::string& modelName, int lastWorkingSize);
 
     /// Whether ensureModelLoaded() would reload a local model loaded at `loadedCtx` to serve `ctxSize`.
     bool wouldReload(int loadedCtx, int ctxSize) const;
@@ -432,6 +440,10 @@ public:
     }
 
 private:
+    enum class WindowPolicy { Configured, Temporary };
+    void ensureWithPolicy(const std::string& modelName, int ctxSize, WindowPolicy policy);
+    json loadWithPolicy(const std::string& modelName, int ctxSize, int timeoutSec, WindowPolicy policy);
+
     /// Throws CloudDisabledError when Local only is on and the chat could reach a cloud model.
     void refuseCloudUnderLocalOnly(const json& requestBody);
 

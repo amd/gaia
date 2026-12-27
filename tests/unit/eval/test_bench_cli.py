@@ -13,6 +13,7 @@ import sys
 import pytest
 
 from gaia import cli
+from gaia import config as gaia_config
 from gaia.eval import flagship_tasks as ft
 from gaia.eval.bench import config as bench_config
 
@@ -138,6 +139,57 @@ def test_repeats_write_one_directory_per_run(monkeypatch, tmp_path, run):
     written.clear()
     run("run", "--no-judge", "--out", str(tmp_path / "single"))
     assert written == [tmp_path / "single"]
+
+
+@pytest.mark.parametrize(
+    "saved, args, expected",
+    [
+        ("Qwen4-35B-A3B-GGUF", [], "Qwen4-35B-A3B-GGUF"),
+        (None, [], "Gemma-4-E4B-it-GGUF"),
+        ("Qwen4-35B-A3B-GGUF", ["--model", "m"], "m"),
+    ],
+)
+def test_a_run_without_a_model_uses_the_saved_default(
+    saved, args, expected, monkeypatch, tmp_path, run
+):
+    monkeypatch.setattr(gaia_config, "GAIA_CONFIG_FILE", tmp_path / "config.json")
+    gaia_config.GaiaConfig(default_model=saved).save()
+    models = []
+    monkeypatch.setattr(
+        ft,
+        "run_suite",
+        lambda suite, model, out_dir, **kw: models.append(model)
+        or {"suite": suite, "model": model, "tasks": []},
+    )
+    monkeypatch.setattr(ft, "render_report", lambda card, checks: "")
+    assert run("run", *args, "--no-judge", "--out", str(tmp_path / "out")) == 0
+    assert models == [expected]
+
+
+@pytest.mark.parametrize(
+    "settings, message",
+    [
+        ("{not json", "gaia repair settings"),
+        (
+            '{"default_model": "hybrid", "hybrid_cheap_model": "m", '
+            '"hybrid_strong_model": "m"}',
+            "nothing to route between",
+        ),
+    ],
+)
+def test_unusable_settings_stop_a_run_without_a_model(
+    settings, message, monkeypatch, tmp_path, capsys, run
+):
+    config_file = tmp_path / "config.json"
+    config_file.write_text(settings, encoding="utf-8")
+    monkeypatch.setattr(gaia_config, "GAIA_CONFIG_FILE", config_file)
+    monkeypatch.setattr(
+        ft,
+        "run_suite",
+        lambda *a, **k: pytest.fail("the run started despite unusable settings"),
+    )
+    assert run("run", "--no-judge", "--out", str(tmp_path / "out")) == 2
+    assert message in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

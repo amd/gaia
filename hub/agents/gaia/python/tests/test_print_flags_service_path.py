@@ -122,11 +122,11 @@ def service(monkeypatch):
     sent: list = []
     state = SimpleNamespace(agents=agents, sent=sent, app=app, api_version=None)
 
-    def post(url, headers=None, json=None, stream=False, timeout=None):
+    def post(url, headers=None, json=None, stream=False, timeout=None, proxies=None):
         sent.append(json)
         return _Streamed(app.post(url[len(_BASE_URL) :], json=json))
 
-    def get(url, headers=None, timeout=None):
+    def get(url, headers=None, timeout=None, proxies=None):
         response = app.get(url[len(_BASE_URL) :])
         if state.api_version is not None:
             response._content = b'{"apiVersion": "' + state.api_version.encode() + b'"}'

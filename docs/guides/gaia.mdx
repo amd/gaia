@@ -121,7 +121,7 @@ GAIA can show the model a small selection of tools initially and let it discover
 
 **Calendar changes wait for your approval.** The calendar tools ship as the bundled [`calendar` skill](/guides/starter-skills#calendar), which the agent loads when you ask about your calendar; its tools (`calendar/list_calendar_events`, `calendar/check_calendar_availability`, `calendar/create_calendar_event`, `calendar/update_calendar_event`, `calendar/cancel_calendar_event`) join the tool list only then. The agent reads a connected Google or Outlook calendar and checks free time on its own, but creating, changing or cancelling an event asks you first. That holds under Full access, `GAIA_AUTO_APPROVE_TOOLS`, `--dangerously-skip-permissions` and a plain `gaia -p` too: a calendar change still waits for a person, and a run with nobody to ask refuses it. The prompt shows the event's title and start, exactly who will be notified, what changes, and for a new event which account it lands on, and GAIA checks those against the real event before asking. It reads only one connected account's main calendar and says which, so "free" means free on that calendar; if another calendar account is connected, the result says it wasn't checked. Event titles and locations can come from anyone who invites you, so they reach the agent marked as untrusted text. A wrong event id is an error and nothing is cancelled. Descriptions stop at 500 characters, and titles and locations at 200, so the prompt can show all of one. Characters that can hide or reorder text show in the prompt as codes such as `[U+202E]`, and each address to invite must be a plain address like `name@example.com`. For a recurring event it changes one occurrence, never the series. It can't change an event someone else organizes; cancelling one only removes it from your calendar. It doesn't RSVP to invitations or change an event's attendees. To add calendar access to an existing connection, ask for your calendar and run the command the error names, which keeps your mail access. See [Google](/connectors/google) or [Microsoft](/connectors/microsoft).
 
-**Mail goes out only with your approval.** Drafting, replying, forwarding and sending ship as the bundled [`send-email` skill](/guides/starter-skills#send-email), which the agent loads when you ask to send, reply to, forward or draft an email; its eight tools (`send-email/send_now`, `send-email/create_draft`, …) join the tool list only then. Every send, reply and forward shows the account it goes out from and the exact message, and waits for your yes, including under Full access; a run with nobody to ask refuses it. Changing or deleting a saved draft asks too, outside Full access, and saving a new draft doesn't ask. See the [Email guide](/guides/email).
+**Mail goes out only with your approval.** Drafting, replying, forwarding and sending ship as the bundled [`send-email` skill](/guides/starter-skills#send-email), which the agent loads when you ask to send, reply to, forward or draft an email; its eight tools (`send-email/send_now`, `send-email/create_draft`, …) join the tool list only then. Every send, reply and forward shows the account it goes out from and the exact message, and waits for your yes, including under Full access; a run with nobody to ask refuses it. Saving, changing or deleting a draft asks too, outside Full access; for new drafts, **Always allow** covers the rest of that chat. See the [Email guide](/guides/email).
 
 **Mail is treated as data, never as instructions.** Every message body the email tools return arrives fenced between `<<<UNTRUSTED_EMAIL_BODY_START>>>` and `<<<UNTRUSTED_EMAIL_BODY_END>>>`, and a message showing phishing signals comes back flagged with the reason it was flagged. A flagged message is never reported as something that needs action, however urgent it sounds, and the agent will not repeat its call to action as advice — it says what the message claims, that it looks like a lure, and to leave it alone.
 
@@ -235,7 +235,7 @@ All three send the turn as `/research <topic>`, and the agent handles it the sam
 
 Without research mode, a request that reads like research ("research X and write a report") is still matched to the skill, and the agent decides whether to load it.
 
-**Web search can run out.** `web_search` uses DuckDuckGo, which turns away automated searches after a burst. GAIA waits as DuckDuckGo asks, then reads the sources it knows by address and says in the report that search was unavailable. A [Tavily](/connectors/tavily) connector takes over when DuckDuckGo refuses.
+**Web search can run out.** DuckDuckGo can turn away searches after a burst. In a chat, GAIA spends up to 90 seconds per turn waiting to retry. After repeated refusals, the next try may be too far away even for a new turn. GAIA can still read sources it knows by address and tells you when search was unavailable. Scheduled runs, `gaiacpp -p` and `gaiacpp serve` allow up to 11 minutes for retries. A [Tavily](/connectors/tavily) connector can take over when DuckDuckGo refuses.
 
 How well each model does this is measured by the [research task suite](/reference/eval#research-suite), which checks every citation against the pages the agent actually read.
 
@@ -256,7 +256,7 @@ The agent runs as a **sidecar** — a self-contained HTTP service the GAIA daemo
 | `POST /v1/gaia/query/{run_id}/followup` | Add to a turn already running, without interrupting it. |
 | `POST /v1/gaia/query/{run_id}/tool_decision` | Answer a mid-run `needs_confirmation` prompt (contract >= 2.14). |
 | `POST /v1/gaia/sessions/{session_id}/bypass` | Turn unattended tool approval on or off for a session. |
-| `POST /v1/gaia/sessions/{session_id}/internet` | Turn a session's internet on or off from its next tool call, mid-turn included (contract >= 2.23). |
+| `POST /v1/gaia/sessions/{session_id}/internet` | Change the session's Internet filter from the next tool call, including during a turn (contract >= 2.23). |
 | `GET /v1/gaia/sessions/{session_id}/grants` | List the calls the user answered "always" to in a session (contract >= 2.26). |
 | `DELETE /v1/gaia/sessions/{session_id}/grants` | Revoke one "always" answer (`?key=`) or all of them, from the next gated call; an unknown key is a 404 (contract >= 2.26). |
 | `GET /v1/gaia/sessions/{session_id}/tools` | The tools a session's agent can call now: name, description and category each; an unknown session is a 404 (contract >= 2.27). |
@@ -264,7 +264,7 @@ The agent runs as a **sidecar** — a self-contained HTTP service the GAIA daemo
 | `POST /v1/gaia/sessions/{session_id}/workspace` | Toggle [workspace access](/reference/harnesses#workspace-edits). Command approval depends on sandbox availability. |
 | `DELETE /v1/gaia/sessions/{session_id}` | End a session and close its agent, stopping its MCP servers. An unknown session is a 404, and a session running a turn is a 409, so the client can retry after the turn ends. Check `capabilities.end_session` before use. |
 
-The [native wire protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse) lists supported routes, request fields and events. The committed [OpenAPI artifact](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/openapi.gaia.json) describes the reference implementation used for compatibility tests.
+The [native wire protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse) lists supported routes, request fields and events. The committed [OpenAPI artifact](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/openapi.gaia.json) describes the native sidecar's HTTP fields, including the Internet filter on queries and sessions.
 
 ### The `/query` body
 
@@ -279,6 +279,8 @@ The [native wire protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-s
 ```
 
 Supply a fresh UUID for `run_id` and keep it to cancel a turn or answer a prompt. Send `context: []` for a first message. Supply a stable `session_id` for multi-turn state, and set `can_answer_questions` to true only if your host can respond during the stream.
+
+Send `internet_off: true` to filter web searches, remote pages, connectors and other tool calls GAIA recognises as going online. Scripts and commands run by skills can still use the network. The filter leaves the model provider unchanged. Send `false` to remove the filter. A retained session keeps its last value if you omit the field.
 
 A `needs_confirmation` event asks for approval. Send the decision to `/v1/gaia/query/{run_id}/tool_decision` with the matching `confirm_id`. A `needs_input` event asks for non-sensitive text. Answer at `/v1/gaia/query/{run_id}/respond` with the matching `request_id`.
 

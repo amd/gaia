@@ -490,11 +490,14 @@ def test_context7_corrupt_rate_state_fails_loudly(tmp_path):
 
 _RAG_SIGNER = """
 import logging, types
+from gaia.config import gaia_home
 from gaia.rag.sdk import RAGSDK
 
 def make_signer():
     # A stand-in RAGSDK carrying only what the signing methods use.
-    signer = types.SimpleNamespace(_hmac_key=None, log=logging.getLogger("rag"))
+    signer = types.SimpleNamespace(
+        _hmac_key=None, _gaia_home=gaia_home().absolute(), log=logging.getLogger("rag")
+    )
     for name in ("_get_hmac_key", "_save_cache", "_verify_and_load_cache"):
         setattr(signer, name, types.MethodType(getattr(RAGSDK, name), signer))
     return signer
@@ -515,7 +518,7 @@ def test_rag_first_run_callers_agree_on_one_hmac_key(tmp_path, monkeypatch):
     from gaia.rag import sdk
 
     home = tmp_path / "home"
-    monkeypatch.setattr(sdk.Path, "home", lambda: home)
+    monkeypatch.setenv("GAIA_HOME", str(home / ".gaia"))
     real_token_bytes = secrets.token_bytes
     barrier = threading.Barrier(4)
 

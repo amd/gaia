@@ -22,6 +22,7 @@ from gaia.agents.base.verification import EXECUTED_KEY
 from gaia.agents.tools.browser_tools import PRIMARY_SOURCE_MARKER
 from gaia.llm.inference_location import InferenceLocation
 from gaia.logger import get_logger
+from gaia.ui.event_narration import private_memory_detail
 from gaia.upload_names import display_file_name
 from gaia.utils.markdown_text import strip_markdown_links
 
@@ -198,6 +199,10 @@ class TurnLedger:
         call = self._calls[-1]
         call["success"] = success
         call["data"] = _payload(data)
+        # An unmarked repeat can turn out to be private. Outputs uses the
+        # original arguments, so apply the same correction as the step.
+        if success and (masked := private_memory_detail(call["tool"], call["data"])):
+            call["args"] = masked
         call["done"] = True
 
     # ── Aggregation ─────────────────────────────────────────────────────
@@ -408,10 +413,13 @@ class TurnLedger:
             failed[path] = str(reason or "").removeprefix("error: ").strip()
         return list(failed.items())
 
-    def _produced(self) -> List[Dict[str, Any]]:
+    def _produced(self, attached_documents: Iterable[str]) -> List[Dict[str, Any]]:
         """Things the turn made besides files: images, indexed documents,
         memories and schedules, for the session panel's Outputs (#5277)."""
         out: List[Dict[str, Any]] = []
+        # Use the inputs at turn start. The library also attaches new indexes at the end.
+        seen_documents = {Path(os.path.realpath(p)) for p in attached_documents}
+        documents_left = _MAX_FILES
         for call in self._finished():
             tool, args, data = call["tool"], call["args"], call["data"]
             status = data.get("status") if isinstance(data, dict) else None
@@ -470,12 +478,22 @@ class TurnLedger:
                         item["copy_of"] = kept
                     out.append(item)
             elif tool in _INDEX_TOOLS and status != "in_progress":
-                path = args.get(_INDEX_TOOLS[tool])
-                if isinstance(path, str) and path:
+                indexed: Dict[str, int] = {}
+                if tool == "index_document":
+                    self._collect_indexed_result(data, indexed)
+                # The native tool accepts a folder and reports each file it indexed.
+                for path in indexed or (args.get(_INDEX_TOOLS[tool]),):
+                    if not documents_left:
+                        break
+                    if not isinstance(path, str) or not path:
+                        continue
                     path = os.path.expanduser(path)
-                    out.append(
-                        {"kind": "document", "name": Path(path).name, "path": path}
-                    )
+                    key = Path(os.path.realpath(path))
+                    if key in seen_documents:
+                        continue
+                    seen_documents.add(key)
+                    documents_left -= 1
+                    out.append({"kind": "document", "name": key.name, "path": path})
             elif tool == "remember" and isinstance(args.get("fact"), str):
                 out.append(
                     {
@@ -513,7 +531,17 @@ class TurnLedger:
                             "detail": command[:200],
                         }
                     )
-        return out[:_MAX_FILES]
+        # A folder can fill the document allowance in one call. Preserve the
+        # order of the other results and give them their own allowance.
+        other_left = _MAX_FILES
+        kept = []
+        for item in out:
+            if item["kind"] != "document":
+                if not other_left:
+                    continue
+                other_left -= 1
+            kept.append(item)
+        return kept
 
     def live_data(self) -> Dict[str, int]:
         calls = [
@@ -529,6 +557,7 @@ class TurnLedger:
         *,
         location: Optional[InferenceLocation],
         written_files: Iterable[str] = (),
+        attached_documents: Iterable[str] = (),
         display_names: Optional[Mapping[str, str]] = None,
         usage: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -539,6 +568,7 @@ class TurnLedger:
         this PC. ``written_files`` are paths the agent's own completion
         evidence saw written (scripts included); ``display_names`` maps an
         upload copy's file name to the name the user attached it under.
+        ``attached_documents`` are the files the chat had before this turn.
         """
         documents = self._documents(display_names or {})
         files: List[Dict[str, Any]] = []
@@ -561,7 +591,7 @@ class TurnLedger:
             "documents": documents,
             "files": files[:_MAX_FILES],
             "sites": self._sites(),
-            "outputs": self._produced(),
+            "outputs": self._produced(attached_documents),
             "live_data": self.live_data(),
             "cost": _cost(location, usage or {}),
         }

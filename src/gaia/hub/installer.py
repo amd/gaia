@@ -984,6 +984,10 @@ def _default_run_pip(args: List[str]) -> None:
     package-cache lock -- that is not handed to the next frontend, which
     would wait on the same lock.
     """
+    from gaia.agents.install_hints import FROZEN_NO_INSTALL
+
+    if is_frozen():
+        raise InstallError(FROZEN_NO_INSTALL)
     timeout = _pip_timeout()
     attempts: List[str] = []
     for frontend in _pip_frontends():

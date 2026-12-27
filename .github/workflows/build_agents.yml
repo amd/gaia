@@ -116,6 +116,7 @@ on:
       - 'src/gaia/scratchpad/service.py'
       - 'src/gaia/skills/drift.py'
       - 'tests/fixtures/__init__.py'
+      - 'tests/fixtures/daemons.py'
       - 'tests/fixtures/toy_mcp_server.py'
       - 'tests/fixtures/wheel_builder.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
@@ -309,7 +310,7 @@ jobs:
           fi
 
       - name: Build (Release)
-        run: cmake --build cpp/build --config Release --parallel
+        run: cmake --build cpp/build --config Release --parallel 4
 
       - name: Verify the Mac executable architecture before running it
         if: runner.os == 'macOS'
