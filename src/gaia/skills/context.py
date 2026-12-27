@@ -493,11 +493,15 @@ def _temp_root(call: SkillCall) -> Path:
         from gaia.config import gaia_home
 
         base = gaia_home() / "skill-temp" / call.skill_name
-        if os.name == "nt" and len(str(base)) > _MAX_TEMP_BASE:
-            base = Path(tempfile.gettempdir()) / "gaia-skill-temp" / call.skill_name
+        if os.name == "nt":
+            # Programs see the resolved path in UTF-16 units, even for a relative home.
+            units = len(str(base.resolve()).encode("utf-16-le", "surrogatepass")) // 2
+            if units > _MAX_TEMP_BASE:
+                # Keep only the private call folder when TEMP itself is long.
+                base = Path(tempfile.gettempdir())
         base.mkdir(parents=True, exist_ok=True)
         # Resolved, so _inside compares like with like when GAIA_HOME is a link.
-        call._temp_root = Path(tempfile.mkdtemp(prefix="call-", dir=base)).resolve()
+        call._temp_root = Path(tempfile.mkdtemp(prefix="gaia-", dir=base)).resolve()
     return call._temp_root
 
 
