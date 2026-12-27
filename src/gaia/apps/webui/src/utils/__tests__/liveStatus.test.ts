@@ -55,6 +55,7 @@ describe('localizeLiveStatus', () => {
             'Connection lost. Reconnecting (attempt 2 of 3)…',
             'Waiting for GAIA to start this answer…',
             'The model server stopped. GAIA is restarting it…',
+            'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.',
             'Starting the model server…',
             'Reading page 4 of 12…',
             'Waiting for the GPU — 3rd in line',

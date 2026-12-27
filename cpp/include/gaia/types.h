@@ -572,8 +572,7 @@ struct AgentConfig {
     /// time left; and shortly before the end the turn stops for a closing answer. Also set by
     /// GAIA_TIME_LIMIT.
     int timeLimitSec = 0;
-    /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
-    /// be checked against every requirement the task states before it stands.
+    /// Unattended only. Check changes to task files once before giving the final answer.
     bool finalCheck = true;
     /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
     /// returned one (never otherwise). Dropped by default after the turn, and oldest first when the
@@ -672,7 +671,8 @@ struct AgentConfig {
     int maxToolResultChars = 16000;
 
     /// Tell the model how many steps remain as the budget runs low, and ask
-    /// for a tool-free closing answer when it runs out.
+    /// for a tool-free closing answer when it runs out. Also enable the coding
+    /// plan and first-edit reminder on long coding assignments.
     bool stepBudgetNotices = true;
 
     /// Run budget for one processQuery() turn; 0 = no limit. Tokens are input plus output,

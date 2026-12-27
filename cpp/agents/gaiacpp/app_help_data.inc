@@ -199,7 +199,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "If even the smallest model would leave your other apps little memory, GAIA warns you and asks before downloading. Choose **Use it anyway** to stay local, or **Change models** to go back and select **Use a cloud model**.\n"
          "\n"
-         "With a cloud or gateway card picked, **Continue** opens its connect screen: paste the key, press **Test and connect**, check the model it names, then press **Continue** to start setup. See Connect a cloud model.",
+         "With a cloud or gateway card picked, **Continue** opens its connect screen. Enter a key or leave the field blank to use a saved key. Press **Test and connect**, check the model it names, then press **Continue** to start setup. See Connect a cloud model.",
      "",
      ""},
     {"agent_ui",
@@ -313,8 +313,13 @@ constexpr SectionEntry kSections[] = {
          "GAIA checks the PC by itself: processor, GPU, NPU, memory, disk, its model\n"
          "server and the backends this PC supports. **Check this PC** shows what it\n"
          "found, with links to the models folder and GAIA's data and logs, and opens\n"
-         "each check and the full details on request. If a model server (Lemonade)\n"
-         "already runs on the PC, it asks which one GAIA should use: **Install\n"
+         "each check and the full details on request. **Software** identifies the GAIA\n"
+         "build. **All details** lists the model server (Lemonade) separately.\n"
+         "If your server is too old, GAIA uses its own and leaves yours unchanged.\n"
+         "Setup shows the two versions when available. Models may already be on disk\n"
+         "even when your server is too old.\n"
+         "\n"
+         "If a compatible server already runs on the PC, setup offers **Install\n"
          "GAIA's own**, recommended because it is the version GAIA is tested with\n"
          "and keeps its own copy of each model, or **Use the one I have**, which\n"
          "keeps one copy of each model. **Continue** saves that choice and opens\n"
@@ -334,8 +339,10 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Connect a cloud model \342\200\272 The connect screens, in full",
-     "**Connect the AMD LLM Gateway** asks only for your gateway key, with a link to\n"
-         "how to get one. **Connect a cloud provider** lists the providers GAIA can set up:\n"
+     "**Connect the AMD LLM Gateway** tells you when GAIA finds a saved key.\n"
+         "Leave the field blank and press **Test and connect** to check it, or enter\n"
+         "a different key. The screen also links to instructions for getting a key.\n"
+         "**Connect a cloud provider** lists the providers GAIA can set up:\n"
          "Fireworks AI, any provider you already added, Venice, and **Another\n"
          "OpenAI-compatible API**, which takes a name, the API address and the key (the\n"
          "key header waits under **Key header**). The gateway appears only on AMD's network\n"
@@ -1636,17 +1643,22 @@ constexpr SectionEntry kSections[] = {
          "check which pages it covered and which had no readable text. Ask about a\n"
          "specific topic to search the rest of the document.\n"
          "\n"
-         "While a large document indexes, its row in the library shows how far it has\n"
-         "got: \"Reading page 37 of 229\" for a PDF, then \"Embedding 412 of 1,180\", each\n"
-         "with a percent. Formats without a page count show a moving bar and the count\n"
-         "so far.\n"
+         "A file appears in **Documents** as soon as GAIA has it, with its progress:\n"
+         "\"Reading page 37 of 229\", then \"Embedding 412 of 1,180\", and a percent.\n"
+         "Without a total, a moving bar shows the count. You can close Documents or\n"
+         "reload the app meanwhile: GAIA's eyes read beside **Documents** in the sidebar\n"
+         "until the file is done. Press **Cancel** to stop, and drop the file again to\n"
+         "restart. If GAIA closes first, the row says so; press **Retry**.\n"
          "\n"
          "If the row says the document search model isn't downloaded, open **Settings \342\200\272\n"
          "Models \342\200\272 Model provider \342\200\272 Manage downloads and disk space**. Select the\n"
          "search model (normally **EmbeddingGemma 300M**) and press **Apply**. When the\n"
-         "download finishes, press **Retry** on each failed row.\n"
-         "\n"
-         "When an answer names a document from your library, the name is a link that\n"
+         "download finishes, press **Retry** on each failed row.",
+     "",
+     "settings.model"},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Limits, indexing progress and links to pages",
+     "When an answer names a document from your library, the name is a link that\n"
          "opens the document. For a PDF, each page it cites (\"pages 175 and 205\",\n"
          "\"\330\247\331\204\330\265\331\201\330\255\330\252\330\247\331\206 6\342\200\2237\") opens that page; other formats open at the start. In the\n"
          "desktop app they open in your web browser.\n"
@@ -1654,7 +1666,7 @@ constexpr SectionEntry kSections[] = {
          "apart (`2023/report.pdf`), and a bare shared name stays plain text rather than\n"
          "opening the wrong one.",
      "",
-     "settings.model"},
+     ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
      "Type or paste a folder's path into the library's path box and GAIA adds the\n"
@@ -1705,6 +1717,10 @@ constexpr SectionEntry kSections[] = {
          "> *\"Show me the largest files on my Desktop\"*\n"
          ">\n"
          "> *\"Search my project for files that import pandas\"*\n"
+         "\n"
+         "When you search file contents for \"passport\", GAIA shows only lines with\n"
+         "\"passport\" if it finds any. Otherwise it also looks for spellings such as\n"
+         "\"Passport\" and \"PASSPORT\".\n"
          "\n"
          "If nothing matches, the search stops at that folder. In **Ask** mode, GAIA\n"
          "asks about each additional folder before searching it. Choosing **Deny**\n"
@@ -2871,10 +2887,10 @@ constexpr SectionEntry kSections[] = {
          "- **Shell commands** that start in those folders run without asking, inside a\n"
          "  sandbox the operating system enforces, with no network: they can write only\n"
          "  the chat's folders, the agent's scratch folder and a private `/tmp`, and in\n"
-         "  those folders nothing that runs code on its own, the same files an edit\n"
-         "  asks about: hidden files and folders (`.envrc`, `.vscode`, `.husky`,\n"
-         "  `.github`), what git runs (`.git/hooks`, `.git/config`, a submodule's hooks)\n"
-         "  and folders on your `PATH`. What a command creates at such a path is moved\n"
+         "  those folders nothing that runs code on its own: hidden files and folders\n"
+         "  (`.envrc`, `.vscode`, `.husky`, `.github`), what git runs (`.git/hooks`,\n"
+         "  `.git/config`, a submodule's hooks), a project's `mcp_servers.json` and\n"
+         "  folders on your `PATH`. What a command creates at such a path is moved\n"
          "  out of the folder once it ends, into `~/.gaia/workspace-set-aside`, and the\n"
          "  agent is told to ask you instead. Caches tools rebuild (`.pytest_cache`,\n"
          "  `.next`, a folder marked `CACHEDIR.TAG`) and `node_modules` stay writable.\n"

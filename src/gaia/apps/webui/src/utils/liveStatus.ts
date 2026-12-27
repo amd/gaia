@@ -171,6 +171,8 @@ const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Reconnecting to the model server…': 'live.reconnectingServer',
     'Waiting for GAIA to start this answer…': 'live.waitingStart',
     'The model server stopped. GAIA is restarting it…': 'live.serverRestarting',
+    'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.':
+        'live.modelReloading',
     'Starting the model server…': 'live.serverStarting',
 };
 
