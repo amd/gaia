@@ -375,6 +375,8 @@ export interface TabSummary {
 
 export interface TabsReply {
   tabs: TabSummary[];
+  /** On list and select, the chat's running dev servers whose tab details the agent may show. */
+  devServerOrigins?: string[];
   /** null while the user looks at a private tab, or the chat has no tabs. */
   activeTabId: TabId | null;
   /** Set after a page missed a click because the app window was hidden: clicks and typing fail until the user opens it. */

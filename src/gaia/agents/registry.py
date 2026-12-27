@@ -163,7 +163,7 @@ def get_lemonade_models(
         raise LemonadeError(
             user_message=(
                 f"Lemonade Server at {url} returned an unreadable /models "
-                f"response ({e!r}). Update Lemonade with `gaia init`, then retry."
+                f"response ({e!r}). Check the Lemonade version on that server, then retry."
             )
         ) from e
 

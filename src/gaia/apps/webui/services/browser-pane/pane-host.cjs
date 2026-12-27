@@ -98,6 +98,19 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
   }))()`;
 }
 const LOAD_TIMEOUT_MS = 30000;
+/** How long a read waits for a page that is still arriving, before it reads what is there. */
+const READY_TIMEOUT_MS = 10000;
+/** How long a read waits for a loaded page's own scripts to put something on it. */
+const BLANK_WAIT_MS = 3000;
+const PAGE_SHOWS_SCRIPT = `(() => {
+  const body = document.body;
+  const shows = Boolean(body) && (
+    (body.innerText || "").trim() !== "" ||
+    body.querySelector("a[href],button,input,select,textarea,img,svg,canvas,video,iframe,frame,object,embed") !== null ||
+    [...body.querySelectorAll("*")].some((el) => el.shadowRoot)
+  );
+  return { state: document.readyState, shows };
+})()`;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
 const SHOT_TIMEOUT_MS = 20000;
@@ -215,6 +228,17 @@ ${body}
   const text = json === undefined ? "undefined" : json;
   return { text: text.slice(0, ${MAX_SCRIPT_RESULT}), truncated: text.length > ${MAX_SCRIPT_RESULT} };
 })()`;
+}
+
+// The address bar changes before a load commits and title events can arrive
+// late. Send only the title paired with this URL by Chromium, never the
+// independently updated title still visible in the tab strip.
+function agentTabTitle(view, url) {
+  const wc = view?.webContents;
+  if (!wc || wc.isDestroyed() || !url || wc.getURL() !== url) return "";
+  const history = wc.navigationHistory;
+  const page = history.getEntryAtIndex(history.getActiveIndex());
+  return page?.url === url ? page.title : "";
 }
 
 function withTimeout(promise, ms, what) {
@@ -1245,10 +1269,10 @@ class PaneHost {
     const active = this.activeByChat.get(sessionId) ?? null;
     const visible = this.chatTabs(sessionId).filter(({ state }) => state.control !== "private");
     return {
-      tabs: visible.map(({ state }) => ({
+      tabs: visible.map(({ state, view }) => ({
         id: state.id,
         url: state.url,
-        title: state.title,
+        title: agentTabTitle(view, state.url),
         active: state.id === active,
         openedBy: state.openedBy,
         control: state.control,
@@ -1480,7 +1504,7 @@ class PaneHost {
     return {
       tabId: tab.state.id,
       url: tab.state.url,
-      title: tab.state.title,
+      title: agentTabTitle(tab.view, tab.state.url),
       control: tab.state.control,
       pauseReason: tab.state.pauseReason,
       loginReason: tab.state.loginReason,
@@ -1622,6 +1646,29 @@ class PaneHost {
     });
   }
 
+  /** Wait until the page has something to read: one read too early looks like an empty page. */
+  async pageReady(wc) {
+    if (typeof wc.isLoadingMainFrame !== "function") return;
+    const start = Date.now();
+    while (!wc.isDestroyed()) {
+      const loading = wc.isLoadingMainFrame();
+      const left = start + (loading ? READY_TIMEOUT_MS : BLANK_WAIT_MS) - Date.now();
+      const main = wc.mainFrame;
+      const arrived = Boolean(main.url) && main.url !== "about:blank";
+      if (!loading && !arrived) return;
+      // A page that has only begun to arrive answers with nothing at all.
+      const page = arrived
+        ? await withTimeout(main.executeJavaScript(PAGE_SHOWS_SCRIPT, false), Math.max(left, 500), "Loading the page").catch(() => null)
+        : null;
+      if (page && page.shows && page.state !== "loading") return;
+      if (left <= 0) {
+        if (!loading || (page && page.shows)) return;
+        throw new BridgeError("timeout", "The page is still loading and shows nothing yet, so it was not read. That doesn't mean an earlier step failed. Call browser_snapshot again in a moment.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
   /** Wait briefly for a script redirect or SPA route render, and for its load if one starts. */
   async settle(wc) {
     let started = false;
@@ -1666,6 +1713,9 @@ class PaneHost {
       if (tab.cursor && tab.state.control === "shared") {
         tab.cursor.setStatus(label || cursorLabels(this.deps.locale).observing, { thinking: true, eyes: "read" }).catch(() => {});
       }
+      const ready = await this.raceDialog(tab, this.pageReady(wc));
+      if (ready.dialog) throw this.dialogError(ready.dialog, allowedOrigins);
+      this.requirePage(tab, allowedOrigins);
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
       const code = `(${script})(${JSON.stringify(args)})`;
@@ -1989,7 +2039,7 @@ class PaneHost {
       const stranger = [now, url].find((u) => !inScope(u, allowed));
       after.push(
         stranger
-          ? `It opened a new tab (${id}) on ${site(stranger)}, which the user hasn't approved, so nothing on it was read. GAIA is still on the tab it was using.`
+          ? `It opened a new tab (${id}) on ${site(stranger)}, which the user hasn't approved, so nothing on it was read. GAIA is still on the tab it was using. To read the new one, call browser_tabs with switch_to="${id}", then browser_snapshot, which asks the user first. Don't open the site's address instead: that is a different page.`
           : `It opened a new tab (${id}) on ${site(now)}. GAIA is still on the tab it was using; switch to the new one to read it.`
       );
     }
@@ -2001,7 +2051,7 @@ class PaneHost {
     const readable = inScope(url, allowed);
     if (gone) after.push("The tab closed.");
     else if (crashed) after.push("The page stopped working; it needs a reload.");
-    else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read.`);
+    else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read. To read it, call browser_snapshot, which asks the user first.`);
     else if (trouble && trouble.code === "timeout") after.push("The page was still busy when GAIA stopped waiting for it.");
     else if (trouble instanceof BridgeError && !["blocked_navigation", "dialog_open"].includes(trouble.code)) after.push(trouble.message);
     else if (trouble) after.push("GAIA could not check the page afterwards.");
@@ -2488,7 +2538,7 @@ class PaneHost {
     const nav = tab.view.webContents.navigationHistory;
     const entries = nav.getAllEntries();
     // A page that never finished its first load has no entry yet; its address is all there is.
-    tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: tab.state.title }], index: 0 };
+    tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: "" }], index: 0 };
     if (tab.cursor) {
       tab.cursor.dispose().catch(() => {});
       tab.cursor = null;
