@@ -269,6 +269,22 @@ def test_a_cpp_change_triggers_both_workflows():
         assert "cpp/**" in _triggers(workflow)["pull_request"]["paths"], workflow
 
 
+def test_gaiacpps_app_help_is_held_to_the_python_answers_on_every_os():
+    """The C++ test skips without the answers, so CI must write them and pass them on."""
+    steps = _job("build_cpp.yml", "build-and-test")["steps"]
+    index, test = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Test")
+    writer = next(s for s in steps[:index] if "--cases" in s.get("run", ""))
+    assert "if" not in writer and "if" not in test
+    written = writer["run"].split("--cases ")[1].split()[0]
+    assert test["env"]["GAIA_APP_HELP_CASES"] == ("${{ github.workspace }}/" + written)
+    for event in ("push", "pull_request"):
+        paths = _triggers("build_cpp.yml")[event]["paths"]
+        assert {
+            "src/gaia/agents/tools/app_help*.py",
+            "util/build_app_help.py",
+        } <= set(paths), event
+
+
 # ── the harness contract suite ──
 
 

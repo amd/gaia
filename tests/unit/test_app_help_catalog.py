@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -48,8 +51,8 @@ def test_the_catalog_is_what_the_guides_say_today():
     )
 
 
-def test_gaiacpps_catalog_and_its_expected_answers_are_current():
-    """gaiacpp compiles the same catalog in and is tested against these answers."""
+def test_gaiacpps_catalog_is_current():
+    """gaiacpp compiles the same catalog in."""
     builder = _builder()
     built = builder.render(builder.build())
     for path, text in builder._outputs(built).items():
@@ -57,6 +60,23 @@ def test_gaiacpps_catalog_and_its_expected_answers_are_current():
             f"{path.relative_to(REPO)} is behind the app-help catalog. "
             "Run: python util/build_app_help.py"
         )
+
+
+def test_the_answers_gaiacpp_is_held_to_cover_every_topic_on_every_surface(tmp_path):
+    out = tmp_path / "cases.json"
+    subprocess.run(
+        [sys.executable, str(REPO / "util" / "build_app_help.py"), "--cases", str(out)],
+        check=True,
+    )
+    cases = json.loads(out.read_text(encoding="utf-8"))["cases"]
+    builder = _builder()
+    assert [(c["topic"], c["surface"]) for c in cases] == [
+        (topic, surface)
+        for topic in builder.CASE_TOPICS
+        for surface in builder.CASE_SURFACES
+    ]
+    found = {c["topic"] for c in cases if c["result"]["sections"]}
+    assert found == set(builder.CASE_TOPICS) - {"xyzzy frobnicate"}
 
 
 @pytest.mark.parametrize(
