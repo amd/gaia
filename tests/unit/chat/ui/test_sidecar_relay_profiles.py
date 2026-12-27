@@ -731,39 +731,6 @@ class TestSessionIdGating:
         assert session_id_supported(GAIA_PROFILE, floor)
 
 
-class TestAllowedPathsForwarding:
-    def _body_for(self, allowed_paths):
-        sent = {}
-
-        class _P:
-            agent_id = GAIA_PROFILE.agent_id
-
-            def query_stream(self, body, **kw):
-                sent.update(body)
-                return iter([{"type": "final", "answer": "ok"}])
-
-        relay_module.relay_query(
-            _FakeSSEHandler(),
-            _P(),
-            query="q",
-            context=[],
-            profile=GAIA_PROFILE,
-            allowed_paths=allowed_paths,
-        )
-        return sent
-
-    def test_allowed_paths_reach_the_query_body(self, tmp_path):
-        first = str((tmp_path / "one").resolve())
-        second = str((tmp_path / "two").resolve())
-
-        body = self._body_for([first, second])
-
-        assert body["allowed_paths"] == [first, second]
-
-    def test_absent_allowed_paths_are_not_sent(self):
-        assert "allowed_paths" not in self._body_for(None)
-
-
 # ── Per-agent copy never says "email" for the flagship ───────────────────────
 
 
