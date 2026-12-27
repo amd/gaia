@@ -855,6 +855,7 @@ def test_saved_trace_matches_only_latest_user_and_current_run(
     assert "private" not in json.dumps(recording.state())
 
 
+@pytest.mark.parametrize("status", ["PASS", "BLOCKED_BY_ARCHITECTURE"])
 @pytest.mark.parametrize(
     "numbers, first_mismatch",
     [
@@ -868,7 +869,7 @@ def test_saved_trace_matches_only_latest_user_and_current_run(
     ],
 )
 def test_trace_checks_driver_turns_before_replacing_its_scenario_id(
-    tmp_path, monkeypatch, numbers, first_mismatch
+    tmp_path, monkeypatch, status, numbers, first_mismatch
 ):
     url = "http://127.0.0.1:1"
     monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, url)
@@ -882,7 +883,7 @@ def test_trace_checks_driver_turns_before_replacing_its_scenario_id(
     scores = dict.fromkeys(runner_mod._SCORE_WEIGHTS, 9)
     verdict = {
         "scenario_id": "private wrong scenario",
-        "status": "PASS",
+        "status": status,
         "overall_score": 9,
         "turns": [
             {"turn": i, "scores": scores, "user_message": "private repeat"}
@@ -900,7 +901,7 @@ def test_trace_checks_driver_turns_before_replacing_its_scenario_id(
         tmp_path / "s.yaml", data, tmp_path, url, "m", "1.00", 30
     )
     assert result["scenario_id"] == data["id"]
-    assert result["status"] == "PASS" and result["overall_score"] == 9
+    assert result["status"] == status and result["overall_score"] == 9
     saved = json.loads((tmp_path / "traces/faulty.json").read_text(encoding="utf-8"))
     log = saved["model_log"]
     expected = {
@@ -926,9 +927,7 @@ def test_early_failure_is_a_count_difference_not_a_change_to_the_score():
     assert result == {"status": "FAIL", "overall_score": 2, "turns": [{"turn": 1}]}
 
 
-@pytest.mark.parametrize(
-    "status", ["TIMEOUT", "INFRA_ERROR", "BLOCKED_BY_ARCHITECTURE"]
-)
+@pytest.mark.parametrize("status", ["TIMEOUT", "INFRA_ERROR", "SETUP_ERROR", "ERRORED"])
 def test_a_partial_or_recovered_trace_is_not_a_completed_driver_report(status):
     cursor = {}
     model_log.record_driver(cursor, _scenario_data(), {"status": status, "turns": []})

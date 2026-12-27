@@ -137,7 +137,11 @@ def begin(tags=()):
 
 def record_driver(cursor, scenario, result):
     """Compare the original report before the runner sets its own scenario id."""
-    if cursor is None or result.get("status") not in ("PASS", "FAIL"):
+    if cursor is None or result.get("status") not in (
+        "PASS",
+        "FAIL",
+        "BLOCKED_BY_ARCHITECTURE",
+    ):
         return
     planned = scenario.get("turns", [])
     reported = result.get("turns", [])
