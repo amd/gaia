@@ -3987,19 +3987,29 @@ TEST(BrowserPaneActOnceTest, APageWithNothingToReadIsNotReportedAsEmpty) {
 
 TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly) {
     const std::string token = "tab-names-tok";
-    const auto tab = [](const char* id, const char* url, const char* title, bool active) {
+    const auto tab = [](const char* id, const gaia::json& url, const char* title, bool active) {
         return gaia::json{{"id", id}, {"url", url}, {"title", title}, {"active", active}, {"openedBy", "chat-names"}, {"control", "shared"}};
     };
+    std::atomic<bool> running{true};
+    std::atomic<bool> titled{true};
     std::string active = "t2";
     httplib::Server bridge;
     bridge.Post("/v1/tabs", [&](const httplib::Request& req, httplib::Response& res) {
         const auto body = gaia::json::parse(req.body);
         if (body.value("op", "") == "select") active = body.value("tabId", "");
-        res.set_content(gaia::json({{"activeTabId", active},
+        gaia::json listing = {{"activeTabId", active},
             {"tabs", {tab("t1", "https://example.com/a", "Example", active == "t1"),
                       tab("t2", "https://bank.example/acct?token=s3cret", "Balance s3cret", active == "t2"),
                       tab("t3", "https://always.example/", "Always", active == "t3"),
-                      tab("t4", "", "", active == "t4")}}}).dump(), "application/json");
+                      tab("t4", "", "s3cret", active == "t4"),
+                      tab("t5", nullptr, "s3cret", active == "t5"),
+                      tab("t6", "about:blank", "s3cret", active == "t6"),
+                      tab("t7", "data:text/plain,s3cret", "s3cret", active == "t7"),
+                      tab("dev", "http://localhost:5210/index", titled ? "Preview" : "", active == "dev"),
+                      tab("other", "http://localhost:5211/s3cret", "s3cret", active == "other")}}};
+        // Even bad dev-server metadata must not approve a remote site.
+        if (running) listing["devServerOrigins"] = {"http://localhost:5210", "https://bank.example"};
+        res.set_content(listing.dump(), "application/json");
     });
     const int port = bridge.bind_to_any_port("127.0.0.1");
     ASSERT_GT(port, 0);
@@ -4009,6 +4019,7 @@ TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly
         std::thread& t;
         ~Stop() { s.stop(); t.join(); }
     } stop{bridge, serving};
+    bridge.wait_until_ready();
     const fs::path disc = fs::temp_directory_path() / ("gaia-bp-names-" + std::to_string(gaia_getpid()) + ".json");
     std::ofstream(disc) << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
     EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
@@ -4019,18 +4030,38 @@ TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly
 
     for (const char* switchTo : {"", "t2"}) {
         const auto res = session.tabs(switchTo);
-        ASSERT_EQ(res["tabs"].size(), 4u) << res.dump();
+        ASSERT_EQ(res["tabs"].size(), 9u) << res.dump();
         EXPECT_EQ(res["tabs"][0].value("title", ""), "Example");
         EXPECT_EQ(res["tabs"][2].value("url", ""), "https://always.example/");
         EXPECT_EQ(res["tabs"][1].value("id", ""), "t2");
         EXPECT_NE(res["tabs"][1].value("page", "").find("a page on https://bank.example that"), std::string::npos) << res.dump();
+        EXPECT_EQ(res["tabs"][7].value("title", ""), "Preview");
+        EXPECT_EQ(res["tabs"][7].value("url", ""), "http://localhost:5210/index");
+        EXPECT_FALSE(res.contains("devServerOrigins"));
         EXPECT_EQ(res.dump().find("s3cret"), std::string::npos) << res.dump();
         EXPECT_EQ(res.dump().find("bank.example/"), std::string::npos) << res.dump();
     }
     EXPECT_NE(session.activeTabSummary().find("a page on https://bank.example that"), std::string::npos);
     EXPECT_EQ(session.activeTabSummary().find("bank.example/"), std::string::npos);
+    for (const char* id : {"t4", "t5", "t6", "t7"}) {
+        EXPECT_EQ(session.tabs(id).dump().find("s3cret"), std::string::npos);
+        EXPECT_EQ(session.activeTabSummary().find("s3cret"), std::string::npos);
+    }
+    session.tabs("t2");
     session.allowOrigin("https://bank.example");
     EXPECT_NE(session.activeTabSummary().find("bank.example/acct"), std::string::npos);
+
+    titled = false;
+    EXPECT_EQ(session.tabs("dev")["tabs"][7].value("title", "missing"), "");
+    EXPECT_EQ(session.activeTabSummary(), "http://localhost:5210/index");
+    titled = true;
+    EXPECT_EQ(session.activeTabSummary(), "Preview (http://localhost:5210/index)");
+    EXPECT_FALSE(session.isOriginAllowed("http://localhost:5210"));
+    running = false;
+    EXPECT_EQ(session.activeTabSummary().find("Preview"), std::string::npos);
+    EXPECT_EQ(session.tabs().dump().find("localhost:5210/index"), std::string::npos);
+    session.allowOrigin("http://localhost:5210");
+    EXPECT_EQ(session.activeTabSummary(), "Preview (http://localhost:5210/index)");
 
     std::error_code ec;
     fs::remove(disc, ec);

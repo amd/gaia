@@ -246,6 +246,17 @@ function originOf(url) {
   }
 }
 
+// The address bar changes before a load commits and title events can arrive
+// late. Send only the title paired with this URL by Chromium, never the
+// independently updated title still visible in the tab strip.
+function agentTabTitle(view, url) {
+  const wc = view?.webContents;
+  if (!wc || wc.isDestroyed() || !url || wc.getURL() !== url) return "";
+  const history = wc.navigationHistory;
+  const page = history.getEntryAtIndex(history.getActiveIndex());
+  return page?.url === url ? page.title : "";
+}
+
 function withTimeout(promise, ms, what) {
   let timer;
   const deadline = new Promise((_, reject) => {
@@ -1274,10 +1285,10 @@ class PaneHost {
     const active = this.activeByChat.get(sessionId) ?? null;
     const visible = this.chatTabs(sessionId).filter(({ state }) => state.control !== "private");
     return {
-      tabs: visible.map(({ state }) => ({
+      tabs: visible.map(({ state, view }) => ({
         id: state.id,
         url: state.url,
-        title: state.title,
+        title: agentTabTitle(view, state.url),
         active: state.id === active,
         openedBy: state.openedBy,
         control: state.control,
@@ -1509,7 +1520,7 @@ class PaneHost {
     return {
       tabId: tab.state.id,
       url: tab.state.url,
-      title: tab.state.title,
+      title: agentTabTitle(tab.view, tab.state.url),
       control: tab.state.control,
       pauseReason: tab.state.pauseReason,
       loginReason: tab.state.loginReason,
@@ -2542,7 +2553,7 @@ class PaneHost {
     const nav = tab.view.webContents.navigationHistory;
     const entries = nav.getAllEntries();
     // A page that never finished its first load has no entry yet; its address is all there is.
-    tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: tab.state.title }], index: 0 };
+    tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: "" }], index: 0 };
     if (tab.cursor) {
       tab.cursor.dispose().catch(() => {});
       tab.cursor = null;
