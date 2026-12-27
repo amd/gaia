@@ -600,8 +600,9 @@ jobs:
           --known installer/headless/known_failures.json
           --thresholds installer/install_time_thresholds.json --out install-timings.json
       # #5527's entry kept the .deb rows green through three releases as its milestone slipped.
+      # Not on a PR: it reads the live API, whose quota every run here shares, and the tag run gates it.
       - name: Known failures are still scheduled
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
