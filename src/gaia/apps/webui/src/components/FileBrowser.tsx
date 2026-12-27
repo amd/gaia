@@ -14,7 +14,8 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
-import { attachDocuments, attachFailureText } from '../utils/chatDocuments';
+import { attachDocuments, attachFailureText, uploadAfterRemovals } from '../utils/chatDocuments';
+import { INDEX_POLL_MS, isIndexing } from '../utils/documentLibrary.core';
 import { formatSize } from '../utils/format';
 import { shownTitle } from '../utils/sessionTitle';
 import { isMacPlatform } from '../utils/platform';
@@ -98,6 +99,28 @@ interface FilePreview {
     row_count: number | null;
 }
 
+// Like the indexer's default, limit the time without progress, not the length of a book.
+const INDEX_STALL_MS = 10 * 60_000;
+
+/** Ask waits for the index. Leaving the browser stops the question, not the library job. */
+async function waitForIndex(id: string, signal: AbortSignal, t: Translate): Promise<string> {
+    let previous = '';
+    let lastChange = Date.now();
+    while (true) {
+        signal.throwIfAborted();
+        const status = await api.getDocumentStatus(id, AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
+        if (!isIndexing(status.indexing_status)) return status.indexing_status;
+        const progress = JSON.stringify(status.progress);
+        if (progress !== previous) {
+            previous = progress;
+            lastChange = Date.now();
+        } else if (Date.now() - lastChange >= INDEX_STALL_MS) {
+            throw new Error(t('activity.timedOut'));
+        }
+        await new Promise((resolve) => setTimeout(resolve, INDEX_POLL_MS));
+    }
+}
+
 /** Result of indexing and attaching files to a session. */
 interface IndexResult {
     docIds: string[];
@@ -128,6 +151,7 @@ async function indexAndAttachFiles(
     entries: FileEntry[],
     sessionId: string | null,
     t: Translate,
+    ask?: AbortSignal,
 ): Promise<IndexResult> {
     const supported: string[] = [];
     const unsupported: string[] = [];
@@ -145,6 +169,7 @@ async function indexAndAttachFiles(
     let lastError = '';
     let lastErrorKind: string | null = null;
     let lastErrorFile = '';
+    let failedIndex: { id: string; count: number } | undefined;
     let skippedImages = 0;
     const skippedFiles: SkippedFile[] = [];
     let skippedFilesTruncated = false;
@@ -152,6 +177,7 @@ async function indexAndAttachFiles(
     const nameOf = (path: string) => entries.find(e => e.path === path)?.name ?? path;
 
     for (const filepath of supported) {
+        ask?.throwIfAborted();
         try {
             if (folderPaths.has(filepath)) {
                 const result = await api.indexFolder(filepath, true);
@@ -177,13 +203,25 @@ async function indexAndAttachFiles(
                 if (docs.length > 0) added.push({ file: filepath, docs });
             } else {
                 if (!(await ensureSearchModel())) break;
-                const doc = await api.uploadDocumentByPath(filepath);
-                if (doc?.indexing_status === 'failed') {
+                const doc = await uploadAfterRemovals(() => {
+                    ask?.throwIfAborted();
+                    return api.uploadDocumentByPath(filepath);
+                });
+                const state = ask && doc?.id && isIndexing(doc.indexing_status)
+                    ? await waitForIndex(doc.id, ask, t) : doc?.indexing_status;
+                if (state === 'failed' || state === 'cancelled' || state === 'missing') {
                     // Neither attached nor held for the next chat: GAIA can't search it.
                     failed++;
-                    lastError = doc.last_error ?? '';
-                    lastErrorKind = doc.error_kind ?? null;
                     lastErrorFile = nameOf(filepath);
+                    if (state === 'failed') {
+                        failedIndex = { id: doc.id, count: failed };
+                        lastError = doc.last_error || t('docs.indexingFailed');
+                        lastErrorKind = doc.error_kind ?? null;
+                    } else {
+                        const name = visibleName(lastErrorFile);
+                        lastError = state === 'cancelled' ? `${name} · ${t('docs.cancelled')}` : t('docs.notFound', { name });
+                        lastErrorKind = 'attach_failed';
+                    }
                 } else if (doc?.id) {
                     added.push({ file: filepath, docs: [{ id: doc.id, name: nameOf(filepath) }] });
                 }
@@ -196,6 +234,7 @@ async function indexAndAttachFiles(
         }
     }
 
+    ask?.throwIfAborted();
     // Attach indexed documents to the active session
     let docIds = added.flatMap(a => a.docs.map(d => d.id));
     let succeededFiles = added.map(a => a.file);
@@ -211,8 +250,8 @@ async function indexAndAttachFiles(
             succeededFiles = added.filter(a => a.docs.some(d => !lost.has(d.id))).map(a => a.file);
             failed += failures.length;
         }
-    } else if (docIds.length > 0) {
-        // No chat is open: the agent only sees attached documents, so hold them for the next one.
+    } else if (!ask && docIds.length > 0) {
+        // Ask commits its draft only after the refresh, when it can still send.
         useChatStore.getState().addDraftDocuments(docIds);
     }
     // The chat's document bar and the library list only documents the store knows about.
@@ -220,6 +259,14 @@ async function indexAndAttachFiles(
         try {
             const data = await api.listDocuments();
             useChatStore.getState().setDocuments(data.documents || []);
+            // The status endpoint reports progress. The library row has the reason.
+            if (failedIndex?.count === failed) {
+                const row = data.documents?.find(d => d.id === failedIndex.id);
+                if (row?.indexing_status === 'failed') {
+                    lastError = row.last_error || lastError;
+                    lastErrorKind = row.error_kind ?? lastErrorKind;
+                }
+            }
         } catch (err) {
             log.doc.error('Could not refresh the document list after indexing', err);
         }
@@ -238,7 +285,11 @@ interface FileBrowserProps {
 export function FileBrowser({ onStartChat }: FileBrowserProps) {
     const t = useT();
     const { setShowFileBrowser, leaveFileBrowser, currentSessionId, setPendingPrompt } = useChatStore();
-    const closeBrowser = useCallback(() => setShowFileBrowser(false), [setShowFileBrowser]);
+    const askingRef = useRef<AbortController | null>(null);
+    const closeBrowser = useCallback(() => {
+        askingRef.current?.abort();
+        setShowFileBrowser(false);
+    }, [setShowFileBrowser]);
     useEscapeToClose(true, closeBrowser);
     const dialogRef = useRef<HTMLDivElement>(null);
     useFocusTrap(dialogRef, true);
@@ -313,7 +364,10 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
         loadDirectory();
     }, [loadDirectory]);
 
-    // Clean up index status timer on unmount
+    // A question belongs to the chat that started it, even if the user
+    // switches back before indexing finishes. Also abort on unmount.
+    useEffect(() => () => askingRef.current?.abort(), [currentSessionId]);
+
     useEffect(() => {
         return () => {
             if (indexStatusTimerRef.current) clearTimeout(indexStatusTimerRef.current);
@@ -444,19 +498,19 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
         }
     }, [selectedFiles, currentSessionId, entries, setShowFileBrowser, t]);
 
-    // A second click can land before the re-render that disables the button.
-    const askingRef = useRef(false);
     const crumbsRef = useRef<HTMLDivElement>(null);
     const handleAskAgent = useCallback(async () => {
         if (selectedFiles.size === 0 || askingRef.current) return;
-        askingRef.current = true;
+        const ask = new AbortController();
+        askingRef.current = ask;
         const files = Array.from(selectedFiles);
         setIndexError(null);
         setIndexingFiles(new Set(files));
         setIndexStatus(t.plural('fileBrowser.adding', files.length));
 
         try {
-            const result = await indexAndAttachFiles(files, entries, currentSessionId, t);
+            const result = await indexAndAttachFiles(files, entries, currentSessionId, t, ask.signal);
+            if (ask.signal.aborted || useChatStore.getState().currentSessionId !== currentSessionId) return;
             setAttachError(result.attachError);
 
             if (result.supported.length === 0) {
@@ -470,23 +524,24 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                 return;
             }
 
-            if (result.docIds.length === 0) {
-                // Everything reached the library, so indexing isn't what failed.
-                if (result.attachError && !result.lastErrorFile) return;
+            if (result.lastErrorFile) {
                 setIndexError({
-                    filename: result.supported.length === 1
-                        ? result.supported[0].split(/[\\/]/).pop() || result.supported[0]
-                        : `${result.supported.length} files`,
-                    error: 'Failed to index selected file(s). Please try again.',
+                    filename: result.lastErrorFile,
+                    error: result.lastError || t('docs.indexingFailed'),
+                    kind: result.lastErrorKind,
                 });
+            }
+            if (result.docIds.length === 0) {
+                if (!result.attachError && !result.lastErrorFile) {
+                    const filename = result.supported[0].split(/[\\/]/).pop() || result.supported[0];
+                    setIndexError({ filename, error: t('docs.indexingFailed') });
+                }
                 return;
             }
 
-            // Surface partial-failure before closing modal so user knows some files were dropped
             if (result.failed > 0) {
                 setIndexStatus(t.plural('fileBrowser.someFailed', result.failed));
             }
-
             // Build prompt from files that were actually indexed (not just supported)
             const fileNames = (result.succeededFiles.length > 0 ? result.succeededFiles : result.supported)
                 .map(f => f.split(/[\\/]/).pop() || f);
@@ -497,23 +552,25 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
             if (currentSessionId) {
                 setPendingPrompt({ sessionId: currentSessionId, text: prompt });
             } else {
+                useChatStore.getState().addDraftDocuments(result.docIds);
                 await onStartChat(prompt);
             }
             // Stay open while an error needs reading, with what didn't attach still selected.
-            if (result.attachError) {
+            if (result.attachError || result.lastErrorFile) {
                 setSelectedFiles(new Set(files.filter(f => !result.succeededFiles.includes(f))));
                 return;
             }
             leaveFileBrowser();
             setSelectedFiles(new Set());
         } catch (err) {
+            if (ask.signal.aborted) return;
             log.doc.error('Ask Agent failed', err);
             setIndexError({
                 filename: files.length === 1 ? files[0].split(/[\\/]/).pop() || files[0] : `${files.length} files`,
                 error: err instanceof Error ? err.message : 'An unexpected error occurred.',
             });
         } finally {
-            askingRef.current = false;
+            askingRef.current = null;
             setIndexingFiles(new Set());
             setIndexStatus(null);
         }
@@ -558,12 +615,12 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
     }, [showHidden, searchResults]);
 
     return (
-        <div ref={dialogRef} className="modal-overlay" onClick={() => setShowFileBrowser(false)} role="dialog" aria-modal="true" aria-label={t('fileBrowser.title')}>
+        <div ref={dialogRef} className="modal-overlay" onClick={closeBrowser} role="dialog" aria-modal="true" aria-label={t('fileBrowser.title')}>
             <div className={`modal-panel file-browser-modal ${previewFile ? 'has-preview' : ''}`} onClick={(e) => e.stopPropagation()}>
                 {/* Header */}
                 <div className="modal-header">
                     <h3><FolderOpen size={18} /> {t('fileBrowser.title')}</h3>
-                    <button className="btn-icon" onClick={() => setShowFileBrowser(false)} aria-label={t('fileBrowser.close')}>
+                    <button className="btn-icon" onClick={closeBrowser} aria-label={t('fileBrowser.close')}>
                         <X size={18} />
                     </button>
                 </div>
