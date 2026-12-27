@@ -191,6 +191,9 @@ private:
     json postStep(const std::string& op, const json& body) const;
     json postAct(const json& action, const json& target, const std::vector<std::string>& origins) const;
     /// The page after a step it already got. Never throws: a failure would make the model repeat the step.
+    /// Answer the "leave this page?" box GAIA's own step opened with "stay". False when there is none.
+    bool stayOnUnsavedPage() const;
+
     json readAfterStep(const json& reply, const std::string& did);
     std::string requireSessionId() const;
     /// What to show instead of the tab's title and address, or "" if this chat may read them.

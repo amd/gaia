@@ -101,3 +101,14 @@ test("a page that is still filling in is waited for, and never read as empty", a
   assert.match(followed.Script.said.at(-1), /secret words for \/order-43/);
   assert.match(followed.Endless.said.at(-1), /The page is still loading and shows nothing yet, so it was not read/);
 });
+
+test("a page with unsaved changes is kept, and the next address opens beside it", async () => {
+  const { unsaved } = await ran();
+  assert.match(unsaved.back, /GAIA did not go back\. The page has changes that aren't saved/);
+  assert.match(unsaved.back, /My draft/);
+  assert.match(unsaved.link, /aren't saved, so GAIA stayed on it/);
+  assert.deepEqual(unsaved.stayed, ["/first", "*/form"]);
+  assert.match(unsaved.open, /This is \/other/);
+  assert.match(unsaved.open, /stays open in its own tab/);
+  assert.deepEqual(unsaved.tabs, ["/first", "/form", "*/other"]);
+});

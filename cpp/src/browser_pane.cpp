@@ -926,6 +926,16 @@ json BrowserPaneSession::postAct(const json& action, const json& target, const s
     });
 }
 
+bool BrowserPaneSession::stayOnUnsavedPage() const {
+    const json sid = requireSessionId();
+    const json reply = postBridge("dialog", {{"sessionId", sid}, {"op", "get"}, {"tabId", nullptr}});
+    const json box = reply.value("dialog", json());
+    if (!box.is_object() || box.value("type", "") != "beforeunload" || box.value("openedBy", "") != "agent") return false;
+    postBridge("dialog", {{"sessionId", sid}, {"op", "answer"}, {"tabId", nullptr}, {"accept", false},
+                          {"text", nullptr}, {"allowedOrigins", json::array()}});
+    return true;
+}
+
 json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did) {
     const bool uncertain = reply.value("uncertain", false);
     const std::string part = reply.value("did", "");
@@ -939,6 +949,13 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
     if (reply.contains("blockedUrl")) next += " To open it, call browser_open with the address in blocked_url, which asks the user first.";
     if (reply.contains("dialog") && reply["dialog"].is_object()) {
         const json& box = reply["dialog"];
+        if (box.value("type", "") == "beforeunload" && stayOnUnsavedPage()) {
+            json out = takeSnapshot("Observing page...");
+            out["acted"] = true;
+            out["message"] = did + " The page has changes that aren't saved, so GAIA stayed on it. To go to another "
+                                   "address, call browser_open, which opens it in a new tab and keeps this page.";
+            return out;
+        }
         const std::string words = box.value("message", "");
         next += " The page now shows a box" + (words.empty() ? std::string() : " that says " + quotedForCard(words)) +
                 ". GAIA can't answer it, and it closes unanswered when this turn ends. If it asks a question, tell "
@@ -1063,14 +1080,22 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         return takeSnapshot("Observing page...");
     }
 
+    std::string kept;
     if (reuseActive) {
-        postBridge("navigate", {
-            {"sessionId", sid},
-            {"tabId", activeId},
-            {"to", url},
-            {"allowedOrigins", originsJson},
-        });
-    } else {
+        try {
+            postBridge("navigate", {
+                {"sessionId", sid},
+                {"tabId", activeId},
+                {"to", url},
+                {"allowedOrigins", originsJson},
+            });
+        } catch (const BridgeHttpError& e) {
+            if (e.code() != "dialog_open" || !stayOnUnsavedPage()) throw;
+            reuseActive = false;
+            kept = "The page before it has changes that aren't saved, so it stays open in its own tab.";
+        }
+    }
+    if (!reuseActive) {
         postBridge("tabs", {
             {"sessionId", sid},
             {"op", "open"},
@@ -1087,7 +1112,9 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
-    return takeSnapshot("Observing page...");
+    json out = takeSnapshot("Observing page...");
+    if (!kept.empty()) out["message"] = kept;
+    return out;
 }
 
 json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
@@ -1650,7 +1677,8 @@ json BrowserPaneSession::back() {
         {"to", "back"},
         {"allowedOrigins", json(origins)},
     });
-    return readAfterStep(reply, "GAIA went back a page.");
+    const bool stayed = reply.contains("dialog") && reply["dialog"].is_object() && reply["dialog"].value("type", "") == "beforeunload";
+    return readAfterStep(reply, stayed ? "GAIA did not go back." : "GAIA went back a page.");
 }
 
 std::string BrowserPaneSession::unapprovedTab(const json& tab, const json& listing) const {

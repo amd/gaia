@@ -89,6 +89,13 @@ app.whenReady().then(async () => {
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
   });
+  const unsavedPort = await listen((req, res) =>
+    res.setHeader("Content-Type", "text/html").end(
+      req.url === "/form"
+        ? `<!doctype html><title>Form</title><input aria-label="Draft" oninput="onbeforeunload = (e) => e.preventDefault()"><a href="/next">Next</a>`
+        : `<!doctype html><title>${req.url}</title><p>This is ${req.url}</p>`
+    )
+  );
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -196,7 +203,22 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed })}`);
+  // A form that warns before it is left: GAIA stays, and opens the next address beside it.
+  const form = `http://127.0.0.1:${unsavedPort}/form`;
+  const tabs = () => pane.getHost().listTabs(chat).tabs.map((t) => `${t.active ? "*" : ""}${new URL(t.url).pathname}`);
+  chat = "chat-pane-unsaved";
+  pane.getHost().setView(chat, true);
+  for (const at of ["first", "second"]) await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/${at}` }]);
+  const draft = await turn(["browser_open", { url: form }]);
+  await turn(["browser_type", { ref: /(g\d+e\d+)\W+\w+\W+Draft/.exec(draft.said.join())[1], text: "My draft" }]);
+  const unsaved = {};
+  unsaved.back = (await turn(["browser_back", {}])).said.join();
+  const link = /(g\d+e\d+)\W+link/.exec(unsaved.back)[1];
+  unsaved.link = (await turn(["browser_click", { ref: link }])).said.join();
+  unsaved.stayed = tabs();
+  unsaved.open = (await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/other` }])).said.join();
+  unsaved.tabs = tabs();
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, unsaved })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {
