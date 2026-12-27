@@ -85,7 +85,7 @@ def env_override(environ: Optional[Mapping[str, str]] = None) -> Optional[bool]:
     if value.strip() == "0":
         return False
     raise ValueError(
-        f"{ENV_VAR} must be 1 (on) or 0 (off), got {value!r}. Unset it to use the "
+        f"{ENV_VAR} must be 1 (on) or 0 (off). Unset it to use the "
         "Developer mode switch in Settings."
     )
 

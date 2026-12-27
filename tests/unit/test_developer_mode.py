@@ -56,6 +56,17 @@ def test_a_mistyped_environment_value_is_refused(monkeypatch):
         developer_mode.requested()
 
 
+def test_a_mistyped_environment_value_is_not_echoed(monkeypatch):
+    marker = "SYNTHETIC_MARKER_9f3c7a1b"
+    monkeypatch.setenv(developer_mode.ENV_VAR, marker)
+    with pytest.raises(ValueError) as excinfo:
+        developer_mode.requested()
+    message = str(excinfo.value)
+    assert marker not in message
+    assert "must be 1 (on) or 0 (off)" in message
+    assert "Unset it to use the Developer mode switch in Settings." in message
+
+
 def test_it_runs_on_the_native_agent_with_a_developer_model():
     state = developer_mode.resolve(developer_mode.RECOMMENDED_MODEL, asked=True)
     assert state.active and state.blocked_by == ""
