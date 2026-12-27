@@ -175,7 +175,8 @@ def owner_alive(pid: int, started: Optional[float]) -> bool:
         return False
     except psutil.AccessDenied:
         return True
-    return started is None or abs(actual - started) < 1.0
+    # An unreaped daemon still has its start time. Match wait_until_gone.
+    return (started is None or abs(actual - started) < 1.0) and pid_alive(pid)
 
 
 def _homes_in_use(home: Path) -> str:
