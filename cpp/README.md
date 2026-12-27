@@ -5,7 +5,7 @@
 
 The [GAIA](https://github.com/amd/gaia) C++ agent framework — a native C++17 port of the Python base agent. Part of AMD's open-source AI agent platform for Ryzen AI hardware. See the [Agent UI guide](../docs/guides/agent-ui.mdx) for the consumer desktop experience.
 
-The framework's main product is **`gaiacpp`** ([`agents/gaiacpp/`](agents/gaiacpp/)): the general-purpose GAIA agent as one native binary, and one of the GAIA agent's two harnesses beside the Python `gaiapy`. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx), its [flags, settings and tools](../docs/cpp/gaiacpp-reference.mdx), [how it works](../docs/cpp/gaiacpp-architecture.mdx), its [wire protocols](../docs/spec/gaiacpp-wire-protocol.mdx), [common tasks](../docs/cpp/gaiacpp-recipes.mdx) and [The two harnesses](../docs/reference/harnesses.mdx).
+[**`gaiacpp`**](agents/gaiacpp/) is the native engine for the GAIA agent. The apps and the `gaiapy` Python client run the same engine. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx), its [flags, settings and tools](../docs/cpp/gaiacpp-reference.mdx), [how it works](../docs/cpp/gaiacpp-architecture.mdx), its [wire protocols](../docs/spec/gaiacpp-wire-protocol.mdx), [common tasks](../docs/cpp/gaiacpp-recipes.mdx) and [The GAIA engine and its Python client](../docs/reference/harnesses.mdx).
 
 Included demos:
 
@@ -276,7 +276,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_SKILL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA skill package service |
 | `GAIA_SKILL_SUGGEST` | gaiacpp | configured local embedder | `1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model |
 | `GAIA_SKILL_SUGGEST_TAU` | gaiacpp | `0.37` | Minimum similarity for a skill suggestion |
-| `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
+| `GAIA_STEP_LOG` | gaiacpp | - | Records model and tool calls as JSON Lines. With `stream-json`, also records status messages |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |

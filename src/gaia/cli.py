@@ -1298,7 +1298,7 @@ def build_parser(argv=None):
         choices=["text", "json", "stream-json"],
         default=None,
         help="With -p: text (default) prints the answer; json prints one result object "
-        "with steps, tool calls and tokens; stream-json prints one JSON line per step, "
+        "with steps, tool calls and tokens; stream-json prints step and status lines, "
         "then the final record",
     )
     parser.add_argument(
@@ -1362,7 +1362,7 @@ def build_parser(argv=None):
         default=None,
         metavar="TOOLS",
         help="With -p: tools the agent may not see or call, comma- or "
-        "space-separated, with * globs (e.g. 'search_web,browser_*'). A name "
+        "space-separated, with * globs (e.g. 'web_search,file_*'). A name "
         "that matches no tool is an error",
     )
     parser.add_argument(

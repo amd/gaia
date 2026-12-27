@@ -124,6 +124,7 @@ from gaia.ports import (
 )
 from gaia.this_pc import proxies_for
 from gaia.utils import awake_clock, perf_trace
+from gaia.utils.file_lock import READ_RENAME_SECONDS, read_bytes_retrying
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 from gaia.version import base_version, parse_version
@@ -208,7 +209,8 @@ def _read_embedded_lemonade_state(
     if state_path is None:
         return None
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        # UI probes read this on the event loop. Wait only for a brief rename.
+        state = json.loads(read_bytes_retrying(state_path, wait=READ_RENAME_SECONDS))
     except (OSError, ValueError):
         return None
     if not isinstance(state, dict):
@@ -4091,6 +4093,50 @@ PREINSTALLED_ENGINE_RECIPES = frozenset({"loom"})
 
 #: How long one engine install may take; it downloads a release from GitHub.
 ENGINE_BACKEND_INSTALL_TIMEOUT = 900  # seconds
+
+
+def preinstalled_engine_recipe(model_name: str) -> Optional[str]:
+    """The engine GAIA can prepare for this built-in before a pull."""
+    mr = find_model_requirement(model_name)
+    recipe = (mr.recipe or "").lower() if mr else ""
+    return recipe if recipe in PREINSTALLED_ENGINE_RECIPES else None
+
+
+def hidden_engine_models(system_info: Any, version: Optional[str]) -> Dict[str, str]:
+    """Known built-ins hidden until their experimental engine is installed.
+
+    Lemonade 2026.52 omits these from show_all. Older servers can report
+    the same engine and tier but lack the model itself.
+    """
+    parsed = parse_version(version)
+    if parsed is None or parsed < parse_version("2026.52.0"):
+        return {}
+    if not isinstance(system_info, dict):
+        return {}
+    recipes = system_info.get("recipes")
+    if not isinstance(recipes, dict):
+        return {}
+    hidden = {}
+    for model_id in DEFAULT_MODEL_LADDER:
+        recipe = preinstalled_engine_recipe(model_id)
+        if not recipe or recipe in (system_info.get("unavailable_recipes") or []):
+            continue
+        entry = recipes.get(recipe)
+        backends = entry.get("backends") if isinstance(entry, dict) else None
+        if not isinstance(backends, dict):
+            continue
+        supported = [
+            b
+            for b in backends.values()
+            if isinstance(b, dict) and b.get("state") != "unsupported"
+        ]
+        if supported and all(
+            b.get("tier") in ("experimental", "guest")
+            and b.get("state") == "installable"
+            for b in supported
+        ):
+            hidden[model_id] = recipe
+    return hidden
 
 
 def engine_download_hint(recipe: str) -> str:
@@ -10587,12 +10633,20 @@ class LemonadeClient:
         first fails in seconds instead. Raises :class:`EngineBackendError` when
         no backend for the engine ends up installed.
         """
+        recipe = preinstalled_engine_recipe(model_name)
+        # A user's own server may list the model before installing the
+        # engine. Leave the setup to that server and only request a pull.
+        if recipe and not self.is_users_server():
+            self.ensure_recipe_backend(model_name, recipe)
+
+    def ensure_recipe_backend(self, model_name: str, recipe: str) -> None:
+        """Install a backend for a known recipe before an explicit download.
+
+        Lemonade can hide the model until its engine is installed. Callers
+        such as the media eval lane already know which recipe the model uses.
+        """
         from gaia.llm.model_device import recipe_unavailable_reason
 
-        mr = find_model_requirement(model_name)
-        recipe = (mr.recipe or "").lower() if mr else ""
-        if recipe not in PREINSTALLED_ENGINE_RECIPES:
-            return
         info = self.get_system_info()
         reason = recipe_unavailable_reason(recipe, info)
         if reason:
@@ -10606,20 +10660,19 @@ class LemonadeClient:
             for b in backends.values()
         ):
             return
-        name = next(
-            (
-                n
-                for n, b in sorted(backends.items())
-                if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
-            ),
-            None,
+        choices = sorted(
+            n
+            for n, b in backends.items()
+            if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
         )
-        if name is None:
+        if not choices:
             raise EngineBackendError(
                 f"{model_name} can't download: this Lemonade reports no {recipe} "
                 "backend it can install on this PC. Update Lemonade, or choose "
                 "another model."
             )
+        preferred = entry.get("default_backend")
+        name = preferred if preferred in choices else choices[0]
         spec = f"{recipe}:{name}"
         try:
             status = self.install_backend_current(

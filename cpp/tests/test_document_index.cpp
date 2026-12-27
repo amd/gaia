@@ -1340,6 +1340,33 @@ TEST(DocumentIndexTest, XlsxExtractsMultipleSheetsSharedAndInlineStringsNumbersA
     EXPECT_NE(hits[0].chunk.text.find("38.5"), std::string::npos) << hits[0].chunk.text;
 }
 
+TEST(DocumentIndexTest, XlsxCellLineBreaksStayInsideTheirRow) {
+    TempDir d;
+    const std::string shared = "<sst><si><t>Payment&#13;&#10;notes</t></si></sst>";
+    const std::string labeled =
+        "<worksheet><sheetData>"
+        R"(<row><c t="inlineStr"><is><t>Quarterly&#13;report</t></is></c></row>)"
+        R"(<row><c t="str"><v>Region</v></c><c t="s"><v>0</v></c><c t="str"><v>Total</v></c></row>)"
+        R"(<row><c t="str"><v>North</v></c><c t="inlineStr"><is><t>Late)"
+        "\n"
+        R"(Paid</t></is></c><c><v>40</v></c></row>)"
+        R"(<row><c t="str"><v>South</v></c><c t="str"><v>&#10;</v></c><c><v>0</v></c></row>)"
+        R"(<row><c t="str"><v>East</v></c><c t="str"><v>A  B&#9;C&#13;&#10;D</v></c><c><v>8</v></c></row>)"
+        "</sheetData></worksheet>";
+    const std::string raw =
+        R"(<worksheet><sheetData><row><c t="str"><v>No&#10;header</v></c><c><v>42</v></c></row></sheetData></worksheet>)";
+    const auto path = writeBinary(d.path / "invoices.xlsx",
+                                  buildStoredZip({{"xl/sharedStrings.xml", shared},
+                                                  {"xl/worksheets/sheet1.xml", labeled},
+                                                  {"xl/worksheets/sheet2.xml", raw}}));
+    const auto pages = DocumentIndex::extractPages(path);
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_EQ(pages[0].second, "Sheet: Sheet1\nQuarterly report\nColumns: Region, Payment notes, Total\n"
+                               "Region: North | Payment notes: Late Paid | Total: 40\nRegion: South | Total: 0\n"
+                               "Region: East | Payment notes: A  B\tC D | Total: 8");
+    EXPECT_EQ(pages[1].second, "Sheet: Sheet2\nNo header | 42");
+}
+
 TEST(DocumentIndexTest, XlsxFallsBackToNumericWorksheetOrderWithoutWorkbookXml) {
     TempDir d;
     const std::string s10 =
@@ -1415,6 +1442,23 @@ TEST(DocumentIndexTest, PptxExtractsSlidesInNumericOrderWithNotesAndTables) {
     ASSERT_FALSE(hits.empty());
     EXPECT_EQ(hits[0].chunk.page, 2);
     EXPECT_NE(hits[0].chunk.text.find("Slide 2"), std::string::npos);
+}
+
+TEST(DocumentIndexTest, PptxLineBreakInATableCellStaysInItsRow) {
+    TempDir d;
+    const std::string xml =
+        R"(<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Plans</a:t></a:r><a:br/>)"
+        R"(<a:r><a:t>2026</a:t></a:r></a:p></p:txBody></p:sp><a:tbl>)"
+        R"(<a:tr><a:tc><a:p><a:r><a:t>Pro</a:t></a:r></a:p></a:tc>)"
+        R"(<a:tc><a:p><a:r><a:t>SSO</a:t></a:r><a:br/><a:r><a:t>Audit  log</a:t></a:r></a:p>)"
+        R"(<a:p><a:r><a:t>Support</a:t></a:r></a:p></a:tc></a:tr>)"
+        R"(<a:tr><a:tc><a:p><a:r><a:t>Free</a:t></a:r></a:p></a:tc>)"
+        R"(<a:tc><a:p><a:r><a:t>Chat</a:t></a:r></a:p></a:tc></a:tr>)"
+        R"(</a:tbl></p:spTree></p:cSld></p:sld>)";
+    const auto pages =
+        DocumentIndex::extractPages(writeBinary(d.path / "plans.pptx", buildStoredZip({{"ppt/slides/slide1.xml", xml}})));
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages[0].second, "Slide 1\nPlans\n2026\nPro | SSO Audit log Support\nFree | Chat");
 }
 
 TEST(DocumentIndexTest, PptxRespectsPresentationSlideOrder) {
@@ -2175,6 +2219,216 @@ std::string mathArg(const std::string& tag, const std::string& text) {
     return "<m:" + tag + ">" + mathRun(text) + "</m:" + tag + ">";
 }
 
+std::string noteRef(const std::string& kind, int id) {
+    return "<w:r><w:" + kind + "Reference w:id=\"" + std::to_string(id) + "\"/></w:r>";
+}
+
+std::string wordRun(const std::string& text) { return "<w:r><w:t>" + text + "</w:t></w:r>"; }
+
+std::string wordCell(const std::string& runs) { return "<w:tc><w:p>" + runs + "</w:p></w:tc>"; }
+
+// A notes part the way Word writes it: a separator, then a numbered note per text.
+std::string notesPart(const std::string& kind, const std::vector<std::string>& runs) {
+    std::string xml = "<w:" + kind + "s><w:" + kind +
+                      R"( w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:)" + kind + ">";
+    for (size_t i = 0; i < runs.size(); ++i) {
+        xml += "<w:" + kind + " w:id=\"" + std::to_string(i + 1) + "\"><w:p><w:r><w:" + kind + "Ref/></w:r>" + runs[i] +
+               "</w:p></w:" + kind + ">";
+    }
+    return xml + "</w:" + kind + "s>";
+}
+
+using ZipEntries = std::vector<std::pair<std::string, std::string>>;
+
+// The notes parts are not named footnotes.xml and endnotes.xml, so only their relationships find them.
+ZipEntries docxWithNotes(const std::string& body, const std::string& footnotes, const std::string& endnotes) {
+    const std::string type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    return {{"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"},
+            {"word/_rels/document.xml.rels",
+             "<Relationships><Relationship Id=\"rId1\" Type=\"" + type + "footnotes\" Target=\"notes1.xml\"/>" +
+                 "<Relationship Id=\"rId2\" Type=\"" + type + "endnotes\" Target=\"/word/notes2.xml\"/></Relationships>"},
+            {"word/notes1.xml", footnotes},
+            {"word/notes2.xml", endnotes}};
+}
+
+std::string docxZipText(const TempDir& d, const std::string& zip) {
+    std::vector<std::pair<int, std::string>> pages;
+    EXPECT_EQ(extractError(writeBinary(d.path / "notes.docx", zip), &pages), "");
+    return pages.empty() ? "" : pages[0].second;
+}
+
+std::string docxNotesText(const TempDir& d, const std::string& body, const std::vector<std::string>& footnotes,
+                          const std::vector<std::string>& endnotes = {}) {
+    return docxZipText(d, buildStoredZip(docxWithNotes(body, notesPart("footnote", footnotes),
+                                                       notesPart("endnote", endnotes))));
+}
+
+TEST(DocxTextTest, NotesFollowTheirParagraph) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("The fee is 5%") + noteRef("footnote", 1) + wordRun(" of sales.") +
+                                   noteRef("endnote", 1) + "</w:p><w:p>" + wordRun("End.") + "</w:p>",
+                            {wordRun(" Except in January &amp; May.")}, {wordRun(" See the 2024 report.")}),
+              "The fee is 5% of sales.\nFootnote: Except in January & May.\nEndnote: See the 2024 report.\nEnd.");
+}
+
+TEST(DocxTextTest, ANoteWithTwoParagraphsStaysInItsTableRow) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:tbl><w:tr>" + wordCell(wordRun("Rent")) +
+                                   wordCell(wordRun("900") + noteRef("footnote", 1)) + wordCell(wordRun("Due")) +
+                                   "</w:tr></w:tbl>",
+                            {wordRun("First.") + "</w:p><w:p>" + wordRun("Second.")}),
+              "Rent | 900 Footnote: First. Second. | Due");
+}
+
+TEST(DocxTextTest, NotesInATextboxAndAnEquationFollowTheOuterParagraph) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Before.") + "<w:r><w:txbxContent><w:p>" + wordRun("Boxed.") +
+                                   noteRef("footnote", 1) + "</w:p></w:txbxContent></w:r><m:oMath>" + mathRun("x") +
+                                   noteRef("footnote", 2) + "</m:oMath></w:p>",
+                            {wordRun("Note."), "<m:oMath>" + mathRun("x=2") + "</m:oMath>"}),
+              "Before.x\nBoxed.\nFootnote: Note.\nFootnote: x=2");
+}
+
+TEST(DocxTextTest, TextboxesAndNotesStayInReferenceOrderInsideACell) {
+    TempDir d;
+    const auto box = "<w:r><w:txbxContent><w:p>" + wordRun("Box.") + noteRef("footnote", 2) +
+                     "</w:p></w:txbxContent></w:r>";
+    const auto cell = wordRun("See") + noteRef("footnote", 1) + box + wordRun(" page 4.") + noteRef("endnote", 1);
+    EXPECT_EQ(docxNotesText(d, "<w:tbl><w:tr>" + wordCell(cell) + wordCell(wordRun("Next")) + "</w:tr></w:tbl>",
+                            {wordRun("First."), wordRun("Inside.")}, {wordRun("Last.")}),
+              "See page 4. Footnote: First. Box. Footnote: Inside. Endnote: Last. | Next");
+}
+
+TEST(DocxTextTest, ADeletedNoteIsNotRead) {
+    TempDir d;
+    // Track Changes keeps the reference of a deleted note.
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Kept.") + R"(<w:del w:id="9" w:author="me">)" + noteRef("footnote", 1) +
+                                   "</w:del></w:p>",
+                            {wordRun("Old note.")}),
+              "Kept.");
+}
+
+TEST(DocxTextTest, ADeletedRowLeavesItsNotesForTheLiveReferences) {
+    TempDir d;
+    const std::string old = "<w:tr><w:trPr><w:del w:id='8' w:author='me'/></w:trPr>" +
+                            wordCell(wordRun("Old") + noteRef("footnote", 1) + noteRef("endnote", 1)) + "</w:tr>";
+    const std::string live = "<w:tr>" + wordCell(wordRun("Dose")) +
+                             wordCell("<m:oMath>" + mathRun("x=2") + "</m:oMath>" + noteRef("footnote", 1)) +
+                             wordCell(wordRun("Daily")) + "</w:tr>";
+    const auto body = "<w:tbl>" + old + live + "</w:tbl><w:p>" + wordRun("Source.") + noteRef("endnote", 1) + "</w:p>";
+    EXPECT_EQ(docxNotesText(d, body, {wordRun("With food.")}, {wordRun("Chart.")}),
+              "Dose | x=2 Footnote: With food. | Daily\nSource.\nEndnote: Chart.");
+}
+
+TEST(DocxTextTest, NotesAndReferencesUseTheWordIdInScope) {
+    TempDir d;
+    const std::string body =
+        "<w:p><w:r><w:t>Rent.</w:t><w:footnoteReference xmlns:x='urn:metadata' x:id='2' "
+        "xmlns:n='http://schemas.openxmlformats.org/wordprocessingml/2006/main' n:id='007'/></w:r></w:p>";
+    const std::string notes =
+        "<w:footnotes xmlns:x='urn:metadata'><w:footnote x:id='3' w:id='7' w:type='normal'><w:p>" +
+        wordRun("Due Monday.") + "</w:p></w:footnote><w:footnote w:id='2'><w:p>" + wordRun("Other.") +
+        "</w:p></w:footnote></w:footnotes>";
+    EXPECT_EQ(docxZipText(d, buildStoredZip(docxWithNotes(body, notes, ""))), "Rent.\nFootnote: Due Monday.");
+}
+
+TEST(DocxTextTest, OnlyAnUnambiguousNoteOfTheRightKindIsRead) {
+    TempDir d;
+    const auto body = "<w:p>" + wordRun("Terms.") + noteRef("footnote", 1) + noteRef("footnote", 2) +
+                      noteRef("endnote", 1) + "</w:p>";
+    const auto part = [](const std::string& attrs, const std::string& text) {
+        return "<w:footnote " + attrs + "><w:p>" + wordRun(text) + "</w:p></w:footnote>";
+    };
+    const std::string notes = "<w:footnotes>" + part("w:id='1'", "Old.") + part("w:id='01'", "New.") +
+                              part("w:id='2'", "Kept.") + part("w:id='2' w:type='separator'", "Separator.") +
+                              "<w:endnote w:id='1'><w:p>" + wordRun("Wrong part.") + "</w:p></w:endnote></w:footnotes>";
+    const auto entries = docxWithNotes(body, notes, notesPart("endnote", {wordRun("Source.")}));
+    EXPECT_EQ(docxZipText(d, buildStoredZip(entries)),
+              "Terms.\nFootnote: [not readable: more than one note has this id]\nFootnote: Kept.\nEndnote: Source.");
+}
+
+TEST(DocxTextTest, AStrictNotesRelationshipCanPointToAnotherFolder) {
+    TempDir d;
+    const ZipEntries entries = {
+        {"word/document.xml",
+         "<d:document xmlns:d='http://purl.oclc.org/ooxml/wordprocessingml/main'><d:body><d:p>"
+         "<d:r><d:t>Fee.</d:t></d:r><d:r><d:footnoteReference d:id='0'/></d:r></d:p></d:body></d:document>"},
+        {"word/_rels/document.xml.rels",
+         "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+         "<Relationship Id='extension' Type='urn:other/footnotes' Target='notes1.xml'/>"
+         "<Relationship Id='notes' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/footnotes' "
+         "Target='../notes/terms.xml'/></Relationships>"},
+        {"word/notes1.xml", "<other/>"},
+        {"notes/terms.xml",
+         "<n:footnotes xmlns:n='http://purl.oclc.org/ooxml/wordprocessingml/main'><n:footnote n:id='0'>"
+         "<n:p><n:r><n:t>120 euros.</n:t></n:r></n:p></n:footnote></n:footnotes>"}};
+    EXPECT_EQ(docxZipText(d, buildStoredZip(entries)), "Fee.\nFootnote: 120 euros.");
+}
+
+TEST(DocxTextTest, NotesThatReferToEachOtherAreReadOnce) {
+    TempDir d;
+    EXPECT_EQ(docxNotesText(d, "<w:p>" + wordRun("Body") + noteRef("footnote", 1) + noteRef("footnote", 1) + "</w:p>",
+                            {wordRun("One.") + noteRef("footnote", 2), wordRun("Two.") + noteRef("footnote", 1)}),
+              "Body\nFootnote: One.");
+}
+
+TEST(DocxTextTest, UnreadableNotesAreNamedBesideTheirSentenceAndTheRestIsRead) {
+    TempDir d;
+    const std::string body = "<w:p>" + wordRun("The tenant pays a cleaning fee.") + noteRef("footnote", 1) + "</w:p><w:p>" +
+                             wordRun("Pets are welcome.") + noteRef("endnote", 1) + "</w:p>";
+    const std::string good = notesPart("footnote", {wordRun("It is 120 euros.")});
+    const std::string ends = notesPart("endnote", {wordRun("Except snakes.")});
+    const auto withFootnote = [](const std::string& said) {
+        return "The tenant pays a cleaning fee.\nFootnote: " + said + "\nPets are welcome.\nEndnote: Except snakes.";
+    };
+    const auto read = [&](const ZipEntries& entries) { return docxZipText(d, buildStoredZip(entries)); };
+    const std::string damaged = "[not readable: the file's footnotes part is damaged or too large]";
+
+    ASSERT_EQ(read(docxWithNotes(body, good, ends)), withFootnote("It is 120 euros."));
+
+    auto missing = docxWithNotes(body, good, ends);
+    missing.erase(missing.begin() + 2);
+    EXPECT_EQ(read(missing), withFootnote("[not readable: the file's footnotes part is missing]"));
+
+    EXPECT_EQ(read(docxWithNotes(body, good.substr(0, good.size() - 20), ends)), withFootnote(damaged)) << "cut short";
+    EXPECT_EQ(read(docxWithNotes(body, "not XML", ends)), withFootnote(damaged));
+    EXPECT_EQ(read(docxWithNotes(body, notesPart("footnote", {}), ends)),
+              withFootnote("[not readable: the file's footnotes part doesn't contain it]"));
+
+    std::string bomb = buildStoredZip(docxWithNotes(body, good, ends));
+    patchCentral32(bomb, 2, 24, 0x7FFFFFFFu);  // says it holds 2 GB
+    EXPECT_EQ(docxZipText(d, bomb), withFootnote(damaged));
+    std::string flipped = buildStoredZip(docxWithNotes(body, good, ends));
+    flipped[flipped.find("120 euros")] = '9';  // no longer matches its checksum
+    EXPECT_EQ(docxZipText(d, flipped), withFootnote(damaged));
+
+    auto noLinks = docxWithNotes(body, good, ends);
+    noLinks.erase(noLinks.begin() + 1);
+    const std::string text = read(noLinks);
+    EXPECT_NE(text.find("fee.\nFootnote: [not readable: the file's footnotes part is missing]\nPets"), std::string::npos)
+        << text;
+}
+
+TEST(DocxTextTest, DamagedNotesNothingRefersToAreNoProblem) {
+    TempDir d;
+    // Word adds a notes part to files that have no notes.
+    EXPECT_EQ(docxZipText(d, buildStoredZip(docxWithNotes("<w:p>" + wordRun("Body.") + "</w:p>", "not XML", "not XML"))),
+              "Body.");
+}
+
+TEST(DocumentIndexTest, AQuestionFindsAnAmountThatIsOnlyInAFootnote) {
+    TempDir d;
+    const std::string file = writeBinary(
+        d.path / "lease.docx",
+        buildStoredZip(docxWithNotes("<w:p>" + wordRun("The tenant pays a cleaning fee.") + noteRef("footnote", 1) + "</w:p>",
+                                     notesPart("footnote", {wordRun("It is 120 euros.")}), notesPart("endnote", {}))));
+    DocumentIndex index;
+    index.indexFile(file);
+    const auto hits = index.query("cleaning fee");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_NE(hits[0].chunk.text.find("120 euros"), std::string::npos) << hits[0].chunk.text;
+}
+
 // The same equations as tests/unit/rag/test_docx_extraction.py, and three more.
 TEST(DocxTextTest, AnEquationIsPartOfItsSentence) {
     TempDir d;
@@ -2294,6 +2548,19 @@ TEST(DocxTextTest, LineBreaksBecomeNewlines) {
               "Page one\nPage two\nEnd");
 }
 
+TEST(DocxTextTest, LineBreakInATableCellStaysInItsRow) {
+    TempDir d;
+    const auto cell = [](const std::string& run) { return "<w:tc><w:p><w:r>" + run + "</w:r></w:p></w:tc>"; };
+    const auto table = [](const std::string& cells) { return "<w:tbl><w:tr>" + cells + "</w:tr></w:tbl>"; };
+    const std::string pro = cell("<w:t>Pro</w:t>");
+    EXPECT_EQ(docxBodyText(d, table(pro + cell("<w:t>SSO</w:t><w:br/><w:t>Audit log</w:t><w:cr/><w:t>Support</w:t>"))),
+              "Pro | SSO Audit log Support");
+    EXPECT_EQ(docxBodyText(d, table(pro + "<w:tc><w:p/>" + table(cell("<w:t>a</w:t><w:br/><w:t>b</w:t>")) + "</w:tc>")),
+              "Pro | a b");
+    // A cell with only a break is an empty column, and a row of them is an empty row.
+    EXPECT_EQ(docxBodyText(d, table(cell("<w:br/>") + pro) + table(cell("<w:br/>"))), " | Pro");
+}
+
 TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
     TempDir d;
     EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Before.</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps">)"
@@ -2302,9 +2569,60 @@ TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
                               R"(<w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p></w:txbxContent></v:textbox>)"
                               R"(</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>)"
                               R"(<w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
-              "Before.Boxed.\nAfter.");
+              "Before.\nBoxed.\nAfter.");
     const auto broken = docxBodyFile(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)");
     EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
+}
+
+TEST(DocxTextTest, TextboxParagraphsAndRowsFollowTheWholeSentence) {
+    TempDir d;
+    const auto file = docxBodyFile(d, R"xml(
+        <w:p><w:r><w:t xml:space="preserve">Orders ship </w:t></w:r>
+          <w:r><w:drawing><wps:txbx><w:txbxContent>
+            <w:p><w:r><w:t>Refund policy</w:t></w:r></w:p>
+            <w:customXml><w:p><w:r><w:t>30 days</w:t></w:r></w:p></w:customXml>
+            <w:tbl>
+              <w:tr><w:tc><w:p><w:r><w:t>Fee</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>5%</w:t></w:r></w:p></w:tc></w:tr>
+              <w:tr><w:tc><w:p><w:r><w:t>Express</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>10%</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>
+          </w:txbxContent></wps:txbx></w:drawing></w:r>
+          <w:r><w:t>on Monday.</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Next paragraph.</w:t></w:r></w:p>)xml");
+    const auto pages = DocumentIndex::extractPages(file);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second,
+              "Orders ship on Monday.\nRefund policy\n30 days\nFee | 5%\nExpress | 10%\nNext paragraph.");
+    DocumentIndex index;
+    index.indexFile(file);
+    EXPECT_FALSE(index.query("policy").empty());
+    EXPECT_FALSE(index.query("days").empty());
+    EXPECT_TRUE(index.query("policy30 dayson").empty());
+}
+
+TEST(DocxTextTest, AnEmptyAnchorKeepsVisibleBoxesInOrder) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"xml(
+        <w:p><w:r><w:txbxContent/></w:r><w:r><w:txbxContent>
+          <w:p/><w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>
+        </w:txbxContent></w:r>
+        <w:del><w:r><w:txbxContent><w:p><w:r><w:t>Deleted</w:t></w:r></w:p></w:txbxContent></w:r></w:del>
+        <w:r><x:txbxContent xmlns:x="http://purl.oclc.org/ooxml/wordprocessingml/main">
+          <x:p><x:r><x:t>Third</x:t></x:r></x:p>
+        </x:txbxContent></w:r></w:p>)xml"),
+              "First\nSecond\nThird");
+}
+
+TEST(DocxTextTest, ATextboxInATableCellStaysInThatCell) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"xml(
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Return</w:t><w:pict><v:textbox><w:txbxContent>
+          <w:p><w:r><w:t>Policy</w:t></w:r></w:p><w:p><w:r><w:t>30 days</w:t></w:r></w:p>
+        </w:txbxContent></v:textbox></w:pict><w:t>s</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Open</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>Next</w:t></w:r></w:p>)xml"),
+              "Returns Policy 30 days | Open\nNext");
 }
 
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {

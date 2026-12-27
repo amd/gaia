@@ -292,7 +292,8 @@ interface.
 - **Low concurrency.** One local Lemonade model slot, so parallel queries
   serialize. Cap inflight runs.
 - **The package does not restart a crashed sidecar.** It reaps one; supervision
-  is the daemon's job (or yours).
+  is the daemon's job (or yours). `gaia serve` exits `1` when its sidecar stops
+  on its own, so a restart-on-failure policy works.
 - **`DEBUG=gaia`** puts download, spawn, and sidecar output on **stderr**. stdout
   belongs to the TUI once exec'd, and to machine-readable JSON for `fetch` /
   `version` — never write diagnostics there.

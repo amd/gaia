@@ -29,7 +29,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG
+from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG
 from gaia.agents.base.console import edit_is_inside, edit_target
 from gaia.agents.base.tool_grants import (
     _UNGRANTABLE_TOOLS,
@@ -38,6 +38,7 @@ from gaia.agents.base.tool_grants import (
     PROJECT_TRUST_PROMPT_TOOL,
 )
 from gaia.llm.reasoning import strip_reasoning
+from gaia.llm.retry import cancel_retries_when
 from gaia.logger import get_logger
 from gaia.ui.sidecar.native_tools import WRITE_FILES_PROMPT
 
@@ -199,7 +200,7 @@ class AutoReviewer:
 
         *truncated* says the caller already cut the arguments short.
         *on_check* is called just before the model is asked, so the caller can
-        say GAIA is deciding; *stopped* ends the check between its two passes.
+        say GAIA is deciding; *stopped* ends the check.
         """
         args = args if isinstance(args, dict) else {}
         if tool in ALWAYS_ASKED_TOOLS:
@@ -211,6 +212,9 @@ class AutoReviewer:
             target = edit_target(args)
             if target and edit_is_inside(target, self._folders):
                 return Verdict(True)
+        saves = args.get(NEW_FILES_ARG)
+        if saves and all(edit_is_inside(f, self._folders) for f in saves):
+            return Verdict(True)
         if tool == WRITE_FILES_PROMPT and not truncated:
             files = args.get("files")
             if isinstance(files, list) and files:
@@ -233,7 +237,9 @@ class AutoReviewer:
         try:
             if on_check is not None:
                 on_check()
-            verdict = self._check(ask_model, tool, args, risk, stopped)
+            # Make Stop visible inside a pass as well as between the two passes.
+            with cancel_retries_when(stopped):
+                verdict = self._check(ask_model, tool, args, risk, stopped)
         except AutoCheckError as exc:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
@@ -355,7 +361,8 @@ def model_asker(model_id: str) -> AskModel:
     """Send a check to *model_id* the way a chat title is written.
 
     Through the model client, under the model lease, on the model's side slot
-    when it has one, with thinking off, one attempt, and a bound on the wait.
+    when it has one, with thinking off. A model server that stops during the
+    check fails it at once, so the person is asked.
     """
     from gaia.daemon.broker_client import BrokerUnavailableError
     from gaia.llm.lemonade_client import (
@@ -384,6 +391,8 @@ def model_asker(model_id: str) -> AskModel:
                 cloud_max_tokens=max_tokens + 512,
                 temperature=0,
                 timeout=CHECK_TIMEOUT_SECONDS,
+                # A restart can outlast the check, and the person is waiting.
+                resend=False,
             )
         except (LemonadeClientError, BrokerUnavailableError, OSError) as exc:
             raise AutoCheckError(str(exc) or type(exc).__name__) from exc

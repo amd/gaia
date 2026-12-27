@@ -1914,6 +1914,8 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
         auto cfg = cfgFor(mock);
         cfg.headless = true;
         cfg.maxSteps = 32;
+        // The smallest window GAIA gives a model. The default leaves no room, and the context reminder comes last.
+        cfg.contextSize = 32768;
         GaiaAgent agent(cfg, optionsFor(w));
         // A bare .env is only guarded if it exists. Refuse the exact first
         // command even in clean test directories and let the retry run.
@@ -2427,6 +2429,8 @@ TEST(GaiaAgentTest, CheckRequestedWeekStartEvenWhenOnlyAScriptNamedTheTable) {
     runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
     runner.callback = [&](const json&) {
         std::ofstream(report) << "week_start,total\n2024-01-02,4\n";
+        // Windows stamps a file with the last clock tick, up to 15.6 ms before the command started.
+        fs::last_write_time(report, fs::file_time_type::clock::now() - std::chrono::milliseconds(15));
         return json{{"status", "success"}, {"exit_code", 0}, {"stdout", "Created sales.csv"}, {"stderr", ""}};
     };
     agent.toolRegistry().registerTool(std::move(runner));
@@ -2437,6 +2441,140 @@ TEST(GaiaAgentTest, CheckRequestedWeekStartEvenWhenOnlyAScriptNamedTheTable) {
     ASSERT_EQ(bodies.size(), 5u) << result.dump();
     EXPECT_NE(bodies[3].find("2024-01-02 is a Tuesday"), std::string::npos);
     EXPECT_EQ(result["result"], "I corrected the dates in sales.csv.");
+}
+
+namespace {
+using StampFor = std::function<fs::file_time_type(fs::file_time_type began)>;
+
+// Gives a file the write time `stamp` returns for the moment the shell command began.
+class RestampedAgent : public GaiaAgent {
+public:
+    RestampedAgent(const AgentConfig& cfg, const Options& o, fs::path file, StampFor stamp)
+        : GaiaAgent(cfg, o), file_(std::move(file)), stamp_(std::move(stamp)) {}
+    bool stampKept = false;  // false where the build or drive keeps no fractions of a second
+
+protected:
+    void onToolCallRecorded(const ToolCallRecord& call) override {
+        if (call.name == "bash_execute" && call.executed && call.ok()) {
+            const auto wanted = std::chrono::floor<std::chrono::milliseconds>(stamp_(call.started));
+            fs::last_write_time(file_, wanted);
+            stampKept = fs::last_write_time(file_) == wanted;
+        }
+        GaiaAgent::onToolCallRecorded(call);
+    }
+
+private:
+    fs::path file_;
+    StampFor stamp_;
+};
+
+StampFor stampedBefore(std::chrono::milliseconds behind) {
+    return [behind](fs::file_time_type began) { return began - behind; };
+}
+
+struct StampedRun {
+    size_t modelCalls = 0;
+    bool stampKept = false;
+};
+
+enum class Report { New, Existing, InShellFolder };
+
+// A script writes a table whose weeks start on the wrong day.
+StampedRun runWeeklyScript(const StampFor& stamp, Report report = Report::New) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto opts = optionsFor(w);
+    const fs::path table = (report == Report::InShellFolder ? w.path / "out" : w.path) / "sales.csv";
+    if (report == Report::Existing) {
+        std::ofstream(table) << "week_start,total\n2023-12-25,2\n";
+        // Read the existing table first so the small-table reminder never
+        // intercepts the command just because the model took longer to start.
+        mock.pushResponse(toolCallResponse("file_read", {{"path", table.u8string()}}, "inspect"));
+    }
+    if (report == Report::InShellFolder) {
+        opts.shell = BashTools::newSession(table.parent_path().u8string());
+        std::ofstream(w.path / "sales.csv") << "another table\n";
+    }
+    // Only a command that overwrites an existing file needs the timestamp heuristic.
+    const auto command = report == Report::Existing ? "python sales.py --out sales.csv" : "python sales.py";
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}}));
+    mock.pushResponse(answer("I created sales.csv."));
+    if (report == Report::Existing) {
+        // The fake runner changes the file outside the shell's change log.
+        // Read the replacement before correcting it, just as file_write requires.
+        mock.pushResponse(toolCallResponse("file_read", {{"path", table.u8string()}}, "reread"));
+    }
+    mock.pushResponse(toolCallResponse("file_write", {{"path", table.u8string()},
+                                                     {"content", "week_start,total\n2024-01-01,4\n"}}, "fix"));
+    mock.pushResponse(answer("I corrected the dates in sales.csv."));
+    RestampedAgent agent(cfgFor(mock), opts, table, stamp);
+    bool ran = false;
+    useTestRunner(agent, false, [&] {
+        ran = true;
+        std::ofstream out(table);
+        out << "week_start,total\n2024-01-02,4\n";
+        out.close();
+        EXPECT_TRUE(out.good());
+    });
+    agent.processQuery("From orders.csv, write ./sales.csv with one row per ISO week, weeks starting on Monday.");
+    EXPECT_TRUE(ran);
+    const auto bodies = mock.receivedBodies();
+    const size_t followUp = report == Report::Existing ? 3 : 2;
+    if (bodies.size() > followUp) {
+        EXPECT_NE(bodies[followUp].find("2024-01-02 is a Tuesday"), std::string::npos);
+        EXPECT_EQ(readText(table), "week_start,total\n2024-01-01,4\n");
+    } else {
+        EXPECT_EQ(readText(table), "week_start,total\n2024-01-02,4\n");
+    }
+    if (report == Report::InShellFolder) EXPECT_EQ(readText(w.path / "sales.csv"), "another table\n");
+    return {bodies.size(), agent.stampKept};
+}
+}  // namespace
+
+TEST(GaiaAgentTest, ATableStampedOneClockTickBeforeItsCommandIsChecked) {
+    const auto run = runWeeklyScript(stampedBefore(std::chrono::milliseconds(16)), Report::Existing);
+    if (!run.stampKept) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    EXPECT_EQ(run.modelCalls, 6u) << "the wrong weekday was not sent back";
+}
+
+TEST(GaiaAgentTest, ANewTableIsCheckedEvenIfTheScriptPreservesAnOlderTimestamp) {
+    EXPECT_EQ(runWeeklyScript(stampedBefore(std::chrono::milliseconds(0))).modelCalls, 4u);
+    EXPECT_EQ(runWeeklyScript(stampedBefore(std::chrono::seconds(3))).modelCalls, 4u);
+}
+
+TEST(GaiaAgentTest, CheckTheNewTableInTheShellFolderEvenWhenTheScriptNeverNamedItInTheCommand) {
+    const auto run = runWeeklyScript(stampedBefore(std::chrono::seconds(3)), Report::InShellFolder);
+    EXPECT_EQ(run.modelCalls, 4u);
+}
+
+TEST(GaiaAgentTest, APreviouslyExistingTableOutsideTheClockAllowanceIsNotSentBack) {
+    const auto run = runWeeklyScript([](fs::file_time_type began) {
+        const auto stamp = std::chrono::floor<std::chrono::milliseconds>(began) - std::chrono::milliseconds(20);
+        // A whole-second value is intentionally allowed on coarse filesystems.
+        return stamp == std::chrono::floor<std::chrono::seconds>(stamp) ? stamp - std::chrono::milliseconds(1) : stamp;
+    }, Report::Existing);
+    if (!run.stampKept) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    EXPECT_EQ(run.modelCalls, 3u);
+}
+
+TEST(GaiaAgentTest, AnOldTableLeftAloneByASuccessfulScriptIsNotCorrected) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto table = w.path / "sales.csv";
+    const std::string old = "week_start,total\n2024-01-02,4\n";
+    std::ofstream(table) << old;
+    fs::last_write_time(table, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "sales.py").u8string()},
+                                                     {"content", "print('sales.csv')"}}));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "python sales.py"}}, "run"));
+    mock.pushResponse(answer("I created sales.csv."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    bool ran = false;
+    useTestRunner(agent, false, [&] { ran = true; });
+    const auto result = agent.processQuery("Write sales.csv with totals for weeks starting on Monday.");
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(mock.receivedBodies().size(), 3u) << result.dump();
+    EXPECT_EQ(readText(table), old);
 }
 
 TEST(GaiaAgentTest, InspectingAnExistingWeeklyTableDoesNotRequestACorrection) {
@@ -7442,35 +7580,39 @@ TEST(GaiaAgentTest, ABareOutputAScriptWroteBesideTheNamedInputIsFound) {
     EXPECT_EQ(t.mock.receivedBodies().size(), 2u) << "a file on disk was reported missing";
 }
 
-TEST(GaiaAgentTest, ABareOutputOnADriveWithCoarseFileTimesIsFound) {
-    // Gives the output the time a FAT32 drive would, measured from when the command began.
-    class OnFat32 : public GaiaAgent {
-    public:
-        OnFat32(const AgentConfig& cfg, const Options& o, fs::path out) : GaiaAgent(cfg, o), out_(std::move(out)) {}
-
-    protected:
-        void onToolCallRecorded(const ToolCallRecord& call) override {
-            GaiaAgent::onToolCallRecorded(call);
-            std::error_code ec;  // no file: the test's own check says so
-            fs::last_write_time(out_, asFat32KeepsIt(call.started), ec);
-        }
-
-    private:
-        fs::path out_;
-    };
+// A script writes a file, named without its folder in the answer, beside the input the request names.
+static StampedRun runScriptBesideInput(const StampFor& stamp, bool existing = false) {
     UnconfinedRun t;
     const fs::path xlsx = t.kx / "recon_tables.xlsx";
+    if (existing) std::ofstream(xlsx) << "earlier";
     t.mock.pushResponse(shellCall("echo PK > \"" + xlsx.generic_string() + "\""));
     t.mock.pushResponse(answer("I created recon_tables.xlsx."));
+    t.mock.pushResponse(answer("I could not find recon_tables.xlsx."));
     GaiaAgent::Options o = optionsFor(t.work);
     o.fullAccess = true;
-    OnFat32 agent(cfgFor(t.mock), o, xlsx);
+    RestampedAgent agent(cfgFor(t.mock), o, xlsx, stamp);
     agent.toolRegistry().setConfirmCallback(
         [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
-    json r = agent.processQuery("Read " + (t.kx / "reconciliation.md").string() + " and make recon_tables.xlsx from it.");
-    ASSERT_TRUE(fs::exists(xlsx)) << "the shell did not write the file: " << r.dump();
-    EXPECT_EQ(r["result"], "I created recon_tables.xlsx.");
-    EXPECT_EQ(t.mock.receivedBodies().size(), 2u) << "a file on disk was reported missing";
+    const json r =
+        agent.processQuery("Read " + (t.kx / "reconciliation.md").string() + " and make recon_tables.xlsx from it.");
+    EXPECT_TRUE(fs::exists(xlsx)) << "the shell did not write the file: " << r.dump();
+    return {t.mock.receivedBodies().size(), agent.stampKept};
+}
+
+TEST(GaiaAgentTest, ABareOutputOnADriveWithCoarseFileTimesIsFound) {
+    EXPECT_EQ(runScriptBesideInput(asFat32KeepsIt, true).modelCalls, 2u) << "a file on disk was reported missing";
+}
+
+TEST(GaiaAgentTest, ABareOutputStampedOneClockTickBeforeItsCommandIsFound) {
+    const auto run = runScriptBesideInput(stampedBefore(std::chrono::milliseconds(16)), true);
+    if (!run.stampKept) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    EXPECT_EQ(run.modelCalls, 2u) << "a file on disk was reported missing";
+}
+
+TEST(GaiaAgentTest, ANewBareOutputCanKeepTheInputsEarlierTimestamp) {
+    const auto old = stampedBefore(std::chrono::seconds(3));
+    EXPECT_EQ(runScriptBesideInput(old).modelCalls, 2u);
+    EXPECT_GT(runScriptBesideInput(old, true).modelCalls, 2u);
 }
 
 TEST(GaiaAgentTest, ABareOutputNoRunWroteIsStillMissing) {
@@ -8214,30 +8356,157 @@ TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) 
     auto options = optionsFor(w);
     options.shell = std::make_shared<ShellSession>(w.path.string());
     GaiaAgent agent(cfg, options);
-    agent.applyLaunchConfig({"reset_shell_session"});
+    agent.applyLaunchConfig({"list_tables"});
     agent.processQuery("Hello.");
     const auto first = json::parse(mock.receivedBodies().back());
     const auto tools = toolNamesIn(first);
-    for (const auto* name : {"search_tools", "call_tool", "query_documents", "file_read", "bash_execute"}) {
+    for (const auto* name : {"search_tools", "call_tool", "query_documents", "file_read", "bash_execute",
+                             "index_document", "list_indexed_documents", "list_automations", "wait_for_condition",
+                             "get_shell_state", "reset_shell_session", "get_index_status", "clear_code_index"}) {
         EXPECT_TRUE(has(tools, name)) << name;
     }
-    for (const auto* name : {"get_shell_state", "reset_shell_session", "list_indexed_documents", "index_document"}) {
+    for (const auto* name : {"get_system_info", "list_tables", "generate_image"}) {
         EXPECT_FALSE(has(tools, name)) << name;
     }
     EXPECT_NE(first["messages"][0]["content"].get<std::string>().find("call_tool"), std::string::npos);
     auto call = [&](const std::string& name) {
         return agent.toolRegistry().executeTool("call_tool", {{"name", name}, {"arguments", json::object()}});
     };
-    EXPECT_EQ(call("get_shell_state").value("status", ""), "success");
-    EXPECT_TRUE(call("reset_shell_session").contains("error"));
+    EXPECT_FALSE(call("get_system_info").contains("error"));
+    EXPECT_TRUE(call("list_tables").contains("error"));
     agent.processQuery("List indexed documents.");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["tools"], first["tools"]);
 }
 
-TEST(GaiaAgentTest, DynamicToolsOfferDocumentToolsForAttachedOrNamedDocuments) {
+// A tool that only reads and needs no arguments is what answers a plain question ("what reminders do I
+// have?"). Left out of the first request, a small model says it can't help instead of searching for it.
+TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
+    // Held back anyway, and the sent tool that covers the question.
+    std::map<std::string, std::string> coveredBy = {
+        {"list_files", "file_search"},
+        {"get_system_info", "bash_execute"},
+        {"skill_status", "list_skills"},
+        // Only of use in data, picture or sound work, which starts with a skill.
+        {"list_tables", "load_skill"},
+        {"list_sd_models", "load_skill"},
+        {"get_generation_history", "load_skill"},
+        {"list_audio_generation_models", "load_skill"},
+        // Desktop only, and named in the request that needs them.
+        {"list_windows", "search_tools"},
+        {"read_clipboard", "search_tools"},
+        {"take_screenshot", "search_tools"},
+    };
+    // Mail is optional. Register its tools without starting a helper or reading any mail.
+    const std::map<std::string, std::vector<std::string>> mailSearches = {
+        {"connected mailbox", {"list_connected_mailboxes", "check_mailbox_access", "list_mail_folders"}},
+        {"inbox", {"list_inbox", "list_waiting_on_you"}},
+    };
+    for (const auto& [query, names] : mailSearches) {
+        for (const auto& name : names) {
+            if (name != "list_inbox") coveredBy.emplace(name, "list_inbox");
+        }
+    }
+
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), prefs("GAIA_CONFIG_FILE"), fast("GAIA_FAST");
+    testsupport::EnvGuard helper("GAIA_MAIL_PYTHON"), mode("GAIA_DYNAMIC_TOOLS");
+    gaiaHome.set(home.str());
+    prefs.set((home.path() / "config.json").u8string());
+    fast.set("0");
+    helper.set((home.path() / "unused-interpreter").u8string());
+    mode.set("1");
+    fs::create_directories(home.path() / "connectors");
+    std::ofstream(home.path() / "connectors" / "grants.json")
+        << R"({"google": {"installed:gaia": ["https://www.googleapis.com/auth/gmail.readonly"]}})";
+    // load_skill needs at least one skill, even on a clean runner.
+    const auto skill = home.path() / "skills" / "table-review";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md") << "---\nname: table-review\ndescription: Review a table.\n---\n\nCheck the rows.\n";
+    const std::map<std::string, std::string> models = {{"full", "Qwen3-8B-GGUF"}, {"compact", "Gemma-4-E4B-it-GGUF"}};
+    for (const auto& [tier, model] : models) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.modelId = model;
+        ASSERT_EQ(cfg.compactFeatures(), tier == "compact");
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        o.webTools = true;
+        o.screenshots = true;
+        o.desktop = true;
+        o.shell = std::make_shared<ShellSession>(w.path.string());
+        GaiaAgent agent(cfg, o);
+        agent.processQuery("Hello.");
+        ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
+        const auto sent = toolNamesIn(json::parse(mock.receivedBodies().front()));
+        ASSERT_TRUE(has(sent, "load_skill")) << model;
+        if (tier == "full") {
+            ASSERT_TRUE(has(sent, "call_tool"));
+            for (const auto& [query, names] : mailSearches) {
+                const auto result = agent.toolRegistry().executeTool("search_tools", {{"query", query}});
+                ASSERT_EQ(result.value("status", ""), "success") << result;
+                const auto found = result.at("tools").get<std::vector<std::string>>();
+                for (const auto& name : names) EXPECT_TRUE(has(found, name)) << name << " missing from " << result;
+            }
+        }
+        size_t checked = 0;
+        for (const auto& [name, tool] : agent.toolRegistry().allTools()) {
+            const bool needsArguments = std::any_of(tool.parameters.begin(), tool.parameters.end(),
+                                                    [](const ToolParameter& p) { return p.required; });
+            if (!tool.enabled || needsArguments || !readsOnly(name)) continue;
+            ++checked;
+            const auto other = coveredBy.find(name);
+            if (other == coveredBy.end()) {
+                EXPECT_TRUE(has(sent, name)) << tier << ": " << name << " answers a plain question but is held back. Add it "
+                                             << "to kCritical in gaia_agent.cpp, or name the sent tool that covers it here.";
+            } else {
+                EXPECT_TRUE(has(sent, other->second)) << tier << ": " << name << " relies on " << other->second;
+            }
+        }
+        EXPECT_GT(checked, 5u) << tier;
+    }
+}
+
+TEST(GaiaAgentTest, TheInboxIsSentOnlyWithAGaiaReadGrant) {
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set(home.path.u8string());
+    testsupport::EnvGuard mail("GAIA_MAIL_PYTHON");
+    mail.set((home.path / "unused-interpreter").u8string());
+    fs::create_directories(home.path / "connectors");
+    const auto inboxSent = [&](const std::string& grants) {
+        std::ofstream(home.path / "connectors" / "grants.json") << grants;
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("Hello.");
+        EXPECT_TRUE(agent.toolRegistry().hasTool("list_inbox"));
+        return has(toolNamesIn(json::parse(mock.receivedBodies().back())), "list_inbox");
+    };
+    EXPECT_TRUE(inboxSent(R"({"microsoft": {"installed:gaia": ["https://graph.microsoft.com/Mail.Read"]}})"));
+    EXPECT_TRUE(inboxSent(R"({"microsoft": {"installed:gaia": ["https://graph.microsoft.com/Mail.ReadWrite"]}})"));
+    EXPECT_TRUE(inboxSent(R"({"google": {"installed:gaia": ["https://www.googleapis.com/auth/gmail.modify"]}})"));
+    for (const char* none : {"{}", "not json", R"({"google": {"installed:gaia": []}})",
+                             R"({"microsoft": {"installed:gaia": ["https://graph.microsoft.com/Mail.ReadBasic"]}})",
+                             R"({"google": {"installed:gaia": ["https://graph.microsoft.com/Mail.Read"]}})",
+                             R"({"google": {"installed:gaia": "https://www.googleapis.com/auth/gmail.readonly"}})",
+                             R"({"google": {"installed:gaia": ["https://www.googleapis.com/auth/calendar.readonly"]}})",
+                             R"({"google": {"custom:0123:other": ["https://www.googleapis.com/auth/gmail.readonly"]}})"}) {
+        EXPECT_FALSE(inboxSent(none)) << none;
+    }
+}
+
+TEST(GaiaAgentTest, DynamicToolsOfferTheSummaryToolForAttachedOrNamedDocuments) {
     Workdir w;
     bench::MockLlmServer mock;
-    mock.pushResponses(answer("It is about bicycles."), 3);
+    mock.pushResponses(answer("It is about bicycles."), 5);
     std::ofstream(w.path / "unrelated.csv") << "quarter,revenue";
     EXPECT_EQ(GaiaAgent::namedFiles("Check book.epub."), (std::vector<std::string>{"book.epub"}));
     testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
@@ -8255,10 +8524,13 @@ TEST(GaiaAgentTest, DynamicToolsOfferDocumentToolsForAttachedOrNamedDocuments) {
         agent.applyLaunchConfig({"summarize_document"});
         agent.processQuery(request);
         const auto tools = toolNamesIn(json::parse(mock.receivedBodies().back()));
-        EXPECT_TRUE(has(tools, "index_document"));
         EXPECT_TRUE(has(tools, "query_documents"));
-        EXPECT_TRUE(has(tools, "list_indexed_documents"));
-        EXPECT_FALSE(has(tools, "summarize_document"));
+        EXPECT_FALSE(has(tools, "summarize_document")) << "switched off at launch";
+    }
+    for (const auto& [request, offered] : std::map<std::string, bool>{{"What is book.epub about?", true}, {"Hello.", false}}) {
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery(request);
+        EXPECT_EQ(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "summarize_document"), offered) << request;
     }
 }
 
@@ -9230,6 +9502,8 @@ TEST(GaiaAgentTest, ATableTheUserSavedJustBeforeAskingIsStillSentToFileRead) {
     const std::string sum = "awk -F, '{s+=$2} END {print s}' sales.csv";
     EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved + std::chrono::milliseconds(20)), "sales.csv");
     EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "") << "written this turn";
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved + std::chrono::milliseconds(16)), "")
+        << "written this turn, stamped one clock tick early";
     // A whole second may be a coarse drive's rounding of a later write.
     fs::last_write_time(table, second);
     EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "");
@@ -11560,6 +11834,36 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
 }
 
+TEST(ToolAccess, PublishedMediaAndTranscriptsRecordTheirOwnFileChanges) {
+    for (const char* name : {"edit_image", "upscale_image", "generate_3d_model", "generate_music",
+                             "generate_sound_effect", "text_to_speech", "dictate_document", "transcribe_media",
+                             "refine_transcript", "analyze_transcript", "export_transcript"}) {
+        ASSERT_TRUE(toolAccess(name)) << name;
+        EXPECT_TRUE(GaiaAgent::recordsOwnFileChanges(name)) << name;
+    }
+    EXPECT_FALSE(GaiaAgent::recordsOwnFileChanges("custom_writer"));
+}
+
+TEST(ToolAccess, OnlyTheseChangesMayBeAnsweredWithoutAPerson) {
+    // A mode or a saved "always" may answer these. Every other gated change waits for a person:
+    // name a tool here only when that is meant.
+    const std::set<std::string> answerable = {
+        "analyze_transcript", "bash_execute", "browser_browse", "browser_click", "browser_login", "browser_type",
+        "create_automation", "dictate_document", "edit_automation", "edit_image", "export_transcript", "file_edit",
+        "file_write", "forget", "forget_everything", "generate_3d_model", "generate_image", "generate_music",
+        "generate_sound_effect", "notify_desktop", "open_url", "pause_automation", "refine_transcript", "remember",
+        "remove_automation", "resume_automation", "text_to_speech", "transcribe_media", "update_memory",
+        "upscale_image", "wait_for_condition", "write_clipboard",
+    };
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
+    ASSERT_TRUE(in) << "tests/fixtures/gaiacpp_tools.json";
+    const json listed = json::parse(in);
+    std::set<std::string> found;
+    for (const auto& name : listed["gated"].get<std::set<std::string>>())
+        if (!readsOnly(name) && !needsPersonToApprove(name)) found.insert(name);
+    EXPECT_EQ(found, answerable);
+}
+
 TEST(ToolAccess, ABookmarkCallIsAReadOnlyWhenItLists) {
     EXPECT_TRUE(readsOnly("bookmark", json::object()));
     EXPECT_TRUE(readsOnly("bookmark", {{"action", "list"}}));
@@ -11597,6 +11901,17 @@ TEST(GaiaAgentTest, ASkillToolsCardIsItsOwn) {
     checked["_shown"] = {{"to", "dana@example.com"}, {"_exact_text", "To: dana@example.com\nHello"}, {"_needs_person", true}};
     EXPECT_EQ(cardCall("run_skill_tool", checked).tool, "send-email/send_now");
     EXPECT_EQ(cardCall("run_skill_tool", checked).args, checked["_shown"]);
+    // A path a call only reads is never named as a file it failed to save.
+    const json paths = {{"path", "in.pptx"}, {"deck_path", "deck.pptx"}};
+    EXPECT_EQ(savedFileOf({"file_write", paths}), "in.pptx");
+    EXPECT_EQ(savedFileOf({"file_read", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/export_slide_image", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/verify_deck", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", paths}), "deck.pptx");
+    json saved = paths;
+    saved["output_path"] = "new.pptx";
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", saved}), "new.pptx");
+    EXPECT_EQ(savedFileOf({"slide-decks/build_deck", saved}), "new.pptx");
     EXPECT_TRUE(needsPersonToApprove("run_skill_tool", checked));
     EXPECT_NE(approvalSummary("run_skill_tool", checked).find("Hello"), std::string::npos);
     checked["_shown"].erase("_needs_person");
@@ -12854,6 +13169,54 @@ struct ScopedSearchUrl {
     }
 };
 }  // namespace
+
+TEST(GaiaAgentTest, ARefusedSearchIsGivenUpSoonOnlyWhereSomeoneIsWatching) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    httplib::Server srv;
+    std::atomic<int> asked{0};
+    srv.Post("/s", [&](const httplib::Request&, httplib::Response& res) {
+        ++asked;
+        res.status = 202;
+        res.set_content("", "text/html");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread runner([&] { srv.listen_after_bind(); });
+    struct StopServer {
+        httplib::Server& s;
+        std::thread& t;
+        ~StopServer() { s.stop(); if (t.joinable()) t.join(); }
+    } stop{srv, runner};
+    ScopedSearchUrl env("http://127.0.0.1:" + std::to_string(port) + "/s");
+    AllowPrivateFetch allow;
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.unattended = true;  // full access answers approvals, but the person is still there
+    o.operatorApproved = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    bool nobody = false;
+    agent.setUnattendedCheck([&nobody] { return nobody; });
+    // Scheduled turns come between watched ones in the same chat.
+    for (const bool alone : {false, true, false}) {
+        SCOPED_TRACE(alone ? "nobody watching" : "someone watching");
+        nobody = alone;
+        asked = 0;
+        SkippedWaits::reset(true);
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"news\"}"}}]},"finish_reason":"tool_calls"}]})");
+        mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"The search was refused."},"finish_reason":"stop"}]})");
+        agent.processQuery("any news?");
+        EXPECT_EQ(asked.load(), alone ? 5 : 2);
+    }
+}
 
 TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     struct SkippedWaits {

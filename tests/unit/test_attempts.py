@@ -809,7 +809,14 @@ kw = {} if os.name == "nt" else {"start_new_session": True}
 grandchild = subprocess.Popen([sys.executable, "-c", held], **kw)
 with open(os.path.join(pids, f"{os.getpid()}.txt"), "w") as f:
     f.write(f"{os.getpid()} {grandchild.pid}")
-time.sleep(2)  # long enough to be seen
+sampled = os.path.join(pids, f"{grandchild.pid}.seen")
+deadline = time.monotonic() + 30
+while not (os.path.exists(sampled) and os.path.exists("held.txt")):
+    if time.monotonic() >= deadline:
+        if not os.path.exists(sampled):
+            sys.exit(f"grandchild {grandchild.pid} was not sampled within 30 seconds")
+        sys.exit(f"grandchild {grandchild.pid} did not open held.txt within 30 seconds")
+    time.sleep(0.05)
 print(json.dumps({"result": "done"}))
 """
 
@@ -817,6 +824,18 @@ print(json.dumps({"result": "done"}))
 @pytest.fixture
 def linger(stub, monkeypatch):
     """An attempt that leaves a grandchild holding a file in its workspace."""
+    from gaia.utils import process_tree
+
+    # A finished attempt cleans up descendants seen while it ran. Let the
+    # child exit once the real sampler has found its grandchild.
+    sample = process_tree._sample
+
+    def mark_sampled(proc, seen):
+        sample(proc, seen)
+        for pid in seen:
+            (stub.dir / f"{pid}.seen").touch()
+
+    monkeypatch.setattr(process_tree, "_sample", mark_sampled)
     stub.script.write_text(_LINGER, encoding="utf-8")
     monkeypatch.setattr(
         attempts,

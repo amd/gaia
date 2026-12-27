@@ -27,36 +27,42 @@ by a test.
 has no such cleanup, so isolation has to come from the environment. A blank value,
 or one naming a directory, is a startup error rather than a fall back to the real
 store — if the agent refuses to start, fix the path, don't unset the variable.
-`GAIA_HOME` selects `$GAIA_HOME/memory.db` when `GAIA_MEMORY_DB` is unset; it
-does not relocate config, logs, or every other `~/.gaia` path. Config uses
-`GAIA_CONFIG_DIR`. Use a separate OS user or container for complete isolation.
+Without `GAIA_MEMORY_DB`, memory defaults to `$GAIA_HOME/memory.db`.
+Config follows `GAIA_HOME` unless `GAIA_CONFIG_DIR` is set. The TUI also
+honors `GAIA_CONFIG_FILE`. Use a separate OS user or container for complete
+isolation.
 
 ## Run it beside the user's own session, not through it
 
-The daemon is machine-wide and the sidecar is shared. A TUI launched in dev mode
-hands that daemon **its own** source directory, so driving a checkout can swap
-the agent out from under a session the user is in the middle of using. Give the
-drive its own daemon instead:
+Use a fresh shell and a private home for each drive. It has no saved model
+or record of GAIA's own server. Supply the running test server's
+`LEMONADE_BASE_URL` and matching `LEMONADE_API_KEY` if required. For GAIA's own
+server, source its current `lemonade/env.sh` before switching homes. Clear the
+embedded marker in this shell so GAIA uses the supplied connection.
 
 ```bash
-export GAIA_DAEMON_HOME=/tmp/gaia-drive/daemon   # own daemon + own sidecar
-export GAIA_TUI_HOME=/tmp/gaia-drive/tui         # own control.json + token
-export GAIA_MEMORY_DB=/tmp/gaia-drive/memory.db  # see above
+: "${LEMONADE_BASE_URL:?Set the running test server URL including /api/v1}"
+unset GAIA_LEMONADE_EMBEDDED GAIA_CONFIG_FILE GAIA_CONFIG_DIR
+GAIA_HOME=$(mktemp -d) || exit 1
+export GAIA_HOME
+export GAIA_DAEMON_HOME="$GAIA_HOME/host"
+export GAIA_TUI_HOME="$GAIA_HOME/tui"
+export GAIA_MEMORY_DB="$GAIA_HOME/memory.db"
+export GAIA_GAIACPP_PATH=/absolute/path/to/gaiacpp
+printf '%s\n' '{"default_model":"Qwen4-35B-A3B-GGUF"}' > "$GAIA_HOME/config.json" || exit 1
 ```
 
-With those set, `ps aux | grep gaia-cli` before and after should show the user's
-processes untouched. The readiness gate still needs `gaia-agent` on `PATH`; a
-one-line shim that execs `python -m gaiapy.server` from the checkout under
-test is enough, and is how you pin *which* source the drive exercises.
+The TUI launches `gaiacpp --stdio` for GAIA. Set `GAIA_GAIACPP_PATH` to the
+build under test and choose a local model already available on the server.
 
 ## Start it
 
 ```bash
-/path/to/gaia --control-port 8815     # --control also works (auto-assigns)
+/path/to/gaia-cli run gaia --control-port 8815   # --control also works (auto-assigns)
 ```
 
 Off by default: `--control` is `false`, binds `127.0.0.1` only (`control.Host`),
-and is bearer-token authenticated (token in `~/.gaia/tui/control.json`, mode
+and is bearer-token authenticated (token in `$GAIA_TUI_HOME/control.json`, mode
 0600, compared with `subtle.ConstantTimeCompare`). Verified unreachable from the
 host's LAN address. Launch it in **its own Terminal window** — a long-lived
 process started from a background tool call gets SIGKILLed (exit 137).
@@ -83,10 +89,10 @@ powershell.exe -NoProfile -Command \
 ```
 
 Two traps in that line: a `--title` containing a space breaks `wt`'s own
-argument parsing (`error 0x80070002`), so keep it one word; and put the env vars
-(`GAIA_TUI_HOME`, `PYTHONPATH`, `GAIA_AGENT_LOG`) inside the `.bat`, because a
-new tab handed to an already-running Windows Terminal inherits *that* process's
-environment, not your shell's.
+argument parsing (`error 0x80070002`), so keep it one word. Set the private
+paths and `GAIA_GAIACPP_PATH` inside the `.bat` and check the test server
+environment there. A tab opened in a running Windows Terminal can inherit
+that process's environment. Keep the API key out of the batch file.
 
 To check colour rather than guess: `GET /control/v1/screen?format=ansi` and
 count `\x1b`. Zero on a frame that should be styled means the profile
@@ -272,12 +278,13 @@ you get the exact URL, and no browser windows.
 
 ## Logs, traces, and errors
 
-- `GAIA_AGENT_LOG=<path>` — the agent's own log for the session.
+- `$GAIA_TUI_HOME/gaia-tui.log` records TUI diagnostics. If `gaiacpp` exits
+  mid-turn, check `$GAIA_TUI_HOME/agent-exit.log` for its last stderr output.
 - `--trace=<path.jsonl>` — what the agent actually did, step by step.
 - `--dev` — turns the control API on and logs its own diagnostics to the TUI
   log. It changes nothing on screen. `Ctrl+O` shows each call's command, the
   per-turn footnote (`elapsed · ttft · tokens · tok/s · steps`) and the turn's
-  metrics; `--trace` also puts agent logging at DEBUG.
+  metrics.
 - A failed action surfaces as a status line in the transcript rather than a
   crash, so `screen?format=plain` is where an error shows up. Read it before
   concluding a keystroke did nothing.
@@ -330,15 +337,6 @@ build shows behaviour already fixed elsewhere — this produced a bug report for
 something fixed on another branch. Build from a merged integration branch, or
 say explicitly which slice you tested.
 
-Similarly, `mode: user` runs the **published frozen sidecar**, which is routinely
-older than source (2.4 vs 2.6). When testing an agent from a checkout, set the
-same mode on the TUI launch so its ensure request agrees with the sidecar:
-
-```bash
-GAIA_GAIA_AGENT_MODE=dev /path/to/gaia-cli --control-port 8815
-```
-
-The variable is per agent (`GAIA_<ID>_AGENT_MODE`). The TUI resolves
-the caller checkout and sends the per-agent source directory to the daemon;
-starting a dev sidecar separately while the TUI still defaults to `user`
-creates a mode conflict. Check `api_version` in `GET /daemon/v1/agents`.
+The `GAIA_<ID>_AGENT_MODE` setting applies to daemon-managed sidecars.
+For GAIA's native subprocess, check `"$GAIA_GAIACPP_PATH" --version` and
+restart the TUI after rebuilding.

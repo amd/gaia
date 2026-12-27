@@ -87,6 +87,10 @@ using ModelGate =
 /// it is none of those. Read from the exception's type and HTTP status, never its text.
 GAIA_API std::string errorKindOf(const std::exception& e);
 
+/// A model call's failure in a few fixed words, with the HTTP status when there is one ("the server answered
+/// with an error (HTTP 400)"), for a log: never the server's own text.
+GAIA_API std::string failureForLog(const std::exception& e);
+
 /// Why a bash_execute command failed, or nullopt when it didn't or `tool` is another tool: a
 /// non-zero exit (unless the result marks it expected_exit, as grep's 1 for no match), the time
 /// limit, or a stop. The same rule as the Agent UI's tool_result_failed.
@@ -926,6 +930,8 @@ private:
 
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
+    /// The model's engine on this PC died, so GAIA may ask again: no other machine is billed or left running.
+    bool localEngineDied(const std::exception& e, const AgentConfig& cfg);
 
     /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or for a
     /// hosted model whose window nobody chose, its provider's (hostedContextWindow).
@@ -1105,6 +1111,8 @@ private:
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
+    // Whether the latest streamed request, which failed, had begun its answer or a tool call: thinking doesn't count.
+    bool replyBegan_ = false;
     std::vector<Message> conversationHistory_;
     // Indexed only against the retained history. Keep the text out of history(), transcripts,
     // saved chats and exports. Cleared on any replacement of that history or model switch.

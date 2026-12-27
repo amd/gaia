@@ -23,7 +23,7 @@ plainly where GAIA is the better choice and where another project is.
 | The most popular terminal coding agent, with the widest choice of model providers | OpenCode, Goose | Communities many times the size of GAIA's, and long provider lists |
 | A pair programmer that lives in your git repository | Aider | Mature and built around commits |
 | A toolkit to build your own agent inside a TypeScript app | Vercel AI SDK, Mastra, LangGraph.js | They run in your app's process and leave the design to you |
-| A finished local agent to run beside your app, on the user's machine | **GAIA** (`gaiacpp`) | One 11 to 19 MB binary with the tools already built; your app talks to it over the OpenAI API |
+| A finished local agent to run beside your app, on the user's machine | **GAIA** (`gaiacpp`) | One 18 to 28 MB binary with the tools already built; your app talks to it over the OpenAI API |
 | Local tools for an agent you already use, over MCP | **GAIA** (`gaiacpp --mcp`) | Files, shell, documents, code search and keyless web search from one binary that idles at about 10 MB |
 | An agent on an AMD Ryzen AI PC, using its NPU or integrated GPU | **GAIA** | Built and tested on that hardware |
 
@@ -33,7 +33,7 @@ plainly where GAIA is the better choice and where another project is.
 |---|---|
 | Licence | MIT |
 | What it is | A ready-made agent, and the Python and C++ SDKs it is built with |
-| Native agent | `gaiacpp`: 11 to 19 MB, under 50 ms to start, 17 MB of memory at the median and 47 MB at most over 388 coding tasks. See [Why gaiacpp](/guides/embed#why-gaiacpp) |
+| Native agent | `gaiacpp`: 18 to 28 MB, under 50 ms to start, 17 MB of memory at the median and 47 MB at most over 388 coding tasks. See [Why gaiacpp](/guides/embed#why-gaiacpp) |
 | Runs on | Windows x64, macOS (Apple Silicon; the agent also has an Intel build), Linux x64 |
 | Models | Local by default, served by [Lemonade](https://lemonade-server.ai/). Cloud models (Fireworks AI, the AMD LLM Gateway) only when you choose one. See [Choose an AI provider](/guides/ai-providers) |
 | File and shell tools | Built in, and by default limited to the folders you allow |
@@ -91,13 +91,13 @@ TypeScript, and you want to decide its design yourself, or you need more than a
 
 **Choose GAIA when** you would rather not build the tool loop, the file and
 document tools and the approval flow, and a local service your app starts is
-acceptable. `gaiacpp` adds one process and a 5 to 7 MB download. Release builds
+acceptable. `gaiacpp` adds one process and an 8 to 10 MB download. Release builds
 target Windows x64, Linux x64 and macOS on Apple Silicon.
 
 ## Next to small native agents
 
 [`gaiacpp`](/cpp/gaia-agent) is the GAIA agent as one native binary with no Python
-runtime. Its size is 11 MB on Windows, 14 MB on macOS and 19 MB on Linux.
+runtime. Its size is 18 MB on Windows, 22 MB on macOS and 28 MB on Linux.
 The [Python client](/reference/harnesses) calls the same binary.
 
 | | gaiacpp | llama-agent | Zeph |
