@@ -1022,7 +1022,14 @@ void GaiaAgent::registerTools() {
             fs::u8path(options_.workspaceRoots[0]).filename() == "gaiacpp-no-folders";
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
         // The prompt lists the folders the tools really accept.
-        if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
+        const bool limited = envAllowedPaths().has_value();
+        if (limited) options_.workspaceRoots = ws->roots();
+        if (options_.unattended && config().headless) {
+            std::string remedy = "Nobody can be asked for access in this run. Say which folder was needed. ";
+            remedy += limited ? "--allow-dir cannot extend GAIA_ALLOWED_PATHS."
+                              : "The user can include it on a later run with --allow-dir <folder>.";
+            ws->setRemedy(std::move(remedy));
+        }
         // Private, user-owned scratch folder in temp (mirroring gaiapy's gaia-scratch-<hash>),
         // skipped for no-folder chats and still capped by GAIA_ALLOWED_PATHS via Workspace::addRoot().
         if (options_.scratchDir && !isNoFolderChat) {
@@ -1681,6 +1688,9 @@ void GaiaAgent::registerTools() {
                 if (!privateFetch.empty()) {
                     const size_t ask = privateFetch.find(" Allow it only if");
                     if (ask != std::string::npos) privateFetch.erase(ask);
+                    if (options_.unattended && !options_.operatorApproved && options_.onShellApprovalRefused) {
+                        options_.onShellApprovalRefused(tool.name, {asRun, privateFetch, true});
+                    }
                     return json{{"status", "error"},
                                 {"error", "Not run: " + privateFetch +
                                               " Nobody can approve that in this run, so nothing ran."},
@@ -1927,6 +1937,12 @@ void GaiaAgent::registerTools() {
                         // The part that can't be checked: a leading cd is not what was refused.
                         const std::string command =
                             judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
+                        if (options_.onShellApprovalRefused) {
+                            options_.onShellApprovalRefused(tool.name, {command, judged.opaque});
+                            return json{{"status", "error"}, {"executed", false},
+                                        {"error", "Not run: " + judged.opaque +
+                                                      ". This command needs approval and nobody can give it in this run."}};
+                        }
                         size_t cut = std::min<size_t>(command.size(), judged.opaqueAt.empty() ? 80 : 200);
                         while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
                         why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
@@ -4130,6 +4146,11 @@ std::string GaiaAgent::systemContext() const {
 
 std::string GaiaAgent::runInstructions() const {
     std::ostringstream out;
+    if (options_.unattended && config().headless) {
+        out << "\nNobody can answer questions in this run. Where told to ask, choose and state a safe default "
+               "only for minor preferences. Never guess facts, targets or permission. Say what you couldn't "
+               "do and why.\n";
+    }
     if (!options_.appendSystemPrompt.empty()) {
         out << "\n## Instructions for this run\nThe program that started this run adds these. Follow them "
                "together with everything above; the task is in the user's message.\n\n"
@@ -11867,7 +11888,13 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                                   "from the current snapshot.");
                     recordFailureHint(ref);
                 } else {
-                    lastFeedback = std::string(verb) + ref;
+                    // A partial or unconfirmed step must not be prefixed with "Clicked" or "Typed".
+                    lastFeedback = res.value("message", "");
+                    if (!res.value("partial", false) && !res.value("uncertain", false)) {
+                        lastFeedback = std::string(verb) + ref + (lastFeedback.empty() ? "" : ". " + lastFeedback);
+                    }
+                    if (res.contains("blocked_url")) lastFeedback += " Blocked address: " + res["blocked_url"].get<std::string>();
+                    approvalNeeded = res.value("approval_needed", false);
                     actionSucceeded = true;
                 }
             } else {
@@ -11919,8 +11946,10 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const double pages =
                     cmd.contains("pages") && cmd["pages"].is_number() ? cmd["pages"].get<double>() : 0.8;
                 const std::string pill = shortCursorPill(thoughtLine, "Scrolling");
-                recordSnapshot(browserPane_->scroll(dir, pages, pill));
-                lastFeedback = "Scrolled " + dir;
+                const json res = browserPane_->scroll(dir, pages, pill);
+                recordSnapshot(res);
+                approvalNeeded = res.value("approval_needed", false);
+                lastFeedback = res.contains("message") ? res["message"].get<std::string>() : "Scrolled " + dir;
                 if (!lastUrl.empty() && lastUrl == lastScrollUrl) {
                     ++consecutiveScrollsOnPage;
                 } else {
@@ -11934,8 +11963,10 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 }
                 actionSucceeded = true;
             } else if (action == "back") {
-                recordSnapshot(browserPane_->back());
-                lastFeedback = "Navigated back to " + lastUrl;
+                const json res = browserPane_->back();
+                recordSnapshot(res);
+                approvalNeeded = res.value("approval_needed", false);
+                lastFeedback = res.contains("message") ? res["message"].get<std::string>() : "Navigated back to " + lastUrl;
                 actionSucceeded = true;
             } else if (action == "find") {
                 const json res = browserPane_->find(cmd.value("text", ""));

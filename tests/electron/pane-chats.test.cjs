@@ -323,7 +323,7 @@ describe("an agent only reaches its own chat's tabs", () => {
     await expect(call(handlers, "evaluate", { ...opsOn(own)[0][1] })).resolves.toMatchObject({ tabId: own });
   });
 
-  test("a popup from its own click is adopted only if it opened in its own chat", async () => {
+  test("a popup from its own click opens behind its tab, in its own chat", async () => {
     const { host } = await twoChats();
     host.navigate(host.state().activeTabId, `${LOCAL}/b`);
     const mine = host.state().activeTabId;
@@ -338,7 +338,8 @@ describe("an agent only reaches its own chat's tabs", () => {
       return Promise.resolve(probe ? POINT : true);
     });
     const reply = await host.agentAct("chat-b", null, { kind: "click" }, { frameId: null, selector: "button" }, [LOCAL]);
-    expect(reply.adoptedTabId).toBe(host.state().activeTabId);
+    expect(reply.after).toEqual([expect.stringContaining(`on ${LOCAL}. GAIA is still on the tab it was using`)]);
+    expect(host.listTabs("chat-b").activeTabId).toBe(mine);
     expect(host.listTabs("chat-b").tabs.map((t) => t.url)).toEqual([`${LOCAL}/b`, `${LOCAL}/b-popup`]);
     expect(host.listTabs("chat-a").tabs.map((t) => t.url)).toEqual([`${LOCAL}/secret`]);
   });

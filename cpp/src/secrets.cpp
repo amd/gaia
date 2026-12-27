@@ -612,6 +612,9 @@ bool isPlaceholder(const std::string& v, bool allowExampleWords = true) {
 }
 
 bool endsUserinfo(char c) { return c == '/' || c == '@' || c == '?' || c == '#' || isSpace(c); }
+bool endsUserinfoTail(char c) {
+    return endsUserinfo(c) || c == ',' || c == '"' || c == '\'' || c == '<' || c == '>';
+}
 
 // File text: a bare user ("git@", "postgres@") is a login name, and a placeholder password is no secret.
 bool secretUserinfo(const std::string& text, std::size_t start, std::size_t end) {
@@ -634,6 +637,19 @@ std::string maskUserinfo(const std::string& text, bool fileText) {
         while (end < text.size() && !endsUserinfo(text[end])) ++end;
         at = start;
         if (end == start || end >= text.size() || text[end] != '@') continue;
+        // Passwords may contain '@'; extend through later '@' segments without
+        // crossing delimiters that separate adjacent URLs or JSON/HTML text.
+        std::size_t scan = end;
+        while (scan < text.size() && text[scan] == '@') {
+            std::size_t next = scan + 1;
+            while (next < text.size() && !endsUserinfoTail(text[next])) ++next;
+            if (next < text.size() && text[next] == '@') {
+                end = next;
+                scan = next;
+            } else {
+                break;
+            }
+        }
         at = end;
         if (fileText && !secretUserinfo(text, start, end)) continue;
         out.append(text, copied, start - copied);

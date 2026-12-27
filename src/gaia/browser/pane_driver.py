@@ -42,8 +42,12 @@ from gaia.browser.errors import (
     ElementNotFound,
     PageDialogOpen,
     PageOffScope,
+    PaneNoReply,
     PaneSignInByHand,
     PaneStepFailed,
+    StepDone,
+    StepUnanswered,
+    describe_dialog,
 )
 from gaia.browser.snapshot import (
     _FIND_JS,
@@ -54,6 +58,7 @@ from gaia.browser.snapshot import (
     ref_selector,
     snapshot_args,
 )
+from gaia.browser.untrusted import fence
 
 # Pierces open shadow roots so confirmation labels match controls inside web components.
 _DEEP_QUERY_JS = """const deepQuery = (sel, root = document) => {
@@ -117,6 +122,8 @@ class ScriptResult:
     text: str
     truncated: bool
     url: str
+    #: What happened on the page meanwhile, "" for nothing to tell.
+    note: str = ""
 
 
 # Every label the element carries now (its aria-label and what it shows), or
@@ -138,6 +145,24 @@ class Shot:
     width: int
     height: int
     url: str
+
+
+def after_step(res: Dict[str, Any]) -> Optional[StepDone]:
+    """What the pane says happened once the page got a step, or None for nothing to tell."""
+    after = " ".join(str(line) for line in res.get("after") or ())
+    did = str(res.get("did") or "")
+    if res.get("blockedUrl"):
+        after += (
+            " To open it, call browser_open with the address below; GAIA will ask "
+            "the user first.\n"
+            + fence(
+                "browser pane", "Where the page tried to go.", str(res["blockedUrl"])
+            )
+            + "\n"
+        )
+    if res.get("uncertain"):
+        return StepUnanswered(after)
+    return StepDone(after, did=did, missing=bool(did)) if after or did else None
 
 
 class PaneDriver:
@@ -243,8 +268,13 @@ class PaneDriver:
         return snap
 
     def back(self) -> Dict[str, Any]:
-        self._call("navigate", {"tabId": None, "to": "back", **self._scope()})
-        return self.snapshot()
+        try:
+            reply = self._call(
+                "navigate", {"tabId": None, "to": "back", **self._scope()}
+            )
+        except PaneNoReply as e:
+            raise StepUnanswered(str(e)) from e
+        return self.read_after(self._step_note(reply))
 
     def find(self, query: str, context: int = 160) -> Dict[str, Any]:
         res = self._call(
@@ -371,24 +401,22 @@ class PaneDriver:
     # agent already holds stay valid for the next step of a batch.
 
     def click(self, ref: str, *, read: bool = True) -> Optional[Dict[str, Any]]:
-        self._act({"kind": "click"}, self._target(ref))
-        return self.snapshot() if read else None
+        return self._act({"kind": "click"}, self._target(ref), read)
 
     def type_text(
         self, ref: str, text: str, *, press_enter: bool = False, read: bool = True
     ) -> Optional[Dict[str, Any]]:
         """Type into a field (replacing what it held), or pick a dropdown option by label."""
         action = {"kind": "fill", "text": text, "pressEnter": press_enter}
-        self._act(action, self._target(ref))
-        return self.snapshot() if read else None
+        return self._act(action, self._target(ref), read)
 
     def upload(
         self, ref: str, files: Sequence[str], *, read: bool = True
     ) -> Optional[Dict[str, Any]]:
         """Upload 1 to 10 local files via a file input or upload button ref."""
         resolved = [str(Path(p).resolve()) for p in files]
-        self._act({"kind": "upload", "files": resolved}, self._target(ref))
-        return self.snapshot() if read else None
+        action = {"kind": "upload", "files": resolved}
+        return self._act(action, self._target(ref), read)
 
     def press(
         self, key: str, ref: Optional[str] = None, *, read: bool = True
@@ -400,8 +428,8 @@ class PaneDriver:
                 + ", ".join(PANE_KEYS)
                 + "."
             )
-        self._act({"kind": "press", "key": key}, self._target(ref) if ref else None)
-        return self.snapshot() if read else None
+        action = {"kind": "press", "key": key}
+        return self._act(action, self._target(ref) if ref else None, read)
 
     def viewport(
         self, size: Optional[Dict[str, Any]], color_scheme: Optional[str]
@@ -428,16 +456,11 @@ class PaneDriver:
     def answer_dialog(self, accept: bool, text: Optional[str]) -> Dict[str, Any]:
         """OK or Cancel on the page's box; ``text`` answers a prompt. The reply names the next box, if any."""
         self._require_op("dialog")
-        return self._call(
-            "dialog",
-            {
-                "op": "answer",
-                "tabId": None,
-                "accept": accept,
-                "text": text,
-                **self._scope(),
-            },
-        )
+        body = {"op": "answer", "tabId": None, "accept": accept, "text": text}
+        try:
+            return self._call("dialog", {**body, **self._scope()})
+        except PaneNoReply as e:
+            raise StepUnanswered(str(e)) from e
 
     def release_dialogs(self) -> int:
         """Dismiss the boxes this chat's own steps opened and left. Called when a turn ends."""
@@ -451,14 +474,19 @@ class PaneDriver:
     def run_script(self, expression: str) -> ScriptResult:
         """browser_eval: the expression in the page's main world. Main refuses any page off loopback."""
         self._require_op("script")
-        res = self._call(
-            "script", {"tabId": None, "expression": expression, **self._scope()}
-        )
+        try:
+            res = self._call(
+                "script", {"tabId": None, "expression": expression, **self._scope()}
+            )
+        except PaneNoReply as e:
+            raise StepUnanswered(str(e)) from e
         if res.get("dialog"):
             raise PageDialogOpen(res["dialog"], done=True)
+        note = str(after_step(res) or "")
         if res["ok"]:
-            return ScriptResult(True, res["json"], bool(res["truncated"]), res["url"])
-        return ScriptResult(False, res["error"], False, res["url"])
+            cut = bool(res["truncated"])
+            return ScriptResult(True, res["json"], cut, res["url"], note)
+        return ScriptResult(False, res["error"], False, res["url"], note)
 
     # ------------------------------------------------------------ dev servers
 
@@ -530,14 +558,65 @@ class PaneDriver:
             "selector": ref_selector(in_frame_ref(ref)),
         }
 
-    def _act(self, action: Dict[str, Any], target: Optional[Dict[str, Any]]) -> Any:
-        res = self._call(
-            "act", {"tabId": None, "action": action, "target": target, **self._scope()}
-        )
-        # The step ran, and the page now waits on a box: nothing can be read until it is answered.
+    def _act(
+        self, action: Dict[str, Any], target: Optional[Dict[str, Any]], read: bool
+    ) -> Optional[Dict[str, Any]]:
+        """Send one step, then read the page.
+
+        Once the page got the step, every way out says so: the page, with
+        ``step_note`` when something needs telling, or a ``StepOutcome``.
+        """
+        try:
+            res = self._call(
+                "act",
+                {"tabId": None, "action": action, "target": target, **self._scope()},
+            )
+        except PaneNoReply as e:
+            raise StepUnanswered(str(e)) from e
+        note = self._step_note(res)
+        if not read:
+            if note:
+                raise note
+            return None
+        return self.read_after(note)
+
+    @staticmethod
+    def _step_note(res: Dict[str, Any]) -> Optional[StepDone]:
+        if not isinstance(res, dict) or not res:
+            raise StepUnanswered("The browser pane returned no usable reply.")
+        note = after_step(res)
+        # The page now waits on a box: nothing can be read until it is answered.
         if res.get("dialog"):
-            raise PageDialogOpen(res["dialog"], done=True)
-        return res
+            box = PageDialogOpen(res["dialog"], done=True)
+            if not note:
+                raise box
+            if isinstance(note, StepUnanswered):
+                raise StepUnanswered(f"{note.after} {box}".strip())
+            raise StepDone(
+                f"{note.after} {box}".strip(), did=note.did, missing=note.missing
+            )
+        return note
+
+    def read_after(self, note: Optional[StepDone] = None) -> Dict[str, Any]:
+        """The page after a step it already got; StepDone when it can't be read."""
+        try:
+            snap = self.snapshot()
+        except Exception as e:  # noqa: BLE001 — a failure here would repeat the step
+            seen = f"{note.after} " if note else ""
+            why = describe_dialog(e.dialog) if isinstance(e, PageDialogOpen) else e
+            detail = f"{seen}The page could not be read afterwards: {why}"
+            if isinstance(note, StepUnanswered):
+                raise StepUnanswered(detail) from e
+            raise StepDone(
+                detail,
+                did=note.did if note else "",
+                missing=bool(note and note.missing),
+            ) from e
+        if note:
+            snap["step_note"] = str(note)
+            if note.missing or isinstance(note, StepUnanswered):
+                snap["step_incomplete"] = True
+        return snap
 
     def _require_op(self, op: str) -> None:
         if self._bridge.ops and op not in self._bridge.ops:
