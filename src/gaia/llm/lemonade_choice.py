@@ -452,6 +452,30 @@ def probe(
     return ProbeResult(base, OK, version=version, minimum=minimum)
 
 
+def connection_refused(error: Exception) -> bool:
+    """Keep TLS, proxy, DNS and timeout errors distinct from a stopped server."""
+    import requests
+
+    cause = error.__cause__ or error.__context__ or error
+    if isinstance(cause, ConnectionRefusedError):
+        return True
+    if not isinstance(cause, requests.ConnectionError) or isinstance(
+        cause,
+        (
+            requests.exceptions.SSLError,
+            requests.exceptions.ProxyError,
+            requests.Timeout,
+        ),
+    ):
+        return False
+    for nested in _causes(cause):
+        if nested is not cause and isinstance(nested, OSError):
+            return isinstance(nested, ConnectionRefusedError)
+    # Some adapters preserve only the error text. A generic connection error
+    # can also mean the server closed the connection after accepting it.
+    return "connection refused" in str(cause).lower()
+
+
 def _unreachable_reason(error: Exception) -> str:
     """Why nothing answered, in plain words a person can act on."""
     import socket

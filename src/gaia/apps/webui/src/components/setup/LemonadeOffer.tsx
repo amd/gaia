@@ -18,7 +18,13 @@ const OFFERED: ReadonlyArray<LemonadeFound['status']> = ['ok', 'needs_key', 'too
  * First run on a PC that already runs Lemonade: offer it, so GAIA does not
  * install a second server and a second copy of every model.
  */
-export function ExistingLemonadeOffer({ onChosen, onNothingToOffer, onFound, canInstallOwn = true }: { onChosen: (mode: 'external' | 'gaia') => void; onNothingToOffer?: () => void; onFound?: (found: LemonadeFound) => void; canInstallOwn?: boolean }) {
+export function ExistingLemonadeOffer({ onChosen, onNothingToOffer, onFound, canInstallOwn = true, runningVersion }: {
+    onChosen: (mode: 'external' | 'gaia') => void;
+    onNothingToOffer?: () => void;
+    onFound?: (found: LemonadeFound) => void;
+    canInstallOwn?: boolean;
+    runningVersion?: string | null;
+}) {
     const t = useT();
     const [offer, setOffer] = useState<{ target: LemonadeTarget; found: LemonadeFound } | null>(null);
     const [checkError, setCheckError] = useState<string | null>(null);
@@ -133,8 +139,13 @@ export function ExistingLemonadeOffer({ onChosen, onNothingToOffer, onFound, can
         // Nothing for the user to do: setup carries on with GAIA's own, and theirs is left alone.
         return (
             <p className="setup-hint" role="status">
-                {t('setup.offer.tooOld')}{' '}
-                <bdi dir="ltr" className="setup-choice-note">Lemonade {found.version ?? ''} · {found.url}</bdi>
+                {t('setup.offer.tooOld')}
+                {runningVersion && (
+                    <span className="setup-choice-note">{t('settings.setup.serverOwn')} <bdi dir="ltr">{runningVersion}</bdi></span>
+                )}
+                <span className="setup-choice-note">
+                    {t('settings.setup.serverYours')} <bdi dir="ltr">{found.version && `${found.version} · `}{found.url}</bdi>
+                </span>
             </p>
         );
     }

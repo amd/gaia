@@ -511,8 +511,6 @@ def prepare(root: Path, dest: Path) -> Workspace:
                 f"--attempts could not copy {src}: {e}. Close whatever holds it "
                 "or fix the link, or run from a folder without it."
             ) from e
-    if skipped:
-        log.warning("--attempts: linked folders not copied: %s", ", ".join(skipped))
     baseline = {rel: _fingerprint(p) for rel, p in _walk(dest).items()}
     return Workspace(top=dest, cwd=dest, baseline=baseline, real=root, skipped=skipped)
 
@@ -734,6 +732,10 @@ def run_attempts(
     try:
         for k in range(1, count + 1):
             spaces.append(prepare(root, base / f"work-{k}" / root.name))
+        if spaces[0].skipped:
+            names = ", ".join(spaces[0].skipped)
+            log.warning("--attempts: linked folders not copied: %s", names)
+            print(f"⚠️  gaia -p: linked folders not copied: {names}", file=sys.stderr)
         records = _run_all(prompt, spaces, flags, piped)
         written = 0
         for k, (ws, record) in enumerate(zip(spaces, records), start=1):
@@ -741,12 +743,14 @@ def run_attempts(
                 written += 1
                 collect(ws, record.get("result", ""), drafts / f"attempt-{written}")
                 continue
+            reason = record.get("error") or record.get("status")
             log.warning(
                 "--attempts: attempt %d failed: %s\n%s",
                 k,
-                record.get("error") or record.get("status"),
+                reason,
                 "\n".join(record.get("stderr_tail") or []),
             )
+            print(f"⚠️  gaia -p: attempt {k} failed: {reason}", file=sys.stderr)
         if not written:
             raise AttemptsError(
                 f"every attempt failed; the last said: {records[-1].get('error')}"
