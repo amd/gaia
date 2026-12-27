@@ -353,11 +353,11 @@ measurement also fails the job. The job summary shows the comparison, and
 `compare.json` keeps completed runs of interrupted comparisons in `partial_runs`
 for diagnosis only.
 
-Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
-in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
-`test_the_bundled_catalogue_stays_within_its_budget` does the same for the bundled skills'
-catalogue sent by the native agent.
-Raise the budget only with a reason in the PR.
+Prompt size is also gated on every pull request. `GaiaAgentTest.ANewChatSendsNoMoreThanTheLastRelease`
+in gaiacpp's unit tests fails when the first request of a new chat grows more than 1% past the last
+release's, in the app or with `-p`, on Gemma or Qwen4. The failure says which part grew: the
+instructions, the skill list or the tools. Shorten something else rather than raising the limits.
+`test_the_bundled_catalogue_stays_within_its_budget` caps the bundled skills' catalogue on its own.
 
 ### What Claude spent
 
