@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -1436,6 +1437,17 @@ def test_no_gaia_launcher_says_how_to_restore_it(monkeypatch):
     monkeypatch.setattr(da, "_gaia_launcher", lambda: None)
     with pytest.raises(RuntimeError, match="Reinstall GAIA"):
         da.agent_env()
+
+
+def test_the_packaged_app_puts_its_own_folder_on_path(monkeypatch, tmp_path):
+    """A copy of the packaged gaia can't start without the files beside it."""
+    program = tmp_path / "core" / ("gaia.exe" if os.name == "nt" else "gaia")
+    program.parent.mkdir()
+    program.write_bytes(b"")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(program))
+    path = da.agent_env()["PATH"].split(os.pathsep)
+    assert path[0] == str(program.parent)
 
 
 # ----------------------------------------------------------------------

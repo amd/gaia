@@ -1341,11 +1341,18 @@ class ChatDatabase:
                 "UPDATE sessions SET icon = ? WHERE id = ?", (icon, session_id)
             )
 
-    def set_provisional_title(self, session_id: str, title: str) -> bool:
+    def set_provisional_title(
+        self,
+        session_id: str,
+        title: str,
+        *,
+        opening_title: Callable[[str], Optional[str]] | None = None,
+    ) -> bool:
         """Name a chat that still has a placeholder title; True when renamed.
 
         ``title_is_custom`` stays off, so the auto-titler can still replace it.
         A title the user or an API caller chose is never touched.
+        ``opening_title`` derives a title from a question without any I/O.
         """
         with self._transaction():
             row = self._conn.execute(
@@ -1354,11 +1361,24 @@ class ChatDatabase:
             ).fetchone()
             if row is None or row[1] or not is_placeholder_title(row[0]):
                 return False
-            self._conn.execute(
-                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
-                (title, self._now(), session_id),
+            if opening_title and row[0] and row[0] != title:
+                # "Chat?" names a chat "Chat", also a default. Check the live
+                # opening after edits. A blank or private first question may
+                # have left a later one to name the chat.
+                questions = self._conn.execute(
+                    "SELECT content FROM messages WHERE session_id = ? AND role = 'user' "
+                    "ORDER BY created_at, id LIMIT 20",
+                    (session_id,),
+                )
+                if any(opening_title(message) == row[0] for (message,) in questions):
+                    return False
+            # A rename or pin from another connection may have won during the read.
+            cursor = self._conn.execute(
+                """UPDATE sessions SET title = ?, updated_at = ?
+                   WHERE id = ? AND title = ? AND title_is_custom = 0""",
+                (title, self._now(), session_id, row[0]),
             )
-        return True
+            return cursor.rowcount > 0
 
     def replace_auto_title(
         self, session_id: str, expected: str, title: str, icon: str | None = None
