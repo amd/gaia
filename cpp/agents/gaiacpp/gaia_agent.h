@@ -555,6 +555,8 @@ public:
     /// Whether any of calls may have changed a file: a write or edit, a shell command that
     /// writes, moves, deletes or installs, or a tool that isn't a lookup.
     static bool mayChangeFiles(const std::vector<CallSeen>& calls);
+    /// The tool records its own writes or explicitly reports missing copies.
+    static bool recordsOwnFileChanges(const std::string& tool);
     /// Possible writes by tools without dedicated undo hooks.
     std::set<std::string> untrackedFileTools() const;
 

@@ -2073,15 +2073,20 @@ constexpr SectionEntry kSections[] = {
          "and names the folder. GAIA's own drafts are not saved unless you undo anyway. The\n"
          "copies stay for as long as the undo history is kept.\n"
          "\n"
-         "GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\n"
-         "the current file with the bytes the agent wrote. Even an edit you made before\n"
-         "the answer appeared can trigger a conflict. For shell commands, GAIA checks\n"
-         "the state of the recorded files at the end of the turn.",
+         "GAIA compares each file with the bytes it wrote. This covers direct writes,\n"
+         "edits, downloads, images, audio, 3D models and transcripts. Undo also covers\n"
+         "a separate copy you asked GAIA to save, a listening script and transcript\n"
+         "timings. Even an edit you made before the answer appeared can trigger a\n"
+         "conflict.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
-     "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
+     "If GAIA couldn't record a finished media file or transcript, it leaves the\n"
+         "file in place and warns that Undo may be incomplete. For shell commands,\n"
+         "GAIA checks the state of the recorded files at the end of the turn.\n"
+         "\n"
+         "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
          "permission, separate from the one the agent got for making the change. If macOS\n"
          "is asking, Undo says so: answer the dialog, then undo again. If access was\n"
          "denied, allow GAIA in **System Settings > Privacy & Security > Files and\n"
