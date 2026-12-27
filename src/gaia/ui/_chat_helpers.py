@@ -1368,16 +1368,16 @@ async def _generate_session_title(
 
 
 async def _has_side_slot(base_url: str, model_id: str) -> Optional[bool]:
-    """Whether the model has a spare slot, or None if its health check failed."""
+    """Whether the model has a spare slot, or None if it can't be read or isn't loaded."""
     from gaia.llm.lemonade_client import SIDE_SLOT, LemonadeClient, LemonadeClientError
 
     try:
         client = LemonadeClient(base_url=base_url, verbose=False)
-        slots = await asyncio.to_thread(client.slot_count, model_id)
+        slots = await asyncio.to_thread(client.loaded_slot_count, model_id)
     except (LemonadeClientError, OSError) as exc:
         logger.info("Auto-title: could not read %s's slots (%s)", model_id, exc)
         return None
-    return slots > SIDE_SLOT
+    return None if slots is None else slots > SIDE_SLOT
 
 
 async def _one_slot(base_url: str, model_id: str) -> bool:
@@ -1600,7 +1600,7 @@ async def _maybe_update_session_title(
         with _AUTO_TITLE_LOCK:
             _AUTO_TITLE_RUNNING.discard(session_id)
     if new_title is None:
-        # A failed health check limits the wait this turn, but leaves later retries.
+        # A server that is down or still reloading limits the wait this turn, not later tries.
         once = (
             not _ui_cloud_provider(title_model)
             and await _has_side_slot(base_url, title_model) is False

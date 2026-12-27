@@ -7464,7 +7464,16 @@ class LemonadeClient:
         Raises:
             LemonadeClientError: If the health check fails
         """
-        return self._stated_slots(model_name) or 1
+        return self.loaded_slot_count(model_name) or 1
+
+    def loaded_slot_count(self, model_name: str) -> Optional[int]:
+        """:meth:`slot_count`, but None when *model_name* isn't loaded.
+
+        Raises:
+            LemonadeClientError: If the health check fails
+        """
+        entries = self._loaded_entries(model_name)
+        return (self._stated_slots(entries) or 1) if entries else None
 
     def has_one_slot(self, model_name: str) -> bool:
         """Whether the loaded *model_name* was started with ``--parallel 1``.
@@ -7474,15 +7483,19 @@ class LemonadeClient:
         Raises:
             LemonadeClientError: If the health check fails
         """
-        return self._stated_slots(model_name) == 1
+        return self._stated_slots(self._loaded_entries(model_name)) == 1
 
-    def _stated_slots(self, model_name: str) -> Optional[int]:
-        for entry in self.health_check().get("all_models_loaded", []):
-            if not (
-                _model_ids_match(entry.get("model_name"), model_name)
-                or _model_ids_match(entry.get("id"), model_name)
-            ):
-                continue
+    def _loaded_entries(self, model_name: str) -> List[Dict[str, Any]]:
+        return [
+            entry
+            for entry in self.health_check().get("all_models_loaded", [])
+            if _model_ids_match(entry.get("model_name"), model_name)
+            or _model_ids_match(entry.get("id"), model_name)
+        ]
+
+    @staticmethod
+    def _stated_slots(entries: List[Dict[str, Any]]) -> Optional[int]:
+        for entry in entries:
             launch = entry.get("launch_command") or []
             args = (entry.get("recipe_options") or {}).get("llamacpp_args") or ""
             for flags in ([str(f) for f in launch], args.split()):
