@@ -9914,7 +9914,7 @@ TEST(GaiaAgentTest, CutOffClosingAnswerNamesTheShortReplyLimit) {
     cut["choices"][0]["message"]["content"] = "The order is";
     mock.pushResponse(cut.dump());
     auto cfg = cfgFor(mock);
-    cfg.featureTier = "compact";
+    ASSERT_TRUE(cfg.compactFeatures());
     cfg.maxTokens = 4096;
     GaiaAgent agent(cfg, optionsFor(w));
     const auto result = agent.processQuery("Which order is in orders.csv?");
