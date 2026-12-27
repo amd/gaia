@@ -93,7 +93,7 @@ app.whenReady().then(async () => {
   const riskyPort = await listen((req, res) => {
     const did = "onclick=\"p.textContent += ' did:' + this.id\"";
     const links = Array.from({ length: 130 }, (_, i) => `<a href="/${i}">Item ${i}</a> `).join("");
-    if (req.url === "/many") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Promo">${links}<button>Place order</button>`);
+    if (req.url === "/many") return res.setHeader("Content-Type", "text/html").end(`<input aria-label="Promo">${links}<svg width="50" height="20"><a href="/chart"><text y="15">Chart</text></a></svg><button>Place order</button>`);
     return res.setHeader("Content-Type", "text/html").end(
       `<meta charset="utf-8"><title>Account</title><p id="p"></p><button id="safe" ${did}>Show more</button>
        <button id="aslink" role="link" ${did}>Submit</button><a id="hash" href="#!" ${did}>Send</a>

@@ -189,6 +189,7 @@ private:
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
         std::string shown;        // the visible text, when `label` says something else
         bool leads = false;       // an <a> with an address, not a script
+        std::string whole;        // all its words, when `label` or `shown` had to be cut
     };
     static bool isDestructive(const RefMeta& meta);
 
@@ -221,6 +222,7 @@ private:
     std::map<std::string, RefMeta> prevRefMeta_;  // ref -> metadata from previous snapshot
     std::string lastSnapshotUrl_;
     std::vector<std::string> unlistedLabels_;  // controls the latest snapshot had no room for
+    bool unlistedFull_ = false;                // there were too many of those to name
     std::string lastClickUrl_;
     std::string lastClickSlot_;
     int sameSlotClickStreak_ = 0;

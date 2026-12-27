@@ -163,9 +163,13 @@ constexpr const char* kSnapshotJs = R"JS(
     return 'clickable';
   };
   // What the eye reads on a control whose accessible name says something else.
-  const shownOf = (el, name) => {
-    const words = [el.tagName === 'INPUT' ? el.value : el.innerText, el.getAttribute('title')].map(clean);
-    return Array.from(new Set(words)).filter((w) => w && w !== name).join(', ');
+  // Its other visible words, for the card, and all of its words when the card has to cut them.
+  const wordsOf = (el, name) => {
+    const words = [el.tagName === 'INPUT' ? el.value : el.innerText, el.getAttribute('title'), el.getAttribute('aria-label')].map(squash);
+    return {
+      shown: Array.from(new Set(words.slice(0, 2).map(clean))).filter((w) => w && w !== name).join(', '),
+      whole: words.filter((w) => w.length > maxNameChars).join(' ').slice(0, 2000),
+    };
   };
   // False for a script behind an address that goes nowhere, such as "#!".
   const leads = (el) => {
@@ -205,9 +209,13 @@ constexpr const char* kSnapshotJs = R"JS(
   const seenLinkKey = new Map();
   let truncated = false;
   const unlisted = new Set();
+  let unlistedFull = false;
   const leaveOut = (el, name) => {
     truncated = true;
-    if (!leads(el) && unlisted.size < 1000) unlisted.add(name).add(shownOf(el, name));
+    if (leads(el)) return;
+    if (unlisted.size >= 1000) { unlistedFull = true; return; }
+    const { shown, whole } = wordsOf(el, name);
+    unlisted.add(name).add(shown).add(whole);
   };
   let n = 0;
   for (const el of collect(document, [])) {
@@ -221,7 +229,7 @@ constexpr const char* kSnapshotJs = R"JS(
       const rawLower = rawHref.toLowerCase();
       if (rawHref && !rawHref.startsWith('#') &&
           !rawLower.startsWith('javascript:') && !rawLower.startsWith('mailto:')) {
-        const resolved = (el.href || '').trim();
+        const resolved = (typeof el.href === 'string' ? el.href : el.href.baseVal).trim();  // a link in an <svg> has no plain href
         const resLower = resolved.toLowerCase();
         if (resolved && !resLower.startsWith('javascript:') && !resLower.startsWith('mailto:')) {
           href = resolved.slice(0, 180);
@@ -254,8 +262,9 @@ constexpr const char* kSnapshotJs = R"JS(
       const ref = 'g' + gen + 'e' + (++n);
       el.setAttribute(attr, ref);
       const rec = { ref, role, name, href };
-      const shown = shownOf(el, name);
+      const { shown, whole } = wordsOf(el, name);
       if (shown) rec.shown = shown;
+      if (whole && !leads(el)) rec.whole = whole;
       if (leads(el)) rec.leads = true;
       if (isDisabled(el)) rec.disabled = true;
       elements.push(rec);
@@ -268,8 +277,9 @@ constexpr const char* kSnapshotJs = R"JS(
     const rec = { ref, role, name };
     if (href) rec.href = href;
     if (!INPUT_ROLES.has(role)) {
-      const shown = shownOf(el, name);
+      const { shown, whole } = wordsOf(el, name);
       if (shown) rec.shown = shown;
+      if (whole && !leads(el)) rec.whole = whole;
     }
     if (leads(el)) rec.leads = true;
     if (isDisabled(el)) rec.disabled = true;
@@ -294,6 +304,7 @@ constexpr const char* kSnapshotJs = R"JS(
     elements,
     truncated,
     unlisted: Array.from(unlisted).filter(Boolean),
+    unlisted_full: unlistedFull,
     text: rawText.slice(0, maxTextChars),
     text_truncated: rawText.length > maxTextChars,
   };
@@ -802,7 +813,7 @@ bool hasArabicActionWord(const std::string& label) {
         "\xD8\xA7\xD8\xB7\xD9\x84\xD8\xA8\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // order now
         "\xD8\xA3\xD8\xB1\xD8\xB3\xD9\x84",  // send!
         "\xD9\x85\xD8\xB3\xD8\xAD",  // erase
-        "\xD9\x86\xD8\xB4\xD8\xB1",  // publish
+        "\xD9\x86\xD8\xB4\xD8\xB1\x20\xD8\xA7\xD9\x84\xD8\xA2\xD9\x86",  // publish now
         "\xD8\xA7\xD8\xAF\xD9\x81\xD8\xB9",  // pay
         "\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9",  // payment
         "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84",  // send
@@ -810,6 +821,8 @@ bool hasArabicActionWord(const std::string& label) {
         "\xD8\xA5\xD8\xB2\xD8\xA7\xD9\x84\xD8\xA9",  // remove
         "\xD8\xAA\xD8\xAD\xD9\x88\xD9\x8A\xD9\x84",  // transfer
     };
+    // On its own only: "publish" also starts the word for a news bulletin.
+    if (detail::trimAllSpace(label) == "\xD9\x86\xD8\xB4\xD8\xB1") return true;
     return std::any_of(std::begin(kWords), std::end(kWords),
                        [&](const char* word) { return label.find(word) != std::string::npos; });
 }
@@ -823,7 +836,9 @@ bool isIrreversibleBrowserLabel(const std::string& label) {
         "confirm order", "checkout", "check out", "transfer", "withdraw", "send money", "donate", "delete",
         "permanently", "deactivate", "close account", "terminate", "erase", "wipe", "cancel subscription",
         "unsubscribe", "create an account", "create your account", "create my account", "cancel my subscription",
-        "cancel your subscription", "cancel membership", "send email", "send message", "publish", "send invite", "create account", "remove account",
+        "cancel your subscription", "cancel membership", "place your order", "place my order", "submit order", "submit your order",
+        "complete order", "complete your order", "complete booking", "complete your booking", "place bid", "buy it now",
+        "empty trash", "send email", "send message", "publish", "send invite", "create account", "remove account",
         "revoke", "leave organization", "leave organisation", "leave team", "leave workspace", "reset", "discard",
         // German
         "loschen", "jetzt kaufen", "jetzt bestellen", "kostenpflichtig bestellen", "zahlungspflichtig bestellen",
@@ -1250,8 +1265,10 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     };
 
     std::vector<std::string> unlisted;
+    bool unlistedFull = false;
     for (const auto& frame : res["frames"]) {
         if (!frame.value("ok", false) || !frame.contains("value") || !frame["value"].is_object()) continue;
+        unlistedFull = unlistedFull || frame["value"].value("unlisted_full", false);
         for (const auto& label : frame["value"].value("unlisted", json::array())) unlisted.push_back(label.get<std::string>());
     }
 
@@ -1270,6 +1287,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     "",
                     el.value("shown", ""),
                     el.value("leads", false),
+                    el.value("whole", ""),
                 };
             }
             filteredElements.push_back(el);
@@ -1299,6 +1317,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     frameOrigin,
                     el.value("shown", ""),
                     el.value("leads", false),
+                    el.value("whole", ""),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1313,6 +1332,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         prevRefMeta_ = std::move(refMeta_);
         refMeta_ = std::move(nextMeta);
         unlistedLabels_ = std::move(unlisted);
+        unlistedFull_ = unlistedFull;
         if (!url.empty() && url != lastSnapshotUrl_) {
             lastSnapshotUrl_ = url;
             pagesSeen_.clear();
@@ -1682,7 +1702,8 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
                     retryOrigins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
                 }
             }
-            if (!matchedRef.empty()) {
+            // The page read again may show a button that Enter was never approved for.
+            if (!matchedRef.empty() && !(pressEnter && !enterRisk(matchedRef).empty())) {
                 try {
                     return performFill(matchedRef, matchedFrameId, retryOrigins);
                 } catch (const BridgeHttpError& retryErr) {
@@ -2126,7 +2147,7 @@ bool BrowserPaneSession::isDestructive(const RefMeta& meta) {
     // A link that only leads somewhere may have "buy" or "order" in its headline. Anything else a page calls a link acts.
     const auto risky = meta.role == "link" && meta.leads ? isIrreversibleBrowserLabel
                                                                                  : isDestructiveBrowserLabel;
-    return risky(meta.label) || risky(meta.shown);
+    return risky(meta.label) || risky(meta.shown) || risky(meta.whole);
 }
 
 bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
@@ -2142,10 +2163,11 @@ std::string BrowserPaneSession::enterRisk(const std::string& ref) const {
     if (!lookupRefMetaLocked(ref)) return "GAIA hasn't read this field's page, so it can't tell what Enter may press";
     std::vector<std::string> labels = unlistedLabels_;
     for (const auto& [_, meta] : refMeta_) {
-        if (!meta.leads) labels.insert(labels.end(), {meta.label, meta.shown});
+        if (!meta.leads) labels.insert(labels.end(), {meta.label, meta.shown, meta.whole});
     }
     const auto risky = std::find_if(labels.begin(), labels.end(), isIrreversibleBrowserLabel);
-    return risky == labels.end() ? "" : "The page has " + quotedForCard(*risky) + ", which Enter may press";
+    if (risky == labels.end()) return unlistedFull_ ? "The page has more buttons than GAIA can check, and Enter may press one" : "";
+    return "The page has " + quotedForCard(*risky) + ", which Enter may press";
 }
 
 std::string BrowserPaneSession::actSummary(const std::string& tool, const json& args) {

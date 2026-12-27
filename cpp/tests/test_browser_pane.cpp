@@ -323,7 +323,7 @@ TEST(BrowserPaneRiskyActionTest, LabelsThatCannotBeUndoneAreKnownInEveryLanguage
                               "Pay $49.99", "Konto l\xC3\xB6schen", "Jetzt kaufen", "Cancelar suscripci\xC3\xB3n",
                               "Eliminar cuenta", "Excluir conta", "Finalizar compra", "\xD8\xAD\xD8\xB0\xD9\x81 \xD8\xA7\xD9\x84\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",
                               "D\xD0\xB5lete account", "Del\xC2\xAD" "ete account",
-                              "Jetzt zahlen",
+                              "Place your order", "Buy it now", "Empty trash", "Jetzt zahlen",
                               "Vertrag k\xC3\xBC" "ndigen",
                               "Konto schlie\xC3\x9F" "en",
                               "Kauf abschlie\xC3\x9F" "en",
@@ -341,7 +341,7 @@ TEST(BrowserPaneRiskyActionTest, LabelsThatCannotBeUndoneAreKnownInEveryLanguage
         EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
     }
     for (const char* label : {"", "Order history", "Posts", "Checking on the guys I told to buy bitcoin at $125k", "Search",
-                              "Order by price", "In den Warenkorb", "Reply", "Contact us"}) {
+                              "Order by price", "In den Warenkorb", "Reply", "Contact us", "\xD9\x86\xD8\xB4\xD8\xB1\xD8\xA9\x20\xD8\xA7\xD9\x84\xD8\xA3\xD8\xAE\xD8\xA8\xD8\xA7\xD8\xB1"}) {
         EXPECT_FALSE(gaia::isIrreversibleBrowserLabel(label)) << label;
     }
     for (const char* label : {"Bestellen", "Enviar", "Submit"}) EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
@@ -2708,7 +2708,8 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
         } else if (snapPhase == 3) {
             // Destructive safety: only a destructive button exists now, never auto-match a benign ref.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Delete account"}});
-        } else if (snapPhase == 4) {
+        } else if (snapPhase == 4 || snapPhase == 6) {
+            if (snapPhase == 6) elements.push_back({{"ref", "g" + std::to_string(gen) + "e8"}, {"role", "button"}, {"name", "Place order"}});
             // Textbox moved to e7 in the new generation.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e7"}, {"role", "textbox"}, {"name", "Reply"}});
         } else {
@@ -2852,12 +2853,21 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
     EXPECT_EQ(batchRes["steps"][0].value("status", ""), "page_changed");
     EXPECT_EQ(actSelectors.size(), 1u);
 
+    // 6b. A page read again with an order button on it doesn't get the Enter approved for the page before.
+    snapPhase = 0;
+    session->snapshot();
+    snapPhase = 6;
+    actFailCount = 1;
+    actSelectors.clear();
+    EXPECT_FALSE(session->type("g15e4", "Draft", /*pressEnter=*/true).value("acted", true));
+    EXPECT_EQ(actSelectors.size(), 1u);
+
     // 7. Non-element_not_found errors (e.g. not_actionable) still fail loudly.
     snapPhase = 0;
     session->snapshot();
     actErrorCode = "not_actionable";
     actFailCount = 1;
-    EXPECT_THROW(session->click("g15e1"), std::runtime_error);
+    EXPECT_THROW(session->click("g17e1"), std::runtime_error);
 
     std::error_code ec;
     fs::remove(discFile, ec);
@@ -3984,6 +3994,21 @@ TEST(BrowserPaneRiskyActionTest, AnAllowedSiteStillAsksForEveryRiskyClick) {
     EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order history"}, {"leads", true}}));
     EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order details"}, {"leads", true}}));
     EXPECT_FALSE(asks({{"role", "button"}, {"name", "Show more"}}));
+}
+
+TEST(BrowserPaneRiskyActionTest, WordsPastTheCutCountToo) {
+    const auto enterAsks = [](const gaia::json& control) {
+        RefusalRig rig;
+        rig.control = control;
+        rig.alwaysAllow = true;
+        rig.run("browser_snapshot", gaia::json::object());
+        rig.run("browser_click", {{"ref", "g1e3"}});  // the site is allowed from here on
+        const int before = rig.cards;
+        rig.run("browser_type", {{"ref", "g1e3"}, {"text", "x"}, {"press_enter", true}});
+        return rig.cards > before;
+    };
+    EXPECT_FALSE(enterAsks({{"role", "button"}, {"name", "Search"}}));
+    EXPECT_TRUE(enterAsks({{"role", "button"}, {"name", "By continuing"}, {"whole", "By continuing you agree. Place order"}}));
 }
 
 TEST(BrowserPaneRiskyActionTest, WhatGaiaHasNotReadAlwaysAsks) {
