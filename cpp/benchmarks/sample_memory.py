@@ -41,7 +41,7 @@ def measure(command, output):
     with tempfile.TemporaryDirectory() as tmp:
         for sample in range(SAMPLES):
             path = Path(tmp) / f"sample-{sample}.json"
-            subprocess.run([*command, "--output", str(path)], check=True)
+            subprocess.run([*command, "--output", str(path)], check=True, timeout=60)
             try:
                 result = json.loads(path.read_text(encoding="utf-8"))
                 samples.append(growth(result)["value"])

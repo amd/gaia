@@ -63,8 +63,8 @@ def test_requires_one_measurement_in_kb():
 def test_missing_sample_stops_the_batch_at_once(tmp_path, monkeypatch):
     commands = []
 
-    def missing(command, *, check):
-        assert check
+    def missing(command, *, check, timeout):
+        assert check and timeout == 60
         commands.append(command)
         Path(command[-1]).write_text('{"results": []}', encoding="utf-8")
 
@@ -73,6 +73,21 @@ def test_missing_sample_stops_the_batch_at_once(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Invalid memory sample 1"):
         sample_memory.measure(["benchmark"], output)
     assert len(commands) == 1
+    assert not output.exists()
+
+
+def test_timeout_stops_sampling_without_publishing(tmp_path, monkeypatch):
+    calls = []
+
+    def stalled(command, *, check, timeout):
+        calls.append(timeout)
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(sample_memory.subprocess, "run", stalled)
+    output = tmp_path / "out.json"
+    with pytest.raises(subprocess.TimeoutExpired):
+        sample_memory.measure(["benchmark"], output)
+    assert calls == [60]
     assert not output.exists()
 
 
