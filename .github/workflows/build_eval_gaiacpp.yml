@@ -37,6 +37,7 @@ on:
       - 'src/gaia/eval/bench/**'
       - 'src/gaia/filesystem/index.py'
       - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/harness_modes.py'
       - 'src/gaia/utils/document_formats.py'
       - 'src/gaia/rag/docx_utils.py'
       - 'src/gaia/media_service.py'
