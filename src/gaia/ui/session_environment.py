@@ -282,8 +282,9 @@ def _computed_scope(db: ChatDatabase, session: Dict[str, Any]) -> List[str]:
     """The scope a new agent for this chat would get, before the user's changes."""
     from ._chat_helpers import _compute_allowed_paths, _resolve_rag_paths
 
-    rag, library = _resolve_rag_paths(db, session.get("document_ids", []))
-    return _compute_allowed_paths(rag + library)
+    held = []
+    rag, library = _resolve_rag_paths(db, session.get("document_ids", []), held=held)
+    return _compute_allowed_paths(rag + library, held=bool(held))
 
 
 # Paths approved at a relayed agent's prompt; its sidecar holds the grant itself.
@@ -675,5 +676,5 @@ def _tell_running_relay(session_id: str, internet_off: bool) -> None:
             ) from exc
         raise RelayedSwitchError(
             f"Internet is on from the next message, but the running agent "
-            f"couldn't be told ({exc}), so this turn stays offline."
+            f"couldn't be told ({exc}), so Internet stays off for this turn."
         ) from exc

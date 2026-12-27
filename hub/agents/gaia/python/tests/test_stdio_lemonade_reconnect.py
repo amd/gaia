@@ -269,7 +269,7 @@ class TestTheRegression:
             def json(self):
                 return self._body
 
-        def post(url, json=None, headers=None, timeout=None):
+        def post(url, json=None, headers=None, timeout=None, proxies=None):
             assert url == f"{daemon.base_url}/daemon/v1/lemonade/ensure"
             assert headers == {"Authorization": "Bearer daemon-token"}
             ensure_calls.append(url)
@@ -283,7 +283,7 @@ class TestTheRegression:
             record(2, 60411, "new-key")
             return _Http(200, {"base_url": NEW_URL, "port": 60411, "started": True})
 
-        def get(url, headers=None, timeout=None):
+        def get(url, headers=None, timeout=None, proxies=None):
             port = int(url.split("://", 1)[1].split("/", 1)[0].rsplit(":", 1)[1])
             if port not in listening:
                 raise requests.exceptions.ConnectionError(f"refused on {port}")

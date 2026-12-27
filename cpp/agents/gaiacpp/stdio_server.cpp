@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <gaia/approval_text.h>
 #include <gaia/console.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
@@ -188,6 +189,14 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 
 bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
     if (args.contains("from_document")) return false;
+    // A shipped skill's call that only adds files here; GAIA's own check of the call sets the list.
+    if (tool == "run_skill_tool") {
+        const json files = cardCall(tool, args).args.value("_new_files", json::array());
+        return files.is_array() && !files.empty() &&
+               std::all_of(files.begin(), files.end(), [&](const json& file) {
+                   return file.is_string() && editIsInside(file.get<std::string>(), roots);
+               });
+    }
     if (tool == kWriteFilesPrompt) {
         if (!args.is_object() || !args.contains("files") || !args["files"].is_array()) return false;
         const json& files = args["files"];
@@ -487,6 +496,7 @@ json StdioServer::askQuestion(const json& args, const json& card, std::chrono::m
     lock.unlock();
     agent_.releaseNpu();
     write(card);
+    const auto asked = std::chrono::steady_clock::now();
     lock.lock();
     const auto deadline = std::chrono::steady_clock::now() + wait;
     // Host cancellation and EOF notify directly. Also observe the agent's own time budget.
@@ -495,6 +505,7 @@ json StdioServer::askQuestion(const json& args, const json& card, std::chrono::m
         if (now >= deadline) break;
         questionCv_.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(100)));
     }
+    agent_.recordQuestionWait(asked);
     questionId_.clear();
     auto answer = std::move(reply_);
     reply_.reset();
@@ -985,6 +996,16 @@ void StdioServer::clearConversation() {
     listing([](SessionIndex& index) { index.cleared(); });
 }
 
+bool StdioServer::applyTurnEffort(AgentConfig& cfg) const {
+    if (!options_.launchEffort.empty()) return false;
+    const std::string before = cfg.reasoningEffort;
+    const bool optional = cfg.reasoningEffortOptional;
+    applySavedEffort(cfg, [&] {
+        return isHostedModel(cfg.modelId, cfg.baseUrl) || !agent_.resolveCloudProvider(cfg).empty();
+    });
+    return cfg.reasoningEffort != before || cfg.reasoningEffortOptional != optional;
+}
+
 // The Python OpenAI transport owns a fresh child per request. Never interpret
 // caller messages as terminal commands or replay the client's earlier tool calls.
 json StdioServer::runApiRequest(const std::string& line) {
@@ -1032,6 +1053,7 @@ json StdioServer::runApiRequest(const std::string& line) {
     }
     cfg.streaming = controlFlag(request, "streaming");
     cfg.showPrompts = controlFlag(request, "show_prompts");
+    applyTurnEffort(cfg);
     agent_.setConfig(cfg);
     agent_.setHistory(std::move(history));
     agent_.setCallerSystemPrompt(controlString(request, "system"));
@@ -1068,16 +1090,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
                 declinedPaths_.clear();
-                // One turn's level never carries into the next: with none at launch, the level
-                // saved for this model in Settings, or GAIA's one for hosted models.
-                if (options_.launchEffort.empty()) {
-                    AgentConfig cfg = agent_.config();
-                    const std::string before = cfg.reasoningEffort;
-                    applySavedEffort(cfg, [&] {
-                        return isHostedModel(cfg.modelId, cfg.baseUrl) || !agent_.resolveCloudProvider(cfg).empty();
-                    });
-                    if (cfg.reasoningEffort != before) agent_.setConfig(cfg);
-                }
+                if (AgentConfig cfg = agent_.config(); applyTurnEffort(cfg)) agent_.setConfig(cfg);
                 // The apps' Summarize long chats switch takes effect on the next message.
                 if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
                     cfg.historyCompaction = !cfg.historyCompaction;

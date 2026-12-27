@@ -1190,6 +1190,18 @@ TEST(SkillLockTest, LoadsASkillPythonInstalledAndRefusesItAfterOneByteChanges) {
     EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "lock-demo"}})["status"], "error");
     EXPECT_THROW(lib.activateSkill("lock-demo"), SkillError) << "a /name command goes through the same check";
     EXPECT_THROW(lib.loadSkill("lock-demo"), SkillError) << "and so does a configured skill set";
+
+    lib.setAppGuidance(true);
+    const auto blocked = reg.executeTool("load_skill", json{{"name", "lock-demo"}});
+    ASSERT_EQ(blocked["status"], "error") << blocked.dump();
+    const auto app = blocked.value("error", "");
+    EXPECT_NE(app.find("changed after installation"), std::string::npos) << app;
+    EXPECT_NE(app.find("trusted source"), std::string::npos) << app;
+    EXPECT_EQ(app.find("gaiacpp skills"), std::string::npos) << app;
+    EXPECT_EQ(app.find("gaia skill"), std::string::npos) << app;
+    EXPECT_THROW(lib.activateSkill("lock-demo"), SkillError);
+    lib.setAppGuidance(false);
+    EXPECT_EQ(loadError(lib, "lock-demo"), why);
 }
 
 TEST(SkillLockTest, RefusesAnAddedFileAndAChangedVersion) {
@@ -1279,6 +1291,11 @@ TEST(SkillLockTest, AnUnreadableLockRefusesInstalledSkillsOnly) {
     const std::string why = loadError(lib, "plain");
     EXPECT_NE(why.find("skill-lock.json is not readable JSON"), std::string::npos) << why;
     EXPECT_NE(why.find("GAIA will not silently discard the provenance"), std::string::npos) << why;
+    lib.setAppGuidance(true);
+    const auto app = loadError(lib, "plain");
+    EXPECT_NE(app.find("installation record"), std::string::npos) << app;
+    EXPECT_EQ(app.find("gaia skill"), std::string::npos) << app;
+    lib.setAppGuidance(false);
     EXPECT_EQ(loadError(lib, "shipped"), "");
 
     writeBytes(root / "skill-lock.json", R"({"schema_version": 2, "skills": {}})");

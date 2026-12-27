@@ -30,6 +30,9 @@ namespace gaia {
 ///   BashTools::registerAll(agent.toolRegistry());
 class BashTools {
 public:
+    /// Keep diagnostics (including the last pytest item) when a wider check cannot be repeated.
+    static void noteUnfinishedSuite(json& result);
+
     /// Register all bash tools with the given registry.
     static void registerAll(ToolRegistry& registry);
 
@@ -106,9 +109,6 @@ private:
     /// Check if a command is available on PATH.
     /// Uses "which" on POSIX; on Windows a PATH scan that never looks in the working folder.
     static bool isToolAvailable(const std::string& toolName);
-
-    /// Default command timeout in milliseconds: room for a short loop over a few builds or commits.
-    static inline constexpr int DEFAULT_TIMEOUT_MS = 120000;
 };
 
 } // namespace gaia

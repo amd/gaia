@@ -661,11 +661,18 @@ TEST(ProtectedShellTest, APersonIsStillAskedAndFullAccessStillRuns) {
 
 // ---- 4. "Always" never covers another call ---------------------------------------------
 
-TEST(StandingGrantTest, McpAndOneOffToolsOfferNoAlways) {
+TEST(StandingGrantTest, McpToolsOfferAlwaysByConnectorScopeAndOneOffToolsDoNot) {
     ToolInfo mcp;
     mcp.name = "mcp_tracker_create_issue";
     mcp.mcpServer = "tracker";
-    EXPECT_FALSE(offersAlways(mcp, json::object()));
+    mcp.mcpToolName = "create_issue";
+    EXPECT_TRUE(offersAlways(mcp, json::object()));
+    EXPECT_EQ(standingGrantKey(mcp, json::object()), "mcp:tracker:create_issue");
+    // A server tool with no own name has nothing the grant could name, so it asks every time.
+    ToolInfo unnamed;
+    unnamed.name = "mcp_tracker_anything";
+    unnamed.mcpServer = "tracker";
+    EXPECT_FALSE(offersAlways(unnamed, json::object()));
     ToolInfo image;
     image.name = "generate_image";
     image.allowAlways = false;
@@ -675,11 +682,12 @@ TEST(StandingGrantTest, McpAndOneOffToolsOfferNoAlways) {
     EXPECT_TRUE(offersAlways(plain, json::object()));
 }
 
-TEST(StandingGrantTest, AnAlwaysOnAnMcpToolStillAsksNextTime) {
+TEST(StandingGrantTest, AnAlwaysOnAnMcpToolCoversThatToolForTheChat) {
     ToolRegistry reg;
     const fs::path dir = freshDir("grants");
     auto store = std::make_shared<AllowedToolsStore>(dir.u8string());
-    store->addAlwaysAllowed("mcp_tracker_create_issue");  // a grant an older build saved
+    // An older build's bare-name grant names no connector, so it covers nothing.
+    store->addAlwaysAllowed("mcp_tracker_create_issue");
     reg.setAllowedToolsStore(store);
     int asked = 0;
     reg.setConfirmCallback([&](const std::string&, const json&) {
@@ -689,12 +697,17 @@ TEST(StandingGrantTest, AnAlwaysOnAnMcpToolStillAsksNextTime) {
     ToolInfo mcp;
     mcp.name = "mcp_tracker_create_issue";
     mcp.mcpServer = "tracker";
+    mcp.mcpToolName = "create_issue";
     mcp.policy = ToolPolicy::CONFIRM;
     mcp.callback = [](const json&) -> json { return {{"status", "success"}}; };
     reg.registerTool(std::move(mcp));
     reg.executeTool("mcp_tracker_create_issue", {{"title", "a"}});
     reg.executeTool("mcp_tracker_create_issue", {{"title", "rm -rf"}});
-    EXPECT_EQ(asked, 2);
+    EXPECT_EQ(asked, 1) << "this chat's grant covers the tool";
+    EXPECT_FALSE(store->isAlwaysAllowed("mcp:tracker:create_issue"));
+    EXPECT_TRUE(store->isChatGrant("mcp:tracker:create_issue"));
+    AllowedToolsStore reloaded(dir.u8string());
+    EXPECT_FALSE(reloaded.isChatGrant("mcp:tracker:create_issue")) << "a connector grant never reaches disk";
     fs::remove_all(dir);
 }
 

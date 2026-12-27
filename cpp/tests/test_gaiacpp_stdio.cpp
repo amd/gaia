@@ -410,6 +410,11 @@ struct Start {
 
 class GaiacppStdio : public ::testing::Test {
 protected:
+    struct TestAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using Agent::turnToolCalls;
+    };
+
     fs::path work_;
     testsupport::EnvGuard configGuard_{"GAIA_CONFIG_FILE"};
     bench::MockLlmServer mock_;
@@ -419,7 +424,7 @@ protected:
     std::istream in_{&inBuf_};
     std::ostream out_{&outBuf_};
     std::ostream log_{&logBuf_};
-    std::unique_ptr<GaiaAgent> agent_;
+    std::unique_ptr<TestAgent> agent_;
     std::unique_ptr<StdioServer> server_;
     std::thread thread_;
     std::promise<void> returned_;
@@ -444,6 +449,7 @@ protected:
         c.maxSteps = 6;
         c.llmRetries = 0;
         c.nativeToolCalls = s.nativeTools;
+        c.reasoningEffort = s.launchEffort;
         if (s.asLaunched) applyStdioModel(c, s.model, s.nativeTools);
         GaiaAgent::Options o;
         o.skills = false;
@@ -455,7 +461,7 @@ protected:
         o.memoryPath = (work_ / "memory.db").string();
         o.automationsPath = (work_ / "automations" / "automations.json").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
-        agent_ = std::make_unique<GaiaAgent>(c, o);
+        agent_ = std::make_unique<TestAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
         StdioOptions so;
         so.fullAccess = s.fullAccess;
@@ -696,6 +702,59 @@ TEST_F(GaiacppStdio, ApiRequestKeepsMessagesAndSamplingAndCannotDispatchTerminal
     EXPECT_EQ(waitTerminal(2).value("type", ""), "error");
     EXPECT_EQ(mock_.requestCount(), 1);
 }
+
+namespace {
+struct ApiEffort {
+    const char* model;
+    const char* cloud;
+    const char* launch;
+    const char* expected;
+    bool streaming;
+};
+class GaiacppApiEffort : public GaiacppStdio, public ::testing::WithParamInterface<ApiEffort> {};
+}  // namespace
+
+TEST_P(GaiacppApiEffort, SendsTheSavedLevelUnlessOverriddenAtLaunch) {
+    const auto& test = GetParam();
+    const fs::path path = work_ / "gaia-config.json";
+    std::ofstream(path) << json{{"cloud_reasoning_effort", test.cloud},
+                                {"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "high"}}}}.dump();
+    configGuard_.set(path.string());
+    testsupport::EnvGuard gateway("GAIA_GATEWAY_FILE");
+    gateway.set((work_ / "gateway.json").string());
+    if (test.streaming) {
+        mock_.enableSseStreaming(true);
+        mock_.pushSseStream(sse({"Hi."}));
+    } else {
+        mock_.pushResponse(answer("Hi."));
+    }
+    Start s;
+    s.apiRequest = true;
+    s.model = test.model;
+    s.launchEffort = test.launch;
+    start(s);
+    askRaw(json{{"gaia_query", "hello"}, {"history", json::array()},
+                {"streaming", test.streaming}, {"show_prompts", false}}.dump());
+    const json reply = waitTerminal(1);
+    ASSERT_EQ(reply.value("answer", ""), "Hi.") << reply.dump();
+    ASSERT_EQ(mock_.requestCount(), 1);
+    const auto body = json::parse(mock_.receivedBodies().front());
+    EXPECT_EQ(body.at("model"), test.model);
+    EXPECT_EQ(body.value("stream", false), test.streaming);
+    if (*test.expected) {
+        EXPECT_EQ(body.at("reasoning_effort"), test.expected);
+    } else {
+        EXPECT_FALSE(body.contains("reasoning_effort"));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Thinking, GaiacppApiEffort, ::testing::Values(
+    ApiEffort{"fireworks.fast", "low", "", "low", false},
+    ApiEffort{"fireworks.fast", "low", "", "low", true},
+    ApiEffort{"fireworks.fast", "off", "", "", false},
+    ApiEffort{"fireworks.fast", "low", "high", "high", true},
+    ApiEffort{"mock-model", "low", "", "", false},
+    ApiEffort{"Qwen4-35B-A3B-GGUF", "low", "", "high", true}));
 
 TEST_F(GaiacppStdio, ApiRequestRejectsInvalidSamplingBeforeCallingTheModel) {
     Start s;
@@ -1254,7 +1313,13 @@ TEST_F(GaiacppStdio, QuestionTimeoutCannotChooseDefault) {
     ask("choose");
     ASSERT_TRUE(waitFor("needs_input").is_object());
     EXPECT_NE(waitFor("tool_result").dump().find("__NO_RESPONSE__"), std::string::npos);
-    EXPECT_TRUE(waitTerminal(1).is_object());
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    stop();
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls.front().name, "request_user_input");
+    EXPECT_GE(calls.front().approvalWaitSeconds, 0.09);
+    EXPECT_LE(calls.front().approvalWaitSeconds, calls.front().wallSeconds);
 }
 
 TEST_F(GaiacppStdio, AModelOnlyTheServerCallsToolCallingStreamsItsAnswer) {
@@ -2318,6 +2383,26 @@ TEST(GaiacppStdioEdits, AnEditInTheHomeFolderIsJudgedThere) {
     const auto sibling = home.path() / "other";
     fs::create_directories(sibling);
     EXPECT_FALSE(acceptsEdit("file_write", args, {fs::canonical(sibling).u8string()}));
+}
+
+TEST(GaiacppStdioEdits, ASkillCallCountsOnlyByTheFilesGaiaFoundItWouldAdd) {
+    testsupport::ScopedHome home;
+    fs::create_directories(home.path() / "project");
+    const fs::path project = fs::canonical(home.path() / "project");
+    const std::string inside = (project / "deck.pptx").u8string();
+    const std::string outside = (project.parent_path() / "deck.pptx").u8string();
+    const auto accepts = [&](const json& shown, const json& arguments = json::object()) {
+        return acceptsEdit("run_skill_tool",
+                           {{"skill", "slide-decks"}, {"tool", "build_deck"}, {"arguments", arguments}, {"_shown", shown}},
+                           {project.u8string()});
+    };
+    EXPECT_TRUE(accepts({{"_new_files", {inside}}}));
+    EXPECT_FALSE(accepts({{"_new_files", {inside, outside}}}));
+    EXPECT_FALSE(accepts({{"_new_files", json::array()}}));
+    EXPECT_FALSE(accepts({{"output_path", inside}}));
+    EXPECT_FALSE(accepts(json::object(), {{"_new_files", {inside}}})) << "the model's own list never counts";
+    EXPECT_FALSE(accepts({{"_new_files", inside}}));
+    EXPECT_FALSE(acceptsEdit("bash_execute", {{"_shown", {{"_new_files", {inside}}}}}, {project.u8string()}));
 }
 
 TEST(GaiacppStdioEdits, CanonicalizeTheFolderOnceWhenAcceptingEdits) {
@@ -5631,6 +5716,23 @@ TEST_F(GaiacppStdioBinary, EventsReachTheRealBinaryWhileIdleAndDuringATurn) {
     expectCanonical(all);
     EXPECT_EQ(countTerminals(all), 2u);
     EXPECT_EQ(countInbox(all, "waiting"), 1u);
+}
+
+TEST_F(GaiacppStdioBinary, AContentSearchTellsTheModelALineInOtherUpperAndLowerCase) {
+    std::ofstream(dir_ / "work" / "travel.txt") << "Passport number: 0000\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_search", {{"pattern", "*"}, {"path", (dir_ / "work").string()}, {"content_pattern", "passport"}}));
+    mock.pushResponse(answer("done"));
+    auto child = spawn(mock.baseUrl());
+    child->send(json{{"gaia_query", "which file mentions my passport?"}}.dump());
+    ASSERT_TRUE(child->out.waitUntil([](const std::vector<std::string>& lines) {
+        const auto events = parseEvents(lines);
+        return std::any_of(events.begin(), events.end(), [](const json& e) { return e.is_object() && isTerminal(e); });
+    })) << seen(*child);
+    ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+    const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
+    EXPECT_NE(told.find("Passport number: 0000"), std::string::npos) << told;
+    EXPECT_NE(told.find("other_case"), std::string::npos) << told;
 }
 
 // 2,000 mutated post_event lines: stdout stays JSON Lines, nothing hangs or

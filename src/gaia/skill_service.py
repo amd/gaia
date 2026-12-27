@@ -3,7 +3,6 @@
 """Skill package operations for one native chat. Activation stays in gaiacpp."""
 
 import base64
-import json
 import os
 import shutil
 import sys
@@ -14,8 +13,10 @@ from types import SimpleNamespace
 from gaia.agents.base.call_risk import (
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    NEW_FILES_ARG,
     RISK_NOTE_ARG,
 )
+from gaia.agents.base.surfaces import in_app
 from gaia.agents.base.tool_grants import SITE_ARG, grant_scope
 from gaia.agents.base.tool_outcome import (
     FAILED_STATUSES,
@@ -28,9 +29,10 @@ from gaia.agents.tools.email_tools import EmailToolsMixin
 from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
-from gaia.native_service import run_service, serve_requests
+from gaia.native_service import json_value, run_service, serve_requests
 from gaia.security import PathValidator
 from gaia.skills.manager import SkillManager
+from gaia.skills.saves import saves_unasked
 
 _OPERATIONS = {
     "search_skill_hub": {"query"},
@@ -165,6 +167,7 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
             allowed_paths=params["roots"], interactive_check=lambda: False
         )
         self._email_uncertain_by_call = set(params.get("uncertain", ()))
+        self._skill_files_made = dict(params.get("made", {}))
         self._tool_overrides = {}
         self.tools = {}
 
@@ -178,11 +181,10 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
             "slide-decks/verify_deck": "render_dir",
             "log-triage/triage_logs": "output_path",
         }.get(name)
-        if output and args and args.get(output):
-            return True
-        return bool(
-            entry.get("requires_confirmation")
-        ) or self.browser_call_needs_confirmation(name, args)
+        saves = bool(output and args and args.get(output))
+        if saves or entry.get("requires_confirmation"):
+            return not saves_unasked(self, entry, args)
+        return self.browser_call_needs_confirmation(name, args)
 
 
 class _SkillImports:
@@ -310,7 +312,11 @@ class _SkillCall:
         refused, shown, asks = self._check()
         if refused is not None:
             return {"refused": refused}
-        return {"asks": asks, "shown": shown}
+        reply = {"asks": asks, "shown": shown}
+        # Whether "always" may answer this tool's later calls in this chat.
+        if getattr(self._entry.get("preflight"), "chat_grant", False):
+            reply["chat_grant"] = True
+        return reply
 
     def _check(self):
         """The skill's own check: ``(refusal, what the card shows, whether to ask)``."""
@@ -331,7 +337,7 @@ class _SkillCall:
             if refusal is not None:
                 return self._reply(refusal, failed=True), None, None
         shown = dict(host.confirmation_args_for_call(qualified, self._kwargs))
-        asks = host._tool_requires_confirmation(qualified, self._kwargs)
+        shown.pop(NEW_FILES_ARG, None)  # GAIA's own finding, never the model's
         prompt_args_of = getattr(check, "prompt_args_of", None)
         if callable(prompt_args_of):
             # Asked as if tools were pre-approved: does this still need a person?
@@ -340,9 +346,13 @@ class _SkillCall:
                 shown.update(prompt_args_of(self._kwargs))
             finally:
                 host.console.preapproved = False
+        # After the card's own check, which finds the files a call would save.
+        asks = host._tool_requires_confirmation(qualified, self._kwargs)
         one_time = any(
             shown.get(key) for key in (RISK_NOTE_ARG, NEEDS_PERSON_ARG, EXACT_TEXT_ARG)
         )
+        if one_time:
+            shown.pop(NEW_FILES_ARG, None)  # nothing but this card may answer
         asks = asks and not host.console.call_is_granted(qualified, shown)
         return None, shown, asks or one_time
 
@@ -358,8 +368,8 @@ class _SkillCall:
                 )
         self._host.browser_call_failed = False
         result = self._call.wrap(self._entry["function"])(**self._kwargs)
-        # Materialize before replying so invalid tool results become RPC errors.
-        json.dumps(result, allow_nan=False)
+        # Judge the result the caller will see. The tool has already run.
+        result = json_value(result)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
@@ -373,6 +383,7 @@ class _SkillCall:
             "skill_tool": self._skill.namespaced_tool_name(self._tool),
             "result": result,
             "uncertain": sorted(self._host._email_uncertain_sends),
+            "made": self._host._skill_files_made,
         }
         if failed:
             fields = tool_result_error_fields(result)
@@ -384,6 +395,7 @@ class _SkillCall:
 
 class SkillService(SkillLibraryToolsMixin):
     def __init__(self):
+        self.config = SimpleNamespace(surface="cli")
         self.skill_manager = SkillManager(include_claude_roots=False)
         self.path_validator = PathValidator(allowed_paths=[])
         self._tools = {}
@@ -439,10 +451,25 @@ class SkillService(SkillLibraryToolsMixin):
             or args.get("source", "").strip().startswith(("http://", "https://"))
         ):
             raise PermissionError("Internet access is off")
+        # The native client supplies the surface per request. An older caller
+        # that omits it must not inherit the previous chat's app wording.
+        self.config.surface = params.get("surface", "cli")
         if method == "remove_skill":
+            from gaia.skills.errors import SkillError
             from gaia.skills.install import remove_skill
 
-            removed = remove_skill(args["name"], manager=self.skill_manager)
+            # The native engine owns the loaded set and the tools it exposes.
+            # This worker only removes the files and cannot offer list_skills.
+            try:
+                removed = remove_skill(args["name"], manager=self.skill_manager)
+            except SkillError as exc:
+                app_message = exc.app_message if in_app(self) else None
+                return {
+                    "status": "error",
+                    "action": method,
+                    "error_type": type(exc).__name__,
+                    "error": app_message or str(exc),
+                }
             return {
                 "status": "success",
                 "name": removed.name,

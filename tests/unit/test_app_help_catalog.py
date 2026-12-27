@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -48,8 +51,8 @@ def test_the_catalog_is_what_the_guides_say_today():
     )
 
 
-def test_gaiacpps_catalog_and_its_expected_answers_are_current():
-    """gaiacpp compiles the same catalog in and is tested against these answers."""
+def test_gaiacpps_catalog_is_current():
+    """gaiacpp compiles the same catalog in."""
     builder = _builder()
     built = builder.render(builder.build())
     for path, text in builder._outputs(built).items():
@@ -57,6 +60,45 @@ def test_gaiacpps_catalog_and_its_expected_answers_are_current():
             f"{path.relative_to(REPO)} is behind the app-help catalog. "
             "Run: python util/build_app_help.py"
         )
+
+
+def test_a_different_instruction_of_the_same_size_changes_the_reference(monkeypatch):
+    from gaia.agents.tools.app_help_tools import AppHelpToolsMixin
+
+    builder = _builder()
+    original = AppHelpToolsMixin._app_help
+
+    def instruction(text):
+        def answer(agent, topic):
+            result = original(agent, topic)
+            if result["sections"]:
+                result["sections"][0]["text"] = text
+            return result
+
+        monkeypatch.setattr(AppHelpToolsMixin, "_app_help", answer)
+        return builder.render_cases()
+
+    assert instruction("Turn it on.") != instruction("Turn it up.")
+
+
+def test_the_answers_gaiacpp_is_held_to_cover_every_topic_on_every_surface(tmp_path):
+    out = tmp_path / "cases.json"
+    subprocess.run(
+        [sys.executable, str(REPO / "util" / "build_app_help.py"), "--cases", str(out)],
+        check=True,
+    )
+    cases = json.loads(out.read_text(encoding="utf-8"))["cases"]
+    builder = _builder()
+    assert [(c["topic"], c["surface"]) for c in cases] == [
+        (topic, surface)
+        for topic in builder.CASE_TOPICS
+        for surface in builder.CASE_SURFACES
+    ]
+    for case in cases:
+        for section in case["result"]["sections"]:
+            assert section.get("text", "").strip(), (case["topic"], case["surface"])
+    found = {c["topic"] for c in cases if c["result"]["sections"]}
+    assert found == set(builder.CASE_TOPICS) - {"xyzzy frobnicate"}
 
 
 @pytest.mark.parametrize(
@@ -191,6 +233,14 @@ def test_a_question_finds_its_guide_section(topic, title_part):
     assert any(title_part in section.title for section in found), [
         s.title for s in found
     ]
+
+
+def test_internet_off_help_includes_the_limits_of_the_filter():
+    topic = "What does Internet off block?"
+    found = app_help.search(topic, ("agent_ui",), app_help.named_places(topic))
+    answer = found[0].text
+    assert "filter" in answer and "firewall" in answer
+    assert "scripts" in answer.lower() and "Local only" in answer
 
 
 def test_search_keeps_to_the_app_it_is_asked_about():

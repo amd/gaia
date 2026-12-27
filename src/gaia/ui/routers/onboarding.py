@@ -37,6 +37,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
 from gaia.logger import get_logger
+from gaia.this_pc import direct_mounts
 from gaia.tls import client_ssl_context
 
 from .. import setup_plan
@@ -165,7 +166,7 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
         base_url = resolve_lemonade_base_url()
         auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
         async with httpx.AsyncClient(
-            timeout=3.0, verify=await client_ssl_context()
+            timeout=3.0, verify=await client_ssl_context(), mounts=direct_mounts()
         ) as client:
             resp = await client.get(f"{base_url}/system-info", headers=auth)
             if resp.status_code != 200:

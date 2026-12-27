@@ -370,7 +370,17 @@
     }
   }
 
-  (document.documentElement || document).appendChild(host);
+  // In a page still arriving, GAIA's element would become the root and the page's own content would never show.
+  let waiting = null;
+  if (document.documentElement) document.documentElement.appendChild(host);
+  else {
+    waiting = new MutationObserver(() => {
+      if (!document.documentElement) return;
+      waiting.disconnect();
+      document.documentElement.appendChild(host);
+    });
+    waiting.observe(document, { childList: true });
+  }
 
   let shown = false;
   let curX = 0;
@@ -696,6 +706,7 @@
     stopEyesTimer();
     shown = false;
     window.removeEventListener("resize", measurePill);
+    if (waiting) waiting.disconnect();
     host.remove();
     if (globalThis.__gaiaAgentCursor === api) delete globalThis.__gaiaAgentCursor;
     return true;
