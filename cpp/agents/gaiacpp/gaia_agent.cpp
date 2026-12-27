@@ -10678,7 +10678,7 @@ std::string GaiaAgent::factToKeep(const std::string& request) {
         if (longWords == 0 || fromUser * 2 < longWords) return "";
         return fact;
     } catch (const std::exception& e) {
-        std::cerr << "gaiacpp: could not work out what to remember: " << e.what() << std::endl;
+        std::cerr << "gaiacpp: could not work out what to remember: " << failureForLog(e) << std::endl;
         return "";
     }
 }

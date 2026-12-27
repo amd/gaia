@@ -300,8 +300,21 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
     || tool === PROJECT_TRUST_TOOL;
 }
 
-/** The folder a chat-only grant covers, and whether it is for new files or for reading; null for any other scope. */
-export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'reading' | 'places'; folder: string } | null {
+export type ChatOnlyKind = 'new' | 'reading' | 'places';
+
+/**
+ * How the lasting answer of each kind is worded, for the desktop and phone cards alike:
+ * a kind missing here doesn't compile. `suggest` is false where a card must never
+ * highlight the lasting answer by itself.
+ */
+export const CHAT_ONLY_ANSWERS: Record<ChatOnlyKind, { label: MessageKey; suggest: boolean }> = {
+  new: { label: 'prompt.files.allowFolder', suggest: true },
+  reading: { label: 'prompt.files.allowReading', suggest: true },
+  places: { label: 'prompt.allowPlaces', suggest: false },
+};
+
+/** The folder a chat-only grant covers ('' for the places a card lists), and what it is for; null for any other scope. */
+export function chatOnlyScope(scope: string | undefined): { kind: ChatOnlyKind; folder: string } | null {
   if (scope === PLACES_SCOPE) return { kind: 'places', folder: '' };
   if (scope?.startsWith(NEW_FILES_SCOPE)) return { kind: 'new', folder: scope.slice(NEW_FILES_SCOPE.length) };
   if (scope?.startsWith(READING_SCOPE)) return { kind: 'reading', folder: scope.slice(READING_SCOPE.length) };

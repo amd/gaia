@@ -1879,19 +1879,23 @@ def _only_words(text: str) -> str:
 def _grant_keys(action: str, event: Dict[str, Any]) -> Tuple[str, ...]:
     """The grant keys this bridge may remember for this call, or none.
 
-    A connector's grant is for the conversation only, so the agent keeps it and
-    the bridge never saves or replays it.
+    A connector's grant, or one for the places or code a card names, is for the
+    conversation only, so the agent keeps it and the bridge never saves or
+    replays it.
     """
     from gaia.agents.base.tool_grants import (
         MCP_SCOPE_PREFIX,
         grant_scope,
         is_mcp_tool_name,
     )
+    from gaia.ui.sidecar.native_tools import is_chat_only_scope
 
     args = event.get("args")
     if event.get("args_truncated") or not isinstance(args, dict):
         return ()
     if is_mcp_tool_name(action):
+        return ()
+    if is_chat_only_scope(str(event.get("always_scope") or "")):
         return ()
     scope = grant_scope(action, args)
     if scope is None or any(k.startswith(MCP_SCOPE_PREFIX) for k in scope.keys):

@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot } from 'test-renderer';
 
 import type { GaiaNotification } from '@webui/types/agent';
+import { CHAT_ONLY_ANSWERS, chatOnlyScope, type ChatOnlyKind } from '@webui/utils/permissionPrompts.core';
 
 import { PermissionPrompt } from './PermissionPrompt';
 
@@ -150,6 +151,23 @@ describe('PermissionPrompt', () => {
         expect(shown()).toContain('/work');
         expect(shown()).toContain('/outside[U+200B]');
         expect(shown()).not.toContain('This command reaches outside');
+    });
+
+    // A Record, so a new kind doesn't compile until it has a scope here.
+    const SCOPES: Record<ChatOnlyKind, string> = {
+        new: 'new files in /home/me/Tabs',
+        reading: 'reading files in /home/me/Tabs',
+        places: 'these places',
+    };
+    it.each(Object.entries(SCOPES) as [ChatOnlyKind, string][])('words the lasting answer of kind %s', async (kind, scope) => {
+        expect(chatOnlyScope(scope)?.kind).toBe(kind);
+        await mount(prompt({ alwaysScope: scope, toolArgs: { command: 'ls', _places: ['/other'] } }), 3);
+        const [once, label, deny] = Object.keys(buttons);
+        expect([once, deny]).toEqual(['Allow once', 'Deny']);
+        expect(label.replace(/[\u2066-\u2069]/g, '')).toBe(
+            { new: 'Allow new files in Tabs for this chat', reading: 'Allow reading files in Tabs for this chat', places: 'Allow these places for this chat' }[kind],
+        );
+        expect(buttons[label].variant).toBe(CHAT_ONLY_ANSWERS[kind].suggest ? 'primary' : 'secondary');
     });
 
     it('hides the buttons at the deadline and reports it once', async () => {

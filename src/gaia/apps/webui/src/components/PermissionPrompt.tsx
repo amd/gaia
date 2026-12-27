@@ -28,6 +28,7 @@ import {
     EXACT_SUMMARY_TOOLS,
     PROMPT_CODE_PREVIEW_LINES,
     SCOPE_COMMAND_CHARS,
+    CHAT_ONLY_ANSWERS,
     chatOnlyCommand,
     chatOnlyScope,
     exactCommandRef,
@@ -517,8 +518,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ?? alwaysScopeRef(markedNotice)
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
-    const opensPlaces = chatOnly?.kind === 'places';
-    const suggestAlways = !!scope && !opensPlaces && repeats > 0;
+    const lasting = chatOnly && CHAT_ONLY_ANSWERS[chatOnly.kind];
+    const suggestAlways = !!scope && lasting?.suggest !== false && repeats > 0;
     const codeOnly = chatOnlyCommand(scope);
     const [keepEverywhere, setEverywhere] = useState(readEverywhere);
     const everywhere = keepEverywhere && !codeOnly;
@@ -724,7 +725,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     <span className="perm-card-timer" title={t('prompt.timer')}>{t('prompt.timeLeft', { time: formatCountdown(remaining) })}</span>
                 )}
             </div>
-            {(asked || (chatOnly && !opensPlaces)) && !expired && <FilesCover asked={asked} folder={chatOnly ? visibleStrict(shortPath(chatOnly.folder)) : undefined} />}
+            {(asked || chatOnly?.folder) && !expired && <FilesCover asked={asked} folder={chatOnly?.folder ? visibleStrict(shortPath(chatOnly.folder)) : undefined} />}
             {((hasArgs && !exactText) || notification.autoReasonDetail) && (
                 <div className="perm-card-args">
                     <button
@@ -784,12 +785,12 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
                             onClick={() => answer(scopeEverywhere ? 'always_everywhere' : 'always')}
                             disabled={busy}
-                            title={opensPlaces ? undefined : scopeText}
+                            title={chatOnly && !chatOnly.folder ? undefined : scopeText}
                             data-testid="perm-always"
                         >
                             <span className="perm-btn-label"><MarkedText
-                                text={opensPlaces ? t('prompt.allowPlaces') : chatOnly
-                                    ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: markLtr(visibleStrict(shortPath(chatOnly.folder))) })
+                                text={chatOnly && lasting
+                                    ? t(lasting.label, { folder: markLtr(visibleStrict(shortPath(chatOnly.folder))) })
                                     : t(scopeEverywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
                             /></span>
                         </button>

@@ -308,7 +308,12 @@ TEST(ShellLexer, NoPathInPlainSightIsMissed) {
             if (rest != "/a/b" && rest != "C:/d" && rest.rfind("~/e", 0) != 0) continue;
             if (at > 0 && before.find(line[at - 1]) == std::string::npos) continue;
             if (at > 1 && line[at - 1] == '\n' && line[at - 2] == '\\') continue;  // joined to the word before
-            EXPECT_TRUE(named.count(at)) << "at " << at << " of: " << shown(line);
+#ifdef _WIN32
+            const size_t start = at;
+#else
+            const size_t start = rest == "C:/d" ? at + 2 : at;  // no drives here, so the path is /d
+#endif
+            EXPECT_TRUE(named.count(start)) << "at " << start << " of: " << shown(line);
         }
         if (::testing::Test::HasFailure()) return;
     }
@@ -393,6 +398,10 @@ TEST(ShellLexer, APlaceIsFoundHoweverTheCommandWritesIt) {
         for (size_t at = 0; (at = inside.find(d.other, at)) != std::string::npos; at += d.work.size()) inside.replace(at, d.other.size(), d.work);
         // A mount names two folders in one word, which is a place of its own to the check.
         if (inside == command || command.rfind("docker", 0) == 0) continue;
+#ifndef _WIN32
+        // Longer than a file name may be here, so no folder can be told for it.
+        if (command.find(std::string(1100, ' ')) != std::string::npos) continue;
+#endif
         EXPECT_EQ(ws.judgeCommand(inside, true, d.work).refusal, "") << shown(inside).substr(0, 300);
         EXPECT_EQ(judgeShellCommand(inside, d.work, {}, &ws).outsideWord, "") << shown(inside).substr(0, 300);
     }
