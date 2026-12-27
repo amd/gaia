@@ -240,13 +240,9 @@ def test_different_column_names_get_no_note(tmp_path, ext):
     assert "header_note" not in _table(tmp_path, ext, RECEIPTS)
 
 
-def test_a_formula_with_no_saved_value_is_named(tmp_path):
-    rows = [["Item", "Net", "Total"], ["Paper", 10, "=B2*2"], ["Ink", 20, "=B3*2"]]
-    result = _table(tmp_path, "xlsx", rows)
-    assert [row["Total"] for row in result["sample_rows"]] == [None, None]
-    assert "2 formula cell(s) have no saved value" in result["formula_note"]
-
-
-def test_a_plain_blank_cell_is_not_called_a_formula(tmp_path):
-    rows = [["Item", "Net"], ["Paper", 10], ["Ink", None]]
-    assert "formula_note" not in _table(tmp_path, "xlsx", rows)
+def test_many_columns_with_one_name_are_numbered_in_order():
+    names, note = file_tools._number_repeats(["A"] * 50_000 + ["", " ", "B"])
+    assert names[:3] == ["A", "A (2)", "A (3)"]
+    assert names[-4:] == ["A (50000)", "", "(2)", "B"]
+    assert len(set(names)) == len(names)
+    assert "More than one column is named 'A'." in note

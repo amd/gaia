@@ -91,23 +91,24 @@ def _number_repeats(names: List[str]) -> tuple[List[str], Optional[str]]:
     Rows are dicts, so a second column under the same name would replace the first.
     """
     taken = set(names)
-    seen: set[str] = set()
-    repeated: List[str] = []
+    next_number: Dict[str, int] = {}
+    repeated: Dict[str, None] = {}
     unique = []
     for name in names:
         shown = name
-        if name in seen:
-            if name.strip() and name not in repeated:
-                repeated.append(name)
-            number = 2
-            while (shown := f"{name} ({number})".strip()) in taken:
+        stem = f"{name} " if name.strip() else ""
+        number = next_number.get(stem, 1)
+        if number > 1:
+            if stem:
+                repeated[name] = None
+            while (shown := f"{stem}({number})") in taken:
                 number += 1
             taken.add(shown)
-        seen.add(name)
+        next_number[stem] = number + 1
         unique.append(shown)
     if not repeated:
         return unique, None
-    listed = ", ".join(repr(name[:60]) for name in repeated[:5])
+    listed = ", ".join(repr(name[:60]) for name in list(repeated)[:5])
     if len(repeated) > 5:
         listed += f" and {len(repeated) - 5} more"
     return unique, (
@@ -2479,23 +2480,6 @@ class FileSearchToolsMixin:
                 }
 
 
-def _formulas_without_result(source: Any, sheet: str, values: List[tuple]) -> int:
-    """How many blank cells of *values* hold a formula in *sheet* of the workbook."""
-    import openpyxl
-
-    book = openpyxl.load_workbook(
-        source, read_only=True, data_only=False, keep_links=False
-    )
-    try:
-        return sum(
-            value is None and getattr(cell, "data_type", None) == "f"
-            for row, cells in zip(values, book[sheet].iter_rows())
-            for value, cell in zip(row, cells)
-        )
-    finally:
-        book.close()
-
-
 def _read_tabular_file(
     file_path: str, sheet: Optional[str] = None, snapshot: Optional[bytes] = None
 ) -> tuple:
@@ -2508,9 +2492,8 @@ def _read_tabular_file(
 
     Returns:
         Tuple of (rows: List[Dict], columns: List[str], error: str or None,
-        sheets: workbook sheet names and the one read, with a formula_note when
-        formulas have no saved value; and a header_note, for any format, when
-        the first row may be data or column names repeat).
+        sheets: workbook sheet names and the one read; and a header_note, for
+        any format, when the first row may be data or column names repeat).
     """
     ext = Path(file_path).suffix.lower()
     rows: List[Dict[str, Any]] = []
@@ -2564,18 +2547,6 @@ def _read_tabular_file(
             )
             if repeats_note:
                 sheets["header_note"] = repeats_note
-            if any(value is None for row in ws_rows for value in row):
-                uncomputed = _formulas_without_result(
-                    BytesIO(snapshot) if snapshot is not None else file_path,
-                    ws.title,
-                    ws_rows,
-                )
-                if uncomputed:
-                    sheets["formula_note"] = (
-                        f"{uncomputed} formula cell(s) have no saved value: they are "
-                        "blank here and left out of the totals. Open and save the file "
-                        "in Excel, or compute them yourself."
-                    )
             for row_vals in ws_rows[header + 1 :]:
                 if all(v is None or not str(v).strip() for v in row_vals):
                     continue
@@ -2777,9 +2748,8 @@ def analyze_tabular_file(
         str(fp), sheet, snapshot
     )
     sheet_fields = {}
-    for note in ("header_note", "formula_note"):
-        if sheet_info and note in sheet_info:
-            sheet_fields[note] = sheet_info[note]
+    if sheet_info and "header_note" in sheet_info:
+        sheet_fields["header_note"] = sheet_info["header_note"]
     if sheet_info and "sheet" in sheet_info:
         read, names = sheet_info["sheet"], sheet_info["sheets"]
         sheet_fields.update({"sheet": read, "sheets": names})
