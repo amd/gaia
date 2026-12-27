@@ -89,6 +89,11 @@ app.whenReady().then(async () => {
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
   });
+  let slowVisits = 0;
+  const slowPort = await listen((_req, res) => {
+    slowVisits++;
+    setTimeout(() => res.setHeader("Content-Type", "text/html").end("<title>Slow</title>here at last"), 12_000);
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -196,6 +201,8 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
+  // A new tab has no page to leave, so a slow first answer is only slow.
+  const slow = (await turn(["browser_open", { url: `http://127.0.0.1:${slowPort}/` }], ["browser_snapshot", {}])).said.at(-1);
   // A page stuck in a script still lets the next one open, and that one works.
   chat = "chat-pane-frozen";
   pane.getHost().setView(chat, true);
@@ -208,7 +215,7 @@ app.whenReady().then(async () => {
   const jump = /(g\d+e\d+)\W+button\W+Late/.exec(after.said.join());
   if (jump) await turn(["browser_click", { ref: jump[1] }]);
   const frozen = { said: after.said.join(), orders };
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, frozen })}`);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, frozen, slow, slowVisits })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

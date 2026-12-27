@@ -107,3 +107,9 @@ test("a frozen page doesn't stop the next one from opening", async () => {
   assert.match(frozen.said, /\?Jump/);
   assert.equal(frozen.orders, 1);
 });
+
+test("a slow first page in a new tab is waited for, not asked for twice", async () => {
+  const { slow, slowVisits } = await ran();
+  assert.match(slow, /here at last/);
+  assert.equal(slowVisits, 1);
+});
