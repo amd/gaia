@@ -3289,8 +3289,17 @@ TEST(AgentResilience, AReloadAfterACrashIsSaidOnceAndPlainly) {
     mock.pushSseStream(streamedError({{"message", kWatchdog}}));
     mock.pushSseStream(streamedAnswer("Hello!"));
     ResilienceAgent agent(cfg);
+    struct ReloadConsole : WarningsConsole {
+        using WarningsConsole::WarningsConsole;
+        void printWarning(const std::string& m) override { ADD_FAILURE() << "Unmarked warning: " << m; }
+        void printKeyedWarning(const std::string& m, const std::string& key, const json& params) override {
+            EXPECT_EQ(key, "live.modelReloading");
+            EXPECT_EQ(params, json::object());
+            WarningsConsole::printWarning(m);
+        }
+    };
     std::vector<std::string> said;
-    agent.setOutputHandler(std::make_unique<WarningsConsole>(&said));
+    agent.setOutputHandler(std::make_unique<ReloadConsole>(&said));
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!");
     EXPECT_EQ(said, std::vector<std::string>{"The model stopped working and is being loaded again. The request is "
