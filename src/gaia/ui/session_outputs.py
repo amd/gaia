@@ -90,10 +90,31 @@ def _item(
     }
 
 
+def output_history(
+    db: ChatDatabase, session_id: str
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Match each file tool write to Undo before showing it as an output or document."""
+    turns = file_snapshots.list_turns(session_id, include_temporary_paths=True)
+    hidden: Dict[int, set[str]] = {}
+    for turn in turns:
+        for path in turn.get("temporary_paths", ()):
+            hidden.setdefault(turn["message_id"], set()).add(_key(path))
+    answers = db.get_turn_summaries(session_id)
+    # Another answer may have delivered a file at the same path.
+    for answer in answers:
+        paths = hidden.get(answer["id"])
+        summary = answer["summary"]
+        if paths and summary.get("files"):
+            summary["files"] = [
+                f for f in summary["files"] if _key(f["path"]) not in paths
+            ]
+    return turns, answers
+
+
 def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     """Everything the chat produced, newest first."""
     times = db.get_message_times(session_id)
-    turns = file_snapshots.list_turns(session_id)
+    turns, answers = output_history(db, session_id)
     # Per answer: what each file went through, and whether the turn was undone.
     changes: Dict[tuple, Dict[str, Any]] = {}
     for turn in turns:
@@ -132,7 +153,7 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         if current is None or _file_order(item) >= _file_order(current):
             newest_file[key] = item
 
-    for answer in db.get_turn_summaries(session_id):
+    for answer in answers:
         mid, at, summary = answer["id"], answer["created_at"], answer["summary"]
         for f in summary.get("files") or []:
             add_file(f["path"], mid, at)

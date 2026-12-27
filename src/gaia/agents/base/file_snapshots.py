@@ -735,8 +735,15 @@ def _summary(turn: _Turn) -> Dict[str, Any]:
     }
 
 
-def list_turns(session_id: str, root: Optional[Path] = None) -> List[Dict[str, Any]]:
-    """Every recorded turn in *session_id*, oldest first."""
+def list_turns(
+    session_id: str,
+    root: Optional[Path] = None,
+    *,
+    include_temporary_paths: bool = False,
+) -> List[Dict[str, Any]]:
+    """Every recorded turn, oldest first. Only internal callers joining other
+    records need the paths excluded from the visible changes.
+    """
     session_dir = (root or snapshots_root()) / _check_id("session id", session_id)
     if not session_dir.is_dir():
         return []
@@ -744,7 +751,13 @@ def list_turns(session_id: str, root: Optional[Path] = None) -> List[Dict[str, A
     for turn_dir in sorted(session_dir.iterdir()):
         if not (turn_dir / MANIFEST).is_file():
             continue
-        turns.append(_summary(_load(session_id, turn_dir.name, root)))
+        turn = _load(session_id, turn_dir.name, root)
+        summary = _summary(turn)
+        if include_temporary_paths:
+            summary["temporary_paths"] = [
+                f["path"] for f in turn.manifest["files"] if _temporary(f)
+            ]
+        turns.append(summary)
     return turns
 
 

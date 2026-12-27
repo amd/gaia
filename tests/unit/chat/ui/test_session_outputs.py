@@ -156,6 +156,16 @@ def test_every_artifact_appears_once_newest_first(client, session_id, tmp_path):
     assert first < second
 
 
+def _mark_temporary(rec, draft):
+    """The native recorder marks leftovers before the UI links the answer."""
+    manifest = rec.dir / "manifest.json"
+    record = json.loads(manifest.read_text("utf-8"))
+    for entry in record["files"]:
+        if entry["path"] == str(draft.resolve()):
+            entry["temporary"] = True
+    manifest.write_text(json.dumps(record), "utf-8")
+
+
 def test_a_chart_a_command_made_is_listed_unless_it_was_a_leftover(
     client, session_id, tmp_path
 ):
@@ -166,16 +176,79 @@ def test_a_chart_a_command_made_is_listed_unless_it_was_a_leftover(
         for file in (chart, draft):
             fs.before_change(file, "bash_execute")
             file.write_bytes(b"png")
-    manifest = rec.dir / "manifest.json"
-    record = json.loads(manifest.read_text("utf-8"))
-    for entry in record["files"]:
-        if entry["path"].endswith("draft.png"):
-            entry["temporary"] = True
-    manifest.write_text(json.dumps(record), "utf-8")
+    _mark_temporary(rec, draft)
     rec.link_message(_answer(db, session_id, _summary()))
 
     (item,) = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
     assert (item["name"], item["openable"]) == ("chart.png", True)
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_native_file_write_leftovers_stay_out_of_outputs_and_documents(
+    client, session_id, tmp_path, edited, monkeypatch
+):
+    monkeypatch.setattr("gaia.ui.artifacts.document_roots", lambda: [tmp_path])
+    db = client.app.state.db
+    url = f"/api/sessions/{session_id}"
+    report, draft = tmp_path / "report.md", tmp_path / "draft.md"
+    handler = SSEOutputHandler()
+    with fs.recording_turn(session_id) as rec:
+        for path in (report, draft):
+            args = {"path": str(path), "content": "text"}
+            _dispatch_one(
+                handler, {"type": "tool_call", "tool": "file_write", "args": args}
+            )
+            fs.before_change(path, "file_write")
+            path.write_text("text", encoding="utf-8")
+            _dispatch_one(
+                handler,
+                {
+                    "type": "tool_result",
+                    "tool": "file_write",
+                    "data": {"success": True, "path": str(path), "bytes_written": 4},
+                },
+            )
+    _mark_temporary(rec, draft)
+    summary = _turn_summary(handler, None, "write a report", None)
+    assert {item["name"] for item in summary["files"]} == {"draft.md", "report.md"}
+    rec.link_message(_answer(db, session_id, summary))
+
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["name"], item["change"]) == ("report.md", "created")
+    (document,) = client.get(f"{url}/artifacts").json()["items"]
+    assert document["name"] == report.name
+    (turn,) = client.get(f"{url}/changes").json()["turns"]
+    assert [f["path"] for f in turn["files"]] == [str(report.resolve())]
+    assert "temporary_paths" not in turn
+    if edited:
+        draft.write_text("user edit", encoding="utf-8")
+    assert client.post(f"{url}/changes/{rec.turn_id}/undo", json={}).status_code == 200
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["name"], item["state"]) == ("report.md", "undone")
+    assert not report.exists()
+    if edited:
+        assert draft.read_text(encoding="utf-8") == "user edit"
+    else:
+        assert not draft.exists()
+    previews = client.get(f"{url}/artifacts/previews", params={"path": str(draft)})
+    assert previews.json()["items"][0]["status"] == "not_in_chat"
+
+
+def test_a_temporary_write_does_not_hide_an_earlier_output(
+    client, session_id, tmp_path
+):
+    db = client.app.state.db
+    path = tmp_path / "chart.png"
+    path.write_bytes(b"original")
+    first = _answer(db, session_id, _summary(files=[path]))
+    with fs.recording_turn(session_id) as rec:
+        fs.before_change(path, "file_edit")
+        path.write_bytes(b"edited")
+    _mark_temporary(rec, path)
+    rec.link_message(_answer(db, session_id, _summary(files=[path])))
+
+    (item,) = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
+    assert (item["message_id"], item["name"]) == (first, "chart.png")
 
 
 def test_undone_turn_shows_its_files_as_undone(client, session_id, tmp_path):

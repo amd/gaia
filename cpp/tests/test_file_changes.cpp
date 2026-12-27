@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "../agents/gaiacpp/bash_tools.h"
+#include "../agents/gaiacpp/sidecar.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 
@@ -196,9 +197,23 @@ TEST_F(FileChangesTest, OnlyTemporaryFilesTheAnswerDoesNotNameAreMarked) {
     EXPECT_EQ(marked("The report is ready.", {own / "chart.png", work_ / "report.txt", beside / "mine.txt"}), Names{"chart.png"});
     EXPECT_EQ(marked("Here is your chart: `Chart.png`.", {own / "chart.png", own / "make_chart.py"}), Names{"make_chart.py"});
     EXPECT_EQ(marked("![Rain](C:/x/rain%20per%20day.png)", {own / "rain per day.png"}), Names{});
+    EXPECT_EQ(marked("[Chart](umsatz%C3%BCbersicht.png)", {own / fs::u8path(u8"umsatzübersicht.png")}), Names{});
+    EXPECT_EQ(marked("[Totals](A+B%20totals.png)", {own / "A+B totals.png", own / "A B totals.png"}),
+              Names{"A B totals.png"});
+    EXPECT_EQ(marked("[Graph](bad%XZ%20plot.png)", {own / "bad%XZ plot.png"}), Names{});
+    EXPECT_EQ(marked("[Chart](day%2520one.png)", {own / "day%20one.png", own / "day one.png"}),
+              Names{"day one.png"}) << "never decode a filename twice";
     EXPECT_EQ(marked("Saved report.docx in your folder.", {own / "report.docx", work_ / "report.docx"}), Names{"report.docx"});
     EXPECT_EQ(marked("It is at " + (own / "report.docx").u8string(), {own / "report.docx", work_ / "report.docx"}), Names{});
-    EXPECT_EQ(marked("", {own / "chart.png"}), Names{}) << "a stopped turn hides nothing";
+    const auto fromFinal = [&](const json& terminal) {
+        return marked(answerForFileChanges(terminal), {own / "chart.png"});
+    };
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"answer", "Done."}}), Names{"chart.png"});
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"answer", ""}}), Names{}) << "a stopped turn hides nothing";
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"failed", true}, {"answer", "The server stopped."}}), Names{});
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"failed", true}, {"answer", "Approval needed."}}), Names{});
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"time_limit_reached", true}, {"answer", "Time is up."}}), Names{});
+    EXPECT_EQ(fromFinal({{"type", "error"}, {"detail", "Could not finish."}}), Names{});
 }
 
 TEST_F(FileChangesTest, AUserEditBeforeTurnEndIsNotPartOfTheRecordedWrite) {

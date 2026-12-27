@@ -114,10 +114,11 @@ def _written_keys(db: ChatDatabase, session_id: str) -> set:
     from ._chat_helpers import active_turn_written_files
 
     keys = set()
-    for answer in db.get_turn_summaries(session_id):
+    turns, answers = session_outputs.output_history(db, session_id)
+    for answer in answers:
         for f in answer["summary"].get("files") or []:
             keys.add(_key(f["path"]))
-    for turn in file_snapshots.list_turns(session_id):
+    for turn in turns:
         for f in turn["files"]:
             if f["change"] in ("created", "edited"):
                 keys.add(_key(f["path"]))

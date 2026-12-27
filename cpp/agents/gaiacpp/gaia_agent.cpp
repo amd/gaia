@@ -4142,9 +4142,9 @@ std::string GaiaAgent::systemContext() const {
         }
     }
     if (appSurface_ == "agent_ui") {
-        out << "- When the user wants a file opened in its own program (a Word file they want to look at), don't try "
-               "to start one with a command or the browser: say it's under Outputs in the session panel, where Open "
-               "opens it.\n";
+        out << "- Only for a file you made in this chat, if asked to open it in its own program, point to Open "
+               "under Outputs in the session panel when available. Scripts and web pages only have Show in folder. "
+               "Don't run a command or browser to open these files.\n";
     }
     if (options_.documentsOff) {
         out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "

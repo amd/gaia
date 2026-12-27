@@ -14,6 +14,8 @@
 #include <fstream>
 #include <iterator>
 
+#include <httplib.h>
+
 #include "gaia/security.h"
 #include "gaia/types.h"
 #include "gaia/utf8.h"
@@ -873,15 +875,20 @@ void TurnRecorder::setOwnFolder(const std::string& folder) {
 
 void TurnRecorder::markTemporary(const std::string& answer) {
     if (ownFolder_.empty() || answer.empty()) return;
-    // An answer writes a path with either slash, as a link (%20) or with an escaped underscore.
+    // An answer writes a path with either slash or with an escaped underscore.
     const auto plain = [](std::string text) {
-        const std::pair<const char*, const char*> spellings[] = {{"%20", " "}, {"\\_", "_"}, {"\\", "/"}};
+        const std::pair<const char*, const char*> spellings[] = {{"\\_", "_"}, {"\\", "/"}};
         for (const auto& [from, to] : spellings)
             for (std::size_t at = 0; (at = text.find(from, at)) != std::string::npos; ++at)
                 text.replace(at, std::string(from).size(), to);
         return detail::lowerAscii(text);
     };
     const std::string said = plain(answer);
+    // Match links as well as literal names. Decode the answer once, never the paths on disk.
+    const std::string linked = answer.find('%') == std::string::npos ? "" : plain(httplib::decode_uri_component(answer));
+    const auto mentions = [&](const std::string& path) {
+        return said.find(path) != std::string::npos || linked.find(path) != std::string::npos;
+    };
     std::set<std::string> elsewhere;  // names the person also has in a folder of theirs
     const auto own = [&](const json& entry) {
         return keyOf(fs::u8path(entry["path"].get<std::string>())).rfind(ownFolder_, 0) == 0;
@@ -892,8 +899,9 @@ void TurnRecorder::markTemporary(const std::string& answer) {
     for (const auto& entry : manifest_["files"]) if (!own(entry)) elsewhere.insert(nameOf(entry));
     for (auto& entry : manifest_["files"]) {
         if (!own(entry)) continue;
-        const bool named = said.find(plain(entry["path"].get<std::string>())) != std::string::npos ||
-                           (!elsewhere.count(nameOf(entry)) && said.find(nameOf(entry)) != std::string::npos);
+        const auto name = nameOf(entry);
+        const bool named = mentions(plain(entry["path"].get<std::string>())) ||
+                           (!elsewhere.count(name) && mentions(name));
         if (!named) entry["temporary"] = true;
     }
 }
