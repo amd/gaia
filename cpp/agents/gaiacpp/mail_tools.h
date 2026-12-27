@@ -13,6 +13,9 @@ inline bool isMailRead(const std::string& name) {
            name == "get_thread" || name == "list_mail_folders" || name == "list_waiting_on_you";
 }
 
+/// Check only the saved grant when choosing tools. The mail service verifies actual access.
+bool hasInboxReadGrant();
+
 struct MailTools {
     std::function<void()> clear;
     std::function<bool()> readable;

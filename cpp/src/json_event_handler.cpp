@@ -501,6 +501,7 @@ void JsonEventOutputHandler::printProcessingStart(const std::string& /*query*/,
     stepsLimit_ = maxSteps;
     toolsUsed_ = 0;
     currentTool_.clear();
+    ranTool_.clear();
     if (!stdio()) return;  // No event — matches Python SSEOutputHandler behavior.
     {
         std::lock_guard<std::mutex> lock(state_->m);
@@ -574,7 +575,7 @@ void JsonEventOutputHandler::printPlan(const json& plan, int currentStep) {
 // ---------------------------------------------------------------------------
 
 void JsonEventOutputHandler::printToolUsage(const std::string& toolName) {
-    currentTool_ = toolName;
+    currentTool_ = ranTool_ = toolName;
     ++toolsUsed_;
     if (stdio()) {
         flushTokens();
@@ -596,6 +597,9 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (currentTool_ == "update_plan") return;
         if (title == "Tool Args") {
+            if (currentTool_ == "call_tool" && data.is_object() && data.contains("name") && data["name"].is_string()) {
+                ranTool_ = data["name"].get<std::string>();
+            }
             json event = {{"type", "tool_call"}, {"tool", currentTool_},
                           {"args", data.is_object() ? data : json::object()}};
             const std::string narration = toolNarration(currentTool_, data);
@@ -624,7 +628,7 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
                 }
             }
             emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", shown},
-                  {"preview", toolResultPreview(currentTool_, data)}});
+                  {"preview", toolResultPreview(ranTool_, data)}});
         }
         return;
     }
