@@ -28,6 +28,7 @@ import json
 import re
 from dataclasses import dataclass
 from time import monotonic
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG
@@ -299,8 +300,10 @@ class AutoReviewer:
         A request's own timeout leaves out waiting for the lease, health reads
         and starting the server, so the caller waits on the clock instead.
         """
+        from gaia.daemon.broker_client import current_lease_cancel, lease_cancel_scope
         from gaia.ui.side_call import give_up_when
 
+        turn_cancel = current_lease_cancel()
         stopped = current_cancel_check()
         deadline = monotonic() + CHECK_TIMEOUT_SECONDS
 
@@ -310,12 +313,19 @@ class AutoReviewer:
             if monotonic() >= deadline:
                 raise AutoCheckError(f"no answer within {CHECK_TIMEOUT_SECONDS}s")
 
-        # Past the deadline, the abandoned check must not ask anything more.
+        # An abandoned check asks nothing more: a queue wait reads only the lease
+        # scope, so Stop and the deadline have to end that as well.
         with cancel_retries_when(lambda: monotonic() >= deadline):
             over = current_cancel_check()
-            return give_up_when(
-                lambda: self._check(ask_model, tool, args, risk, over), still_wanted
-            )
+
+            def give_up_wait() -> bool:
+                return over() or (turn_cancel is not None and turn_cancel.is_set())
+
+            with lease_cancel_scope(SimpleNamespace(is_set=give_up_wait)):
+                return give_up_when(
+                    lambda: self._check(ask_model, tool, args, risk, over),
+                    still_wanted,
+                )
 
     def _check(
         self,
