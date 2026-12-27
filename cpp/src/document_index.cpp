@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <random>
@@ -18,6 +19,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 #include "gaia/file_changes.h"
 #include "gaia/ignore.h"
@@ -1493,6 +1495,7 @@ class WordElements {
     std::vector<Element> open_;
     // Keep support for documents with undeclared conventional w and m prefixes.
     std::vector<std::pair<std::string_view, WordTag>> aliases_{{"w", WordTag::Word}, {"m", WordTag::Math}};
+    std::string_view root_;
     bool document_ = false;
 
     WordTag resolve(std::string_view name) const {
@@ -1521,6 +1524,8 @@ class WordElements {
     }
 
 public:
+    explicit WordElements(std::string_view root) : root_(root) {}
+
     WordTag read(const XmlTag& tag, std::string* mathValue = nullptr) {
         if (tag.closing) {
             if (open_.empty() || open_.back().name != tag.fullName)
@@ -1535,7 +1540,7 @@ public:
         const WordTag kind = wordTag(tag);
         const bool word = kind == WordTag::Word;
         if (open_.empty()) {
-            if (document_ || !word || tag.local != "document") throw std::runtime_error("Invalid Word document root.");
+            if (document_ || !word || tag.local != root_) throw std::runtime_error("Invalid Word document root.");
             document_ = true;
         }
         const bool deletion = word && tag.local == "del" && !open_.empty() && !open_.back().hidden;
@@ -1564,25 +1569,46 @@ public:
     bool complete() const { return document_ && open_.empty(); }
 };
 
-// Keep paragraphs and nested table cells in document order, as in docx_utils.py.
-std::string docxText(const std::string& path) {
-    ZipArchive zip(path, "Word", ".docx");
-    const auto name = fs::u8path(path).filename().u8string();
+// Word keeps footnotes and endnotes in parts of their own; the text only holds references to them.
+struct WordNotes {
+    std::map<std::string, std::string> text;     // by kind and id, "footnote 2"; emptied once read
+    std::map<std::string, std::string> problem;  // by kind: why a note is not in `text`
+
+    static std::string key(std::string_view kind, const XmlTag& tag) {
+        size_t pos = 0;
+        std::string_view name, value;
+        while (nextXmlAttribute(tag.attrs, pos, name, value)) {
+            if (name.substr(name.find(':') + 1) == "id") return std::string(kind) + " " + decodeXmlEntities(value);
+        }
+        return std::string(kind);
+    }
+
+    // The line for one reference. Each note is read once, however often a crafted file refers to it.
+    std::string take(const std::string& kind, const XmlTag& reference) {
+        const std::string label = kind == "footnote" ? "Footnote: " : "Endnote: ";
+        const auto found = text.find(key(kind, reference));
+        if (found == text.end()) return label + "[not readable: " + problem[kind] + "]";
+        const std::string note = std::exchange(found->second, {});
+        return note.empty() ? "" : label + note;
+    }
+};
+
+// The text of one part of a Word file. A footnotes or endnotes part fills `notes`; the document takes from it.
+std::string wordPartText(std::string_view xml, std::string_view root, WordNotes& notes, OfficeBudget& budget,
+                         const std::string& name) {
     const auto invalid = [&] { throw std::runtime_error("Can't read Word file " + name + ": invalid document XML."); };
-    const std::string entry = zip.resolve("word/document.xml");
-    if (entry.empty()) throw std::runtime_error("Can't read Word file " + name + ": it is not a valid .docx file.");
-    const std::string xml = zip.readEntry(entry);
-    OfficeBudget budget("Word", name);
     struct Block {
         std::string_view kind;
         std::string text;
         bool hasCell = false;
         bool hasText = false;
         bool deleted = false;
+        std::string noteKey;             // the note this block holds
+        std::vector<std::string> notes;  // the notes this paragraph refers to
     };
     std::vector<Block> blocks(1);
     OfficeEquation equation;
-    WordElements elements;
+    WordElements elements(root);
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(xml, pos, tag)) {
@@ -1591,6 +1617,13 @@ std::string docxText(const std::string& path) {
         const auto kind = elements.read(tag, &mathValue);
         if (kind == WordTag::DeletedRow && blocks.back().kind == "tr") blocks.back().deleted = true;
         if (kind == WordTag::Deletion) equation.deleted();
+        if (kind == WordTag::Word && (tag.local == "footnoteReference" || tag.local == "endnoteReference")) {
+            if (tag.closing || root != "document" || blocks.back().kind != "p") continue;
+            std::string line = notes.take(tag.local == "footnoteReference" ? "footnote" : "endnote", tag);
+            budget.parsed(line.size());
+            if (!line.empty()) blocks.back().notes.push_back(std::move(line));
+            continue;
+        }
         // Inserted runs can contain ordinary Word text inside an equation.
         if (blocks.back().kind == "p" && (kind == WordTag::Math || (kind == WordTag::Word && equation.active()))) {
             if (tag.local == "t" && !tag.selfClosing && !tag.closing) {
@@ -1605,10 +1638,12 @@ std::string docxText(const std::string& path) {
             continue;
         }
         if (kind != WordTag::Word || equation.active()) continue;
-        if (tag.local == "p" || tag.local == "tr" || tag.local == "tc") {
+        const bool note = root != "document" && (tag.local == "footnote" || tag.local == "endnote");
+        if (note || tag.local == "p" || tag.local == "tr" || tag.local == "tc") {
             if (!tag.closing) {
                 if (blocks.size() >= 128) invalid();
                 blocks.push_back({tag.local, {}});
+                if (note) blocks.back().noteKey = WordNotes::key(tag.local, tag);
                 if (!tag.selfClosing) continue;
             }
             if (blocks.size() == 1 || blocks.back().kind != tag.local) invalid();
@@ -1616,7 +1651,13 @@ std::string docxText(const std::string& path) {
             blocks.pop_back();
             auto& parent = blocks.back();
             budget.parsed(part.text.size());
-            if (part.kind == "tc") {
+            if (note) {
+                // On one line, so that it stays apart from the text and in its table row.
+                std::istringstream words(part.text);
+                std::string line;
+                for (std::string word; words >> word;) line += (line.empty() ? "" : " ") + word;
+                notes.text[part.noteKey] = std::move(line);
+            } else if (part.kind == "tc") {
                 if (parent.kind != "tr") invalid();
                 if (parent.hasCell) parent.text += " | ";
                 parent.hasCell = true;
@@ -1625,6 +1666,14 @@ std::string docxText(const std::string& path) {
             } else {
                 if (part.kind == "tr" && (part.deleted || !part.hasText)) continue;
                 if (part.kind == "p") part.text = detail::trim(part.text);
+                if (parent.kind == "p") {  // a text box: its notes follow the paragraph it sits in
+                    std::move(part.notes.begin(), part.notes.end(), std::back_inserter(parent.notes));
+                } else {
+                    for (const auto& line : part.notes) {
+                        if (!part.text.empty()) part.text += parent.kind == "tc" ? ' ' : '\n';
+                        part.text += line;
+                    }
+                }
                 if (part.text.empty()) continue;
                 if (!parent.text.empty() && parent.kind != "p") parent.text += parent.kind == "tc" ? ' ' : '\n';
                 parent.text += part.text;
@@ -1648,8 +1697,52 @@ std::string docxText(const std::string& path) {
         }
     }
     if (blocks.size() != 1 || !elements.complete()) invalid();
-    budget.text(blocks.front().text.size());
     return std::move(blocks.front().text);
+}
+
+// The notes `document` refers to. A notes part that can't be read costs its notes, never the document:
+// each reference to it then says so, beside the sentence the note belongs to.
+WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::string& name) {
+    WordNotes notes;
+    for (const std::string kind : {"footnote", "endnote"}) {
+        if (document.find(kind + "Reference") == std::string_view::npos) continue;
+        const std::string part = "the file's " + kind + "s part ";
+        std::string& problem = notes.problem[kind];
+        problem = part + "is missing";
+        try {
+            const std::string relsEntry = zip.resolve("word/_rels/document.xml.rels");
+            if (relsEntry.empty()) continue;
+            const auto rels = parseRelationships(zip.readEntry(relsEntry), "word/");
+            const auto rel = std::find_if(rels.begin(), rels.end(), [&](const OoxmlRel& r) {
+                return detail::endsWith(r.type, "/" + kind + "s");
+            });
+            const std::string entry = rel == rels.end() ? "" : zip.resolve(rel->target);
+            if (entry.empty()) continue;
+            problem = part + "is damaged or too large";
+            WordNotes read;
+            OfficeBudget budget("Word", name);  // its own: notes never use up the document's
+            wordPartText(zip.readEntry(entry), kind + "s", read, budget, name);
+            notes.text.merge(read.text);
+            problem = part + "doesn't contain it";
+        } catch (const std::exception&) {
+            problem = part + "is damaged or too large";
+        }
+    }
+    return notes;
+}
+
+// Keep paragraphs, their notes and nested table cells in document order, as in docx_utils.py.
+std::string docxText(const std::string& path) {
+    ZipArchive zip(path, "Word", ".docx");
+    const auto name = fs::u8path(path).filename().u8string();
+    const std::string entry = zip.resolve("word/document.xml");
+    if (entry.empty()) throw std::runtime_error("Can't read Word file " + name + ": it is not a valid .docx file.");
+    const std::string xml = zip.readEntry(entry);  // before the notes, which may be larger than the reader allows
+    WordNotes notes = readWordNotes(zip, xml, name);
+    OfficeBudget budget("Word", name);
+    std::string text = wordPartText(xml, "document", notes, budget, name);
+    budget.text(text.size());
+    return text;
 }
 
 constexpr std::uintmax_t kMaxTextBytes = std::uintmax_t{1} << 20;
