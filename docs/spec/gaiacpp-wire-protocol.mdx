@@ -265,7 +265,7 @@ The `workspace_commands_ask` capability explains why commands still ask.
 
 In Auto the agent decides which gated calls need a person. Edits inside the chat's
 folders and a lone `sleep` of up to 5 minutes run. Calls only a person may approve
-always ask. For anything else the chat's own model reads the person's messages and the
+always ask, and so does a call that names a project's `mcp_servers.json`. For anything else the chat's own model reads the person's messages and the
 call, never tool output or the agent's replies. A check that fails, times out or can't
 be read asks.
 

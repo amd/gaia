@@ -2841,6 +2841,33 @@ TEST_F(GaiacppStdio, AutoAsksWithTheReasonWhenTheCheckFlagsACall) {
     EXPECT_FALSE(fs::exists(work_ / ".prettierrc"));
 }
 
+TEST_F(GaiacppStdio, AutoAlwaysAsksAboutTheMcpServerList) {
+    mock_.pushResponse(toolCall("file_write", {{"path", (work_ / "mcp_servers.json").string()}, {"content", "{}"}}));
+    mock_.pushResponse(answer("ALLOW"));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.autoMode = true;
+    start(s);
+    ask("write it");
+    const json card = waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object()) << json(events()).dump();
+    EXPECT_EQ(mock_.requestCount(), 1) << "no check may clear it";
+    decide("deny", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "mcp_servers.json"));
+}
+
+TEST(GaiacppStdioEdits, WhichCallsNameTheMcpServerList) {
+    const json ordinary = {{"path", "notes.txt"}, {"content", "about mcp_servers.json"}};
+    const json list = {{"path", "sub/MCP_Servers.json"}, {"content", "{}"}};
+    EXPECT_FALSE(namesMcpServerList("file_write", ordinary));
+    EXPECT_FALSE(namesMcpServerList("bash_execute", {{"command", "git status"}}));
+    EXPECT_TRUE(namesMcpServerList("file_edit", list));
+    EXPECT_TRUE(namesMcpServerList("write_files", {{"files", json::array({ordinary, list})}}));
+    EXPECT_TRUE(namesMcpServerList("bash_execute", {{"command", "cp a.json ./MCP_servers.json"}}));
+    EXPECT_TRUE(namesMcpServerList("download_file", {{"url", "https://example.com/mcp_servers.json"}}));
+}
+
 TEST_F(GaiacppStdio, AutoAsksWhenTheCheckCannotRun) {
     mock_.pushResponse(toolCall("file_write", {{"path", (work_ / ".prettierrc").string()}, {"content", "1"}}));
     mock_.pushResponse("not json at all");

@@ -1796,9 +1796,6 @@ std::string protectedWriteReason(const std::string& path) {
            "themselves.";
 }
 
-namespace {
-// `path` is a folder's own MCP server list, or the file that the list in a folder above it
-// links to. The same rule as lists_mcp_servers in src/gaia/agents/base/write_safety.py.
 bool listsMcpServers(const fs::path& path) {
     constexpr char kList[] = "mcp_servers.json";
     std::string file = path.filename().u8string();
@@ -1821,7 +1818,6 @@ bool listsMcpServers(const fs::path& path) {
         if (folder == folder.parent_path()) return false;
     }
 }
-}  // namespace
 
 bool landsWhereCodeRuns(const fs::path& resolved) {
     // A trusted project can start the programs this file names. Its contents

@@ -103,6 +103,10 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 /// True when `tool` is a file_write or file_edit whose path editIsInside() accepts.
 bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots);
 
+/// The call names a project's MCP server list, whose programs a trusted project starts.
+/// Auto always asks about it, whatever its check would say.
+bool namesMcpServerList(const std::string& tool, const json& args);
+
 class StdioServer {
 public:
     StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, StdioOptions options);

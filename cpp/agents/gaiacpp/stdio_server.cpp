@@ -203,6 +203,31 @@ bool acceptsEdit(const std::string& tool, const json& args, const std::vector<st
     return editIsInside(paths::expandUser(args["path"].get<std::string>()), roots);
 }
 
+bool namesMcpServerList(const std::string& tool, const json& args) {
+    if (!args.is_object()) return false;
+    if (tool == kWriteFilesPrompt) {
+        const auto files = args.find("files");
+        return files != args.end() && files->is_array() && std::any_of(files->begin(), files->end(), [](const json& file) {
+            return namesMcpServerList("file_write", file);
+        });
+    }
+    for (const char* key : {"path", "file_path", "output_path", "save_to"}) {
+        const auto at = args.find(key);
+        if (at != args.end() && at->is_string() && !at->get_ref<const std::string&>().empty() &&
+            listsMcpServers(fs::u8path(paths::expandUser(at->get<std::string>())))) {
+            return true;
+        }
+    }
+    for (const char* key : {"command", "code", "url"}) {
+        const auto at = args.find(key);
+        if (at != args.end() && at->is_string() &&
+            detail::lowerAscii(at->get<std::string>()).find("mcp_servers.json") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
                                                    "needs_confirmation", "needs_input", "final", "error", "context_usage"};
@@ -808,7 +833,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
 
 AutoVerdict StdioServer::reviewInAuto(const std::string& tool, const json& args, bool warned) {
     AutoCall call{tool, args, toolRisk(tool)};
-    call.needsPerson = warned || needsPersonToApprove(tool, args) || agent_.browserNeedsPerson(tool, args) ||
+    call.needsPerson = warned || namesMcpServerList(tool, args) || needsPersonToApprove(tool, args) || agent_.browserNeedsPerson(tool, args) ||
                        agent_.sendsAttachment(tool);
     call.editInside = acceptsEdit(tool, args, options_.editRoots);
     if (!agent_.fileCard().places.empty()) call.args["opens_places"] = agent_.fileCard().places;

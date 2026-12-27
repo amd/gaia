@@ -1346,7 +1346,7 @@ private:
     AutoVerdict reviewInAuto(Session& s, Run& run, const std::string& tool, const json& args, bool needsPerson) {
         AutoCall call{tool, args, toolRisk(tool)};
         // A fetch that hands another address on carries GAIA's own warning on its card.
-        call.needsPerson = needsPerson || s.agent->sendsAttachment(tool) ||
+        call.needsPerson = needsPerson || namesMcpServerList(tool, args) || s.agent->sendsAttachment(tool) ||
                            ((tool == "web_fetch" || tool == "download_file") && !forwardingNote(args.value("url", "")).empty());
         std::vector<std::string> roots;
         for (const auto& folder : run.autoFolders)
