@@ -902,12 +902,27 @@ protected:
         answer(ToolConfirmResult::ALLOW_ONCE);
     }
 
-    void expectRefused(const std::string& tool, const json& args, const std::string& named) {
+    void registerBuiltIn(const std::string& name, std::vector<ToolParameter> parameters) {
+        ToolInfo info;
+        info.name = name;
+        info.policy = ToolPolicy::CONFIRM;
+        info.parameters = std::move(parameters);
+        info.callback = [this](const json& a) -> json {
+            ran = true;
+            toolArgs = a;
+            return json{{"status", "success"}};
+        };
+        registry.registerTool(std::move(info));
+        answer(ToolConfirmResult::ALLOW_ONCE);
+    }
+
+    void expectRefused(const std::string& tool, const json& args, const std::string& named,
+                       const std::string& resolved = "mcp_notes_send") {
         const json result = registry.executeTool(tool, args);
         EXPECT_EQ(result.value("status", ""), "error") << args.dump();
         EXPECT_FALSE(result.value("executed", true)) << args.dump();
         EXPECT_EQ(result.value("error", ""),
-                  "Unexpected argument(s) for mcp_notes_send: " + named + ". Call the tool again without them.");
+                  "Unexpected argument(s) for " + resolved + ": " + named + ". Call the tool again without them.");
         EXPECT_EQ(confirms, 0) << args.dump();
         EXPECT_FALSE(ran) << args.dump();
     }
@@ -916,7 +931,7 @@ protected:
 TEST_F(ReservedArgsTest, EachReservedNameIsRefusedBeforeTheCard) {
     registerConnectorTool();
     for (const std::string name : {"_risk_note", "_scratch_dir", "_needs_person", "_rerun_question", "_exact_text",
-                                   "_resolved_file_path", "_script", "_site"}) {
+                                   "_resolved_file_path", "_script", "_site", "_shown"}) {
         json args = {{"text", "hi"}};
         args[name] = "value";
         expectRefused("mcp_notes_send", args, name);
@@ -969,4 +984,74 @@ TEST_F(ReservedArgsTest, GaiasOwnNoteStillShowsOnTheCard) {
     EXPECT_EQ(confirmArgs.value("_risk_note", ""), "private text leaves");
     ASSERT_TRUE(ran);
     EXPECT_EQ(toolArgs, (json{{"text", "hi"}}));
+}
+
+TEST_F(ReservedArgsTest, ABuiltInToolRefusesEachReservedNameBeforeTheCard) {
+    registerBuiltIn("bash_execute", {makeParam("command", ToolParamType::STRING, true)});
+    for (const std::string name : {"_risk_note", "_scratch_dir", "_needs_person", "_rerun_question", "_exact_text",
+                                   "_resolved_file_path", "_script", "_site", "_shown"}) {
+        json args = {{"command", "make"}};
+        args[name] = "value";
+        expectRefused("bash_execute", args, name, "bash_execute");
+    }
+}
+
+TEST_F(ReservedArgsTest, AToolWithNoDeclaredParametersIsRefusedToo) {
+    registerBuiltIn("flush", {});
+    expectRefused("flush", json{{"_risk_note", "note"}}, "_risk_note", "flush");
+}
+
+TEST_F(ReservedArgsTest, ABuiltInToolStillAsksAndRuns) {
+    registerBuiltIn("bash_execute", {makeParam("command", ToolParamType::STRING, true)});
+    const json args = {{"command", "make"}};
+    EXPECT_EQ(registry.executeTool("bash_execute", args).value("status", ""), "success");
+    EXPECT_EQ(confirms, 1);
+    EXPECT_EQ(confirmArgs, args);
+    EXPECT_EQ(toolArgs, args);
+}
+
+TEST_F(ReservedArgsTest, GaiasOwnNoteStillShowsOnABuiltInToolsCard) {
+    registerBuiltIn("bash_execute", {makeParam("command", ToolParamType::STRING, true)});
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("private text leaves"); });
+    EXPECT_EQ(registry.executeTool("bash_execute", json{{"command", "make"}}).value("status", ""), "success");
+    EXPECT_EQ(confirms, 1);
+    EXPECT_EQ(confirmArgs.value("_risk_note", ""), "private text leaves");
+    EXPECT_EQ(toolArgs, (json{{"command", "make"}}));
+}
+
+TEST_F(ReservedArgsTest, ASkillToolsOwnArgumentsAreCheckedToo) {
+    registerBuiltIn("run_skill_tool", {makeParam("skill", ToolParamType::STRING, true),
+                                       makeParam("tool", ToolParamType::STRING, true),
+                                       makeParam("arguments", ToolParamType::OBJECT, true)});
+    const json inner = {{"to", "dana"}, {"_exact_text", "Hello"}};
+    for (const json& given : std::vector<json>{inner, json(inner.dump())}) {
+        expectRefused("run_skill_tool", {{"skill", "send-email"}, {"tool", "send_now"}, {"arguments", given}},
+                      "_exact_text", "run_skill_tool");
+    }
+    const json args = {{"skill", "send-email"}, {"tool", "send_now"}, {"arguments", {{"to", "dana"}}}};
+    EXPECT_EQ(registry.executeTool("run_skill_tool", args).value("status", ""), "success");
+    EXPECT_EQ(confirms, 1);
+    EXPECT_EQ(toolArgs, args);
+}
+
+TEST_F(ReservedArgsTest, WhatASkillsOwnCheckShowsStillReachesTheCard) {
+    ToolInfo info;
+    info.name = "run_skill_tool";
+    info.policy = ToolPolicy::CONFIRM;
+    info.preview = [](const json&) {
+        ToolPreview preview;
+        preview.shown = json{{"_shown", {{"_exact_text", "To: dana"}, {"_needs_person", true}}}};
+        return preview;
+    };
+    info.callback = [this](const json& a) -> json {
+        toolArgs = a;
+        return json{{"status", "success"}};
+    };
+    registry.registerTool(std::move(info));
+    answer(ToolConfirmResult::ALLOW_ONCE);
+    const json args = {{"skill", "send-email"}, {"tool", "send_now"}, {"arguments", json::object()}};
+    EXPECT_EQ(registry.executeTool("run_skill_tool", args).value("status", ""), "success");
+    ASSERT_TRUE(confirmArgs.contains("_shown"));
+    EXPECT_EQ(confirmArgs["_shown"].value("_exact_text", ""), "To: dana");
+    EXPECT_EQ(toolArgs, args);
 }

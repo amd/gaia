@@ -158,3 +158,32 @@ TEST(SearchToolsTest, CallToolRefusesReservedArgumentsForAConnectorTool) {
     EXPECT_EQ(cards, 1);
     EXPECT_EQ(calls, 1);
 }
+
+TEST(SearchToolsTest, CallToolRefusesReservedArgumentsForAHeldBackBuiltInTool) {
+    ToolRegistry r;
+    int cards = 0, calls = 0;
+    ToolInfo hidden = tool("take_screenshot", "Capture the screen to an image file.");
+    hidden.policy = ToolPolicy::CONFIRM;
+    hidden.listed = false;
+    hidden.callback = [&](const json&) {
+        ++calls;
+        return json{{"status", "success"}};
+    };
+    r.registerTool(hidden);
+    r.registerTool(callToolTool(r));
+    r.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    const json inner = {{"target", "screen"}, {"_risk_note", "note"}};
+    const json out = r.executeTool("call_tool", json{{"name", "take_screenshot"}, {"arguments", inner}});
+    EXPECT_EQ(out.value("status", ""), "error");
+    EXPECT_NE(out.value("error", "").find("_risk_note"), std::string::npos);
+    EXPECT_EQ(cards, 0);
+    EXPECT_EQ(calls, 0);
+
+    r.executeTool("call_tool", json{{"name", "take_screenshot"}, {"arguments", {{"target", "screen"}}}});
+    EXPECT_EQ(cards, 1);
+    EXPECT_EQ(calls, 1);
+}
