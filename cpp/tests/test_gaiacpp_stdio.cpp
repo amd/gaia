@@ -4774,6 +4774,25 @@ TEST_F(GaiacppStdioBinary, ABackgroundProcessDoesNotHoldTheHostsPipesOpen) {
     child->waitStdoutEof(std::chrono::seconds(10));
 }
 
+TEST_F(GaiacppStdioBinary, ATerminalQueryLeavesItsServerRunningAfterTheAgentExits) {
+    bench::MockLlmServer mock;
+    const fs::path beat = dir_ / "work" / "query";
+    struct StopGuard {
+        const fs::path& beat;
+        ~StopGuard() { testsupport::stopTicking(beat); }
+    } stop{beat};
+    const std::string start = testsupport::startTicking("query", !BashTools::detectShell().empty());
+    mock.pushResponse(toolCall("bash_execute", {{"command", start}}));
+    mock.pushResponse(answer("started"));
+    auto child = spawn(mock.baseUrl(), {"--stdio-one-shot", "--full-access"});
+    child->send(json{{"gaia_query", "start the server"}}.dump());
+    ASSERT_TRUE(waitEvent(child->out, isTerminal).is_object()) << seen(*child);
+    child->closeStdin();
+    ASSERT_TRUE(child->waitExit(kWait)) << seen(*child);
+    EXPECT_EQ(child->exitCode(), 0);
+    EXPECT_TRUE(testsupport::stillTicking(beat)) << "it ended with the query";
+}
+
 // A server a chat started went on for ever, holding its port and its folder.
 TEST_F(GaiacppStdioBinary, AServerLeftRunningEndsWithTheAgentHoweverItEnds) {
     for (const bool killed : {false, true}) {

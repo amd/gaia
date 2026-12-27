@@ -89,6 +89,7 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--mcp": "another way to run gaiacpp",
     "--stdio": "another way to run gaiacpp",
     "--stdio-questions": "requires an interactive --stdio client",
+    "--stdio-one-shot": "goes with a terminal --stdio query",
     "--api-request": "structured input for --stdio only",
     "--resend-reasoning-across-requests": "requires a live --stdio conversation",
     "--dev": "goes with --stdio",

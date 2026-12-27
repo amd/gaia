@@ -475,6 +475,7 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 			// A one-shot has nobody at the keyboard; only the interactive chat
 			// can answer a question, so it must not claim it can.
 			Interactive: false,
+			OneShot:     true,
 			FullAccess:  fullAccess,
 			UseClaude:   useClaude,
 			ClaudeModel: claudeModel,
