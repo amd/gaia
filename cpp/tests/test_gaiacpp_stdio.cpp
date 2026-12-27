@@ -766,6 +766,21 @@ TEST_F(GaiacppStdio, ApiRequestRejectsInvalidSamplingBeforeCallingTheModel) {
     EXPECT_EQ(mock_.requestCount(), 0);
 }
 
+TEST_F(GaiacppStdio, ToolCatalogAppliesModelLimitsEvenBeforeTheFirstQuestion) {
+    Start s;
+    s.model = "Gemma-4-E4B-it-GGUF";
+    s.webTools = true;
+    s.fullAccess = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").value("tool_catalog", false));
+    ASSERT_TRUE(agent_->toolRegistry().hasTool("list_inbox"));
+    control({{"gaia_control", "list_tools"}});
+    const json tools = waitFor("status", 2).at("tools_info");
+    EXPECT_FALSE(tools.contains("list_inbox"));
+    EXPECT_TRUE(tools.contains("file_read"));
+    EXPECT_EQ(mock_.requestCount(), 0);
+}
+
 TEST_F(GaiacppStdio, ToolCatalogIsReadWithoutConsumingAModelTurn) {
     mock_.pushResponse(answer("Still here."));
     start();
@@ -5696,6 +5711,23 @@ TEST_F(GaiacppStdioBinary, EventsReachTheRealBinaryWhileIdleAndDuringATurn) {
     expectCanonical(all);
     EXPECT_EQ(countTerminals(all), 2u);
     EXPECT_EQ(countInbox(all, "waiting"), 1u);
+}
+
+TEST_F(GaiacppStdioBinary, AContentSearchTellsTheModelALineInOtherUpperAndLowerCase) {
+    std::ofstream(dir_ / "work" / "travel.txt") << "Passport number: 0000\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_search", {{"pattern", "*"}, {"path", (dir_ / "work").string()}, {"content_pattern", "passport"}}));
+    mock.pushResponse(answer("done"));
+    auto child = spawn(mock.baseUrl());
+    child->send(json{{"gaia_query", "which file mentions my passport?"}}.dump());
+    ASSERT_TRUE(child->out.waitUntil([](const std::vector<std::string>& lines) {
+        const auto events = parseEvents(lines);
+        return std::any_of(events.begin(), events.end(), [](const json& e) { return e.is_object() && isTerminal(e); });
+    })) << seen(*child);
+    ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+    const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
+    EXPECT_NE(told.find("Passport number: 0000"), std::string::npos) << told;
+    EXPECT_NE(told.find("other_case"), std::string::npos) << told;
 }
 
 // 2,000 mutated post_event lines: stdout stays JSON Lines, nothing hangs or
