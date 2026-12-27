@@ -1424,8 +1424,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     };
     // The word at `at` is what grep or rg searches for, not where: their first plain argument,
     // unless an option before it (-e, -f) already gave the pattern.
-    const auto isSearchPattern = [&](size_t at) {
-        const std::string program = programBefore(at);
+    const auto isSearchPattern = [&](size_t at, const std::string& program) {
         if (program != "grep" && program != "rg") return false;
         const auto words = segmentWords(at, at);
         return std::all_of(words.begin() + 1, words.end(), [](const std::string& w) {
@@ -1439,8 +1438,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
         // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
-        const std::string sizer = programBefore(tokenAt);
-        if ((sizer == "du" || sizer == "df") && reportsOnlySizes(sizer, argsAround(tokenAt))) continue;
+        const std::string program = programBefore(tokenAt);
+        if ((program == "du" || program == "df") && reportsOnlySizes(program, argsAround(tokenAt))) continue;
         if (posixShell && closesPlainSedSubstitution(command, tokenAt, token)) continue;
         if (token.rfind("//", 0) == 0) {
             // After a colon it is the tail of a URL (https://…).
@@ -1458,7 +1457,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
                                           : std::isspace(static_cast<unsigned char>(before)) &&
                                                 (std::isspace(static_cast<unsigned char>(after)) ||
                                                  std::string(";|&>)").find(after) != std::string::npos);
-                if (!whole || !fsCommands.count(programBefore(at)) || isSearchPattern(at)) continue;
+                if (!whole || !fsCommands.count(program) || isSearchPattern(at, program)) continue;
                 return refused(refusal(token));
             }
             bool share = true;  // //host/share
@@ -1482,7 +1481,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             if (!word) continue;
             // ...and only as an argument to a command that walks or changes the
             // filesystem; `a / b` in inline code is division.
-            if (!fsCommands.count(programBefore(tokenAt))) continue;
+            if (!fsCommands.count(program)) continue;
         }
 #ifdef _WIN32
         // Not files: no folder check can place them, and they reach the clipboard and the registry.
@@ -1497,7 +1496,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
                 after == command.size() || std::string(" \t\r\n\";|&").find(command[after]) != std::string::npos;
             const size_t lead = tokenAt == 0 ? std::string::npos : command.find_last_not_of(" \t\"", tokenAt - 1);
             const bool redirected = lead != std::string::npos && (command[lead] == '>' || command[lead] == '<');
-            if ((!redirected && detail::lowerAscii(programBefore(tokenAt)) == "echo") || (token == "\\" && !whole)) {
+            if ((!redirected && detail::lowerAscii(program) == "echo") || (token == "\\" && !whole)) {
                 continue;
             }
             expanded = cmdDrivePlace(token, cwd);
@@ -1506,7 +1505,6 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
 #endif
         if (contains(expanded)) continue;
         // As with a relative cd below: the shell may step beside an attached file, and what runs there is judged then.
-        const std::string program = programBefore(tokenAt);
         if ((program == "cd" || program == "chdir" || program == "pushd") && !attachedFileFolder(expanded).empty()) {
             continue;
         }
@@ -1519,7 +1517,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         const fs::path rel = fs::u8path(expanded).relative_path();
         const bool globbedTop = unquoted && !rel.empty() &&
                                 rel.begin()->u8string().find_first_of("*?[{") != std::string::npos &&
-                                fsCommands.count(programBefore(tokenAt));
+                                fsCommands.count(program);
         // D:x reads from a folder GAIA can only guess at, so a name missing there is no sign of a pattern.
         const bool driveRelative = cmdRelativeAt.count(tokenAt) && token[0] != '\\' && token[0] != '/';
         if (inSystemDir(abs) || (!globbedTop && !driveRelative && looksLikePattern(abs))) continue;
