@@ -1303,6 +1303,14 @@ private:
 
     void pathIfLikely(const std::string& t, const State& st) {
         if (t.size() < 2 || t.find("://") != std::string::npos) return;
+#ifndef _WIN32
+        // No drives here: a:/x is a key and the path /x, or the file a:/x in this folder.
+        if (t[0] != '/' && isAbsolute(t) && t[2] == '/') {
+            pathIfLikely(t.substr(2), st);
+            path({escaped("./" + t), false, false}, st);
+            return;
+        }
+#endif
         const bool climbs = t == ".." || t.rfind("../", 0) == 0 || t.find("/../") != std::string::npos ||
                             (t.size() > 3 && t.compare(t.size() - 3, 3, "/..") == 0);
         if (isAbsolute(t) || t.rfind("~/", 0) == 0 || climbs || t.find('/') != std::string::npos) {

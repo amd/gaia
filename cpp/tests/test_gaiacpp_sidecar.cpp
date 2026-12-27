@@ -4450,9 +4450,11 @@ TEST_F(FewerCards, AShellListingOfFilesJustWrittenGoesToTheFileToolsInsteadOfAsk
     const gaia::Workspace workspace({work_.string()});
     const bool shellAsksHere = !workspace.locate(tabs_.string(), work_.string()).system;
     ASSERT_GE(modelRequests().size(), 3u);
-    EXPECT_EQ(modelRequests()[2].dump().find("holds only files you wrote") != std::string::npos, shellAsksHere);
+    const std::string told = modelRequests()[2].dump();
+    EXPECT_EQ(told.find("holds only files you wrote") != std::string::npos, shellAsksHere)
+        << ls.dump() << "\n" << told.substr(told.size() - (std::min)(told.size(), size_t{1500}));
     // Asked for twice in a turn, it is wanted from the shell: the user decides, as before.
-    EXPECT_EQ(!run("r2", kDeny).empty(), shellAsksHere);
+    EXPECT_EQ(!run("r2", kDeny).empty(), shellAsksHere) << ls.dump();
     EXPECT_GE(run("r3", kDeny).size(), 1u) << "a program still asks";
     std::ofstream(tabs_ / "theirs.txt") << "not GAIA's";
     oneByOne({{"bash_execute", {{"command", "ls -l \"" + tabs_.generic_string() + "\""}}}});  // r2 refused the other
@@ -4478,9 +4480,9 @@ TEST_F(FewerCards, ALookAtFilesJustSavedDoesNotAskForTheirFolderAgain) {
     const auto next = [&] { return run("r" + std::to_string(++turn), kDeny); };
     for (const auto& command : looks) {
         const auto cards = next();
-        EXPECT_TRUE(cards.empty()) << command << cardList(cards);
+        EXPECT_TRUE(cards.empty()) << at << command << "\nchat folders: " << allowed_.dump() << cardList(cards);
     }
-    for (const auto& command : works) EXPECT_GE(next().size(), 1u) << command;
+    for (const auto& command : works) EXPECT_GE(next().size(), 1u) << at << command << "\nchat folders: " << allowed_.dump();
     EXPECT_EQ(made(tabs_, 2), 2);
     EXPECT_FALSE(fs::exists(tabs_ / "sum.txt"));
 }
