@@ -104,6 +104,8 @@ public:
         size_t maxTotalChunks = 0;
         size_t maxChunks = 0;  // No additional ceiling on document retrieval.
         std::string embeddingModel;  // empty = keyword-only retrieval
+        ChunkingConfig documentChunks() const { return {chunkSize, chunkOverlap.value_or(chunkSize / 5)}; }
+        bool retainDocumentText() const { return !unattended && !documentsOff; }
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         bool automations = true;     // scheduled reminders, summaries, alerts and triggers

@@ -21,10 +21,12 @@
 #include <random>
 #include <thread>
 
+#include "../agents/gaiacpp/document_owner.h"
 #include "document_coordinator.h"
 #include "document_grant.h"
 #include "document_preparation.h"
 #include "support/env.h"
+#include "support/mock_llm_server.h"
 #include "support/pdf_with_blank_pages.h"
 
 using namespace gaia;
@@ -873,14 +875,14 @@ TEST(DocumentIndexTest, PendingAndCompletedPreparationsAreBoundedEvenWithOutstan
     EXPECT_TRUE(reaches(queue, third, JobState::Ready));
     limits.jobs = 2;
     limits.bytes = 32 * 1024;
-    Coordinator small(limits);
-    const auto kept = small.submit(a, 1, allowDocument);
-    ASSERT_TRUE(reaches(small, kept, JobState::Ready));
+    Coordinator bounded(limits);
+    const auto kept = bounded.submit(a, 1, allowDocument);
+    ASSERT_TRUE(reaches(bounded, kept, JobState::Ready));
     std::string text;
     for (int i = 0; i < 1000; ++i) text += "This is a long inventory document.\n\n";
-    const auto tooLarge = small.submit(d.write("large.txt", text), 1, allowDocument);
-    EXPECT_TRUE(reaches(small, tooLarge, JobState::Expired));
-    EXPECT_EQ(small.status(kept).state, JobState::Ready);
+    const auto tooLarge = bounded.submit(d.write("large.txt", text), 1, allowDocument);
+    EXPECT_TRUE(reaches(bounded, tooLarge, JobState::Expired));
+    EXPECT_EQ(bounded.status(kept).state, JobState::Ready);
     limits.bytes = 1024 * 1024;
     limits.lifetime = std::chrono::milliseconds(10);
     Coordinator shortLived(limits);
@@ -916,6 +918,19 @@ TEST(DocumentIndexTest, AFailedPreparationReportsTheOriginalErrorAndCanBeRetried
     EXPECT_EQ(result.at("failed").at(0).value("missing_program", ""), "reader");
     EXPECT_TRUE(other.files().empty());
     EXPECT_EQ(calls.load(), 2);
+}
+
+TEST(DocumentIndexTest, ShutdownDuringJoinClosesAdmissionEvenForReadyWork) {
+    TempDir d;
+    const auto file = d.write("ready.txt", "prepared before shutdown");
+    Coordinator queue({});
+    auto upload = queue.submit(file, 5, allowDocument);
+    ASSERT_TRUE(reaches(queue, upload, JobState::Ready));
+    const auto shutdown = [&](const std::string&) {
+        queue.shutdown();
+        return std::string();
+    };
+    EXPECT_THROW(queue.join(upload, file, 5, shutdown), std::runtime_error);
 }
 
 TEST(DocumentIndexTest, JoiningRequiresBothGrantsAndTheOriginalJob) {
@@ -1095,6 +1110,300 @@ struct LibraryProfile {
     }
 };
 }  // namespace
+
+namespace {
+using Owner = gaia::detail::DocumentOwner;
+using Provider = gaia::detail::DocumentProvider;
+
+AgentConfig documentEndpoint(const std::string& url = "http://127.0.0.1:1") {
+    AgentConfig cfg;
+    cfg.baseUrl = url;
+    cfg.apiKey = "fixture-only";
+    return cfg;
+}
+
+Provider keywordProvider(uint64_t revision = 1) {
+    return Provider::keywords(documentEndpoint(), {}, false, GaiaAgent::Options{}, revision);
+}
+}  // namespace
+
+TEST(DocumentIndexTest, ReusedLibraryReaderSeesAnotherConnectionAndDoesNotQueueChecksBehindIt) {
+    LibraryProfile fixture;
+    auto reader = std::make_shared<projection::Reader>();
+    const auto first = projection::read(&fixture.ref, {}, {}, reader);
+    ASSERT_TRUE(first && reader->connection);
+    EXPECT_FALSE(reader->connection->inTransaction());
+    EXPECT_THROW(reader->connection->execute("DELETE FROM copies"), DatabaseError);
+    Database other(fixture.db.path());
+    other.execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    EXPECT_TRUE(projection::current(*first, false));
+    EXPECT_FALSE(projection::current(*first, true));
+    ASSERT_FALSE(reader->connection->inTransaction());
+    other.execute("DELETE FROM copies");
+    std::unique_lock<std::mutex> busy(reader->mutex);
+    auto query = std::async(std::launch::async, [&] { return projection::current(*first, false); });
+    const auto done = query.wait_for(std::chrono::seconds(5));
+    busy.unlock();
+    EXPECT_EQ(done, std::future_status::ready);
+    EXPECT_FALSE(query.get());
+    EXPECT_FALSE(projection::current(*first, false));
+}
+
+TEST(DocumentIndexTest, EarlyLibraryJoinAndLateDispatchShareTheDownloadedLocalModelAndOneJob) {
+    LibraryProfile fixture;
+    bench::MockLlmServer server;
+    server.setModelsList(R"({"data":[{"id":"tiny","recipe":"llamacpp","downloaded":true}]})");
+    const json vector = {{"index", 0}, {"embedding", letterEmbed({"morning"}).front()}};
+    server.setEmbeddingResponse(json{{"data", json::array({vector})}}.dump());
+    Owner owner(allowDocument);
+    Owner::Turn turn(owner);  // A queue first created during a turn must already be paused.
+    const auto cfg = documentEndpoint(server.baseUrl());
+    GaiaAgent::Options options;
+    options.embeddingModel = "tiny";
+    const auto id = owner.configure([&] {
+        auto selected = Provider::local(cfg, {}, false, options, 1);
+        EXPECT_EQ(selected.embeddingModel(), "tiny");
+        return selected;
+    });
+    ToolRegistry tools;
+    DocumentIndex target(letterEmbed, "tiny", options.documentChunks(), options.retainDocumentText());
+    target.registerTools(tools, allowDocument);
+    const auto index = [&](const char* session) {
+        return owner.indexViaTool(id, tools, target, session, fixture.file.u8string(), allowDocument, stopIfStuck());
+    };
+    EXPECT_FALSE(index("unattached"));
+    const auto early = index("first");
+    ASSERT_TRUE(early);
+    ASSERT_EQ(early->value("status", ""), "success") << early->dump();
+    const auto status = owner.status(id, fixture.ref);
+    ASSERT_TRUE(status.sourceClosed);
+    EXPECT_EQ(status.progress.state, JobState::Ready);
+    fixture.db.execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    ASSERT_TRUE(fs::remove(fixture.copy));
+    EXPECT_EQ(owner.prepare(id, fixture.ref).progress.state, JobState::Ready);
+    target.removeFile(fixture.file.u8string());
+    const auto second = index("second");
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->value("status", ""), "success") << second->dump();
+    EXPECT_FALSE(target.query("morning").empty());
+    ASSERT_EQ(server.embeddingRequests().size(), 1u);
+    EXPECT_EQ(json::parse(server.embeddingRequests().front()).at("model"), "tiny");
+    EXPECT_EQ(server.modelsRequestCount(), 1);
+    EXPECT_TRUE(server.receivedLoadBodies().empty());
+    EXPECT_TRUE(server.receivedPullBodies().empty());
+
+    // A failed refresh cannot turn an explicit embedding request into a
+    // keyword job or continue using the previous generation.
+    server.setModelsList(R"({"data":[{"id":"tiny","recipe":"llamacpp","cloud_provider":"hosted"}]})");
+    EXPECT_THROW(owner.configure([&] { return Provider::local(cfg, {}, false, options, 1); }), std::runtime_error);
+    EXPECT_THROW(owner.status(id, fixture.ref), std::runtime_error);
+    EXPECT_THROW(Provider::keywords(cfg, {}, false, options, 1), std::invalid_argument);
+}
+
+TEST(DocumentIndexTest, DispatchRacingAnAdmissionCannotStartATwinAndOneStoppedWaiterLeavesItQueued) {
+    LibraryProfile fixture;
+    std::promise<void> admitted, release;
+    auto gate = release.get_future().share();
+    std::atomic<int> checks{0};
+    Owner owner([&](const std::string&) {
+        if (++checks == 1) {
+            admitted.set_value();
+            if (gate.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return "Timed out";
+        }
+        return "";
+    });
+    Owner::Turn turn(owner);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    auto dispatch = std::async(std::launch::async, [&] { return owner.prepare(id, fixture.ref); });
+    ASSERT_EQ(admitted.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    const auto concurrent = owner.prepare(id, fixture.ref);
+    EXPECT_EQ(concurrent.progress.state, JobState::Queued);
+    EXPECT_FALSE(concurrent.sourceClosed);
+    ToolRegistry tools;
+    DocumentIndex target({}, "", {}, true);
+    target.registerTools(tools, allowDocument);
+    int polls = 0;
+    EXPECT_THROW(owner.indexViaTool(id, tools, target, "first", fixture.file.u8string(), allowDocument,
+                                    [&] { return ++polls == 2; }), std::runtime_error);
+    EXPECT_EQ(checks.load(), 1);
+    release.set_value();
+    ASSERT_EQ(dispatch.get().progress.state, JobState::Queued);
+    const auto second = owner.indexViaTool(id, tools, target, "second", fixture.file.u8string(), allowDocument,
+                                          stopIfStuck());
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->value("status", ""), "success") << second->dump();
+    EXPECT_EQ(target.files().size(), 1u);
+}
+
+TEST(DocumentIndexTest, RolloverJoinsTheOldWorkerWithoutBlockingANewTurn) {
+    LibraryProfile fixture;
+    const auto caller = std::this_thread::get_id();
+    std::atomic<bool> hold{true};
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    Owner owner([&](const std::string&) {
+        if (std::this_thread::get_id() != caller && hold.exchange(false)) {
+            entered.set_value();
+            if (gate.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return "Timed out";
+        }
+        return "";
+    });
+    const auto old = owner.configure([] { return keywordProvider(); });
+    owner.prepare(old, fixture.ref);
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    auto change = std::async(std::launch::async, [&] { return owner.configure([] { return keywordProvider(2); }); });
+    const auto deadline = stopIfStuck();
+    bool retired = false;
+    while (!retired && !deadline()) {
+        try {
+            owner.status(old, fixture.ref);
+            std::this_thread::yield();
+        } catch (const std::runtime_error&) {
+            retired = true;
+        }
+    }
+    EXPECT_TRUE(retired);
+    Owner::Turn duringRefresh(owner);  // No host lock is held over the join.
+    EXPECT_EQ(change.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+    release.set_value();
+    const auto fresh = change.get();
+    ASSERT_NE(old, fresh);
+    EXPECT_THROW(owner.prepare(old, fixture.ref), std::runtime_error);
+    EXPECT_EQ(owner.prepare(fresh, fixture.ref).progress.state, JobState::Queued);
+    EXPECT_EQ(owner.cancel(fresh, fixture.ref).progress.state, JobState::Cancelled);
+    EXPECT_EQ(owner.prepare(fresh, fixture.ref).progress.state, JobState::Cancelled);
+}
+
+TEST(DocumentIndexTest, FailedPermissionCallbackCopyClosesTheReservedSource) {
+    struct Check {
+        Check() = default;
+        Check(Check&&) noexcept = default;
+        Check(const Check&) { throw std::runtime_error("Cannot copy permission check"); }
+        std::string operator()(const std::string&) const { return {}; }
+    };
+    LibraryProfile fixture;
+    Owner owner{Check{}};
+    const auto id = owner.configure([] { return keywordProvider(); });
+    EXPECT_THROW(owner.prepare(id, fixture.ref), std::runtime_error);
+    const auto failed = owner.status(id, fixture.ref);
+    EXPECT_EQ(failed.progress.state, JobState::Failed);
+    EXPECT_TRUE(failed.sourceClosed);
+    EXPECT_EQ(owner.prepare(id, fixture.ref).progress.state, JobState::Failed);
+}
+
+TEST(DocumentIndexTest, CancellingDuringAdmissionStopsThePendingUploadAndItsLateDispatch) {
+    LibraryProfile fixture;
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    std::atomic<int> checks{0};
+    Owner owner([&](const std::string&) {
+        if (++checks == 1) {
+            entered.set_value();
+            if (gate.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return "Timed out";
+        }
+        return "";
+    });
+    const auto id = owner.configure([] { return keywordProvider(); });
+    auto dispatch = std::async(std::launch::async, [&] { return owner.prepare(id, fixture.ref); });
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    const auto cancelled = owner.cancel(id, fixture.ref);
+    EXPECT_EQ(cancelled.progress.state, JobState::Cancelled);
+    EXPECT_FALSE(cancelled.sourceClosed);
+    release.set_value();
+    EXPECT_THROW(dispatch.get(), std::runtime_error);
+    const auto late = owner.prepare(id, fixture.ref);
+    EXPECT_EQ(late.progress.state, JobState::Cancelled);
+    EXPECT_TRUE(late.sourceClosed);
+    EXPECT_EQ(checks.load(), 1);
+}
+
+TEST(DocumentIndexTest, ChangingTheProviderDuringAJoinInvalidatesTheReceivingIndex) {
+    LibraryProfile fixture;
+    Owner owner(allowDocument);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    Owner::Turn turn(owner);
+    ToolRegistry tools;
+    DocumentIndex target({}, "", {}, true);
+    target.registerTools(tools, allowDocument);
+    int checks = 0;
+    const auto change = [&](const std::string&) {
+        if (++checks == 2) owner.disable();
+        return std::string();
+    };
+    EXPECT_THROW(owner.indexViaTool(id, tools, target, "first", fixture.file.u8string(), change, stopIfStuck()),
+                 std::runtime_error);
+    EXPECT_EQ(checks, 2);
+    EXPECT_TRUE(target.files().empty());
+}
+
+TEST(DocumentIndexTest, DocumentGenerationIncludesEffectiveBindingAndIndexSettingsNotRetrievalCount) {
+    Owner owner(allowDocument);
+    auto cfg = documentEndpoint();
+    ServerOrigin origin;
+    bool shared = false;
+    GaiaAgent::Options options;
+    const auto configure = [&] {
+        return owner.configure([&] { return Provider::keywords(cfg, origin, shared, options, 4); });
+    };
+    options.chunkSize = 250;
+    EXPECT_EQ(options.documentChunks().chunkOverlap, 50u);
+    auto current = configure();
+    options.maxChunks = 2;
+    options.chunkOverlap = 50;
+    EXPECT_EQ(configure(), current);
+    const auto changed = [&] {
+        const auto next = configure();
+        EXPECT_NE(next, current);
+        current = next;
+    };
+    cfg.apiKey = "rotated-fixture";
+    changed();
+    cfg.apiKeyHeader = "api-key";
+    changed();
+    cfg.baseUrl = "http://127.0.0.1:2";
+    changed();
+    cfg.usersServer = true;
+    changed();
+    shared = true;
+    changed();
+    origin.source = ServerSource::Flag;
+    changed();
+    options.maxTotalChunks = 20;
+    changed();
+    options.chunkOverlap = 4;
+    changed();
+    options.chunkSize = 200;
+    changed();
+    options.unattended = true;
+    changed();
+    EXPECT_FALSE(options.retainDocumentText());
+    options.documentsOff = true;
+    EXPECT_THROW(configure(), std::invalid_argument);
+}
+
+TEST(DocumentIndexTest, OwnerDoesNotRepeatExpiredWorkAndReclaimsWithdrawnLeasesAtCapacity) {
+    LibraryProfile fixture;
+    Coordinator::Limits limits;
+    limits.jobs = 1;
+    limits.bytes = 0;
+    Owner owner(allowDocument, limits);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    owner.prepare(id, fixture.ref);
+    const auto stop = stopIfStuck();
+    while (owner.status(id, fixture.ref).progress.state != JobState::Expired && !stop())
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_EQ(owner.prepare(id, fixture.ref).progress.state, JobState::Expired);
+    Owner::Turn turn(owner);
+    auto another = fixture.ref;
+    ++another.revision;
+    EXPECT_THROW(owner.prepare(id, another), std::runtime_error);
+    fixture.db.execute("UPDATE copies SET revision = revision + 1");
+    EXPECT_EQ(owner.prepare(id, another).progress.state, JobState::Queued);
+    EXPECT_THROW(owner.status(id, fixture.ref), std::runtime_error);
+    fixture.db.execute("DELETE FROM copies");
+    owner.sweep(id);
+    EXPECT_THROW(owner.status(id, another), std::runtime_error);
+}
 
 TEST(DocumentIndexTest, AnEarlyLibraryAttachmentFindsTheExactUploadAndOutlivesItsCopy) {
     LibraryProfile fixture;

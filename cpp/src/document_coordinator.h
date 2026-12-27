@@ -97,6 +97,7 @@ public:
         const auto file = Preparation::checkedPath(path, check);
         const auto revision = Revision::of(file, generation);
         std::lock_guard<std::mutex> lock(mu_);
+        if (stopping_) throw std::runtime_error("Document preparation cancelled.");
         prune();
         for (const auto& job : jobs_) {
             if (job->status.state == State::Failed || !(job->revision == revision)) continue;
@@ -120,7 +121,7 @@ public:
     // the library grant revokes every waiter using it.
     Ticket join(Ticket source, const std::string& path, uint64_t generation, Check check) {
         auto& origin = own(source);
-        if (origin.cancelled()) throw std::runtime_error("Document preparation cancelled.");
+        if (stopping_ || origin.cancelled()) throw std::runtime_error("Document preparation cancelled.");
         if (origin.source) throw std::invalid_argument("Join the original document preparation.");
         const auto job = source.job_.lock();
         if (!job) throw std::runtime_error("Document preparation expired. Request it again.");
@@ -135,7 +136,7 @@ public:
         std::lock_guard<std::mutex> publication(origin.publication());
         std::lock_guard<std::mutex> lock(mu_);
         prune();
-        if (origin.cancelled()) throw std::runtime_error("Document preparation cancelled.");
+        if (stopping_ || origin.cancelled()) throw std::runtime_error("Document preparation cancelled.");
         if (job->expired) throw std::runtime_error("Document preparation expired. Request it again.");
         return admit(job, std::move(check), source.grant_);
     }
@@ -245,16 +246,18 @@ public:
         if (stop && stop()) cancel(ticket);
         std::lock_guard<std::mutex> lock(grant.publication());
         return Preparation::install(target, file, prepared, [&](const std::string& name) {
-            if (grant.cancelled()) return std::string("Document preparation cancelled.");
+            if (stopping_ || grant.cancelled()) return std::string("Document preparation cancelled.");
             job->revision.verify(name, generation);
             return std::string();
         }, evicted);
     }
 
-private:
+    // The owner retires one provider's workers before publishing the next.
+    // In-flight callers may still own the retired queue until their wait ends.
     void shutdown() {
         {
             std::lock_guard<std::mutex> lock(mu_);
+            if (stopping_) return;
             stopping_ = true;
             changed_.notify_all();
         }
@@ -262,6 +265,7 @@ private:
         if (priority_.joinable()) priority_.join();
     }
 
+private:
     struct Revision {
         std::string file;
         uint64_t generation;
@@ -541,6 +545,7 @@ private:
         changed_.notify_all();
         try {
             while (!job->complete()) {
+                if (stopping_) throw std::runtime_error("Document preparation cancelled.");
                 lock.unlock();
                 if (stop && stop()) cancel(ticket);
                 if (ticket.grant_->cancelled()) throw std::runtime_error("Document preparation cancelled.");

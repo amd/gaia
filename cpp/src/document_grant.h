@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -148,8 +149,35 @@ struct Reference {
     int64_t revision;
     std::string lease;  // Private to the authenticated host. Never part of status or a tool call.
 
+    bool valid() const {
+        return !documentId.empty() && documentId.size() <= 128 && documentId.find('\0') == std::string::npos &&
+               revision > 0 && hex(lease, 64);
+    }
+
     bool operator==(const Reference& other) const {
         return documentId == other.documentId && revision == other.revision && lease == other.lease;
+    }
+};
+
+// A generation can reuse one read-only connection for its many worker
+// checkpoints. A concurrent check uses a private connection instead of
+// waiting for another query's busy timeout or sharing its read transaction.
+struct Reader {
+    std::mutex mutex;
+    fs::path path;
+    std::string identity;
+    std::optional<Database> connection;
+
+    Database& open(const fs::path& file, const std::string& id) {
+        if (!connection || path != file || identity != id) {
+            Database::Options options;
+            options.readOnly = true;
+            options.busyTimeoutMs = 50;
+            path = file;
+            identity = id;
+            connection.emplace(file.u8string(), options);
+        }
+        return *connection;
     }
 };
 
@@ -160,6 +188,7 @@ struct Row {
     uint64_t bytes;
     double mtime;
     int64_t expires;
+    std::shared_ptr<Reader> reader;
 
     fs::path source() const { return home / "document-preparations" / fs::u8path(copy); }
 
@@ -170,8 +199,7 @@ struct Row {
         // The app issues copies only for its text and structured document formats.
         static const std::set<std::string> formats = {".txt", ".md", ".mdx", ".markdown", ".rst", ".log",
                                                      ".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"};
-        require(!ref.documentId.empty() && ref.documentId.size() <= 128 &&
-                ref.documentId.find('\0') == std::string::npos && ref.revision > 0 && hex(ref.lease, 64) &&
+        require(ref.valid() &&
                 path.is_absolute() && path == path.lexically_normal() && file.find('\0') == std::string::npos &&
                 formats.count(lower) && hex(sha256, 64) && bytes && bytes <= 128 * 1024 * 1024 &&
                 !originalId.empty() && std::isfinite(mtime) && expires > 0);
@@ -181,10 +209,10 @@ struct Row {
     }
 };
 
-// One projection per check. A connection or read transaction must never cross
-// a wait, or a second app's cancellation can be hidden by an old WAL snapshot.
+// One projection per check. No statement or read transaction may cross a
+// wait, or a second app's cancellation can be hidden by an old WAL snapshot.
 inline std::optional<Row> read(const Reference* grant, const std::string& session = {},
-                               const std::string& selected = {}) {
+                               const std::string& selected = {}, const std::shared_ptr<Reader>& reader = {}) {
     try {
         require(!paths::isSet("GAIA_ALLOWED_PATHS"));
         const auto home = fs::u8path(paths::gaiaHome());
@@ -196,10 +224,10 @@ inline std::optional<Row> read(const Reference* grant, const std::string& sessio
         const auto path = home / "chat" / "gaia_chat.db";
         File database;
         database.open(path);
-        Database::Options options;
-        options.readOnly = true;
-        options.busyTimeoutMs = 50;
-        Database db(path.u8string(), options);
+        Reader local;
+        std::unique_lock<std::mutex> exclusive;
+        if (reader) exclusive = std::unique_lock<std::mutex>(reader->mutex, std::try_to_lock);
+        auto& db = (exclusive.owns_lock() ? *reader : local).open(path, database.identity);
         // Neither view exists before the first eligible upload. A partial
         // contract is an error, as is an explicit request without a grant.
         if (!db.tableExists("native_document_sessions_v1")) {
@@ -230,7 +258,8 @@ inline std::optional<Row> read(const Reference* grant, const std::string& sessio
         Row row{{statement.columnText(0), statement.columnInt64(1), statement.columnText(2)},
                 home, database.identity, statement.columnText(3), statement.columnText(4),
                 statement.columnText(7), statement.columnText(9), statement.columnText(10),
-                static_cast<uint64_t>(statement.columnInt64(5)), statement.columnDouble(6), statement.columnInt64(8)};
+                static_cast<uint64_t>(statement.columnInt64(5)), statement.columnDouble(6), statement.columnInt64(8),
+                reader};
         require(!statement.step() && (grant ? row.ref == *grant : row.file == selected));
         row.validate();
         return row;
@@ -241,7 +270,7 @@ inline std::optional<Row> read(const Reference* grant, const std::string& sessio
 }
 
 inline bool current(const Row& row, bool reading) {
-    const auto next = read(&row.ref);
+    const auto next = read(&row.ref, {}, {}, row.reader);
     if (!next || next->home != row.home || next->databaseId != row.databaseId || next->file != row.file ||
         next->originalId != row.originalId || next->sha256 != row.sha256 || next->mtime != row.mtime ||
         next->bytes != row.bytes || next->expires != row.expires)
@@ -308,11 +337,11 @@ public:
 
     // The host owns policy and provider checks. This callback may outlive a
     // cancellation and must never capture a live agent or prompt for access.
-    static LibraryUpload submit(Queue& queue, const Reference& ref, Check owner) {
+    static LibraryUpload submit(Queue& queue, const Reference& ref, Check owner,
+                                const std::shared_ptr<library_document::Reader>& reader = {}) {
         using namespace library_document;
-        require(owner && !ref.documentId.empty() && ref.documentId.size() <= 128 &&
-                ref.revision > 0 && hex(ref.lease, 64));
-        auto found = read(&ref);
+        require(owner && ref.valid());
+        auto found = read(&ref, {}, {}, reader);
         require(found && !found->copy.empty());
         const auto row = std::make_shared<const Row>(std::move(*found));
         const auto check = [row, owner = std::move(owner)](const std::string& file) -> std::string {
