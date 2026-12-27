@@ -138,6 +138,22 @@ TEST_F(AllowedToolsStoreTest, Persistence) {
     EXPECT_FALSE(reloaded.isAlwaysAllowed("nonexistent"));
 }
 
+TEST_F(AllowedToolsStoreTest, AConnectorGrantStaysInTheChat) {
+    store->addAlwaysAllowed("mcp:tide:tide_height");
+
+    // Listed and honoured for this chat, so the UI can show and revoke it...
+    EXPECT_TRUE(store->isChatGrant("mcp:tide:tide_height"));
+    EXPECT_FALSE(store->isAlwaysAllowed("mcp:tide:tide_height"));
+    const auto listed = store->allAllowed();
+    EXPECT_NE(std::find(listed.begin(), listed.end(), "mcp:tide:tide_height"), listed.end());
+    // ...but never written, even by a disk-backed store.
+    AllowedToolsStore reloaded(storeDir.string());
+    EXPECT_FALSE(reloaded.isChatGrant("mcp:tide:tide_height"));
+
+    store->removeAlwaysAllowed("mcp:tide:tide_height");
+    EXPECT_FALSE(store->isChatGrant("mcp:tide:tide_height"));
+}
+
 TEST_F(AllowedToolsStoreTest, RemoveTool) {
     store->addAlwaysAllowed("tool_a");
     store->addAlwaysAllowed("tool_b");
