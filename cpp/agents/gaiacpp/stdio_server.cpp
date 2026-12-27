@@ -1118,7 +1118,9 @@ int StdioServer::run() {
         wire.reasoningDeltas = options_.reasoningDeltas;
         wire.sink = [this](const json& event) {
             // Mark the envelope only. Never interpret a tool's own data as permission to attach a file.
-            if (event.value("type", "") == "tool_result" && agent_.sendsAttachment(event.value("tool", ""))) {
+            if (auto masked = agent_.maskedMemoryCall(event)) {
+                write(*masked);
+            } else if (event.value("type", "") == "tool_result" && agent_.sendsAttachment(event.value("tool", ""))) {
                 json marked = event;
                 marked["chat_attachment"] = true;
                 write(marked);

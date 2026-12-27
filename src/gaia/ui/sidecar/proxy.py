@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json as _json
 import os
+import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
@@ -75,6 +76,28 @@ def _timeout_env_var(agent_id: str) -> str:
     return f"GAIA_{agent_id.upper()}_SIDECAR_TIMEOUT"
 
 
+def parse_timeout_env(env_var: str, default: float = 300.0) -> float:
+    """Parse a positive, finite timeout in seconds from *env_var*."""
+    raw = os.environ.get(env_var)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as e:
+        raise ValueError(
+            f"{env_var}={raw!r} is not a number. Set it to a positive finite "
+            f"number of seconds up to {threading.TIMEOUT_MAX:g}, or unset it to "
+            f"use the {default:.0f}s default."
+        ) from e
+    if not 0 < value <= threading.TIMEOUT_MAX:
+        raise ValueError(
+            f"{env_var}={raw!r} must be a positive finite number of seconds "
+            f"up to {threading.TIMEOUT_MAX:g}, or unset it to use the "
+            f"{default:.0f}s default."
+        )
+    return value
+
+
 class SidecarProxy:
     """HTTP transport onto one running sidecar's ``/v1/<agent_id>/`` contract.
 
@@ -97,7 +120,7 @@ class SidecarProxy:
         self.timeout = (
             timeout
             if timeout is not None
-            else float(os.environ.get(_timeout_env_var(agent_id), "300"))
+            else parse_timeout_env(_timeout_env_var(agent_id), 300.0)
         )
         if session is None:
             import requests

@@ -307,6 +307,23 @@ def test_a_retired_private_entry_is_not_named_in_the_result(store):
     assert len(store.search("sertraline", include_sensitive=True, top_k=10)) == 1
 
 
+def test_the_stored_flag_decides_what_a_result_quotes(store):
+    """Saving a private memory's words again, unmarked, must not quote them."""
+    host = _Host(store)
+    fact = "Sees a counsellor on Tuesdays"
+    _remember(host, "Remember privately that I see one", fact, sensitive="true")
+    again = _remember(host, "I see a counsellor on Tuesdays", fact, category="todo")
+    assert again["sensitive"] is True
+    assert "counsellor" not in str(again)
+
+    with _memory_tools(host) as tools:
+        changed = tools["update_memory"](again["knowledge_id"], entity="health")
+    assert changed["sensitive"] is True
+
+    plain = _remember(host, "Remember I like sencha", "Likes sencha")
+    assert plain["message"] == "Remembered: Likes sencha" and "sensitive" not in plain
+
+
 def test_a_correction_retires_every_equally_close_older_wording(store):
     host = _Host(store)
     _remember(host, TEAL, TEAL)
