@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from gaia.daemon import broker_client
-from gaia.llm import lemonade_client
+from gaia.llm import lemonade_client, window_share
 from gaia.llm.lemonade_client import CONVERSATION_SLOT, SIDE_SLOT, LemonadeClient
 from gaia.llm.window_share import WindowShare, folder_for, tokens_at_most
 
@@ -35,6 +35,7 @@ REPLY = 100
 @pytest.fixture(autouse=True)
 def _own_home(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(lemonade_client, "_PARALLEL_CAPACITY", {})
     monkeypatch.setattr(lemonade_client, "_SHARED_WINDOWS", {})
     monkeypatch.setattr(broker_client, "_discovery_enabled", False)
     monkeypatch.delenv("GAIA_MODEL_BROKER_URL", raising=False)
@@ -51,6 +52,7 @@ class _Server(ThreadingHTTPServer):
         self.failed: set[int] = set()
         self.most = 0
         self.slots: list[int] = []
+        self.text_requests: list[dict] = []
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -78,6 +80,18 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - stdlib name
         srv = self.server
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/v1/completions":
+            srv.text_requests.append(body)
+            data = (
+                b'data: {"choices":[{"index":0,"text":"ok","finish_reason":"stop"}]}\n\n'
+                b"data: [DONE]\n\n"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         slot = body.get("id_slot", SIDE_SLOT)
         with srv.lock:
             srv.lock.wait_for(lambda: slot not in srv.running)
@@ -179,18 +193,70 @@ def test_a_side_request_runs_beside_a_small_chat(serve):
     assert server.most == 2
 
 
-def test_a_side_request_gives_up_at_its_callers_limit(serve):
+@pytest.mark.parametrize("cap, expected", [(120.0, 0.3), (0.1, 0.1)])
+def test_a_side_request_takes_the_shorter_of_its_callers_limit_and_the_cap(
+    serve, monkeypatch, cap, expected
+):
+    monkeypatch.setattr(window_share, "SIDE_WAIT_LIMIT_S", cap)
     server = serve()
     folder = folder_for(f"http://127.0.0.1:{server.server_port}/api/v1", MODEL)
     chat = WindowShare(folder, chat=True, tokens=WINDOW, window=WINDOW)
     assert chat.try_enter()
-    with pytest.raises(broker_client.BrokerUnavailableError) as raised:
+    try:
         with broker_client.lease_wait_limit(0.3):
-            _ask(server, SIDE_SLOT, SIDE)
+            with pytest.raises(broker_client.BrokerUnavailableError) as raised:
+                _ask(server, SIDE_SLOT, SIDE)
+            assert broker_client.current_wait_limit()[0] == 0.3
+    finally:
+        chat.leave()
     assert raised.value.status_code == 504
+    assert f"{expected:g}s wait limit" in str(raised.value)
     assert server.slots == []
-    chat.leave()
     assert list(folder.glob("*-*")) == []
+
+
+def _client_with_loaded(monkeypatch, *entries):
+    client = LemonadeClient(base_url="http://127.0.0.1:1/api/v1", verbose=False)
+    health = {"status": "ok", "all_models_loaded": list(entries)}
+
+    def reply(method, url, *args, **kwargs):
+        return health if url.endswith("/health") else {}
+
+    monkeypatch.setattr(client, "_send_request", reply)
+    assert client.health_check() == health
+    return client
+
+
+@pytest.mark.parametrize("target", [f"user.{MODEL}", None])
+def test_an_unload_forgets_only_the_affected_windows(monkeypatch, target):
+    options = {"ctx_size": WINDOW, "llamacpp_args": "--parallel 2 --kv-unified"}
+    entry = {"model_name": MODEL, "recipe": "llamacpp", "recipe_options": options}
+    client = _client_with_loaded(monkeypatch, entry, dict(entry, model_name="other"))
+    assert lemonade_client._SHARED_WINDOWS[(client.base_url, MODEL)] == WINDOW
+    client.unload_model(target)
+    expected = {(client.base_url, "other"): WINDOW} if target else {}
+    assert lemonade_client._SHARED_WINDOWS == expected
+
+
+@pytest.mark.parametrize(
+    "metadata, slots, shared",
+    [
+        ({"recipe_options": "unknown"}, 1, False),
+        ({"launch_command": 7}, 2, True),
+        ({"launch_command": ["-np", "1"]}, 1, False),
+        ({"recipe_options": {"ctx_size": WINDOW, "llamacpp_args": 7}}, 1, False),
+    ],
+)
+def test_health_uses_only_valid_slot_metadata(monkeypatch, metadata, slots, shared):
+    entry = {
+        "model_name": MODEL,
+        "recipe": "llamacpp",
+        "recipe_options": {"ctx_size": WINDOW, "llamacpp_args": "-np 2 -kvu"},
+        **metadata,
+    }
+    client = _client_with_loaded(monkeypatch, entry)
+    assert client.slot_count(MODEL) == slots
+    assert ((client.base_url, MODEL) in lemonade_client._SHARED_WINDOWS) is shared
 
 
 def test_slots_with_windows_of_their_own_never_wait(serve):
@@ -210,6 +276,29 @@ def test_a_side_request_takes_turns_when_the_folder_cannot_be_used(serve, tmp_pa
     server = serve()
     _ask(server, SIDE_SLOT, SIDE)
     assert server.slots == [CONVERSATION_SLOT]
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_streaming_text_sends_the_slot_chosen_for_the_window(serve, tmp_path, blocked):
+    if blocked:
+        (tmp_path / "home").mkdir()
+        (tmp_path / "home" / "run").touch()
+    server = serve()
+    client = LemonadeClient(
+        base_url=f"http://127.0.0.1:{server.server_port}/api/v1", verbose=False
+    )
+    client.health_check()
+    extra = {"id_slot": SIDE_SLOT, "repeat_penalty": 1.1}
+    chunks = list(
+        client.completions(
+            MODEL, "hello", stream=True, auto_download=False, extra_body=extra
+        )
+    )
+    assert chunks[0]["choices"][0]["text"] == "ok"
+    (sent,) = server.text_requests
+    assert sent["id_slot"] == (CONVERSATION_SLOT if blocked else SIDE_SLOT)
+    assert sent["repeat_penalty"] == 1.1
+    assert extra["id_slot"] == SIDE_SLOT
 
 
 def test_a_chat_goes_before_a_side_request_that_came_later(tmp_path):

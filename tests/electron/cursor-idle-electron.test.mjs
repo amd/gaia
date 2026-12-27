@@ -39,7 +39,7 @@ for (const eyes of ["drawn", "missing"]) {
   test(`a hidden cursor runs no animation, and comes back as it was (eyes ${eyes})`, async () => {
     const { working, hidden, again } = await run(eyes);
     assert.ok(working.looping > 0, "the cursor moves while the agent works");
-    assert.equal(working.opacity, 1);
+    assert.equal(working.opacity, 1, `cursor failed to fade in: ${JSON.stringify({ working, hidden, again })}`);
     assert.deepEqual([hidden.drawn, hidden.looping], [false, 0]);
     assert.deepEqual(again, working);
   });

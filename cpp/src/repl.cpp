@@ -329,10 +329,13 @@ void ReplRunner::runTui() {
                 if (!unreadable.empty()) {
                     app.transcript().printError(unreadable);
                 } else {
-                    auto history = sessionStore_->load(resumeId_);
+                    std::string next;
+                    auto history = sessionStore_->loadForResume(resumeId_, next);
                     agent_.setHistory(std::move(history));
-                    sessionId_ = resumeId_;
-                    app.transcript().addSystemLine("[ok] resumed session: " + resumeId_);
+                    sessionId_ = std::move(next);
+                    app.transcript().addSystemLine(sessionId_ == resumeId_
+                        ? "[ok] resumed session: " + sessionId_
+                        : "[ok] imported chat text into " + sessionId_ + ". Reattach documents as needed.");
                 }
             } catch (const std::exception& e) {
                 app.transcript().printError(std::string("failed to resume session: ") + e.what() +
@@ -388,10 +391,13 @@ void ReplRunner::runPlain() {
             if (!unreadable.empty()) {
                 std::cout << unreadable << std::endl;
             } else {
-                auto history = sessionStore_->load(resumeId_);
+                std::string next;
+                auto history = sessionStore_->loadForResume(resumeId_, next);
                 agent_.setHistory(std::move(history));
-                sessionId_ = resumeId_;
-                std::cout << "Resumed session: " << resumeId_ << std::endl;
+                sessionId_ = std::move(next);
+                std::cout << (sessionId_ == resumeId_
+                    ? "Resumed session: " + sessionId_
+                    : "Imported chat text into " + sessionId_ + ". Reattach documents as needed.") << std::endl;
             }
         } catch (const std::exception& e) {
             std::cout << "Failed to resume session: " << e.what() << std::endl;

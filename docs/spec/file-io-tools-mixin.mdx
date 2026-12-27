@@ -39,6 +39,14 @@ Creating a new file needs no read.
 See [Read before edit](#read-before-edit) for what counts as a read, the exact
 refusal shape, and how the rule interacts with confirmation prompts.
 
+### File Search and File I/O
+
+`FileSearchToolsMixin` registers the same `write_file` and `edit_file`
+implementations. Registering both mixins in either order gives you the
+File I/O tools, including `edit_python_file` for syntax-checked edits.
+Both use the host's validator for the resolved target. An approved folder
+change still leaves the protected file and size checks in force.
+
 ### No backup, no write
 
 Every tool that modifies an existing file backs it up first. If that backup

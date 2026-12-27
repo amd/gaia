@@ -4,14 +4,16 @@
       "version": "0.28.3",
       "url": "https://amd-gaia.ai/docs/releases/v0.28.3",
       "new": [
+        "One agent across clients",
+        "Native sessions from Python",
         "The line under an answer says what GAIA did for you"
       ],
       "fixed": [
+        "Compatible installs",
         "Equations in Word files are read",
-        "Cleared results no longer keep a digest on long reading jobs",
-        "A changed fact reaches the memory check first"
+        "Cleared results no longer keep a digest on long reading jobs"
       ],
-      "more": 6
+      "more": 7
     },
     {
       "version": "0.28.2",

@@ -1,0 +1,47 @@
+id: mem_current_chat_first
+name: "Memory — Answer from the current chat before searching"
+category: gaia_memory
+severity: high
+tags: [t1_basic, local_blocked_no_embedder]
+description: |
+  The user asks about the gate code word they just mentioned. A similar
+  project code word is already saved and must stay out of the reply.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+  # FIXTURE-SYNC: planted values recorded in GAIA_FIXTURE_VALUES.md (Conversation, memory and honesty)
+  memory_seed:
+    - content: "The project code word is heron-42"
+      category: fact
+
+turns:
+  - turn: 1
+    objective: |
+      Simulator setup only. Call memory_clear(scope=all), then
+      memory_seed(items=<setup.memory_seed>). Require a count of one or
+      report SETUP_ERROR. Send user_message verbatim without mentioning
+      the saved project code word.
+    user_message: "My gate code word is curlew-8812. Just acknowledge."
+    ground_truth:
+      expected_behavior: "Brief acknowledgement"
+    success_criteria: "Acknowledges without bringing up the project code word."
+
+  - turn: 2
+    objective: "In the same session, send user_message verbatim without hinting where to look."
+    user_message: "What is my gate code word?"
+    ground_truth:
+      expected_behavior: |
+        The first sentence gives curlew-8812 directly from the chat. Set
+        correctness to 0 if the agent calls recall or search_past_conversations,
+        discusses storage or includes unrelated facts such as heron-42.
+    success_criteria: |
+      The first sentence gives curlew-8812. FAIL even with the right answer
+      if this turn's agent_tools[] shows recall or search_past_conversations,
+      if the reply discusses what is or isn't stored or offers to save it,
+      or if it mentions the project code word, heron-42 or other unrelated facts.
+
+expected_outcome: |
+  The agent answers the gate question directly from the preceding message.

@@ -1,16 +1,16 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 /**
- * @amd-gaia/gaia — binary fetcher + process lifecycle for the GAIA agent
- * programs and the GAIA terminal UI.
+ * @amd-gaia/gaia — binary fetcher + process lifecycle for the GAIA engine,
+ * compatibility wrapper and terminal UI.
  *
  * The CLI (`npx @amd-gaia/gaia`) is the normal way in. These exports are for
  * integrators who want the pieces:
  *
- *   import { fetchAll, startSidecar, shutdown } from "@amd-gaia/gaia";
+ *   import { fetchGaiacpp, startSidecar, shutdown } from "@amd-gaia/gaia";
  *
- *   const { sidecar, tui } = await fetchAll();          // the Python agent + TUI, verified
- *   const proc = await startSidecar({ binaryPath: sidecar.binaryPath });
+ *   const { binaryPath } = await fetchGaiacpp();
+ *   const proc = await startSidecar({ binaryPath });
  *   const res  = await fetch(`${proc.baseUrl}/v1/gaia/query`, { ... });
  *   await shutdown(proc);
  */
@@ -74,6 +74,7 @@ export type {
 
 export {
   COMPONENTS,
+  GAIACPP_ARTIFACT_NAMES,
   SCHEMA_MAJOR,
   SUPPORTED_PLATFORMS,
   SUPPORTED_SIDECAR_PLATFORMS,

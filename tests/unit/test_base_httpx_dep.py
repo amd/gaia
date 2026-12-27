@@ -37,3 +37,9 @@ def test_base_install_requires_allows_current_httpx() -> None:
     spec = _httpx_requirement().specifier
     assert spec.contains("0.28.1")
     assert spec.contains("0.27.0")
+
+
+def test_base_install_requires_declares_httpcore() -> None:
+    """gaia.llm.stream_http imports it directly for every streamed reply."""
+    names = {Requirement(r).name.lower() for r in _parse_install_requires()}
+    assert "httpcore" in names

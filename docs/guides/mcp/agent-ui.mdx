@@ -26,7 +26,7 @@ Conversations initiated via MCP appear in the browser UI in real time, so you ca
 | `get_messages` | Get all messages in a session (with agent steps) |
 | `send_message` | Send a message and block until the turn ends (streams to the web UI) |
 | `start_message` | Send a message and return once the backend accepts the turn |
-| `turn_status` | Streaming or idle, the pending permission prompt or question, current step, elapsed time |
+| `turn_status` | Streaming or idle, the pending permission prompt or question, current step, elapsed time. An unknown session id is an error |
 | `wait_for_turn` | Block until the turn is idle, a prompt or question is pending, or the answer contains some text |
 | `answer_prompt` | Answer the pending permission prompt: allow once, always (for the scope shown), or deny |
 | `answer_question` | Answer a question the agent asked mid-turn |

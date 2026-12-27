@@ -78,8 +78,12 @@ public:
             std::unique_lock<std::mutex> turn(slots_[slot]);
             const long long now = (used_ += tokens);
             if (now > kWindow) overflowed_ = true;
-            most_ = (std::max)(most_.load(), ++running_);
-            order_ += slot == 0 ? 'c' : 's';
+            {
+                // Different slots run together. Only their observations are shared.
+                std::lock_guard<std::mutex> lock(observations_);
+                most_ = (std::max)(most_.load(), ++running_);
+                order_ += slot == 0 ? 'c' : 's';
+            }
             std::this_thread::sleep_for(slot == 0 ? 700ms : 100ms);
             const bool failed = overflowed_;
             used_ -= tokens;
@@ -109,11 +113,16 @@ public:
         thread_.join();
     }
     std::string url() const { return "http://127.0.0.1:" + std::to_string(port_); }
+    std::string order() {
+        std::lock_guard<std::mutex> lock(observations_);
+        return order_;
+    }
     std::atomic<int> most_{0};
     std::atomic<long long> chatTokens_{0};  // what a chat's prompt takes; 0: a token for two bytes
-    std::string order_;
 
 private:
+    std::mutex observations_;
+    std::string order_;
     httplib::Server server_;
     std::mutex slots_[2];
     std::atomic<long long> used_{0};
@@ -226,7 +235,7 @@ TEST_F(SideRequestTest, NeverMakesAFullChatFail) {
     std::this_thread::sleep_for(200ms);
     EXPECT_NO_THROW(check.chatCompletions(request(1, 900, 100)));
     EXPECT_NO_THROW(turn.get());
-    EXPECT_EQ(server_.order_, "cs");
+    EXPECT_EQ(server_.order(), "cs");
     EXPECT_EQ(server_.most_, 1);
 }
 

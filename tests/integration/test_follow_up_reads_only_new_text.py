@@ -86,6 +86,9 @@ def world(request, tmp_path_factory):
         source_agent=False,
     )
     made.harness = "gaiacpp"
+    if request.param == "loom":
+        # A chat with memory off never keeps a reply's reasoning, so Loom re-reads it.
+        made.settings["GAIA_MEMORY_DISABLED"] = "0"
     try:
         made.configure(
             default_model=model,

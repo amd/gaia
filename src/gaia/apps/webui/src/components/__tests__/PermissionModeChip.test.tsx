@@ -4,7 +4,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionModeChip } from '../PermissionModeChip';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { readsAs } from '../../test/readsAs';
@@ -18,7 +17,6 @@ beforeEach(() => {
     vi.clearAllMocks();
     useChatStore.setState({ draftPermissionMode: 'ask' });
     useNotificationStore.setState({ notifications: [] });
-    useActiveAgentStore.setState({ current: null });
     mockedApi.getPermissions.mockResolvedValue({ session_id: 'chat-1', mode: 'ask', grants: [] });
     mockedApi.setPermissionMode.mockResolvedValue({ session_id: 'chat-1', mode: 'full_access', grants: [] });
 });
@@ -149,18 +147,31 @@ describe('PermissionModeChip in workspace mode', () => {
         expect(screen.getByRole('button', { name: 'Permission mode: ask before acting' })).toBeInTheDocument();
     });
 
-    it('is not offered on Fast and light, which would refuse it', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
+    it('keeps Ask and explains a refusal from an older agent', async () => {
+        mockedApi.setPermissionMode.mockRejectedValueOnce(new Error('Workspace access is unavailable on this version.'));
         render(<PermissionModeChip sessionId="chat-1" />);
-        await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
+        await screen.findByRole('button', { name: 'Permission mode: ask before acting' });
         const menu = openMenu();
-        expect(within(menu).queryByRole('button', { name: /Workspace/ })).not.toBeInTheDocument();
-        expect(within(menu).getByRole('button', { name: /Ask before acting/ })).toBeInTheDocument();
-        expect(within(menu).getByRole('button', { name: /Full access/ })).toBeInTheDocument();
+        fireEvent.click(within(menu).getByRole('button', { name: /Workspace/ }));
+        expect(await within(menu).findByRole('alert')).toHaveTextContent('Workspace access is unavailable');
+        await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalledTimes(2));
+        expect(within(menu).getByRole('button', { name: /Ask before acting/ })).toHaveAttribute('aria-pressed', 'true');
+        expect(mockedApi.setPermissionMode).toHaveBeenCalledExactlyOnceWith('chat-1', 'workspace');
     });
 
-    it('stays listed on Fast and light for a chat already on it, so it can be seen and left', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
+    it('keeps both failures visible if the saved mode cannot be read back', async () => {
+        render(<PermissionModeChip sessionId="chat-1" />);
+        await screen.findByRole('button', { name: 'Permission mode: ask before acting' });
+        mockedApi.setPermissionMode.mockRejectedValueOnce(new Error('Agent unreachable'));
+        mockedApi.getPermissions.mockRejectedValueOnce(new Error('Server offline'));
+        const menu = openMenu();
+        fireEvent.click(within(menu).getByRole('button', { name: /Workspace/ }));
+        const alert = await within(menu).findByRole('alert');
+        expect(alert).toHaveTextContent('Agent unreachable');
+        expect(alert).toHaveTextContent("Couldn't re-read the saved mode: Server offline");
+    });
+
+    it('shows an existing Workspace chat as selected', async () => {
         mockedApi.getPermissions.mockResolvedValue({
             session_id: 'chat-1', mode: 'workspace', grants: [], workspace_folders: ['/home/me/proj'], commands_ask: null,
         });
@@ -172,6 +183,14 @@ describe('PermissionModeChip in workspace mode', () => {
 });
 
 describe('PermissionModeChip before the chat exists', () => {
+    it('holds Workspace until the new chat has a session and folders to check', () => {
+        render(<PermissionModeChip sessionId={null} />);
+        fireEvent.click(within(openMenu()).getByRole('button', { name: /Workspace/ }));
+        expect(useChatStore.getState().draftPermissionMode).toBe('workspace');
+        expect(mockedApi.setPermissionMode).not.toHaveBeenCalled();
+        expect(mockedApi.getPermissions).not.toHaveBeenCalled();
+    });
+
     it('holds the choice as the draft mode without calling the API', async () => {
         render(<PermissionModeChip sessionId={null} />);
         const menu = openMenu();

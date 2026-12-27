@@ -7,6 +7,7 @@
 
 #include "gaia/ignore.h"
 #include "gaia/process.h"
+#include "gaia/security.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -30,11 +31,43 @@ std::string deniedActionLabel(const std::string& tool) {
     if (tool == "web_fetch") return "Reading that web page";
     if (tool == "web_search") return "Searching the web";
     if (tool == "take_screenshot") return "Taking a screenshot";
+    if (tool == "dictate_document") return "Dictating";
+    if (tool == "text_to_speech") return "Speaking";
+    if (tool == "generate_music") return "Generating music";
+    if (tool == "generate_sound_effect") return "Generating a sound effect";
     if (tool == "generate_image") return "Generating an image";
+    if (tool == "edit_image") return "Editing an image";
+    if (tool == "upscale_image") return "Upscaling an image";
+    if (tool == "generate_3d_model") return "Generating a 3D model";
     if (tool == "create_automation") return "Creating that automation";
     if (tool == "edit_automation") return "Editing that automation";
     if (tool == "remove_automation") return "Removing that automation";
     return "This action";
+}
+
+// Argument names only GAIA sets, never the model. Python's agent.py has the same list, less `_shown`.
+const std::set<std::string> kReservedArgs = {
+    "_exact_text", "_needs_person", "_rerun_question", "_resolved_file_path",
+    "_risk_note",  "_scratch_dir",  "_script",         "_shown",
+    "_site",
+};
+
+// The reserved names in `args`, comma-separated, or "".
+std::string reservedArgsIn(const json& args) {
+    std::string found;
+    if (!args.is_object()) return found;
+    for (const auto& name : kReservedArgs) {
+        if (args.contains(name)) found += (found.empty() ? "" : ", ") + name;
+    }
+    return found;
+}
+
+std::optional<json> reservedArgsRefusal(const std::string& tool, const json& args) {
+    const std::string reserved = reservedArgsIn(args);
+    if (reserved.empty()) return std::nullopt;
+    return json{{"status", "error"},
+                {"error", "Unexpected argument(s) for " + tool + ": " + reserved + ". Call the tool again without them."},
+                {"executed", false}};
 }
 
 }  // namespace
@@ -144,8 +177,9 @@ json ToolRegistry::callIdentity(const std::string& name, const json& args) const
         const std::string resolved = resolveName(name);
         if (!resolved.empty()) tool = findTool(resolved);
     }
-    if (!tool || tool->displayOnlyArgs.empty() || !args.is_object()) return args;
-    json out = args;
+    if (!tool || !args.is_object()) return args;
+    // Pending calls on a declined card may still have the model's original arguments.
+    json out = tool->validateArgs || tool->parameters.empty() ? args : coerceArgsToSchema(tool->parameters, args);
     for (const auto& key : tool->displayOnlyArgs) out.erase(key);
     return out;
 }
@@ -464,6 +498,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' is denied by policy"}};
     }
 
+    // Even a name the tool's own schema declares, as on the Python agent. GAIA adds its values below.
+    if (auto refused = reservedArgsRefusal(resolvedName, args)) return *refused;
+
     // 2. Argument validation (runs before confirmation so user sees clean args)
     json effectiveArgs = args;
     if (tool->validateArgs.has_value()) {
@@ -481,7 +518,15 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         }
     }
 
+    // The card can show a skill tool's own arguments, sent as an object or as its JSON text.
+    if (resolvedName == "run_skill_tool" && effectiveArgs.is_object() && effectiveArgs.contains("arguments")) {
+        if (auto refused = reservedArgsRefusal(resolvedName, effectiveArgs["arguments"])) return *refused;
+    }
+
     if (argRewrite_) argRewrite_(*tool, effectiveArgs);
+    if (settingsCheck_) {
+        if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+    }
     if (preCheck_) {
         if (auto refused = preCheck_(*tool, effectiveArgs)) return *refused;
     }
@@ -489,18 +534,51 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // A gate's note puts the call to the user even when its policy allows it.
     const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
 
+    ToolPreview preview;
+    if (tool->preview && tool->policy == ToolPolicy::CONFIRM) {
+        try {
+            preview = tool->preview(effectiveArgs);
+        } catch (const std::exception& e) {
+            return json{{"status", "error"}, {"error", e.what()}, {"executed", false}};
+        }
+        if (preview.refused) return *preview.refused;
+    }
+
     // 3. CONFIRM check
     // A reworded title is the same call: yes and no are remembered without it.
     const json callArgs = callIdentity(resolvedName, effectiveArgs);
     if (!riskNote.empty() ||
-        (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
+        (tool->policy == ToolPolicy::CONFIRM && preview.asks &&
+         !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
+        // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
+        if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
+            if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) {
+                // The fenced executor never enters the ordinary shell callback.
+                // Its changes cannot be replayed through the normal Undo hooks.
+                if (changeRecorder_ && executed->is_object() && executed->value("sandboxed", false)) {
+                    try {
+                        changeRecorder_->noteUntracked("shell", effectiveArgs.value("command", ""));
+                    } catch (const std::exception& e) {
+                        return json{{"status", "error"}, {"executed", true}, {"sandboxed", true},
+                                    {"error", std::string("Sandboxed command ran but Undo could not record it: ") +
+                                                  e.what()}};
+                    }
+                }
+                return *executed;
+            }
+        }
         // Fast path: already permanently allowed (only when the tool permits standing grants)
         // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
         // answer counts only where standingGrantKey() grants one, so never for an MCP tool.
         const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
         if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
-            (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey))) {
+            (allowedStore_ && !grantKey.empty() &&
+             (allowedStore_->covers(grantKey) ||
+              // This very command, allowed before its programs had a name.
+              (isShellTool(tool->name) &&
+               allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", ""))))))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -510,16 +588,18 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
+            json cardArgs = effectiveArgs;
+            if (!preview.shown.empty()) cardArgs.update(preview.shown);
+            const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
             const auto put = [&](const json& shown) {
                 return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
                                      : confirmCallback_(resolvedName, shown);
             };
             if (!preApproved && riskNote.empty()) {
-                decision = put(effectiveArgs);
+                decision = put(cardArgs);
             } else if (!preApproved) {
-                json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
+                json shown = cardArgs.is_object() ? cardArgs : json{{"args", cardArgs}};
                 shown["_risk_note"] = riskNote;
                 decision = put(shown);
                 // A grant can't cover what a later call will carry.
@@ -547,6 +627,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                                           (unattendedRemedy_.empty() ? "" : " " + unattendedRemedy_)}};
             }
             // ALLOW_ONCE falls through
+            if (settingsCheck_) {
+                if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+            }
         }
     }
 
