@@ -4193,6 +4193,10 @@ TEST(GaiaAgentTest, ANewChatSendsNoMoreThanTheLastRelease) {
             GaiaAgent agent(cfg, o);
             if (c.inApp) {
                 agent.setAppSurface("agent_ui");
+                GaiaAgent::FileCards cards;  // the user answers approvals, which the instructions explain
+                cards.shown = [] { return true; };
+                cards.covers = [](const std::string&) { return true; };
+                agent.setFileCards(std::move(cards));
                 agent.toolRegistry().registerTool(questionTool(std::chrono::minutes(5), nullptr));
             }
             agent.processQuery("Hello");
