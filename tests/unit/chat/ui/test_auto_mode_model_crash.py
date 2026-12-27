@@ -11,6 +11,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -228,6 +229,87 @@ def test_an_answer_after_the_limit_is_never_a_yes(tmp_path, monkeypatch):
     verdict = reviewer.review("run_shell_command", {"command": "pytest"})
     late.set()
     assert_asked_plainly(verdict)
+
+
+def test_stop_before_the_check_sends_no_question(tmp_path):
+    asked = []
+
+    def ask(_prompt, _max_tokens):
+        asked.append(True)
+        return "ALLOW"
+
+    reviewer = AutoReviewer(
+        folders=[str(tmp_path)],
+        user_messages=["run"],
+        ask_model=ask,
+    )
+
+    verdict = reviewer.review(
+        "run_shell_command", {"command": "pytest"}, stopped=lambda: True
+    )
+
+    assert_asked_plainly(verdict)
+    assert not asked
+
+
+@pytest.mark.parametrize("end", ["stop", "deadline"])
+@pytest.mark.parametrize(
+    "phase, expected",
+    [
+        ("first", ["ask"]),
+        ("second", ["ask", "ask"]),
+        ("drop", ["ask"]),
+        ("reload", ["ask", "reload"]),
+        ("retry", ["ask", "reload", "ask"]),
+    ],
+)
+def test_check_ends_as_the_worker_returns(tmp_path, monkeypatch, end, phase, expected):
+    """Completion can wake the waiter before it has polled for Stop or timeout."""
+    now = 0.0
+    monkeypatch.setattr(auto_mode, "time", SimpleNamespace(monotonic=lambda: now))
+    stopped = threading.Event()
+    calls = []
+
+    def finish():
+        nonlocal now
+        if end == "stop":
+            stopped.set()
+        elif phase in ("reload", "retry"):
+            now = auto_mode.CRASHED_CHECK_SECONDS
+        else:
+            now = auto_mode.CHECK_TOTAL_SECONDS
+
+    def ask(_prompt, _max_tokens):
+        calls.append("ask")
+        if len(calls) == 1:
+            if phase == "second":
+                return "CHECK"
+            if phase in ("drop", "reload", "retry"):
+                if phase == "drop":
+                    finish()
+                raise auto_mode.ModelStoppedError("connection dropped")
+        finish()
+        if phase == "second":
+            return '{"decision": "allow", "reason": ""}'
+        return "ALLOW"
+
+    def reload():
+        calls.append("reload")
+        if phase == "reload":
+            finish()
+
+    reviewer = AutoReviewer(
+        folders=[str(tmp_path)],
+        user_messages=["run"],
+        ask_model=ask,
+        reload_model=reload,
+    )
+    verdict = reviewer.review(
+        "run_shell_command", {"command": "pytest"}, stopped=stopped.is_set
+    )
+
+    assert_asked_plainly(verdict)
+    assert calls == expected
 
 
 @pytest.mark.parametrize(

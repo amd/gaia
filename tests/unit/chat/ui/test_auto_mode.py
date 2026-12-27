@@ -371,7 +371,7 @@ class TestCheck:
     def test_stop_ends_the_check_between_its_passes(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "allow", "reason": ""}')
         verdict = reviewer(tmp_path, model).review(
-            "run_shell_command", {"command": "x"}, stopped=lambda: True
+            "run_shell_command", {"command": "x"}, stopped=lambda: bool(model.prompts)
         )
         assert verdict.allow is False
         assert "the turn was stopped" in verdict.detail

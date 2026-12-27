@@ -207,6 +207,12 @@ class _Questions:
     def _left(self) -> float:
         return self._started + self._limit - time.monotonic()
 
+    def _require_active(self) -> None:
+        if self._stopped is not None and self._stopped():
+            raise AutoCheckError("the turn was stopped")
+        if self._left() <= 0:
+            raise AutoCheckError(f"no answer within {self._limit:.0f}s")
+
     def _run(self, call: Callable[..., Any], *args: Any) -> Any:
         """``call(*args)`` on a worker, so Stop and the limit end the wait."""
         outcome: Dict[str, Any] = {}
@@ -220,14 +226,16 @@ class _Questions:
             finally:
                 done.set()
 
+        self._require_active()
         threading.Thread(
             target=copy_context().run, args=(work,), name="auto-check", daemon=True
         ).start()
-        while not done.wait(max(0.0, min(0.2, self._left()))):
-            if self._stopped is not None and self._stopped():
-                raise AutoCheckError("the turn was stopped")
-            if self._left() <= 0:
-                raise AutoCheckError(f"no answer within {self._limit:.0f}s")
+        while True:
+            finished = done.wait(max(0.0, min(0.2, self._left())))
+            # Stop or the deadline can coincide with a reply or a crash.
+            self._require_active()
+            if finished:
+                break
         if "error" in outcome:
             raise outcome["error"]
         return outcome["value"]
@@ -397,8 +405,6 @@ class AutoReviewer:
         first = _reply_text(ask(f"{material}\n\n{_FIRST_PASS}", 16))
         if _first_word(first) == "ALLOW":
             return Verdict(True, checked=True)
-        if stopped is not None and stopped():
-            raise AutoCheckError("the turn was stopped")
         language = self._reason_language()
         second = _reply_text(ask(f"{material}\n\n{_SECOND_PASS}\n{language}", 400))
         return _parse_second(second)
