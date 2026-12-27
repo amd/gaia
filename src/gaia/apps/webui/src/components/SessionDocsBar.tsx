@@ -6,6 +6,8 @@ import { AlertCircle, CheckCircle2, FileText, X } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
+import { isIndexing } from '../utils/documentLibrary.core';
+import { StatusEyes } from './StatusEyes';
 import { visibleName } from './CalendarApproval';
 import { middleTruncate } from '../utils/format';
 import { useT } from '../i18n/useT';
@@ -80,21 +82,26 @@ export function SessionDocsBar({ sessionId, onDetachFailed }: {
     });
     const visibleDocs = docsExpanded ? sorted : sorted.slice(0, 3);
     const hiddenCount = sorted.length - 3;
-    const failedDocs = sessionDocs.filter((d) => d.indexing_status === 'failed');
+    const failedDocs = sessionDocs.filter((d) => d.indexing_status === 'failed' || d.indexing_status === 'missing');
     const failedCount = failedDocs.length;
     // A file that failed only because the model server was down isn't unreadable.
     const serverWaitCount = failedDocs.filter((d) => waitsForServerReturn(d.error_kind)).length;
     const retryCount = failedDocs.filter((d) => needsRetry(d.error_kind)).length;
     const unreadableCount = failedCount - serverWaitCount - retryCount;
-    const readableCount = sessionDocs.length - failedCount;
-    const byId = new Map(sessionDocs.map((d) => [d.id, d]));
+    const indexing = sessionDocs.some((d) => isIndexing(d.indexing_status));
+    const cancelled = sessionDocs.some((d) => d.indexing_status === 'cancelled');
+    const ready = sessionDocs.filter((d) => !d.indexing_status || d.indexing_status === 'complete');
+    const readableCount = ready.length;
+    const byId = new Map(ready.map((d) => [d.id, d]));
     const loadOrder = (session?.document_ids ?? []).flatMap((id) => {
         const d = byId.get(id);
-        return d && d.indexing_status !== 'failed' ? [d] : [];
+        return d ? [d] : [];
     });
     const limitHit = indexLimitHit(loadOrder);
     const label = t.compose((say) => [
         readableCount > 0 ? say(pluralKey('docsBar.count', readableCount), { n: readableCount }) : null,
+        indexing ? say('docs.indexingLabel') : null,
+        cancelled ? say('docs.cancelled') : null,
         unreadableCount > 0 ? say(pluralKey('docsBar.failed', unreadableCount), { n: unreadableCount }) : null,
         serverWaitCount > 0 ? say(pluralKey('docsBar.serverWaiting', serverWaitCount), { n: serverWaitCount }) : null,
         retryCount > 0 ? say(pluralKey('docsBar.needsRetry', retryCount), { n: retryCount }) : null,
@@ -102,32 +109,37 @@ export function SessionDocsBar({ sessionId, onDetachFailed }: {
     return (
         <div
             className={`doc-context-bar${docsExpanded ? ' doc-context-expanded' : ''}`}
-            aria-label={failedCount > 0 ? label : t.plural('docsBar.aria', readableCount)}
+            aria-label={readableCount < sessionDocs.length ? label : t.plural('docsBar.aria', readableCount)}
         >
-            {failedCount > 0
+            {failedCount > 0 || cancelled
                 ? <AlertCircle size={12} className="doc-context-icon doc-context-icon-failed" aria-hidden="true" />
+                : indexing ? <StatusEyes act="read" />
                 : <CheckCircle2 size={12} className="doc-context-icon" aria-hidden="true" />}
-            <button type="button" className="doc-context-label" onClick={() => setShowDocLibrary(true)} title={t('docsBar.manage')}>
+            <button type="button" className="doc-context-label" aria-live="polite" onClick={() => setShowDocLibrary(true)} title={t('docsBar.manage')}>
                 {label}
             </button>
             <div className={`doc-context-pills${docsExpanded ? ' doc-context-pills-expanded' : ''}`}>
                 {visibleDocs.map((d) => {
-                    const failed = d.indexing_status === 'failed';
-                    const failedTitle = CHAT_FAILURE_TITLES[chatFailureStage(d.error_kind)];
+                    const failed = d.indexing_status === 'failed' || d.indexing_status === 'missing';
+                    const name = visibleName(d.filename);
+                    const title = failed ? t(CHAT_FAILURE_TITLES[chatFailureStage(d.error_kind)], { name })
+                        : isIndexing(d.indexing_status) ? t('docs.indexingFile', { name })
+                        : d.indexing_status === 'cancelled' ? t('docs.cancelled')
+                        : visibleName(d.filepath || d.filename);
                     return (
                     <span
                         key={d.id}
                         className={`doc-pill${failed ? ' doc-pill-failed' : ''}`}
-                        title={failed ? t(failedTitle, { name: visibleName(d.filename) }) : visibleName(d.filepath || d.filename)}
+                        title={title}
                     >
                         {failed
                             ? <AlertCircle size={9} className="doc-pill-icon" aria-hidden="true" />
                             : <FileText size={9} className="doc-pill-icon" aria-hidden="true" />}
-                        <span className="doc-pill-name" dir="ltr">{middleTruncate(visibleName(d.filename), 24)}</span>
+                        <span className="doc-pill-name" dir="ltr">{middleTruncate(name, 24)}</span>
                         <button
                             className="doc-pill-remove"
                             onClick={(e) => handleRemoveDocument(e, d.id)}
-                            aria-label={t('docsBar.remove', { name: visibleName(d.filename) })}
+                            aria-label={t('docsBar.remove', { name })}
                         >
                             <X size={10} />
                         </button>
