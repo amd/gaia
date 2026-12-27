@@ -2091,6 +2091,62 @@ def test_an_immediate_row_summary_can_identify_a_count_breakdown(summary, number
     assert content_findings(table, records) == []
 
 
+@pytest.mark.parametrize(
+    "headings,row,total",
+    [
+        ("Stores | Online | In person | Total", "140 | 1200 | 1500 | 2700", 2700),
+        ("Modules | Total | Passed | Failed", "12 | 270 | 120 | 150", 270),
+        ("Stores | Total | Online | In person", "140 | 2700 | 1200 | 1500", 2700),
+        ("Total | Online | In person | Stores", "2700 | 1200 | 1500 | 140", 2700),
+        ("Passed | Failed | Total | Modules", "120 | 150 | 270 | 12", 270),
+        ("Files | Total | Passed | Failed", "1200 | 270 | 120 | 150", 270),
+    ],
+)
+def test_a_row_total_can_border_either_side_of_its_parts(headings, row, total):
+    source = ", ".join(
+        f"{value} {label}"
+        for label, value in zip(headings.split(" | "), row.split(" | "))
+        if label != "Total"
+    )
+    records = [_run_python(source)]
+    table = f"| {headings} |\n|---|---|---|---|\n| {row} |"
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace(str(total), str(total + 1)), records)
+
+
+def test_a_leading_total_selects_the_same_parts_for_means_and_shares():
+    records = [_run_python("1200 teams, 140 projects, 120 resolved, 150 pending")]
+    table = (
+        "| Teams | Projects | **Total** | Resolved | Pending | Mean | Share |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| 1200 | 140 | 270 | 120 | 150 | 135 | 44.44% |"
+    )
+    assert content_findings(table, records) == []
+    for value, wrong in (("135", "402.5"), ("44.44%", "7.45%"), ("270", "410")):
+        assert content_findings(table.replace(value, wrong), records)
+
+
+def test_an_adjacent_zero_is_still_part_of_the_breakdown():
+    records = [_run_python("140 stores, 1200 online, 1500 in person, 0 by phone")]
+    table = (
+        "| Stores | Total | Online | In person | Phone | Mean |\n"
+        "|---|---|---|---|---|---|\n| 140 | 2700 | 1200 | 1500 | 0 | 900 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("900", "1350"), records)
+
+
+@pytest.mark.parametrize(
+    "headings",
+    ["Files | Folders | Links", "Shipped | In transit | Returned"],
+)
+def test_a_leading_total_cannot_drop_the_last_peer(headings):
+    records = [_run_python("120, 135, 110")]
+    table = f"| Total | {headings} |\n|---|---|---|---|\n| 365 | 120 | 135 | 110 |"
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("365", "255"), records)
+
+
 def test_a_row_summary_cannot_skip_an_unfamiliar_outcome_in_the_breakdown():
     records = [_run_python("12 packages, 120 shipped, 135 in transit, 110 returned")]
     table = (

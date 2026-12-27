@@ -1609,49 +1609,76 @@ class _TableAxis:
         )
 
 
+def _adjacent_count_groups(
+    col: int, positions: Dict[int, int], parts: List[float]
+) -> Iterable[Tuple[int, int, float]]:
+    """Yield the bounds and sum of each run next to a summary, on either side."""
+    for step in (-1, 1):
+        first = positions.get(col + step)
+        if first is None:
+            continue
+        total = parts[first]
+        # The full row was checked already. A gap or a different unit ends a run.
+        for size in range(2, len(parts)):
+            last = positions.get(col + step * size)
+            if last is None:
+                break
+            total += parts[last]
+            yield min(first, last), max(first, last) + 1, total
+
+
 def _row_count_parts(
     cells: List[Tuple[int, str, float, bool]],
     row: Sequence[Tuple[str, Optional[str], str]],
 ) -> List[float]:
-    """A row summary can identify a contiguous breakdown after small inputs.
-
-    Prefer the whole row. Only the extra small operands, which are not
-    standalone claims, can be left out. Keep one denominator for the row.
-    """
+    """Prefer the whole row, or one adjacent breakdown for all its summaries."""
     parts = [cell[2] for cell in cells]
-    end = cells[-1][0] + 1
-    if len(cells) < 3 or not cells[0][3] or end >= len(row):
+    if len(cells) < 3:
         return parts
-    cell, unit, heading = row[end]
-    match = _PURE_VALUE.match(cell)
-    if not match:
-        return parts
-    claim = _cell_number(match, unit)
-    if claim.unit != "%" and (claim.unit is not None or not _summary_label(heading)):
-        return parts
-    if _TableAxis(parts=parts).supports(claim, heading):
-        return parts
-    leading = next((i for i, cell in enumerate(cells) if not cell[3]), len(cells))
-    total = cells[-1][2]
-    for i in range(len(cells) - 2, 0, -1):
-        col, label, number, _ = cells[i]
-        if col + 1 != cells[i + 1][0]:
-            break
-        total += number
-        if i > leading:
+
+    # Never cut between peers, even if an unfamiliar heading separates them.
+    cuts: Set[int] = set()
+    for peer in _COUNT_PEERS:
+        group = [i for i, cell in enumerate(cells) if peer.fullmatch(cell[1])]
+        if group:
+            cuts.update(range(group[0] + 1, group[-1] + 1))
+
+    axis = _TableAxis(parts=parts)
+    positions = {cell[0]: i for i, cell in enumerate(cells)}
+    trailing = cells[-1][0] + 1
+    for col, (cell, unit, heading) in enumerate(row):
+        if not _summary_label(heading) and col != trailing:
             continue
-        if claim.unit == "%":
-            # No stated total. Try just one alternative denominator.
-            if i != 1 or not _TableAxis(parts=parts[i:]).supports_rate(claim, heading):
-                continue
-        else:
-            amount = total / (len(cells) - i) if _MEAN.search(heading) else total
-            if not _rounds_to(amount, claim):
-                continue
-        previous = cells[i - 1][1]
-        if any(p.fullmatch(previous) and p.fullmatch(label) for p in _COUNT_PEERS):
+        match = _PURE_VALUE.match(cell)
+        if not match:
             continue
-        return parts[i:]
+        claim = _cell_number(match, unit)
+        if claim.unit == "%" and col == trailing:
+            # A share alone can omit only one small leading input.
+            if (
+                cells[0][3]
+                and 1 not in cuts
+                and col - cells[1][0] == len(parts) - 1
+                and not axis.supports_rate(claim, heading)
+                and _TableAxis(parts=parts[1:]).supports_rate(claim, heading)
+            ):
+                return parts[1:]
+            continue
+        if claim.unit is not None or not _summary_label(heading):
+            continue
+        if axis.supports(claim, heading):
+            return parts
+        # Keep the longest match. A zero changes a mean even when it leaves
+        # the total unchanged.
+        mean = _MEAN.search(heading)
+        start = stop = 0
+        for lo, hi, total in _adjacent_count_groups(col, positions, parts):
+            if lo in cuts or hi in cuts or hi - lo <= stop - start:
+                continue
+            if _rounds_to(total / (hi - lo) if mean else total, claim):
+                start, stop = lo, hi
+        if stop:
+            return parts[start:stop]
     return parts
 
 
