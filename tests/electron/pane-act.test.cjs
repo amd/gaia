@@ -329,6 +329,151 @@ describe("trusted input", () => {
   });
 });
 
+describe("a press belongs to its own turn", () => {
+  const url = "https://shop.example/checkout";
+  const checkout = "https://purchase.example/buy";
+  const metrics = "https://shop.example/metrics";
+
+  function shop(host, chat) {
+    const cdp = new EventEmitter();
+    cdp.onPageEvent = cdp.on;
+    host.presses.watch(cdp);
+    const form = { id: "order", site: "shop.example", label: "Place order", submits: true, shown: "Basket" };
+    const frame = { executeJavaScript: async () => ({ ...form }) };
+    const send = (requestId, destination = url, type = "Fetch") => cdp.emit("Network.requestWillBeSent", {
+      requestId, type, documentURL: url, request: { method: "POST", url: destination, postData: "item=tea" },
+    });
+    const order = async (destination = url) => {
+      const press = await host.presses.check(chat, frame, "#order", { kind: "click" });
+      host.presses.start(cdp, press);
+      send("order", destination);
+      return press;
+    };
+    const answer = (requestId, status) => cdp.emit("Network.responseReceived", { requestId, response: { status } });
+    const fail = (errorText) => cdp.emit("Network.loadingFailed", { requestId: "order", errorText });
+    return { order, send, answer, fail, form };
+  }
+
+  test("a failed local write cannot override a successful order on another site", async () => {
+    const { host } = makeHost();
+    const page = shop(host, "chat-1");
+    await page.order(checkout);
+    page.answer("order", 200);
+    page.send("log", metrics);
+    page.answer("log", 500);
+    await expect(page.order(checkout)).rejects.toMatchObject({ code: "already_sent" });
+    expect(host.presses.lines("chat-1", url)).toEqual([expect.stringContaining("the site answered")]);
+  });
+
+  test("a local response does not finish a pending order on another site", async () => {
+    const { host } = makeHost();
+    const page = shop(host, "chat-1");
+    await page.order(checkout);
+    page.send("log", metrics);
+    page.answer("log", 200);
+    page.form.shown = "Processing";
+    await expect(page.order(checkout)).rejects.toMatchObject({ code: "already_sent" });
+    expect(host.presses.lines("chat-1", url)).toEqual([expect.stringContaining("hasn't answered")]);
+    page.answer("order", 200);
+    page.form.shown = "Different basket";
+    await page.order(checkout);
+  });
+
+  test.each([url, checkout])("a clear error at %s still allows a retry despite polling and beacons", async (destination) => {
+    const { host } = makeHost();
+    const page = shop(host, "chat-1");
+    page.send("poll1", metrics);
+    page.send("poll2", metrics);
+    await page.order(destination);
+    page.send("poll3", metrics);
+    page.send("beacon", "https://stats.example/seen", "Ping");
+    page.answer("order", 500);
+    expect(host.presses.lines("chat-1", url)).toEqual([expect.stringContaining("it failed")]);
+    await page.order(destination);
+    await expect(page.order(destination)).rejects.toMatchObject({ code: "already_sent" });
+  });
+
+  test.each(["net::ERR_BLOCKED_BY_RESPONSE", "net::ERR_BLOCKED_BY_ORB"])("a blocked reply (%s) still guards the order", async (error) => {
+    const { host } = makeHost();
+    const page = shop(host, "chat-1");
+    await page.order();
+    page.fail(error);
+    await expect(page.order()).rejects.toMatchObject({ code: "already_sent" });
+  });
+
+  test("a refused connection never reached the shop and can be retried", async () => {
+    const { host } = makeHost();
+    const page = shop(host, "chat-1");
+    await page.order();
+    page.fail("net::ERR_CONNECTION_REFUSED");
+    await page.order();
+    await expect(page.order()).rejects.toMatchObject({ code: "already_sent" });
+  });
+
+  test("turn end clears only the hidden chat's presses without acting on its tabs", async () => {
+    const { host } = makeHost();
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "x" });
+    const one = shop(host, "chat-1");
+    const two = shop(host, "chat-2");
+    await one.order();
+    host.setView("chat-2", false);
+    await two.order();
+    const hidden = { sessionId: "chat-1", tabId: null, allowedOrigins: [] };
+    await expect(handlers.dialog({ ...hidden, op: "get" })).rejects.toMatchObject({ code: "not_in_desktop" });
+    await expect(handlers.dialog({ ...hidden, op: "answer", accept: false })).rejects.toMatchObject({ code: "not_in_desktop" });
+    await expect(handlers.act(hidden)).rejects.toMatchObject({ code: "not_in_desktop" });
+    expect(host.presses.lines("chat-1", url)).toHaveLength(1);
+    const dialogs = jest.spyOn(host, "releaseDialogs");
+    await expect(handlers.dialog({ sessionId: "chat-1", op: "release" })).resolves.toEqual({ dismissed: 0 });
+    expect(dialogs).not.toHaveBeenCalled();
+    await expect(two.order()).rejects.toMatchObject({ code: "already_sent" });
+    host.setView("chat-1", false);
+    await one.order();
+    await expect(one.order()).rejects.toMatchObject({ code: "already_sent" });
+  });
+
+  test("a late request or popup cannot put a finished turn back", async () => {
+    const { host } = makeHost();
+    const first = shop(host, "chat-1");
+    const old = await first.order();
+    host.endTurn("chat-1");
+    first.send("late");
+    expect(host.presses.lines("chat-1", url)).toEqual([]);
+    const second = shop(host, "chat-1");
+    await second.order();
+    host.presses.opened(old, [url]);
+    expect(host.presses.lines("chat-1", url)).toEqual([expect.stringContaining("once this turn")]);
+    await expect(second.order()).rejects.toMatchObject({ code: "already_sent" });
+  });
+
+  test.each([
+    ["the turn ends", (host) => host.endTurn("chat-1"), "not_actionable"],
+    ["the chat changes", (host) => host.setView("chat-2", false), "not_in_desktop"],
+    ["the active tab changes", (host) => host.openTab("http://127.0.0.1:5000/other"), "not_actionable"],
+    ["the user pauses", (host, id) => host.setControl(id, "user"), "user_active"],
+    ["the tab goes private", (host, id) => host.setControl(id, "private"), "private_tab"],
+  ])("no input lands when %s during the press check", async (_name, interrupt, code) => {
+    const { host, wc, tab, cdp } = makeHost();
+    pageSays(wc, POINT);
+    wc.mainFrame.executeJavaScript.mockImplementationOnce(async () => {
+      interrupt(host, tab.state.id);
+      return { id: "order", site: "127.0.0.1", label: "Place order", submits: true, shown: "Basket" };
+    });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({ code });
+    expect(inputSent(cdp)).toHaveLength(0);
+  });
+
+  test.each(["chat-1", "chat-2"])("background traffic in another tab of %s cannot erase the original order", async (chat) => {
+    const { host } = makeHost();
+    const first = shop(host, "chat-1");
+    const other = shop(host, chat);
+    await first.order();
+    other.send("poll1");
+    other.send("poll2");
+    await expect(first.order()).rejects.toMatchObject({ code: "already_sent" });
+  });
+});
+
 describe("a step the page already got never comes back as a failure", () => {
   const STRANGER = "https://shop.example";
   const CLICK = { kind: "click" };

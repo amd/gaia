@@ -12,6 +12,8 @@ Stdlib only at import time.
 import sys
 from typing import Any, Tuple
 
+from gaia.this_pc import is_this_pc
+
 
 class _LazyOpenAI:
     """Stands in for the ``openai`` module; imports it on first attribute use."""
@@ -32,6 +34,9 @@ openai = _LazyOpenAI()
 
 def OpenAI(*args: Any, **kwargs: Any) -> Any:  # pylint: disable=invalid-name
     """Build an ``openai.OpenAI`` client."""
+    base_url = str(kwargs.get("base_url") or "")
+    if is_this_pc(base_url) and not kwargs.get("http_client"):
+        kwargs["http_client"] = _sdk().DefaultHttpxClient(trust_env=False)
     return _sdk().OpenAI(*args, **kwargs)
 
 
