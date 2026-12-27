@@ -180,6 +180,7 @@ class TurnRecorder:
         self._index: Dict[str, Dict[str, Any]] = {}
         self._closed = False
         self._finished = False
+        self._manifest_saved = False
 
     @property
     def has_changes(self) -> bool:
@@ -188,6 +189,7 @@ class TurnRecorder:
     def _save(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         _write_json_atomic(self.dir / MANIFEST, self._manifest)
+        self._manifest_saved = True
 
     def capture(self, path: os.PathLike | str, tool: Optional[str] = None) -> None:
         """Save *path* as it is now, unless this turn already saved it."""
@@ -352,7 +354,9 @@ class TurnRecorder:
                 return
             self._closed = True
             self._drop_unchanged_watched()
-            if not self.has_changes:
+            # An earlier save marks the turn as pending on disk. Close it even
+            # if every step is now omitted from the user's list of changes.
+            if not self._manifest_saved and not self.has_changes:
                 self._finished = True
                 return
             (self.dir / "blobs").mkdir(parents=True, exist_ok=True)

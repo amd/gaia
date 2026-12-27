@@ -424,6 +424,19 @@ class TestListingAndReview:
         assert listed <= shown
         assert not shown & {"index_document", "delegate_task", "call_tool"}
 
+    def test_an_omitted_step_does_not_block_undo_of_a_later_edit(self, root, work):
+        with _record(root):
+            fs.note_untracked("index_document", "Read a report")
+        assert fs.session_changes(SID, root=root)["pending"] is False
+
+        target = work / "notes.txt"
+        target.write_text("before")
+        with _record(root):
+            fs.before_change(target)
+            target.write_text("after")
+        fs.restore_session(SID, root=root)
+        assert target.read_text() == "before"
+
     def test_read_only_work_after_the_turn_ended_is_not_noted(self, root, work):
         target = work / "a.txt"
         target.write_text("old")
@@ -493,6 +506,17 @@ class TestScriptMoves:
         assert {f["change"] for f in turn["files"]} == {"deleted", "created"}
         blobs = list((rec.dir / "blobs").glob("*.before"))
         assert len(blobs) == 6
+
+    def test_an_unchanged_watched_folder_leaves_no_pending_turn(self, root, work):
+        inbox = self._inbox(work)
+        with _record(root):
+            watch = fs.watch_script_folders([str(inbox)], "run_python")
+            assert watch is not None
+            assert fs.session_changes(SID, root=root)["pending"] is True
+            fs.note_folder_changes(watch)
+        changes = fs.session_changes(SID, root=root)
+        assert changes["pending"] is False
+        assert changes["files"] == []
 
     def test_a_folder_past_the_bound_is_not_copied(self, root, work, monkeypatch):
         inbox = self._inbox(work)
