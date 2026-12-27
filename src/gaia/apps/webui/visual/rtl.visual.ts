@@ -3704,7 +3704,7 @@ const hiddenStatLabels = (page: Page): Promise<string[]> =>
 
 /** A reply mid-stream: a finished search card, the first words, and the model's speed so far. */
 const MID_REPLY = [
-    { type: 'tool_start', tool: 'search_documents', detail: '', narration: 'Searching your documents' },
+    { type: 'tool_start', tool: 'query_documents', detail: '', narration: 'Searching your documents' },
     { type: 'tool_result', success: true, summary: 'Found 3 matches in meeting-minutes-2026-08-28.md' },
     { type: 'chunk', content: 'The action items from the Aug 28 meeting are' },
     { type: 'speed', tokens: 90, ms: 3000 },
@@ -3730,6 +3730,17 @@ test.describe('on a touch screen', () => {
             await box.press('Enter');
             const live = page.locator('.streaming-bubble');
             await expect(live).toContainText('The action items from the Aug 28 meeting are');
+            const paragraph = live.locator('.md-content > .md-p').last();
+            const previous = page.locator('.msg-assistant .md-content > .md-p').first();
+            const leftEdge = (p: Locator) => p.evaluate((el) => {
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                return Math.round(range.getClientRects()[0].left);
+            });
+            await expect(previous).toContainText('Rainier this weekend');
+            await expect(paragraph).toHaveCSS('direction', 'ltr');
+            expect(await leftEdge(paragraph)).toBe(await leftEdge(previous));
+            await expect(paragraph.locator('.cursor')).toBeVisible();
             await expect(live.locator('.flow-live-row')).toBeVisible();
             await expect(page.locator('.composer-send.is-stop')).toBeVisible();
             const strip = page.locator('section.resource-strip');
@@ -3742,6 +3753,8 @@ test.describe('on a touch screen', () => {
             await page.screenshot({ path: `visual/test-results/resource-strip-touch-mid-reply-${lang}.png` });
             await live.locator('.flow-live-row').click();
             await expect(live.locator('.flow-tool')).toHaveCount(1);
+            await expect(live.locator('.flow-tool-label')).toContainText(translateBare(lang, 'tool.query_documents.done'));
+            if (lang === 'ar') expect(await untranslated(page, '.streaming-bubble .flow-tool-label')).toEqual([]);
         });
     }
 });
@@ -10163,6 +10176,24 @@ for (const locale of ['ar', 'en'] as const) {
         await shot(page, `permission-always-everywhere-${locale}`);
     });
 
+    test(`a new draft shows its text and offers "always" for this chat only (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'send-email/create_draft', tool_label: 'send-email/create draft', confirm_id: 'c-draft',
+            args: { _exact_text: 'Save this draft from you@example.com\nTo: dana@example.com\nSubject: Saturday\n\nCould you bring the ladder?' },
+            always_scope: 'run_skill_tool:send-email/create_draft', always_label: 'new drafts in your mailbox',
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('draft a note to Dana');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toContainText('dana@example.com');
+        await expect(card).toContainText('Could you bring the ladder?');
+        await expect(card.locator('.perm-btn').nth(1)).toContainText(translateBare(locale, 'prompt.always.drafts'));
+        await expect(card.getByRole('checkbox')).toHaveCount(0);
+        await shot(page, `permission-draft-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     // #7116: a backend warning with a key renders in the UI language, params kept.
     test(`a structured backend warning renders in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
@@ -10498,7 +10529,7 @@ for (const locale of ['ar', 'en']) {
         await page.keyboard.press('Enter');
         const live = page.locator('.streaming-bubble');
         await expect(live.locator('.cursor')).toBeVisible();
-        // Only the paragraph the cursor follows runs inline; the list and table keep their layout.
+        // The cursor follows the final words without changing the list or table layout.
         const shape = await live.evaluate((el) => {
             const ul = el.querySelector('.md-ul')!;
             const li = ul.querySelector('.md-li')!;

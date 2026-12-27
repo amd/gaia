@@ -189,6 +189,11 @@ The local card shows the download size and warns if the model would leave your o
 **Continue** opens that card's connect screen. Each step's main action is at the
 bottom right, and the language can be changed from the first screen.
 
+**Fedora 45** ships OpenSSL 4. If **Check this PC** asks for OpenSSL 3,
+install `openssl3-libs` using the command shown. Both versions can stay installed.
+If the command uses `rpm-ostree` (as on Silverblue or Kinoite), restart your PC
+and reopen GAIA. If it uses `dnf`, select **Try again**.
+
 </Accordion>
 
 ### Connect a cloud model

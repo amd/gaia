@@ -497,7 +497,6 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const scope = offeredScope(notification);
     // Opens a folder outside the chat's own, so it ends with the chat: "Keep for every chat" isn't offered on it.
     const chatOnly = chatOnlyScope(scope);
-    // The same for a connector's tool, whose next call can do something else: no lasting answer but this chat's.
     const chatOnlyAnswer = isChatOnlyGrant(notification);
     const changesFolder = notification.changesScope && alwaysScopeRef({ ...notification, alwaysScope: visibleStrict(notification.changesScope) }, shortPath);
     // Shell scopes are already the command itself, so only file and skill grants carry a label.
@@ -526,6 +525,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const alwaysNote = alwaysNoteKey(notification);
     const [keepEverywhere, setEverywhere] = useState(readEverywhere);
     const everywhere = keepEverywhere && !chatCommand;
+    const scopeEverywhere = everywhere && !chatOnlyAnswer;
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
         saveEverywhere(on);
@@ -744,7 +744,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
             {suggestAlways && !chatOnlyAnswer && !expired && (
                 <p className="perm-card-hint">
                     <MarkedText
-                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(everywhere && !chatOnlyAnswer ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
+                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(scopeEverywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
                     />
                 </p>
             )}
@@ -783,7 +783,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <button
                             type="button"
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
-                            onClick={() => answer(everywhere && !chatOnlyAnswer ? 'always_everywhere' : 'always')}
+                            onClick={() => answer(scopeEverywhere ? 'always_everywhere' : 'always')}
                             disabled={busy}
                             title={scopeText}
                             data-testid="perm-always"
@@ -791,7 +791,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             <span className="perm-btn-label"><MarkedText
                                 text={chatOnly
                                     ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: markLtr(visibleStrict(shortPath(chatOnly.folder))) })
-                                    : t(everywhere && !chatOnlyAnswer ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
+                                    : t(scopeEverywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
                             /></span>
                         </button>
                     )}

@@ -26,6 +26,7 @@ const { appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, i
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
+const { PressGuard } = require("./press-guard.cjs");
 const { AgentCursor, cursorLabels } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
 const chromeCookieImport = require("./chrome-cookie-import.cjs");
@@ -558,6 +559,7 @@ class PaneHost {
     this.deps = { ...deps, historyStore, importStatusStore };
     this.chromeImporter = deps.chromeImporter || chromeCookieImport;
     this.window = deps.window;
+    this.presses = new PressGuard();
     /** Every chat's tabs; each record's `chat` says whose. */
     /** @type {Map<TabId, { chat: ChatKey, state: TabState, view: Electron.WebContentsView | null }>} */
     this.tabs = new Map();
@@ -711,6 +713,7 @@ class PaneHost {
    */
   forgetChat(sessionId) {
     this.gone.add(sessionId);
+    this.presses.endTurn(sessionId);
     for (const tab of this.chatTabs(sessionId)) this.dropTab(tab);
     this.activeByChat.delete(sessionId);
     this.recency = this.recency.filter((c) => c !== sessionId);
@@ -1758,7 +1761,7 @@ class PaneHost {
       }
       const userInteracted = Boolean(tab.userTouchedSinceEval);
       tab.userTouchedSinceEval = false;
-      return { tabId: tab.state.id, url: wc.getURL(), frames: results, ...(userInteracted ? { userInteracted: true } : {}) };
+      return { tabId: tab.state.id, url: wc.getURL(), frames: results, pressed: this.presses.lines(sessionId, wc.getURL()), ...(userInteracted ? { userInteracted: true } : {}) };
     }, { acting: Boolean(label) });
   }
 
@@ -1952,6 +1955,22 @@ class PaneHost {
       tab,
       allowedOrigins,
       async () => {
+        const pressIn = frame || wc.focusedFrame || wc.mainFrame;
+        // The step itself refuses a key in an unapproved frame, so nothing there is read.
+        const readable = pressIn === wc.mainFrame || !isUnapprovedFrame(pressIn, allowedOrigins);
+        let press = null;
+        if (readable) {
+          const looking = this.presses.check(sessionId, pressIn, target && target.selector, action);
+          const looked = await this.raceDialog(tab, looking);
+          // The user can switch chats or take the tab back while the page answers.
+          this.requireSession(sessionId);
+          if (this.agentTab(sessionId, id) !== tab || this.requirePage(tab, allowedOrigins) !== wc) {
+            throw new BridgeError("not_actionable", "Nothing was pressed: the browser tab changed while reading the page.");
+          }
+          this.requireAgentInput(tab);
+          if (looked.dialog) throw this.dialogError(looked.dialog, allowedOrigins);
+          press = looked.value;
+        }
         const stop = { reason: null };
         const baseCtx = input.context(tab.cdp, stop);
         const { sent } = baseCtx;
@@ -1990,6 +2009,7 @@ class PaneHost {
                 }
               : null,
           };
+          if (press) this.presses.start(tab.cdp, press);
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
           done = await this.raceDialog(tab, withTimeout(acting, ACT_TIMEOUT_MS, "Acting on the page"));
           // The page waits on the box, so the rest of this action must never land after it is answered.
@@ -2000,6 +2020,8 @@ class PaneHost {
             if (!sent.did) throw this.dialogError(done.dialog, allowedOrigins);
           } else {
             await this.settle(wc);
+            if (press && tab.scope.opened.length) this.presses.opened(press, tab.scope.opened.map(({ url }) => url));
+            if (press) await this.raceDialog(tab, this.presses.settled(press));
             if (tab.cursor && tab.state.control === "shared") {
               tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
             }
@@ -2021,6 +2043,11 @@ class PaneHost {
           if (!done || done.dialog) tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
         const reply = this.actedReply(tab, wc, trouble);
+        const pressed = this.presses.lines(sessionId, reply.url);
+        if (pressed.length) reply.pressed = pressed;
+        if (press && !this.presses.failed(press) && (this.presses.waiting(press) || press.unchanged)) {
+          (reply.after ||= []).push(`${this.presses.line([press])} Read the page again before deciding that it failed; don't press it again.`);
+        }
         if (!sent.whole) reply.did = sent.did;
         // Input was sent, but Chromium did not acknowledge it. A failed
         // settle after perform resolved is different: the action finished.
@@ -2046,12 +2073,13 @@ class PaneHost {
     tab.scope.refused = null;
     const site = (url) => originOf(url) || "a page that is not a web address";
     const after = [];
+    let stranger = null;
     for (const { id, url } of opened) {
       const popup = this.tabs.get(id);
       const popupWc = popup && popup.view && popup.view.webContents;
       const shown = popupWc && !popupWc.isDestroyed() ? popupWc.getURL() : "";
       const now = originOf(shown) ? shown : url;
-      const stranger = [now, url].find((u) => !inScope(u, allowed));
+      stranger = [now, url].find((u) => !inScope(u, allowed));
       after.push(
         stranger
           ? `It opened a new tab (${id}) on ${site(stranger)}, which the user hasn't approved, so nothing on it was read. GAIA is still on the tab it was using. To read the new one, call browser_tabs with switch_to="${id}", then browser_snapshot, which asks the user first. Don't open the site's address instead: that is a different page.`
@@ -2073,6 +2101,7 @@ class PaneHost {
     const reply = { tabId: tab.state.id, url: readable ? url : originOf(url) || "", title: readable && !gone ? wc.getTitle() : "" };
     if (after.length) reply.after = after;
     if (blocked) reply.blockedUrl = blocked;
+    if (stranger) reply.openedUnapproved = true;
     const { dialog } = tab.state;
     if (dialog) reply.dialog = this.scopedDialog(dialog, allowed);
     return reply;
@@ -2273,6 +2302,13 @@ class PaneHost {
       dismissed += 1;
     }
     return { dismissed };
+  }
+
+  /** The chat's agent finished its turn: what it pressed no longer stops a press the user asks for next. */
+  endTurn(sessionId) {
+    this.presses.endTurn(sessionId);
+    if (sessionId !== this.shown || this.gone.has(sessionId)) return { dismissed: 0 };
+    return this.releaseDialogs(sessionId);
   }
 
   /** Called by Electron when a page's beforeunload asks to stay; it must decide now. */
@@ -2612,6 +2648,7 @@ class PaneHost {
     tab.view = view;
     const suspendedForAuth = Boolean(initialUrl && isAuthHostUrl(initialUrl));
     tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
+    this.presses.watch(tab.cdp);
     tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
     // Each navigation can swap the page's renderer, and the new one starts asleep.

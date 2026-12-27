@@ -81,6 +81,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
+from gaia.this_pc import direct_mounts, follows_proxy
 from gaia.tls import blocking_verify, client_ssl_context
 from gaia.ui.error_wording import connection_dropped, plain_error
 from gaia.ui.memory_settings import memory_enabled
@@ -1226,8 +1227,9 @@ async def _generate_session_title(
     Runs like any other model request in this process: through the model
     client, so it takes the broker lease (at background priority, behind any
     turn) and the per-model request lock, and on the model's side slot when it
-    has one, so the conversation's cache stays put. A title never loads a
-    model: when *model_id* is not loaded, the first question is the title.
+    has one, so the conversation's cache stays put. When the model is absent at
+    the start, use the first question. Only a confirmed watchdog reset
+    during the request can cause a reload.
 
     Returns the cleaned title (≤ 64 chars, no quotes, no trailing
     punctuation), the first question when the model is not loaded, or None
@@ -1235,7 +1237,8 @@ async def _generate_session_title(
     verdict like "safe", or the prompt's instruction echoed back). Raises
     :class:`_TitleModelBusy` when the model slot stays taken through the 30 s
     wait, and :class:`_NoTopicYet` when the user
-    has asked for nothing yet. The request itself times out at 30 s.
+    has asked for nothing yet. The request and any crash retry share 30 s.
+    The loader has its own timeout.
     """
     from gaia.llm.lemonade_client import (
         OWN_KEY_REFUSED,
@@ -1243,6 +1246,7 @@ async def _generate_session_title(
         LemonadeClientError,
         find_model_requirement,
     )
+    from gaia.llm.retry import cancel_retries_when
     from gaia.ui.side_call import ask_resident_model
 
     def _fenced(text: str) -> str:
@@ -1275,8 +1279,9 @@ async def _generate_session_title(
         f"{cue}"
     )
 
+    stopped = threading.Event()
+
     def _ask() -> Optional[dict]:
-        # A failed title just keeps the current one: one attempt, never loads.
         return ask_resident_model(
             model_id,
             prompt,
@@ -1292,15 +1297,23 @@ async def _generate_session_title(
         )
 
     try:
-        try:
-            data = await asyncio.to_thread(_ask)
-        except LemonadeAuthError as exc:
-            if str(exc) != OWN_KEY_REFUSED:
-                raise
-            # GAIA's server just restarted with a new key; a new client reads it.
-            logger.info("Auto-title: %s refused the old key; retrying once", model_id)
-            await asyncio.sleep(_TITLE_KEY_RETRY_SECONDS)
-            data = await asyncio.to_thread(_ask)
+        # Cancelling to_thread leaves its worker running. Prevent that
+        # worker from loading or resending after the next turn starts.
+        with cancel_retries_when(stopped.is_set):
+            try:
+                data = await asyncio.to_thread(_ask)
+            except LemonadeAuthError as exc:
+                if str(exc) != OWN_KEY_REFUSED:
+                    raise
+                # GAIA's server just restarted with a new key; a new client reads it.
+                logger.info(
+                    "Auto-title: %s refused the old key; retrying once", model_id
+                )
+                await asyncio.sleep(_TITLE_KEY_RETRY_SECONDS)
+                data = await asyncio.to_thread(_ask)
+    except asyncio.CancelledError:
+        stopped.set()
+        raise
     except (LemonadeClientError, BrokerUnavailableError, OSError) as exc:
         if isinstance(exc, BrokerUnavailableError) and exc.status_code == 504:
             raise _TitleModelBusy(str(exc)) from exc
@@ -4669,7 +4682,7 @@ async def _empty_answer_backend_problem(model_id: Optional[str]) -> Optional[str
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
     try:
         async with httpx.AsyncClient(
-            timeout=5.0, verify=await client_ssl_context()
+            timeout=5.0, verify=await client_ssl_context(), mounts=direct_mounts()
         ) as client:
             resp = await client.get(f"{base_url}/health", headers=headers)
         health = resp.json() if resp.status_code == 200 else None
@@ -5308,6 +5321,7 @@ def _preflight_health(model_id: str, sse_handler):
             timeout=5.0,
             headers=lemonade_auth_headers(api_key),
             verify=blocking_verify(base_url),
+            trust_env=follows_proxy(base_url),
         )
         return base_url, api_key, resp
 
@@ -5550,6 +5564,7 @@ def _preflight_load(
                     timeout=5.0,
                     headers=_auth,
                     verify=blocking_verify(base_url),
+                    trust_env=follows_proxy(base_url),
                 )
                 if resp2.status_code == 200:
                     resident_chat_models = [
@@ -7375,7 +7390,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     resolve_lemonade_api_key(base_url=base_url)
                 )
                 async with httpx.AsyncClient(
-                    timeout=3.0, verify=await client_ssl_context()
+                    timeout=3.0,
+                    verify=await client_ssl_context(),
+                    mounts=direct_mounts(),
                 ) as stats_client:
                     stats_resp = await stats_client.get(
                         f"{base_url}/stats", headers=_auth

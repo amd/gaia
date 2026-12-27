@@ -141,6 +141,8 @@ const MCP_SCOPE = 'mcp:';
 /** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
 const NEW_FILES_SCOPE = 'new files in ';
 const READING_SCOPE = 'reading files in ';
+/** A grant for a skill's tool, gaiacpp's `run_skill_tool:<skill>/<tool>`; it ends with the chat. */
+const SKILL_TOOL_SCOPE = 'run_skill_tool:';
 /** A site grant in GAIA Browser: gaiacpp's key for it, or its words in `grantLabel` (cpp/src/approval_text.cpp). */
 const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
@@ -216,6 +218,8 @@ export function alwaysScopeRef(
   for (const [start, key] of [[NEW_FILES_SCOPE, 'prompt.always.newFiles'], [READING_SCOPE, 'prompt.always.reading']] as const) {
     if (n.alwaysScope?.startsWith(start)) return ref(key, { folder: formatName(n.alwaysScope.slice(start.length)) });
   }
+  if (n.alwaysScope === `${SKILL_TOOL_SCOPE}send-email/create_draft`) return ref('prompt.always.drafts');
+  if (n.alwaysScope === `${SKILL_TOOL_SCOPE}slide-decks/update_deck_prefs`) return ref('prompt.always.deckStyle');
   const site = n.alwaysScope && BROWSER_SCOPE.exec(n.alwaysScope)?.[1];
   if (site) return ref('prompt.always.browser', { site: formatName(site) });
   const found = toolActionKey(n);
@@ -305,6 +309,9 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
   return tool === 'share_engineering_context'
     || tool === 'append_engineering_context'
     || tool === 'approve_engineering_code'
+    || tool === 'start_gaia_fix'
+    || tool === 'open_engineering_app'
+    || tool === 'revoke_engineering_context'
     || tool === PATH_ACCESS_TOOL
     || tool === PROJECT_TRUST_TOOL;
 }
@@ -317,14 +324,15 @@ export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'readi
 }
 
 /**
- * Whether the lasting answer on this prompt ends with the chat: a folder
- * outside it, or a connector's tool, whose next call can do something else
- * entirely (`is_chat_only_scope` in native_tools.py).
+ * Grants for outside folders, skill tools and connectors end with the chat
+ * (`is_chat_only_scope` in native_tools.py). A connector may send a label
+ * instead of the scope key, so also check the connector identity.
  */
 export function isChatOnlyGrant(
   n: Pick<GaiaNotification, 'tool' | 'alwaysScope' | 'mcpServer' | 'mcpServerLabel' | 'mcpTool'>,
 ): boolean {
   return chatOnlyScope(n.alwaysScope) !== null
+    || n.alwaysScope?.startsWith(SKILL_TOOL_SCOPE) === true
     || n.alwaysScope?.startsWith(MCP_SCOPE) === true
     || mcpCall(n) !== null;
 }

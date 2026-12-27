@@ -114,7 +114,11 @@ class CodeIndexConfig:
     max_file_size_mb: float = 1
     chunk_overlap: int = 50
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
-    cache_dir: str = field(default_factory=lambda: str(gaia_home() / "code_index"))
+    # Anchor the expanded default before the SDK expands user-supplied paths.
+    # A "~" introduced by a variable in GAIA_HOME is a literal directory.
+    cache_dir: str = field(
+        default_factory=lambda: str(gaia_home().absolute() / "code_index")
+    )
     embedding_base_url: Optional[str] = None
 
 

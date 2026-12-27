@@ -299,7 +299,9 @@ class TestStreamChatRequest:
         """Patch requests.post to capture the json payload and end the stream."""
         captured = {}
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             captured["payload"] = json
             captured["headers"] = headers
             resp = MagicMock()
@@ -336,7 +338,9 @@ class TestStreamChatEventLog:
     def _run(events):
         from gaia.mcp.servers.agent_ui_mcp import _stream_chat
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             resp = MagicMock()
             resp.raise_for_status.return_value = None
             lines = [f"data: {json_module.dumps(e)}" for e in events]
@@ -390,7 +394,9 @@ class TestStreamChatFailedTurn:
     def _run(events):
         from gaia.mcp.servers.agent_ui_mcp import _stream_chat
 
-        def _fake_post(url, json=None, stream=False, timeout=None, headers=None):
+        def _fake_post(
+            url, json=None, stream=False, timeout=None, headers=None, proxies=None
+        ):
             resp = MagicMock()
             resp.raise_for_status.return_value = None
             lines = [f"data: {json_module.dumps(e)}" for e in events]

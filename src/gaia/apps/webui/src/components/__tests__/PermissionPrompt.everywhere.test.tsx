@@ -72,6 +72,18 @@ describe('PermissionPrompt: always allow in every chat', () => {
         expect(localStorage.getItem('gaia:always-allow-everywhere')).toBeNull();
     });
 
+    it('is not offered on a skill grant, which ends with the chat even when the box was left ticked', async () => {
+        localStorage.setItem('gaia:always-allow-everywhere', '1');
+        useNotificationStore.getState().addNotification(request({
+            tool: 'send-email/create_draft', toolArgs: { _exact_text: 'Save this draft' },
+            alwaysScope: 'run_skill_tool:send-email/create_draft', alwaysLabel: 'new drafts in your mailbox',
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Always allow new drafts in your mailbox in this chat' }));
+        await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));
+    });
+
     it('is not offered where "always" is not', () => {
         useNotificationStore.getState().addNotification(request({ alwaysScope: undefined }));
         render(<PermissionPrompt sessionId="chat-1" />);

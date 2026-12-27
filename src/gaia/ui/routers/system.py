@@ -34,6 +34,7 @@ from gaia.llm.lemonade_client import (
 from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
 from gaia.llm.model_origin import model_place
 from gaia.llm.model_server_info import entry_ctx_size
+from gaia.this_pc import direct_mounts
 from gaia.tls import client_ssl_context
 
 from .. import security, warmup
@@ -107,7 +108,7 @@ async def _pull_body(model_name: str) -> Dict[str, Any]:
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
     try:
         async with httpx.AsyncClient(
-            timeout=10.0, verify=await client_ssl_context()
+            timeout=10.0, verify=await client_ssl_context(), mounts=direct_mounts()
         ) as client:
             resp = await client.get(
                 f"{base_url}/models", params={"show_all": "true"}, headers=headers
@@ -353,7 +354,9 @@ async def _stream_lemonade_pull(
             )
             await asyncio.to_thread(_install_npu_backend, model_name)
         async with httpx.AsyncClient(
-            timeout=client_timeout, verify=await client_ssl_context()
+            timeout=client_timeout,
+            verify=await client_ssl_context(),
+            mounts=direct_mounts(),
         ) as client:
             async with client.stream(
                 "POST", f"{base_url}/pull", json=payload, headers=headers
@@ -772,7 +775,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             raise httpx.ConnectError("GAIA's own model server is not running")
 
         async with httpx.AsyncClient(
-            timeout=10.0, verify=await client_ssl_context()
+            timeout=10.0, verify=await client_ssl_context(), mounts=direct_mounts()
         ) as client:
             base_url = resolve_lemonade_base_url()
             _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
@@ -1196,7 +1199,7 @@ async def _check_model_status(model_name: str) -> ModelStatus:
         base_url = resolve_lemonade_base_url()
         _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
         async with httpx.AsyncClient(
-            timeout=5.0, verify=await client_ssl_context()
+            timeout=5.0, verify=await client_ssl_context(), mounts=direct_mounts()
         ) as client:
             # Check catalog: is model known and downloaded?
             models_resp = await client.get(

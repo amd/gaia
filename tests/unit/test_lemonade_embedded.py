@@ -5,17 +5,19 @@
 import hashlib
 import io
 import json
+import os
 import platform
 import stat
 import sys
 import tarfile
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from gaia.llm import lemonade_embedded
+from gaia.llm import lemonade_client, lemonade_embedded
 from gaia.llm.lemonade_client import REQUEST_BUDGET_ENV
 from gaia.llm.lemonade_embedded import (
     _ASSET_TEMPLATES,
@@ -162,7 +164,7 @@ class TestBundledArchive:
         def refuse(*args, **kwargs):
             raise AssertionError("a bundled install must not touch the network")
 
-        monkeypatch.setattr(lemonade_embedded.urllib.request, "urlopen", refuse)
+        monkeypatch.setattr(lemonade_embedded, "urlopen", refuse)
 
     def test_installs_from_the_bundle_with_no_network(
         self, manager, bundle, monkeypatch
@@ -1026,6 +1028,44 @@ class TestCredentials:
             {"pid": 1, "port": 2, "api_key": "k", "version": manager.version}
         )
         assert stat.S_IMODE(manager.state_path.stat().st_mode) == 0o600
+
+    def test_a_client_always_finds_the_key_while_the_record_is_rewritten(
+        self, manager, monkeypatch
+    ):
+        """One that found none would send its request without a key, and get 401."""
+        for name in ("LEMONADE_API_KEY", "LEMONADE_BASE_URL", "GAIA_LEMONADE_EMBEDDED"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(
+            lemonade_client,
+            "_selected_embedded_state_path",
+            lambda home=None: manager.state_path,
+        )
+        state = {"pid": os.getpid(), "port": 18999, "api_key": "k"}
+        manager._write_state(state)
+        done = threading.Event()
+        failed = []
+
+        def rewrite():
+            try:
+                for owner in range(40):
+                    manager._write_state({**state, "owner_pid": owner})
+            except OSError as e:
+                failed.append(e)
+            finally:
+                done.set()
+
+        writer = threading.Thread(target=rewrite)
+        writer.start()
+        found = set()
+        while not done.is_set():
+            found.add(
+                lemonade_client.resolve_lemonade_api_key(
+                    base_url="http://127.0.0.1:18999/api/v1"
+                )
+            )
+        writer.join()
+        assert not failed
+        assert found == {"k"}
 
     def test_clearing_state_removes_the_credentials_too(self, manager):
         # Credentials naming a dead port are worse than none: whatever grabs
