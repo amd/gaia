@@ -239,12 +239,13 @@ def service(tmp_path, monkeypatch):
 def mailbox(monkeypatch):
     """The offline mailbox, one for the whole test: each call builds a new host."""
     monkeypatch.setenv(mail_fixture.EVAL_MAILBOX_ENV, str(MBOX))
-    monkeypatch.setattr(mail_fixture, "_attached", True)
+    mail_fixture.set_attached(True)
     backend = mail_fixture.build_fixture_backend(str(MBOX))
     monkeypatch.setattr(
         mail_fixture, "build_fixture_backend", lambda *_args, **_kwargs: backend
     )
-    return backend
+    yield backend
+    mail_fixture.set_attached(True)
 
 
 def _params(service, qualified, arguments, **extra):

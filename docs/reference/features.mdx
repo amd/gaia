@@ -80,13 +80,11 @@ gaia chat --show-stats
 - **Single Message Mode**: Non-interactive mode for scripting and automation
 
 **Interactive Commands:**
-- `/resume [id]`, `/save`, `/sessions` - Resume, save and list saved sessions
-- `/reset` - Clear the conversation and start fresh
-- `/index <path>`, `/watch <dir>`, `/list` - Index, watch and list documents
-- `/status` - Show system status
-- `/chunks`, `/chunk`, `/test`, `/dump`, `/clear-cache`, `/search-debug` - Inspect and debug retrieval (see [Chat Command](/reference/cli#chat-command))
+- `/clear` - Clear conversation history
+- `/history` - List saved sessions
+- `/model [id]` - Show or change the active model
 - `/help` - Show available commands
-- `/quit` - Save the session and exit
+- `/exit` - Exit the chat session
 
 **Requirements:** Requires lemonade-server to be running. The chat agent uses the chat model `gaia init` picked for this PC (`default_model`; see [Choosing models](/reference/cli#choosing-models)), else `Gemma-4-E4B-it-GGUF`.
 
