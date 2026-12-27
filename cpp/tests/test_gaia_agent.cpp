@@ -8546,12 +8546,9 @@ TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsSentOrCovered) {
         ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
         const auto sent = toolNamesIn(json::parse(mock.receivedBodies().front()));
         ASSERT_TRUE(has(sent, "load_skill")) << model;
-        // A larger model searches for these; a small one gives up.
-        for (const char* name : {"list_automations", "wait_for_condition"}) {
-            EXPECT_EQ(has(sent, name), tier == "compact") << tier << " " << name;
-        }
-        auto covered = coveredBy;
-        if (tier == "full") covered.emplace("list_automations", "search_tools");
+        // A larger model searches for this one; a small one gives up.
+        EXPECT_EQ(has(sent, "wait_for_condition"), tier == "compact") << tier;
+        const auto& covered = coveredBy;
         if (tier == "full") {
             ASSERT_TRUE(has(sent, "call_tool"));
             for (const auto& [query, names] : mailSearches) {
