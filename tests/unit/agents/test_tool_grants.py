@@ -301,6 +301,45 @@ class TestPathGrants:
         }
         assert grant_scope("run_shell_command", args) is not None
 
+    @pytest.mark.parametrize("program", ["mv", "cp", "move", "copy"])
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "cd sub && {} a.txt b.txt",
+            "(cd sub; {} a.txt b.txt)",
+            "{} -r a.txt b.txt",
+            "{} -fR a.txt b.txt",
+            "{} --recursive a.txt b.txt",
+            "{} -a a.txt b.txt",
+            "{} kit b.txt",
+            "{} a.txt kit",
+            "{} kit/. .",
+            "{} *.txt b.txt",
+            "{} a.tx? b.txt",
+            "{} ~/a.txt b.txt",
+            "{} a.txt ~/b.txt",
+            "{} -t out a.txt",
+            "{} --target-directory=out a.txt",
+            "{} --target-directory out a.txt",
+        ],
+    )
+    def test_a_copy_or_move_of_more_than_plain_files_offers_no_always(
+        self, tmp_path, program, line
+    ):
+        (tmp_path / "kit").mkdir()
+        args = {"command": line.format(program), "working_directory": str(tmp_path)}
+        assert grant_scope("run_shell_command", args) is None
+
+    @pytest.mark.parametrize("program", ["cp", "copy"])
+    def test_a_plain_file_copy_still_offers_always(self, tmp_path, program):
+        (tmp_path / "a.txt").write_text("x")
+        args = {
+            "command": f"{program} a.txt b.txt",
+            "working_directory": str(tmp_path),
+        }
+        scope = grant_scope("run_shell_command", args)
+        assert scope.key == f"run_shell_command:{program}"
+
     def test_a_relative_path_uses_the_resolved_parent_for_the_same_folder_grant(self):
         one = grant_scope(
             "write_file",

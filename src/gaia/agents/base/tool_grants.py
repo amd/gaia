@@ -46,7 +46,6 @@ import os
 import posixpath
 import re
 from dataclasses import dataclass, replace
-from fnmatch import fnmatchcase
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from gaia.agents.base.call_risk import DESTRUCTIVE, RISK_NOTE_ARG, shell_command_risk
@@ -59,12 +58,10 @@ from gaia.agents.base.command_facts import (
 )
 from gaia.agents.base.person_approval import visible_strict
 from gaia.agents.base.write_safety import (
-    PROJECT_MCP_FILE,
     has_hidden_part,
     is_too_broad_folder,
     lands_where_code_runs,
     lists_mcp_servers,
-    name_parts,
 )
 from gaia.canonical_path import canonical_path
 from gaia.utils.paths import UnsafePathSegment, safe_path_segment
@@ -250,6 +247,9 @@ _COPY_OR_MOVE = frozenset(
     {"mv", "cp", "ln", "move", "copy", "ren", "rename", "xcopy", "robocopy"}
     | {"move-item", "copy-item", "rename-item"}
 )
+#: Of those, the ones that take whole folders.
+_COPIES_FOLDERS = frozenset({"xcopy", "robocopy"})
+_CHANGES_FOLDER = _TRANSPARENT | {"chdir"}
 #: Characters a shell acts on. cmd.exe does so inside single quotes too, where
 #: this module reads them as part of a name, so a line holding one is never plain.
 _RENAME_SHELL_CHARS = frozenset("'`^&|<>;,=()!%$~{}*?[]")
@@ -662,7 +662,7 @@ def _shell_scope(tool_name: str, args: Dict[str, Any]) -> Optional[GrantScope]:
     # A delete is never a standing grant: each one is answered on its own.
     if shell_command_risk(command) == DESTRUCTIVE:
         return None
-    if _moves_mcp_list(command, args.get("working_directory")):
+    if _copy_needs_asking(command, args.get("working_directory")):
         return None
 
     # Each automation or watch runs unattended from then on; "always" for the
@@ -689,27 +689,37 @@ def _shell_scope(tool_name: str, args: Dict[str, Any]) -> Optional[GrantScope]:
     return GrantScope(keys=keys, label=", ".join(labels))
 
 
-def _moves_mcp_list(command: str, cwd: Any) -> bool:
-    """True when *command* copies, moves or links an MCP server list, or a file
-    onto one, or when its operands don't say whether it does."""
+def _copy_needs_asking(command: str, cwd: Any) -> bool:
+    """True when *command* copies, moves or links anything but plain files.
+
+    Asked every time: after a ``cd``, a folder, a wildcard, ``~`` or variable in
+    an operand, a target named by an option, and an MCP server list.
+    """
     base = cwd if isinstance(cwd, str) else ""
+    changed_folder = False
     for words in line_words(command) or ():
-        if not any(binary_name(word) in _COPY_OR_MOVE for word in words):
+        programs = {binary_name(word.lstrip("(")) for word in words}
+        if not programs & _COPY_OR_MOVE:
+            changed_folder = changed_folder or bool(programs & _CHANGES_FOLDER)
             continue
-        for i, word in enumerate(words):
-            operand = word.rpartition("=")[2]
-            path = os.path.join(base, operand)
+        if changed_folder or programs & _COPIES_FOLDERS:
+            return True
+        for word in words:
+            if word.startswith(("--r", "--a", "--t")):
+                return True
+            # -r, -R, -a and -t, alone or joined to other short options.
+            if re.match(r"-[A-Za-z]*[rRat]", word):
+                return True
+            if any(ch in word for ch in "$%{~\0") or glob.has_magic(word):
+                return True
+            # A subshell's bracket is read as part of the word.
+            if word.startswith("(") or word.endswith(")"):
+                return True
+            path = os.path.join(base, word)
             # A network path is never looked up: asking is enough.
-            if any(ch in operand for ch in "$%{\0") or _is_network_path(path):
+            if _is_network_path(path):
                 return True
-            name = "".join(name_parts(operand)[-1:])
-            if glob.has_magic(name) and fnmatchcase(PROJECT_MCP_FILE, name):
-                return True
-            if lists_mcp_servers(path):
-                return True
-            # Copying or moving a folder takes the list inside it along.
-            inside = os.path.join(path, PROJECT_MCP_FILE)
-            if i < len(words) - 1 and os.path.isfile(inside):
+            if os.path.isdir(path) or lists_mcp_servers(path):
                 return True
     return False
 
