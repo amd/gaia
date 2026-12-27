@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt } from '../PermissionPrompt';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { showPermissionRequest } from '../../utils/toolEvents';
+import { chatOnlyScope, type ChatOnlyKind } from '../../utils/permissionPrompts.core';
 import type { GaiaNotification } from '../../types/agent';
 
 const originalRespond = useNotificationStore.getState().respondToPermission;
@@ -58,6 +59,20 @@ describe('a prompt Auto mode raised', () => {
         expect(document.activeElement?.closest('.perm-card-actions')).toBeNull();
         fireEvent.click(screen.getByTestId('perm-always'));
         expect(useNotificationStore.getState().respondToPermission).toHaveBeenCalledWith('perm-1', 'always');
+    });
+
+    // A Record, so a new kind doesn't compile until it has a scope here.
+    const SCOPES: Record<ChatOnlyKind, string> = {
+        new: 'new files in /home/me/Tabs',
+        reading: 'reading files in /home/me/Tabs',
+        places: 'these places',
+    };
+    it.each(Object.entries(SCOPES) as [ChatOnlyKind, string][])('words the lasting answer of kind %s', (kind, scope) => {
+        expect(chatOnlyScope(scope)?.kind).toBe(kind);
+        show({ alwaysScope: scope, toolArgs: { command: 'ls', _places: ['/other'] } });
+        expect(screen.getByTestId('perm-always').textContent?.replace(/[\u2066-\u2069]/g, '')).toBe(
+            { new: 'Allow new files in Tabs for this chat', reading: 'Allow reading files in Tabs for this chat', places: 'Allow these places for this chat' }[kind],
+        );
     });
 
     it('offers no answer for the chat when a place may not stay open', () => {

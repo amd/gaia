@@ -555,6 +555,8 @@ const messages: Messages = {
     'live.autoChecking': 'يتحقق GAIA مما إذا كان هذا يحتاج إلى موافقتك…',
     'live.workspaceAuto': 'الوصول إلى مساحة العمل مفعّل، لذا لم يسأل GAIA أولًا. {action}',
     'live.toolAction': '{action}: {detail}',
+    'live.searchLimited': 'يحدّ DuckDuckGo من عمليات البحث. إعادة المحاولة خلال {seconds} ث.',
+    'live.searchSpaced': 'يرفض DuckDuckGo عمليات البحث المتتالية بسرعة. البحث خلال {seconds} ث.',
     'live.readingPage': 'جارٍ قراءة الصفحة {page} من {total}…',
     'live.queued': 'بانتظار معالج الرسومات — رقم {place} في الدور',
     'live.replyReady': 'ردّ GAIA.',

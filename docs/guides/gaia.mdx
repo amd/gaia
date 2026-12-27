@@ -235,7 +235,7 @@ All three send the turn as `/research <topic>`, and the agent handles it the sam
 
 Without research mode, a request that reads like research ("research X and write a report") is still matched to the skill, and the agent decides whether to load it.
 
-**Web search can run out.** `web_search` uses DuckDuckGo, which turns away automated searches after a burst. GAIA waits as DuckDuckGo asks, then reads the sources it knows by address and says in the report that search was unavailable. A [Tavily](/connectors/tavily) connector takes over when DuckDuckGo refuses.
+**Web search can run out.** DuckDuckGo can turn away searches after a burst. In a chat, GAIA spends up to 90 seconds per turn waiting to retry. After repeated refusals, the next try may be too far away even for a new turn. GAIA can still read sources it knows by address and tells you when search was unavailable. Scheduled runs, `gaiacpp -p` and `gaiacpp serve` allow up to 11 minutes for retries. A [Tavily](/connectors/tavily) connector can take over when DuckDuckGo refuses.
 
 How well each model does this is measured by the [research task suite](/reference/eval#research-suite), which checks every citation against the pages the agent actually read.
 
