@@ -12022,7 +12022,11 @@ ToolInfo GaiaAgent::browserBrowseTool() {
             return "";
         }
     };
-    info.callback = [this](const json& args) { return runBrowserBrowse(args); };
+    info.callback = [this](const json& args) {
+        json result = runBrowserBrowse(args);
+        if (const json sent = browserPane_->pressed(); !sent.empty()) result["already_pressed"] = sent;
+        return result;
+    };
     return info;
 }
 
@@ -12737,7 +12741,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 consecutiveScrollsOnPage = 0;
                 lastScrollUrl.clear();
             }
-            if (lastUrl != clickCountUrl) {
+            if (lastUrl != clickCountUrl || (browserPane_->pageIsNew() && !isDestructiveBrowserLabel(actionLabel))) {
                 clickCountUrl = lastUrl;
                 sameUrlSlotClicks.clear();
                 sameUrlLabelClicks.clear();
