@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from pathlib import Path
 
 from gaia.home import default_gaia_home, env_path
@@ -143,11 +144,10 @@ def atomic_write_json(path: Path, payload, mode: int = 0o600) -> None:
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    # O_EXCL: a leftover temp from a prior crashed writer must not be reused.
-    if tmp.exists():
-        tmp.unlink()
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_TRUNC, mode)
+    # Not tempfile.mkstemp: on Windows (Python <= 3.12) it retries a refused
+    # create up to 10,000 times when os.access() ignores ACLs (#5469).
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(payload, indent=2))

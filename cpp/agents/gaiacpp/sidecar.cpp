@@ -28,6 +28,7 @@
 
 #include <httplib.h>
 
+#include <gaia/approval_text.h>
 #include <gaia/automation_store.h>
 #include <gaia/console.h>
 #include <gaia/context_load.h>
@@ -343,7 +344,7 @@ public:
     void printToolUsage(const std::string& toolName) override {
         std::lock_guard<std::mutex> lock(mu_);
         first_.reset();  // a tool wait is not decoding time
-        tool_ = toolName;
+        tool_ = ranTool_ = toolName;
         if (toolName != kPlanTool) ++tools_;
     }
     void printToolComplete() override {}
@@ -352,28 +353,35 @@ public:
     /// The registered tool a name the model wrote runs.
     void setToolNamed(std::function<std::string(const std::string&)> named) { toolNamed_ = std::move(named); }
     void prettyPrintJson(const json& data, const std::string& title) override {
-        std::string tool;
+        std::string tool, ranTool;
+        bool wrapped = false;
         {
             std::lock_guard<std::mutex> lock(mu_);
             tool = tool_;
+            if (title == "Tool Args") {
+                ranTool_ = registered(tool);
+                wrapped = ranTool_ == "call_tool";
+                if (wrapped && data.contains("name") && data["name"].is_string()) {
+                    ranTool_ = registered(data["name"].get<std::string>());
+                }
+            }
+            ranTool = ranTool_;
         }
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
             json args = data.is_object() ? data : json::object();
-            ran_ = registered(tool);
-            if (ran_ == "call_tool") {
-                const auto inner = args.find("name");
-                if (inner != args.end() && inner->is_string()) ran_ = registered(inner->get<std::string>());
-                if (args.contains("arguments")) args["arguments"] = argsForStep(ran_, args["arguments"]);
+            if (wrapped) {
+                if (args.contains("arguments")) args["arguments"] = argsForStep(ranTool, args["arguments"]);
             } else {
-                args = argsForStep(ran_, args);
+                args = argsForStep(ranTool, args);
             }
             emit({{"type", "tool_call"}, {"tool", tool}, {"args", std::move(args)}});
         } else if (title == "Tool Result") {
-            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data}};
+            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
+                          {"preview", toolResultPreview(ranTool, data)}};
             const std::string target = actionTarget_ ? actionTarget_() : "";
-            if (!target.empty() && (ran_ == "browser_click" || ran_ == "browser_type" || ran_ == "browser_upload")) {
+            if (!target.empty() && (ranTool == "browser_click" || ranTool == "browser_type" || ranTool == "browser_upload")) {
                 event["target"] = target;
             }
             emit(std::move(event));
@@ -473,8 +481,7 @@ private:
     static constexpr const char* kPlanTool = "update_plan";
     std::mutex mu_;
     std::shared_ptr<Run> run_;
-    std::string tool_;
-    std::string ran_;  // the tool the last call ran, behind call_tool too
+    std::string tool_, ranTool_;  // the tool the last call ran, behind call_tool too
     std::function<std::string()> actionTarget_;
     std::function<std::string(const std::string&)> toolNamed_;
     std::string registered(const std::string& name) const { return toolNamed_ ? toolNamed_(name) : name; }

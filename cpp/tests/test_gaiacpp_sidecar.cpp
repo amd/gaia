@@ -1209,6 +1209,11 @@ TEST_F(GaiacppSidecar, ASkillLoadsWithTheCorrectionSavedInMemory) {
 
     Turn t(port_, queryBody("learned-on", "write my morning brief", {{"session_id", "chat-learned"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int result = indexOf(events, "tool_result");
+    ASSERT_GE(result, 0) << t.describe();
+    EXPECT_EQ(events[result].value("tool", ""), "load_skill");
+    EXPECT_EQ(events[result].value("preview", ""), "Loaded the morning-brief skill");
     const auto bodies = mock().receivedBodies();
     ASSERT_EQ(bodies.size(), 2u) << t.describe();
     EXPECT_NE(bodies[1].find("--limit 50 \xE2\x80\x94 newest first"), std::string::npos) << bodies[1];
@@ -9374,7 +9379,11 @@ TEST_F(GaiacppBrowserCards, AStepThroughCallToolIsNamedAndNeverShowsWhatWasTyped
             if (type == "tool_call") ++shown;
             // The approval card shows what it will type: that is what the user is agreeing to.
             if (type != "needs_confirmation") EXPECT_EQ(e.dump().find("hunter2"), std::string::npos) << e;
-            if (e.contains("target")) targets.insert(e["target"]);
+            if (e.contains("target")) {
+                EXPECT_EQ(type, "tool_result");
+                EXPECT_FALSE(e.value("preview", "").empty()) << e;
+                targets.insert(e["target"]);
+            }
         }
         EXPECT_EQ(shown, calls.size()) << t.describe();
         EXPECT_EQ(targets, (std::set<std::string>{"\"MENU\"", "\"Password\""}));

@@ -1174,10 +1174,13 @@ def test_a_browser_step_carries_the_name_of_what_it_clicked():
                 "tool": "browser_click",
                 "data": {"status": "ok"},
                 "target": '"MENU"',
+                "preview": "Opened the menu",
             },
         ],
     )
-    assert _drain(handler)[-1]["target"] == '"MENU"'
+    result = _drain(handler)[-1]
+    assert result["target"] == '"MENU"'
+    assert result["summary"] == "Opened the menu"
 
 
 # ── a connector's card ─────────────────────────────────────────────────────
