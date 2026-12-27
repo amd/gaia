@@ -3,7 +3,9 @@
 
 """A side question whose model server crashed is asked once more, and only then."""
 
+import asyncio
 import json
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -80,7 +82,7 @@ def _chats():
 
 @responses.activate
 def test_a_crash_that_left_no_model_loads_it_the_way_a_chat_does(loads):
-    _health(100, 100, [])
+    _health(100, 100, [], 200)
     responses.post(f"{BASE}/chat/completions", status=500, json=CRASH)
     responses.post(f"{BASE}/chat/completions", json=ANSWER)
     # Lemonade's own load would give it one slot and the full window.
@@ -97,8 +99,9 @@ def test_a_crash_that_left_no_model_loads_it_the_way_a_chat_does(loads):
         ([{"model_name": "Gemma-4-E4B-it-GGUF", "pid": 7}], CRASH),
         ([{"model_name": "Gemma-4-E4B-it-GGUF", "pid": 7}], {"error": "unloaded"}),
         ([], {"error": "unloaded"}),
+        ([], {"error": "a message mentioning backend_watchdog_reset"}),
     ],
-    ids=["switched-after-a-crash", "switched", "freed"],
+    ids=["switched-after-a-crash", "switched", "freed", "unconfirmed"],
 )
 def test_a_model_the_person_switched_away_from_is_not_loaded_again(
     after, failure, loads
@@ -128,6 +131,68 @@ def test_a_question_lost_to_a_server_restart_is_asked_once_more():
     assert said == ["May it run?", "May it run?\n\u200b"]
 
 
+def test_nested_stops_keep_the_turn_signal_and_restore_it_after_the_check():
+    from gaia.llm.retry import (
+        cancel_retries_when,
+        current_cancel_check,
+        current_retry_listener,
+        model_retry_notices,
+    )
+
+    parent, child = Event(), Event()
+    listener = [].append
+    with model_retry_notices(listener, parent.is_set):
+        with cancel_retries_when(child.is_set):
+            assert current_retry_listener() is listener
+            assert not current_cancel_check()()
+            child.set()
+            assert current_cancel_check()()
+            child.clear()
+            parent.set()
+            assert current_cancel_check()()
+        parent.clear()
+        child.set()
+        assert not current_cancel_check()()
+
+
+@responses.activate
+def test_cancelling_the_title_task_prevents_a_background_resend():
+    from gaia.ui import _chat_helpers as chat
+
+    release = Event()
+    _health(100, 100, 200)
+
+    async def run():
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def reply(*_args, **_kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(timeout=10)
+            raise requests.ReadTimeout("lost before the title was ready")
+
+        with (
+            patch.object(chat, "_ui_cloud_provider", return_value=None),
+            patch.object(LemonadeClient, "chat_completions", side_effect=reply) as ask,
+        ):
+            task = asyncio.create_task(
+                chat._generate_session_title(
+                    BASE, MODEL, "How do I make tea?", "Boil water."
+                )
+            )
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            finally:
+                release.set()
+                await loop.shutdown_default_executor()
+            assert ask.call_count == 1
+
+    asyncio.run(run())
+
+
 @responses.activate
 def test_a_slow_server_is_not_asked_twice():
     _health(100)
@@ -146,3 +211,140 @@ def test_a_second_failure_is_the_callers():
     with pytest.raises(LemonadeClientError):
         _ask()
     assert len(_chats()) == 2
+
+
+@responses.activate
+@pytest.mark.parametrize("before", [[], 100])
+def test_an_unloaded_model_never_starts_a_request(before, loads):
+    _health(before, [])
+    responses.post(f"{BASE}/chat/completions", json=ANSWER)
+    assert _ask() is None
+    assert not _chats()
+    loads.assert_not_called()
+
+
+@responses.activate
+@pytest.mark.parametrize("restored", [[], [{"model_name": "other"}]])
+def test_the_model_must_still_be_resident_after_recovery(restored, loads):
+    _health(100, 100, [], restored)
+    responses.post(f"{BASE}/chat/completions", status=500, json=CRASH)
+    responses.post(f"{BASE}/chat/completions", json=ANSWER)
+    with pytest.raises(LemonadeClientError, match="backend_watchdog_reset"):
+        _ask()
+    loads.assert_called_once_with(MODEL)
+    assert len(_chats()) == 1
+
+
+@responses.activate
+def test_recovery_that_outlasts_the_budget_does_not_resend(monkeypatch, loads):
+    clock = [0.0]
+    monkeypatch.setattr("gaia.ui.side_call.monotonic", lambda: clock[0])
+    _health(100, 100, [], 200)
+    responses.post(f"{BASE}/chat/completions", status=500, json=CRASH)
+    responses.post(f"{BASE}/chat/completions", json=ANSWER)
+
+    def delayed_load(_model):
+        clock[0] += 60
+
+    loads.side_effect = delayed_load
+    with pytest.raises(LemonadeClientError, match="backend_watchdog_reset"):
+        _ask()
+    loads.assert_called_once_with(MODEL)
+    assert len(_chats()) == 1
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "before, after",
+    [(200, 200), (None, 200), (100, None), (100, 0), (100, -1), (100, "100")],
+)
+def test_a_slow_call_needs_two_distinct_valid_engine_pids(before, after, loads):
+    # The first health read may already be out of date when the request leaves.
+    def resident(pid):
+        return [{"model_name": MODEL, "pid": pid}]
+
+    _health(100, resident(before), resident(after))
+    responses.post(f"{BASE}/chat/completions", body=requests.ReadTimeout("slow"))
+    responses.post(f"{BASE}/chat/completions", json=ANSWER)
+    with pytest.raises(requests.ReadTimeout):
+        _ask()
+    assert len(_chats()) == 1
+    loads.assert_not_called()
+
+
+@responses.activate
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422, 429])
+def test_a_refusal_is_final_even_if_the_engine_changed(status, loads):
+    _health(100, 100, 200)
+    responses.post(f"{BASE}/chat/completions", status=status, json={"error": "no"})
+    responses.post(f"{BASE}/chat/completions", json=ANSWER)
+    with pytest.raises(LemonadeClientError):
+        _ask()
+    assert len(_chats()) == 1
+    assert len(responses.calls) == 3  # Don't even probe after the refusal.
+    loads.assert_not_called()
+
+
+@responses.activate
+def test_a_failed_health_probe_keeps_the_original_error(loads):
+    _health(100, 100)
+    responses.get(f"{BASE}/health", body=requests.ReadTimeout("probe timed out"))
+    responses.post(f"{BASE}/chat/completions", status=500, json={"error": "original"})
+    with pytest.raises(LemonadeClientError, match="original"):
+        _ask()
+    assert len(_chats()) == 1
+    loads.assert_not_called()
+
+
+@responses.activate
+@pytest.mark.parametrize("elapsed", [18, 60])
+def test_a_restart_uses_only_the_remaining_time(elapsed, monkeypatch, loads):
+    clock = [100.0]
+    monkeypatch.setattr("gaia.ui.side_call.monotonic", lambda: clock[0])
+    _health(100, 100, 200)
+
+    def fail(_request):
+        clock[0] += elapsed
+        return 500, {}, json.dumps({"error": "private fixture text"})
+
+    responses.add_callback(responses.POST, f"{BASE}/chat/completions", callback=fail)
+    responses.post(f"{BASE}/chat/completions", json=ANSWER)
+    with patch("gaia.ui.side_call.log.warning") as warning:
+        if elapsed == 60:
+            with pytest.raises(LemonadeClientError, match="private fixture text"):
+                _ask()
+            assert len(_chats()) == 1
+        else:
+            assert _ask() == ANSWER
+            assert [c.request.req_kwargs["timeout"] for c in _chats()] == [60, 42]
+            warning.assert_called_once()
+            assert "private fixture text" not in str(warning.call_args)
+    loads.assert_not_called()  # The restarted engine is already resident.
+
+
+@responses.activate
+def test_stop_during_an_auto_check_prevents_the_resend(loads):
+    from gaia.ui.auto_mode import AutoReviewer, model_asker
+
+    stopped = Event()
+    _health(100, 100, 200)
+
+    def stop(_request):
+        stopped.set()
+        return 500, {}, json.dumps(CRASH)
+
+    responses.add_callback(responses.POST, f"{BASE}/chat/completions", callback=stop)
+    responses.post(f"{BASE}/chat/completions", json=ANSWER)
+    with patch(
+        "gaia.llm.lemonade_manager.LemonadeManager.get_base_url", return_value=BASE
+    ):
+        reviewer = AutoReviewer(
+            folders=[], user_messages=[], ask_model=model_asker(MODEL)
+        )
+        verdict = reviewer.review(
+            "run_shell_command", {"command": "x"}, stopped=stopped.is_set
+        )
+    assert not verdict.allow
+    assert "turn was stopped" in verdict.reason
+    assert len(_chats()) == 1
+    loads.assert_not_called()
