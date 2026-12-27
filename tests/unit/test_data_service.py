@@ -20,7 +20,7 @@ def _params(path, data, **options):
 @pytest.mark.parametrize("ext,sep", [("csv", ","), ("tsv", "\t")])
 def test_analysis_uses_only_supplied_bytes(tmp_path, ext, sep):
     path = tmp_path / f"sales.{ext}"
-    path.write_text("secret\nprivate\n")
+    path.write_text("secret\nonly-on-disk\n")
     data = "Date,Category,Amount\n2025-01-02,Paper,44\n2025-02-10,Paper,22\n"
     params = _params(
         path, data.replace(",", sep).encode(), analysis_type="full", group_by="Category"
@@ -29,7 +29,7 @@ def test_analysis_uses_only_supplied_bytes(tmp_path, ext, sep):
     assert result["group_by_results"][0]["Amount_total"] == 66
     assert "trends_analysis" in result
     assert "spending_analysis" in result
-    assert "private" not in str(result)
+    assert "only-on-disk" not in str(result)
 
 
 def test_rejects_unknown_method_and_analysis_type(tmp_path):

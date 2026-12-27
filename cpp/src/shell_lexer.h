@@ -103,6 +103,8 @@ public:
     }
 
     bool processSubstitution = false;
+    bool uncertain = false;  // another shell, or another reading of the text, gives other words
+    bool codePoints = false;  // a \u or \U was read, which some shells leave as written
     std::vector<std::pair<size_t, size_t>> comments;  // where each one starts and ends, without its #
 
 private:
@@ -113,8 +115,10 @@ private:
 
     struct Opened {
         Lexer& lexer;
-        explicit Opened(Lexer& l) : lexer(l) { ++lexer.open_, ++lexer.tries_; }
-        ~Opened() { --lexer.open_; }
+        // Only the end is looked for here. What is inside is judged when it is read as text of its own.
+        const bool uncertain, codePoints;
+        explicit Opened(Lexer& l) : lexer(l), uncertain(l.uncertain), codePoints(l.codePoints) { ++lexer.open_, ++lexer.tries_; }
+        ~Opened() { --lexer.open_, lexer.uncertain = uncertain, lexer.codePoints = codePoints; }
         bool tooMany() const { return lexer.open_ > kMaxOpen || lexer.tries_ > kMaxTries; }
     };
 
@@ -135,6 +139,9 @@ private:
             if (c == ' ' || c == '\t') {
                 ++i;
             } else if (c == '\\' && peek(i + 1) == '\n') {
+                // The shell joins the two lines first, so operators either side become one.
+                static const std::string joins = "<>&|;(-\\";
+                if (i > 0 && i + 2 < n && joins.find(s_[i - 1]) != npos && joins.find(s_[i + 2]) != npos) uncertain = true;
                 i += 2;
             } else if (c == '\n') {
                 out.push_back({Token::Op, {}, "\n", "", false});
@@ -158,6 +165,7 @@ private:
                         if (line == p.delimiter) break;
                         bodyEnd = i;
                     }
+                    if (p.expands && s_.substr(from, i - from).find("\\\n") != npos) uncertain = true;
                     out[p.token].heredocAt = from;
                     out[p.token].heredoc = s_.substr(from, bodyEnd - from);
                     if (bodyEnd == n && n > from && s_[n - 1] != '\n') out[p.token].heredoc += '\n';
@@ -180,6 +188,8 @@ private:
                 if ((c == '&' && next == '&') || (c == '|' && next == '|') || (c == ';' && next == ';') || (c == '|' && next == '&')) {
                     op += next;
                 }
+                // `((` opens arithmetic or a subshell, which only the shell can settle.
+                if (c == '(' && next == '(') uncertain = true;
                 i += op.size();
                 out.push_back({Token::Op, {}, op, "", false});
             } else if ((c == '<' || c == '>') && peek(i + 1) != '(') {
@@ -195,7 +205,9 @@ private:
                 if (op == "<<" || op == "<<-") {
                     while (peek(i) == ' ' || peek(i) == '\t') ++i;
                     Word delimiter;
+                    const size_t from = i;
                     if (!word(i, delimiter)) return false;
+                    if (!plainMarker(s_.substr(from, i - from))) uncertain = true;
                     std::string text;
                     out.back().bodyExpands = true;
                     for (const auto& part : delimiter.parts) {
@@ -216,13 +228,25 @@ private:
                     continue;
                 }
                 Token t;
+                const size_t from = i;
                 if (!word(i, t.word)) return false;
+                // Where a here-doc's body starts is unclear when its line ends inside a word.
+                if (!pending.empty() && s_.substr(from, i - from).find('\n') != npos) uncertain = true;
                 // The ) after a `case` pattern closes nothing, so where the substitution ends is a guess.
                 if (nested && t.word.bare() == "case" && startsCommand(out)) return false;
                 out.push_back(std::move(t));
             }
         }
         return !nested;
+    }
+
+    // A here-doc marker with one reading: a plain word, or one quoted whole.
+    static bool plainMarker(std::string marker) {
+        const bool quoted = marker.size() > 2 && (marker[0] == '\'' || marker[0] == '"') && marker.back() == marker[0];
+        if (quoted) marker = marker.substr(1, marker.size() - 2);
+        return !marker.empty() && std::all_of(marker.begin(), marker.end(), [&](char c) {
+            return isNameChar(c) || c == '-' || c == '.' || (quoted && c == ' ');
+        });
     }
 
     static bool startsCommand(const std::vector<Token>& before) {
@@ -342,6 +366,8 @@ private:
                 }
                 const bool wide = e == 'u' || e == 'U';
                 if (!wide) value &= 0xFF;
+                if (wide) codePoints = true;
+                else if (value == 0) uncertain = true;  // the shell ends the text at a NUL, or drops it
                 if (i == digits && !(e == 'x' && peek(i) == '{')) {
                     w.lit('\\', true, from);
                     w.lit(e, true, from + 1);
@@ -366,6 +392,8 @@ private:
     bool dollar(size_t& i, Word& w, bool quoted) {
         const size_t from = i, n = s_.size();
         const char next = peek(i + 1);
+        // $[...] is old arithmetic in bash and plain text in other shells.
+        if (next == '[' || (next == '\\' && peek(i + 2) == '\n')) uncertain = true;
         const auto part = [&](Part::Kind kind, size_t start, size_t end, size_t after) {
             w.parts.push_back({kind, s_.substr(start, end - start), quoted, from, span(start, end)});
             i = after;
@@ -410,6 +438,7 @@ private:
         if (isNameStart(next)) {
             size_t end = i + 1;
             while (end < n && isNameChar(s_[end])) ++end;
+            if (s_.compare(end, 2, "\\\n") == 0) uncertain = true;
             return part(Part::Var, i + 1, end, end);
         }
         if (next != '\0' && (std::isdigit(static_cast<unsigned char>(next)) || std::string("@*#?$!-").find(next) != npos)) {

@@ -30,7 +30,7 @@ import unicodedata
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Dict, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, Iterable, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -4779,6 +4779,7 @@ def _turn_summary(
     message: str,
     answer_event: Optional[dict],
     relayed_location: InferenceLocation | None = None,
+    attached_documents: Iterable[str] = (),
 ) -> dict:
     """The side rail's account of this turn (see :mod:`gaia.ui.turn_summary`).
 
@@ -4801,6 +4802,7 @@ def _turn_summary(
                 else ()
             ),
             display_names=upload_display_names(message),
+            attached_documents=attached_documents,
             usage=answer_event,
         )
     except Exception as exc:  # pylint: disable=broad-except
@@ -7410,6 +7412,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 summary_usage,
                 # A relayed turn ran on the model it sent; with none, the sidecar picked.
                 relayed_location=turn_location if model_id else None,
+                attached_documents=rag_file_paths,
             )
             if spending.never_answered(unanswered, inference_stats):
                 spending.mark_no_reply(turn_summary)
@@ -7576,6 +7579,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     result_holder.get("agent"),
                     request.message,
                     _usage_from_stats(empty_stats),
+                    attached_documents=rag_file_paths,
                     relayed_location=(
                         _turn_location(
                             _ran_on(

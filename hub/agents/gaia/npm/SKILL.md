@@ -239,8 +239,9 @@ listed in `capabilities.one_shot_fields` and omit `session_id`.
 Send `documents` with the current absolute attachment paths, `allowed_paths`
 with the chat's read scope and `working_directory` with an existing absolute
 directory. Keep `internet_off` and `memory` synchronized with the user's
-preferences. Apply mid-turn changes through the
-[session endpoints](./SPEC.md#51-endpoints).
+preferences. Treat `internet_off` as a tool filter. Scripts can still use the
+network and the selected model still receives messages. Apply mid-turn
+changes through the [session endpoints](./SPEC.md#51-endpoints).
 
 When `capabilities.workspace_folders` is true, send `workspace_folders`
 with a session to grant eligible edits in the listed project directories.

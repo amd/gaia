@@ -360,15 +360,145 @@ def test_a_16gb_laptop_gets_the_2b_and_keeps_10gb_for_other_apps(running):
     assert by_id[TINY_DEFAULT_MODEL_NAME]["tight"] is False
 
 
-def test_an_8gb_laptop_is_not_asked_to_confirm_its_own_pick(running):
-    """Nothing is left once other apps get 10 GB, but the floor is never tight:
-    there is no smaller model to offer instead."""
-    laptop = MachineCapacity(memory_gb=4.2, memory_source="AMD iGPU", disk_free_gb=500)
-    running(laptop, ram_gb=8)
-    plan = sp.build_plan()
-    assert plan["recommended_model"] == TINY_DEFAULT_MODEL_NAME
-    pick = next(e for e in plan["catalog"] if e["id"] == TINY_DEFAULT_MODEL_NAME)
-    assert pick["fits"] is True and pick["tight"] is False
+@pytest.mark.parametrize(
+    "ram, budget, pick, tight",
+    [
+        (8, 0, TINY_DEFAULT_MODEL_NAME, True),
+        (12, 2, TINY_DEFAULT_MODEL_NAME, True),
+        (16, 6, TINY_DEFAULT_MODEL_NAME, False),
+        (24, 13, DEFAULT_MODEL_NAME, False),
+    ],
+)
+def test_small_pc_plan_uses_the_budget_after_other_apps(
+    client, running, config_file, ram, budget, pick, tight
+):
+    pool = 2 + (ram - 2) / 2
+    running(MachineCapacity(pool, "AMD iGPU", 500), ram_gb=ram, carve_out=2)
+    response = client.get("/api/setup/plan", headers=UI)
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["chat_model"]["id"] == plan["recommended_model"] == pick
+    assert plan["capacity_gb"] == round(budget * GB_PER_GIB, 1)
+    entry = next(e for e in plan["catalog"] if e["id"] == pick)
+    assert entry["fits"] is True and entry["tight"] is tight
+    option = next(e for e in plan["options"] if e["id"] == pick)
+    assert option["fits"] is not tight
+    if tight:
+        assert "kept for other apps" in option["reason"]
+        body = {"model_id": pick}
+        ask = client.post("/api/setup/chat-model", json=body, headers=UI)
+        assert ask.status_code == 409
+        assert "other apps" in ask.json()["detail"]["message"]
+        assert ask.json()["detail"]["capacity_gb"] == plan["capacity_gb"]
+        assert not config_file.exists()
+        body["acknowledge_no_fit"] = True
+        assert (
+            client.post("/api/setup/chat-model", json=body, headers=UI).status_code
+            == 200
+        )
+        assert json.loads(config_file.read_text())["default_model"] == pick
+        cloud = client.get("/api/setup/plan?skip_chat_model=true", headers=UI)
+        assert cloud.status_code == 200
+        assert pick not in _plan_ids(cloud.json())
+
+
+def test_full_server_counts_the_warm_2b_and_only_a_resident_embedder(
+    running, config_file
+):
+    running(MachineCapacity(9, "AMD iGPU", 500), ram_gb=16, carve_out=2)
+
+    def floor(mode, skipped=(), **parts):
+        config_file.write_text(
+            json.dumps(
+                {
+                    "harness_mode": mode,
+                    "harness_parts": parts,
+                    "skipped_models": skipped,
+                }
+            )
+        )
+        return _entry(sp.build_plan(), TINY_DEFAULT_MODEL_NAME)
+
+    # The 64K, three-slot vision server peaked at 5,674 MiB, including its KV.
+    full = floor("full")
+    assert full["need_gb"] == round((5674 + 795) / 1024 * GB_PER_GIB, 1)
+    assert full["fits"] and full["tight"]
+    option = next(
+        o for o in sp.build_plan()["options"] if o["id"] == TINY_DEFAULT_MODEL_NAME
+    )
+    assert option["fits"] is False
+    assert "needs ~6.3 GB" in option["reason"]
+    no_search = floor("full", document_search=False)
+    assert no_search["need_gb"] == round(5674 / 1024 * GB_PER_GIB, 1)
+    assert not no_search["tight"]
+    skipped = floor("full", skipped=[DEFAULT_EMBEDDING_MODEL])
+    assert skipped["need_gb"] == no_search["need_gb"]
+    light = floor("light")
+    assert not light["tight"]
+    assert light["need_gb"] < no_search["need_gb"]
+    balanced = floor("balanced")
+    assert balanced["need_gb"] < full["need_gb"]
+    assert floor("full", full_model_server=False)["need_gb"] == balanced["need_gb"]
+    assert floor("full", image_reading=False)["need_gb"] < full["need_gb"]
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_search_download_preview_respects_installed_embedder_and_never_saves(
+    client, running, config_file, installed
+):
+    running(
+        MachineCapacity(9, "AMD iGPU", 500),
+        ram_gb=16,
+        carve_out=2,
+        downloaded=[DEFAULT_EMBEDDING_MODEL] if installed else [],
+    )
+    saved = json.dumps(
+        {"harness_mode": "full", "skipped_models": [DEFAULT_EMBEDDING_MODEL]}
+    )
+    config_file.write_text(saved)
+
+    def check(query, selected):
+        response = client.get("/api/setup/plan" + query, headers=UI)
+        assert response.status_code == 200
+        plan = response.json()
+        assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["selected"] is selected
+        tiny = _entry(plan, TINY_DEFAULT_MODEL_NAME)
+        option = next(o for o in plan["options"] if o["id"] == tiny["id"])
+        search = selected or installed
+        assert tiny["need_gb"] == round(
+            (5674 + (795 if search else 0)) / 1024 * GB_PER_GIB, 1
+        )
+        assert tiny["tight"] is search
+        assert option["fits"] is not search
+
+    check("", False)
+    check("?skip_chat_model=false&skip_embedding_model=false", True)
+    check("?skip_embedding_model=true", False)
+    assert config_file.read_text() == saved
+    if installed:
+        ask = client.post(
+            "/api/setup/chat-model",
+            json={"model_id": TINY_DEFAULT_MODEL_NAME},
+            headers=UI,
+        )
+        assert ask.status_code == 409
+        assert "other apps" in ask.json()["detail"]["message"]
+        assert config_file.read_text() == saved
+
+
+def test_full_2b_peak_includes_reported_weights_and_never_caps_a_larger_load(
+    config_file,
+):
+    from gaia.installer.model_choice import memory_fit
+
+    config_file.write_text(json.dumps({"harness_mode": "full"}))
+    cap = MachineCapacity(9, "AMD iGPU", 500, installed_ram_gb=16)
+    small = memory_fit(TINY_DEFAULT_MODEL_NAME, 1.9, cap)
+    assert small["need_gb"] == round((5674 + 795) / 1024 * GB_PER_GIB, 1)
+    large = memory_fit(TINY_DEFAULT_MODEL_NAME, 4.5, cap)
+    assert large["need_gb"] > small["need_gb"]
+    card = MachineCapacity(9, "AMD GPU", 500, installed_ram_gb=16)
+    assert memory_fit(TINY_DEFAULT_MODEL_NAME, 1.9, card)["need_gb"] < small["need_gb"]
 
 
 def test_left_for_apps_never_counts_the_gpu_carve_out(running):

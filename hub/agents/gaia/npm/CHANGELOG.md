@@ -10,6 +10,8 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Changed
 
+- **Internet setting.** The API reference now explains that `internet_off`
+  filters recognised online tool calls. Scripts can still use the network.
 - **One native engine.** Chat, terminal and Python sessions now run on
   `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
   Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python
@@ -31,13 +33,13 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
   `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
   `fetchGaiacpp` and `ConfigError`.
-- A failed `gaiacpp` turn now includes `final.provider_error` when an online
-  model reports 404, 403 or 429 inside its stream. Clients can mark the exact
-  unavailable model while keeping the explanation in `answer`.
 - **One question for a command that reaches outside the chat's folders.** `gaiacpp`
   no longer sends an `allow_path_access` for each place first: the command's own
   prompt lists them all in `prompt_context.places`. `allow` opens them for that run
   only; `always` opens them for the chat.
+- A failed `gaiacpp` turn now includes `final.provider_error` when an online
+  model reports 404, 403 or 429 inside its stream. Clients can mark the exact
+  unavailable model while keeping the explanation in `answer`.
 
 ### Added
 
@@ -57,6 +59,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 - **`gaiacpp` asks about the path a command really names.** A folder with a space in
   its name was cut short (`Harbor` for `Harbor Coffee`), and a piece of code in a
   command could be taken for a drive (`B:\`).
+- **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
+  stopped mid-reply, the text stayed on screen but the next turn was told only that the
+  reply failed, so the model said it had never written it.
 
 ## [0.3.15]
 

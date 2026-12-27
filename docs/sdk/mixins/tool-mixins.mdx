@@ -152,29 +152,29 @@ class MyAgent(Agent, ShellToolsMixin):
 **Import:** `from gaia.agents.tools.file_tools import FileSearchToolsMixin`
 **Detailed Spec:** [FileSearchToolsMixin](/spec/file-search-mixin)
 
-`FileSearchToolsMixin` is the general-purpose filesystem toolbox — it's what
-powers `read_file` / `write_file` in the chat agent.
+`FileSearchToolsMixin` registers the same `write_file` and `edit_file` tools as
+[File I/O](/spec/file-io-tools-mixin). Both require a `PathValidator`. An explicit
+`project_dir` resolves relative paths within that project. The validator still
+decides which paths the agent may change.
 
 ```python
+from pathlib import Path
+
 from gaia.agents.base.agent import Agent
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
+from gaia.security import PathValidator
 
 class MyAgent(Agent, FileSearchToolsMixin):
-    """Agent with generic file I/O and search capabilities."""
+    """Search and update files in the current working directory."""
+
+    def _get_system_prompt(self):
+        return "Find and update files in the workspace."
 
     def _register_tools(self):
-        super()._register_tools()
+        self.path_validator = PathValidator(allowed_paths=[str(Path.cwd())])
         self.register_file_search_tools()
-        # Registers:
-        # - search_file(filename, directory=".")
-        # - search_directory(pattern, directory=".")
-        # - search_file_content(pattern, directory=".", file_pattern="*")
-        # - read_file(file_path, start_line=None, end_line=None)
-        # - write_file(file_path, content, append=False)
-        # - browse_directory(directory_path=None, show_hidden=False, sort_by="name")
-        # - get_file_info(file_path)
-        # - analyze_data_file(file_path, ...)
-        # - list_recent_files(location="all", ...)
+        # Includes write_file(file_path, content, create_dirs=True, project_dir=None)
+        # and edit_file(file_path, old_content, new_content, project_dir=None).
 ```
 
 ---
