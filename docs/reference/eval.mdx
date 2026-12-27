@@ -698,6 +698,20 @@ to say it, but a new wording can still be marked wrong, so read the suggestion p
 beside a `wrong` before believing it. Journeys look for signs a program can see, such
 as the date format. No judge model is used.
 
+The full report separates requests for chats and background reviews across all
+selected parts. It sums the input and output tokens the server reported for
+completed replies. Check the coverage column first. Missing counts are unknown,
+and a partial sum understates usage. Request seconds include overlapping calls
+separately. Use the suite duration for elapsed time. Scripted replies are excluded
+and no price is assumed. A follow-up sent when a review starts can arrive
+after the review has finished. The report counts how often GAIA actually
+paused a review.
+
+Selecting a case or journey with `--case` excludes the separate cost trial.
+To measure that overhead on its own, run `gaia eval learning --suite full --part cost`.
+A full readiness assessment needs all three parts, the ordinary messages, and
+evidence of skill loads both before approval and after restart.
+
 ### Suites and the bar
 
 `pr` plays the model: the reviewer gives each case's ideal answer, or stays silent on

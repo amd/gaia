@@ -8,8 +8,11 @@ real gaiacpp; here nothing is started.
 
 import json
 import re
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -455,3 +458,267 @@ def test_a_refused_answer_is_read_from_a_stream_or_a_whole_reply():
     assert _content(stream) == '{"lesson": null}'
     whole = b'{"choices":[{"message":{"content":"{}"}}]}'
     assert _content(whole) == "{}"
+
+
+def _completion(text):
+    return json.dumps({"messages": [{"role": "user", "content": text}]}).encode()
+
+
+def test_a_chat_starting_during_a_review_cannot_take_its_reply(monkeypatch):
+    relay = harness.Relay("http://unused.invalid")
+    try:
+        handler = SimpleNamespace(path="/v1/chat/completions")
+        relay.reviews_to = harness.Upstream("http://review.invalid")
+        relay.chats_to = harness.Upstream("http://chat.invalid")
+
+        def respond(handler, raw, to, keep=None):
+            if to is relay.reviews_to:
+                keep["reply"] = b'{"choices":[{"message":{"content":"review"}}]}'
+
+        monkeypatch.setattr(relay, "_forward", respond)
+        # Force the interleaving that the cost experiment is designed to produce.
+        monkeypatch.setattr(
+            relay.review_started,
+            "set",
+            lambda: relay._post(handler, _completion("next chat")),
+        )
+        relay._post(handler, _completion(harness.REVIEW_OPENING + "one correction"))
+        review, chat = relay.requests
+        assert review["review"] and not chat["review"]
+        assert "reply" in review and "reply" not in chat
+        assert relay.said(0) == "review"
+        assert relay.said(1) == ""
+    finally:
+        relay.close()
+
+
+def test_relay_keeps_separate_nonzero_measurements_without_guessing(monkeypatch):
+    whole = b'{"usage":{"prompt_tokens":7,"completion_tokens":3}}'
+    stream = (
+        b'data: {"usage":{"prompt_tokens":11,"completion_tokens":1}}\n\n'
+        b'data:{"usage":{"prompt_tokens":11,"completion_tokens":5}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    replies = iter(
+        [
+            (200, whole),
+            (200, stream),
+            (200, b'{"usage":{"prompt_tokens":0,"completion_tokens":0}}'),
+            (503, whole),
+            (200, b'data: {"usage":{"prompt_tokens":4}}\n\n'),
+        ]
+    )
+
+    class Response:
+        headers = {}
+
+        def __enter__(self):
+            self.status_code, self.data = next(replies)
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_content(self, chunk_size):
+            yield self.data[:17]
+            yield self.data[17:]
+
+    relay = harness.Relay("http://unused.invalid")
+    try:
+        relay.reviews_to = relay.chats_to = harness.Upstream("http://server.invalid")
+        handler = MagicMock()
+        handler.path = "/api/v1/chat/completions"
+        monkeypatch.setattr(harness.requests, "request", lambda *a, **kw: Response())
+        for msg in (
+            "chat",
+            harness.REVIEW_OPENING + "review",
+            "no counts",
+            "error",
+            "partial",
+        ):
+            relay._post(handler, _completion(msg))
+        # Ordinary answers must not be retained as proposed corrections.
+        assert all("reply" not in r for r in relay.requests if not r["review"])
+        usage = relay.model_usage()
+        assert set(usage) == {"chat", "review"}
+        for kind, calls, prompt, output in (("chat", 4, 7, 3), ("review", 1, 11, 5)):
+            counts = usage[kind]
+            assert counts["calls"] == calls and counts["metered"] == 1
+            assert counts["prompt_tokens"] == prompt
+            assert counts["completion_tokens"] == output
+            assert counts["finished"] == calls
+            assert counts["request_seconds"] >= 0
+        result = _result(PERFECT)
+        result.usage = usage
+        report = runner.render_report(result)
+        assert "| chat | 4 | 1/4 | 7 | 3 |" in report
+        assert "| review | 1 | 1/1 | 11 | 5 |" in report
+        assert "partial" in report.lower()
+        assert "server.invalid" not in report
+    finally:
+        relay.close()
+
+
+def test_scripted_and_unmetered_replies_do_not_become_free_model_calls(monkeypatch):
+    relay = harness.Relay("http://unused.invalid")
+    try:
+        handler = MagicMock()
+        handler.path = "/api/v1/chat/completions"
+        relay._post(handler, _completion(harness.REVIEW_OPENING + "script"))
+        assert relay.model_usage() == {}
+        relay.chats_to = harness.Upstream("http://server.invalid")
+        monkeypatch.setattr(
+            harness.requests, "request", MagicMock(side_effect=harness.requests.Timeout)
+        )
+        relay._post(handler, _completion("no answer"))
+        counts = relay.model_usage()
+        assert counts["chat"]["calls"] == 1
+        assert counts["chat"]["metered"] == 0
+        assert "prompt_tokens" not in counts["chat"]
+        result = _result(PERFECT)
+        result.usage = counts
+        assert "| chat | 1 | 0/1 | n/a | n/a |" in runner.render_report(result)
+    finally:
+        relay.close()
+
+
+@pytest.mark.parametrize(
+    "flags", [{"failed": True, "failure": "unavailable"}, {"time_limit_reached": True}]
+)
+def test_a_failed_chat_is_not_a_fast_answer_even_if_it_has_text(flags):
+    turn = harness.Turn("partial", [{"type": "final", **flags}], 0.01)
+    with pytest.raises(HarnessError, match="chat turn failed"):
+        runner._settled(turn)
+
+
+def test_a_failed_setup_chat_cannot_start_a_cost_sample():
+    world = MagicMock()
+    world.skilled.__contains__.return_value = True
+    ok = harness.Turn("ready", [{"type": "final"}], 1.5)
+    stopped = harness.Turn("partial", [{"type": "final", "failed": True}], 0.01)
+    world.ask.side_effect = [ok] * 4 + [stopped] + [ok] * 5
+    world.next_review.return_value = Review("nothing", "")
+    with pytest.raises(HarnessError, match="chat turn failed"):
+        runner.measure_cost(world, JOURNEYS["digest_dates"])
+    world.relay.review_started.wait.assert_not_called()
+
+
+def test_a_review_that_has_already_finished_is_not_a_measured_pause():
+    world = MagicMock()
+    world.skilled.__contains__.return_value = True
+    world.ask.return_value = harness.Turn("ready", [{"type": "final"}], 1.5)
+    world.next_review.return_value = Review("nothing", "")
+    cost = runner.measure_cost(world, JOURNEYS["digest_dates"])
+    assert cost["reviews_paused"] == 0 and cost["reviews_interrupted_out_of"] == 3
+    assert cost["reply_seconds_after_review_started"] == 1.5
+    assert "reply_seconds_during_review" not in cost
+
+
+def _model_suite(monkeypatch, **options):
+    world = MagicMock()
+    world.relay.model_usage.return_value = {}
+    monkeypatch.setattr(runner, "LearningWorld", lambda *a: world)
+    return runner.run_suite(
+        "full",
+        binary=REPO,
+        repo=REPO,
+        upstream=harness.Upstream("http://unused.invalid"),
+        **options,
+    )
+
+
+def test_requesting_one_real_case_does_not_buy_ten_cost_chats(monkeypatch):
+    cost = MagicMock(return_value={})
+    monkeypatch.setattr(runner, "measure_cost", cost)
+    monkeypatch.setattr(
+        runner, "run_case", lambda w, c: runner.judge(c, Review("nothing", ""), [])
+    )
+    result = _model_suite(monkeypatch, only=["task_digest"])
+    assert [c.id for c in result.cases] == ["task_digest"]
+    assert result.partial
+    cost.assert_not_called()
+
+
+def test_a_conflicting_selection_is_rejected_before_any_chat(monkeypatch):
+    monkeypatch.setattr(
+        runner, "LearningWorld", MagicMock(side_effect=AssertionError("started"))
+    )
+    with pytest.raises(CaseError, match="part"):
+        runner.run_suite(
+            "full",
+            binary=REPO,
+            repo=REPO,
+            only=["task_digest"],
+            parts=["journeys"],
+            upstream=harness.Upstream("http://unused.invalid"),
+        )
+
+
+def test_three_failed_review_verdicts_stop_the_run(monkeypatch):
+    monkeypatch.setattr(
+        runner,
+        "run_case",
+        lambda w, c: runner.judge(c, Review("failed", "server unavailable"), []),
+    )
+    result = _model_suite(monkeypatch, parts=["cases"])
+    assert len(result.cases) == 3
+    assert "stopped after 3" in result.partial
+
+
+def test_skipping_the_cost_section_is_a_partial_run(monkeypatch):
+    monkeypatch.setattr(runner, "everyday_cases", lambda *a: [])
+    monkeypatch.setattr(
+        runner, "run_case", lambda w, c: runner.judge(c, Review("nothing", ""), [])
+    )
+    monkeypatch.setattr(runner.JourneyRun, "run", lambda self: None)
+    result = _model_suite(monkeypatch, parts=["cases", "journeys"], everyday=1)
+    assert result.partial
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "digest_dates/skill_was_loaded_unapproved",
+        "digest_dates/skill_was_loaded_approved",
+        "cost/measured",
+    ],
+)
+def test_no_ready_verdict_without_evidence(name):
+    assert _result(PERFECT, [Check(name, False)]).blockers() == [name]
+
+
+def test_an_active_row_without_a_matching_card_is_not_proof_of_approval():
+    world = MagicMock()
+    world.rows.return_value = [{"id": "row1"}]
+    journey = JOURNEYS["digest_dates"]
+    run = runner.JourneyRun(world, journey, True, 1)
+    world.ask.return_value = harness.Turn("approved", [{"type": "final"}], 1)
+    world.skilled = set()
+    assert not run._approve("chat", "row1", journey.ideal)
+
+
+def test_a_whole_section_delta_does_not_crash_the_run(tmp_path):
+    with sqlite3.connect(tmp_path / "memory.db") as db:
+        db.execute(
+            "create table skill_deltas (id, base_name, anchor_section, payload, "
+            "status, superseded_by, created_at)"
+        )
+        db.execute(
+            "insert into skill_deltas values ('id', 'team-digest', 'rules', ?, "
+            "'staged', NULL, 'now')",
+            (json.dumps({"body": "Rewritten section."}),),
+        )
+    db.close()
+    with pytest.raises(HarnessError, match="whole section"):
+        harness.LearningWorld.rows(SimpleNamespace(home=tmp_path), "staged")
+
+
+@pytest.mark.parametrize(
+    "tail", [b"", b'data: {"usage":{"completion_tokens":-1}}\n\ndata: [DONE]\n\n']
+)
+def test_incomplete_or_invalid_stream_counts_are_unknown(tail):
+    seen = b'data: {"usage":{"prompt_tokens":11,"completion_tokens":1}}\n\n'
+    if tail:
+        seen = b'data: {"usage":{"prompt_tokens":11}}\n\n'
+    counts = harness.response_usage(seen + tail, require_finished=True)
+    assert "completion_tokens" not in counts

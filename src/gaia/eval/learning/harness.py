@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 import psutil
 import requests
 
+from gaia.eval.bench.gateway import response_usage
 from gaia.eval.learning.cases import SKILLS_DIR, Change
 
 #: How a review's user message opens (SkillLearner::userPrompt).
@@ -116,21 +117,56 @@ class Relay:
         body = json.loads(raw)
         last = (body.get("messages") or [{}])[-1].get("content")
         review = isinstance(last, str) and last.startswith(REVIEW_OPENING)
-        self.requests.append({"review": review, "body": body})
-        if not review:
-            self._forward(handler, raw, self.chats_to)
-            return
-        self.review_started.set()
-        if self.reviews_to is not None:
-            self._forward(handler, raw, self.reviews_to, self.requests[-1])
+        upstream = self.reviews_to if review else self.chats_to
+        entry = {"review": review, "body": body, "upstream": upstream is not None}
+        self.requests.append(entry)
+        if review:
+            # This wakes the concurrent chat. Keep our own entry instead of
+            # looking at the tail of the request list again after the signal.
+            self.review_started.set()
+        if upstream is not None or not review:
+            self._forward(
+                handler, raw, upstream, entry if upstream is not None else None
+            )
             return
         message = last[len(REVIEW_OPENING) :].split("\n>>>\n\nSKILLS IN USE:", 1)[0]
         self._say(handler, json.dumps({"lesson": self.reviewer(message)}))
 
     def said(self, since: int) -> str:
         """What the model answered the last review asked after *since*."""
-        replies = [r["reply"] for r in self.requests[since:] if r.get("reply")]
+        replies = [
+            r["reply"] for r in self.requests[since:] if r["review"] and r.get("reply")
+        ]
         return _content(replies[-1]) if replies else ""
+
+    def model_usage(self) -> Dict[str, Dict[str, float]]:
+        """Count real attempts, even a review interrupted before any usage arrived."""
+        totals = {}
+        for review, kind in ((False, "chat"), (True, "review")):
+            calls = [
+                r.get("measurement")
+                for r in self.requests[:]
+                if r["upstream"] and r["review"] == review
+            ]
+            if not calls:
+                continue
+            ended = [m for m in calls if m is not None]
+            measured = [
+                u
+                for _, u in ended
+                if u.get("prompt_tokens", 0) > 0 and u.get("completion_tokens", -1) >= 0
+            ]
+            row = {
+                "calls": len(calls),
+                "finished": len(ended),
+                "metered": len(measured),
+                "request_seconds": round(sum(seconds for seconds, _ in ended), 3),
+            }
+            if measured:
+                for key in ("prompt_tokens", "completion_tokens"):
+                    row[key] = sum(u[key] for u in measured)
+            totals[kind] = row
+        return totals
 
     def _forward(
         self,
@@ -147,6 +183,9 @@ class Relay:
             if to.api_key:
                 headers["Authorization"] = f"Bearer {to.api_key}"
         started = False
+        received = bytearray()
+        counts = {}
+        begin = time.monotonic()
         try:
             with requests.request(
                 handler.command,
@@ -165,16 +204,25 @@ class Relay:
                 handler.end_headers()
                 for chunk in reply.iter_content(chunk_size=None):
                     if keep is not None:
-                        keep["reply"] = keep.get("reply", b"") + chunk
+                        received.extend(chunk)
+                        if keep["review"]:
+                            keep["reply"] = received
                     handler.wfile.write(chunk)
                     handler.wfile.flush()
+                if keep is not None and 200 <= reply.status_code < 300:
+                    counts = response_usage(
+                        bytes(received).lstrip(), require_finished=True
+                    )
         except requests.RequestException as e:
             # Once the reply has begun, a second status line would corrupt it: hang up instead.
             if not started:
                 handler.send_error(502, f"relay: {type(e).__name__}")
         except (BrokenPipeError, ConnectionError):
             pass  # gaiacpp hung up on a review a chat turn interrupted
-        handler.close_connection = True
+        finally:
+            if keep is not None:
+                keep["measurement"] = (time.monotonic() - begin, counts)
+            handler.close_connection = True
 
     @staticmethod
     def _say(handler: BaseHTTPRequestHandler, text: str) -> None:
@@ -225,6 +273,10 @@ class Turn:
     def error(self) -> str:
         last = self.events[-1] if self.events else {}
         if last.get("type") == "final":
+            if last.get("time_limit_reached"):
+                return "the turn hit its time limit"
+            if last.get("failed"):
+                return str(last.get("failure") or "the chat failed")[:300]
             return ""
         return f"the turn ended with {json.dumps(last)[:300]}"
 
@@ -366,7 +418,11 @@ class LearningWorld:
         rule: Dict[str, Any] = {"when": when, "then": then}
         if calls:
             rule["tool_calls"] = list(calls)
-        self._script.write_text(json.dumps([rule]), encoding="utf-8")
+        self.script_rules([rule])
+
+    def script_rules(self, rules: Sequence[Dict[str, Any]]) -> None:
+        """The scripted server takes the first rule that matches the user's text."""
+        self._script.write_text(json.dumps(rules), encoding="utf-8")
 
     @staticmethod
     def loads(skills: Sequence[str]) -> List[Dict[str, Any]]:
@@ -485,7 +541,20 @@ class LearningWorld:
             db.close()
         out = []
         for row_id, skill, section, payload in found:
-            words = json.loads(payload)
+            try:
+                words = json.loads(payload)
+            except (TypeError, ValueError) as e:
+                raise HarnessError(f"unreadable change to {skill}/{section}") from e
+            if isinstance(words, dict) and "body" in words:
+                # A rewrite stores only a digest of the original. Do not invent
+                # a snippet or grade the wrong before/after pair.
+                raise HarnessError(
+                    f"{skill}/{section} rewrote a whole section. This eval compares snippets."
+                )
+            if not isinstance(words, dict) or not all(
+                isinstance(words.get(k), str) and words[k] for k in ("old", "new")
+            ):
+                raise HarnessError(f"incomplete change to {skill}/{section}")
             out.append(
                 {
                     "id": row_id,

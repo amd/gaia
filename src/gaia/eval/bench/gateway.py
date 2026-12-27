@@ -110,11 +110,13 @@ def usage_from(payload: Any) -> Dict[str, int]:
     return out
 
 
-def response_usage(body: bytes) -> Dict[str, int]:
+def response_usage(body: bytes, *, require_finished: bool = False) -> Dict[str, int]:
     """Usage from a whole response: one JSON object, or a server-sent event stream.
 
     A streamed call reports input on its first event and output on its last,
     each cumulative, so the largest value per key is the call's total.
+    For an OpenAI chat stream, require_finished drops interim counts if
+    the connection ends without reaching the native client's end marker.
     """
     if body[:1] == b"{":
         try:
@@ -122,15 +124,29 @@ def response_usage(body: bytes) -> Dict[str, int]:
         except ValueError:
             return {}
     raw: Dict[str, int] = {}
-    for line in body.split(b"\n"):
-        if not line.startswith(b"data: "):
+    done = finished = tool_call = False
+    for line in body.splitlines():
+        if not line.startswith(b"data:"):
+            continue
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            done = True
             continue
         try:
-            event = json.loads(line[6:])
+            event = json.loads(data)
         except ValueError:
             continue
+        if require_finished and isinstance(event, dict):
+            choices = event.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                delta = choices[0].get("delta")
+                tool_call |= isinstance(delta, dict) and bool(delta.get("tool_calls"))
+                finished |= bool(choices[0].get("finish_reason"))
         for key, value in usage_from(event).items():
-            raw[key] = max(raw.get(key, 0), value)
+            if value >= 0:
+                raw[key] = max(raw.get(key, 0), value)
+    if require_finished and not done and (tool_call or not finished):
+        return {}
     return raw
 
 
@@ -166,9 +182,9 @@ def response_timings(body: bytes) -> Dict[str, float]:
             return {}
     else:
         for line in body.split(b"\n"):
-            if line.startswith(b"data: "):
+            if line.startswith(b"data:"):
                 try:
-                    events.append(json.loads(line[6:]))
+                    events.append(json.loads(line[5:]))
                 except ValueError:
                     continue
     for event in reversed(events):

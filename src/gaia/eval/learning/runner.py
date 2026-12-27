@@ -130,6 +130,7 @@ class SuiteResult:
     intervals: Dict[str, List[float]]
     host: Dict[str, str]
     partial: str = ""  # why this run can't speak for the whole suite
+    usage: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
     def failing(self) -> List[Check]:
         return [c for c in self.checks if not c.passed]
@@ -148,7 +149,23 @@ class SuiteResult:
         broken = [
             c.key for c in self.failing() if c.key.rpartition("/")[2] in MACHINERY
         ]
-        return [*self.below_bar(), *broken, *([self.partial] if self.partial else [])]
+        # Missing evidence blocks readiness without blaming the machinery.
+        missing = [
+            c.key
+            for c in self.failing()
+            if c.key.endswith(
+                ("/skill_was_loaded_unapproved", "/skill_was_loaded_approved")
+            )
+            or c.key == "cost/measured"
+        ]
+        if any(case.verdict == "failed" for case in self.cases):
+            missing.append("incomplete reviews")
+        return [
+            *self.below_bar(),
+            *broken,
+            *missing,
+            *([self.partial] if self.partial else []),
+        ]
 
 
 # ---- judging ----
@@ -299,11 +316,18 @@ def _teach(world: LearningWorld, skill: str, change: Change) -> None:
             [{"name": "review_skill_suggestion", "arguments": {"id": rows[0]["id"]}}],
         )
         _settled(world.ask(chat, asked, decide=lambda _card: True))
-        world.next_review()
+        _reviewed(world)
         if not world.rows("active"):
             raise HarnessError("an approved correction was not applied")
     finally:
         world.relay.reviews_to, world.relay.reviewer = real, scripted
+
+
+def _reviewed(world: LearningWorld) -> Review:
+    review = world.next_review()
+    if review.outcome in ("failed", "dropped"):
+        raise HarnessError(f"review {review.outcome}: {review.detail}")
+    return review
 
 
 def _settled(turn: Turn) -> Turn:
@@ -341,7 +365,7 @@ class JourneyRun:
         """A turn, and the review after it if the chat was given a skill."""
         self.world.script(text, calls)
         turn = _settled(self.world.ask(chat, text, decide=decide))
-        review = self.world.next_review() if chat in self.world.skilled else None
+        review = _reviewed(self.world) if chat in self.world.skilled else None
         return turn, review
 
     def _skill_text(self, since: int) -> str:
@@ -432,9 +456,11 @@ class JourneyRun:
         if rows[0]["skill"] != self.j.skill:
             why = [f"changed {rows[0]['skill']}, not {self.j.skill}"]
         else:
-            why = unmet(
-                self.j.expected, change, corrected_section(self.j.skill, None, change)
-            )
+            try:
+                text = corrected_section(self.j.skill, None, change)
+                why = unmet(self.j.expected, change, text)
+            except CaseError as e:
+                why = [str(e)]
         if not self.check("suggestion_is_right", not why, "; ".join(why)):
             return
 
@@ -471,13 +497,16 @@ class JourneyRun:
 
     def _approve(self, chat: str, row_id: str, change: Change) -> bool:
         cards: List[str] = []
+        approved = False
 
         def decide(card: Dict[str, Any]) -> bool:
+            nonlocal approved
             cards.append(f"{card.get('action')}: {card.get('summary')}")
-            return card.get("action") == "review_skill_suggestion" and all(
+            approved = card.get("action") == "review_skill_suggestion" and all(
                 f'"{side}"' in str(card.get("summary"))
                 for side in (change.replaces, change.corrected_text)
             )
+            return approved
 
         self._ask(
             chat,
@@ -488,7 +517,7 @@ class JourneyRun:
         active = [r["id"] for r in self.world.rows("active")]
         return self.check(
             "card_shows_the_change_and_yes_applies_it",
-            active == [row_id],
+            len(cards) == 1 and approved and active == [row_id],
             f"cards: {cards or 'none'}",
         )
 
@@ -522,32 +551,33 @@ class JourneyRun:
 
 
 def measure_cost(world: LearningWorld, journey: Journey) -> Dict[str, float]:
-    """How long a short message takes alone, and when it lands during a review."""
+    """Time the same message alone and just after a review was requested."""
     assert world.relay is not None
     chat = f"cost-{uuid.uuid4().hex[:8]}"
     short = "Answer with the one word ready."
     first = _settled(world.ask(chat, f"Use the {journey.skill} skill. {journey.task}"))
     if chat not in world.skilled:
         raise HarnessError("the model did not load the skill, so no review would run")
-    world.next_review()
+    _reviewed(world)
     alone = []
     for _ in range(3):
         alone.append(_settled(world.ask(chat, short)).seconds)
-        world.next_review()
+        _reviewed(world)
     during = []
     paused = 0
     for _ in range(3):
         world.relay.review_started.clear()
-        world.ask(chat, "Thanks, that looks fine.")
+        _settled(world.ask(chat, "Thanks, that looks fine."))
         if not world.relay.review_started.wait(timeout=120):
             raise HarnessError("no review started within 120 s of a finished turn")
         during.append(_settled(world.ask(chat, short)).seconds)
-        paused += world.next_review().paused
-        world.next_review()
+        paused += int(_reviewed(world).paused > 0)
+        _reviewed(world)
     return {
         "task_seconds": round(first.seconds, 2),
         "reply_seconds_alone": round(sorted(alone)[1], 2),
-        "reply_seconds_during_review": round(sorted(during)[1], 2),
+        # The review may already have finished when the next chat arrived.
+        "reply_seconds_after_review_started": round(sorted(during)[1], 2),
         "reviews_paused": paused,
         "reviews_interrupted_out_of": len(during),
     }
@@ -615,7 +645,7 @@ def run_suite(
     arms: Dict[str, Dict[str, Arm]] = {}
     cost: Dict[str, float] = {}
     partial = ""
-    if only or not {"cases", "journeys"} <= set(parts) or not everyday:
+    if only or not set(PARTS) <= set(parts) or not everyday:
         partial = "only part of the suite was asked for"
     world = LearningWorld(binary, model, repo)
     assert world.relay is not None
@@ -625,10 +655,14 @@ def run_suite(
         for case in cases:
             try:
                 result = run_case(world, case)
-                errors.in_a_row = 0
             except (HarnessError, requests.RequestException) as e:
                 errors.saw(e)
                 result = _error_result(case, e)
+            else:
+                if result.verdict == "failed":
+                    errors.saw(HarnessError(f"review failed: {result.detail}"))
+                else:
+                    errors.in_a_row = 0
             results.append(result)
             if case.held_out and real:
                 say(f"{'held out':11} {len(results)} of {len(cases)}")
@@ -662,7 +696,7 @@ def run_suite(
                 say(f"{'':11}   {c.key}: {c.detail}")
             if errors.stopped:
                 break
-        if real and "cost" in parts and not errors.stopped:
+        if real and not only and "cost" in parts and not errors.stopped:
             try:
                 world.forget_lessons()
                 cost = measure_cost(world, load_journeys()[0])
@@ -690,6 +724,7 @@ def run_suite(
         intervals={k: wilson(*v) for k, v in counts.items()},
         host={"python": platform.python_version(), "platform": platform.platform()},
         partial=partial,
+        usage=world.relay.model_usage(),
     )
 
 
@@ -737,6 +772,14 @@ def run_from_cli(args: Any) -> SuiteResult:
     if args.suite == "pr":
         return run_suite("pr", **common)
 
+    # Validate before loading a model or taking the machine-wide evaluation lock.
+    if args.case:
+        if args.part and "cost" in args.part:
+            raise CaseError(
+                "--part cost runs its own chats. Run it separately from --case."
+            )
+        _selection(args.case, args.part or PARTS)
+
     from gaia.eval.eval_lock import exclusive_eval
 
     with exclusive_eval("gaia eval learning --suite full"):
@@ -762,6 +805,10 @@ def _selection(
             raise CaseError(f"unknown case or journey: {', '.join(unknown)}")
         cases = [c for c in cases if c.id in only]
         journeys = [j for j in journeys if j.id in only]
+        if (cases and "cases" not in parts) or (journeys and "journeys" not in parts):
+            raise CaseError(
+                "--part excludes a requested --case. Choose matching parts."
+            )
     return (
         cases if "cases" in parts else [],
         journeys if "journeys" in parts else [],
@@ -840,9 +887,34 @@ def render_report(result: SuiteResult) -> str:
             cells.append(f"{kept.kept_rules} of {kept.asked}" if kept else "")
             lines.append(f"| {name} | {' | '.join(cells)} |")
         lines.append("")
+    if result.usage:
+        lines += [
+            "## Model requests",
+            "",
+            "| Kind | Attempts | With counts | Input tokens | Output tokens | Finished | Request seconds |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for kind, row in result.usage.items():
+            lines.append(
+                f"| {kind} | {row['calls']} | {row['metered']}/{row['calls']} | "
+                f"{row.get('prompt_tokens', 'n/a')} | {row.get('completion_tokens', 'n/a')} | "
+                f"{row['finished']} | {row['request_seconds']} |"
+            )
+        lines += [
+            "",
+            "Token sums are partial when a response lacks counts. Requests that overlap "
+            "add to request seconds separately. Timings include only finished attempts. "
+            "Scripted replies are excluded. No dollar price is assumed.",
+            "",
+        ]
     if result.cost:
         lines += ["## What a review costs the user", ""]
         lines += [f"- {name}: {value}" for name, value in result.cost.items()]
+        lines += [
+            "",
+            "The follow-up starts as soon as a review is requested. The median covers all "
+            "attempts. Only a pause confirms that a review was still in progress.",
+        ]
         lines.append("")
     if result.failing():
         lines += ["## Failing checks", ""]

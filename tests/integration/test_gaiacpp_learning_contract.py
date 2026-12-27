@@ -16,7 +16,12 @@ import os
 import pytest
 
 from gaia.eval.learning import runner
-from gaia.eval.learning.harness import LearningWorld
+from gaia.eval.learning.harness import (
+    REVIEW_OPENING,
+    HarnessError,
+    LearningWorld,
+    Upstream,
+)
 from tests.integration.harness_contract.world import REPO, gaiacpp_binary
 
 
@@ -43,6 +48,7 @@ def test_every_correction_in_the_eval_set_can_be_learned(binary):
     """A reviewer that answers perfectly must never be blocked by the checks."""
     only = [c.id for c in runner.load_cases() if c.expected]
     result = runner.run_suite("pr", binary=binary, repo=REPO, only=only)
+    assert not result.usage
     assert len(result.cases) == len(only)
     assert not result.failing(), _failures(result)
 
@@ -81,3 +87,46 @@ def test_a_reviewer_that_speaks_up_wrongly_is_noticed(binary, monkeypatch):
     result = runner.run_suite("pr", binary=binary, repo=REPO, only=["task_digest"])
     assert [c.verdict for c in result.cases] == ["false_alarm"]
     assert result.failing()
+
+
+def test_chat_and_review_tokens_survive_a_round_trip(binary):
+    """Route both kinds through the real proxy into a local, fixed-usage stub."""
+    world = LearningWorld(binary, "Qwen4-35B-A3B-GGUF", REPO)
+    try:
+        relay = world.relay
+        relay.chats_to = relay.reviews_to = Upstream(relay.scripted_url + "/api/v1")
+        said = "Use team-digest."
+        # Reviews quote the original chat. Match the more specific rule first.
+        world.script_rules(
+            [
+                {"when": REVIEW_OPENING, "then": '{"lesson": null}'},
+                {
+                    "when": said,
+                    "tool_calls": world.loads(["team-digest"]),
+                    "then": "Done.",
+                },
+            ]
+        )
+        assert not world.ask("meter", said).error
+        assert world.next_review().outcome == "nothing"
+        counts = relay.model_usage()
+        # The first chat call opens the skill. The second supplies the answer.
+        for kind, attempts in (("chat", 2), ("review", 1)):
+            row = counts[kind]
+            assert row["calls"] == row["finished"] == row["metered"] == attempts
+            assert row["prompt_tokens"] == row["completion_tokens"] == 12 * attempts
+    finally:
+        world.close()
+
+
+def test_a_rejected_request_is_not_scored_as_a_fast_chat(binary):
+    world = LearningWorld(binary, "Qwen4-35B-A3B-GGUF", REPO)
+    try:
+        said = "Write the meeting notes."
+        world.script_rules([{"when": said, "error": "rejected by test server"}])
+        turn = world.ask("failure", said)
+        assert turn.events[-1]["type"] == "final" and turn.events[-1]["failed"]
+        with pytest.raises(HarnessError, match="chat turn failed"):
+            runner._settled(turn)
+    finally:
+        world.close()
