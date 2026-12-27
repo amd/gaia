@@ -163,7 +163,11 @@ const results: Scenario[] = [];
 
 async function metrics(cdp: CDPSession): Promise<Sample> {
     const { metrics: list } = await cdp.send('Performance.getMetrics');
-    const pick = (n: string) => (list.find((m) => m.name === n)?.value ?? 0) * 1000;
+    const pick = (name: string) => {
+        const entry = list.find((m) => m.name === name);
+        if (!entry || !Number.isFinite(entry.value)) throw new Error('Missing performance counter ' + name);
+        return entry.value * 1000;
+    };
     return { script: pick('ScriptDuration'), style: pick('RecalcStyleDuration'), layout: pick('LayoutDuration'), task: pick('TaskDuration') };
 }
 
@@ -191,12 +195,18 @@ const resetBuffers = (page: Page) => page.evaluate(() => {
 
 /** Start a rAF watcher that records, in `slot`, the first frame where `selector`'s text contains `text` (or it just exists). */
 const watchFor = (page: Page, selector: string, text: string | null, slot = 'hit') => page.evaluate(([sel, txt, key]) => {
-    const w = (window as unknown as { __hits: Record<string, number | null> });
+    const w = window as unknown as { __hits: Record<string, number | null>; __perf: { lastInput: number } };
+    const previous = w.__perf.lastInput;
     w.__hits ??= {};
     w.__hits[key as string] = null;
     const check = () => {
         const el = document.querySelector(sel as string);
-        if (el && (txt === null || (el.textContent ?? '').includes(txt as string))) {
+        // An existing textbox is already mounted before a key is pressed. Require
+        // the new input and its exact value, or a dropped key looks instantaneous.
+        const matches = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+            ? document.activeElement === el && el.value === txt
+            : el && (txt === null || (el.textContent ?? '').includes(txt as string));
+        if (w.__perf.lastInput > previous && matches) {
             // The frame after the DOM is ready is the one the user sees.
             requestAnimationFrame(() => { w.__hits[key as string] = performance.now(); });
             return;
@@ -214,6 +224,23 @@ const readHit = async (page: Page, slot = 'hit'): Promise<number> => {
         return Math.round((w.__hits[key] - w.__perf.lastInput) * 10) / 10;
     }, slot);
 };
+
+/** The result of each keystroke must actually reach the focused field. */
+async function measureTyping(page: Page, selector: string, text: string) {
+    const field = page.locator(selector);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('');
+    const waits: number[] = [];
+    let prefix = '';
+    for (const ch of text) {
+        prefix += ch;
+        await watchFor(page, selector, prefix);
+        await page.keyboard.type(ch);
+        await expect(field).toHaveValue(prefix);
+        waits.push(await readHit(page));
+    }
+    return waits;
+}
 
 const inputStats = (page: Page) => page.evaluate(() => {
     const p = (window as unknown as { __perf: { events: Array<{ name: string; duration: number }>; loafs: Array<{ duration: number; blocking: number }> } }).__perf;
@@ -242,7 +269,7 @@ async function openApp(page: Page, sessionId: string, turns = TURNS, slowdown = 
 
 const lastRow = (id = TURNS * 2) => `[data-message-id="${id}"]`;
 
-test.describe.configure({ mode: 'serial' });
+// The config uses one worker. Each gate should still run if another fails.
 
 test('cold load of a long chat', async ({ page }) => {
     const samples: Sample[] = [];
@@ -307,11 +334,7 @@ test('typing in the message box of a long chat', async ({ page }) => {
         const before = await metrics(cdp);
         const keyLatency: number[] = [];
         await profiled(cdp, `type${run}`, async () => {
-            for (const ch of text) {
-                await watchFor(page, 'textarea', null);
-                await page.keyboard.type(ch);
-                keyLatency.push(await readHit(page));
-            }
+            keyLatency.push(...await measureTyping(page, 'textarea:focus', text));
         });
         await page.waitForTimeout(500);
         keyLatency.sort((a, b) => a - b);
@@ -338,11 +361,7 @@ test('filtering the sidebar', async ({ page }) => {
         const before = await metrics(cdp);
         const keyLatency: number[] = [];
         await profiled(cdp, `search${run}`, async () => {
-            for (const ch of 'kestrel') {
-                await watchFor(page, '.sb-search input', null);
-                await page.keyboard.type(ch);
-                keyLatency.push(await readHit(page));
-            }
+            keyLatency.push(...await measureTyping(page, '.sb-search input', 'kestrel'));
         });
         await page.waitForTimeout(800);
         keyLatency.sort((a, b) => a - b);
@@ -478,6 +497,9 @@ async function longOverShort(browser: Browser, act: (page: Page, cdp: CDPSession
         long.push(await cost(HEAVY_A, TURNS));
     }
     console.log(`main-thread ms: long ${long.map(Math.round)}, short ${short.map(Math.round)}`);
+    if ([...short, ...long].some((ms) => !Number.isFinite(ms) || ms <= 0)) {
+        throw new Error('Could not measure main-thread work in both chats');
+    }
     return Math.round((Math.min(...long) / Math.min(...short)) * 100) / 100;
 }
 
@@ -489,13 +511,17 @@ const spent = async (cdp: CDPSession, before: Sample) => {
 
 test('typing costs the same in a long chat @gate', async ({ browser }) => {
     uxGate('ui_typing_long_over_short', 'agent-ui', await longOverShort(browser, async (page, cdp) => {
-        await page.getByRole('textbox').first().click();
+        const box = page.getByRole('textbox').first();
+        await box.click();
+        const text = 'Can you turn the action items into a checklist for Saturday?';
         const before = await metrics(cdp);
-        for (const ch of 'Can you turn the action items into a checklist for Saturday?') {
+        for (const ch of text) {
             await page.keyboard.type(ch);
             await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
         }
-        return spent(cdp, before);
+        const cost = await spent(cdp, before);
+        await expect(box).toHaveValue(text);
+        return cost;
     }));
 });
 
@@ -504,23 +530,23 @@ test('a streaming reply costs the same in a long chat @gate', async ({ browser }
         const box = page.getByRole('textbox').first();
         await box.fill('Write a long field report');
         await box.press('Enter');
-        await expect(page.locator('.streaming-bubble')).toBeAttached({ timeout: 30_000 });
+        const bubble = page.locator('.streaming-bubble');
+        await expect(bubble).toBeVisible({ timeout: 30_000 });
         await page.waitForTimeout(500);
+        const length = (await bubble.innerText()).length;
         const before = await metrics(cdp);
         await page.waitForTimeout(3000);
-        return spent(cdp, before);
+        const cost = await spent(cdp, before);
+        await expect(bubble).toBeVisible();
+        expect((await bubble.innerText()).length, 'The streamed reply stopped growing').toBeGreaterThan(length);
+        return cost;
     }));
 });
 
 test('a key press shows up at once in a long chat @gate', async ({ page }) => {
     await openApp(page, HEAVY_A, TURNS, 1);
     await page.getByRole('textbox').first().click();
-    const waits: number[] = [];
-    for (const ch of 'Can you turn this into a checklist?') {
-        await watchFor(page, 'textarea', null);
-        await page.keyboard.type(ch);
-        waits.push(await readHit(page));
-    }
+    const waits = await measureTyping(page, 'textarea:focus', 'Can you turn this into a checklist?');
     waits.sort((a, b) => a - b);
     uxGate('ui_key_press_ms', 'agent-ui', waits[Math.floor(waits.length / 2)]);
 });

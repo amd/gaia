@@ -420,7 +420,8 @@ def test_forceful_termination_is_bounded(mocker, platform):
 
     mocker.patch("sys.platform", platform)
     mocker.patch(
-        "gaia.ports.taskkill_exe", return_value=r"C:\Windows\System32\taskkill.exe"
+        "gaia.utils.process_tree.taskkill_exe",
+        return_value=r"C:\Windows\System32\taskkill.exe",
     )
     run = mocker.patch("gaia.ports.subprocess.run")
     terminate_pid(9001)

@@ -110,9 +110,13 @@ func (s *SSEClient) workspaceUnsupported(peer peerContract) error {
 func (s *SSEClient) WorkspaceCommandsAsk() string {
 	s.mu.Lock()
 	reported := s.workspaceCommandsAsk
+	reason := s.peer.workspaceCommandsAsk
 	s.mu.Unlock()
 	if reported != nil {
 		return *reported
+	}
+	if reason != "" {
+		return reason
 	}
 	if runtime.GOOS != "linux" {
 		return "unsupported_os"

@@ -46,8 +46,10 @@ from gaia.daemon.instance import (
 )
 from gaia.daemon.lock import StartLock
 from gaia.env import is_internal_secret
+from gaia.home import env_path
 from gaia.log_rotation import rotate_if_oversized
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 from gaia.utils.terminal import background_popen_kwargs, popen_outliving_job
 
 logger = get_logger(__name__)
@@ -558,7 +560,10 @@ def outdated_daemon_busy(inst: DaemonInstance) -> Optional[str]:
     headers = {"Authorization": f"{AUTH_SCHEME} {inst.token}"}
     try:
         status = requests.get(
-            f"{inst.base_url}{API_PREFIX}/status", headers=headers, timeout=5.0
+            f"{inst.base_url}{API_PREFIX}/status",
+            headers=headers,
+            timeout=5.0,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         return f"GAIA could not check whether it is busy ({e})"
@@ -572,6 +577,7 @@ def outdated_daemon_busy(inst: DaemonInstance) -> Optional[str]:
             f"{inst.base_url}{API_PREFIX}/agents",
             headers=headers,
             timeout=5.0,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         return f"GAIA could not check whether it is busy ({e})"
@@ -599,6 +605,7 @@ def outdated_daemon_busy(inst: DaemonInstance) -> Optional[str]:
             f"{inst.base_url}{API_PREFIX}/lemonade/clients",
             headers=headers,
             timeout=5.0,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         return f"GAIA could not check whether it is busy ({e})"
@@ -697,12 +704,10 @@ def _daemon_env(drop: tuple = ()) -> dict:
         and name not in drop
     }
     # The daemon runs from its host dir, so a relative path must not follow it.
-    for name in ("GAIA_HOME", "GAIA_CONFIG_DIR"):
-        raw = env.get(name, "").strip()
-        if raw:
-            env[name] = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
-    if env.get(paths.HOME_ENV_VAR):
-        env[paths.HOME_ENV_VAR] = os.path.abspath(env[paths.HOME_ENV_VAR])
+    for name in ("GAIA_HOME", "GAIA_CONFIG_DIR", paths.HOME_ENV_VAR):
+        path = env_path(env.get(name))
+        if path:
+            env[name] = os.path.abspath(path)
     if env.get("PYTHONPATH"):
         env["PYTHONPATH"] = os.pathsep.join(
             os.path.abspath(entry) if entry else entry
@@ -904,6 +909,7 @@ def ensure_agent(
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             json=payload,
             timeout=timeout,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise DaemonError(
@@ -936,7 +942,10 @@ def stop_running_agent(agent_id: str, timeout: float = 30.0) -> bool:
     headers = {"Authorization": f"{AUTH_SCHEME} {inst.token}"}
     try:
         r = requests.get(
-            f"{inst.base_url}{API_PREFIX}/agents", headers=headers, timeout=timeout
+            f"{inst.base_url}{API_PREFIX}/agents",
+            headers=headers,
+            timeout=timeout,
+            proxies=proxies_for(inst.base_url),
         )
         if r.status_code != 200:
             raise DaemonError(
@@ -953,6 +962,7 @@ def stop_running_agent(agent_id: str, timeout: float = 30.0) -> bool:
             f"{inst.base_url}{API_PREFIX}/agents/{agent_id}/stop",
             headers=headers,
             timeout=timeout,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         raise DaemonError(
@@ -1013,6 +1023,7 @@ def ensure_lemonade(
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             timeout=timeout,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise DaemonError(
@@ -1044,6 +1055,7 @@ def _post_reconfigure(inst: DaemonInstance, timeout) -> dict:
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             timeout=timeout,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise DaemonError(
@@ -1129,6 +1141,7 @@ def _daemon_lemonade_target(inst: DaemonInstance) -> Optional[dict]:
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             timeout=_CLIENTS_TIMEOUT,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise DaemonError(
@@ -1261,6 +1274,7 @@ def register_lemonade_client(
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             json=body,
             timeout=_CLIENTS_TIMEOUT,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise DaemonError(
@@ -1299,6 +1313,7 @@ def release_lemonade_client(
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             timeout=_CLIENTS_TIMEOUT,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise DaemonError(
@@ -1327,6 +1342,7 @@ def request_shutdown(inst: DaemonInstance, timeout: float = 5.0) -> bool:
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
             timeout=timeout,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise DaemonError(

@@ -77,6 +77,8 @@ _WRAPPERS = frozenset(
 )
 #: A wrapper's flags that take the next word: ``sudo -u alice``, ``nice -n 10``.
 _WRAPPER_VALUE_FLAGS = frozenset({"-u", "-g", "-n", "-C", "-I"})
+#: Programs whose name says nothing about the work: they run what they are handed.
+_SHELLS = frozenset({"bash", "cmd", "powershell", "pwsh", "sh", "zsh"})
 _CD = frozenset({"cd", "pushd", "set-location", "sl", "chdir"})
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?=\n|$)", re.S)
@@ -310,11 +312,9 @@ def _step_title(words: Sequence[str], folder: Optional[str]) -> Title:
     if program in ("grep", "egrep", "rg", "ag", "ack", "findstr"):
         return _search(program, args, folder)
     if program in ("cat", "head", "tail", "less", "more", "bat", "type", "get-content"):
-        return (
-            ("read", {"target": _leaf(first)})
-            if first
-            else ("other", {"program": program})
-        )
+        return ("read", {"target": _leaf(first)}) if first else ("command", {})
+    if program in _SHELLS:
+        return "command", {}
     if program == "sed":
         rest = _positionals("sed", args)
         target = _leaf(rest[1]) if len(rest) > 1 else None

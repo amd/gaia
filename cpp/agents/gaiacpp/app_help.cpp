@@ -3,7 +3,8 @@
 //
 // A port of src/gaia/agents/tools/app_help.py and app_help_tools.py. The search
 // ranks the same way, so a topic finds the same sections on either agent;
-// tests/fixtures/app_help_cases.json holds the Python answers this is tested to.
+// tests/test_app_help.cpp holds this to the Python answers, which
+// util/build_app_help.py --cases writes.
 
 #include "app_help.h"
 

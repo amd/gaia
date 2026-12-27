@@ -44,6 +44,15 @@ RAG searches your documents and answers using real information.
 </Tab>
 </Tabs>
 
+Run `gaia init --profile rag` before indexing. The SDK checks the embedding
+model on the configured Lemonade server and only loads a downloaded local
+model. If you skipped the default embedding model during setup, add it with
+`gaia init --download-model user.embeddinggemma-300m-GGUF` and retry. If
+`RAGConfig.base_url` points to another server or you set a custom
+`RAGConfig.embedding_model`, install the configured model on that server
+first. A missing model returns `error_type="embedding_unavailable"` and
+`embedder_missing=True`.
+
 **RAG** stands for **Retrieval-Augmented Generation**:
 - **Retrieval** → Find relevant information from your documents
 - **Augmented** → Add that information to the LLM's context
@@ -61,6 +70,10 @@ file is refused with an error rather than indexed as text. An Excel workbook
 over 200 MB unpacked, 500,000 rows or 2,000,000 cells is refused before it is
 opened (`SpreadsheetReadError`, status `workbook_too_large`), so a hostile file
 can't exhaust memory.
+
+Line breaks inside Excel cells become spaces so each row stays on one line.
+In a new session, the first time you index a workbook that an older reader
+cached, the SDK reads it again to refresh the saved text.
 
 Images are indexed by the text the vision model (`RAGConfig.vlm_model`) reads
 from them. If that model isn't available on Lemonade, or `use_vlm=False`,
@@ -209,6 +222,11 @@ indexed version remains available for queries. The agent's document search
 tools run this check themselves, so they never answer from an edited file's
 old text. `reindex_document(path)`, which the file watcher calls, takes the same
 path: searches keep answering from the old version while the new one embeds.
+
+After an update that changes how Word or PowerPoint files are read, the next
+`index_document()` in a new session reads an unchanged file again instead of
+loading its cached text. A PowerPoint whose images were read keeps its cached
+text until the vision model has read all of them again.
 
 Embedding dominates indexing time, so a thousand-page PDF on a CPU embedder
 takes minutes. Pass `progress_callback=lambda done, total: ...` to
@@ -568,19 +586,15 @@ Think of the difference like this:
 GAIA's agents use RAG as a **tool**, not just a pipeline. This is the key architectural difference:
 
 ```python
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaiapy import GaiaAgent
 
-# Create an agent with RAG capability
-config = ChatAgentConfig(
-    rag_documents=["quarterly_reports/", "policies/", "meeting_notes/"]
-)
-
-agent = ChatAgent(config)
-
-# The agent can now reason about retrieval
-result = agent.process_query(
-    "Compare our Q3 and Q4 revenue and explain any differences"
-)
+folders = ["quarterly_reports/", "policies/", "meeting_notes/"]
+with GaiaAgent(rag_documents=folders) as agent:
+    result = agent.process_query(
+        "Compare our Q3 and Q4 revenue and explain any differences",
+        timeout=60,
+    )
+    print(result["result"])
 ```
 
 **What happens under the hood:**

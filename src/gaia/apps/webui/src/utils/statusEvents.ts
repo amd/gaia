@@ -73,7 +73,8 @@ export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: numbe
     if (event.auto_approved && markRunningCallUnasked(event.auto_approved.mode ?? 'full_access')) return;
     if (event.phase && msg) store.setLiveStatus(msg, event.phase);
     // The client's own wait notice is not a step of the turn.
-    if (event.phase === 'waiting') return;
+    // Device login codes are live only. Never copy them to the saved timeline.
+    if (event.phase === 'waiting' || event.phase === 'device_login') return;
     if (isProgressTick(event)) return;
     // "Executing <tool>" repeats tool_start.
     if (msg.toLowerCase().startsWith('executing ')) return;
@@ -85,7 +86,7 @@ export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: numbe
         return;
     }
     // Only the label: a thinking step's detail holds the reasoning so far.
-    if (lastStep && lastStep.type === 'thinking' && lastStep.active) {
+    if (lastStep && lastStep.type === 'thinking' && lastStep.active && status !== 'warning') {
         store.updateLastAgentStep({ label: msg || 'Thinking' });
         return;
     }

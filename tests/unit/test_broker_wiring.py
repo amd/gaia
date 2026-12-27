@@ -605,23 +605,44 @@ class _Stalls:
     """An attempt that goes silent until the test lets it go."""
 
     def __init__(self, observed: List[Tuple[str, bool]]):
+        self.began = threading.Event()
         self.release = threading.Event()
+        self.ended = threading.Event()
         self._observed = observed
 
     def __iter__(self):
         self._observed.append(("stalled", _holding_lease()))
-        self.release.wait(10)
+        self.began.set()
+        self.release.wait(60)
         self._observed.append(("after_release", _holding_lease()))
+        self.ended.set()
         return
         yield  # pragma: no cover - makes this a generator
 
 
+def _an_hour_passes_after(monkeypatch, event: threading.Event) -> None:
+    """Let the watchdog see a long silence once *event* is set, and none before.
+
+    A short real limit starts before the reader thread runs, so on a busy
+    machine it can expire before the state under test exists.
+    """
+    from gaia.llm import lemonade_client as lc
+    from gaia.llm.stream_watchdog import ByteActivity
+
+    def clock() -> float:
+        return time.monotonic() + (3600 if event.is_set() else 0)
+
+    monkeypatch.setattr(lc, "ByteActivity", lambda: ByteActivity(clock=clock))
+
+
 class _Yields:
     def __init__(self, observed: List[Tuple[str, bool]], n: int = 3):
+        self.reader: Optional[threading.Thread] = None
         self._observed = observed
         self._n = n
 
     def __iter__(self):
+        self.reader = threading.current_thread()
         for _ in range(self._n):
             self._observed.append(("chunk", _holding_lease()))
             yield _Chunk()
@@ -658,7 +679,6 @@ def test_streaming_lease_is_held_through_a_retried_attempt(monkeypatch, first_at
                 remote=True, request_budget=request_budget
             ),
         )
-        monkeypatch.setenv("GAIA_LLM_STREAM_IDLE_TIMEOUT", "0.3")
 
     local = _LocalBroker(monkeypatch)
     client = _streaming_client(monkeypatch)
@@ -668,6 +688,7 @@ def test_streaming_lease_is_held_through_a_retried_attempt(monkeypatch, first_at
     # The server is up; only this one attempt's connection failed.
     client._server_accepts_connections = lambda: True
     stall = _Stalls(observed)
+    _an_hour_passes_after(monkeypatch, stall.began)
     first = stall if first_attempt == "stall" else _RefusesConnection()
     _install_fake_openai(monkeypatch, [first, _Yields(observed)])
 
@@ -698,11 +719,12 @@ def test_streaming_lease_is_released_after_a_stall_failure(monkeypatch):
     client = _streaming_client(monkeypatch)
     observed: List[Tuple[str, bool]] = []
     stall = _Stalls(observed)
+    _an_hour_passes_after(monkeypatch, stall.began)
     _install_fake_openai(monkeypatch, [stall])
 
     try:
         with pytest.raises(LemonadeClientError, match="no output within"):
-            list(_stream(client, timeout=0.3))
+            list(_stream(client, timeout=30))
         assert len(local.acquired) == 1 and len(local.released) == 1
         assert not _holding_lease()
         # The slot is genuinely free: another holder gets it at once.
@@ -711,9 +733,7 @@ def test_streaming_lease_is_released_after_a_stall_failure(monkeypatch):
     finally:
         stall.release.set()
 
-    deadline = time.monotonic() + 5
-    while len(observed) < 2 and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert stall.ended.wait(30)
     assert observed == [("stalled", True), ("after_release", False)]
 
 
@@ -726,12 +746,10 @@ def test_streaming_lease_is_released_after_stop_during_a_stall(monkeypatch):
     observed: List[Tuple[str, bool]] = []
     stall = _Stalls(observed)
     _install_fake_openai(monkeypatch, [stall])
-    stopped = threading.Event()
 
     try:
-        with model_retry_notices(lambda notice: None, is_cancelled=stopped.is_set):
+        with model_retry_notices(lambda notice: None, is_cancelled=stall.began.is_set):
             gen = _stream(client, timeout=30)
-            threading.Timer(0.2, stopped.set).start()
             with pytest.raises(Exception, match="Stopped"):
                 list(gen)
     finally:
@@ -835,11 +853,16 @@ def test_streaming_lease_is_held_while_a_slow_consumer_drains(monkeypatch):
     local = _LocalBroker(monkeypatch)
     client = _streaming_client(monkeypatch)
     observed: List[Tuple[str, bool]] = []
-    _install_fake_openai(monkeypatch, [_Yields(observed, n=4)])
+    source = _Yields(observed, n=4)
+    reader_done = threading.Event()
+    _an_hour_passes_after(monkeypatch, reader_done)
+    _install_fake_openai(monkeypatch, [source])
 
     consumer_view = []
-    for _ in _stream(client, timeout=0.3):
-        time.sleep(0.15)
+    for _ in _stream(client, timeout=30):
+        source.reader.join(30)
+        assert not source.reader.is_alive()
+        reader_done.set()
         consumer_view.append((_holding_lease(), len(local.released)))
 
     assert observed == [("chunk", True)] * 4
@@ -932,6 +955,9 @@ def test_rag_embedder_warmup_holds_one_lease_across_unload_and_load(monkeypatch)
     held_during: List[Tuple[str, bool]] = []
 
     class _Client:
+        def list_models(self, show_all):
+            return {"data": [{"id": _Config.embedding_model, "downloaded": True}]}
+
         def is_users_server(self):
             return False
 

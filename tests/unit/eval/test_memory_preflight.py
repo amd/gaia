@@ -31,7 +31,7 @@ def _serve(monkeypatch, payload):
         seen.append(url if isinstance(url, str) else url.full_url)
         return _Resp(json.dumps(payload).encode("utf-8"))
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("gaia.eval.runner.urlopen", fake_urlopen)
     return seen
 
 
@@ -95,7 +95,7 @@ def test_the_probe_presents_the_api_token(monkeypatch, settings_endpoint):
         sent.append(dict(req.header_items()))
         return _Resp(json.dumps(payload).encode("utf-8"))
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("gaia.eval.runner.urlopen", fake_urlopen)
 
     assert runner._probe_memory_enabled("http://127.0.0.1:4200") is None
     assert sent[0]["Authorization"] == "Bearer test-agent-ui-token"
@@ -131,7 +131,7 @@ def test_unreachable_backend_is_named(monkeypatch):
     def refuse(url, timeout=None):
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    monkeypatch.setattr("gaia.eval.runner.urlopen", refuse)
 
     error = runner._probe_memory_enabled("http://127.0.0.1:1")
 
@@ -146,7 +146,9 @@ def test_unreachable_backend_is_named(monkeypatch):
     ],
 )
 def test_malformed_settings_body_is_a_preflight_error(monkeypatch, body, expected):
-    monkeypatch.setattr("urllib.request.urlopen", lambda url, timeout=None: _Resp(body))
+    monkeypatch.setattr(
+        "gaia.eval.runner.urlopen", lambda url, timeout=None: _Resp(body)
+    )
 
     error = runner._probe_memory_enabled("http://127.0.0.1:4200")
 

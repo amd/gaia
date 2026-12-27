@@ -93,7 +93,7 @@ describe('once the turn ends', () => {
 
         const line = screen.getByRole('button', { name: /^Ran 5 commands · 2m 10s$/ });
         expect(line).toHaveAttribute('aria-expanded', 'false');
-        expect(line.querySelector('.lucide-circle-check, .lucide-check-circle-2')).not.toBeNull();
+        expect(line.querySelector('.flow-steps-done .status-ring.is-ready')).not.toBeNull();
         expect(within(line).getByText('2m 10s').tagName).toBe('BDI');
         expect(container.querySelector('.flow-card')).toBeNull();
 

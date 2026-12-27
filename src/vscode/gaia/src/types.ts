@@ -40,6 +40,8 @@ export interface GaiaModel {
 	object: string;
 	created?: number;
 	owned_by?: string;
+	max_input_tokens?: number | null;
+	max_output_tokens?: number | null;
 }
 
 /**

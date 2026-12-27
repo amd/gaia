@@ -1050,7 +1050,7 @@ Installing gaia-tui v0.28.1 (windows-amd64) from https://hub.amd-gaia.ai/tui/v0.
     "[", "\x1b[", 1
 )
 
-SCREENSHOT_OCR = """Settings > Agent & model   Context window 65,536 tokens   Model Gemma-4-E4B-it-GGUF
+SCREENSHOT_OCR = """Settings > Models   Context window 65,536 tokens   Model Gemma-4-E4B-it-GGUF
 Chat with GAIA   New chat   Documents (3)   quarterly_report_Q3_FY2026.pdf  9.7 MB
 Lemonade Server running on http://localhost:13305  Backend: llama.cpp (Vulkan)  GPU: AMD Radeon 8060S
 Thinking... read_file(path="C:\\Users\\demo\\Documents\\Notes2026\\MeetingNotesDecember.txt")

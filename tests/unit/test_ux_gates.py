@@ -3,10 +3,13 @@
 """eval/ux_gates.json and the checks that measure it name the same metrics."""
 
 import json
+import math
 import re
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
+import yaml
 
 from gaia.harness_modes import MODES
 from util import ux_gates
@@ -97,11 +100,22 @@ def test_a_baseline_says_where_it_came_from_and_meets_its_limit():
             assert row["value"] <= gate.limit(row["case"]), row
 
 
+def test_every_app_prompt_has_one_baseline_per_model_and_size():
+    limits = METRICS["prompt_chars"]["limits"]
+    cases = {name for name in limits if not name.startswith("cpp-test/")}
+    models = {name.split("/")[0] for name in cases}
+    assert cases == {f"{model}/{size}" for model in models for size in MODES}
+    rows = [row for row in TABLE["baselines"] if row["metric"] == "prompt_chars"]
+    assert sorted(row["case"] for row in rows) == sorted(cases)
+    for row in rows:
+        assert row["case"] == f"{row['model']}/{row['size']}"
+
+
 def test_a_prompt_that_got_smaller_lowers_its_limit():
     for row in TABLE["baselines"]:
         if row["metric"] == "prompt_chars":
             limit = ux_gates.gate("prompt_chars").limit(row["case"])
-            assert limit <= row["value"] * 1.03, row
+            assert limit <= math.ceil(row["value"] * 1.02 / 100) * 100, row
 
 
 def test_the_first_matching_limit_wins():
@@ -129,3 +143,55 @@ def test_a_failure_says_everything_needed_to_act(monkeypatch, tmp_path):
     lines = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
     assert [x["value"] for x in lines] == [62, 13_203]
     assert "| 2 | 6632.5 | 62 to 13203 | 300 |" in ux_gates.measured_markdown(lines)
+
+
+@pytest.mark.parametrize(
+    "workflow, paths",
+    [
+        ("test_unit.yml", ["eval/ux_gates.json"]),
+        (
+            "test_distributed_seams.yml",
+            [
+                "eval/ux_gates.json",
+                "src/gaia/ui/side_call.py",
+                "src/gaia/ui/turn_queue.py",
+                "src/gaia/ui/run_manager.py",
+                "src/gaia/ui/warmup.py",
+            ],
+        ),
+    ],
+)
+def test_files_that_set_the_limits_or_control_the_wait_trigger_ci(workflow, paths):
+    source = REPO / ".github" / "workflows" / workflow
+    triggers = yaml.load(source.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)[
+        "on"
+    ]
+    for event in ("pull_request", "push"):
+        patterns = triggers[event]["paths"]
+        for path in paths:
+            assert any(fnmatchcase(path, p) for p in patterns), (workflow, event, path)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1])
+def test_a_missing_or_negative_timer_is_not_a_fast_measurement(bad):
+    with pytest.raises(ux_gates.UxGateFailure, match="Invalid measurement"):
+        ux_gates.gate("first_word_ms").check("ui/llamacpp/full", bad)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1])
+def test_the_release_gate_checks_both_measurements(bad):
+    for value, release in [(bad, 1), (1, bad), (bad, None)]:
+        with pytest.raises(ux_gates.UxGateFailure, match="Invalid measurement"):
+            ux_gates.gate("app_start_s").check_release("m/full", value, release)
+
+
+def test_release_table_includes_the_same_slack_the_gate_allows():
+    row = next(
+        line
+        for line in ux_gates.table_markdown(TABLE).splitlines()
+        if "app_start_s" in line
+    )
+    assert "25%" in row and "plus 2 s" in row
+    ux_gates.gate("app_start_s").check_release("m/full", 14.5, 10)
+    with pytest.raises(ux_gates.UxGateFailure):
+        ux_gates.gate("app_start_s").check_release("m/full", 14.501, 10)

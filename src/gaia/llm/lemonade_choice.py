@@ -36,6 +36,7 @@ from urllib.parse import urlparse
 
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -413,7 +414,11 @@ def probe(
     minimum = minimum_version()
     try:
         response = requests.get(
-            f"{base}/health", headers=headers, timeout=timeout, allow_redirects=False
+            f"{base}/health",
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=False,
+            proxies=proxies_for(base),
         )
     except requests.exceptions.RequestException as e:
         log.debug(
@@ -450,6 +455,30 @@ def probe(
     if parse_version(version) < parse_version(minimum):
         return ProbeResult(base, TOO_OLD, version=version, minimum=minimum)
     return ProbeResult(base, OK, version=version, minimum=minimum)
+
+
+def connection_refused(error: Exception) -> bool:
+    """Keep TLS, proxy, DNS and timeout errors distinct from a stopped server."""
+    import requests
+
+    cause = error.__cause__ or error.__context__ or error
+    if isinstance(cause, ConnectionRefusedError):
+        return True
+    if not isinstance(cause, requests.ConnectionError) or isinstance(
+        cause,
+        (
+            requests.exceptions.SSLError,
+            requests.exceptions.ProxyError,
+            requests.Timeout,
+        ),
+    ):
+        return False
+    for nested in _causes(cause):
+        if nested is not cause and isinstance(nested, OSError):
+            return isinstance(nested, ConnectionRefusedError)
+    # Some adapters preserve only the error text. A generic connection error
+    # can also mean the server closed the connection after accepting it.
+    return "connection refused" in str(cause).lower()
 
 
 def _unreachable_reason(error: Exception) -> str:
@@ -785,8 +814,7 @@ def _saved_server_key() -> str:
     if key is None:
         raise LemonadeChoiceError(
             "GAIA is not set to use your own Lemonade Server, so there is no "
-            "server to save a yes for. Choose yours under Settings > Agent & "
-            "model, or run `gaia lemonade connect <address>`."
+            "server to save a yes for. Choose yours under Settings > Models, or run `gaia lemonade connect <address>`."
         )
     return key
 

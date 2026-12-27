@@ -40,6 +40,8 @@ files:
   - package.json
   - "!**/*.{ts,tsx,map}"
   - "!src/**/*"
+  # The browser cursor's eyes, read by services/browser-pane/cursor.cjs.
+  - src/assets/gaia-eyes.png
   - "!public/**/*"
   - "!out/**/*"
   - "!**/.gaia/**"

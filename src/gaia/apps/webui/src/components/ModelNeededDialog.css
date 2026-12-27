@@ -28,7 +28,7 @@
 
 .model-needed-title {
     font-size: 16px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .model-needed-line {

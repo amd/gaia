@@ -246,21 +246,15 @@ describe('BrowserSettings', () => {
         expect(await screen.findByText('2 signed-in sites')).toBeInTheDocument();
     });
 
-    it('is listed right after Memory in SettingsDialog', async () => {
+    it('is one click below Abilities in SettingsDialog', async () => {
         installMockApi();
         act(() => {
-            useChatStore.setState({ settingsSection: 'memory' });
+            useChatStore.setState({ settingsSection: 'features', settingsJump: null });
         });
         render(<SettingsDialog onUseSkill={vi.fn()} />);
 
-        const nav = screen.getByRole('navigation', { name: 'Settings sections' });
-        const buttons = within(nav).getAllByRole('button');
-        const names = buttons.map((b) => b.textContent);
-        const memoryIdx = names.indexOf('Memory');
-        expect(memoryIdx).toBeGreaterThanOrEqual(0);
-        expect(names[memoryIdx + 1]).toBe('Browser');
-
-        await userEvent.click(within(nav).getByRole('button', { name: 'Browser' }));
+        const rows = screen.getByRole('region', { name: 'Skills and more' });
+        await userEvent.click(within(rows).getByRole('button', { name: /^Browser/ }));
         expect(await screen.findByText('No browser logins imported yet.')).toBeInTheDocument();
     });
 });

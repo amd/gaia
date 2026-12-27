@@ -17,6 +17,9 @@ export function uxGate(metric: string, name: string, value: number): void {
     if (!row) throw new Error(`no metric ${metric} in ${TABLE}`);
     const limit = row.limits[name] ?? row.limits['*'];
     if (limit === undefined) throw new Error(`${metric} has no limit for ${name} in ${TABLE}`);
+    if (!Number.isFinite(value) || value < 0 || !Number.isFinite(limit)) {
+        throw new Error('Invalid measurement or limit for ' + metric);
+    }
     console.log(`${metric} [${name}]: ${value} ${row.unit} (limit ${limit})`);
     if (process.env.UX_GATES_OUT) {
         fs.appendFileSync(process.env.UX_GATES_OUT, `${JSON.stringify({ metric, case: name, value, limit })}\n`);

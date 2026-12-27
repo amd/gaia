@@ -48,6 +48,15 @@ resolve = _load("resolve_release")
 journey = _load("journey")
 fake = _load("fake_model_server")
 propose = _load("propose_thresholds")
+refresh = _load("refresh_release_fixture")
+
+# Read from the file, so refreshing it needs no edit here. Newest version first.
+FIXTURE_TAGS = [
+    r["tag_name"] for r in json.loads(FIXTURE.read_text(encoding="utf-8"))["releases"]
+]
+FIXTURE_PREVIOUS = next(tag for tag in FIXTURE_TAGS[1:] if "-rc" not in tag)
+# Only candidates attach these; a final takes the published agent from the hub.
+SIDECARS = {"sidecar-linux-x64", "sidecar-darwin-arm64", "sidecar-darwin-x64"}
 
 
 def _journey(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -697,30 +706,29 @@ class TestResolveReleaseFixture:
 
     def test_list_releases_comes_from_the_fixture(self):
         releases = resolve.list_releases()
-        assert [release["tag_name"] for release in releases] == [
-            "v0.26.1-rc2",
-            "v0.26.0",
-        ]
+        assert [release["tag_name"] for release in releases] == FIXTURE_TAGS
 
     def test_pick_default_and_previous_stable_use_the_fixture(self):
         releases = resolve.list_releases()
         tag = resolve.pick_default(releases)
-        assert tag == "v0.26.1-rc2"
-        assert resolve.previous_stable(releases, tag)["tag_name"] == "v0.26.0"
+        assert tag == FIXTURE_TAGS[0]
+        assert resolve.previous_stable(releases, tag)["tag_name"] == FIXTURE_PREVIOUS
 
     def test_release_assets_come_from_the_fixture(self):
-        assets = resolve.release_assets("v0.26.1-rc2")
+        tag = FIXTURE_TAGS[0]
+        assets = resolve.release_assets(tag)
         assert assets is not None
-        assert "gaia-0.26.1-rc.2-win-x64-setup.exe" in assets
+        assert f"gaia-{resolve.asset_version(tag)}-win-x64-setup.exe" in assets
         assert resolve.release_assets("v9.9.9") is None
 
     def test_main_writes_the_fixture_release_without_network(self, tmp_path):
         out = tmp_path / "release.json"
         assert resolve.main(["--out", str(out)]) == 0
         info = json.loads(out.read_text(encoding="utf-8"))
-        assert info["tag"] == "v0.26.1-rc2"
-        assert info["prev_tag"] == "v0.26.0"
-        assert info["missing"] == {}
+        assert info["tag"] == FIXTURE_TAGS[0]
+        assert info["prev_tag"] == FIXTURE_PREVIOUS
+        assert info["requires_native"] is True
+        assert set(info["missing"]) == (set() if info["prerelease"] else SIDECARS)
         assert info["urls"]
         for name, url in info["urls"].items():
             assert url == (
@@ -776,6 +784,119 @@ class TestResolveReleaseFixture:
         monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(bad))
         with pytest.raises(SystemExit, match="without a string tag_name"):
             resolve.list_releases()
+
+
+# ── refreshing the release fixture ────────────────────────────────────────────
+
+
+class TestRefreshReleaseFixture:
+    def _release(self, tag, complete=True):
+        names = resolve.expected_assets(tag)
+        have = [names[i] for i in [*resolve.required(tag), "wheel"]]
+        return {
+            "tag_name": tag,
+            "draft": False,
+            "prerelease": "-rc" in tag,
+            "published_at": "2026-12-01T00:00:00Z",
+            "html_url": f"https://github.com/amd/gaia/releases/tag/{tag}",
+            "body": "notes",
+            "assets": [
+                {
+                    "name": name,
+                    "browser_download_url": f"https://example.invalid/{tag}/{name}",
+                    "size": 1,
+                    "download_count": 2,
+                    "uploader": {"login": "someone"},
+                }
+                for name in (have if complete else have[1:])
+            ],
+        }
+
+    def _tags(self, *releases):
+        return [r["tag_name"] for r in refresh.select(list(releases))]
+
+    def test_an_open_candidate_and_the_final_before_it(self):
+        assert self._tags(
+            self._release("v0.28.0"),
+            self._release("v0.28.2-rc9"),
+            self._release("v0.28.1"),
+            self._release("v0.28.2-rc10"),
+        ) == ["v0.28.2-rc10", "v0.28.1"]
+
+    def test_right_after_a_final_the_upgrade_rows_keep_an_older_one(self):
+        tags = self._tags(
+            self._release("v0.28.2"),
+            self._release("v0.28.2-rc10"),
+            self._release("v0.28.1"),
+            self._release("v0.28.0"),
+        )
+        assert tags == ["v0.28.2", "v0.28.2-rc10", "v0.28.1"]
+
+    def test_a_release_still_attaching_is_skipped(self):
+        assert self._tags(
+            self._release("v0.28.2-rc11", complete=False),
+            self._release("v0.28.2-rc10"),
+            self._release("v0.28.1"),
+        ) == ["v0.28.2-rc10", "v0.28.1"]
+
+    def test_main_writes_what_the_resolver_reads_back(self, monkeypatch, tmp_path):
+        live = [self._release("v0.28.2-rc10"), self._release("v0.28.1")]
+        monkeypatch.setattr(
+            refresh.resolve,
+            "_get",
+            lambda url: (
+                live
+                if "/releases" in url
+                else {"stargazers_count": 5, "forks_count": 6, "id": 7}
+            ),
+        )
+        out = tmp_path / "releases.json"
+        # A set fixture must not become its own source.
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(FIXTURE))
+        assert refresh.main(["--out", str(out)]) == 0
+        assert b"\r" not in out.read_bytes()
+        data = json.loads(out.read_text(encoding="utf-8"))
+        assert data["repo"] == {"stargazers_count": 5, "forks_count": 6}
+        assert "body" not in data["releases"][0]
+        assert "uploader" not in data["releases"][0]["assets"][0]
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(out))
+        assert resolve.pick_default(resolve.list_releases()) == "v0.28.2-rc10"
+
+    def test_right_after_a_final_only_the_sidecars_are_missing(
+        self, monkeypatch, tmp_path
+    ):
+        releases = [
+            self._release("v0.28.3"),
+            self._release("v0.28.3-rc3"),
+            self._release("v0.28.2"),
+        ]
+        fixture = tmp_path / "releases.json"
+        repo = {"stargazers_count": 5, "forks_count": 6}
+        fixture.write_text(json.dumps(refresh.build(repo, releases)), encoding="utf-8")
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(fixture))
+        out = tmp_path / "release.json"
+        assert resolve.main(["--out", str(out)]) == 0
+        info = json.loads(out.read_text(encoding="utf-8"))
+        assert (info["tag"], info["prev_tag"]) == ("v0.28.3", "v0.28.2")
+        assert set(info["missing"]) == SIDECARS
+
+    def test_a_failed_read_leaves_the_fixture_alone(self, monkeypatch, tmp_path):
+        out = tmp_path / "releases.json"
+        out.write_text("old", encoding="utf-8")
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", "")
+
+        def fail(url):
+            raise RuntimeError("rate limited")
+
+        monkeypatch.setattr(refresh.resolve, "_get", fail)
+        with pytest.raises(RuntimeError, match="rate limited"):
+            refresh.main(["--out", str(out)])
+        assert out.read_text(encoding="utf-8") == "old"
+
+    def test_the_checked_in_fixture_has_the_shape_the_script_writes(self):
+        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        assert data["about"] == refresh.ABOUT
+        assert refresh.build(data["repo"], data["releases"]) == data
 
 
 # ── phase records and the gate ───────────────────────────────────────────────
@@ -1225,7 +1346,63 @@ def _call(url, body=None):
 
 @pytest.mark.allow_network  # loopback only: the server under test
 class TestFakeModelServer:
-    def test_health_reports_version_and_whatever_was_loaded(self, server):
+    def test_contract_options_are_opt_in_and_keep_false_distinct_from_missing(
+        self, server, tmp_path, monkeypatch
+    ):
+        log = tmp_path / "requests.jsonl"
+        monkeypatch.setattr(fake, "_log_path", log)
+        monkeypatch.delenv("FAKE_LEMONADE_LOG_OPTIONS", raising=False)
+        load = {
+            "model_name": "m",
+            "ctx_size": 65536,
+            "llamacpp_backend": "vulkan",
+            "llamacpp_args": "--parallel 3",
+        }
+        _call(f"{server}/api/v1/load", load)
+        monkeypatch.setenv("FAKE_LEMONADE_LOG_OPTIONS", "1")
+        _call(f"{server}/api/v1/load", load)
+        chat = {
+            "model": "m",
+            "reasoning_effort": None,
+            "chat_template_kwargs": {"enable_thinking": False, "private": "hidden"},
+            "messages": [{"role": "user", "content": "test input"}],
+        }
+        _call(f"{server}/api/v1/chat/completions", chat)
+        _call(f"{server}/api/v1/chat/completions", {"model": "m"})
+        off, loaded, sent, default = [
+            json.loads(line) for line in log.read_text("utf-8").splitlines()
+        ]
+        assert "options" not in off
+        assert loaded["options"] == load
+        assert sent["options"] == {
+            "model": "m",
+            "reasoning_effort": None,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        assert default["options"] == {"model": "m"}
+
+    def test_a_scripted_error_or_unpaired_chat_cannot_return_an_answer(
+        self, server, tmp_path, monkeypatch
+    ):
+        script = tmp_path / "rules.json"
+        monkeypatch.setattr(fake, "_script_path", script)
+        monkeypatch.setattr(fake, "_chat_pair", threading.Barrier(2, timeout=0.01))
+        for rule, reason in [
+            ({"error": "rejected"}, "rejected"),
+            ({"requires": "research"}, "missing required instructions"),
+            ({"pair": True}, "did not reach"),
+        ]:
+            script.write_text(json.dumps([{"when": "test", **rule}]), encoding="utf-8")
+            with pytest.raises(urllib.error.HTTPError) as err:
+                _call(
+                    f"{server}/api/v1/chat/completions",
+                    {"model": "m", "messages": [{"role": "user", "content": "test"}]},
+                )
+            assert err.value.code == 400
+            assert reason in json.load(err.value)["error"]["message"]
+
+    def test_health_reports_version_and_whatever_was_loaded(self, server, monkeypatch):
+        monkeypatch.setenv("FAKE_LEMONADE_PARALLEL", "2")
         _call(
             f"{server}/api/v1/load",
             {"model_name": "Some-Model-GGUF", "ctx_size": 32768},
@@ -1233,6 +1410,10 @@ class TestFakeModelServer:
         health = json.loads(_call(f"{server}/api/v1/health"))
         assert health["status"] == "ok" and health["version"] == "1.2.3"
         assert health["all_models_loaded"][0]["recipe_options"]["ctx_size"] == 32768
+        assert health["all_models_loaded"][0]["parallel"] == {
+            "requests": 2,
+            "kv": "per_request",
+        }
         models = json.loads(_call(f"{server}/v1/models"))["data"]
         assert [m["id"] for m in models] == ["Some-Model-GGUF"] and models[0][
             "downloaded"
@@ -1369,6 +1550,12 @@ class TestWorkflow:
         assert "github.event_name == 'pull_request'" in fixture
         assert "tests/fixtures/github/releases.json" in fixture
 
+    def test_known_failure_schedule_is_not_checked_on_pull_requests(self):
+        wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        steps = wf["jobs"]["summary"]["steps"]
+        step = next(s for s in steps if "check-known" in s.get("run", ""))
+        assert step["if"] == "always() && github.event_name != 'pull_request'"
+
 
 class TestScriptsRefuseOutsideCi:
     @pytest.mark.skipif(
@@ -1449,3 +1636,90 @@ class TestLaunchWaitsForTheMainLog:
         launch = _posix_function("launch_agent_ui")
         assert "wait_for_main_log" in launch
         assert '[ -f "${GAIA_HOME}/electron-main.log" ] ||' not in launch
+
+
+def test_terminal_install_checks_preserve_the_historical_upgrade_payload():
+    assert not resolve.requires_native("v0.25.1-rc3", {})
+    assert not resolve.requires_native("v0.28.1", {})
+    assert resolve.requires_native("v0.28.2-rc1", {})
+    assert not resolve.requires_native("v0.28.2-rc15", {}, intel_mac=True)
+    assert resolve.requires_native(
+        "v0.28.2-rc16", {"gaiacpp-darwin-x64": "url"}, intel_mac=True
+    )
+    assert resolve.requires_native("v0.28.2", {}, intel_mac=True)
+    assert resolve.requires_native("v0.28.3-rc1", {}, intel_mac=True)
+    for platform, script in [("linux", "build-packages.sh"), ("macos", "build-pkg.sh")]:
+        text = (REPO / "installer" / "tui" / platform / script).read_text(
+            encoding="utf-8"
+        )
+        assert "SHIPPED_BINARIES=(gaia-cli gaia-agent gaiacpp)" in text
+        gate = text.index(
+            'if [ "$WITHOUT_CORE" -eq 1 ] && [ ! -f "${PAYLOAD_DIR}/gaiacpp" ]; then'
+        )
+        assert (
+            gate
+            < text.index("SHIPPED_BINARIES=(gaia-cli gaia-agent)")
+            < text.index('for binary in "${SHIPPED_BINARIES[@]}"')
+        )
+
+
+def test_headless_journeys_check_the_engine_on_install_upgrade_and_removal():
+    posix = (HEADLESS / "posix-journey.sh").read_text(encoding="utf-8")
+    assert "check_native /usr/local/bin/gaiacpp" in posix
+    assert posix.count("check_native /usr/bin/gaiacpp") == 2
+    assert "docker exec gaia-fedora /usr/bin/gaiacpp --version" in posix
+    assert 'check_native "${GAIA_HOME}/bin/gaiacpp"' in posix
+    assert "/usr/local/bin/gaia-agent /usr/local/bin/gaiacpp" in posix
+    assert "gaia-agent|gaiacpp|" in posix
+    windows = (HEADLESS / "windows-journey.ps1").read_text(encoding="utf-8")
+    assert "$rel.requires_native" in windows and "& $native --version" in windows
+    assert "'gaia-agent', 'gaiacpp'" in windows
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="macOS installer requires a POSIX shell and executable bits"
+)
+@pytest.mark.parametrize("legacy", [False, True])
+def test_mac_postinstall_checks_the_packaged_executables(tmp_path, legacy):
+    """Exercise the builder's script staging without requiring Apple signing tools."""
+    mac = REPO / "installer" / "tui" / "macos"
+    builder = (mac / "build-pkg.sh").read_text(encoding="utf-8")
+    start = builder.index('mkdir -p "$STAGED_SCRIPTS"')
+    stage = builder[start : builder.index("\ndone", start) + len("\ndone")]
+    shipped = ["gaia-cli", "gaia-agent"]
+    if not legacy:
+        shipped.append("gaiacpp")
+    destination = tmp_path / "scripts"
+    subprocess.run(
+        [
+            "bash",
+            "-eu",
+            "-c",
+            'PKG_SCRIPTS=(postinstall)\nSHIPPED_BINARIES=("$@")\n' + stage,
+            "stage",
+            *shipped,
+        ],
+        check=True,
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "SCRIPTS_DIR": str(mac / "scripts"),
+            "STAGED_SCRIPTS": str(destination),
+            "WITHOUT_CORE": "1" if legacy else "0",
+        },
+    )
+    volume = tmp_path / "volume"
+    target = volume / "usr/local/bin"
+    target.mkdir(parents=True)
+    expected = shipped if legacy else [*shipped, "gaia"]
+    for name in expected:
+        file = target / name
+        file.touch(mode=0o755)
+        file.chmod(0o755)
+    check = [str(destination / "postinstall"), "", "", str(volume)]
+    output = subprocess.run(check, check=True, capture_output=True, text=True).stdout
+    assert ("gaiacpp" in output) is (not legacy)
+    missing = target / ("gaia-agent" if legacy else "gaiacpp")
+    missing.unlink()
+    failed = subprocess.run(check, check=False, capture_output=True, text=True)
+    assert failed.returncode != 0 and str(missing) in failed.stderr

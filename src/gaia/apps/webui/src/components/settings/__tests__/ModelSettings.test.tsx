@@ -71,15 +71,11 @@ beforeEach(() => {
 });
 
 describe('AgentSettings', () => {
-    it('picks the agent at the top of the page; the comparison says when a switch applies', async () => {
-        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
+    it('shows a single agent without a switch', async () => {
         render(<AgentSettings />);
         const card = await screen.findByRole('region', { name: 'Agent' });
-        fireEvent.click(await within(card).findByRole('button', { name: 'Compare the two' }));
-        expect(within(card).getByText('A switch applies from the next message in every chat.')).toBeVisible();
-        fireEvent.click(await within(card).findByRole('radio', { name: /gaiacpp/ }));
-        expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
-        await waitFor(() => expect(within(card).getByRole('radio', { name: /gaiacpp/ })).toHaveAttribute('aria-checked', 'true'));
+        expect(await within(card).findByText('gaiacpp')).toBeVisible();
+        expect(within(card).queryByRole('radio')).toBeNull();
     });
 });
 
@@ -231,9 +227,8 @@ describe('ModelSettings provider keys', () => {
             active: LOCAL_ACTIVE,
             lemonade_error: null,
         };
-        // The run-mode cards at the top read the providers first, then the provider tabs.
+        // The run-mode cards and the provider tabs share the one read.
         mockedApi.listProviders
-            .mockResolvedValueOnce(waiting)
             .mockResolvedValueOnce(waiting)
             .mockResolvedValue({ providers: [LOCAL, fireworks({ key_source: 'stored' })], active: LOCAL_ACTIVE, lemonade_error: null });
         const card = await openFireworks();
@@ -676,6 +671,8 @@ describe('ModelSettings on the AMD LLM Gateway with Lemonade run by the user', (
         mockedApi.getRunModes.mockResolvedValue(runModesView('gateway'));
         const agent = render(<AgentSettings />);
         const card = await screen.findByRole('region', { name: 'Agent' });
+        expect(await within(card).findByText('gaiacpp')).toBeVisible();
+        expect(within(card).queryByRole('radio')).toBeNull();
         expect(await within(card).findByText(/this custom build of GAIA has none to download/)).toBeInTheDocument();
         agent.unmount();
         render(<ModelSettings />);

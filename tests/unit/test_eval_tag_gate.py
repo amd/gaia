@@ -254,11 +254,54 @@ def test_every_self_hosted_job_waits_on_the_gate(name):
 
 def test_the_speed_comparison_runs_on_every_tag_and_alone_when_asked():
     jobs = _load("eval_flagship.yml")["jobs"]
-    condition = jobs[SPEED_JOB]["if"]
-    assert "github.event_name == 'push' && github.ref_type == 'tag'" in condition
-    assert "inputs.speed_sizes != ''" in condition
-    assert "outputs.run" not in condition and "lanes" not in condition
-    assert "inputs.speed_sizes == ''" in jobs["eval-gate"]["outputs"]["run"]
+    gate = jobs["eval-gate"]["outputs"]
+    assert "github.event_name == 'push' && github.ref_type == 'tag'" in gate["speed"]
+    assert (
+        "github.event_name == 'workflow_dispatch' && inputs.speed_sizes != ''"
+        in gate["speed"]
+    )
+    assert "inputs.speed_sizes == ''" in gate["run"]
+    native, speed = jobs["native"], jobs[SPEED_JOB]
+    assert set(native["needs"]) == {"eval-gate", "lanes"}
+    assert set(speed["needs"]) == {"eval-gate", "native"}
+    for job in (speed, native):
+        assert "!cancelled() && needs.eval-gate.result == 'success'" in job["if"]
+        assert "needs.eval-gate.outputs.speed == 'true'" in job["if"]
+        assert "outputs.run" not in job["if"]
+    assert "needs.eval-gate.outputs.speed == 'true' ||" in native["if"]
+    assert "needs.native.result == 'success'" in speed["if"]
+
+
+def test_both_speed_comparisons_use_the_binary_this_run_built():
+    job = _load("eval_flagship.yml")["jobs"][SPEED_JOB]
+    steps = job["steps"]
+    load = next(i for i, step in enumerate(steps) if step.get("id") == "native")
+    assert steps[load]["uses"] == "./.github/actions/load-eval-gaiacpp"
+    for script in ("compare_app_speed", "compare_gaiacpp_release"):
+        run = next(
+            i
+            for i, step in enumerate(steps)
+            if f"util/{script}.py" in step.get("run", "")
+        )
+        assert load < run
+        assert "$env:GAIA_GAIACPP_PATH" in steps[run]["run"]
+        assert "$env:NEW_GAIACPP" not in steps[run]["run"]
+        assert "$LASTEXITCODE -eq 3" in steps[run]["run"]
+
+
+def test_changes_to_the_app_timer_trigger_a_native_pr_run():
+    workflow = _load("build_eval_gaiacpp.yml")
+    test = "tests/integration/test_app_speed_measurement.py"
+    assert {
+        test,
+        "util/compare_app_speed.py",
+        "util/ux_gates.py",
+        "eval/ux_gates.json",
+    } <= set(workflow["on"]["pull_request"]["paths"])
+    smoke = workflow["jobs"]["smoke"]
+    assert any(
+        f"python -m pytest {test}" in step.get("run", "") for step in smoke["steps"]
+    )
 
 
 def test_failing_tag_run_files_an_issue_but_a_skipped_one_does_not():
@@ -266,7 +309,8 @@ def test_failing_tag_run_files_an_issue_but_a_skipped_one_does_not():
     condition = job["if"]
     assert "github.event_name == 'push'" in condition
     assert "github.ref_type == 'tag'" in condition
-    assert "needs.eval-gate.outputs.run == 'true'" in condition
+    # A gate that crashed sets no output: the run must still say nothing was measured.
+    assert "needs.eval-gate.outputs.run != 'false'" in condition
 
 
 # --- release evals report, they never gate (#5172) ----------------------------

@@ -9,6 +9,8 @@ import './NpuBackdrop.css';
 
 const FRAME_MS = 1000 / 30;
 const KEYSTROKE_GAP_MS = 90;
+/** Untouched this long, the dots come to rest: drawing them forever costs about half a processor core. */
+export const REST_AFTER_MS = 60_000;
 
 interface NpuBackdropProps {
     /** What GAIA is doing, which sets how the dots move. */
@@ -47,6 +49,7 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
     const surfaceRef = useRef<HTMLElement | null>(null);
     const startRef = useRef<() => void>(() => {});
     const refreshRef = useRef<() => void>(() => {});
+    const wakeRef = useRef<() => void>(() => {});
     const dockedRef = useRef(docked);
     const lastPulse = useRef({ value: pulse, at: 0 });
     dockedRef.current = docked;
@@ -67,6 +70,7 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
         let palette = readPalette();
         let raf = 0;
         let last = 0;
+        let touchedAt = performance.now();
         let running = false;
         let disposed = false;
         let holeKey = '';
@@ -108,7 +112,8 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
             if (now - pointer.at > 80) pointer.speed *= 0.8;
             if (field.step(dt) || moved) draw();
             // A send has dissolved the field: nothing left to draw until it is restored.
-            if (field.cleared) stop();
+            field.setQuiet(now - touchedAt > REST_AFTER_MS);
+            if (field.cleared || field.resting) stop();
         };
         const start = () => {
             if (disposed || running || document.hidden || reduced?.matches || field.cleared) return;
@@ -120,13 +125,19 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
             running = false;
             cancelAnimationFrame(raf);
         };
+        const wake = () => {
+            touchedAt = performance.now();
+            field.setQuiet(false);
+            start();
+        };
         startRef.current = start;
+        wakeRef.current = wake;
         refreshRef.current = () => {
             const moved = syncHole(surface.getBoundingClientRect());
             if (moved) field.setHole(moved);
             if (!running) draw();
         };
-        const onVisibility = () => (document.hidden ? stop() : start());
+        const onVisibility = () => (document.hidden ? stop() : wake());
         const onMotion = () => {
             stop();
             draw();
@@ -137,6 +148,7 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
             draw();
         };
         const onMove = (e: PointerEvent) => {
+            wake();
             const box = surface.getBoundingClientRect();
             const x = e.clientX - box.left, y = e.clientY - box.top, now = performance.now();
             if (pointer.at && now > pointer.at) {
@@ -148,6 +160,7 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
             field.setPointer(x, y, (e.buttons & 1) === 1 && !onContent, pointer.speed);
         };
         const onLeave = () => {
+            wake();
             pointer.at = 0;
             pointer.speed = 0;
             field.clearPointer();
@@ -161,6 +174,7 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
         themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette', 'style'] });
         document.addEventListener('visibilitychange', onVisibility);
         reduced?.addEventListener('change', onMotion);
+        window.addEventListener('focus', wake);
         surface.addEventListener('pointermove', onMove);
         surface.addEventListener('pointerleave', onLeave);
         size();
@@ -173,11 +187,13 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
             themeWatch.disconnect();
             document.removeEventListener('visibilitychange', onVisibility);
             reduced?.removeEventListener('change', onMotion);
+            window.removeEventListener('focus', wake);
             surface.removeEventListener('pointermove', onMove);
             surface.removeEventListener('pointerleave', onLeave);
             fieldRef.current = null;
             startRef.current = () => {};
             refreshRef.current = () => {};
+            wakeRef.current = () => {};
         };
     }, [contentRef, composerRef]);
 
@@ -192,6 +208,7 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
         const field = fieldRef.current;
         if (!field) return;
         field.setActivity(activity);
+        wakeRef.current();
         if (activity === 'sending') {
             const at = composerCenter();
             if (at) field.dissolve(...at);
@@ -209,6 +226,7 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
     // With motion off nothing redraws on its own, so follow the composer when it docks.
     useEffect(() => {
         refreshRef.current();
+        wakeRef.current();
     }, [docked]);
 
     useEffect(() => {
@@ -216,6 +234,7 @@ export function NpuBackdrop({ activity, progress = 0, pulse, docked, contentRef,
         if (pulse === seen.value) return;
         const now = performance.now();
         seen.value = pulse;
+        wakeRef.current();
         if (now - seen.at < KEYSTROKE_GAP_MS) return;
         seen.at = now;
         const at = composerCenter();

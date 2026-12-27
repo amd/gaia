@@ -30,8 +30,9 @@ function seconds(t: Translate, secs: number): string {
     return markLtr(t('answer.duration.sec', { n: secs.toFixed(1) }));
 }
 
-function rate(t: Translate, tps?: number | null): string | null {
-    return tps ? markLtr(t('compare.rate', { n: tps })) : null;
+/** A dash when the answer was too short to time, so both columns always show a speed. */
+function rate(t: Translate, tps?: number | null): string {
+    return markLtr(t('compare.rate', { n: tps || '–' }));
 }
 
 /** Each part keeps its number and unit left to right, so an RTL line can't swap them. */

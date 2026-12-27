@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """`gaia init --agent-only`: the desktop app's agent refresh after an update.
 
-It must reach the hub install and nothing else, and every way the agent can
-stay out of date must exit non-zero with the cause as stderr's last line.
+It updates the native engine and any existing managed launcher. A failed
+launcher update reports its cause and permits native chat while it awaits retry.
 """
 
 import sys
@@ -98,9 +98,8 @@ def test_every_failure_exits_nonzero_with_its_cause_last(
     else:
         hub.side_effect = boom
 
-    # An unreachable hub keeps the working agent: the app retries later.
-    kept = broken == "published_artifact_sha256"
-    assert run_agent_refresh() == (init_command.AGENT_KEPT_EXIT if kept else 1)
+    # The native engine is available. Retry the optional launcher later.
+    assert run_agent_refresh() == init_command.AGENT_KEPT_EXIT
 
     last = capsys.readouterr().err.strip().splitlines()[-1]
     assert cause in last
@@ -113,8 +112,19 @@ def test_a_broken_release_candidate_fails_loudly(hub, monkeypatch, capsys):
         "flagship_source",
         MagicMock(side_effect=prerelease.PrereleaseFlagshipError("bad manifest")),
     )
-    assert run_agent_refresh() == 1
+    assert run_agent_refresh() == init_command.AGENT_KEPT_EXIT
     assert "bad manifest" in capsys.readouterr().err
+
+
+def test_a_native_refresh_error_is_fatal_before_optional_updates(
+    hub, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        InitCommand, "_ensure_native_flagship", MagicMock(side_effect=OSError("denied"))
+    )
+    assert run_agent_refresh() == 1
+    assert "denied" in capsys.readouterr().err
+    hub.assert_not_called()
 
 
 def _offline_candidate(cause):
@@ -135,7 +145,9 @@ def test_an_offline_release_candidate_keeps_the_installed_agent(hub, monkeypatch
     hub.assert_not_called()
 
 
-def test_an_offline_release_candidate_with_no_agent_still_fails(hub, monkeypatch):
+def test_an_offline_release_candidate_without_a_launcher_allows_native_chat(
+    hub, monkeypatch
+):
     import requests
 
     monkeypatch.setattr(InitCommand, "_is_hub_agent_available", lambda *a: False)
@@ -144,10 +156,10 @@ def test_an_offline_release_candidate_with_no_agent_still_fails(hub, monkeypatch
         "flagship_source",
         _offline_candidate(requests.Timeout("slow")),
     )
-    assert run_agent_refresh() == 1
+    assert run_agent_refresh() == init_command.AGENT_KEPT_EXIT
 
 
-def test_a_missing_release_candidate_build_still_fails(hub, monkeypatch):
+def test_a_missing_release_candidate_launcher_is_retryable(hub, monkeypatch):
     import requests
 
     monkeypatch.setattr(
@@ -155,7 +167,7 @@ def test_a_missing_release_candidate_build_still_fails(hub, monkeypatch):
         "flagship_source",
         _offline_candidate(requests.HTTPError("404 Not Found")),
     )
-    assert run_agent_refresh() == 1
+    assert run_agent_refresh() == init_command.AGENT_KEPT_EXIT
 
 
 def run_cli(monkeypatch, *argv):

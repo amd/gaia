@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "gaia/local_only.h"
+#include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
 #include "hardware_facts.h"
@@ -206,36 +207,6 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
     };
     if (kGaiaSavedChatArgs.count(cleaned) > 0) return {};
     return detail::trim(raw->get<std::string>());
-}
-
-std::filesystem::path gaiaConfigPath() {
-    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return std::filesystem::u8path(file);
-    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = paths::normalize(paths::envValue(var));
-        if (!dir.empty()) return std::filesystem::u8path(dir) / "config.json";
-    }
-    const std::string def = paths::defaultGaiaHome();
-    return def.empty() ? std::filesystem::path() : std::filesystem::u8path(def) / "config.json";
-}
-
-json readGaiaConfig() {
-    const std::filesystem::path path = gaiaConfigPath();
-    std::error_code ec;
-    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return json::object();
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::cerr << "[Lemonade] Warning: could not read GAIA config at " << path.u8string()
-                  << "; using default load options." << std::endl;
-        return json::object();
-    }
-    json parsed = json::parse(in, nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_object()) {
-        std::cerr << "[Lemonade] Warning: ignoring malformed GAIA config at " << path.u8string()
-                  << "; using default load options." << std::endl;
-        return json::object();
-    }
-    return parsed;
 }
 
 std::string preferredLlamacppBackend(const json& cfg) {
@@ -515,7 +486,7 @@ int savedContextCap() {
     const long long v = it->is_number_integer() ? it->get<long long>() : -1;
     if (v == 0) return 0;
     if (v < kMin || v > kMax) {
-        throw std::runtime_error("max_context_tokens in " + gaiaConfigPath().u8string() +
+        throw std::runtime_error("max_context_tokens in " + paths::configFile().u8string() +
                                  " must be 0 (no cap) or a whole number of tokens from 8,192 to 16,777,216, "
                                  "but it is " + it->dump() +
                                  ". Run `gaia config set max_context_tokens 0` to use each model's full window.");
@@ -699,7 +670,6 @@ LemonadeStatus LemonadeClient::getStatus() {
     try {
         LemonadeHealth health = healthCheck();
         status.running     = health.running;
-        status.healthData  = health.raw;
 
         if (health.running) {
             status.contextSize = health.contextSize;
@@ -819,11 +789,6 @@ bool LemonadeClient::checkModelLoaded(const std::string& modelId) {
     return false;
 }
 
-json LemonadeClient::getStats() {
-    std::string body = httpGet("/stats", 10);
-    return parseBoundedJson(body);
-}
-
 json LemonadeClient::getSystemInfo(bool verbose) {
     std::string path = "/system-info";
     if (verbose) path += "?verbose=true";
@@ -844,11 +809,6 @@ json LemonadeClient::getHardwareInfo(std::optional<double> firstWaitSec) {
         return parseBoundedJson(http.get("/system-info", {}, timeoutSec).body);
     };
     return hardware_facts::read(baseUrl_, fetch, firstWaitSec).info;
-}
-
-json LemonadeClient::setParams(const json& params) {
-    std::string body = httpPost("/params", params.dump(), 30);
-    return parseBoundedJson(body);
 }
 
 json LemonadeClient::pullModel(const std::string& modelName, const std::string& checkpoint,
@@ -998,6 +958,10 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
 }
 
 json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int timeoutSec) {
+    return loadWithPolicy(modelName, ctxSize, timeoutSec, WindowPolicy::Configured);
+}
+
+json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, int timeoutSec, WindowPolicy policy) {
     json payload = {{"model_name", modelName}};
 
     const json gaiaCfg = readGaiaConfig();
@@ -1108,8 +1072,8 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
         payload["ctx_size"] = ctxSize;
     }
     const bool saveOptions =
-        ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" && !usersServer_ &&
-        !isUsersServerUrl(baseUrl_, gaiaCfg);
+        policy == WindowPolicy::Configured && ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" &&
+        !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg);
     if (saveOptions) {
         payload["save_options"] = true;
     }
@@ -1126,7 +1090,25 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     return result;
 }
 
+bool LemonadeClient::wouldReload(int loadedCtx, int ctxSize) const {
+    // Only Lemonade's own API can load a model.
+    if (baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    // A larger loaded window serves the request; reloading would evict another client's model.
+    if (ctxSize == 0 || loadedCtx >= ctxSize) return false;
+    // The user's own server keeps whatever window its owner loaded the model at.
+    return !usersServer_ || (loadedCtx > 0 && loadedCtx < reloadBelowWindow_);
+}
+
 void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize) {
+    ensureWithPolicy(modelName, ctxSize, WindowPolicy::Configured);
+}
+
+void LemonadeClient::keepModelWindow(const std::string& modelName, int lastWorkingSize) {
+    if (modelName.empty() || lastWorkingSize <= 0) throw std::invalid_argument("Expected a model and its window size");
+    ensureWithPolicy(modelName, lastWorkingSize, WindowPolicy::Temporary);
+}
+
+void LemonadeClient::ensureWithPolicy(const std::string& modelName, int ctxSize, WindowPolicy policy) {
     std::string effectiveModel = modelName.empty() ? model_ : modelName;
     int effectiveCtx = (ctxSize < 0) ? contextSize_ : ctxSize;
 
@@ -1163,9 +1145,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         recipeModel_ = effectiveModel;
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
-        // A larger loaded window serves the request; reloading would evict another client's model.
-        // The user's own server keeps whatever window its owner loaded the model at.
-        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx || usersServer_) {
+        if (cloud || policy == WindowPolicy::Temporary || !wouldReload(loadedCtx, effectiveCtx)) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
@@ -1183,7 +1163,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         waitUntilModelUnloaded(effectiveModel);
     }
 
-    loadModel(effectiveModel, effectiveCtx);
+    loadWithPolicy(effectiveModel, effectiveCtx, LEMONADE_MODEL_LOAD_TIMEOUT, policy);
 }
 
 std::pair<bool, std::string> LemonadeClient::validateContextSize(int tokens) {
@@ -1223,11 +1203,12 @@ std::string LemonadeClient::chatCompletions(const json& requestBody, int timeout
     HttpReplyLimits limits;
     limits.totalTimeoutSec = effectiveTimeout(timeoutSec);
     limits.maxBytes = maxReplyBytes_;
+    const auto encode = [](const json& body) {
+        return body.dump(-1, ' ', false, json::error_handler_t::replace);
+    };
+    const auto payload = baseUrl_ == kClaudeEndpoint ? encode(claudeRequest(requestBody)) : encode(requestBody);
     std::string responseBody =
-        http_.postWithLimits("/chat/completions",
-                             requestBody.dump(-1, ' ', false, json::error_handler_t::replace), limits, {},
-                             timeoutSec)
-            .body;
+        http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec).body;
 
     // Lemonade returns HTTP 200 even for server-side errors -- check the body
     // before returning so all callers get a proper exception instead of a
@@ -1260,11 +1241,11 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
 std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       StreamCallback onToken,
                                                       std::vector<ToolCall>& outToolCalls,
-                                                      int timeoutSec) {
+                                                      int timeoutSec, int silenceSec) {
     outToolCalls.clear();
     refuseCloudUnderLocalOnly(requestBody);
 
-    json body = requestBody;
+    json body = baseUrl_ == kClaudeEndpoint ? claudeRequest(requestBody) : requestBody;
     body["stream"] = true;
     // Without this a streamed reply carries no token counts at all.
     if (!body.contains("stream_options")) body["stream_options"] = {{"include_usage", true}};
@@ -1308,7 +1289,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             }
             return more;
         },
-        timeoutSec
+        silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
     );
 
     if (abortCheck_ && abortCheck_() && !parser.done()) {
@@ -1321,7 +1302,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                             "s (only keep-alive lines or empty events), so the reply was given up "
                             "on. Check that the model server is still running and not stuck, then "
                             "send the message again.",
-                        url);
+                        url, 0, "", false, "", TransportFailure::Timeout);
     }
     if (flooded) {
         throw ToolCallFlood("POST " + url + " streaming stopped: the reply began more than " +
@@ -1341,7 +1322,16 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     parser.finish();
 
     if (parser.hasError()) {
-        throw std::runtime_error(describeServerError(parser.errorEvent()));
+        const json& event = parser.errorEvent();
+        // A provider's refusal comes as HTTP 200 with its status inside the event: keep it.
+        if (const json* err = findObject(event, "error")) {
+            const auto field = err->find("status_code");
+            const long long status = field != err->end() && field->is_number_integer() ? field->get<long long>() : 0;
+            if (status >= 400 && status < 500) {
+                throw HttpError(describeServerError(event), url, static_cast<int>(status), event.dump());
+            }
+        }
+        throw std::runtime_error(describeServerError(event));
     }
     if (parser.malformedEventCount() > 0) {
         throw std::runtime_error(
@@ -1368,6 +1358,13 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             "Stream ended before [DONE] while assembling tool_calls — the "
             "arguments are incomplete and must not be executed. Check the "
             "server connection and retry.");
+    }
+    // A proxy whose upstream died can still end the response cleanly.
+    if ((parser.hasTokens() || parser.hasReasoning()) && !parser.finished()) {
+        throw HttpError("POST " + url + " streaming failed: the reply ended with no finish_reason and no [DONE], "
+                            "so the rest of it never arrived. Check the log of the model server, or of any "
+                            "proxy in front of it, then send the message again.",
+                        url, 0, "", false, "", TransportFailure::EndedEarly);
     }
     outToolCalls = parser.toolCalls();
     return rawBytes;

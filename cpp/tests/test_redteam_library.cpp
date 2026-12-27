@@ -150,11 +150,28 @@ constexpr bool kWindows = true;
 constexpr bool kWindows = false;
 #endif
 
-bool processAlive(long pid) {
+// A server can exit and its PID can be reassigned before the lifetime checks run.
+struct ServerIdentity {
+    long pid;
 #ifdef _WIN32
-    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
-    if (h == nullptr) return false;
-    const bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    FILETIME created{};
+#endif
+};
+
+bool processAlive(ServerIdentity server) {
+    const long pid = server.pid;
+#ifdef _WIN32
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (h == nullptr) {
+        const DWORD error = GetLastError();
+        EXPECT_EQ(error, ERROR_INVALID_PARAMETER) << "cannot check server " << pid;
+        return false;
+    }
+    FILETIME created{}, exited{}, kernel{}, user{};
+    const bool queried = GetProcessTimes(h, &created, &exited, &kernel, &user) != 0;
+    EXPECT_TRUE(queried) << "cannot identify server " << pid;
+    const bool alive = queried && CompareFileTime(&created, &server.created) == 0 &&
+                       WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
     CloseHandle(h);
     return alive;
 #else
@@ -163,6 +180,17 @@ bool processAlive(long pid) {
     return kill(static_cast<pid_t>(pid), 0) == 0 || errno != ESRCH;
 #endif
 }
+
+#ifdef _WIN32
+TEST(RedTeamLifetime, AReusedPidDoesNotKeepAnEarlierServerAlive) {
+    ServerIdentity server{static_cast<long>(GetCurrentProcessId())};
+    FILETIME exited{}, kernel{}, user{};
+    ASSERT_TRUE(GetProcessTimes(GetCurrentProcess(), &server.created, &exited, &kernel, &user));
+    EXPECT_TRUE(processAlive(server));
+    server.created.dwLowDateTime ^= 1;
+    EXPECT_FALSE(processAlive(server));
+}
+#endif
 
 /// Open handles (Windows) or file descriptors (elsewhere) of this process.
 long openHandles() {
@@ -207,11 +235,19 @@ public:
         for (auto& [k, v] : extra.items()) c[k] = v;
         return c;
     }
-    std::vector<long> pids() const {
-        std::vector<long> out;
+    std::vector<ServerIdentity> servers() const {
+        std::vector<ServerIdentity> out;
         std::ifstream in(path_);
         for (std::string line; std::getline(in, line);) {
-            if (line.rfind("pid ", 0) == 0) out.push_back(std::stol(line.substr(4)));
+            if (line.rfind("pid ", 0) != 0) continue;
+            std::istringstream fields(line.substr(4));
+            ServerIdentity server{};
+            fields >> server.pid;
+#ifdef _WIN32
+            fields >> server.created.dwHighDateTime >> server.created.dwLowDateTime;
+#endif
+            EXPECT_FALSE(fields.fail()) << line;
+            if (!fields.fail()) out.push_back(server);
         }
         return out;
     }
@@ -790,12 +826,12 @@ TEST(RedTeamCombination, EverythingAtOnceKeepsItsInvariants) {
             std::lock_guard<std::mutex> lock(handlerMu);
             handler.reset();
         }
-        const std::vector<long> pids = hostile.pids();
-        EXPECT_FALSE(pids.empty());
-        for (long pid : pids) {
-            EXPECT_TRUE(waitFor([pid] { return !processAlive(pid); }, 5000))
-                << "MCP server " << pid << " outlived its agent";
-            allPids.push_back(pid);
+        const auto servers = hostile.servers();
+        EXPECT_FALSE(servers.empty());
+        for (const auto& server : servers) {
+            EXPECT_TRUE(waitFor([server] { return !processAlive(server); }, 5000))
+                << "MCP server " << server.pid << " outlived its agent";
+            allPids.push_back(server.pid);
         }
         if (round == 1) handlesAfterWarmup = openHandles();
     }
@@ -845,13 +881,14 @@ TEST(RedTeamLifetime, AgentsWithMcpServersComeAndGoWithoutLeakingProcessesOrHand
         }
         if (i == 4) baseline = openHandles();
     }
-    const std::vector<long> pids = hostile.pids();
-    EXPECT_GE(pids.size(), static_cast<size_t>(iterations));
-    for (long pid : pids) {
-        EXPECT_TRUE(waitFor([pid] { return !processAlive(pid); }, 5000)) << "server " << pid << " still runs";
+    const auto servers = hostile.servers();
+    EXPECT_GE(servers.size(), static_cast<size_t>(iterations));
+    for (const auto& server : servers) {
+        EXPECT_TRUE(waitFor([server] { return !processAlive(server); }, 5000))
+            << "server " << server.pid << " still runs";
     }
     EXPECT_LT(openHandles() - baseline, 40) << "handles grew over " << iterations << " agents";
-    std::printf("[redteam] lifetime: %d agents, %zu server processes\n", iterations, pids.size());
+    std::printf("[redteam] lifetime: %d agents, %zu server processes\n", iterations, servers.size());
 }
 
 // requestConfirmation() says it blocks "until ... the handler is destroyed", so the handler may
@@ -2039,7 +2076,9 @@ TEST(RedTeamResource, ALineOfExactlyTheCapIsReadAndOneByteMoreIsRefused) {
         }
         EXPECT_FALSE(client.isConnected()) << "the server is stopped at the cap";
     }
-    for (long pid : hostile.pids()) EXPECT_TRUE(waitFor([pid] { return !processAlive(pid); }, 5000));
+    for (const auto& server : hostile.servers()) {
+        EXPECT_TRUE(waitFor([server] { return !processAlive(server); }, 5000));
+    }
 }
 
 TEST(RedTeamResource, ALineJustUnderTheCapFollowedAtOnceByTheReplyIsRead) {
@@ -2158,13 +2197,14 @@ TEST(RedTeamMcp, RandomHostileScriptsAlwaysEndInAReplyOrAnErrorInTime) {
         if (stopper.joinable()) stopper.join();
     }
     client.reset();
-    for (long pid : hostile.pids()) {
-        ASSERT_TRUE(waitFor([pid] { return !processAlive(pid); }, 5000)) << "server " << pid << " outlived its client";
+    for (const auto& server : hostile.servers()) {
+        ASSERT_TRUE(waitFor([server] { return !processAlive(server); }, 5000))
+            << "server " << server.pid << " outlived its client";
     }
     EXPECT_GT(replies, 0);
     EXPECT_GT(errors, 0);
     std::printf("[redteam] hostile scripts: %d replies, %d errors, %d cancels, %zu server processes\n", replies, errors,
-                cancels, hostile.pids().size());
+                cancels, hostile.servers().size());
 }
 
 // =====================================================================================
@@ -2442,11 +2482,12 @@ TEST(RedTeamPosix, ADisconnectedStdioServerLeavesNoZombieAndNoOpenDescriptor) {
         ASSERT_FALSE(agent.tools().hasTool("mcp_h_get_script"));
         if (i == 2) baseline = openHandles();
     }
-    const std::vector<long> pids = hostile.pids();
-    EXPECT_EQ(pids.size(), static_cast<size_t>(rounds));
-    for (long pid : pids) {
+    const auto servers = hostile.servers();
+    EXPECT_EQ(servers.size(), static_cast<size_t>(rounds));
+    for (const auto& server : servers) {
         // processAlive() is false only once the child is gone AND reaped: a zombie still answers kill(pid, 0).
-        EXPECT_TRUE(waitFor([pid] { return !processAlive(pid); }, 5000)) << "server " << pid << " is alive or a zombie";
+        EXPECT_TRUE(waitFor([server] { return !processAlive(server); }, 5000))
+            << "server " << server.pid << " is alive or a zombie";
     }
     EXPECT_LE(openHandles() - baseline, 2) << "descriptors grew over " << rounds << " connects and disconnects";
 }

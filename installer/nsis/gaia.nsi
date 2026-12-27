@@ -3,12 +3,8 @@
 ;
 ; GAIA terminal installer — the single .exe you can hand to a colleague.
 ;
-; GAIA runs as two binaries and this lays down both:
-;
-;   gaia-cli.exe    the terminal UI, installed to a per-user directory that
-;                   is added to the user's PATH
-;   gaia-agent.exe  the frozen flagship, installed into the hub install root
-;                   (~/.gaia/agents/gaia/) where the TUI looks for it
+; Place gaia-cli.exe, gaiacpp.exe with its checksum record and the frozen
+; gaia.exe core together. Hub installs in a user's GAIA home are independent.
 ;
 ; Lemonade and the models are deliberately NOT bundled — they are gigabytes and
 ; `gaia init` already owns them. See docs/deployment/shareable-build.mdx.
@@ -38,8 +34,11 @@ ManifestDPIAware true
 !ifndef TUI_BINARY
   !error "TUI_BINARY is not defined — the path to gaia-cli.exe. Build it with `cd tui && go build -o bin/gaia-cli.exe ./cmd/gaia`, then pass -DTUI_BINARY=<path> (build-gaia-installer.ps1 does this for you)."
 !endif
-!ifndef AGENT_BINARY
-  !error "AGENT_BINARY is not defined — the path to gaia-agent.exe. Build it with `python hub/agents/gaia/python/packaging/freeze.py --onefile`, then pass -DAGENT_BINARY=<path> (build-gaia-installer.ps1 does this for you)."
+!ifndef STAGE_DIR
+  !error "STAGE_DIR is required. Run installer\scripts\build-gaia-installer.ps1 to stage gaiacpp and its install record."
+!endif
+!ifndef CORE_DIR
+  !error "CORE_DIR is required. Build gaia.exe with python installer/core/freeze.py."
 !endif
 !ifndef OUT_FILE
   !define OUT_FILE "gaia-setup-${GAIA_VERSION}.exe"
@@ -52,13 +51,6 @@ ManifestDPIAware true
 !define PRODUCT_WEB_SITE "https://amd-gaia.ai"
 !define ARP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\GAIA"
 !define SETTINGS_KEY "Software\AMD\GAIA"
-
-; The flagship's catalog id and the sentinel filename, mirrored from
-; tui/internal/catalog/catalog.go (FlagshipID, SentinelName). The TUI only
-; looks under the id it was compiled with, so these two strings are a contract
-; with that file, not a naming choice.
-!define AGENT_ID "gaia"
-!define SENTINEL_NAME ".installed"
 
 ; Assets sit next to this script; ${__FILEDIR__} keeps that true no matter
 ; which directory makensis was invoked from.
@@ -130,53 +122,33 @@ Section "GAIA" SecCore
   ; Per-user shell folders ($SMPROGRAMS) to match the per-user install.
   SetShellVarContext current
 
-  ; `try` makes a locked target set the error flag instead of tearing down the
-  ; install with NSIS's own generic message — a running gaia-cli.exe is the
-  ; likely failure here and it deserves an instruction, not an error code.
-  SetOverwrite try
+  ; Extract completely before changing the existing installation.
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "${ASSET_DIR}\gaia-runtime.ps1"
+  SetOutPath "$PLUGINSDIR\runtime"
+  File "/oname=gaia-cli.exe" "${TUI_BINARY}"
+  File "${STAGE_DIR}\gaiacpp.exe"
+  File "${STAGE_DIR}\gaiacpp.install.json"
+  File "${CORE_DIR}\gaia.exe"
+  SetOutPath "$PLUGINSDIR\runtime\_internal"
+  File /r "${CORE_DIR}\_internal\*.*"
 
   SetOutPath "$INSTDIR"
-
-  DetailPrint "Installing gaia-cli..."
-  ClearErrors
-  File "/oname=gaia-cli.exe" "${TUI_BINARY}"
-  ${If} ${Errors}
-    MessageBox MB_OK|MB_ICONSTOP "Could not write $INSTDIR\gaia-cli.exe.$\r$\n$\r$\nIt is almost certainly running. Close every GAIA terminal window, end any leftover gaia-cli.exe in Task Manager, then run this installer again." /SD IDOK
-    Abort "gaia-cli.exe is in use — install stopped."
+  StrCpy $R3 ""
+  ReadRegStr $R2 HKCU "${SETTINGS_KEY}" "InstallDir"
+  ${If} $R2 == $INSTDIR
+  ${AndIf} ${FileExists} "$INSTDIR\Uninstall.exe"
+    StrCpy $R3 "-Legacy"
   ${EndIf}
-  ; The terminal UI's exe before it became gaia-cli. Left behind, it stays on
-  ; PATH as the old version.
-  ClearErrors
-  Delete "$INSTDIR\gaia-tui.exe"
-  ${If} ${Errors}
-    MessageBox MB_OK|MB_ICONSTOP "Could not remove $INSTDIR\gaia-tui.exe, the terminal UI's earlier name.$\r$\n$\r$\nIt is almost certainly running. Close every GAIA terminal window, end any leftover gaia-tui.exe in Task Manager, then run this installer again." /SD IDOK
-    Abort "gaia-tui.exe is in use — install stopped."
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\gaia-runtime.ps1" -Destination "$INSTDIR" -Source "$PLUGINSDIR\runtime" $R3'
+  Pop $0
+  ${If} $0 != "0"
+    MessageBox MB_OK|MB_ICONSTOP "Could not install GAIA in $INSTDIR. Close GAIA, stop its daemon and retry. See Details for the failed step." /SD IDOK
+    Abort "GAIA install failed ($0)."
   ${EndIf}
-
   File "/oname=gaia.ico" "${ASSET_DIR}\icon.ico"
   File "${ASSET_DIR}\gaia-path.ps1"
-
-  ; ── The agent goes where the TUI looks for it ─────────────────────────
-  ;
-  ; catalog.Find resolves "gaia-agent" through PATH, then the hub install root
-  ; ~/.gaia/agents/<id>/ (gated on the sentinel below), then an in-repo build.
-  ; Installing into the install root keeps ONE ~90 MB copy on disk and puts it
-  ; on the route the TUI is built around.
-  StrCpy $R0 "$PROFILE\.gaia\agents\${AGENT_ID}"
-  CreateDirectory "$R0"
-  SetOutPath "$R0"
-
-  DetailPrint "Installing gaia-agent to $R0..."
-  ClearErrors
-  File "/oname=gaia-agent.exe" "${AGENT_BINARY}"
-  ${If} ${Errors}
-    MessageBox MB_OK|MB_ICONSTOP "Could not write $R0\gaia-agent.exe.$\r$\n$\r$\nIt is almost certainly running. Close every GAIA terminal window, end any leftover gaia-agent.exe in Task Manager, then run this installer again." /SD IDOK
-    Abort "gaia-agent.exe is in use — install stopped."
-  ${EndIf}
-
-  Call WriteSentinel
-
-  SetOutPath "$INSTDIR"
 
   ; ── PATH ──────────────────────────────────────────────────────────────
   ;
@@ -186,7 +158,7 @@ Section "GAIA" SecCore
   ; entries the user needs. The helper also preserves REG_EXPAND_SZ, which is
   ; what keeps %USERPROFILE%-style entries working.
   DetailPrint "Adding $INSTDIR to your PATH..."
-  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\gaia-path.ps1" -Action Add -Directory "$INSTDIR"'
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\gaia-path.ps1" -Action Add -Directory "$INSTDIR"'
   Pop $0
   ${If} $0 != "0"
     MessageBox MB_OK|MB_ICONEXCLAMATION "${PRODUCT_NAME} is installed, but your PATH could not be updated (the helper exited with '$0').$\r$\n$\r$\nAdd this folder to your user PATH by hand, or gaia-cli will only run from its install folder:$\r$\n$\r$\n$INSTDIR" /SD IDOK
@@ -210,7 +182,6 @@ Section "GAIA" SecCore
   ; ── Registry + uninstaller ────────────────────────────────────────────
   WriteRegStr HKCU "${SETTINGS_KEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${SETTINGS_KEY}" "Version" "${GAIA_VERSION}"
-  WriteRegStr HKCU "${SETTINGS_KEY}" "AgentDir" "$PROFILE\.gaia\agents\${AGENT_ID}"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -225,63 +196,30 @@ Section "GAIA" SecCore
   WriteRegDWORD HKCU "${ARP_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${ARP_KEY}" "NoRepair" 1
 
-  ; Both payload directories, so Add/Remove Programs reports the real footprint.
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
-  ${GetSize} "$PROFILE\.gaia\agents\${AGENT_ID}" "/S=0K" $3 $1 $2
-  IntOp $0 $0 + $3
   WriteRegDWORD HKCU "${ARP_KEY}" "EstimatedSize" "$0"
 SectionEnd
-
-; WriteSentinel writes ~/.gaia/agents/gaia/.installed, the file that makes the
-; agent runnable at all.
-;
-; catalog.findInstalledBinaryIn refuses to hand back a binary from the install
-; root unless this file parses as JSON: `gaia-agent` names both the stdio child
-; the TUI spawns and the frozen REST sidecar other installers stage into the
-; same directory, and spawning the wrong one feeds a uvicorn log to a JSON line
-; scanner (#3062). Without the sentinel the TUI reports the agent as an
-; unverified install and will not start it.
-;
-; artifact_kind is deliberately omitted. In that field's vocabulary "binary"
-; means a daemon-supervised HTTP sidecar, and catalog.applyInstalledRecord
-; switches any agent carrying it to the daemon transport — which for the
-; flagship would route it through a daemon this install does not ship. Omitting
-; the key leaves the seeded subprocess transport in place, which is what this
-; binary actually is.
-Function WriteSentinel
-  StrCpy $R1 "$PROFILE\.gaia\agents\${AGENT_ID}\${SENTINEL_NAME}"
-  ${GetTime} "" "L" $2 $3 $4 $5 $6 $7 $8 ; day month year dayofweek hour min sec
-
-  ClearErrors
-  FileOpen $9 "$R1" w
-  ${If} ${Errors}
-    MessageBox MB_OK|MB_ICONSTOP "Could not write $R1.$\r$\n$\r$\nWithout that file GAIA treats the agent as an unverified install and refuses to start it. Check that you can write to $PROFILE\.gaia and run this installer again." /SD IDOK
-    Abort "could not write the install sentinel — install stopped."
-  ${EndIf}
-  FileWrite $9 '{$\r$\n'
-  FileWrite $9 '  "id": "${AGENT_ID}",$\r$\n'
-  FileWrite $9 '  "version": "${GAIA_VERSION}",$\r$\n'
-  FileWrite $9 '  "language": "python",$\r$\n'
-  FileWrite $9 '  "installed_at": "$4-$3-$2T$6:$7:$8",$\r$\n'
-  FileWrite $9 '  "executable": "gaia-agent.exe"$\r$\n'
-  FileWrite $9 '}$\r$\n'
-  FileClose $9
-  DetailPrint "Wrote install sentinel $R1"
-FunctionEnd
 
 ; ─── Uninstall ──────────────────────────────────────────────────────────
 
 Section "Uninstall"
   SetShellVarContext current
 
-  ; NSIS re-runs the uninstaller from %TEMP%, so $INSTDIR is not the working
-  ; directory and can be removed. Being explicit costs nothing.
+  ; Keep PATH, the uninstaller and registration intact if removal fails.
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "${ASSET_DIR}\gaia-runtime.ps1"
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\gaia-runtime.ps1" -Destination "$INSTDIR" -Uninstall'
+  Pop $0
+  ${If} $0 != "0"
+    MessageBox MB_OK|MB_ICONSTOP "Could not remove GAIA. Close GAIA, stop its daemon and retry. See Details for the failed step." /SD IDOK
+    Abort "GAIA uninstall failed ($0)."
+  ${EndIf}
   SetOutPath "$TEMP"
 
-  ; PATH first, while the helper is still on disk.
   ${If} ${FileExists} "$INSTDIR\gaia-path.ps1"
     DetailPrint "Removing $INSTDIR from your PATH..."
-    nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\gaia-path.ps1" -Action Remove -Directory "$INSTDIR"'
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\gaia-path.ps1" -Action Remove -Directory "$INSTDIR"'
     Pop $0
     ${If} $0 != "0"
       MessageBox MB_OK|MB_ICONEXCLAMATION "Could not remove $INSTDIR from your PATH (the helper exited with '$0').$\r$\n$\r$\nRemove it by hand: Settings -> System -> About -> Advanced system settings -> Environment Variables -> Path (User)." /SD IDOK
@@ -292,33 +230,6 @@ Section "Uninstall"
     MessageBox MB_OK|MB_ICONEXCLAMATION "The PATH helper ($INSTDIR\gaia-path.ps1) is missing, so this uninstaller cannot clean your PATH.$\r$\n$\r$\nRemove this entry by hand: $INSTDIR" /SD IDOK
   ${EndIf}
 
-  ; ── The agent and its sentinel ────────────────────────────────────────
-  ;
-  ; Binary first, sentinel second: a sentinel-less binary left in the install
-  ; root is exactly the "unverified install" state the TUI refuses to run, so
-  ; a half-finished removal must never end up there.
-  StrCpy $R0 "$PROFILE\.gaia\agents\${AGENT_ID}"
-  StrCpy $R1 "removed"
-  ; Guarded on FileExists because Delete also sets the error flag when the file
-  ; was simply not there — an already-clean directory must not raise an alarm.
-  ${If} ${FileExists} "$R0\gaia-agent.exe"
-    ClearErrors
-    Delete "$R0\gaia-agent.exe"
-    ${If} ${Errors}
-      StrCpy $R1 "locked"
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Could not delete $R0\gaia-agent.exe — it is most likely still running.$\r$\n$\r$\nClose every GAIA window and delete that file by hand; the rest of GAIA has been removed." /SD IDOK
-    ${EndIf}
-  ${EndIf}
-  ${If} $R1 == "removed"
-    Delete "$R0\${SENTINEL_NAME}"
-    ; Empty-only: logs and anything else under this id were put there by
-    ; something other than this installer and are left alone.
-    RMDir "$R0"
-  ${EndIf}
-
-  ; ── Program files ─────────────────────────────────────────────────────
-  Delete "$INSTDIR\gaia-cli.exe"
-  Delete "$INSTDIR\gaia-tui.exe"
   Delete "$INSTDIR\gaia-path.ps1"
   Delete "$INSTDIR\gaia.ico"
   Delete "$INSTDIR\Uninstall.exe"

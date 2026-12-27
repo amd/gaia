@@ -79,6 +79,32 @@ TEST(MCPClientTest, MCPToolSchemaToToolInfo) {
     }
     EXPECT_TRUE(foundCommand);
     EXPECT_TRUE(foundTimeout);
+
+    // "Always" for a connector tool is this chat's, keyed by the server and the tool.
+    EXPECT_EQ(mcpGrantKey(info), "mcp:windows:Shell");
+    EXPECT_EQ(standingGrantKey(info, json::object()), "mcp:windows:Shell");
+}
+
+TEST(MCPToolSchemaTest, AnyServerNameForAToolBecomesOneModelsAccept) {
+    const auto registered = [](const std::string& server, const std::string& tool) {
+        MCPToolSchema schema;
+        schema.name = tool;
+        schema.inputSchema = {{"type", "object"}, {"properties", json::object()}};
+        const ToolInfo info = schema.toToolInfo(server);
+        EXPECT_EQ(info.mcpToolName.value_or(""), tool) << "the server must still be called by its own name";
+        ToolRegistry registry;
+        registry.registerTool(info);
+        EXPECT_NO_THROW(registry.buildOpenAiToolSchemas()) << info.name;
+        return info.name;
+    };
+    EXPECT_EQ(registered("board", "device.describe"), "mcp_board_device_describe");
+    EXPECT_EQ(registered("my board", "led/set"), "mcp_my_board_led_set");
+    EXPECT_EQ(registered("board", "led_set-2"), "mcp_board_led_set-2");
+
+    // Names that would otherwise read the same stay apart.
+    EXPECT_NE(registered("board", "\xE5\xBC\x80\xE7\x81\xAF"), registered("board", "\xE5\x85\xB3\xE7\x81\xAF"));
+    const std::string longName(80, 'a');
+    EXPECT_NE(registered("board", longName + "1"), registered("board", longName + "2"));
 }
 
 TEST(MCPClientTest, MCPToolSchemaEmptySchema) {
@@ -884,7 +910,8 @@ TEST(MCPConfirmationTest, UnprefixedToolNameStillHitsTheGate) {
 }
 
 TEST(MCPConfirmationTest, ASavedGrantNeverPreApprovesAnMcpTool) {
-    // An MCP call can do something different every time, so a stored grant for its name still asks.
+    // A bare-name grant from an older build names no connector scope, so it still asks;
+    // this chat's own scoped answer is what covers the tool (test_tool_approval.cpp).
     const std::string dir =
         (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_mcp_gate_test")).string();
     std::filesystem::remove_all(dir);

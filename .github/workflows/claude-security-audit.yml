@@ -59,7 +59,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AUDIT_MODEL: claude-opus-5-5
+  AUDIT_MODEL: claude-opus-5-6
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -275,7 +275,7 @@ jobs:
       - name: Run Claude (${{ matrix.lens }} lens)
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         with:
           anthropic_api_key: ${{ needs.preflight.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.preflight.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -409,6 +409,7 @@ jobs:
           claude_args: |
             --max-turns 150
             --model ${{ env.AUDIT_MODEL }}
+            --effort medium
             --allowedTools Read,Grep,Glob,Bash
             --disallowedTools Agent,Task
 

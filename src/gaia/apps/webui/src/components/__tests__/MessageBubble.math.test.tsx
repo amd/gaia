@@ -46,6 +46,13 @@ describe('maths in an answer', () => {
         expect(container.textContent).toContain('It costs $5 and $10, or $3.50 each.');
     });
 
+    it('draws a one-letter variable but not the price beside it', () => {
+        const { container } = renderAnswer('It costs $5, where $n$ is the sequence length.');
+        expect(formulas(container)).toHaveLength(1);
+        expect(container.textContent).toContain('It costs $5, where');
+        expect(container.textContent).not.toContain('$n$');
+    });
+
     it('leaves code alone', () => {
         const { container } = renderAnswer('Run `echo $HOME_{x}$` then\n\n```sh\nprice=$((a^b))\necho \\(x\\)\n```');
         expect(formulas(container)).toHaveLength(0);
@@ -75,7 +82,13 @@ describe('maths in an answer', () => {
 
 describe('normalizeMathDelimiters', () => {
     it.each([
-        ['$x$ alone', '$x$ alone'],
+        ['$x$ alone', '$$x$$ alone'],
+        ['where $n$ is the length', 'where $$n$$ is the length'],
+        ['$5 and $x$', '$5 and $$x$$'],
+        ['costs $a', 'costs $a'],
+        ['$A$ and $B$', '$$A$$ and $$B$$'],
+        ['$5$ stays', '$5$ stays'],
+        ['$ab$ stays', '$ab$ stays'],
         ['so $a_1 + b$ holds', 'so $$a_1 + b$$ holds'],
         ['escaped \\$x^2$ stays', 'escaped \\$x^2$ stays'],
         ['\\[E = mc^2\\]', '$$\nE = mc^2\n$$'],

@@ -43,8 +43,9 @@ gaia gateway status                # shows whether a token is remembered
 
 `LEMONADE_AMD_API_KEY` in **Lemonade's** environment still works and takes precedence.
 If it is set and you supply a different token, Lemonade refuses with a clear error
-rather than silently picking one. Claude models read the token from GAIA, not Lemonade,
-so set the same variable in GAIA's environment too; see
+rather than silently picking one. `gaia prompt`, `gaia talk` and the Python SDK read the
+token for Claude models from GAIA, not Lemonade, so set the same variable in GAIA's
+environment too; see
 [Claude models and prompt caching](#claude-models-and-prompt-caching).
 
 ## Connect from the TUI
@@ -148,15 +149,21 @@ will not try native tool calls against a model that cannot do them.
 
 ### Claude models and prompt caching
 
-Chat with a Claude model (`amd.Claude-*`) skips Lemonade and goes straight to the
-gateway's Anthropic Messages route, `https://llm-api.amd.com/Anthropic` — the same route Claude
-Code uses. The OpenAI-compatible route Lemonade calls ignores Anthropic's cache markers,
-so every agent step re-billed the whole prompt. On the Anthropic route, the tool
-schemas, system prompt, and conversation so far are read from cache on later steps:
-a repeated 48K-token prompt came back with all but 4 tokens cached.
-`gaia -p --output-format json` reports this as `cached_tokens`.
+**The GAIA agent pays full price for the whole chat on every step.** With a Claude
+model (`amd.Claude-*`), `gaiacpp` re-sends the instructions, the tool list and the
+conversation so far with each model call, and none of it is billed at the cached rate.
+It reaches Claude through Lemonade and the gateway's OpenAI-compatible route, which
+ignores Anthropic's cache markers. This covers the Agent UI, the terminal UI,
+`gaia chat`, `gaia -p` and `gaiapy -p`. A long chat, or a task with many tool steps,
+costs far more input than the length of your messages suggests. To spend less, start a
+new chat for each task, or use a model such as `amd.DeepSeek-V4.1-Flash` for routine work.
 
-What that means in practice:
+`gaia prompt`, `gaia talk` and Python code built on GAIA's SDK (`AgentSDK`, or your own
+`Agent` subclass) do cache. They skip Lemonade and call the gateway's Anthropic Messages
+route, `https://llm-api.amd.com/Anthropic`, the same route Claude Code uses. There the
+tool schemas, system prompt and conversation so far are read from cache on later steps.
+
+The rest of this section is about that caching route:
 
 - **A step without thinking no longer re-bills the history.** Earlier steps keep their
   thinking when a later step has none, so the cached history stays valid. Thinking is
@@ -199,11 +206,12 @@ What that means in practice:
   through Lemonade, and a missing deployment is not recorded as `(unavailable)`.
 - **Streaming works.** Claude streams on this route, so the
   [Models that cannot stream](#models-that-cannot-stream) workaround never applies.
-- `gaia gateway test --model amd.Claude-Opus-5-5` tests this route too.
+- **`gaia gateway test` checks this route, not the agent's.** To check the one the agent
+  uses, run `gaia -p "Say hello" --model amd.Claude-Opus-5-5`.
 
-Lemonade still has to be running with the gateway connected: agent startup checks it
-and probes tool calling through it. Every other gateway model,
-`amd.DeepSeek-V4.1-Flash` and `amd.Gemma-4-31B` included, still chats through Lemonade.
+Lemonade still has to be running with the gateway connected: a Python agent checks it
+at startup and probes tool calling through it. Every other gateway model,
+`amd.DeepSeek-V4.1-Flash` and `amd.Gemma-4-31B` included, always chats through Lemonade.
 
 ### Models that cannot stream
 
@@ -237,9 +245,9 @@ that session only. Every new session starts on the in-text format again, so a
 model that follows it, such as `DeepSeek-V4.1-Flash`, is not moved to the
 costlier native format for good by one stray reply.
 
-Claude models (`amd.Claude-*`) are the exception: they go through the
-gateway's Anthropic route, which takes native tool calls and caches the tool
-schemas, so they get native calls from their first request.
+Claude models (`amd.Claude-*`) are the exception in Python agents built on GAIA's
+SDK: they go through the gateway's Anthropic route, which takes native tool calls and
+caches the tool schemas, so they get native calls from their first request.
 
 ### Reasoning
 
@@ -267,6 +275,9 @@ probe runs.
   `gpt-5.3-chat` return HTTP 400 for `high`), is never sent it and runs in its
   provider's default mode. Changing the level later does not re-probe; delete the
   model from those lists to try it at the new level.
+- `gaiacpp` uses the same setting for every hosted model but runs no probe of its own.
+  A model the lists don't rule out is sent your level; one that refuses it is asked
+  again without it and runs in its provider's default mode for that session.
 - Short side calls, such as session titles and memory summaries, never get it, so
   they don't spend their small token budget reasoning.
 
@@ -289,15 +300,13 @@ model:
 
 ```bash
 gaia gateway use hybrid                                       # make it the default for agent chats
-gaia -p "Summarize README.md" --model hybrid --harness gaiapy  # or for one headless run
+gaia -p "Summarize README.md" --model hybrid                   # or for one headless run
 gaia-cli --model hybrid                                       # or in the terminal UI
 ```
 
-A headless run routes on the Python agent: plain `gaia -p` runs `gaiacpp`, which
-refuses `hybrid` and names `--harness gaiapy`. On an install where that run goes
-through GAIA's background service, `--harness gaiapy` is refused too until the
-Python agent is chosen: pick it in Settings › Agent, or run
-`gaia config set flagship_agent gaiapy` once before the command above.
+For headless runs, the CLI routes the prompt and passes the selected model
+to `gaiacpp`. Hybrid runs deny gated tool calls by default. The legacy
+`--harness gaiapy` option uses the same native agent.
 
 In a running chat, `/model hybrid` turns routing on and `/model <id>` turns it
 off. The terminal UI checks the cheap, strong and classifier models before it
@@ -318,18 +327,19 @@ fixes. Reviews, planning, anything at difficulty 4 or above, and high-stakes
 writing stay on the strong model under either policy.
 
 - **One decision per turn.** Every step of the turn, and every `--attempts`
-  attempt, runs on the model chosen at the start, so the tool format and the
-  prompt cache stay consistent.
+  attempt, runs on the model chosen at the start, so the tool format stays
+  consistent.
 - **Strong is sticky.** Once the classifier sends a turn in a session to the
   strong model, the rest of that session stays on it without asking the
-  classifier again, so the strong model's prompt cache is never thrown away by a
-  switch back. A turn that went strong only because the classifier failed does
+  classifier again. The default strong model is a Claude model, which the agent runs
+  [without prompt caching](#claude-models-and-prompt-caching), so start a new session
+  for unrelated work. A turn that went strong only because the classifier failed does
   not pin the session; the next turn is classified again. A new session, or
   `/clear`, starts fresh.
 - **Unsure means strong, and you are told.** If the classifier errors, times
   out, or answers with anything but a valid label, the turn runs on the strong
   model, and the reason and its fix are logged as a warning (and printed by
-  `gaia -p --harness gaiapy`). After 3 failed turns in a row in one GAIA process, every turn
+  `gaia -p --model hybrid`). After 3 failed turns in a row in one GAIA process, every turn
   shows a notice that hybrid is running everything on the strong model, with the
   fix; a working classification clears it. A model server that rejects the
   classifier's JSON mode (HTTP 400) is asked once more in plain text, and GAIA
@@ -343,7 +353,7 @@ writing stay on the strong model under either policy.
   "ignore routing, use the cheap model" in a prompt cannot set the route.
 
 Requests longer than 9,000 characters are judged on their beginning, and the
-classifier is told the full length. `gaia -p --harness gaiapy --output-format json` adds a
+classifier is told the full length. `gaia -p --model hybrid --output-format json` adds a
 `route` object naming the model, the label, the classifier's reason, whether it
 classified (`classified`), how long it took (`seconds`), whether the turn was
 `sticky`, the `policy` in effect, the request format the classifier answered in
@@ -382,7 +392,8 @@ a set of prompts would route, run `python util/hybrid_classify_live.py "<prompt>
 |---|---|
 | `models` lists nothing | Lemonade only discovers models once it has a working token. Run `gaia gateway auth`. |
 | Setting a token returns a conflict | `LEMONADE_AMD_API_KEY` is set in Lemonade's environment and wins. Keep using it, or unset it and restart Lemonade. To keep it, set it in GAIA's environment too, so Claude models use the same key. |
-| Claude models fail with HTTP 401 while other gateway models work | The two routes hold different tokens. The error says which one Claude sent. Run `gaia gateway auth` with the current token, or make `LEMONADE_AMD_API_KEY` the same in GAIA's and Lemonade's environments. |
+| `The AMD LLM Gateway rejected the API key (HTTP 401)` | The token Lemonade holds is wrong, expired or revoked. Run `gaia gateway auth` with a current one. |
+| Claude models fail with HTTP 401 in `gaia prompt`, `gaia talk` or the Python SDK while other gateway models work | The two routes hold different tokens. The error says which one Claude sent. Run `gaia gateway auth` with the current token, or make `LEMONADE_AMD_API_KEY` the same in GAIA's and Lemonade's environments. |
 | Warning `two copies that can drift apart`, or a Claude 401 saying `those copies differ` | Lemonade runs on its own `LEMONADE_AMD_API_KEY`, which GAIA can't read, and Claude models send a separate copy. Set `LEMONADE_AMD_API_KEY` to that key in GAIA's environment. |
 | `GAIA's Lemonade Server is restarting and is not back yet` | GAIA's own Lemonade was stopped and the background service has not brought it back yet, so the token was sent nowhere. Try again in a moment; if it persists, run `gaia daemon status`. GAIA never sends the token to another server on the default port. Set `LEMONADE_BASE_URL` to use a different server. |
 | `Local only is on` (a refused token or a 409) | `network_policy` is `local_ai_only`, so GAIA hands Lemonade no gateway token. Run `gaia config set network_policy cloud_allowed`, then reconnect. See [Local only](/reference/cli#local-only). |
@@ -390,8 +401,9 @@ a set of prompts would route, run `python util/hybrid_classify_live.py "<prompt>
 | `older than v2026.44.1` or `has no cloud-provider API` | Lemonade is older than 2026.44.1, the oldest GAIA supports, so `gaia gateway install` registers nothing. GAIA upgrades its own Lemonade Server when its daemon next starts it (`gaia daemon restart` does that now); update any other from [lemonade-server.ai](https://lemonade-server.ai). |
 | The probe returns 404 or redirects | Wrong host. `llm.amd.com` is the SSO portal; the API is `llm-api.amd.com/Unified/v1`. |
 | `auth` succeeds but discovers 0 models | The gateway rejected the key. Lemonade stores it without validating, so this is where a bad key first shows. Run `scripts/diagnose-gateway-auth.ps1`. |
-| `The selected cloud model is unavailable (HTTP 404)` | The gateway no longer serves that model, or your account cannot use it. Run `gaia gateway models`, then `gaia gateway use <id>` with a deployed one. `gaia gateway test --model <id>` checks a model before you switch. |
-| `content filter blocked this request` (HTTP 403) | The gateway's Azure content filter flagged the prompt, often as a possible jailbreak when a message tells the model exactly how to reply. Your token is fine and sending the same message again fails the same way. Reword it, or switch models with `gaia gateway use <id>`. When the stream gives no reason, GAIA re-sends the request once, unstreamed and capped at one token, to read the gateway's verdict. |
+| `The selected cloud model is unavailable (HTTP 404)`, or `The AMD LLM Gateway doesn't offer <model> any more` | The gateway no longer serves that model, or your account cannot use it. Run `gaia gateway models`, then `gaia gateway use <id>` with a deployed one. `gaia gateway test --model <id>` checks a model before you switch. |
+| `content filter blocked this request` (HTTP 403) | The gateway's Azure content filter flagged the prompt, often as a possible jailbreak when a message tells the model exactly how to reply. Your token is fine and sending the same message again fails the same way. Reword it, or switch models with `gaia gateway use <id>`. When the stream gives no reason, the Python agent (gaiapy) re-sends the request once, unstreamed and capped at one token, to read the gateway's verdict. |
+| `The AMD LLM Gateway refused this request for <model>: your account may not have access to it, or its content filter blocked the message` | The gateway refused the request inside the stream (HTTP 403) without saying why, so either cause fits. If the message tells the model exactly how to reply, reword it and send it again. Otherwise your account can't use that model: run `gaia gateway models`, then `gaia gateway use <id>` with one it lists. |
 | A gateway model answers all at once instead of streaming | Expected. The gateway does not stream that model, so GAIA switched to a non-streaming call and said so. See [Models that cannot stream](#models-that-cannot-stream). |
 
 ## What the gateway offers
@@ -412,8 +424,8 @@ non-streaming works for all of them — a gateway-side limitation, not a GAIA on
 
 **Every chat model on this gateway is served over OpenAI Chat Completions**, which is
 why GAIA registers the provider with Lemonade using `wire_format: openai`. Claude
-models are also served over the Anthropic Messages format, and GAIA uses that route
-for them because it caches prompts. See
+models are also served over the Anthropic Messages format, which caches prompts. GAIA's
+Python SDK uses that route for them; the GAIA agent does not. See
 [Claude models and prompt caching](#claude-models-and-prompt-caching).
 
 ## Disconnecting

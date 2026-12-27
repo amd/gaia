@@ -34,14 +34,12 @@ export function isAuthRequiredMessage(content: string): boolean {
     return false;
 }
 
-/** The mailbox connectors GAIA reads: ``google`` (Gmail) and ``microsoft`` (Outlook). */
-export type EmailProvider = 'google' | 'microsoft';
+/** The mailbox connectors GAIA can use, named as they are in Settings. */
+export const MAIL_PROVIDER_NAMES = { google: 'Google', microsoft: 'Microsoft Personal' } as const;
+export type EmailProvider = keyof typeof MAIL_PROVIDER_NAMES;
 
-/**
- * Which provider an error message names: ``'google'``, ``'microsoft'``, or
- * ``'all'`` when it names both or neither.
- */
-export function detectProvider(content: string): EmailProvider | 'all' {
+/** A message naming the work connector needs Settings, never personal sign-in. */
+export function detectProvider(content: string): EmailProvider | 'microsoft_work' | 'all' {
     if (!content) return 'all';
     const lower = content.toLowerCase();
     const mentionsGoogle = lower.includes('google') || lower.includes('gmail');
@@ -51,6 +49,7 @@ export function detectProvider(content: string): EmailProvider | 'all' {
         lower.includes('office365') ||
         lower.includes('o365');
     if (mentionsGoogle === mentionsMicrosoft) return 'all';
+    if (lower.includes('microsoft_work') || lower.includes('microsoft work or school')) return 'microsoft_work';
     return mentionsGoogle ? 'google' : 'microsoft';
 }
 
@@ -58,8 +57,7 @@ export function detectProvider(content: string): EmailProvider | 'all' {
  * Given the error message and the current connector rows, decide whether the
  * provider the message referenced is now connected. Pure + exported for tests.
  *
- * ``detectProvider`` returns 'google' | 'microsoft' | 'all' (ambiguous). For
- * an ambiguous message, either one connecting is enough to retry.
+ * For an ambiguous message, either readable provider connecting is enough to retry.
  */
 export function referencedProviderConnected(
     content: string,
@@ -72,6 +70,7 @@ export function referencedProviderConnected(
     // A Connect card names its connectors outright; no wording to read.
     if (providers.length > 0) return providers.some(isFixed);
     const provider = detectProvider(content);
+    if (provider === 'microsoft_work') return false;
     if (provider === 'google') return isFixed('google');
     if (provider === 'microsoft') return isFixed('microsoft');
     return isFixed('google') || isFixed('microsoft');
@@ -106,9 +105,7 @@ export function connectedProviderLabel(
         return row && !('error' in row) ? row.display_name : named;
     }
     const provider = detectProvider(content);
-    if (provider === 'google') return 'Google';
-    if (provider === 'microsoft') return 'Microsoft';
-    if (isFixed('google')) return 'Google';
-    if (isFixed('microsoft')) return 'Microsoft';
-    return 'Google';
+    if (provider === 'microsoft_work') return 'Microsoft Work or School';
+    if (provider !== 'all') return MAIL_PROVIDER_NAMES[provider];
+    return !isFixed('google') && isFixed('microsoft') ? MAIL_PROVIDER_NAMES.microsoft : MAIL_PROVIDER_NAMES.google;
 }

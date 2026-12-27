@@ -17,6 +17,7 @@ from gaia.agents.base.agent import Agent
 from gaia.api import openai_server
 from gaia.api.openai_server import app
 from gaia.api.sse_handler import SSEOutputHandler
+from gaia.gaiacpp_client import GaiacppError
 
 
 class _ProbeAgent(Agent):
@@ -117,9 +118,14 @@ def test_client_disconnect_cancels_the_agent(mocker):
     assert agent.console.cancelled.is_set()
 
 
-def test_agent_failure_ends_the_stream_with_an_error_and_done(mocker):
+@pytest.mark.parametrize("failure", [RuntimeError, GaiacppError])
+def test_agent_failure_ends_the_stream_with_an_error_and_done(mocker, failure):
     agent = _probe_agent()
-    mocker.patch.object(agent, "process_query", side_effect=RuntimeError("boom"))
+    mocker.patch.object(
+        agent,
+        "process_query",
+        side_effect=failure("boom: /private/data.db on https://private.invalid"),
+    )
     mocker.patch.object(openai_server.registry, "get_agent", return_value=agent)
 
     body = asyncio.run(_run_asgi(disconnect_after_first_chunk=False))
@@ -128,7 +134,9 @@ def test_agent_failure_ends_the_stream_with_an_error_and_done(mocker):
     assert events[-1] == "[DONE]", body
     error = json.loads(events[-2])
     assert error["error"]["type"] == "server_error"
-    assert "boom" in error["error"]["message"]
+    assert "server log" in error["error"]["message"]
+    assert "boom" not in body
+    assert "private" not in body
     # A failed stream must not also claim it finished normally.
     assert '"finish_reason": "stop"' not in body
 
@@ -144,3 +152,49 @@ def test_successful_stream_is_unchanged(mocker):
     assert '"finish_reason": "stop"' in body
     assert '"error"' not in body
     assert not agent.console.cancelled.is_set()
+
+
+def _stream_events(mocker, agent):
+    mocker.patch.object(openai_server.registry, "get_agent", return_value=agent)
+    body = asyncio.run(_run_asgi(disconnect_after_first_chunk=False))
+    lines = [line[len("data: ") :] for line in body.split("\n") if line]
+    assert lines[-1] == "[DONE]", body
+    return [json.loads(line) for line in lines[:-1]]
+
+
+def _text(event):
+    return event["choices"][0]["delta"].get("content")
+
+
+def test_an_unreachable_model_is_explained_in_the_stream(mocker):
+    agent = _probe_agent()
+    mocker.patch.object(
+        agent.chat.llm_client, "chat", side_effect=ConnectionError("model is down")
+    )
+
+    events = _stream_events(mocker, agent)
+
+    answers = [e for e in events if e.get("gaia_event") == "final_answer"]
+    assert len(answers) == 1, events
+    assert "model is down" in _text(answers[0])
+
+
+def test_each_content_chunk_names_its_event(mocker):
+    agent = _probe_agent()
+    agent.chat.llm_client.chat = lambda *a, **k: "Your Plan B is fine"
+
+    events = _stream_events(mocker, agent)
+
+    by_event = {e["gaia_event"]: _text(e) for e in events if _text(e)}
+    assert by_event["processing_start"] == "Processing request...\n"
+    assert by_event["final_answer"] == "Your Plan B is fine\n"
+    # The OpenAI fields stay as they were.
+    for event in events:
+        assert set(event) - {"gaia_event"} == {
+            "id",
+            "object",
+            "created",
+            "model",
+            "choices",
+        }
+        assert set(event["choices"][0]) == {"index", "delta", "finish_reason"}

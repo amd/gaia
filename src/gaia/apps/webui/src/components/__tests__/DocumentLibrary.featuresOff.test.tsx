@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** The document library while Document search is off under Settings › Features. */
+/** The document library while Document search is off under Settings › Abilities. */
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +15,7 @@ vi.mock('../../services/api');
 vi.mock('../../stores/modelNeededStore', () => ({ ensureModel: vi.fn(async () => true) }));
 
 const mockedApi = vi.mocked(api);
-const NOTICE = 'The document library is turned off under Settings › Features.';
+const NOTICE = 'The document library is turned off under Settings › Abilities › Features.';
 
 const features = (documentSearch: boolean) =>
     ({ parts: { document_search: documentSearch } }) as unknown as HarnessView;
@@ -55,7 +55,7 @@ describe('document library with Document search off', () => {
         expect(click).not.toHaveBeenCalled();
     });
 
-    it('its button opens Settings › Features and closes the library', async () => {
+    it('its button opens Settings › Abilities and closes the library', async () => {
         mockedApi.getHarness.mockResolvedValue(features(false));
         render(<DocumentLibrary />);
         await screen.findByText(NOTICE);

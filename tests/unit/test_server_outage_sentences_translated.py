@@ -243,5 +243,8 @@ def test_cut_off_reply_sentences_match_the_native_wording():
         assert f'{name} = "{_en_template(key)}";' in native_source
     closed = _en_template("server.cut.provider").removeprefix("{provider}")
     assert f'kReplyProviderClosed = "{closed}";' in native_source
+    failed = _en_template("server.cut.failed")
+    failed = failed.removeprefix("{provider}").removesuffix("{text}")
+    assert f'kReplyProviderFailed = "{failed}";' in native_source
     assert _en_template("server.cut.cloud") == "The cloud provider" + closed
     assert '"The cloud provider"' in native_source

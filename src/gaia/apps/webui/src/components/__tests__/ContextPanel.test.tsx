@@ -123,6 +123,19 @@ describe('ContextPanel', () => {
         expect(screen.queryByText(/The last request carried/)).toBeNull();
     });
 
+    it("names the online provider, not Lemonade, as who counted an online model's request", async () => {
+        mockedApi.getContextUsage.mockResolvedValue({
+            available: true,
+            ...usage({
+                window: 200000, used: 58, history_budget: 0, history_used: 0,
+                measured: { source: 'provider', model: 'fireworks.deepseek', prompt_tokens: 32, completion_tokens: 26 },
+            }),
+        });
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        expect(await screen.findByText(/online provider’s own count of the latest request: 32 tokens read and 26 written/)).toBeInTheDocument();
+        expect(screen.queryByText(/Lemonade/)).toBeNull();
+    });
+
     it('follows the reports a running turn streams, not only the fetch at its end', async () => {
         const fetched = usage({ window: 1048576, used: 100000, model: 'Qwen4-35B-A3B-Loom', categories: [{ key: 'messages', label: 'Messages', tokens: 100000 }] });
         mockedApi.getContextUsage.mockResolvedValue({ available: true, ...fetched });
@@ -169,7 +182,7 @@ describe('ContextPanel', () => {
         expect(screen.getByText('Waiting on you', { exact: false })).toBeInTheDocument();
         expect(screen.getByTitle('22.2 tokens per second')).toHaveTextContent('22 tokens/s');
         expect(screen.getByTitle('17,000 tokens').parentElement).toHaveTextContent('(93%)');
-        expect(screen.getByText('$0 · on this PC')).toBeInTheDocument();
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
     });
 
     it('does not rate prompt reading from a handful of new tokens, nor round 99.7% up to 100%', async () => {
@@ -209,6 +222,51 @@ describe('ContextPanel', () => {
         await screen.findByText('In the model');
         fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
         expect(screen.getByText('Turns measured').nextSibling).toHaveTextContent('1');
+    });
+
+    it('shows no amount of money for a chat that only ran on this PC', async () => {
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        expect(panel()).not.toHaveTextContent('$');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
+        expect(panel()).not.toHaveTextContent('$');
+        expect(screen.queryByText('Cost')).toBeNull();
+    });
+
+    it('keeps the chat cost once a turn ran on a cloud model, even when the last one was local', async () => {
+        const mixed = perf([{ ...TURN, message_id: 1, cost: { kind: 'estimate', usd: 0.04 } }, TURN]);
+        mixed.totals = { ...mixed.totals, usd: 0.04 };
+        mockedApi.getChatPerformance.mockResolvedValue(mixed);
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        expect((await screen.findByText('Where it ran')).nextSibling).toHaveTextContent('On this PC');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Cost').nextSibling).toHaveTextContent('about $0.04');
+    });
+
+    it('shows no amount of money for a chat on this PC with a turn that got no reply', async () => {
+        mockedApi.getChatPerformance.mockResolvedValue(perf([
+            { ...TURN, message_id: 1, cost: { kind: 'no_reply', usd: null } }, TURN,
+        ]));
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
+        expect(panel()).not.toHaveTextContent('$');
+        expect(screen.queryByText('Cost')).toBeNull();
+    });
+
+    it('does not call a cloud chat whose turns all got no reply local', async () => {
+        mockedApi.getChatPerformance.mockResolvedValue(perf([
+            { ...TURN, message_id: 1, cost: { kind: 'no_reply', usd: null } },
+            { ...TURN, cost: { kind: 'no_reply', usd: null } },
+        ]));
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Cost').nextSibling).toHaveTextContent('$0');
+        expect(screen.queryByText('Where it ran')).toBeNull();
+        expect(panel()).not.toHaveTextContent('On this PC');
     });
 
     it('shows an overflowed chat cost and tool-call count as unknown, without crashing', async () => {
@@ -405,11 +463,9 @@ describe('ContextPanel', () => {
 const full = (over: Partial<ContextUsage> = {}) => usage({ history: 29500, used: 40000, ...over });
 
 describe('ContextMeter entry point', () => {
-    it('stays out of the composer until the window is more than half full', () => {
-        const { container, rerender } = render(<ContextMeter usage={usage({ used: 13763 })} sessionId="s1" />);
-        expect(container).toBeEmptyDOMElement();
-        rerender(<ContextMeter usage={usage({ used: 32768 })} sessionId="s1" />);
-        expect(container).toBeEmptyDOMElement();
+    it('is in the composer however full the window is, with a word beside the number', () => {
+        const { rerender } = render(<ContextMeter usage={usage({ used: 13763 })} sessionId="s1" />);
+        expect(screen.getByRole('button', { name: /^Context 21% full/ })).toHaveTextContent('Context21%');
         rerender(<ContextMeter usage={usage({ used: 45875 })} sessionId="s1" />);
         expect(screen.getByRole('button', { name: /^Context 70% full/ })).toBeInTheDocument();
     });
@@ -527,14 +583,14 @@ describe('ContextMeter entry point', () => {
             await waitFor(() => expect(text(document.body)).toContain('تعذّر على GAIA قياس سياق هذه المحادثة: tokenizer exploded'));
         });
 
-        it('says in Arabic why Fast and light has no measurement when the code is sent', async () => {
+        it('explains a missing measurement for this turn in Arabic when the code is sent', async () => {
             mockedApi.getContextUsage.mockResolvedValue({
                 available: false,
-                reason: "Not available yet: gaiacpp doesn't report what fills its context.",
+                reason: 'No context usage measurement was available for this turn.',
                 reason_code: 'not_reported',
             });
             render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
-            await waitFor(() => expect(text(document.body)).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.'));
+            await waitFor(() => expect(text(document.body)).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.'));
         });
 
         it('falls back to a neutral Arabic note for a code it does not know', async () => {
@@ -567,13 +623,13 @@ describe('ContextMeter entry point', () => {
             await screen.findByText('tokenizer exploded');
         });
 
-        it('says in Arabic why Fast and light has no measurement', async () => {
+        it('explains the legacy native reason as a missing measurement for this turn in Arabic', async () => {
             mockedApi.getContextUsage.mockResolvedValue({
                 available: false,
                 reason: "Not available yet: gaiacpp doesn't report what fills its context.",
             });
             render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
-            await waitFor(() => expect(text(document.body)).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.'));
+            await waitFor(() => expect(text(document.body)).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.'));
         });
 
         it('translates the meter and its popover, keeping the counts left to right', () => {

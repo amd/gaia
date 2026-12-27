@@ -96,6 +96,22 @@ def test_no_scenario_flag_means_no_filter():
     assert parse_scenario_ids(args.scenario) is None
 
 
+def test_category_flag_is_repeatable_and_comma_separated():
+    from gaia.cli import build_parser
+
+    args = build_parser().parse_args(
+        ["eval", "agent", "--category", "cat_a,cat_b", "--category", " cat_c , cat_a "]
+    )
+    assert runner.parse_categories(args.category) == ["cat_a", "cat_b", "cat_c"]
+
+
+def test_no_category_flag_means_no_filter():
+    from gaia.cli import build_parser
+
+    args = build_parser().parse_args(["eval", "agent"])
+    assert runner.parse_categories(args.category) is None
+
+
 @pytest.mark.parametrize("value", [None, [], "", [" , ,"]])
 def test_empty_values_are_no_filter_not_an_empty_selection(value):
     assert parse_scenario_ids(value) is None
@@ -111,6 +127,16 @@ def test_a_single_string_still_works():
 def test_find_scenarios_takes_several_ids(scenario_dir):
     got = find_scenarios(scenario_id=["gamma", "alpha"])
     assert [data["id"] for _p, data in got] == ["alpha", "gamma"]
+
+
+def test_find_scenarios_takes_several_categories(scenario_dir):
+    got = find_scenarios(category=["cat_b", "cat_a"])
+    assert [data["id"] for _p, data in got] == ["alpha", "beta", "gamma"]
+
+
+def test_find_scenarios_accepts_a_single_category_string(scenario_dir):
+    got = find_scenarios(category="cat_a")
+    assert [data["id"] for _p, data in got] == ["alpha", "beta"]
 
 
 def test_every_requested_id_that_runs_reports_nothing(scenario_dir):
@@ -129,6 +155,18 @@ def test_id_in_another_category_is_refused_not_skipped(scenario_dir):
     matched = find_scenarios(scenario_id=["gamma"], category="cat_a")
     errors = unmatched_scenario_errors(["gamma"], matched, category="cat_a")
     assert "'gamma' is in category 'cat_b', not 'cat_a'" in errors
+
+
+def test_id_outside_selected_categories_is_refused(scenario_dir):
+    matched = find_scenarios(scenario_id=["gamma"], category=["cat_a", "missing"])
+    errors = unmatched_scenario_errors(
+        ["gamma"], matched, category=["cat_a", "missing"]
+    )
+    assert "not one of ['cat_a', 'missing']" in errors[0]
+    assert (
+        errors[-1]
+        == "Valid scenario ids in categories ['cat_a', 'missing']: alpha, beta"
+    )
 
 
 def test_id_dropped_by_an_excluded_tag_is_refused(scenario_dir):
@@ -185,6 +223,46 @@ def test_a_full_scorecard_has_no_selection_key(scenario_dir, tmp_path, monkeypat
     eval_runner = AgentEvalRunner(results_dir=tmp_path / "results")
     card = eval_runner._run_locked(category="cat_a")
     assert "scenario_filter" not in card["config"]
+
+
+def test_repeated_category_flags_reach_runner_selection(
+    scenario_dir, tmp_path, monkeypatch
+):
+    _stub_the_run(monkeypatch)
+    from gaia.cli import build_parser
+
+    args = build_parser().parse_args(
+        ["eval", "agent", "--category", "cat_a", "--category", "cat_b"]
+    )
+    eval_runner = AgentEvalRunner(results_dir=tmp_path / "results")
+    card = eval_runner._run_locked(category=args.category)
+    assert [s["scenario_id"] for s in card["scenarios"]] == ["alpha", "beta", "gamma"]
+    assert card["config"]["plan"]["category"] == ["cat_a", "cat_b"]
+
+
+def test_unknown_category_is_refused_when_another_is_valid(
+    scenario_dir, tmp_path, monkeypatch, capsys
+):
+    _stub_the_run(monkeypatch)
+    ran = []
+    monkeypatch.setattr(
+        runner, "run_scripted_scenario", lambda *a, **k: ran.append(a) or {}
+    )
+    from gaia.cli import build_parser
+
+    args = build_parser().parse_args(
+        ["eval", "agent", "--category", "cat_a", "--category", "context_retension"]
+    )
+    eval_runner = AgentEvalRunner(results_dir=tmp_path / "results")
+    with pytest.raises(SystemExit) as exc:
+        eval_runner._run_locked(category=args.category)
+    assert exc.value.code == 1
+    assert not ran
+    err = capsys.readouterr().err
+    assert "Requested selection would not run as asked" in err
+    assert "Unknown --category" in err
+    assert "context_retension" in err
+    assert "Valid categories:" in err
 
 
 # --- driver usage ------------------------------------------------------------

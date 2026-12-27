@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { useState } from 'react';
-import { CheckCircle, Loader } from 'lucide-react';
+import { CheckCircle } from 'lucide-react';
 import type { IndexJob, IndexJobFile } from '../types';
 import { useT } from '../i18n/useT';
 import type { Translate } from '../i18n/translator';
 import { isolate, type MessageKey } from '../i18n/registry';
+import { localizeDiskFull } from '../utils/diskFull.core';
 import { splitFailureReason } from '../utils/documentLibrary.core';
+import { StatusEyes } from './StatusEyes';
 
 /** Folder-summary reasons for the backend's error kinds, so the reason reads in the UI's language. */
 export const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
@@ -20,6 +22,7 @@ export const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
     model_server_down: 'docs.folder.reason.serverDown',
     model_server_busy: 'docs.folder.reason.serverBusy',
     model_server_failed: 'docs.folder.reason.serverFailed',
+    embedder_missing: 'docs.notAddedEmbedderMissing',
 };
 
 /** The folder's own name, from the path the server reports. */
@@ -74,7 +77,7 @@ export function folderFileReason(t: Translate, file: IndexJobFile): string | nul
     if (file.state !== 'failed') return null;
     const key = file.error_kind ? FOLDER_FAILURE_REASONS[file.error_kind] : undefined;
     if (key) return t(key, { name: file.file.split('/').pop() ?? file.file });
-    return file.error ? splitFailureReason(file.error).summary : null;
+    return file.error ? splitFailureReason(localizeDiskFull(t, file.error)).summary : null;
 }
 
 const SETTLED = new Set(['done', 'failed', 'cancelled']);
@@ -93,7 +96,7 @@ export function FolderIndexProgress({ job, onCancel }: { job: IndexJob; onCancel
     return (
         <div className="doc-folder-job" role="status" aria-live="polite">
             <div className="doc-folder-job-head">
-                {running ? <Loader size={14} className="doc-spin" /> : <CheckCircle size={14} />}
+                {running ? <StatusEyes act="read" /> : <CheckCircle size={14} />}
                 <span className="doc-folder-job-title">
                     {t('docs.job.progress', {
                         done: isolate(fmt(settled), 'ltr'),

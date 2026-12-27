@@ -72,12 +72,16 @@ export function SkillCommandMenu({ menu, onPick }: SkillCommandMenuProps) {
         };
         measure();
         window.addEventListener('resize', measure);
-        // The message box grows with what is typed or attached, with no window resize.
+        // The message box grows as you type, and moves when something above it loads: neither resizes the window.
         const grown = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-        grown?.observe(composer);
+        for (let node: HTMLElement | null = composer; node; node = node.parentElement) grown?.observe(node);
+        // A layout shift or scroll can clip the list without resizing any ancestor.
+        const visible = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(measure, { threshold: 1 });
+        visible?.observe(el);
         return () => {
             window.removeEventListener('resize', measure);
             grown?.disconnect();
+            visible?.disconnect();
         };
     }, [menu.open, menu.status, rows]);
 

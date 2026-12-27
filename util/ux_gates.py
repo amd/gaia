@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -73,9 +74,21 @@ class Gate:
                 return known["issue"]
         return None
 
+    def validate(self, case: str, value: float) -> None:
+        unit = self.row["unit"]
+        if (
+            not math.isfinite(value)
+            or (unit in ("ms", "s") and value < 0)
+            or (unit == "characters/s" and value <= 0)
+        ):
+            raise UxGateFailure(
+                f"Invalid measurement for {self.row['id']} [{case}]: {value}"
+            )
+
     def check(self, case: str, value: float) -> None:
         """Record *value* and raise when it is past the limit for *case*."""
         limit = self.limit(case)
+        self.validate(case, value)
         out = os.environ.get(OUT_ENV)
         if out:
             line = {"metric": self.row["id"], "case": case, "value": value}
@@ -87,6 +100,9 @@ class Gate:
     def check_release(self, case: str, value: float, release: Optional[float]) -> None:
         """Hold *value* to the most a person would put up with, and to *release*,
         the last release's number from the same machine and hour, when there is one."""
+        self.validate(case, value)
+        if release is not None:
+            self.validate(f"{case} (last release)", release)
         for pattern, limit in self.row.get("limits", {}).items():
             if fnmatchcase(case, pattern):
                 if value > limit:
@@ -130,6 +146,8 @@ def table_markdown(table: Dict[str, Any]) -> str:
         for way, share in row.get("against_release", {}).items():
             if way != "slack":
                 limits += f"{'; ' if limits else ''}{way} at most {share:.0%} from the last release"
+                if slack := row["against_release"].get("slack"):
+                    limits += f" plus {slack:g} {row['unit']}"
         lines.append(f"| `{row['id']}` | {row['feels']} | {row['check']} | {limits} |")
     for gap in table.get("not_gated_yet", []):
         lines.append(

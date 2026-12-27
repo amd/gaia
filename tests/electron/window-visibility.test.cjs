@@ -251,8 +251,8 @@ describe("main.cjs wiring", () => {
     expect(main.slice(created, next)).toContain("windowVisibility.watch(mainWindow)");
   });
 
-  test("the service is told at startup and after every restart", () => {
-    expect(main.match(/windowVisibility\.backendStarted\(\)/g)).toHaveLength(2);
+  test("the service is told at startup, after a late first answer, and after every restart", () => {
+    expect(main.match(/windowVisibility\.backendStarted\(\)/g)).toHaveLength(3);
   });
 
   test("the window is read from Electron, not from the page", () => {

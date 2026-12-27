@@ -9,7 +9,7 @@ places, and runs only on a model that has passed GAIA's coding evals:
   ``--developer-mode``), else by ``developer_mode`` in ``~/.gaia/config.json``,
   which the Developer screens of the Agent UI and the terminal UI write.
 - **Runs** only when the chat model is one of ``DEVELOPER_MODELS`` (DeepSeek
-  served by Fireworks) and the agent is the Python harness. Anything else leaves the engineering skill
+  served by Fireworks) with the engineering service installed. Anything else leaves the engineering skill
   and tools out, and :func:`resolve` says why so both apps can show it.
 - **Who fixes** is ``developer_coder`` in the same file: GAIA itself, or the
   Claude Code CLI. The same two screens write it.
@@ -21,7 +21,9 @@ places, and runs only on a model that has passed GAIA's coding evals:
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping, Optional, Tuple
 
 ENV_VAR = "GAIA_DEVELOPER_MODE"
@@ -34,9 +36,9 @@ _FIREWORKS_PATH = "accounts/fireworks/models/"
 #: The models developer mode runs on, by Fireworks name. A model joins this
 #: list when it passes the ``gaia-fixes`` eval; the terminal UI's gate.go
 #: carries the same names.
-DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash"})
+DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash-1214"})
 #: What the apps offer to switch to for developer mode, not the Cloud default.
-RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash"
+RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash-1214"
 REQUIRED_MODEL_LABEL = "DeepSeek on Fireworks"
 
 #: Why developer mode is not running, for the apps to word.
@@ -53,14 +55,14 @@ DEFAULT_CODER = CODER_GAIA
 CODER_MODEL_CONFIG_KEY = "developer_coder_model"
 #: Models offered for it: only those with a ``gaia-fixes`` result that clears
 #: the bar in ``docs/plans/developer-mode.mdx``. Full Lemonade ids.
-CODER_MODELS = ("fireworks.deepseek-v4p1-flash",)
+CODER_MODELS = ("fireworks.deepseek-v4p1-flash-1214",)
 
 
 def is_developer_model(model_id: Optional[str]) -> bool:
     """True for a model in ``DEVELOPER_MODELS``, in either id spelling.
 
-    Lemonade lists ``fireworks.deepseek-v4p1-flash`` and also accepts
-    ``fireworks.accounts/fireworks/models/deepseek-v4p1-flash``. Another
+    Lemonade lists ``fireworks.deepseek-v4p1-flash-1214`` and also accepts
+    ``fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214``. Another
     account's deployment of the same name is a different model.
     """
     name = (model_id or "").strip().lower()
@@ -101,12 +103,34 @@ def is_requested() -> bool:
     return requested()[0]
 
 
+def interpreter() -> Optional[str]:
+    """The trusted Python installation running the core, or the operator's explicit path."""
+    explicit = os.environ.get("GAIA_ENGINEERING_PYTHON")
+    if explicit:
+        return (
+            explicit
+            if Path(explicit).is_absolute() and Path(explicit).is_file()
+            else None
+        )
+    return None if getattr(sys, "frozen", False) else sys.executable
+
+
+def launch_env() -> dict[str, str]:
+    """Carry the saved switch through to this native session."""
+    if not is_requested():
+        return {}
+    python = interpreter()
+    if python is None:
+        return {}
+    return {ENV_VAR: "1", "GAIA_ENGINEERING_PYTHON": python}
+
+
 def check_coder(name: object) -> str:
     """*name* when it is a coder GAIA can run, else a ValueError naming them."""
     if name not in CODERS:
         raise ValueError(
             f"{CODER_CONFIG_KEY} must be one of {', '.join(CODERS)}, got {name!r}. "
-            "Choose one in Settings › Developer, or with "
+            "Choose one in Settings › Advanced, or with "
             f"`gaia config set {CODER_CONFIG_KEY} {DEFAULT_CODER}`."
         )
     return str(name)
@@ -124,7 +148,7 @@ def check_coder_model(model_id: object) -> str:
     if model_id not in CODER_MODELS:
         raise ValueError(
             f"{CODER_MODEL_CONFIG_KEY} must be one of {', '.join(CODER_MODELS)}, "
-            f"got {model_id!r}. Choose one in Settings › Developer, or with "
+            f"got {model_id!r}. Choose one in Settings › Advanced, or with "
             f"`gaia config set {CODER_MODEL_CONFIG_KEY} {RECOMMENDED_MODEL}`."
         )
     return str(model_id)
@@ -155,7 +179,7 @@ class DeveloperMode:
 
 def resolve(
     model_id: Optional[str],
-    harness: str = "gaiapy",
+    harness: str = "gaiacpp",
     environ: Optional[Mapping[str, str]] = None,
     asked: Optional[bool] = None,
 ) -> DeveloperMode:
@@ -169,7 +193,7 @@ def resolve(
     else:
         locked = False
     blocked = ""
-    if harness != "gaiapy":
+    if harness not in ("gaiacpp", "gaiapy") or not interpreter():
         blocked = BLOCKED_BY_HARNESS
     elif not is_developer_model(model_id):
         blocked = BLOCKED_BY_MODEL

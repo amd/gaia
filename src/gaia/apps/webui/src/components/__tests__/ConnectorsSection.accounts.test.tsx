@@ -184,10 +184,19 @@ describe('Disconnect on a tile that shows one account', () => {
         body: { error: 'account_choice_required', connector_id: 'google', choices, message: 'Google has 2 connected accounts.' },
     });
 
-    it('disconnects at once when the server finds one account, as before', async () => {
+    const disconnect = () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
+    };
+
+    it('asks first, then disconnects when the server finds one account', async () => {
         mocked.disconnectConnector.mockResolvedValue();
         await open(google([JANE]));
         fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+        const ask = screen.getByRole('alertdialog');
+        expect(stripIsolates(ask.textContent ?? '')).toContain('Disconnect Google?');
+        expect(mocked.disconnectConnector).not.toHaveBeenCalled();
+        fireEvent.click(within(ask).getByRole('button', { name: 'Disconnect' }));
         await vi.waitFor(() => expect(mocked.disconnectConnector).toHaveBeenCalledWith('google'));
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
@@ -196,8 +205,8 @@ describe('Disconnect on a tile that shows one account', () => {
         mocked.disconnectConnector.mockRejectedValueOnce(severalNow(['jane@example.com', 'sam@example.com']));
         mocked.disconnectConnector.mockResolvedValueOnce();
         await open(google([JANE]));
-        fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
-        const ask = await screen.findByRole('alertdialog');
+        disconnect();
+        const ask = await screen.findByRole('alertdialog', { name: /Disconnect all/ });
         expect(stripIsolates(ask.textContent ?? '')).toContain('Disconnect all 2 Google accounts?');
         expect(within(ask).getByRole('list').textContent).toBe('jane@example.com' + 'sam@example.com');
         expect(mocked.disconnectConnector).toHaveBeenCalledTimes(1);
@@ -212,8 +221,8 @@ describe('Disconnect on a tile that shows one account', () => {
         await open(google([JANE]));
         mocked.listConnectors.mockResolvedValue({ connectors: [google([JANE, SAM])] });
         mocked.getConnector.mockResolvedValue(google([JANE, SAM]));
-        fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
-        fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+        disconnect();
+        fireEvent.click(within(await screen.findByRole('alertdialog', { name: /Disconnect all/ })).getByRole('button', { name: 'Cancel' }));
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
         await screen.findByRole('list', { name: 'Google accounts' });
         expect(mocked.disconnectConnector).toHaveBeenCalledTimes(1);
@@ -224,7 +233,8 @@ describe('Disconnect on a tile that shows one account', () => {
         mocked.disconnectConnector.mockRejectedValueOnce(severalNow(['jane@example.com', 'sam@example.com']));
         await open(google([JANE]));
         fireEvent.click(screen.getByRole('button', { name: /قطع الاتصال/ }));
-        const ask = await screen.findByRole('alertdialog');
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /قطع الاتصال/ }));
+        const ask = await screen.findByRole('alertdialog', { name: /جميع/ });
         const text = stripIsolates(ask.textContent ?? '');
         expect(text).toContain('هل تريد قطع اتصال جميع حسابات Google (عددها 2)؟');
         expect(text).toContain('jane@example.com');

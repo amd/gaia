@@ -40,8 +40,12 @@ on:
       # run their checks over every workflow and action.
       - '.github/workflows/**'
       - '.github/actions/**'
-      # test_check_dependabot.py checks the real config against the tracked lockfiles.
+      # test_check_dependabot.py checks the real config against the tracked lockfiles and Dockerfiles.
       - '.github/dependabot.yml'
+      - '.github/labeler.yml'
+      - 'docs/Dockerfile'
+      - 'workers/agent-hub/Dockerfile'
+      - '.devcontainer/Dockerfile'
       # C++ files the gaiacpp release, model-table, hidden-text and CI-coverage tests read.
       - 'cpp/CMakeLists.txt'
       - 'cpp/agents/gaiacpp/gaia-agent.yaml'
@@ -64,6 +68,7 @@ on:
       - 'cpp/agents/gaiacpp/**'
       - 'cpp/examples/**'
       - 'cpp/README.md'
+      - 'docs/cpp/gaia-agent.mdx'
       - 'docs/cpp/gaiacpp-reference.mdx'
       - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -94,6 +99,7 @@ on:
       - 'cpp/packaging/package_lemonade.py'
       - 'eval/ci_lanes.json'
       - 'eval/ci_tiers.json'
+      - 'eval/ux_gates.json'
       - 'eval/tasks/tasks.json'
       - 'eval/retrieval/**'
       # test_agent_corpus.py stages the corpus and checks its manifest stays out.
@@ -118,6 +124,7 @@ on:
       - 'docs/guides/building-skills.mdx'
       - 'docs/guides/chat.mdx'
       - 'docs/guides/eval-ci.mdx'
+      - 'docs/guides/eval-scenarios.mdx'
       - 'docs/guides/gaia.mdx'
       - 'docs/guides/install.mdx'
       - 'docs/guides/npu.mdx'
@@ -151,8 +158,12 @@ on:
       # run their checks over every workflow and action.
       - '.github/workflows/**'
       - '.github/actions/**'
-      # test_check_dependabot.py checks the real config against the tracked lockfiles.
+      # test_check_dependabot.py checks the real config against the tracked lockfiles and Dockerfiles.
       - '.github/dependabot.yml'
+      - '.github/labeler.yml'
+      - 'docs/Dockerfile'
+      - 'workers/agent-hub/Dockerfile'
+      - '.devcontainer/Dockerfile'
       # C++ files the gaiacpp release, model-table, hidden-text and CI-coverage tests read.
       - 'cpp/CMakeLists.txt'
       - 'cpp/agents/gaiacpp/gaia-agent.yaml'
@@ -175,6 +186,7 @@ on:
       - 'cpp/agents/gaiacpp/**'
       - 'cpp/examples/**'
       - 'cpp/README.md'
+      - 'docs/cpp/gaia-agent.mdx'
       - 'docs/cpp/gaiacpp-reference.mdx'
       - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -205,6 +217,7 @@ on:
       - 'cpp/packaging/package_lemonade.py'
       - 'eval/ci_lanes.json'
       - 'eval/ci_tiers.json'
+      - 'eval/ux_gates.json'
       - 'eval/tasks/tasks.json'
       - 'eval/retrieval/**'
       # test_agent_corpus.py stages the corpus and checks its manifest stays out.
@@ -229,6 +242,7 @@ on:
       - 'docs/guides/building-skills.mdx'
       - 'docs/guides/chat.mdx'
       - 'docs/guides/eval-ci.mdx'
+      - 'docs/guides/eval-scenarios.mdx'
       - 'docs/guides/gaia.mdx'
       - 'docs/guides/install.mdx'
       - 'docs/guides/npu.mdx'
@@ -784,7 +798,7 @@ jobs:
     name: Offline Integration Tests
     needs: select
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     # Skipped, not failed, when the merge-queue group touches nothing in the paths filter.
     if: >-
       !cancelled() && needs.select.result == 'success' &&
@@ -828,7 +842,16 @@ jobs:
       - name: Check no test file skips wholesale
         run: python util/check_module_skips.py --workflow test_unit.yml --job offline-integration
 
+      - name: Build the native engine for the TUI control test
+        run: |
+          cmake -S cpp -B "$RUNNER_TEMP/control-engine" -DCMAKE_BUILD_TYPE=Release \
+            -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
+            -DGAIA_BUILD_INTEGRATION_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/control-engine" --target gaiacpp --parallel 3
+
       - name: Run offline integration tests
+        env:
+          GAIA_TEST_GAIACPP: ${{ runner.temp }}/control-engine/gaiacpp
         # No GAIA_MEMORY_DISABLED: test_memory_eval.py exercises the memory mixin.
         run: |
           pytest \
@@ -837,7 +860,6 @@ jobs:
             tests/installer/test_installer_scenarios.py \
             tests/integration/test_browser_use_live.py \
             tests/integration/test_audio_generation_live.py \
-            tests/integration/test_chat_hub_wheel_journey.py \
             tests/integration/test_chat_ui_integration.py \
             tests/integration/test_documents_router.py \
             tests/integration/test_files_router.py \
@@ -849,10 +871,12 @@ jobs:
             tests/integration/test_governed_review_flow.py \
             tests/integration/test_governed_workflow_binding.py \
             tests/integration/test_lemonade_embedded_lifecycle.py \
+            tests/integration/test_local_servers_behind_a_proxy.py \
             tests/integration/test_memory_api_integration.py \
             tests/integration/test_memory_eval.py \
             tests/integration/test_memory_integration.py \
             tests/integration/test_multi_caller_equivalence.py \
+            tests/integration/test_upload_shows_reading.py \
             tests/integration/test_scheduler_e2e.py \
             tests/integration/test_tui_control_e2e.py \
             tests/mcp/test_agent_mcp_server_stdio.py \

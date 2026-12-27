@@ -6,7 +6,7 @@
 Each build runs as the desktop app runs it (its own backend, daemon and gaiacpp, in an
 empty home) against the same Lemonade on the same machine, one after the other. For
 each model, at the size GAIA gives it on this PC, the script times: the app's start, the
-first message after a model switch, three one-word messages in a new chat, the pause
+first message after unloading the models, three one-word messages in a new chat, the pause
 after a tool step, the pause after a large command result, and how fast a reply is
 written. ``eval/ux_gates.json`` holds every limit: how much worse than the release a
 number may be, and the most a person would put up with.
@@ -14,9 +14,9 @@ number may be, and the most a person would put up with.
 A number past its limit is measured again, up to twice, on both builds, and the best of
 each is judged: a busy moment slows one run, a regression slows them all.
 
-A model or a step that can't be timed is listed as NOT MEASURED with the reason. It is
-never counted as a pass: a model with nothing measured fails the run, and so does a step
-the last release could do and this build can't.
+The job fails if either build has a missing measurement after retries. Exit 2
+means data is missing. Exit 3 means a measured wait exceeded its limit, even if
+another step was missing.
 
 Needs a running Lemonade that GAIA started (its ``state.json``), the models downloaded,
 and the GPU to itself::
@@ -51,7 +51,13 @@ import requests
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "src")]
 
-from gaia.harness_modes import MODES, installed_ram_gb, resolve  # noqa: E402
+from gaia.harness_modes import (  # noqa: E402
+    MODES,
+    chat_model_for,
+    installed_ram_gb,
+    resolve,
+)
+from gaia.run_modes import same_model  # noqa: E402
 from tests.integration.harness_contract.world import World, sse_events  # noqa: E402
 from util.ux_gates import UxGateFailure, gate  # noqa: E402
 
@@ -66,6 +72,18 @@ COUNT = "Count from 1 to 150, one number per line. Write nothing else."
 BIG_LOG_CHARS = 80_000
 #: How many more times to measure a model before a number past its limit counts.
 EXTRA_ROUNDS = 2
+LAUNCH = "The launch code word is marigold."
+EXIT_NOT_MEASURED = 2
+EXIT_REGRESSED = 3
+EXPECTED = {
+    "app_start_s",
+    "cold_reply_s",
+    "one_word_turn_s",
+    "tool_step_s",
+    "large_result_s",
+    "writing_speed",
+    *(f"first_word_s/message-{n}" for n in (1, 2, 3)),
+}
 
 Numbers = Dict[str, float]
 
@@ -77,6 +95,7 @@ class Leg:
     numbers: Numbers = field(default_factory=dict)
     #: Metric or step -> why it has no number.
     missing: Dict[str, str] = field(default_factory=dict)
+    selected: Optional[str] = None
 
 
 class App(World):
@@ -123,11 +142,31 @@ class App(World):
             reply.raise_for_status()
             for event in sse_events(reply):
                 events.append({**event, "at": time.monotonic() - sent})
-        last = events[-1] if events else {}
-        if last.get("type") != "done" or last.get("failed"):
-            why = last.get("content") or last
-            raise RuntimeError(f"the reply to {text[:40]!r} failed: {why}")
         return events
+
+
+def check_reply(
+    events: List[Dict[str, Any]], model: str, word: Optional[str] = None
+) -> None:
+    """Confirm which model answered and what the user actually received."""
+    last = events[-1] if events else {}
+    if (
+        last.get("type") != "done"
+        or last.get("failed")
+        or last.get("cancelled")
+        or any(e.get("type") in ("agent_error", "error") for e in events)
+    ):
+        raise RuntimeError("turn failed, was cancelled or did not finish")
+    stats = last.get("stats") or {}
+    actual = stats.get("measured_model") or stats.get("model")
+    if not isinstance(actual, str) or not same_model(model, actual):
+        raise RuntimeError(f"expected {model}, measured {actual!r}")
+    answer = (last.get("content") or "").strip()
+    if word is not None:
+        if answer.strip(" .!").casefold() != word:
+            raise RuntimeError(f"expected a one-word reply of {word!r}")
+    elif answer.split() != [str(n) for n in range(1, 151)]:
+        raise RuntimeError("expected a count from 1 to 150")
 
 
 def first_sign(events: List[Dict[str, Any]], after: float = 0) -> float:
@@ -142,12 +181,48 @@ def first_sign(events: List[Dict[str, Any]], after: float = 0) -> float:
     raise RuntimeError(f"the model wrote nothing after {after:.1f} s")
 
 
-def after_tool(events: List[Dict[str, Any]]) -> float:
-    """Seconds from the last tool's result to the model's next words."""
-    done = [e["at"] for e in events if e["type"] == "tool_result"]
-    if not done:
-        raise RuntimeError("the model called no tool")
-    return first_sign(events, done[-1])
+def after_tool(
+    events: List[Dict[str, Any]], fixture: Path, command: Optional[str] = None
+) -> float:
+    """Time one verified read or command. Extra tools change the workload."""
+    calls = [e for e in events if e["type"] == "tool_args"]
+    results = [e for e in events if e["type"] == "tool_result"]
+    if len(calls) != 1 or len(results) != 1:
+        raise RuntimeError("expected exactly one tool call and result")
+    call, result = calls[0], results[0]
+    if (
+        result.get("success") is not True
+        or result.get("tool") != call.get("tool")
+        or result["at"] < call["at"]
+    ):
+        raise RuntimeError("tool failed or did not match its call")
+    args, data = call.get("args") or {}, result.get("data") or {}
+    if not isinstance(args, dict) or not isinstance(data, dict):
+        raise RuntimeError("missing tool arguments or result data")
+    if command:
+        output = data.get("stdout") or (result.get("command_output") or {}).get(
+            "stdout"
+        )
+        if (
+            call.get("tool") != "run_shell_command"
+            or args.get("command") != command
+            or data.get("exit_code") != 0
+            or data.get("timed_out")
+            or not isinstance(output, str)
+            or output.splitlines() != fixture.read_text(encoding="utf-8").splitlines()
+        ):
+            raise RuntimeError("the command did not return the staged build log")
+    else:
+        requested = args.get("path") or args.get("file_path")
+        if (
+            call.get("tool") != "read_file"
+            or not isinstance(requested, str)
+            or (fixture.parent / requested).resolve() != fixture.resolve()
+            or data.get("truncated")
+            or (data.get("content") or "").strip() != LAUNCH
+        ):
+            raise RuntimeError("the file tool did not read the launch file")
+    return first_sign(events, result["at"])
 
 
 def writing_speed(events: List[Dict[str, Any]]) -> float:
@@ -156,6 +231,11 @@ def writing_speed(events: List[Dict[str, Any]]) -> float:
     if len(pieces) < 20:
         raise RuntimeError(f"the reply came in {len(pieces)} pieces: too few to time")
     seconds = pieces[-1]["at"] - pieces[0]["at"]
+    if seconds <= 0:
+        raise RuntimeError("no time elapsed between streamed pieces")
+    streamed = "".join(e["content"] for e in pieces)
+    if streamed.split() != [str(n) for n in range(1, 151)]:
+        raise RuntimeError("incomplete streamed count")
     return sum(len(e["content"]) for e in pieces[1:]) / seconds
 
 
@@ -173,15 +253,30 @@ def _unload(state: Dict[str, Any]) -> None:
 
 def _write_files(folder: Path) -> str:
     """The files the tool steps use; the command that prints the big one."""
-    (folder / "launch.txt").write_text(
-        "The launch code word is marigold.\n", encoding="utf-8"
-    )
+    (folder / "launch.txt").write_text(LAUNCH + "\n", encoding="utf-8")
     lines, size = [], 0
     while size < BIG_LOG_CHARS:
         lines.append(f"{len(lines):05d} build step {len(lines) * 7919 % 9973} ok")
         size += len(lines[-1]) + 1
     (folder / "build.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return f'cat "{(folder / "build.log").as_posix()}"'
+    # Use the same command on Windows and Linux, including paths with spaces.
+    program = folder / "show_log.py"
+    program.write_text(
+        "from pathlib import Path\n"
+        "print(Path(__file__).with_name('build.log').read_text(encoding='utf-8'), end='')\n",
+        encoding="utf-8",
+    )
+    return f'"{Path(sys.executable).as_posix()}" "{program.as_posix()}"'
+
+
+def selected_model(model: str, size: Optional[str], saved: Optional[str]) -> str:
+    """The backend may register this model without its vision projector at startup."""
+    setup = resolve(size, {}, ram_gb=installed_ram_gb(), chat_model=model)
+    if saved and (
+        same_model(saved, model) or same_model(saved, chat_model_for(setup, model))
+    ):
+        return saved
+    raise RuntimeError(f"requested {model} at {setup.mode}, backend selected {saved!r}")
 
 
 def measure(app: App, state: Dict[str, Any], model: str, size: Optional[str]) -> Leg:
@@ -189,9 +284,9 @@ def measure(app: App, state: Dict[str, Any], model: str, size: Optional[str]) ->
 
     def step(name: str, take: Callable[[], Numbers]) -> None:
         try:
-            leg.numbers.update({k: round(v, 2) for k, v in take().items()})
+            leg.numbers.update(take())
         except (RuntimeError, requests.RequestException) as e:
-            leg.missing[name] = str(e).splitlines()[0][:300]
+            leg.missing[name] = (str(e) or repr(e)).splitlines()[0][:300]
 
     app.connect(state)
     app.configure(
@@ -205,40 +300,47 @@ def measure(app: App, state: Dict[str, Any], model: str, size: Optional[str]) ->
     _unload(state)
 
     began = time.monotonic()
-    app.start_backend()
-    leg.numbers["app_start_s"] = round(time.monotonic() - began, 2)
+    app.start_backend(working_dir=app.work)
+    leg.numbers["app_start_s"] = time.monotonic() - began
+    selected = selected_model(model, size, app.config().get("last_model"))
+    leg.selected = selected
 
-    def switch() -> Numbers:
+    def cold() -> Numbers:
         events = app.send(app.new_chat(), "Reply with only the word walrus")
-        return {"model_switch_s": first_sign(events)}
+        check_reply(events, selected, "walrus")
+        return {"cold_reply_s": first_sign(events)}
 
     def chat() -> Numbers:
-        found: Numbers = {}
         session = app.new_chat()
         for n, word in enumerate(("otter", "lynx", "heron"), start=1):
             time.sleep(READING_S)
             events = app.send(session, f"Reply with only the word {word}")
-            found[f"first_word_s/message-{n}"] = first_sign(events)
+            check_reply(events, selected, word)
+            # A later failure must not erase a measured slow follow-up.
+            leg.numbers[f"first_word_s/message-{n}"] = first_sign(events)
             if n == 2:
-                found["one_word_turn_s"] = events[-1]["at"]
-        return found
+                leg.numbers["one_word_turn_s"] = events[-1]["at"]
+        return {}
 
     def tool() -> Numbers:
-        path = (app.work / "launch.txt").as_posix()
-        ask = f"Read the file {path} and tell me the launch code word."
-        return {"tool_step_s": after_tool(app.send(app.new_chat(), ask))}
+        path = app.work / "launch.txt"
+        ask = f"Read the file {path.as_posix()} using file_read. Reply with only the launch code word."
+        events = app.send(app.new_chat(), ask)
+        check_reply(events, selected, "marigold")
+        return {"tool_step_s": after_tool(events, path)}
 
     def large() -> Numbers:
         ask = f"Run this command, then say done: {command}"
-        return {"large_result_s": after_tool(app.send(app.new_chat(), ask))}
+        events = app.send(app.new_chat(), ask)
+        check_reply(events, selected, "done")
+        return {"large_result_s": after_tool(events, app.work / "build.log", command)}
 
     def write() -> Numbers:
-        return {"writing_speed": writing_speed(app.send(app.new_chat(), COUNT))}
+        events = app.send(app.new_chat(), COUNT)
+        check_reply(events, selected)
+        return {"writing_speed": writing_speed(events)}
 
-    step("model_switch_s", switch)
-    if leg.missing:
-        # Nothing else can work: one reason, not five.
-        return leg
+    step("cold_reply_s", cold)
     step("first_word_s", chat)
     step("tool_step_s", tool)
     step("large_result_s", large)
@@ -246,11 +348,17 @@ def measure(app: App, state: Dict[str, Any], model: str, size: Optional[str]) ->
     return leg
 
 
+def different_models(new: Leg, old: Leg) -> bool:
+    return bool(
+        old.selected and new.selected and not same_model(old.selected, new.selected)
+    )
+
+
 def judge(case: str, new: Leg, old: Optional[Leg]) -> List[str]:
     """Every gate *new* fails, as the messages to print."""
-    if not _timed(new):
-        return [f"{case}: NOT MEASURED. {_reasons(new)}"]
     failures = []
+    if old and different_models(new, old):
+        old = None  # Still check fixed ceilings. Comparing unlike builds would be misleading.
     for name, value in new.numbers.items():
         metric, _, part = name.partition("/")
         before = old.numbers.get(name) if old else None
@@ -258,22 +366,24 @@ def judge(case: str, new: Leg, old: Optional[Leg]) -> List[str]:
             gate(metric).check_release(f"{case}/{part}".rstrip("/"), value, before)
         except UxGateFailure as e:
             failures.append(str(e))
-    lost = sorted(set(old.numbers) - set(new.numbers)) if old else []
-    if lost:
-        failures.append(
-            f"{case}: the last release could do {', '.join(lost)} and this build "
-            f"can't. {_reasons(new)}"
-        )
     return failures
 
 
-def _timed(leg: Leg) -> bool:
-    """Whether the model itself was timed, not only the app's start."""
-    return bool(set(leg.numbers) - {"app_start_s"})
-
-
-def _reasons(leg: Leg) -> str:
-    return "; ".join(f"{step}: {why}" for step, why in leg.missing.items())
+def gaps(case: str, legs: Dict[str, Leg]) -> List[str]:
+    """Check the full list even when the same step failed on both builds."""
+    problems = []
+    if "old" in legs and different_models(legs["new"], legs["old"]):
+        problems.append(
+            f"{case} used different models: {legs['old'].selected} and {legs['new'].selected}"
+        )
+    for build, leg in legs.items():
+        missing = sorted(EXPECTED - leg.numbers.keys())
+        if missing:
+            reasons = "; ".join(f"{step}: {why}" for step, why in leg.missing.items())
+            problems.append(
+                f"{case} ({build}) missing {', '.join(missing)}. {reasons}".rstrip()
+            )
+    return problems
 
 
 def size_for(model: str, size: Optional[str]) -> str:
@@ -283,11 +393,27 @@ def size_for(model: str, size: Optional[str]) -> str:
 
 def best(legs: List[Leg]) -> Leg:
     """The best of several runs. A step any run could time is measured."""
-    out = Leg()
+    out = Leg(selected=next((leg.selected for leg in legs if leg.selected), None))
+    if any(different_models(out, leg) for leg in legs):
+        return Leg(missing={"model": "different models answered between runs"})
     for name in {n for leg in legs for n in leg.numbers}:
-        values = [leg.numbers[name] for leg in legs if name in leg.numbers]
+        values = []
+        metric = gate(name.partition("/")[0])
+        for leg in legs:
+            if name in leg.numbers:
+                try:
+                    metric.validate(name, leg.numbers[name])
+                except UxGateFailure as exc:
+                    out.missing[name] = str(exc)
+                else:
+                    values.append(leg.numbers[name])
+        if not values:
+            continue
+        out.missing.pop(name, None)
         out.numbers[name] = max(values) if name == "writing_speed" else min(values)
-    timed = {name.partition("/")[0] for name in out.numbers}
+    timed = set(out.numbers)
+    if all(f"first_word_s/message-{n}" in timed for n in (1, 2, 3)):
+        timed.add("first_word_s")
     for leg in legs:
         out.missing.update({k: v for k, v in leg.missing.items() if k not in timed})
     return out
@@ -320,6 +446,9 @@ def table(results: Dict[str, Dict[str, Leg]]) -> str:
     ]
     for case, legs in results.items():
         old, new = legs.get("old", Leg()), legs["new"]
+        lines.append(
+            f"| {case} | Selected model | {old.selected or '-'} | {new.selected or '-'} |"
+        )
         for name in sorted({*old.numbers, *new.numbers}):
             cells = [
                 f"{leg.numbers[name]:.2f}" if name in leg.numbers else "NOT MEASURED"
@@ -359,6 +488,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--state", type=Path, default=STATE, help="Lemonade's record")
     parser.add_argument("--out", type=Path, help="write every number here as JSON")
     args = parser.parse_args(argv)
+    if args.runs < 1:
+        parser.error("--runs must be at least one")
     if (args.old is None) != (args.old_src is None):
         parser.error("--old and --old-src go together: the release's app is both.")
     for path in filter(None, (args.new, args.old, args.old_src, args.state)):
@@ -371,6 +502,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     results: Dict[str, Dict[str, Leg]] = {}
     failures: List[str] = []
+    incomplete: List[str] = []
     with tempfile.TemporaryDirectory(
         prefix="gaia-app-speed-",
         dir=os.environ.get("RUNNER_TEMP"),
@@ -381,8 +513,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 case = f"{model}/{size_for(model, size)}"
                 legs: Dict[str, List[Leg]] = {build: [] for build in builds}
                 failed: List[str] = []
+                missing: List[str] = []
                 for run in range(args.runs + EXTRA_ROUNDS):
-                    if run >= args.runs and not failed:
+                    if run >= args.runs and not (failed or missing):
                         break
                     # The release first, then this build, then the other way round.
                     for build in list(builds) if run % 2 else list(reversed(builds)):
@@ -392,9 +525,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     results[case] = {b: best(runs) for b, runs in legs.items()}
                     new = results[case]["new"]
                     failed = judge(case, new, results[case].get("old"))
-                    if not _timed(new):
-                        break
+                    missing = gaps(case, results[case])
                 failures += failed
+                incomplete += missing
 
     report = table(results)
     print(report)
@@ -403,13 +536,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         record = {
             "build": _commit(),
             "date": datetime.date.today().isoformat(),
-            "machine": f"{platform.processor()}, {installed_ram_gb():.0f} GB",
+            "machine": (
+                f"{platform.processor() or platform.machine()}, {ram:.1f} GB"
+                if (ram := installed_ram_gb()) is not None
+                else f"{platform.machine()}, unknown RAM"
+            ),
             "run": os.environ.get("GITHUB_RUN_ID", "local"),
             "results": {
                 case: {b: vars(leg) for b, leg in legs.items()}
                 for case, legs in results.items()
             },
             "failures": failures,
+            "not_measured": incomplete,
         }
         args.out.write_text(json.dumps(record, indent=2), encoding="utf-8")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -417,9 +555,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write("## How long the app makes a person wait\n\n" + report + "\n\n")
             fh.writelines(f"- {f.splitlines()[0]}\n" for f in failures)
+            fh.writelines(f"- NOT MEASURED: {why}\n" for why in incomplete)
+    for why in incomplete:
+        print(f"NOT MEASURED: {why}", file=sys.stderr)
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
-    return 1 if failures else 0
+    if failures:
+        return EXIT_REGRESSED
+    return EXIT_NOT_MEASURED if incomplete else 0
 
 
 if __name__ == "__main__":

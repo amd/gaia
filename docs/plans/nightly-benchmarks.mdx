@@ -32,7 +32,7 @@ suite, which may be weeks later. The flagship eval gate (`eval_flagship.yml`)
 catches *behavioral* regressions on scenario categories against a fixed baseline;
 it does not measure cost, steps, or wall time, and it does not run the task suites.
 
-Three suites, in parallel, on **DeepSeek V4.1 Flash** through Lemonade's
+Three suites, in parallel, on **DeepSeek V4.1 Flash 1214** through Lemonade's
 Fireworks provider (the most reliable open model in the campaign, and the cheapest
 per full pass at ~$0.10 everyday / ~$0.47 TheRock):
 
@@ -76,7 +76,7 @@ uploads the artifacts. Inputs:
 | Input | Default | Notes |
 |---|---|---|
 | `suite` | — | `everyday`, `therock`, `jan` |
-| `model` | `fireworks.deepseek-v4p1-flash` | Any id Lemonade's provider list resolves |
+| `model` | `fireworks.deepseek-v4p1-flash-1214` | Any id Lemonade's provider list resolves |
 | `runs` | `1` | Passed as `--repeats` |
 | `harness` | `gaia` | `claude-code` for the reference row, on a weekly cadence only |
 | `run_timeout` | `1800` (`3600` for `jan`) | Same cap for every cell of a comparison |

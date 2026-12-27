@@ -26,7 +26,7 @@ import stat
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, MutableMapping, Optional, Tuple
 
 import pytest
 
@@ -139,6 +139,22 @@ def is_within(path, root) -> bool:
         parent = os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(root))))
     prefix = parent if parent.endswith(os.sep) else parent + os.sep
     return target == parent or target.startswith(prefix)
+
+
+def restore_environ(
+    environ: MutableMapping[str, str], saved: Mapping[str, str]
+) -> None:
+    """Put *environ* back to *saved*, touching only the keys that differ.
+
+    Never cleared first: a thread still running reads it meanwhile, and an
+    environment without ``USERPROFILE`` sends Windows ``Path.home()`` to the
+    real home through ``HOMEDRIVE``/``HOMEPATH``.
+    """
+    for key in [k for k in environ if k not in saved]:
+        del environ[key]
+    for key, value in saved.items():
+        if environ.get(key) != value:
+            environ[key] = value
 
 
 def is_temporary_home(path) -> bool:

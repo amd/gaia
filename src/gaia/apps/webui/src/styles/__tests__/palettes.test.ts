@@ -33,7 +33,7 @@ function readabilityProblems(t: Tokens): string[] {
         const ratio = contrast(t[fg], t[bg]);
         if (ratio < floor) problems.push(`${fg} on ${bg}: ${ratio.toFixed(2)} < ${floor}`);
     };
-    const surfaces = ['--bg-primary', '--bg-secondary', '--bg-tertiary', '--bg-sidebar', '--bg-card', '--bg-hover', '--bg-active', '--bg-recessed'];
+    const surfaces = ['--bg-primary', '--bg-secondary', '--bg-tertiary', '--bg-sidebar', '--bg-card', '--bg-hover', '--bg-active', '--bg-selected', '--bg-recessed'];
     for (const bg of surfaces) {
         need('--text-primary', bg, 4.5);
         need('--text-secondary', bg, 4.5);
@@ -41,12 +41,37 @@ function readabilityProblems(t: Tokens): string[] {
     }
     for (const bg of ['--bg-primary', '--bg-card', '--bg-sidebar']) {
         need('--accent', bg, 4.5);
-        need('--border', bg, 1.5);
+        // The edge of what you type in or press.
+        need('--border-control', bg, 3);
     }
+    need('--border', '--bg-primary', 1.5);
+    need('--border-light', '--bg-card', 1.5);
+    need('--border-recessed', '--bg-recessed', 1.5);
     need('--accent-fill-text', '--accent-fill', 4.5);
     need('--accent-fill-text', '--accent-fill-hover', 4.5);
     need('--accent-solid', '--bg-primary', 3);
     return problems;
+}
+
+/** The steps between ground, raised and selected, so no palette lets its layers run together. */
+function layerProblems(t: Tokens, dark: boolean): string[] {
+    const steps: [string, string, number][] = dark
+        ? [['--bg-sidebar', '--bg-primary', 1.1], ['--bg-card', '--bg-primary', 1.24], ['--bg-hover', '--bg-card', 1.1], ['--bg-selected', '--bg-sidebar', 1.5]]
+        : [['--bg-sidebar', '--bg-primary', 1.12], ['--bg-card', '--bg-primary', 1.12], ['--bg-hover', '--bg-card', 1.1], ['--bg-selected', '--bg-sidebar', 1.25]];
+    return steps.map(([a, b, floor]) => ({ a, b, floor, ratio: contrast(t[a], t[b]) }))
+        .filter(({ ratio, floor }) => ratio < floor)
+        .map(({ a, b, floor, ratio }) => `${a} against ${b}: ${ratio.toFixed(2)} < ${floor}`);
+}
+
+const HUES = ['--hue-coral', '--hue-rose', '--hue-violet', '--hue-sky', '--hue-teal', '--hue-moss',
+    '--accent-blue', '--accent-yellow', '--accent-green', '--danger'];
+
+/** Status words are text, and the place icons sit beside them, so all of them clear the text floor. */
+function hueProblems(t: Tokens, theme: 'light' | 'dark'): string[] {
+    const base = block(INDEX_CSS, theme === 'dark' ? '[data-theme="dark"]' : ':root');
+    return HUES.flatMap((hue) => ['--bg-sidebar', '--bg-primary', '--bg-card', '--bg-selected']
+        .filter((bg) => contrast(base[hue], t[bg]) < 4.5)
+        .map((bg) => `${hue} on ${bg}: ${contrast(base[hue], t[bg]).toFixed(2)}`));
 }
 
 const PALETTE_IDS = PALETTES.map((p) => p.id).filter((id) => id !== 'default');
@@ -61,7 +86,17 @@ describe('built-in palettes', () => {
 
     it.each(PALETTE_IDS.flatMap((id) => [[id, 'light'], [id, 'dark']]))('keeps %s readable in %s', (id, theme) => {
         const sel = theme === 'dark' ? `:root[data-palette="${id}"][data-theme="dark"]` : `:root[data-palette="${id}"]`;
-        expect(readabilityProblems(block(PALETTES_CSS, sel))).toEqual([]);
+        const tokens = block(PALETTES_CSS, sel);
+        expect(readabilityProblems(tokens)).toEqual([]);
+        expect(layerProblems(tokens, theme === 'dark')).toEqual([]);
+        expect(hueProblems(tokens, theme as 'light' | 'dark')).toEqual([]);
+    });
+
+    it.each(['light', 'dark'] as const)('keeps the default look readable and layered in %s', (theme) => {
+        const tokens = block(INDEX_CSS, theme === 'dark' ? '[data-theme="dark"]' : ':root');
+        expect(readabilityProblems(tokens)).toEqual([]);
+        expect(layerProblems(tokens, theme === 'dark')).toEqual([]);
+        expect(hueProblems(tokens, theme)).toEqual([]);
     });
 
     it('re-tints only tokens index.css declares', () => {
@@ -86,6 +121,9 @@ describe('custom colors', () => {
     ];
 
     it.each(PICKS.flatMap((c) => [[c, 'light'], [c, 'dark']] as const))('stays readable for %o in %s', (colors, theme) => {
-        expect(readabilityProblems(deriveCustomTokens(colors, theme))).toEqual([]);
+        const tokens = deriveCustomTokens(colors, theme);
+        expect(readabilityProblems(tokens)).toEqual([]);
+        expect(layerProblems(tokens, theme === 'dark')).toEqual([]);
+        expect(hueProblems(tokens, theme)).toEqual([]);
     });
 });

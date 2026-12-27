@@ -216,13 +216,13 @@ def parse_status(stdout: str) -> Dict[str, Any]:
             status = json.loads(line)
         except ValueError as e:
             raise SetupError(
-                f"`gaia init --check --json` printed unreadable JSON: {e}"
+                f"The setup check returned unreadable JSON ({e}). Try again."
             ) from e
         if not status.get("ready") and not status.get("stage"):
             status["stage"] = "setup"
         return status
     raise SetupError(
-        f"`gaia init --check --json` printed no result: {_last_line(stdout)}"
+        f"The setup check returned no result. Try again. Details: {_last_line(stdout)}"
     )
 
 
@@ -332,12 +332,16 @@ def _agent_turn_problem(model_id: str) -> Optional[str]:
 
     The turn goes through the assistant's own program, the way chat reaches it.
     """
-    from gaia.hub import installer as hub_installer
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
     from gaia.ui._chat_helpers import ModelServerDownError, relay_one_prompt
     from gaia.ui.sse_handler import SSEOutputHandler
 
-    if hub_installer.read_sentinel(_AGENT_ID) is None:
-        return AGENT_MISSING
+    try:
+        if fetch.verified_native_flagship() is None:
+            return AGENT_MISSING
+    except IntegrityError as exc:
+        return str(exc)
     try:
         answer = relay_one_prompt(
             SSEOutputHandler(background_mode=True),
@@ -408,8 +412,7 @@ def _native_agent_failure(model_id: str, why: str) -> str:
     return (
         "The test chat runs on gaiacpp, and it didn't answer: "
         f"{why.rstrip('.')}. {display_name(model_id)} passed its own test, so "
-        "the model isn't the problem. Finish setup on the Python agent, or "
-        "test again. The setup report has the details."
+        "the model isn't the problem. Check the agent installation and test again. The setup report has the details."
     )
 
 
@@ -417,8 +420,7 @@ def _native_agent_unavailable(detail: str) -> str:
     """The Test step's sentence when the chosen gaiacpp is missing or damaged."""
     return (
         f"The test chat couldn't run: {detail.rstrip('.')}. Download gaiacpp "
-        "again, or finish setup on the Python agent. The setup report has the "
-        "details."
+        "again. The setup report has the details."
     )
 
 
@@ -1960,7 +1962,7 @@ class SetupRunner:
             try:
                 features.settle(free_models=True)
             except (GaiaConfigError, ValueError) as e:
-                run.note(f"Settings › Features could not be applied: {e}")
+                run.note(f"Settings › Abilities could not be applied: {e}")
 
     def _test_agent(self, run: SetupRun) -> Optional[str]:
         """One real turn through the agent, on the model chat will open on:

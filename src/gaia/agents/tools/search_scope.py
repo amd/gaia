@@ -320,7 +320,8 @@ def hidden_granted_roots(
 
     validator = path_validator_of(host)
     scratch_dir = getattr(validator, "scratch_dir", None)
-    candidates = {gaia_home() / "documents"}
+    # Only the user-supplied grants below still need tilde expansion.
+    candidates = {gaia_home().absolute() / "documents"}
     candidates.update(
         Path(p)
         for p in (getattr(validator, "allowed_paths", None) or [])

@@ -37,7 +37,8 @@ freeze.py (PyInstaller, native per-OS, no cross-compile)
         download = plain public GET at hub.amd-gaia.ai/agents/gaia/<ver>/<file>
    └─ terminal UI — CONSUMED, not built: the `terminal-hub` component that
         release_components.yml publishes at agents/terminal-hub/<ver>/
-   └─ @amd-gaia/gaia (npm)  ← launcher: fetch + verify both binaries, start the TUI
+   └─ @amd-gaia/gaia (npm)  ← launcher: fetch + verify the agent GAIA starts + the TUI, start the TUI
+        • the default agent is gaiacpp, CONSUMED from the newest final core GitHub release
         • binaries.lock.json (schemaVersion 3.0) carries one lane per component,
           each with its own version, baseUrl and per-platform sha256 + size
         • published via npm OIDC trusted publishing (provenance, NO npm token)
@@ -51,9 +52,9 @@ inside the publish.
 
 | Path | Role |
 |------|------|
-| `hub/agents/gaia/python/packaging/` | `freeze.py`, `smoke_test.py`, `server.py`, `gen_binaries_lock.py`, `publish_to_r2.py`, `stamp_version.py`, `gen_scorecard.py` |
+| `hub/agents/gaia/python/packaging/` | `freeze.py`, `smoke_test.py`, `server.py`, `gen_binaries_lock.py`, `release_pins.py`, `publish_to_r2.py`, `stamp_version.py`, `gen_scorecard.py` |
 | `hub/agents/gaia/npm/package.json` | the `@amd-gaia/gaia` launcher |
-| `hub/agents/gaia/npm/binaries.lock.json` | two lanes (sidecar + terminal-hub) → artifact + **sha256** + size + `baseUrl` |
+| `hub/agents/gaia/npm/binaries.lock.json` | three lanes (gaiacpp + sidecar + terminal-hub) → artifact + **sha256** + size + `baseUrl` |
 | `hub/agents/gaia/npm/{README,SPEC,SKILL,CHANGELOG,SCORECARD}.md` | integrator docs, kept in sync per CLAUDE.md |
 | `.github/workflows/release_agent_gaia.yml` | the tag-triggered release |
 | `.github/workflows/build_gaiapy.yml` | the per-platform freeze matrix, shared with `publish.yml` |
@@ -100,9 +101,11 @@ If any file can't be moved, the command fails and names it. The lock's hashes ar
    core `publish.yml`.
 4. **Freeze** on 4 platforms — `win32-x64`, `darwin-arm64`, `linux-x64`
    **required**; `darwin-x64` (Intel) **best-effort** — smoke-test each, hash it.
-   The `tui` job proves the pinned `terminal-hub` version is published and
-   cross-checks its six artifacts against the hub's own SHA-256; a missing version
-   fails the release, with no fallback build.
+   `version` resolves the newest published `terminal-hub` and `gaiacpp`
+   (`release_pins.py`), and the `tui` and `gaiacpp` jobs cross-check their files
+   against the published SHA-256 lists. A warning there means the terminal UI is
+   older than this commit's core: publish it first, or the final core release refuses
+   this flagship.
 5. **Gates:** `tests` (Python suite + npm vitest) and `scorecard-gate` (parses
    `hub/agents/gaia/npm/SCORECARD.md`, bar from
    `tests/fixtures/gaia/quality_gate_thresholds.json`, regression vs the previous
@@ -113,7 +116,7 @@ If any file can't be moved, the command fails and names it. The lock's hashes ar
 6. **Approve the gate.** `publish` pauses on the `agent-publish` environment until
    a maintainer approves; the publish secrets aren't readable until then.
 7. **Publish** (atomic): upload the sidecars → regenerate `binaries.lock.json` with
-   the **real** hashes for both lanes → **fetch-verify every entry** at the public
+   the **real** hashes for every lane → **fetch-verify every entry** at the public
    origin → `npm publish` via OIDC → trigger `deploy_website.yml`.
 8. **Merge the lock PR.** `pin-lock` opens a PR committing the verified lock to
    main (branch `flagship-lock/v<version>`), because the installer build and the

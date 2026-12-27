@@ -9,9 +9,12 @@ Run this after starting the bridge with: gaia mcp start
 """
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
+
+import pytest
 
 
 def _configure_windows_stdout():
@@ -20,6 +23,12 @@ def _configure_windows_stdout():
         sys.stdout.reconfigure(encoding="utf-8")
 
 
+def _get_json(request):
+    with urllib.request.urlopen(request) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+@pytest.mark.usefixtures("require_mcp_bridge")
 def test_mcp_bridge():
     """Simple validation test for MCP bridge."""
     base_url = "http://localhost:8765"
@@ -29,70 +38,39 @@ def test_mcp_bridge():
 
     # Test 1: Health Check
     print("1. Health Check... ", end="")
-    try:
-        with urllib.request.urlopen(f"{base_url}/health") as response:
-            data = json.loads(response.read().decode("utf-8"))
-            if data.get("status") == "healthy":
-                print(
-                    f"✅ PASSED ({data.get('agents', 0)} agents, {data.get('tools', 0)} tools)"
-                )
-            else:
-                print("❌ FAILED - Unhealthy status")
-                return False
-    except Exception as e:
-        print(f"❌ FAILED - {e}")
-        return False
+    data = _get_json(f"{base_url}/health")
+    assert data.get("status") == "healthy", f"unhealthy bridge: {data}"
+    print(f"✅ PASSED ({data.get('agents', 0)} agents, {data.get('tools', 0)} tools)")
 
     # Test 2: List Tools
     print("2. List Tools... ", end="")
-    try:
-        with urllib.request.urlopen(f"{base_url}/tools") as response:
-            data = json.loads(response.read().decode("utf-8"))
-            tools = data.get("tools", [])
-            if len(tools) > 0:
-                print(f"✅ PASSED ({len(tools)} tools found)")
-            else:
-                print("❌ FAILED - No tools found")
-                return False
-    except Exception as e:
-        print(f"❌ FAILED - {e}")
-        return False
+    data = _get_json(f"{base_url}/tools")
+    tools = data.get("tools", [])
+    assert tools, f"no tools listed: {data}"
+    print(f"✅ PASSED ({len(tools)} tools found)")
 
     # Test 3: LLM Endpoint
     print("3. LLM Endpoint... ", end="")
+    req = urllib.request.Request(
+        f"{base_url}/llm",
+        data=json.dumps({"query": "What is 2+2?"}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    in_ci = "true" in (os.environ.get("CI"), os.environ.get("GITHUB_ACTIONS"))
     try:
-        req_data = json.dumps({"query": "What is 2+2?"}).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base_url}/llm",
-            data=req_data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            if "result" in data or "response" in data:
-                print("✅ PASSED")
-            else:
-                print(f"❌ FAILED - {data.get('error', 'No response')}")
-                return False
+        data = _get_json(req)
     except urllib.error.HTTPError as e:
-        # In CI without Lemonade, LLM endpoint returns 500
-        import os
-
-        if (
-            os.environ.get("CI") == "true" or os.environ.get("GITHUB_ACTIONS") == "true"
-        ) and e.code == 500:
-            print("⚠️  EXPECTED (No Lemonade in CI)")
-        else:
-            print(f"❌ FAILED - HTTP Error {e.code}: {e.reason}")
-            return False
-    except Exception as e:
-        print(f"❌ FAILED - {e}")
-        return False
+        # CI runs no Lemonade, so the LLM endpoint answers 500 there.
+        if not (in_ci and e.code == 500):
+            raise
+        print("⚠️  EXPECTED (No Lemonade in CI)")
+    else:
+        assert "result" in data or "response" in data, f"no LLM answer: {data}"
+        print("✅ PASSED")
 
     print("-" * 40)
     print("✨ All tests passed! MCP bridge is working correctly.")
-    return True
 
 
 if __name__ == "__main__":
@@ -107,5 +85,8 @@ if __name__ == "__main__":
         sys.exit(1)
 
     # Run tests
-    success = test_mcp_bridge()
-    sys.exit(0 if success else 1)
+    try:
+        test_mcp_bridge()
+    except Exception as e:
+        print(f"❌ FAILED - {type(e).__name__}: {e}")
+        sys.exit(1)

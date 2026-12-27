@@ -14,7 +14,7 @@ import {
 import { translator } from '../../i18n/translator';
 import { DEFAULT_ALERT_SETTINGS } from '../../stores/notificationStore';
 import { stripIsolates, translate, type MessageKey } from '../../i18n/registry';
-import type { AlertEvent } from '../../stores/notificationStore';
+import type { ChatAlertEvent } from '../alertSettings.core';
 import type { Session } from '../../types';
 
 function chat(id: string, extra: Partial<Session> = {}): Session {
@@ -60,7 +60,7 @@ describe('alertText', () => {
     it('says all of it in the interface language, not English', () => {
         const ar = translator('ar');
         const said = (key: MessageKey) => stripIsolates(translate('ar', key));
-        const title = (event: AlertEvent, session?: Session) => stripIsolates(alertText(event, session, ar).title);
+        const title = (event: ChatAlertEvent, session?: Session) => stripIsolates(alertText(event, session, ar).title);
         expect(title('needs_approval', chat('a'))).toBe(said('alerts.needsApproval'));
         expect(title('question', chat('a'))).toBe(said('alerts.question'));
         expect(title('finished', chat('a', { last_run_status: 'done' }))).toBe(said('alerts.finished'));
@@ -94,8 +94,16 @@ describe('attentionCount', () => {
     });
 
     it('leaves out each event that is turned off', () => {
-        const modes = { needs_approval: 'off', question: 'badge', finished: 'off' } as const;
+        const modes = { needs_approval: 'off', question: 'badge', finished: 'off', automation: 'off' } as const;
         expect(attentionCount(sessions, phases, modes, null)).toBe(1);
+    });
+
+    it('counts what automations delivered by their own setting', () => {
+        const news = { chats: ['c'], notifications: 2 };
+        const on = DEFAULT_ALERT_SETTINGS.modes;
+        expect(attentionCount(sessions, phases, on, 'd', news)).toBe(5);
+        expect(attentionCount(sessions, phases, { ...on, automation: 'off' }, 'd', news)).toBe(2);
+        expect(attentionCount(sessions, phases, { ...on, finished: 'off' }, 'd', news)).toBe(5);
     });
 });
 
