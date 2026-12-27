@@ -33,6 +33,7 @@ import os
 import posixpath
 import re
 import shlex
+from bisect import bisect_left
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cached_property
@@ -1488,6 +1489,14 @@ def _derived(
     return False
 
 
+_TOTAL = re.compile(r"\b(?:(?:sub)?totals?|sums?)\b", re.I)
+_MEAN = re.compile(r"\b(?:averages?|avg|means?)\b", re.I)
+
+
+def _summary_label(text: str) -> bool:
+    return bool(_TOTAL.search(text) or _MEAN.search(text))
+
+
 @dataclass
 class _TableAxis:
     """Grounded prices and counts in one row or column of one table."""
@@ -1497,11 +1506,22 @@ class _TableAxis:
     prices: List[float] = dataclass_field(default_factory=list)
     small_prices: Set[float] = dataclass_field(default_factory=set)
     counts: List[float] = dataclass_field(default_factory=list)
+    parts: List[float] = dataclass_field(default_factory=list)
+    measured: bool = False
 
-    def add(self, value: _Value, small: bool) -> None:
+    @property
+    def count_axis(self) -> bool:
+        return bool(self.parts) and not self.measured
+
+    def add(self, value: _Value, small: bool, label: str) -> None:
         if value.unit is None:
-            if not value.decimals and len(self.counts) < 20:
+            if value.decimals:
+                return
+            if len(self.counts) < 20:
                 self.counts.append(value.number)
+            # A stated total can be a denominator, never another part.
+            if not _summary_label(label):
+                self.parts.append(value.number)
             return
         self.price_total += value.number
         self.price_count += 1
@@ -1510,7 +1530,22 @@ class _TableAxis:
         if small:
             self.small_prices.add(value.number)
 
+    # Lookups begin only after the axis is complete. Include even the cells
+    # beyond the pair limit, without rescanning the column for each rate.
+    @cached_property
+    def count_total(self) -> float:
+        return sum(self.parts)
+
+    @cached_property
+    def shares(self) -> List[float]:
+        if len(self.parts) < 2 or not self.count_total or min(self.parts) < 0:
+            return []
+        return sorted(100 * n / self.count_total for n in set(self.parts))
+
     def supports_rate(self, value: _Value, margin: bool) -> bool:
+        pos = bisect_left(self.shares, value.number)
+        if any(_rounds_to(n, value) for n in self.shares[max(0, pos - 1) : pos + 1]):
+            return True
         # A ratio compares like quantities. A margin compares the difference
         # between two prices to one of them, e.g. (revenue - cost) / revenue.
         for numbers in (self.counts, self.prices):
@@ -1529,9 +1564,13 @@ class _TableAxis:
                         return True
         return False
 
-    def supports(self, value: _Value, margin: bool) -> bool:
+    def supports(self, value: _Value, label: str) -> bool:
         if value.unit == "%":
-            return self.supports_rate(value, margin)
+            return self.supports_rate(value, bool(_MARGIN.search(label)))
+        if value.unit is None and self.count_axis and len(self.parts) >= 2:
+            if _MEAN.search(label):
+                return _rounds_to(self.count_total / len(self.parts), value)
+            return self.count_total == value.number
         if value.unit != "money" or self.price_count < 2:
             return False
         if _rounds_to(self.price_total, value) or _rounds_to(
@@ -1584,11 +1623,12 @@ def _table_summary(
 ) -> Iterable[_Value]:
     """Keep prose calculations within one table, separate from other tables' cells."""
     claims = []
-    margin = bool(_MARGIN.search(line))
     for claim in _prose_values(line):
-        if claim.unit not in ("money", "%"):
+        if claim.unit not in ("money", "%") and not (
+            claim.unit is None and claim.number is not None and _summary_label(line)
+        ):
             continue
-        if any(axis.supports(claim, margin) for axis in axes):
+        if any(axis.supports(claim, line) for axis in axes):
             yield claim
         elif claim.unit == "money":
             claims.append(claim)
@@ -1637,15 +1677,15 @@ def _surrounding_prose(lines: List[str], start: int, end: int) -> Iterable[str]:
             i += step
 
 
-def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
+def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_Value]]:
     """Keep small counts and whole prices on their own row or column."""
     if "|" not in answer:
-        return set()
-    results, unsupported = set(), set()
+        return set(), set()
+    results, unsupported, wrong_counts = set(), set(), set()
     lines = _FENCE.sub("\n", answer).splitlines()
     columns: Dict[int, _TableAxis] = {}
     rows: List[_TableAxis] = []
-    pending: List[Tuple[int, _Value, bool]] = []
+    pending: List[Tuple[int, _Value, str]] = []
     start = 0
     previous = -1
     for index, row in _table_rows(lines):
@@ -1682,38 +1722,68 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
                 _CALENDAR_COLUMN.match(label.strip(" \t*_"))
                 or _PER_SHARE.search(label)
                 or unscaled
-                or (
-                    value.unit is None
-                    and not value.decimals
-                    and value.number not in corpus.counts
-                )
             ):
                 continue
+            # Mixed-precision measurements keep the ordinary rounding and
+            # arithmetic checks, even if one of them is a whole number.
+            if value.unit is None and (
+                value.decimals or value.number not in corpus.counts
+            ):
+                columns.setdefault(col, _TableAxis()).measured = True
+                axis.measured = True
+                if not value.decimals:
+                    continue
             operands.append((value, small))
             if value.unit in (None, "money"):
-                columns.setdefault(col, _TableAxis()).add(value, small)
+                columns.setdefault(col, _TableAxis()).add(value, small, row_label)
                 # A headerless price belongs to its own column. Only compare
                 # neighboring columns in prose if the table identifies them.
                 if label.strip():
-                    axis.add(value, small)
+                    axis.add(value, small, label)
         if axis.price_count >= 2 or len(axis.counts) >= 2:
             rows.append(axis)
         for col, value, label in claims:
-            if _row_supports(value, operands[:20]):
-                results.add(value)
-            elif value.unit in ("money", "%"):
-                margin = bool(_MARGIN.search(label) or _MARGIN.search(row_label))
-                if axis.supports(value, margin):
+            # A named count summary needs its own full axis, not an arbitrary
+            # pair of cells. A quantity times a unit price is still a bill.
+            if value.unit is None and _summary_label(row_label):
+                pending.append((col, value, row_label))
+            elif (
+                value.unit is None
+                and axis.count_axis
+                and not axis.price_count
+                and _summary_label(label)
+            ):
+                if axis.supports(value, label):
                     results.add(value)
                 else:
-                    pending.append((col, value, margin))
+                    wrong_counts.add(value)
+            elif _row_supports(value, operands[:20]):
+                results.add(value)
+            elif value.unit in ("money", "%") or (
+                value.unit is None
+                and not unscaled
+                and not _unscaled_label(label, False)
+            ):
+                heading = f"{label} {row_label}"
+                if axis.supports(value, heading):
+                    results.add(value)
+                else:
+                    pending.append((col, value, heading))
             else:
                 unsupported.add(value)
         if index + 1 == len(lines) or not lines[index + 1].lstrip().startswith("|"):
             # A summary may precede its operands in the same column.
-            for col, value, margin in pending:
-                if col in columns and columns[col].supports(value, margin):
+            for col, value, heading in pending:
+                column = columns.get(col)
+                if column and column.supports(value, heading):
                     results.add(value)
+                elif (
+                    value.unit is None
+                    and column
+                    and column.count_axis
+                    and _summary_label(heading)
+                ):
+                    wrong_counts.add(value)
                 else:
                     unsupported.add(value)
             if columns:
@@ -1721,7 +1791,7 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
                 for line in _surrounding_prose(lines, start, index):
                     results.update(_table_summary(line, axes, corpus))
     # A valid row cannot justify the same total in another row.
-    return results - unsupported
+    return results - unsupported - wrong_counts, wrong_counts
 
 
 def _total_of(value: _Value, grounded: Sequence[_Value]) -> bool:
@@ -1872,7 +1942,7 @@ def content_findings(
     grounded = [v for v in values if corpus.holds(v)]
     stated, calculated = _arithmetic_evidence(answer, corpus)
     prices = {v.number for v in grounded + stated if v.unit == "money"}
-    row_results = _row_calculations(answer, corpus)
+    row_results, wrong_counts = _row_calculations(answer, corpus)
     by_value: Dict[float, Set[float]] = {}
     for v in grounded + stated:
         if v.number is not None and len(by_value) < 20:
@@ -1908,15 +1978,17 @@ def content_findings(
         and not written.holds(v)
         and not (
             v.number is not None
+            and any(_rounds_to(n, v) for n in calculated.get(v.unit, calculated[None]))
+        )
+        and not (
+            v.number is not None
+            and v not in wrong_counts
             and (
                 _derived(
                     v, money_operands if v.unit == "money" else operands, prices, rates
                 )
                 or _total_of(v, grounded)
                 or (not has_table and v.unit == "money" and _total_of(v, stated))
-                or any(
-                    _rounds_to(n, v) for n in calculated.get(v.unit, calculated[None])
-                )
             )
         )
     ]

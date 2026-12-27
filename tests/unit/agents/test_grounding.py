@@ -1943,6 +1943,104 @@ def test_counts_can_support_a_percentage_in_their_own_column():
     )
 
 
+@pytest.mark.parametrize(
+    "source, table, rate, wrong",
+    [
+        ("35 passed, 5 failed", "| Passed | 35 |\n| Failed | 5 |", "87.5", "87.4"),
+        ("35 passed, 0 failed", "| Passed | 35 |\n| Failed | 0 |", "100", "99"),
+        (
+            "12 bugs, 8 features, 5 other",
+            "| Bugs | 12 |\n| Features | 8 |\n| Other | 5 |",
+            "48",
+            "49",
+        ),
+    ],
+)
+def test_counts_support_a_share_of_their_column(source, table, rate, wrong):
+    records = [_run_python(source)]
+    table = "| Result | Count |\n|---|---|\n" + table
+    for claim in (f"\n\n**Share:** {rate}%.", f"\n| Share (%) | {rate} |"):
+        assert content_findings(table + claim, records) == []
+        assert content_findings(table + claim.replace(rate, wrong), records)
+    assert content_findings(table + f"\n\n| Other | {rate}% |", records)
+
+
+def test_count_summaries_use_the_whole_axis_and_no_other_cells():
+    records = [_run_python("120 passed, 35 failed in 2025")]
+    header = "| Result | Tests |\n|---|---|\n"
+    parts = "| Passed | 120 |\n| Failed | 35 |\n| Year | 2025 |\n"
+    total = "| Total | 155 |\n"
+    for result in (parts + total, total + parts):
+        assert content_findings(header + result, records) == []
+        assert content_findings(header + result.replace("155", "156"), records)
+    table = header + parts
+    assert content_findings(table + "| Mean | 77.5 |", records) == []
+    assert content_findings(table + "\nAverage: 77.5.", records) == []
+    assert content_findings(table + "| Mean | 77.6 |", records)
+    assert content_findings(table + "| Total | 2180 |", records)
+    assert content_findings(table + "| Total | $155 |", records)
+    assert content_findings(table + "\n" + header + total, records)
+    assert content_findings(
+        "| Result | A | B |\n|---|---|---|\n"
+        "| Passed | 120 | |\n| Failed | | 35 |\n| Total | 155 | |",
+        records,
+    )
+    for wrong in ("35%", "35 ms", "$35"):
+        assert content_findings(table.replace("35", wrong) + total, records)
+
+
+def test_count_shares_and_totals_work_across_a_row():
+    records = [_run_python("120 passed, 35 failed, 5 skipped")]
+    table = (
+        "| Passed | Failed | Skipped | Total | Pass rate |\n"
+        "|---|---|---|---|---|\n| 120 | 35 | 5 | 160 | 75% |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("75%", "74%"), records)
+    assert content_findings(table.replace("160", "161"), records)
+    assert content_findings(table.replace("160", "155"), records)
+
+
+def test_a_partial_sum_or_a_count_from_another_table_is_not_the_column_total():
+    records = [_run_python("120 passed, 150 failed, 35 skipped")]
+    header = "| Result | Count |\n|---|---|\n"
+    table = header + "| Passed | 120 |\n| Failed | 150 |\n| Skipped | 35 |\n"
+    assert content_findings(table + "| Total | 305 |", records) == []
+    assert content_findings(table + "| Total | 270 |", records)
+    assert content_findings(
+        header + "| Passed | 120 |\n\n" + header + "| Failed | 150 |\n| Total | 270 |",
+        records,
+    )
+
+
+def test_mixed_precision_measurements_are_not_whole_counts():
+    records = [_run_python("East 341.7, West 172")]
+    table = "| Region | Value |\n|---|---|\n| East | 341.7 |\n| West | 172 |\n"
+    assert content_findings(table + "| Total | 513.7 |", records) == []
+    assert content_findings(table + "| Mean | 256.85 |", records) == []
+    assert content_findings(table + "| Total | 513.8 |", records)
+    row = "| East | West | Total |\n|---|---|---|\n| 342 | 172 | 514 |"
+    assert content_findings(row, records) == []
+
+
+def test_count_shares_do_not_count_a_stated_total_twice_or_divide_by_zero():
+    table = "| Result | Tests |\n|---|---|\n| Passed | 35 |\n| Total | 40 |"
+    assert content_findings(
+        table + "\nPass rate: 46.7%.", [_run_python("35 passed, 40 total")]
+    )
+    empty = "| Passed | Failed |\n|---|---|\n| 0 | 0 |\n\nPass rate: 100%."
+    assert content_findings(empty, [_run_python("0 passed, 0 failed")])
+
+
+def test_count_share_and_total_include_cells_beyond_the_pair_limit():
+    records = [_run_python("5 bugs in each group, 120 features")]
+    table = "| Item | Count |\n|---|---|\n" + "| Bugs | 5 |\n" * 20
+    table += "| Features | 120 |\n| Total | 220 |\n\nFeatures: 54.55%."
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("54.55", "54.56"), records)
+    assert content_findings(table.replace("220", "225"), records)
+
+
 @pytest.mark.parametrize("other", ["Rank", "Date", "Cache (MB)", "Rate (%)", "EPS"])
 def test_a_count_cannot_form_a_rate_with_an_unrelated_measurement(other):
     answer = (
