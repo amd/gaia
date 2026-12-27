@@ -2376,8 +2376,11 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
-            LlmResult r = callLlm(sendLonger ? lengthened(messages) : messages, sysPrompt, plain ? *plain : cfg, allowTools,
-                                  thinkingOverride);
+            // Keep the ordinary request by reference. Only a crash retry needs a copy.
+            const auto send = [&](const std::vector<Message>& request) {
+                return callLlm(request, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
+            };
+            LlmResult r = sendLonger ? send(lengthened(messages)) : send(messages);
             // Asking again with the history as it is would leave the reply no more room than this one had.
             // Text someone watched arrive stands; so does a call that came through whole.
             const bool wholeCall = std::any_of(r.toolCalls.begin(), r.toolCalls.end(), [](const auto& call) {
@@ -2598,7 +2601,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             if ((reloads || !dropped.empty()) && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
             if (reloads) {
-                console_->printWarning(kEngineReloads);
+                console_->printKeyedWarning(kEngineReloads, "live.modelReloading", json::object());
             } else {
                 console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
                                                         : dropped + " Retry ") +
