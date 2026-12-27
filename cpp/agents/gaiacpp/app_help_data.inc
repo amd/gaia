@@ -2714,8 +2714,8 @@ constexpr SectionEntry kSections[] = {
          "that port and no other address, never a request that follows redirects, and never\n"
          "GAIA's own services. Allowing GAIA to read from the port doesn't let it send data\n"
          "there: that card says *(any request)*. A server other PCs could reach, one for a\n"
-         "folder outside the chat's, or one started in a folder with Python files, is a\n"
-         "separate, wider answer.\n"
+         "folder outside the chat's or with links that lead there, or one started in a\n"
+         "folder with Python files, is a separate, wider answer.\n"
          "\n"
          "Trusting a project folder asks once per folder: GAIA saves the answer, and\n"
          "`gaia trust list` and `gaia trust forget` show and undo it.",

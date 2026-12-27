@@ -1164,6 +1164,19 @@ TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
         EXPECT_EQ(scope("bash_execute", {{"command", serve + flag + "out"}}), wide) << flag;
         EXPECT_EQ(scope("bash_execute", {{"command", serve + flag + "site" + flag + "out"}}), wide) << flag;
     }
+    if (!noLink) {
+        // Links in the served folder are followed; the chat's folder itself now holds one that leads out.
+        const std::string site = serve + " -d site";
+        EXPECT_EQ(scope("bash_execute", {{"command", serve}}), wide);
+        fs::create_directories(work / "shared");
+        fs::create_directory_symlink(work / "shared", work / "site" / "in");
+        EXPECT_EQ(scope("bash_execute", {{"command", site}}), wide) << "through a chat folder that links out";
+        fs::remove(work / "out");
+        EXPECT_EQ(scope("bash_execute", {{"command", site}}), narrow) << "every link stays in the chat";
+        fs::create_directory_symlink(outside, work / "site" / "deep");
+        EXPECT_EQ(scope("bash_execute", {{"command", site}}), wide);
+        fs::remove(work / "site" / "deep");
+    }
     // A wait may run its command in another folder than the shell's.
     EXPECT_EQ(scope("wait_for_condition", {{"command", serve}}), narrow);
     EXPECT_EQ(scope("wait_for_condition", {{"command", serve}, {"working_directory", (work / "tools").generic_u8string()}}), wide);

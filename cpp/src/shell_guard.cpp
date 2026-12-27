@@ -2185,11 +2185,17 @@ private:
             // The shell may use shared scratch space without permission to serve it.
             return where.allowed && !where.system;
         };
+        // The server follows links, and one may lead to a chat folder that links out in turn.
+        const auto linksStay = [&](const std::string& path) {
+            const std::string real = ws_->locate(path, "").real;
+            const auto stays = [&](const std::string& dir) { return ws_->linksStayInside(dir); };
+            const auto roots = ws_->roots();
+            return stays(real) && (!Workspace::holdsLinks(real) || std::all_of(roots.begin(), roots.end(), stays));
+        };
         const bool known = ws_ && !st.folderUnknown && !steersPython(st) &&
                            std::all_of(st.folders.begin(), st.folders.end(), [&](const std::string& folder) {
-                               // A folder below may be a link that leads out.
-                               return inWorkspace(folder) && !holdsModules(folder) &&
-                                      (below.empty() || inWorkspace(joined(folder, below)));
+                               const std::string shown = below.empty() ? folder : joined(folder, below);
+                               return inWorkspace(folder) && !holdsModules(folder) && inWorkspace(shown) && linksStay(shown);
                            });
         if (known) out_.served.insert(port);
         else out_.servesOther = true;
