@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -21,6 +22,7 @@
 #include <thread>
 
 #include "document_coordinator.h"
+#include "document_grant.h"
 #include "document_preparation.h"
 #include "support/env.h"
 #include "support/pdf_with_blank_pages.h"
@@ -1040,6 +1042,318 @@ TEST(DocumentIndexTest, ASecondChatCanFinishDuringARefusalWithoutSharingItsAppro
     });
     const auto stale = queue.indexViaTool(first, denied, upload, file, 1, allowDocument, allowDocument, stopIfStuck());
     EXPECT_EQ(stale.value("error", ""), "Disabled");
+}
+
+namespace {
+using Upload = gaia::detail::LibraryUpload;
+namespace projection = gaia::detail::library_document;
+
+// The native reader knows just the two projections. No chat tables, content,
+// approved directories or application migrations exist in this fixture.
+struct LibraryProfile {
+    testsupport::ScopedHome user;
+    testsupport::EnvGuard profile{"GAIA_HOME"}, allowed{"GAIA_ALLOWED_PATHS"};
+    const fs::path home = fs::canonical(user.path()) / ".gaia";
+    const fs::path file = home.parent_path() / "report.TXT";
+    const fs::path copy = home / "document-preparations" / (std::string(32, 'c') + ".TXT");
+    const Upload::Reference ref{"document", 17, std::string(64, 'a')};
+    Database db{(home / "chat" / "gaia_chat.db").u8string()};
+
+    LibraryProfile() {
+        profile.set(home.u8string());
+        allowed.clear();
+        fs::create_directories(copy.parent_path());
+#ifndef _WIN32
+        fs::permissions(copy.parent_path(), fs::perms::owner_all);
+#endif
+        std::ofstream(file) << "morning";
+        fs::copy_file(file, copy);
+        projection::File original, staged;
+        original.open(file);
+        staged.open(copy);
+        db.execute(
+            "CREATE TABLE copies(document_id TEXT, revision INTEGER, lease TEXT, filepath TEXT, file_hash TEXT, "
+            "file_size INTEGER, file_mtime REAL, original_id TEXT, expires_at INTEGER, snapshot TEXT, snapshot_id TEXT);"
+            "CREATE TABLE chats(session_id TEXT);"
+            "INSERT INTO chats VALUES ('first'), ('second');"
+            "CREATE VIEW native_document_grants_v1 AS SELECT * FROM copies "
+            "WHERE expires_at > CAST(strftime('%s','now') AS INTEGER);"
+            "CREATE VIEW native_document_sessions_v1 AS SELECT session_id, document_id, filepath, revision "
+            "FROM chats CROSS JOIN native_document_grants_v1;");
+        db.run("INSERT INTO copies VALUES(?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now') + 300, ?, ?)",
+               ref.documentId, ref.revision, ref.lease, file.u8string(), FileStateTracker::hashFile(file.u8string()),
+               original.size, original.mtime, original.identity, copy.filename().u8string(), staged.identity);
+    }
+
+    bool reaches(Coordinator& queue, const Upload& upload, JobState state) const {
+        const auto stop = stopIfStuck();
+        while (!stop()) {
+            if (upload.status(queue).progress.state == state) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    }
+};
+}  // namespace
+
+TEST(DocumentIndexTest, AnEarlyLibraryAttachmentFindsTheExactUploadAndOutlivesItsCopy) {
+    LibraryProfile fixture;
+    const auto file = fixture.file.u8string();
+    const auto early = Upload::lookup("first", file);
+    ASSERT_TRUE(early && *early == fixture.ref);
+    EXPECT_FALSE(Upload::lookup("another", file));
+    EXPECT_FALSE(Upload::lookup("first", fixture.copy.u8string()));
+    EXPECT_FALSE(Upload::lookup("first", file + " "));
+    Coordinator queue({});
+    const auto upload = Upload::submit(queue, *early, allowDocument);
+    ASSERT_TRUE(fixture.reaches(queue, upload, JobState::Ready));
+    const auto status = upload.status(queue);
+    EXPECT_EQ(status.revision, fixture.ref.revision);
+    ASSERT_TRUE(status.sourceClosed);
+    fixture.db.execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    ASSERT_TRUE(fs::remove(fixture.copy));
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    ASSERT_TRUE(Upload::lookup("second", file));
+
+    DocumentIndex target({}, "", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    const auto index = [&](const auto& session) {
+        return upload.indexViaTool(queue, tools, target, session, file, allowDocument, stopIfStuck());
+    };
+    fixture.db.execute("DELETE FROM chats WHERE session_id = 'first'");
+    EXPECT_EQ(index("first").value("status", ""), "error");
+    EXPECT_TRUE(target.files().empty());
+    const auto result = index("second");
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(result.dump().find(fixture.ref.lease), std::string::npos);
+    EXPECT_EQ(result.dump().find(fixture.copy.filename().u8string()), std::string::npos);
+    EXPECT_EQ(target.exportText(file, target.exportRevision(file)), "morning");
+    fixture.db.execute("DELETE FROM copies");
+    EXPECT_EQ(upload.status(queue).progress.state, JobState::Cancelled);
+    EXPECT_FALSE(Upload::lookup("second", file));
+}
+
+TEST(DocumentIndexTest, ANewLeaseOrExpiredLibraryRowCannotStandInForTheOriginal) {
+    LibraryProfile fixture;
+    Coordinator queue({});
+    Coordinator::Turn turn(queue);
+    auto ref = fixture.ref;
+    ++ref.revision;
+    EXPECT_THROW(Upload::submit(queue, ref, allowDocument), std::runtime_error);
+    ref = fixture.ref;
+    ref.lease[0] = 'b';
+    EXPECT_THROW(Upload::submit(queue, ref, allowDocument), std::runtime_error);
+    ref = fixture.ref;
+    ref.documentId = "elsewhere";
+    EXPECT_THROW(Upload::submit(queue, ref, allowDocument), std::runtime_error);
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, {}), std::runtime_error);
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, [](const auto&) { return "Disabled"; }), std::runtime_error);
+    const auto first = Upload::submit(queue, fixture.ref, allowDocument);
+    EXPECT_EQ(first.status(queue).progress.state, JobState::Queued);
+    fixture.db.execute("UPDATE copies SET revision = revision + 1");
+    EXPECT_EQ(first.status(queue).progress.state, JobState::Cancelled);
+    const auto next = Upload::lookup("first", fixture.file.u8string());
+    ASSERT_TRUE(next);
+    const auto second = Upload::submit(queue, *next, allowDocument);
+    fixture.db.execute("UPDATE copies SET expires_at = 0");
+    EXPECT_EQ(second.status(queue).progress.state, JobState::Cancelled);
+    EXPECT_FALSE(Upload::lookup("first", fixture.file.u8string()));
+    EXPECT_THROW(Upload::submit(queue, *next, allowDocument), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, DetachingAtTheLastReceivingCheckRevokesOnlyThatWaiter) {
+    LibraryProfile fixture;
+    Coordinator queue({});
+    const auto upload = Upload::submit(queue, fixture.ref, allowDocument);
+    ASSERT_TRUE(fixture.reaches(queue, upload, JobState::Ready));
+    DocumentIndex target({}, "", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    const auto file = fixture.file.u8string();
+    int calls = 0;
+    const auto detach = [&](const std::string&) {
+        // Before waiting, after waiting, then after hashing the logical file.
+        if (++calls == 3) fixture.db.execute("DELETE FROM chats WHERE session_id = 'first'");
+        return std::string();
+    };
+    const auto denied = upload.indexViaTool(queue, tools, target, "first", file, detach, stopIfStuck());
+    EXPECT_EQ(calls, 3);
+    EXPECT_EQ(denied.value("status", ""), "error");
+    EXPECT_TRUE(target.files().empty());
+    EXPECT_EQ(upload.status(queue).progress.state, JobState::Ready);
+    const auto accepted = upload.indexViaTool(queue, tools, target, "second", file, allowDocument, stopIfStuck());
+    EXPECT_EQ(accepted.value("status", ""), "success") << accepted.dump();
+}
+
+TEST(DocumentIndexTest, StoppingDuringTheFinalUploadCheckLeavesTheOtherChatReady) {
+    LibraryProfile fixture;
+    std::atomic<bool> finalCheck{false}, stopped{false};
+    Coordinator queue({});
+    const auto upload = Upload::submit(queue, fixture.ref, [&](const std::string&) {
+        if (finalCheck.exchange(false)) stopped = true;
+        return std::string();
+    });
+    ASSERT_TRUE(fixture.reaches(queue, upload, JobState::Ready));
+    DocumentIndex target({}, "", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    const auto file = fixture.file.u8string();
+    int calls = 0;
+    const auto receiving = [&](const std::string&) {
+        if (++calls == 3) finalCheck = true;  // After hashing, before rechecking both grants.
+        return std::string();
+    };
+    const auto denied = upload.indexViaTool(queue, tools, target, "first", file, receiving,
+                                            [&] { return stopped.load(); });
+    ASSERT_TRUE(stopped.load());
+    EXPECT_EQ(denied.value("status", ""), "error");
+    EXPECT_TRUE(target.files().empty());
+    EXPECT_EQ(upload.status(queue).progress.state, JobState::Ready);
+    const auto accepted = upload.indexViaTool(queue, tools, target, "second", file, allowDocument, stopIfStuck());
+    EXPECT_EQ(accepted.value("status", ""), "success") << accepted.dump();
+}
+
+TEST(DocumentIndexTest, AmbiguousOrInvalidProjectionsNeverSelectAnArbitraryFile) {
+    LibraryProfile fixture;
+    Coordinator queue({});
+    const auto file = fixture.file.u8string();
+    fixture.allowed.set(fixture.home.parent_path().u8string());
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    fixture.allowed.clear();
+    fixture.db.execute("INSERT INTO chats VALUES ('first')");
+    EXPECT_THROW(Upload::lookup("first", file), std::runtime_error);
+    EXPECT_TRUE(Upload::lookup("second", file));
+    fixture.db.execute("UPDATE copies SET snapshot = '../other.txt'");
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    fixture.db.run("UPDATE copies SET snapshot = ?", fixture.copy.filename().u8string());
+    fixture.db.execute("INSERT INTO copies SELECT * FROM copies");
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    fixture.db.execute("DROP VIEW native_document_grants_v1");
+    try {
+        (void)Upload::submit(queue, fixture.ref, allowDocument);
+        FAIL() << "A missing projection was accepted";
+    } catch (const std::runtime_error& error) {
+        EXPECT_EQ(error.what(), std::string(projection::unavailable));
+    }
+    fixture.db.execute("DROP VIEW native_document_sessions_v1");
+    EXPECT_FALSE(Upload::lookup("first", file));  // Before the first upload.
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    // A read-only consumer must never create the library or run a migration.
+    const auto unused = fixture.home / "elsewhere";
+    fixture.profile.set(unused.u8string());
+    EXPECT_THROW(Upload::lookup("first", file), std::runtime_error);
+    EXPECT_FALSE(fs::exists(unused));
+}
+
+TEST(DocumentIndexTest, LibraryChecksFileIdentityEvenWhenBytesAndTimesMatch) {
+#ifdef _WIN32
+    FILE_ID_128 wide{};
+    wide.Identifier[15] = 1;
+    EXPECT_EQ(projection::File::index(wide), "1329227995784915872903807060280344576");
+#endif
+    LibraryProfile fixture;
+    Coordinator queue({});
+    const auto original = Upload::submit(queue, fixture.ref, allowDocument);
+    ASSERT_TRUE(fixture.reaches(queue, original, JobState::Ready));
+    const auto timestamp = fs::last_write_time(fixture.file);
+    const auto previous = fixture.file.parent_path() / "previous.txt";
+    fs::rename(fixture.file, previous);
+    fs::copy_file(previous, fixture.file);
+    fs::last_write_time(fixture.file, timestamp);
+    EXPECT_EQ(original.status(queue).progress.state, JobState::Cancelled);
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    fs::remove(fixture.file);
+    fs::rename(previous, fixture.file);
+    fs::rename(fixture.copy, previous);
+    fs::copy_file(previous, fixture.copy);
+    const auto changed = Upload::submit(queue, fixture.ref, allowDocument);
+    EXPECT_TRUE(fixture.reaches(queue, changed, JobState::Failed));
+    EXPECT_TRUE(changed.status(queue).sourceClosed);
+}
+
+TEST(DocumentIndexTest, APrivateCopyStaysPinnedAcrossExtractionAndIsRecheckedOnClosure) {
+    LibraryProfile fixture;
+    const auto row = projection::read(&fixture.ref);
+    ASSERT_TRUE(row);
+    const auto snapshot = projection::snapshot(std::make_shared<const projection::Row>(*row));
+    bool pinned = false;
+    const auto checkpoint = [&](const char* stage, size_t, size_t) {
+        if (std::string(stage) != "reading") return;
+#ifdef _WIN32
+        const auto handle = CreateFileW(fixture.copy.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        pinned = handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+#else
+        const auto fd = ::open(fixture.copy.c_str(), O_RDONLY | O_CLOEXEC);
+        pinned = fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+        if (fd >= 0) ::close(fd);
+#endif
+        fixture.db.execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    };
+    std::vector<int> missing;
+    EXPECT_THROW(snapshot.read(row->file, &missing, checkpoint), std::runtime_error);
+    EXPECT_TRUE(pinned);
+    EXPECT_TRUE(fs::remove(fixture.copy));
+}
+
+TEST(DocumentIndexTest, OneStoppedLibraryWaiterLeavesTheUploadForTheOtherChat) {
+    LibraryProfile fixture;
+    FirstBatch batch;
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto upload = Upload::submit(queue, fixture.ref, allowDocument);
+    ASSERT_TRUE(batch.started());
+    Coordinator::Turn turn(queue);
+    DocumentIndex first(letterEmbed, "letters", {}, true), second(letterEmbed, "letters", {}, true);
+    ToolRegistry firstTools, secondTools;
+    first.registerTools(firstTools, allowDocument);
+    second.registerTools(secondTools, allowDocument);
+    const auto file = fixture.file.u8string();
+    int polls = 0;
+    const auto stopped = upload.indexViaTool(queue, firstTools, first, "first", file, allowDocument,
+                                             [&] { return ++polls >= 3; });
+    EXPECT_EQ(stopped.value("status", ""), "error");
+    EXPECT_TRUE(first.files().empty());
+    EXPECT_EQ(upload.status(queue).progress.state, JobState::Running);
+    batch.release.set_value();
+    const auto result = upload.indexViaTool(queue, secondTools, second, "second", file, allowDocument, stopIfStuck());
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(second.exportText(file, second.exportRevision(file)), "morning");
+    EXPECT_EQ(batch.calls.load(), 1);
+}
+
+TEST(DocumentIndexTest, ACancelledUploadDoesNotPromiseClosureWhileItsWorkerIsStillRunning) {
+    LibraryProfile fixture;
+    FirstBatch batch;
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto upload = Upload::submit(queue, fixture.ref, allowDocument);
+    ASSERT_TRUE(batch.started());
+    upload.cancel(queue);
+    const auto status = upload.status(queue);
+    EXPECT_EQ(status.progress.state, JobState::Cancelled);
+    EXPECT_FALSE(status.sourceClosed);
+    batch.release.set_value();
+    const auto stop = stopIfStuck();
+    while (!upload.status(queue).sourceClosed && !stop()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(upload.status(queue).sourceClosed);
+    EXPECT_TRUE(fs::remove(fixture.copy));
+}
+
+TEST(DocumentIndexTest, AFailedOwnerCheckWithdrawsQueuedWorkAndKeepsItsDetailsPrivate) {
+    LibraryProfile fixture;
+    std::atomic<bool> enabled{true};
+    Coordinator queue({});
+    Coordinator::Turn turn(queue);
+    const auto upload = Upload::submit(queue, fixture.ref, [&](const std::string&) {
+        if (!enabled) throw std::runtime_error(fixture.copy.u8string());
+        return std::string();
+    });
+    enabled = false;
+    const auto status = upload.status(queue);
+    EXPECT_EQ(status.progress.state, JobState::Cancelled);
+    EXPECT_TRUE(status.progress.stage.empty());
+    EXPECT_TRUE(status.sourceClosed);
 }
 
 TEST(DocumentIndexTest, APreparedCopyCanBeDeletedBeforeTheChatAndStillCitesTheOriginal) {

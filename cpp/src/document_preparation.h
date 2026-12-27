@@ -34,6 +34,9 @@ public:
         std::string path;
         std::string sha256;
         Check check;
+        // Acquire on the worker, including after a yield. Keep the reader's
+        // OS handle alive across both checks and extraction, never in the cache.
+        std::function<std::shared_ptr<const void>()> pin = {};
 
         bool matches(const std::string& file) const {
             namespace fs = std::filesystem;
@@ -62,6 +65,8 @@ public:
         }
 
         auto read(const std::string& file, std::vector<int>* missing, const Checkpoint& checkpoint) const {
+            const auto held = pin ? pin() : nullptr;
+            if (pin && !held) throw std::runtime_error("Cannot open the temporary document copy. Request it again.");
             verify(file);
             if (checkpoint) checkpoint("reading", 0, 0);
             std::vector<std::pair<int, std::string>> pages;

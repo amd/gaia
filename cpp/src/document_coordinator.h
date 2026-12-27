@@ -167,6 +167,17 @@ public:
         return snapshot;
     }
 
+    // Cancellation alone does not establish that a running reader has closed
+    // its source. A worker holds the job across the whole read, including an
+    // interrupted read. A yielded job can still reopen the copy on its retry.
+    bool sourceClosed(const Ticket& ticket) {
+        own(ticket);
+        const auto job = ticket.job_.lock();
+        if (!job) return true;
+        std::lock_guard<std::mutex> lock(mu_);
+        return !job->snapshot || job->complete();
+    }
+
     // Serialize detach or a changed grant with publication into that consumer's index.
     // Neither a shared job nor another agent's ability to use it is an authorization.
     void cancel(const Ticket& ticket) {
@@ -225,9 +236,12 @@ public:
             verify();
             if (FileStateTracker::hashFile(file) != job->snapshot->sha256)
                 throw std::runtime_error("The document changed during preparation. Request the new version.");
-            verify();
             Preparation::checkedPath(file, current);
+            // A chat can detach this document while the receiving check runs.
+            // Re-read both grants after the last callback, outside the lock.
+            verify();
         }
+        // Stop can arrive during the last owner or attachment check.
         if (stop && stop()) cancel(ticket);
         std::lock_guard<std::mutex> lock(grant.publication());
         return Preparation::install(target, file, prepared, [&](const std::string& name) {
