@@ -420,3 +420,18 @@ def test_the_warning_cannot_be_forged_by_key_names(
     assert "All checks passed" not in text
     assert "EVIL" not in text and "GREEN" not in text
     assert "\n[gaia]" not in text
+
+
+def test_a_dotenv_that_is_not_utf8_does_not_stop_gaia(tmp_path, monkeypatch, caplog):
+    """Windows PowerShell's ``>`` writes UTF-16."""
+    (tmp_path / ".env").write_text(f"GITHUB_TOKEN={MARK}\n", encoding="utf-16")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(gaia_env, "_reported_dotenv_files", set())
+    monkeypatch.setattr(gaia_env, "_install_tree_dotenv", lambda: None)
+    monkeypatch.setattr(gaia_env, "dotenv_disabled", lambda: False)
+    monkeypatch.setattr(logging.getLogger("gaia"), "propagate", True)
+    with caplog.at_level(logging.WARNING):
+        gaia_env.load_env()
+        gaia_env.load_env()
+    said = [r.getMessage() for r in caplog.records if "UTF-8" in r.getMessage()]
+    assert len(said) == 1 and MARK not in said[0]

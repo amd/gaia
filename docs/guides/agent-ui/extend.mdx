@@ -31,7 +31,9 @@ See [Starter Skills](/guides/starter-skills) and [Add skills from a link](/guide
 
 ## Connectors
 
-A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.
+A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.
+
+For mail and calendar, the chat card offers **Connect Google** and **Connect Microsoft Personal**. You can manage **Microsoft Work or School** in **Settings → Connectors**, but chat can’t use that account’s mail or calendar. A work or school account alone won’t show **Triage my inbox** in a new chat.
 
 What you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.
 
@@ -40,6 +42,8 @@ Mail and calendar tools need a model that offers them. The smaller models GAIA p
 For [Google](/connectors/google), the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See [Connectors](/connectors/index) for each service's setup.
 
 ### MCP servers
+
+Use **Check** on a connector to see whether its server starts. If the saved settings differ from the catalog, GAIA skips the check. Open **Details** to see which setting differs. Back up any custom settings, then follow the steps on the tile to [restore the catalog settings](/connectors#check-your-setup).
 
 The agent supports the **Model Context Protocol** in both directions: connect external tools to expand what it can do, or expose the Agent UI so other AI tools can drive it.
 
@@ -64,6 +68,14 @@ Misconfigured MCP servers can cause slow responses. If you experience timeouts, 
 ## Memory
 
 GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the [Agent Memory guide](/guides/memory).
+
+<Accordion title="Forget a memory saved in different words">
+
+Under **About you**, click **Forget**. GAIA removes the entry and its copies. If it finds a possible rewording, it shows the full text. Choose **Forget this too** beside each one you want removed. Anything you leave stays available to future chats.
+
+**Undo** restores the original entry, its copies and the rewordings you chose. Sensitive memories have no Undo or suggestions.
+
+</Accordion>
 
 <Accordion title="The embedding model and its device">
 
@@ -117,7 +129,7 @@ Each schedule runs in its own chat session, so the full history of runs (prompt 
 <Accordion title="How scheduled runs behave: approvals, errors, queue and timeout">
 
 - Scheduled runs use the GAIA agent and the model you picked; with a local model nothing leaves your machine.
-- Nobody is there to approve a tool call during a scheduled run, so a run that reaches a step needing approval (a shell command, a file write) stops there and fails, naming the step. Do that work in a chat, where you can approve it.
+- Nobody is there to approve a tool call during a scheduled run, so a run that reaches a step needing approval (a shell command, a file write) stops there and fails, naming the step and any file it did not save. Do that work in a chat, where you can approve it. One kind of file is saved without anyone there: a new one a built-in skill makes in the chat's folder, such as a slide deck. Replacing a file GAIA didn't make in that chat still stops the run.
 - A run that fails shows its error on the schedule card and raises a notification in the notification center's **Errors** tab. A run that finishes cleanly raises an unread notification with the start of its answer; runs that finished before the app opened don't.
 - Runs are **suspended while mobile access (tunnel) is active**, matching the autonomous agent loop's security posture. Set `GAIA_AUTONOMOUS_ALLOW_TUNNEL=1` to override.
 - One run executes at a time; overlapping schedules queue.
@@ -160,6 +172,7 @@ Mobile access opens this PC's GAIA on your phone. It needs ngrok, a free helper 
 
 - Your phone reaches this PC through ngrok, a third-party service. Anyone with the link can use GAIA until you turn mobile access off.
 - On the phone, **Add to Home Screen** (Safari's Share menu, or Chrome's menu) installs GAIA as an app that opens full screen.
+- To [switch models](/guides/agent-ui/control#choose-where-gaia-runs), tap the chip under the message box. **Customize…** is at the bottom of the menu.
 - Access doesn't carry over: each time you turn mobile access on, scan the new QR code.
 - API keys, logs and the full-access default can't be read or changed from the phone.
 - Scheduled tasks are suspended while mobile access is on.

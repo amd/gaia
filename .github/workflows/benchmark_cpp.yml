@@ -36,6 +36,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Pull requests build a merge commit. Keep both of its parents.
+          fetch-depth: ${{ inputs.sizes_only && 2 || 1 }}
 
       - name: Install OpenSSL (Linux)
         if: runner.os == 'Linux'
@@ -62,7 +65,7 @@ jobs:
           grep -q "GAIA SSL: enabled" cpp-benchmark-configure.log || { echo "::error::OpenSSL not found; benchmark binaries would build without HTTPS"; exit 1; }
 
       - name: Build (static + benchmarks)
-        run: cmake --build cpp/build-bench --config Release --parallel
+        run: cmake --build cpp/build-bench --config Release --parallel 4
 
       # Build shared library separately for DLL/SO size measurement
       - name: Configure CMake (shared library)
@@ -78,7 +81,7 @@ jobs:
           grep -q "GAIA SSL: enabled" cpp-benchmark-shared-configure.log || { echo "::error::OpenSSL not found; benchmark shared library would build without HTTPS"; exit 1; }
 
       - name: Build (shared library)
-        run: cmake --build cpp/build-bench-shared --config Release --parallel
+        run: cmake --build cpp/build-bench-shared --config Release --parallel 4
 
       # Measure sizes and run all benchmarks on Linux
       - name: Run benchmarks (Linux)
@@ -113,8 +116,8 @@ jobs:
             --shared-lib-size $shared `
             --exe-size $exe
 
-      # The baseline is the artifact of main's newest earlier push run, not a cache: the
-      # repository's caches pass GitHub's 10 GB limit, which evicted it within hours.
+      # On main, compare with the newest previous push that retained a measurement.
+      # For a PR only its exact base can separate the PR's growth from earlier merges.
       # Only this repository's own pushes count, so no pull request can supply one.
       - name: Fetch main's benchmark baseline
         id: baseline
@@ -122,9 +125,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: cpp-benchmark-${{ matrix.os }}
+          SIZES_ONLY: ${{ inputs.sizes_only }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build_cpp.yml/runs?branch=main&event=push&per_page=50" \
+          base_filter=""
+          if [ "$SIZES_ONLY" = "true" ]; then
+            # The event's base can predate the merge tree this job actually built.
+            test "$(git rev-parse --verify HEAD^2)" = "$PR_HEAD" \
+              || { echo "::error::Not measured: expected a merge of the PR head"; exit 1; }
+            base_sha="$(git rev-parse --verify HEAD^1)"
+            echo "Comparing binary sizes with merge parent $base_sha"
+            echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+            base_filter="&head_sha=$base_sha"
+          fi
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build_cpp.yml/runs?branch=main&event=push&per_page=50$base_filter" \
             --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\" and .id != $GITHUB_RUN_ID) | .id")" \
             || { echo "::error::Not measured: could not list main's C++ runs (error above). The token needs actions: read."; exit 1; }
           for run in ${runs//$'\r'/}; do
@@ -137,7 +152,7 @@ jobs:
             echo "Baseline: $ARTIFACT from main's run $run"
             exit 0
           done
-          echo "No earlier push run on main keeps a $ARTIFACT artifact."
+          echo "No matching push to main retains a $ARTIFACT artifact."
           echo "missing=true" >> "$GITHUB_OUTPUT"
 
       # Only a successful search with no retained measurement may use the
@@ -146,7 +161,7 @@ jobs:
         if: inputs.sizes_only && steps.baseline.outputs.missing == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ steps.baseline.outputs.base_sha }}
           path: .benchmark-base
           persist-credentials: false
 
@@ -154,7 +169,7 @@ jobs:
         if: inputs.sizes_only && steps.baseline.outputs.missing == 'true'
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
         run: |
           test -n "$BASE_SHA"
           test "$(git -C .benchmark-base rev-parse HEAD)" = "$BASE_SHA"
@@ -196,7 +211,7 @@ jobs:
               --baseline "$BASELINE" \
               --current  "$CURRENT"
           elif [ "$SIZES_ONLY" = "true" ]; then
-            echo "::error::Not measured: no benchmark baseline from main to compare binary sizes against (no recent push run on main keeps a cpp-benchmark-${{ matrix.os }} artifact). The next push to main that touches cpp/ and passes C++ Benchmarks uploads one; re-run this job after that."
+            echo "::error::Not measured: no binary sizes for the PR base. Check the artifact lookup and the cold base build above."
             exit 1
           else
             echo "::warning::No benchmark baseline found — this run establishes the baseline"

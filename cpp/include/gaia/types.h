@@ -572,8 +572,7 @@ struct AgentConfig {
     /// time left; and shortly before the end the turn stops for a closing answer. Also set by
     /// GAIA_TIME_LIMIT.
     int timeLimitSec = 0;
-    /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
-    /// be checked against every requirement the task states before it stands.
+    /// Unattended only. Check changes to task files once before giving the final answer.
     bool finalCheck = true;
     /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
     /// returned one (never otherwise). Dropped by default after the turn, and oldest first when the
@@ -672,13 +671,15 @@ struct AgentConfig {
     int maxToolResultChars = 16000;
 
     /// Tell the model how many steps remain as the budget runs low, and ask
-    /// for a tool-free closing answer when it runs out.
+    /// for a tool-free closing answer when it runs out. Also enable the coding
+    /// plan and first-edit reminder on long coding assignments.
     bool stepBudgetNotices = true;
 
-    /// Run budget for one processQuery() turn; 0 = no limit. Tokens are input plus output,
-    /// summed over the turn's model calls (helpers' calls included), checked before each
-    /// model call; the reply that crosses the budget still has its tool calls run. Seconds
-    /// count from the turn's start and also end a model call or command in flight. A trip
+    /// Run budget for one processQuery() turn. Zero means unlimited. Tokens are input plus output,
+    /// summed over the turn's model calls (helpers included) and checked before each model call.
+    /// Ordinary replies that reach the limit still run their tool calls. A closing file batch
+    /// requires budget remaining after its proposal. Seconds count from the turn's start and
+    /// also end a model call or command in flight. A trip
     /// ends the turn with status "incomplete" and stop_reason "token_limit_reached" or
     /// "time_limit_reached"; each turn starts with the whole budget again.
     long long maxTurnTokens = 0;

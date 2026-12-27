@@ -37,6 +37,7 @@ import json
 import logging
 from typing import Callable, Dict, List, Optional, Tuple
 
+from gaia.agents.base.surfaces import agent_surface, in_app
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.agents.tools._email.outgoing import OutgoingMessage
 from gaia.agents.tools._email.phishing import (
@@ -62,8 +63,6 @@ from gaia.agents.tools._email.waiting import (
 )
 from gaia.agents.tools.connect_card import (
     CONNECTORS_SETTINGS,
-    agent_surface,
-    in_app,
     token_fault,
     with_connect_card,
     with_connect_remedy,
@@ -232,7 +231,7 @@ def _thread_key(message: Dict) -> str:
 
 def _not_connected(provider: str, app: bool = False) -> str:
     if app:
-        return f"not connected. It is connected under {CONNECTORS_SETTINGS}"
+        return f"not connected. Open {CONNECTORS_SETTINGS} to connect it"
     return f"not connected. Run `gaia connectors connect {provider}`"
 
 
@@ -523,6 +522,19 @@ class EmailToolsMixin:
 
     def _email(self):
         """The mailbox backend for this agent, built on first use."""
+        from gaia.agents.tools._email import fixture
+
+        eval_mailbox = fixture.fixture_path()
+        if (
+            eval_mailbox
+            and self._email_backend is not None
+            and not fixture.is_attached()
+        ):
+            # The eval admin endpoint can detach the fixture after this agent or
+            # mail helper already opened it. Drop the cached backend so reads go
+            # through the normal detached error path.
+            self._email_backend = None
+            self._email_backend_is_owned = False
         if self._email_backend is None:
             self._email_backend = self._build_email_backend()
             self._email_backend_is_owned = True

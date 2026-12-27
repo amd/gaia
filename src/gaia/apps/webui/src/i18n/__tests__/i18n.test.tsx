@@ -109,9 +109,9 @@ describe('translate', () => {
 
     it('resolves a message param in each language, without nested brackets', () => {
         expect(ar('tool.failed', { label: ref('tool.query_documents.active') }))
-            .toBe('تعذّر: الاستعلام في المستندات (Querying documents failed)');
+            .toBe('تعذّر: الاستعلام في المستندات (Searching your documents failed)');
         expect(translate('en', 'tool.failed', { label: ref('tool.query_documents.active') }))
-            .toBe('Querying documents failed');
+            .toBe('Searching your documents failed');
     });
 
     it('fails loudly when a param is missing', () => {

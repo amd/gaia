@@ -61,7 +61,6 @@ def _answer_steps(
     if classify:
         expected_classifier = {
             "model": model,
-            "reasoning_effort": None,
             "chat_template_kwargs": {"enable_thinking": False},
         }
         assert _wire(replies[0]["options"]) == _wire(expected_classifier)
@@ -181,7 +180,6 @@ def hybrid_replies():
         "opening": CLASSIFIER_SYSTEM_PROMPT[:80],
         "options": {
             "model": SAVED_MODEL,
-            "reasoning_effort": None,
             "chat_template_kwargs": {"enable_thinking": False},
         },
     }

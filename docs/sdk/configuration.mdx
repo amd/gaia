@@ -151,13 +151,15 @@ the machine out of memory.
 
 ## Reasoning effort
 
-Set `GAIA_REASONING_EFFORT` to `low`, `medium` or `high` to choose where a model that
-grades its reasoning (gpt-oss) starts each request. Unset, it starts at `medium`. The
-agent can still change it for the rest of a request with `set_reasoning_effort`, and a
-request that passes `chat_template_kwargs.reasoning_effort` itself wins over both: chat
-titles, memory upkeep, document summaries and `gaia llm` pass `low`. Any other value
-fails the request with an error naming the variable. Models with an on/off thinking
-switch ignore it.
+For the GAIA apps and the `gaiapy` client, see
+[the native engine's reasoning settings](/cpp/gaia-agent#choosing-the-model-endpoint).
+
+For a custom Python agent using the SDK's Lemonade client with gpt-oss, set
+`GAIA_REASONING_EFFORT` to `low`, `medium` or `high`. The default is `medium`.
+An invalid value fails the request with an error naming the variable.
+Agents that register `ReasoningEffortToolsMixin` can use `set_reasoning_effort`
+to change the level for the rest of a turn. An explicit
+`chat_template_kwargs.reasoning_effort` on a request takes precedence.
 
 ## Per-request time budget
 

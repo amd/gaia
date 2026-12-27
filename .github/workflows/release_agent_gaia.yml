@@ -133,10 +133,9 @@
 #   to the exact filename — RENAMING THIS FILE BREAKS THE npm PUBLISH.
 #
 # Not carried over from the retired email-agent release workflow (deliberate):
-#   * the `verify-darwin-x64-compat` leg. darwin-x64 is built on macos-26-intel,
-#     the newest Intel image, which can raise the frozen binary's minimum macOS.
-#     The email agent had a macos-15-intel smoke leg to catch that. Add the same here if
-#     Intel-Mac backward-compat becomes a real support burden; today darwin-x64
+#   * the `verify-darwin-x64-compat` leg. darwin-x64 is built on macos-15-intel,
+#     GitHub's oldest Intel image, so no older one is left to smoke-test it on.
+#     Revisit if Intel-Mac backward-compat becomes a real support burden; today darwin-x64
 #     is best-effort and its absence/breakage fails loudly at install.
 #   * the whole-package zip (removed from the email release — exceeded the edge
 #     upload limit).

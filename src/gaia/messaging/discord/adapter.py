@@ -1877,14 +1877,26 @@ def _only_words(text: str) -> str:
 
 
 def _grant_keys(action: str, event: Dict[str, Any]) -> Tuple[str, ...]:
-    """The agent's grant keys for this call, or none when they can't be known."""
-    from gaia.agents.base.tool_grants import grant_scope
+    """The grant keys this bridge may remember for this call, or none.
+
+    A connector's grant is for the conversation only, so the agent keeps it and
+    the bridge never saves or replays it.
+    """
+    from gaia.agents.base.tool_grants import (
+        MCP_SCOPE_PREFIX,
+        grant_scope,
+        is_mcp_tool_name,
+    )
 
     args = event.get("args")
     if event.get("args_truncated") or not isinstance(args, dict):
         return ()
+    if is_mcp_tool_name(action):
+        return ()
     scope = grant_scope(action, args)
-    return tuple(scope.keys) if scope is not None else ()
+    if scope is None or any(k.startswith(MCP_SCOPE_PREFIX) for k in scope.keys):
+        return ()
+    return tuple(scope.keys)
 
 
 def _record(label: str) -> str:
@@ -1943,9 +1955,14 @@ def agent_env() -> Dict[str, str]:
     added: putting the interpreter's folder on PATH would hand the agent GAIA's
     own ``python`` and ``pip``. The token stays out of every shell it runs.
     """
+    from gaia.env import expose_shipped_gaia
+    from gaia.frozen import is_frozen
     from gaia.messaging.discord.credentials import BOT_TOKEN_ENV_VAR
 
     env = {k: v for k, v in os.environ.items() if k != BOT_TOKEN_ENV_VAR}
+    if is_frozen():
+        # The frozen gaia can't run without the folder it is in, which has no python.
+        return expose_shipped_gaia(env)
     env["PATH"] = str(_gaia_shim_dir()) + os.pathsep + env.get("PATH", "")
     return env
 

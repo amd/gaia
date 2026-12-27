@@ -239,8 +239,9 @@ listed in `capabilities.one_shot_fields` and omit `session_id`.
 Send `documents` with the current absolute attachment paths, `allowed_paths`
 with the chat's read scope and `working_directory` with an existing absolute
 directory. Keep `internet_off` and `memory` synchronized with the user's
-preferences. Apply mid-turn changes through the
-[session endpoints](./SPEC.md#51-endpoints).
+preferences. Treat `internet_off` as a tool filter. Scripts can still use the
+network and the selected model still receives messages. Apply mid-turn
+changes through the [session endpoints](./SPEC.md#51-endpoints).
 
 When `capabilities.workspace_folders` is true, send `workspace_folders`
 with a session to grant eligible edits in the listed project directories.
@@ -291,7 +292,8 @@ interface.
 - **Low concurrency.** One local Lemonade model slot, so parallel queries
   serialize. Cap inflight runs.
 - **The package does not restart a crashed sidecar.** It reaps one; supervision
-  is the daemon's job (or yours).
+  is the daemon's job (or yours). `gaia serve` exits `1` when its sidecar stops
+  on its own, so a restart-on-failure policy works.
 - **`DEBUG=gaia`** puts download, spawn, and sidecar output on **stderr**. stdout
   belongs to the TUI once exec'd, and to machine-readable JSON for `fetch` /
   `version` — never write diagnostics there.
@@ -301,6 +303,11 @@ Every failure throws a typed error extending `GaiaError`, so
 `HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `HttpError`,
 `ConfigError` (GAIA's `config.json` can't be read).
 There is no silent null.
+
+A provider refusal arrives in the stream itself. When a failed `gaiacpp`
+turn includes `final.provider_error`, mark its `model`
+unavailable only for `status_code` 404. A 403 may be a content filter. A 429
+means wait before retrying. Keep the text in `answer`.
 
 ## Gotchas — read before debugging
 
