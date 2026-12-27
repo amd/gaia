@@ -98,6 +98,9 @@ from gaia.utils.vector_index import METRIC_L2, FlatIndex
 #: Raise when settings files hide more: indexes built with less are rebuilt.
 _SETTINGS_MASK = 2
 
+#: Raise a format's number when its reader's text changes: older indexes are rebuilt.
+_READER_VERSIONS = {".docx": 1, ".pptx": 1}
+
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
     (codecs.BOM_UTF32_LE, "utf-32"),
@@ -1236,6 +1239,10 @@ class RAGSDK:
             return False
         if not metadata.get("unread_image_pages"):
             return False
+        return self._vision_model_answers()
+
+    def _vision_model_answers(self) -> bool:
+        """Whether images can be read now: they are wanted and the model is up."""
         if not self.config.use_vlm or self.config.vlm_model is None:
             return False
         try:
@@ -1254,6 +1261,22 @@ class RAGSDK:
                 f"Could not reach the vision model, keeping the cache: {e}"
             )
             return False
+
+    def _read_by_older_reader(self, file_type: str, metadata: Dict[str, Any]) -> bool:
+        """Whether a cached document should be read again by the current reader.
+
+        Text read from images is kept until the vision model can read it again.
+        """
+        if metadata.get("reader_version") == _READER_VERSIONS.get(file_type):
+            return False
+        if metadata.get("vlm_pages") and not self._vision_model_answers():
+            self.log.warning(
+                "Keeping text an older reader extracted: reading the file again "
+                "without the vision model would lose the text in its images. "
+                "Index it again once the vision model is available"
+            )
+            return False
+        return True
 
     def _left_images_unread(self, file_path: str) -> bool:
         """Whether *file_path*'s indexed text skipped images the vision model should read.
@@ -3514,6 +3537,8 @@ These positions indicate where to split the text."""
         """
         file_type = self._get_file_type(file_path)
         metadata = {"num_pages": None, "vlm_pages": None, "total_images": None}
+        if file_type in _READER_VERSIONS:
+            metadata["reader_version"] = _READER_VERSIONS[file_type]
 
         # PDF files
         if file_type == ".pdf":
@@ -4778,6 +4803,8 @@ These positions indicate where to split the text."""
                     and cached_metadata.get("secrets_masked") != _SETTINGS_MASK
                 ):
                     raise ValueError("cached settings file may hold secret values")
+                if self._read_by_older_reader(file_type, cached_metadata):
+                    raise ValueError(f"cached {file_type} text is from an older reader")
 
                 # Check if cache might be missing VLM content
                 # If metadata doesn't have VLM info, it's an old cache
