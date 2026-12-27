@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
+from gaia.this_pc import proxies_for
+
 #: Config key holding the user's models (a list of entry dicts).
 CONFIG_KEY = "custom_models"
 
@@ -318,7 +320,9 @@ def llamacpp_release(
 def _http_get(url: str, headers: Optional[Dict[str, str]] = None):
     import requests
 
-    return requests.get(url, headers=headers or {}, timeout=HTTP_TIMEOUT)
+    return requests.get(
+        url, headers=headers or {}, timeout=HTTP_TIMEOUT, proxies=proxies_for(url)
+    )
 
 
 def _arch_cache_path(tag: str) -> Path:

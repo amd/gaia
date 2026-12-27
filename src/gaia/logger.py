@@ -158,6 +158,7 @@ class GaiaLogger:
 
         # stderr: stdout carries command output and stdio protocols (MCP, JSON).
         console_handler = logging.StreamHandler(sys.stderr)
+        self.console_formatter = console_formatter
         console_handler.setFormatter(console_formatter)
 
         # Size-capped and safe to share across GAIA processes; see gaia.log_rotation.
@@ -307,6 +308,9 @@ class GaiaLogger:
 
         # Set as default for future loggers matching this prefix
         self.default_levels[name] = level
+        for module in self.default_levels:
+            if module.startswith(name + "."):
+                self.default_levels[module] = level
 
     def route_console_logging_to_stderr(self):
         """Point every stdout console log handler at stderr.
@@ -330,10 +334,20 @@ class GaiaLogger:
             ):
                 handler.setStream(sys.stderr)
 
-    def configure_agent_console(self, *, debug):
+    def configure_cli_console(self, *, show_logs, warnings):
+        """Keep the file log intact and route CLI notices to stderr."""
+        handler = self.console_handler
+        handler.stream = sys.stderr
+        handler.setFormatter(self.console_formatter if show_logs else None)
+        if show_logs:
+            handler.setLevel(logging.NOTSET)
+        else:
+            handler.setLevel(logging.WARNING if warnings else logging.CRITICAL)
+
+    def configure_agent_console(self, *, debug, level=None):
         """Keep an interactive agent's stdout to its answer.
 
-        Diagnostics go to stderr — warnings and errors only, unless ``debug`` —
+        Diagnostics go to stderr at the requested level, if any,
         so ``gaia chat -q ... > answer.txt`` captures just the answer. The log
         file keeps every INFO record either way, and ``GAIA_AGENT_LOG``
         retargets it.
@@ -341,7 +355,11 @@ class GaiaLogger:
         # Not setStream(): it flushes the old stream, which may already be
         # closed; StreamHandler flushes per record, so nothing is pending.
         self.console_handler.stream = sys.stderr
-        self.console_handler.setLevel(logging.DEBUG if debug else logging.WARNING)
+        if debug:
+            level = logging.DEBUG
+        elif level is None:
+            level = max(self.console_handler.level, logging.WARNING)
+        self.console_handler.setLevel(level)
         override = os.environ.get(AGENT_LOG_ENV, "").strip()
         if override:
             self.set_log_file(Path(override).expanduser())

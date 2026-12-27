@@ -174,6 +174,37 @@ class TestResolveRagPaths:
         assert rag_paths == ["/docs/a.pdf", "/docs/b.txt"]
         assert library_paths == []
 
+    @pytest.mark.parametrize("status", ["pending", "indexing", "cancelled"])
+    def test_a_held_attachment_is_named_but_not_auto_indexed(self, mock_db, status):
+        docs = {
+            "ready": {"filepath": "ready.pdf", "indexing_status": "complete"},
+            "other": {
+                "filepath": "/private/other.pdf",
+                "indexing_status": status,
+                "chunk_count": 0,
+            },
+            "legacy": {"filepath": "legacy.pdf"},
+        }
+        mock_db.get_document.side_effect = docs.get
+        held = []
+        assert _resolve_rag_paths(mock_db, list(docs), held=held) == (
+            ["ready.pdf", "legacy.pdf"],
+            [],
+        )
+        assert held == [("other.pdf", status)]
+
+    @pytest.mark.parametrize("status", ["indexing", "failed", "missing"])
+    def test_previously_indexed_file_stays_in_scope_after_an_edit_or_removal(
+        self, mock_db, status
+    ):
+        # DocumentMonitor retains the last chunk count while checking the edit.
+        mock_db.get_document.return_value = {
+            "filepath": "/docs/report.pdf",
+            "indexing_status": status,
+            "chunk_count": 12,
+        }
+        assert _resolve_rag_paths(mock_db, ["report"]) == (["/docs/report.pdf"], [])
+
     def test_with_document_ids_skips_missing(self, mock_db):
         mock_db.get_document.side_effect = lambda doc_id: (
             {"filepath": "/docs/a.pdf"} if doc_id == "doc1" else None

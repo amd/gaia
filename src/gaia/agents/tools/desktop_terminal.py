@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from gaia.browser._pane_bridge import PROTOCOL, Discovery, PaneUnreachable, discover
+from gaia.this_pc import urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +42,6 @@ FIND_TIMEOUT_SECONDS = 3.0
 
 #: A command quiet this long on an unfinished line is waiting for an answer: hand it back now.
 PROMPT_QUIET_SECONDS = 2.0
-
-# No proxy, whatever the environment says: the token must never leave this machine.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 #: What GAIA says for each refusal from the desktop app's terminal.
 _REFUSALS = {
@@ -362,7 +360,7 @@ class DesktopTerminal:
             },
         )
         try:
-            with _OPENER.open(req, timeout=timeout) as resp:
+            with urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             raise _refusal(e) from e

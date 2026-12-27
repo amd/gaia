@@ -52,6 +52,7 @@ from gaia.connectors.errors import (
 from gaia.connectors.providers.base import ConnectorRequirement
 from gaia.daemon.sidecars.spec import AgentSidecarSpec, spec_for
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -139,13 +140,17 @@ class ConnectionForwarder:
     def _default_http_post(url: str, *, json: dict, headers: dict, timeout: float):
         import requests
 
-        return requests.post(url, json=json, headers=headers, timeout=timeout)
+        return requests.post(
+            url, json=json, headers=headers, timeout=timeout, proxies=proxies_for(url)
+        )
 
     @staticmethod
     def _default_http_delete(url: str, *, headers: dict, timeout: float):
         import requests
 
-        return requests.delete(url, headers=headers, timeout=timeout)
+        return requests.delete(
+            url, headers=headers, timeout=timeout, proxies=proxies_for(url)
+        )
 
     # -- spec resolution ---------------------------------------------------
 

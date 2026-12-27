@@ -76,7 +76,7 @@ class _Session:
         self.headers = {}
         self.calls = []
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, timeout=None, proxies=None):
         self.calls.append((url, json))
         return self.resp
 
