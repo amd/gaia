@@ -20,8 +20,11 @@ each is documented; nothing may be added to it going forward.
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 from typing import Iterator
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CLI_DOC = REPO_ROOT / "docs" / "reference" / "cli.mdx"
@@ -152,4 +155,62 @@ def test_global_options_exclusion_list_matches_the_parser():
     assert not overclaimed, (
         "Listed as rejecting the shared flags, but the parser accepts them: "
         f"{overclaimed}"
+    )
+
+
+# `gaia chat` options its table still omits. Shrink this; never add to it.
+_CHAT_OPTIONS_NOT_IN_TABLE = {
+    "--base-url",
+    "--claude-model",
+    "--config",
+    "--list-tools",
+    "--logging-level",
+    "--max-steps",
+    "--no-lemonade-check",
+    "--stream",
+    "--use-claude",
+}
+
+
+@pytest.mark.parametrize(
+    "command, start, end, known_gaps",
+    [
+        (("init",), "### Init Command\n", "\n### ", set()),
+        (("chat",), "### Chat Command\n", "\n### ", _CHAT_OPTIONS_NOT_IN_TABLE),
+        (("skill", "add"), '<Tab title="add">\n', "</Tab>", set()),
+    ],
+    ids=["init", "chat", "skill-add"],
+)
+def test_option_table_lists_every_flag(command, start, end, known_gaps):
+    from gaia.cli import build_parser
+
+    parser = build_parser()
+    for name in command:
+        subparsers = next(
+            a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        parser = subparsers.choices[name]
+
+    cli_text = CLI_DOC.read_text(encoding="utf-8")
+    assert cli_text.count(start) == 1, f"{start!r} no longer marks one section"
+    section = cli_text.split(start, 1)[1].split(end, 1)[0]
+    option_cells = [
+        line.split("|")[1]
+        for line in section.splitlines()
+        if line.lstrip().startswith("| `-")
+    ]
+    documented = set(re.findall(r"--[a-z][a-z-]*", " ".join(option_cells)))
+
+    missing = {
+        action.option_strings[0]
+        for action in parser._actions
+        if action.option_strings
+        and action.dest != "help"
+        and action.help != argparse.SUPPRESS
+        and not documented.intersection(action.option_strings)
+    }
+    assert missing == known_gaps, (
+        f"`gaia {' '.join(command)}` options and its table in docs/reference/cli.mdx "
+        f"disagree. Undocumented: {sorted(missing - known_gaps)}; "
+        f"now documented, so drop from the known gaps: {sorted(known_gaps - missing)}"
     )

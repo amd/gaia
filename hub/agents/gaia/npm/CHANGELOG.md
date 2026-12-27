@@ -37,11 +37,15 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   model reports 404, 403 or 429 inside its stream. Clients can mark the exact
   unavailable model while keeping the explanation in `answer`.
 - **A request that kills a local model server is sent once more.** `gaiacpp` sends
-  it again at a slightly different length, if nothing of the reply had arrived. It
-  used to end the turn with an error.
+  it again at a slightly different length, if no answer text or tool call had arrived.
+  If the server stops again, the turn ends with a plain sentence. It used to end with
+  the server's own error.
 
 ### Fixed
 
+- **`gaia serve` reports an agent that stopped on its own.** It ended silently with
+  exit code 0, so a supervisor set to restart on failure never did. It now prints the
+  agent's exit code or signal and exits 1.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.
