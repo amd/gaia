@@ -4,6 +4,7 @@
 /** Connector calls, re-exported by api.ts; callers keep importing from there. */
 
 import type { AgentMcpServer, ConnectorAccount, ConnectorListEntry, ConnectorRow } from '../types';
+import type { ConnectorTestResponse } from '../types/api.gen';
 import { apiFetch, UI_HEADER } from './api';
 
 // -- Connections (issue #915) ---------------------------------------------------
@@ -89,10 +90,8 @@ export async function generateConnectorCredential(
     return apiFetch('POST', `/connectors/${connectorId}/generate`, undefined, UI_HEADER);
 }
 
-/** Start the connector once and report whether it started. */
-export async function testConnector(
-    connectorId: string,
-): Promise<{ ok: boolean; detail: string; reason?: 'timeout' | 'disabled' }> {
+/** Check the configured launch and report whether the server started. */
+export async function testConnector(connectorId: string): Promise<ConnectorTestResponse> {
     return apiFetch('POST', `/connectors/${connectorId}/test`, undefined, UI_HEADER);
 }
 
