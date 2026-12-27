@@ -421,6 +421,57 @@ def test_explicit_flags_win_and_prompts_cannot_change_the_target(monkeypatch):
     assert env["LEMONADE_API_KEY"] == KEY
 
 
+def test_explicit_document_or_media_choice_overrides_saved_off_switch(monkeypatch):
+    config.GAIA_CONFIG_FILE.write_text(
+        json.dumps(
+            {
+                "harness_mode": "full",
+                "harness_parts": {
+                    "memory": False,
+                    "helpers": False,
+                    "web": False,
+                    "image_reading": False,
+                    "document_search": False,
+                    "media": False,
+                },
+                "developer_mode": True,
+                "feature_tier": "compact",
+                "lemonade_mode": "external",
+                "lemonade_base_url": URL,
+                "lemonade_api_key_stored": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        native_launch.fetch,
+        "native_flagship_flags",
+        lambda _: {
+            "--no-web",
+            "--no-vision",
+            "--max-helpers",
+            "--no-memory",
+            "--no-skills",
+            "--no-documents",
+            "--no-media",
+        },
+    )
+
+    base_argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio"])
+    assert "--no-documents" in base_argv
+    assert "--no-media" in base_argv
+
+    for option in ("--index", "--watch", "--library-document", "--embedding-model"):
+        argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio", option, "x"])
+        assert "--no-documents" not in argv
+        assert "--no-media" in argv
+
+    for option in ("--image-model", "--transcribe-model"):
+        argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio", option, "x"])
+        assert "--no-media" not in argv
+        assert "--no-documents" in argv
+
+
 @pytest.mark.parametrize(
     "option",
     ["--append-system-prompt", "--model", "-m", "--history-file", "--library-document"],
