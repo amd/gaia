@@ -312,6 +312,9 @@ public:
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
 
+    /// A memory save's or update's activity event with its text masked, or nullopt to send the original.
+    std::optional<json> maskedMemoryCall(const json& event) const;
+
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
     void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
@@ -557,6 +560,8 @@ public:
     /// Whether any of calls may have changed a file: a write or edit, a shell command that
     /// writes, moves, deletes or installs, or a tool that isn't a lookup.
     static bool mayChangeFiles(const std::vector<CallSeen>& calls);
+    /// The tool records its own writes or explicitly reports missing copies.
+    static bool recordsOwnFileChanges(const std::string& tool);
     /// Possible writes by tools without dedicated undo hooks.
     std::set<std::string> untrackedFileTools() const;
 
@@ -820,6 +825,7 @@ private:
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     void enforceMcpToolLimit();
+    void snapshotMissingOutputs(const std::string& folder);
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;
     std::vector<std::string> namedTaskFiles() const;
@@ -840,6 +846,10 @@ private:
         bool editBeforeLast = false;  // a later command can fail after an earlier edit succeeded
     };
     std::optional<ShellCheck> pendingShellCheck_;
+    // Explicit outputs absent before a command, and the versions it created this turn.
+    std::optional<std::vector<std::filesystem::path>> requestedDestinations_;
+    std::set<std::filesystem::path> pendingMissingOutputs_;
+    std::map<std::filesystem::path, std::filesystem::file_time_type> createdOutputs_;
     size_t lastShellChange_ = 0;  // one-based tool call number, including changes during review
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts

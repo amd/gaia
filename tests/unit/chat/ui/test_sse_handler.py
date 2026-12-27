@@ -2716,18 +2716,11 @@ class TestSummarizeToolResult:
 
     # --- Generic fallback ---
 
-    def test_generic_fallback_shows_keys(self):
-        data = {"alpha": 1, "beta": 2, "gamma": 3}
-        result = _summarize_tool_result(data)
-        assert result == "Result with keys: alpha, beta, gamma"
+    def test_generic_fallback_never_shows_the_fields(self):
+        assert _summarize_tool_result({"alpha": 1, "beta": "text"}) == "Done"
 
-    def test_generic_fallback_limits_to_6_keys(self):
-        data = {f"key{i}": i for i in range(10)}
-        result = _summarize_tool_result(data)
-        # Should only show first 6 keys
-        keys_str = result.replace("Result with keys: ", "")
-        keys = keys_str.split(", ")
-        assert len(keys) == 6
+    def test_generic_fallback_counts_a_list(self):
+        assert _summarize_tool_result({"skills": ["a", "b"]}) == "2 skills"
 
 
 # ===========================================================================

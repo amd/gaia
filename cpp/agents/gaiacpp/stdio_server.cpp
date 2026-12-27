@@ -170,7 +170,8 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     const std::string landing = resolveWriteTarget(target);
     if (landing.empty()) return false;
     const fs::path resolved = fs::u8path(landing);
-    if (landsWhereCodeRuns(resolved)) return false;
+    // The name as given too: a server list may be a link to a file with another name.
+    if (landsWhereCodeRuns(resolved) || listsMcpServers(fs::u8path(target))) return false;
     const std::string key = pathKey(resolved);
     for (const auto& r : roots) {
         const fs::path root = fs::u8path(r);
@@ -1152,7 +1153,9 @@ int StdioServer::run() {
         wire.reasoningDeltas = options_.reasoningDeltas;
         wire.sink = [this](const json& event) {
             // Mark the envelope only. Never interpret a tool's own data as permission to attach a file.
-            if (event.value("type", "") == "tool_result" && agent_.sendsAttachment(event.value("tool", ""))) {
+            if (auto masked = agent_.maskedMemoryCall(event)) {
+                write(*masked);
+            } else if (event.value("type", "") == "tool_result" && agent_.sendsAttachment(event.value("tool", ""))) {
                 json marked = event;
                 marked["chat_attachment"] = true;
                 write(marked);
