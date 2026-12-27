@@ -367,7 +367,7 @@ class ConnectorTestResponse(WireModel):
 
     ok: bool
     detail: str
-    reason: Optional[Literal["timeout", "disabled"]] = None
+    reason: Optional[Literal["timeout", "disabled", "settings_changed"]] = None
 
 
 class ConnectorAuthorizeResponse(WireModel):

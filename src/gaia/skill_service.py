@@ -3,7 +3,6 @@
 """Skill package operations for one native chat. Activation stays in gaiacpp."""
 
 import base64
-import json
 import os
 import shutil
 import sys
@@ -16,6 +15,7 @@ from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
     RISK_NOTE_ARG,
 )
+from gaia.agents.base.surfaces import in_app
 from gaia.agents.base.tool_grants import SITE_ARG, grant_scope
 from gaia.agents.base.tool_outcome import (
     FAILED_STATUSES,
@@ -28,7 +28,7 @@ from gaia.agents.tools.email_tools import EmailToolsMixin
 from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
-from gaia.native_service import run_service, serve_requests
+from gaia.native_service import json_value, run_service, serve_requests
 from gaia.security import PathValidator
 from gaia.skills.manager import SkillManager
 
@@ -358,8 +358,8 @@ class _SkillCall:
                 )
         self._host.browser_call_failed = False
         result = self._call.wrap(self._entry["function"])(**self._kwargs)
-        # Materialize before replying so invalid tool results become RPC errors.
-        json.dumps(result, allow_nan=False)
+        # Judge the result the caller will see. The tool has already run.
+        result = json_value(result)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
@@ -384,6 +384,7 @@ class _SkillCall:
 
 class SkillService(SkillLibraryToolsMixin):
     def __init__(self):
+        self.config = SimpleNamespace(surface="cli")
         self.skill_manager = SkillManager(include_claude_roots=False)
         self.path_validator = PathValidator(allowed_paths=[])
         self._tools = {}
@@ -439,10 +440,25 @@ class SkillService(SkillLibraryToolsMixin):
             or args.get("source", "").strip().startswith(("http://", "https://"))
         ):
             raise PermissionError("Internet access is off")
+        # The native client supplies the surface per request. An older caller
+        # that omits it must not inherit the previous chat's app wording.
+        self.config.surface = params.get("surface", "cli")
         if method == "remove_skill":
+            from gaia.skills.errors import SkillError
             from gaia.skills.install import remove_skill
 
-            removed = remove_skill(args["name"], manager=self.skill_manager)
+            # The native engine owns the loaded set and the tools it exposes.
+            # This worker only removes the files and cannot offer list_skills.
+            try:
+                removed = remove_skill(args["name"], manager=self.skill_manager)
+            except SkillError as exc:
+                app_message = exc.app_message if in_app(self) else None
+                return {
+                    "status": "error",
+                    "action": method,
+                    "error_type": type(exc).__name__,
+                    "error": app_message or str(exc),
+                }
             return {
                 "status": "success",
                 "name": removed.name,

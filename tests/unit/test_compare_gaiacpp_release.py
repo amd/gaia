@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 from pathlib import Path
 
@@ -18,7 +19,8 @@ _spec.loader.exec_module(compare)
 
 
 def _run(prompt_tokens=10000, ttft_s=2.0, tps=50.0):
-    return {"prompt_tokens": prompt_tokens, "ttft_s": ttft_s, "tps": tps}
+    speeds = tps if isinstance(tps, list) else [tps] * compare.DECODES_PER_RUN
+    return {"prompt_tokens": prompt_tokens, "ttft_s": ttft_s, "tps": speeds}
 
 
 def _results(old, new):
@@ -53,6 +55,92 @@ def test_slower_decoding_fails():
     assert failures and "decoding fell from 50.0 to 40.0" in failures[0]
 
 
+def _sampled(old, new):
+    """Compare two builds whose decode replies run at these speeds, repeated in order."""
+    speeds = {"old": itertools.cycle(old), "new": itertools.cycle(new)}
+
+    def measure(leg):
+        return _run(
+            tps=[next(speeds[leg]) for _ in range(compare.DECODES_PER_RUN)],
+        )
+
+    legs = compare.compare_model("m", measure, runs=2, max_runs=5, max_tps_drop=0.10)
+    results = {"m": legs}
+    return legs, _judge(results), compare.unstable(results, 0.10)
+
+
+@pytest.mark.parametrize("speeds", [[92, 108], [67, 67, 67, 73.7]])
+def test_only_more_than_ten_percent_from_the_build_median_needs_extra_runs(speeds):
+    legs, failures, unstable = _sampled(speeds, speeds)
+    assert len(legs["old"]) == len(legs["new"]) == 2
+    assert not failures and not unstable
+
+
+@pytest.mark.parametrize("odd", [2, 3])
+def test_at_most_a_tenth_of_the_replies_may_still_be_odd(odd):
+    legs, failures, unstable = _sampled([85], [44] * odd + [85] * (20 - odd))
+    assert len(legs["old"]) == len(legs["new"]) == 5
+    assert not failures
+    assert bool(unstable) == (odd > 2)
+
+
+def test_a_steady_ten_percent_drop_fails():
+    legs, failures, unstable = _sampled([100.0, 101.0, 99.0], [90.0, 91.0, 89.0])
+    assert failures and "decoding fell from 100.0 to 90.0" in failures[0]
+    assert not unstable
+    assert len(legs["new"]) == 2, "steady builds need no extra runs"
+
+
+@pytest.mark.parametrize("slow_first", [True, False])
+def test_a_slowdown_in_a_third_of_the_replies_is_reported(slow_first):
+    new = [44.0, 85.0, 86.0] if slow_first else [85.0, 86.0, 44.0]
+    legs, failures, unstable = _sampled([86.0, 87.0], new)
+    assert len(legs["old"]) == len(legs["new"]) == 5
+    assert failures == []
+    assert "44.0" in unstable["m"] and "(median 85.0)" in unstable["m"]
+
+
+def test_one_slow_reply_is_outvoted_after_more_runs():
+    new = [44.3] + [85.1] * 19
+    legs, failures, unstable = _sampled([86.0], new)
+    assert len(legs["new"]) == 5
+    assert failures == [] and unstable == {}
+
+
+def test_a_real_drop_with_one_odd_reply_still_fails():
+    _, failures, unstable = _sampled([86.0], [95.0] + [70.0] * 19)
+    assert failures and "decoding fell from 86.0 to 70.0" in failures[0]
+    assert unstable == {}
+
+
+def test_a_busy_machine_is_unstable_not_a_regression():
+    speeds = [62.9, 91.8, 67.7, 73.5]
+    _, failures, unstable = _sampled(speeds, speeds[::-1])
+    assert failures == [] and "release 62.9" in unstable["m"]
+
+
+def test_an_unstable_speed_still_judges_the_prompt():
+    new = [_run(16000, tps=[44.0, 85.0, 86.0, 44.0])]
+    failures = _judge(_results([_run(12000)], new))
+    assert len(failures) == 1 and "first-turn prompt grew" in failures[0]
+
+
+def test_an_unstable_speed_ends_as_not_measured(monkeypatch, tmp_path, capsys):
+    for name in ("old", "new"):
+        (tmp_path / name).write_bytes(b"")
+    speeds = itertools.cycle([44.0, 85.0, 86.0])
+
+    def measure(_base, binary, _model, _home):
+        slow = binary.endswith("new")
+        return _run(tps=[next(speeds) if slow else 86.0 for _ in range(4)])
+
+    monkeypatch.setattr(compare, "measure", measure)
+    argv = ["--old", str(tmp_path / "old"), "--new", str(tmp_path / "new")]
+    argv += ["--models", "m", "--base-url", "http://127.0.0.1:1"]
+    assert compare.main(argv) == compare.EXIT_NOT_MEASURED
+    assert "decode speed is unstable" in capsys.readouterr().err
+
+
 def test_the_median_hides_one_bad_run():
     old = [_run(ttft_s=2.0)] * 3
     new = [_run(ttft_s=2.0), _run(ttft_s=9.0), _run(ttft_s=2.1)]
@@ -68,47 +156,109 @@ def test_every_model_is_judged_on_its_own():
     assert len(failures) == 1 and failures[0].startswith("Qwen4-35B-A3B-GGUF:")
 
 
-def test_parse_result_reads_the_json_line_after_other_output():
-    out = "warming up\n" + json.dumps({"input_tokens": 9000, "is_error": False}) + "\n"
-    assert compare.parse_result(out, "gaiacpp", "m", 0, "")["input_tokens"] == 9000
+def _call(**changes):
+    return {
+        "kind": "llm",
+        "input_tokens": 10944,
+        "cached_tokens": 0,
+        "output_tokens": 300,
+        "ttft_s": 3.1,
+        "wall_s": 8.1,
+        **changes,
+    }
 
 
-def test_parse_result_refuses_an_error_or_no_result():
+def _stream(*lines, **result):
+    done = {"type": "result", "is_error": False, **result}
+    return "\n".join(["warming up", *map(json.dumps, [*lines, done])]) + "\n"
+
+
+def test_parse_calls_reads_the_model_calls_among_other_lines():
+    out = _stream(_call(), {"kind": "tool", "name": "x"}, _call(input_tokens=11000))
+    calls = compare.parse_calls(out, "gaiacpp", "m", 0, "")
+    assert [c["input_tokens"] for c in calls] == [10944, 11000]
+
+
+def test_parse_calls_refuses_an_error_or_no_result():
     with pytest.raises(RuntimeError, match="answered with an error"):
-        compare.parse_result(
-            json.dumps({"is_error": True, "result": "no model"}), "gaiacpp", "m", 1, ""
-        )
+        out = _stream(_call(output_tokens=0), is_error=True, result="no model")
+        compare.parse_calls(out, "gaiacpp", "m", 1, "")
     with pytest.raises(RuntimeError, match="printed no JSON result"):
-        compare.parse_result("crashed", "gaiacpp", "m", 3, "boom")
+        compare.parse_calls("crashed", "gaiacpp", "m", 3, "boom")
+    with pytest.raises(RuntimeError, match="reported no model call"):
+        compare.parse_calls(_stream(), "gaiacpp", "m", 0, "")
 
 
-def test_a_warm_first_turn_is_refused_not_measured():
+def test_a_wrong_answer_is_still_timed(capsys):
+    out = _stream(_call(), is_error=True, result="says it saved a file, but no")
+    assert len(compare.parse_calls(out, "gaiacpp", "m", 1, "")) == 1
+    assert "says it saved a file" in capsys.readouterr().out
+
+
+def test_a_warm_first_call_is_refused_not_measured():
     with pytest.raises(RuntimeError, match="not a cold one"):
-        compare.cold_numbers(
-            "m",
-            {"input_tokens": 10000},
-            {"cache_tokens": 9000, "time_to_first_token": 0.2},
-            {"tokens_per_second": 50},
-        )
+        compare.cold_numbers("m", [_call(cached_tokens=9000)], [[_call()]])
 
 
-def test_missing_timings_are_refused():
-    with pytest.raises(RuntimeError, match="gave no timing"):
-        compare.cold_numbers(
-            "m", {"input_tokens": 10000}, {"cache_tokens": 0}, {"tokens_per_second": 50}
-        )
-    with pytest.raises(RuntimeError, match="reported a prompt size"):
-        compare.cold_numbers("m", {}, {}, {})
+@pytest.mark.parametrize(
+    "first, decode",
+    [
+        (_call(ttft_s=None), _call()),
+        (_call(ttft_s=float("nan")), _call()),
+        (_call(), _call(wall_s=float("inf"))),
+        (_call(), _call(ttft_s=None)),
+        (_call(), _call(output_tokens=0)),
+    ],
+)
+def test_missing_timings_are_refused(first, decode):
+    with pytest.raises(RuntimeError, match="gave no .* timing"):
+        compare.cold_numbers("m", [first], [[decode]])
 
 
-def test_cold_numbers_takes_the_prompt_size_from_gaiacpp():
-    got = compare.cold_numbers(
-        "m",
-        {"input_tokens": 10944},
-        {"cache_tokens": 0, "time_to_first_token": 3.1},
-        {"tokens_per_second": 61.5},
-    )
-    assert got == {"prompt_tokens": 10944, "ttft_s": 3.1, "tps": 61.5}
+def test_the_gate_uses_unrounded_speeds_at_the_ten_percent_boundary():
+    def run(seconds):
+        call = _call(output_tokens=343, ttft_s=1, wall_s=1 + seconds)
+        return compare.cold_numbers("m", [_call()], [[call]] * compare.DECODES_PER_RUN)
+
+    # 343 / 4.5 rounds to 76.2. Judging 68.6 against that would pass a 10% drop.
+    assert _judge(_results([run(4.5)], [run(5.0)]))
+    assert not _judge(_results([run(4.5)], [run(4.999)]))
+
+
+@pytest.mark.parametrize("bad_turn", [1, 2])
+def test_a_bad_turn_stops_the_run_before_the_next_reply(monkeypatch, bad_turn):
+    prompts = []
+
+    def run(_base, _binary, _model, prompt, _home):
+        prompts.append(prompt)
+        if len(prompts) == bad_turn:
+            return [_call(ttft_s=0 if bad_turn == 1 else 8.1)]
+        return [_call()]
+
+    monkeypatch.setattr(compare, "unload", lambda *_: None)
+    monkeypatch.setattr(compare, "_run", run)
+    with pytest.raises(RuntimeError, match="gave no .* timing"):
+        compare.measure("http://x/api/v1", "gaiacpp", "m", "home")
+    assert len(prompts) == bad_turn
+
+
+def test_a_missing_prompt_size_is_refused():
+    with pytest.raises(RuntimeError, match="reported no prompt size"):
+        compare.cold_numbers("m", [_call(input_tokens=0)], [[_call()]])
+
+
+def test_a_turn_with_a_second_call_is_measured_by_its_first(monkeypatch, capsys):
+    # The second call reads the prompt the first one cached.
+    second = _call(input_tokens=11000, cached_tokens=10900, ttft_s=0.2, wall_s=0.4)
+    runs = {
+        compare.FIRST_TURN_PROMPT: [_call(), second],
+        compare.DECODE_PROMPT: [_call(output_tokens=5, wall_s=3.2), _call()],
+    }
+    monkeypatch.setattr(compare, "unload", lambda *_: None)
+    monkeypatch.setattr(compare, "_run", lambda _b, _x, _m, prompt, _h: runs[prompt])
+    got = compare.measure("http://x/api/v1", "gaiacpp", "m", "home")
+    assert got == {"prompt_tokens": 10944, "ttft_s": 3.1, "tps": [60.0] * 4}
+    assert "took 2 model calls; measuring the first" in capsys.readouterr().out
 
 
 def test_base_url_needs_a_lemonade(monkeypatch):
@@ -146,7 +296,7 @@ def test_gaiacpp_is_pointed_at_the_server_being_measured(monkeypatch, tmp_path):
 
     def run(_argv, env, **_kwargs):
         seen.update(env)
-        return compare.subprocess.CompletedProcess([], 0, '{"input_tokens": 9}', "")
+        return compare.subprocess.CompletedProcess([], 0, _stream(_call()), "")
 
     monkeypatch.setattr(compare.subprocess, "run", run)
     compare._run("http://127.0.0.1:61953/api/v1", "gaiacpp", "m", "hi", str(tmp_path))
@@ -194,6 +344,31 @@ def test_a_broken_setup_is_not_measured_never_a_regression(
     assert "NOT MEASURED: a:" in capsys.readouterr().err
     summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
     assert "Not measured: a:" in summary and "No regressions" not in summary
+
+
+def test_an_unusable_reply_keeps_finished_runs_without_judging_them(
+    monkeypatch, tmp_path
+):
+    calls = []
+
+    def measure(leg, model):
+        if model == "a":
+            calls.append(leg)
+            if len(calls) == 4:
+                raise RuntimeError("no decode timing")
+            return _run(tps=40 if leg == "new" else 80)
+        return _run()
+
+    code, out = _main(monkeypatch, tmp_path, measure)
+    assert calls == ["old", "new", "new", "old"]
+    assert code == compare.EXIT_NOT_MEASURED
+    assert out["failures"] == [] and "no decode timing" in out["not_measured"][0]
+    assert set(out["results"]) == {"b"}
+    assert out["partial_runs"] == {
+        "a": {"old": [_run(tps=80)], "new": [_run(tps=40)] * 2}
+    }
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "Not measured: a:" in summary and "| a |" not in summary
 
 
 def test_a_regression_is_reported_even_when_another_model_was_not_measured(

@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, Optional, TypeVar
 
 from gaia.credential_shapes import redact_credentials
 from gaia.logger import get_logger
+from gaia.this_pc import urlopen
 
 from .base import MCPTransport
 
@@ -71,7 +72,7 @@ class HTTPTransport(MCPTransport):
         """DELETE the session so the server can free it."""
         req = self._request(headers=self._headers(), method="DELETE")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout):
+            with urlopen(req, timeout=self.timeout):
                 pass
         except urllib.error.HTTPError as e:
             # 405: the server doesn't let clients end sessions. 404: already gone.
@@ -248,7 +249,7 @@ class HTTPTransport(MCPTransport):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+            with urlopen(req, timeout=self.timeout) as response:
                 session_id = response.headers.get("Mcp-Session-Id")
                 if session_id:
                     self.session_id = session_id

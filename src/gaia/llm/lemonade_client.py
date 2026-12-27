@@ -53,7 +53,7 @@ from gaia.harness_modes import (
     COMPACT_LLAMACPP_ARGS,
     vision_original,
 )
-from gaia.home import default_gaia_home
+from gaia.home import default_gaia_home, runtime_home
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.hardware_facts import read_system_info
@@ -122,6 +122,7 @@ from gaia.ports import (
     listeners_on_port,
     terminate_pid,
 )
+from gaia.this_pc import proxies_for
 from gaia.utils import awake_clock, perf_trace
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
@@ -185,6 +186,15 @@ def _stopped_gaia_lemonade_port() -> Optional[int]:
     return port if isinstance(port, int) and not isinstance(port, bool) else None
 
 
+def _selected_embedded_state_path(home: Optional[Path] = None) -> Optional[Path]:
+    """The state file for an explicit owner, otherwise the current runtime."""
+    if home is None:
+        if not os.environ.get("GAIA_HOME", "").strip():
+            return EMBEDDED_LEMONADE_STATE
+        home = runtime_home()
+    return home / "lemonade" / "state.json"
+
+
 def _read_embedded_lemonade_state(
     home: Optional[Path] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -194,15 +204,7 @@ def _read_embedded_lemonade_state(
         home: Read this GAIA home's server instead -- one a client under another
             ``GAIA_HOME`` was pointed at (see ``owning_daemon_dir``).
     """
-    gaia_home = os.getenv("GAIA_HOME", "").strip()
-    if home is not None:
-        state_path = home / "lemonade" / "state.json"
-    elif gaia_home:
-        state_path = (
-            Path(os.path.expandvars(gaia_home)).expanduser() / "lemonade" / "state.json"
-        )
-    else:
-        state_path = EMBEDDED_LEMONADE_STATE
+    state_path = _selected_embedded_state_path(home)
     if state_path is None:
         return None
     try:
@@ -276,12 +278,8 @@ def embedded_lemonade_log_path(base_url: Optional[str] = None) -> Optional[Path]
             return None
     if not _same_local_server(base_url, embedded):
         return None
-    home = os.getenv("GAIA_HOME", "").strip()
-    if home:
-        return Path(os.path.expandvars(home)).expanduser() / "lemonade" / "lemond.log"
-    if EMBEDDED_LEMONADE_STATE is None:
-        return None
-    return EMBEDDED_LEMONADE_STATE.parent / "lemond.log"
+    state_path = _selected_embedded_state_path()
+    return state_path.with_name("lemond.log") if state_path is not None else None
 
 
 def lemonade_log_hint(base_url: Optional[str] = None) -> str:
@@ -8600,6 +8598,7 @@ class LemonadeClient:
                         **self._auth_headers(),
                     },
                     timeout=read_limit,
+                    proxies=proxies_for(url),
                 )
             except requests.exceptions.ReadTimeout as e:
                 if not hosted:
@@ -9354,6 +9353,7 @@ class LemonadeClient:
                 json=data,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
 
             if response.status_code == 401:
@@ -9660,6 +9660,7 @@ class LemonadeClient:
                     },
                     timeout=(10, timeout),
                     stream=True,
+                    proxies=proxies_for(self.base_url),
                 ) as response:
                     if response.status_code == 401:
                         raise LemonadeAuthError("Lemonade rejected the API key (401).")
@@ -9871,6 +9872,7 @@ class LemonadeClient:
                     },
                     headers=self._auth_headers(),
                     timeout=(10, timeout),
+                    proxies=proxies_for(url),
                 )
             return self._image_response(response, endpoint=endpoint)
         except requests.RequestException as exc:
@@ -9896,6 +9898,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(10, timeout),
+                proxies=proxies_for(url),
             )
             return self._image_response(response, endpoint=endpoint)
         except requests.RequestException as exc:
@@ -10009,6 +10012,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(10, timeout),
+                proxies=proxies_for(self.base_url),
             )
             if response.status_code == 401:
                 raise LemonadeAuthError("Lemonade rejected the API key (401).")
@@ -10076,6 +10080,7 @@ class LemonadeClient:
                     files={"image": (path.name, image_file, "image/png")},
                     headers=self._auth_headers(),
                     timeout=(10, timeout),
+                    proxies=proxies_for(url),
                 )
         except requests.RequestException as exc:
             raise LemonadeClientError(
@@ -10232,6 +10237,7 @@ class LemonadeClient:
                 json=payload,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=30,
+                proxies=proxies_for(self.base_url),
             )
         except requests.exceptions.RequestException as e:
             self.log.warning(
@@ -10781,6 +10787,7 @@ class LemonadeClient:
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=(connect_timeout, read_timeout),
                 stream=True,
+                proxies=proxies_for(url),
             )
 
         def send_unless_stopped() -> "requests.Response":
@@ -11175,6 +11182,7 @@ class LemonadeClient:
                 json=data,
                 headers={"Content-Type": "application/json", **self._auth_headers()},
                 timeout=timeout,
+                proxies=proxies_for(url),
             )
 
             if response.status_code == 401:
@@ -13239,10 +13247,16 @@ class LemonadeClient:
             headers = {"Content-Type": "application/json", **self._auth_headers()}
 
             if method.lower() == "get":
-                response = requests.get(url, headers=headers, timeout=timeout)
+                response = requests.get(
+                    url, headers=headers, timeout=timeout, proxies=proxies_for(url)
+                )
             elif method.lower() == "post":
                 response = requests.post(
-                    url, json=data, headers=headers, timeout=timeout
+                    url,
+                    json=data,
+                    headers=headers,
+                    timeout=timeout,
+                    proxies=proxies_for(url),
                 )
             else:
                 raise LemonadeClientError(f"Unsupported HTTP method: {method}")

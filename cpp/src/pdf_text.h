@@ -33,7 +33,9 @@ GAIA_API const char* pdfPasswordProtectedMessage();
 inline constexpr int kPdfReaderTimeoutMinutes = 2;
 
 /// Why an external reader failed. The first line is safe to show with the file name.
-GAIA_API std::string pdfReaderError(const std::string& reader, const ProcessResult& result);
+/// @p program is the reader's full path, named when it crashed; empty for the system's own reader.
+GAIA_API std::string pdfReaderError(const std::string& reader, const ProcessResult& result,
+                                    const std::string& program = "");
 
 /// Decompresses a zlib (or raw deflate) stream. Throws std::runtime_error on corrupt data, or
 /// when the output would pass @p maxBytes.
