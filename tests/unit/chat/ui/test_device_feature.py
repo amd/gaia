@@ -19,8 +19,8 @@ from fastapi.testclient import TestClient
 
 from gaia import config as config_module
 from gaia.config import GaiaConfig
-from gaia.ui.devices.access import DeviceAccess
 from gaia.ui.devices import tailnet as tailnet_module
+from gaia.ui.devices.access import DeviceAccess
 from gaia.ui.devices.listener import DeviceGate
 from gaia.ui.devices.pairing import PairingRefused
 from gaia.ui.security import ListenerScopeMiddleware
