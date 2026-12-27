@@ -1070,15 +1070,29 @@ async def _sync_relayed_mode(session_id: str, mode: str) -> None:
     sidecar_session = getattr(handler, "active_relay_mode_session", None)
     if proxy is None or sidecar_session is None:
         return
+    auto_session = getattr(handler, "active_relay_auto_session", None)
+    auto_sent = False
+
+    def send_mode() -> None:
+        nonlocal auto_sent
+        # A second change can arrive while this worker is waiting to send.
+        # Never replay a stale selection or send it to the next turn.
+        with handler.relay_mode_lock:
+            if (
+                _active_sse_handlers.get(session_id) is not handler
+                or handler.active_relay_proxy is not proxy
+                or session_permissions.for_session(session_id).mode != mode
+            ):
+                return
+            if auto_session is not None:
+                proxy.set_auto(auto_session, mode == session_permissions.MODE_AUTO)
+                auto_sent = True
+            proxy.set_bypass(sidecar_session, enabled)
+
     try:
-        auto_session = getattr(handler, "active_relay_auto_session", None)
-        if auto_session is not None:
-            await run_in_threadpool(
-                proxy.set_auto, auto_session, mode == session_permissions.MODE_AUTO
-            )
-        await run_in_threadpool(proxy.set_bypass, sidecar_session, enabled)
+        await run_in_threadpool(send_mode)
     except SidecarError as exc:
-        if not enabled:
+        if not enabled or (auto_session is not None and not auto_sent):
             handler.cancelled.set()
             handler.close_active_relay_response()
             raise HTTPException(

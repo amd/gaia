@@ -944,6 +944,176 @@ class TestRoutes:
         assert saved["ask_mode"] is True and saved["full_access"] is False
         assert client.get("/api/chat/permissions").json()["default_mode"] == "ask"
 
+    @pytest.mark.parametrize(
+        "initial,target,legacy",
+        [
+            ("full_access", "auto", False),
+            ("full_access", "ask", False),
+            ("ask", "full_access", False),
+            ("full_access", "ask", True),
+        ],
+    )
+    def test_a_switch_during_the_first_bypass_is_applied_before_tools(
+        self, client, initial, target, legacy
+    ):
+        from unittest.mock import Mock
+
+        from gaia.daemon.sidecars.errors import SidecarHTTPError
+        from gaia.ui.sidecar.relay import relay_query
+
+        sid = client.app.state.db.create_session()["id"]
+        handler = SSEOutputHandler()
+        perms = permissions.for_session(sid)
+        perms.set_mode(initial)
+        perms.attach(handler)
+        helpers._active_sse_handlers[sid] = handler
+        proxy = Mock(agent_id="gaia")
+        changes = []
+
+        def switch():
+            result = client.put(f"/api/chat/permissions/{sid}", json={"mode": target})
+            assert result.status_code == 200, result.text
+
+        def bypass(session, enabled):
+            assert session == sid
+            changes.append(enabled)
+            if len(changes) == 1:
+                if legacy:
+                    raise SidecarHTTPError(404, "no session yet")
+                switch()
+
+        def start(body, read_timeout, on_response):
+            if legacy:
+                # The session exists now. A successful live change must
+                # supersede the Full access retry even without native Auto.
+                assert "auto" not in body
+                switch()
+            else:
+                assert body["auto"]["enabled"] == (target == "auto")
+            assert changes[-1] == (target == "full_access")
+            return iter([{"type": "final", "answer": "ok"}])
+
+        proxy.query_stream.side_effect = start
+        proxy.set_bypass.side_effect = bypass
+        try:
+            relay_query(
+                handler,
+                proxy,
+                query="test",
+                context=[],
+                session_id=sid,
+                full_access=initial == "full_access",
+                auto=None if legacy else {"enabled": False},
+            )
+        finally:
+            helpers._active_sse_handlers.pop(sid, None)
+            perms.detach(handler)
+        proxy.query_stream.assert_called_once()
+        assert not [e for e in _events(handler) if e["type"] == "agent_error"]
+        assert changes == [initial == "full_access", target == "full_access"]
+
+    @pytest.mark.parametrize(
+        "initial, target, fail",
+        [
+            ("auto", "ask", False),
+            ("ask", "auto", False),
+            ("full_access", "auto", False),
+            ("auto", "ask", True),
+        ],
+    )
+    def test_a_switch_while_query_starts_survives_the_older_body(
+        self, client, initial, target, fail
+    ):
+        from unittest.mock import Mock
+
+        from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
+        from gaia.ui.sidecar.relay import relay_query
+
+        sid = client.app.state.db.create_session()["id"]
+        handler = SSEOutputHandler()
+        perms = permissions.for_session(sid)
+        perms.set_mode(initial)
+        perms.attach(handler)
+        helpers._active_sse_handlers[sid] = handler
+        proxy = Mock(agent_id="gaia")
+        response = Mock()
+        calls = []
+
+        def set_auto(session, enabled):
+            assert session == sid
+            if fail and calls:
+                raise SidecarError("disconnected")
+            calls.append(enabled)
+
+        def start(body, read_timeout, on_response):
+            # A live update reaches the existing chat before /query applies
+            # the mode it read at dispatch. The real proxy posts eagerly.
+            result = client.put(f"/api/chat/permissions/{sid}", json={"mode": target})
+            assert result.status_code == 200, result.text
+            assert calls == [target == "auto"]
+            calls.append(body["auto"]["enabled"])
+            on_response(response)
+            return iter([{"type": "final", "answer": "ok"}])
+
+        proxy.query_stream.side_effect = start
+        proxy.set_auto.side_effect = set_auto
+        if initial == "full_access":
+            # No session at dispatch. It exists when the live switch arrives.
+            proxy.set_bypass.side_effect = [SidecarHTTPError(404, "new"), None, None]
+        try:
+            relay_query(
+                handler,
+                proxy,
+                query="test",
+                context=[],
+                session_id=sid,
+                full_access=initial == "full_access",
+                auto={"enabled": initial == "auto"},
+            )
+        finally:
+            helpers._active_sse_handlers.pop(sid, None)
+            perms.detach(handler)
+
+        errors = [e for e in _events(handler) if e["type"] == "agent_error"]
+        assert handler.active_relay_auto_session is None
+        if fail:
+            response.close.assert_called_once()
+            proxy.cancel_query.assert_called_once()
+            [error] = errors
+            assert error["fatal"] and "Auto" in error["content"]
+        else:
+            assert not errors
+            assert calls == [target == "auto", initial == "auto", target == "auto"]
+            proxy.cancel_query.assert_not_called()
+            assert proxy.set_bypass.call_args.args == (sid, False)
+
+    def test_a_queued_mode_switch_cannot_replace_a_newer_choice(
+        self, client, monkeypatch
+    ):
+        from unittest.mock import Mock
+
+        from starlette import concurrency
+
+        sid = client.app.state.db.create_session()["id"]
+        handler = SSEOutputHandler()
+        handler.active_relay_mode_session = handler.active_relay_auto_session = sid
+        handler.active_relay_proxy = proxy = Mock()
+        helpers._active_sse_handlers[sid] = handler
+
+        async def delayed(send, *args):
+            permissions.for_session(sid).set_mode("ask")
+            return send(*args)
+
+        monkeypatch.setattr(concurrency, "run_in_threadpool", delayed)
+        try:
+            result = client.put(f"/api/chat/permissions/{sid}", json={"mode": "auto"})
+            assert result.status_code == 200, result.text
+            assert result.json()["mode"] == "ask"
+            proxy.set_auto.assert_not_called()
+            proxy.set_bypass.assert_not_called()
+        finally:
+            helpers._active_sse_handlers.pop(sid, None)
+
     def test_a_chat_switches_to_auto(self, client):
         sid = client.app.state.db.create_session()["id"]
         resp = client.put(f"/api/chat/permissions/{sid}", json={"mode": "auto"})
@@ -981,7 +1151,9 @@ class TestRoutes:
         finally:
             helpers._active_sse_handlers.pop(sid, None)
 
-    @pytest.mark.parametrize("mode, on", [("auto", True), ("ask", False)])
+    @pytest.mark.parametrize(
+        "mode, on", [("auto", True), ("ask", False), ("full_access", False)]
+    )
     def test_an_agent_that_checks_itself_is_told_of_a_switch(self, client, mode, on):
         """Unreachable, its turn stops: it must not go on in a mode turned off."""
         from gaia.daemon.sidecars.errors import SidecarError
@@ -1008,7 +1180,7 @@ class TestRoutes:
             client.put(f"/api/chat/permissions/{sid}", json={"mode": mode})
             assert handler.active_relay_proxy.calls == [
                 ("auto", "side-1", on),
-                ("bypass", "side-1", False),
+                ("bypass", "side-1", mode == "full_access"),
             ]
             assert not handler.cancelled.is_set()
 

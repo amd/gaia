@@ -907,6 +907,8 @@ class SSEOutputHandler(OutputHandler):
     def __init__(self, background_mode: bool = False):
         self.event_queue: queue.Queue = queue.Queue()
         self.cancelled = threading.Event()
+        # Serialize switches with the correction after the sidecar applies /query.
+        self.relay_mode_lock = threading.Lock()
         self._start_time: Optional[float] = None
         self._step_count = 0
         self._tool_count = 0

@@ -100,6 +100,11 @@ class SessionPermissions:
         with self._lock:
             return self._mode
 
+    def mode_for_turn(self, handler: Any) -> Optional[str]:
+        """Read the current choice only for this chat's attached turn."""
+        with self._lock:
+            return self._mode if self._handler is handler else None
+
     def set_mode(self, mode: str) -> None:
         _check_mode(mode)
         with self._lock:
