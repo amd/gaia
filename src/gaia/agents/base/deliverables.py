@@ -1874,9 +1874,41 @@ _NEXT_RATE_LINE = re.compile(r"[ \t]*(?:,[ \t]*)?\r?\n[ \t]*(?:[-*•][ \t]+)?")
 _PAIR = re.compile(
     rf"\b([A-Z]{{3}}) */ *([A-Z]{{3}})(?: *[:=] *| +(?i:at) +| *)({_NUM})(?!\w|\.\d| *[-/]\d)"
 )
+# Interpret names and symbols only within a currency pair. A price such as
+# "¥150" alone says nothing about how much a dollar buys.
+_RATE_NAMES = {
+    "us dollar": "USD",
+    "u.s. dollar": "USD",
+    "canadian dollar": "CAD",
+    "australian dollar": "AUD",
+    "japanese yen": "JPY",
+    "yen": "JPY",
+    "chinese yuan": "CNY",
+    "yuan": "CNY",
+    "euro": "EUR",
+    "british pound": "GBP",
+    "swiss franc": "CHF",
+    "indian rupee": "INR",
+}
+_RATE_SIGNS = {
+    "US$": "USD",
+    "C$": "CAD",
+    "A$": "AUD",
+    "$": "USD",
+    "¥": "JPY",
+    "€": "EUR",
+    "£": "GBP",
+}
+_RATE_NAME = "|".join(map(re.escape, _RATE_NAMES))
+_RATE_CURRENCY = rf"(?:[A-Z]{{3}}|(?i:(?:{_RATE_NAME})s?))\b"
+_RATE_SIGN = "|".join(map(re.escape, _RATE_SIGNS))
+_RATE_BOUNDARY = re.compile(r"[ \t]*(?:[,.;!?\r\n)\]]|(?i:and|as[ \t]+of)\b|$)")
 # "150 JPY per USD" has the same direction as "USD/JPY 150".
 _PER_RATE = re.compile(
-    rf"(?<![\w.,+−$€£¥-])({_NUM})[ \t]+([A-Z]{{3}}|(?i:yen))[ \t]+(?i:per)[ \t]+(?:1[ \t]+)?([A-Z]{{3}})\b"
+    rf"(?<![\w.,+−$€£¥-])(?:(?P<sign>{_RATE_SIGN})[ \t]*(?P<price>{_NUM})"
+    rf"|(?P<value>{_NUM})[ \t]+(?P<quote>{_RATE_CURRENCY}))"
+    rf"[ \t]+(?i:per)[ \t]+(?:1[ \t]+)?(?P<base>{_RATE_CURRENCY})"
+    rf"(?={_RATE_BOUNDARY.pattern})"
 )
 # Without a quote currency the same wording can be a batch size, as in
 # "150 per USD invoice". Require the same context as a list of single rates.
@@ -1885,10 +1917,16 @@ _BARE_PER_RATE = re.compile(
     r"(?=[ \t]*(?:[,.;!?\r\n)\]]|(?i:and)\b|$))"
 )
 _UNIT_RATE = re.compile(
-    rf"(?<![\w.,])1 +([A-Z]{{3}}) *(?:= *|is +)({_NUM})(?!\w|\.\d| *[-/]\d)(?: +([A-Z]{{3}})\b)?"
+    rf"(?<![\w.,+−$€£¥-])(?:1[ \t]+(?P<base>{_RATE_CURRENCY})|(?P<unit>{_RATE_SIGN})[ \t]*1)"
+    rf"(?:[ \t]*=[ \t]*|[ \t]+(?i:is|equals)[ \t]+)"
+    rf"(?:(?P<sign>{_RATE_SIGN})[ \t]*)?(?P<value>{_NUM})(?!\w|\.\d| *[-/]\d)"
+    rf"(?:[ \t]+(?P<quote>{_RATE_CURRENCY}))?"
 )
 _BASE_RATES = re.compile(
     r"""\{[^{}]*["']rates["']\s*:\s*\{(?P<rates>[^{}]*)\}[^{}]*\}"""
+)
+_RATE_BASE = re.compile(
+    r"""["'](?:base|base_code)["']\s*:\s*(?:["']([A-Za-z]{3})["'])?"""
 )
 
 
@@ -1930,7 +1968,7 @@ def _rate_instruction(
 
 def _stated_rates(text: str, *, request: bool = False) -> Iterable[Tuple[str, float]]:
     """Read single rates without borrowing the quote currency of a pair."""
-    text = _PER_RATE.sub(" ", _PAIR.sub(" ", text))
+    text = _UNIT_RATE.sub(" ", _PER_RATE.sub(" ", _PAIR.sub(" ", text)))
     text = _BARE_PER_RATE.sub(r"\2 \1", text)
     matches = iter(_STATED_RATE.finditer(text))
     first = next(matches, None)
@@ -1967,7 +2005,7 @@ def _stated_rates(text: str, *, request: bool = False) -> Iterable[Tuple[str, fl
 
 
 def _rate_evidence(
-    text: str,
+    sources: Sequence[str],
 ) -> Tuple[Set[Tuple[str, float]], Dict[Tuple[str, float, bool], Set[str]]]:
     """Keep both currencies and direction when the source names a pair.
 
@@ -1975,6 +2013,10 @@ def _rate_evidence(
     before reading single rates so its number cannot support A/C as well.
     """
     targets: Dict[Tuple[str, float, bool], Set[str]] = {}
+    quotes: Set[Tuple[str, float]] = set()
+
+    def currency(name: str) -> str:
+        return _RATE_NAMES.get(name.lower().removesuffix("s"), name)
 
     def add(base: str, quote: str, value: str) -> str:
         targets.setdefault((base, _number(value), False), set()).add(quote)
@@ -1983,21 +2025,46 @@ def _rate_evidence(
         return " "
 
     def reply(response: re.Match) -> str:
-        key = re.search(r"""["']base["']\s*:\s*["']([A-Z]{3})["']""", response[0])
-        if not key:
+        bases = {code.upper() for code in _RATE_BASE.findall(response[0])}
+        if not bases:
             return response[0]
+        if len(bases) != 1 or "" in bases:
+            return " "
+        base = bases.pop()
         for quote, code, value in _RATE_QUOTE.findall(response["rates"]):
-            add(key[1], quote or code, value)
+            add(base, quote or code, value)
         return " "
 
-    text = _BASE_RATES.sub(reply, text)
-    text = _PER_RATE.sub(
-        lambda m: add(m[3], "JPY" if m[2].lower() == "yen" else m[2], m[1]),
-        text,
-    )
-    text = _PAIR.sub(lambda m: add(m[1], m[2], m[3]), text)
-    text = _UNIT_RATE.sub(lambda m: add(m[1], m[3] or "", m[2]), text)
-    return _quoted_rates(text), targets
+    def equation(m: re.Match) -> str:
+        base = currency(m["base"]) if m["base"] else _RATE_SIGNS[m["unit"]]
+        quote = currency(m["quote"] or "")
+        sign = _RATE_SIGNS.get(m["sign"], "")
+        if sign and quote and sign != quote:
+            return " "
+        # Do not mistake an unrecognized currency ("150 pesos") for a
+        # targetless "USD=150", or infer a pair from a lone price.
+        if not quote and not _RATE_BOUNDARY.match(m.string, m.end()):
+            return " "
+        if not (quote or sign) and m["base"] != base:
+            return " "
+        return add(base, quote or sign, m["value"])
+
+    # A truncated response must not borrow a base or a rates table from a
+    # different lookup, the request, or a previous turn.
+    for text in sources:
+        text = _BASE_RATES.sub(reply, text)
+        text = _PER_RATE.sub(
+            lambda m: add(
+                currency(m["base"]),
+                currency(m["quote"]) if m["quote"] else _RATE_SIGNS[m["sign"]],
+                m["value"] or m["price"],
+            ),
+            text,
+        )
+        text = _PAIR.sub(lambda m: add(m[1], m[2], m[3]), text)
+        text = _UNIT_RATE.sub(equation, text)
+        quotes.update(_quoted_rates(text))
+    return quotes, targets
 
 
 def _conversion_target(blocks: Sequence[Block], claim: _Claim) -> str:
@@ -2096,23 +2163,20 @@ def _mark_conversions(
             factors.update(_rate_factors(code))
     if not factors:
         return
-    independent = "\n\n".join(
-        [
-            *shown,
-            *(
-                evidence_text(r, code_literals=True)
-                for r in sources
-                if not _may_change(r, name)
-            ),
-        ]
-    )
+    independent = [
+        *shown,
+        *(
+            evidence_text(r, code_literals=True)
+            for r in sources
+            if not _may_change(r, name)
+        ),
+    ]
     # Earlier messages can provide a rate without making a prior result
     # independent evidence for the new file or a copied script literal.
-    rates = independent + "\n\n" + context
-    quotes, pairs = _rate_evidence(rates)
+    quotes, pairs = _rate_evidence([*independent, context])
     quotes.update(_stated_rates(query, request=True))
     quotes.update(_stated_rates(context))
-    amounts = _Corpus(_money_evidence(independent)).numbers
+    amounts = _Corpus(_money_evidence("\n\n".join(independent))).numbers
     for currency, rate, divide, row in _conversion_rows(blocks, claims, factors):
         targets = pairs.get((currency, rate, divide), set())
         quoted = (currency, rate) in quotes or ("", rate) in quotes or "" in targets

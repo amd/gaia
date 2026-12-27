@@ -1726,11 +1726,23 @@ def test_explicit_rates_from_an_earlier_turn_are_a_source(rewrite):
 
 @pytest.mark.parametrize(
     "pair",
-    ["1 EUR = 1.084 USD", "EUR/USD 1.084", "EUR/USD: 1.084", "EUR / USD = 1.084"],
+    [
+        "1 EUR = 1.084 USD",
+        "1 Euro = 1.084 US Dollars",
+        "€1 = $1.084",
+        "EUR/USD 1.084",
+        "EUR/USD: 1.084",
+        "EUR / USD = 1.084",
+    ],
 )
 def test_a_pair_quote_supports_the_rate_used_for_division(pair):
     shown = pair + "\nGBP=0.8615, SEK=11.42, CHF=0.941"
     assert _la3_findings(shown=shown) == []
+
+
+def test_a_currency_name_cannot_reverse_a_rate_used_for_division():
+    shown = "1 US Dollar = 1.084 Euros\nGBP=0.8615, SEK=11.42, CHF=0.941"
+    assert _la3_findings(shown=shown)
 
 
 @pytest.mark.parametrize(
@@ -1738,6 +1750,8 @@ def test_a_pair_quote_supports_the_rate_used_for_division(pair):
     [
         '{"base":"USD","rates":{"JPY":150.25}}',
         '{"rates":{"JPY":150.25},"base":"USD"}',
+        '{"base_code":"USD","rates":{"JPY":150.25}}',
+        '{"rates":{"JPY":150.25},"base_code":"USD"}',
         "USD/JPY 150.25",
         "1 USD = 150.25 JPY",
     ],
@@ -1750,6 +1764,78 @@ def test_a_rate_per_base_currency_supports_multiplication(shown):
     assert _yen_findings(shown=shown, **args) == []
     assert _yen_findings(shown=shown.replace("USD", "CAD"), **args)
     assert _yen_findings(shown=shown.replace("JPY", "CAD"), **args)
+
+
+def _dollar_to_yen(**kwargs):
+    return _yen_findings(
+        script=JPY_CODE.replace('"USD":150', '"USD":150.25'),
+        output="invoice,currency,amount,amount_jpy\nF-1001,USD,1250,187812.50\n",
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "1 US Dollar = 150.25 Japanese Yen",
+        "1 U.S. dollar is 150.25 yen.",
+        "1 USD = ¥150.25",
+        "1 USD = ¥150.25 as of today",
+        "$1 = ¥150.25",
+        "US$1 = 150.25 JPY",
+        "150.25 Japanese Yen per US Dollar",
+        "¥150.25 per USD",
+    ],
+)
+def test_an_independent_unit_quote_supports_the_conversion(quote):
+    assert _dollar_to_yen(shown=quote) == []
+    assert _dollar_to_yen(request=quote, rewrite=True) == []
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "1 USD = 150.25 Chinese Yuan",
+        "1 USD = 150.25 Canadian Dollars",
+        "1 USD = 150.25 pesos",
+        "1 US Dollar = 150.25",
+        "$1 = 150.25",
+        "1 CAD = ¥150.25",
+        "1 Chinese Yuan = 150.25 Japanese Yen",
+        "C$1 = ¥150.25",
+        "HK$1 = ¥150.25",
+        "$1 = €150.25",
+        "1 USD = ¥150.25 CNY",
+        "1 Japanese Yen = 150.25 US Dollars",
+        "1 JPY = $150.25",
+        "1 USD = ¥0.00665557",
+        "Invoice total ¥150.25",
+        "$1 charged per item. ¥150.25",
+        "Charge ¥150.25 per USD invoice.",
+        '{"base_code":"JPY","rates":{"USD":150.25}}',
+        '{"base_code":"jpy","rates":{"USD":150.25}}',
+        '{"base_code":null,"rates":{"USD":150.25}}',
+        '{"base":"USD","base_code":"CAD","rates":{"JPY":150.25}}',
+    ],
+)
+def test_an_unrelated_or_reversed_quote_cannot_source_the_conversion(quote):
+    assert "187812.50" in _dollar_to_yen(shown=quote)[0].note
+    assert "187812.50" in _dollar_to_yen(context=quote)[0].note
+
+
+def test_separate_lookups_cannot_form_a_single_rate_response():
+    findings = _dollar_to_yen(
+        before=[_read("metadata.json", '{"base_code":"USD",')],
+        shown='"rates":{"JPY":150.25}}',
+    )
+    assert "187812.50" in findings[0].note
+
+
+def test_a_rate_printed_by_the_writer_is_not_an_independent_quote():
+    script = JPY_CODE.replace('"USD":150', '"USD":150.25')
+    quote = "1 USD = ¥150.25"
+    writer = _run_python(script + f"print({quote!r})", quote)
+    assert "187812.50" in _dollar_to_yen(before=[writer], rewrite=True)[0].note
 
 
 def test_malformed_pair_before_a_real_quote_does_not_consume_it():
