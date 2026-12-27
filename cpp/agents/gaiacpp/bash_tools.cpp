@@ -210,10 +210,9 @@ public:
         noteUntrackedWork("shell", command);
         for (const auto& folder : foldersNamedIn(source)) watch(folder);
         // GAIA's own folder is small, and finish() decides which of its files the person sees.
-        for (const auto& cwd : ranIn_) {
-            if (const auto folder = hostPath(cwd); !folder.empty() && FileChangeScope::current()->inOwnFolder(folder))
-                watch(folder);
-        }
+        const std::string own = FileChangeScope::current()->ownFolder();
+        std::error_code ec;
+        if (!own.empty() && fs::is_directory(fs::u8path(own), ec)) watch(own);
     }
 
     // Records what the command made. Returns what to tell the model when that failed.

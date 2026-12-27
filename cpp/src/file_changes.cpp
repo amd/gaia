@@ -982,13 +982,13 @@ void TurnRecorder::saveResult(json& entry, const std::string& name, const Publis
 
 void TurnRecorder::setOwnFolder(const std::string& folder) {
     std::lock_guard<std::mutex> lock(mutex_);
+    ownFolderPath_ = folder;
     ownFolder_ = folder.empty() ? "" : keyOf(realPath(fs::u8path(folder)) / "");
 }
 
-bool TurnRecorder::inOwnFolder(const std::string& path) {
-    const std::string key = keyOf(realPath(fs::u8path(path)) / "");
+std::string TurnRecorder::ownFolder() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return !ownFolder_.empty() && key.rfind(ownFolder_, 0) == 0;
+    return ownFolderPath_;
 }
 
 void TurnRecorder::markTemporary(const std::string& answer) {

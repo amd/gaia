@@ -1028,11 +1028,15 @@ TEST_F(FileChangesTest, AChartAScriptSavedInGaiasOwnFolderIsKept) {
     const fs::path own = work_ / "scratch";
     put(own / "plot.py", "open('chart.png', 'w').write('x')\nopen('notes.log', 'w').write('x')\n");
     turn_->setOwnFolder(own.u8string());
-    ASSERT_EQ(shell("cd \"" + own.generic_u8string() + "\" && " + python + " plot.py")["exit_code"], 0);
+    ASSERT_EQ(shell("cd scratch && " + python + " plot.py")["exit_code"], 0);
+    // Inline code, in a folder only the unquoted cd names.
+    ASSERT_EQ(shell("cd scratch && " + python + " -c \"open('plan.pdf', 'w').write('x')\"")["exit_code"], 0);
     turn_->finish("Here is your chart.");
     const json m = json::parse(bytesOf(record() / "manifest.json"));
     ASSERT_FALSE(entry(m, own / "chart.png").is_null()) << m.dump(1);
+    ASSERT_FALSE(entry(m, own / "plan.pdf").is_null()) << m.dump(1);
     EXPECT_FALSE(entry(m, own / "chart.png").value("temporary", false)) << m.dump(1);
+    EXPECT_FALSE(entry(m, own / "plan.pdf").value("temporary", false)) << m.dump(1);
     EXPECT_TRUE(entry(m, own / "notes.log").value("temporary", false)) << m.dump(1);
 }
 

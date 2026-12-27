@@ -114,7 +114,7 @@ public:
     /// Hide working files in GAIA's temporary folder from the change count.
     /// Keep published and named outputs, and the only copy of a result. Undo covers every file.
     void setOwnFolder(const std::string& folder);
-    bool inOwnFolder(const std::string& path);
+    std::string ownFolder();
 
     /// Save the state the turn left each file in. A turn that changed nothing leaves no record.
     /// Without an answer, nothing says which temporary files matter, so none is marked.
@@ -138,6 +138,7 @@ private:
     std::string dir_;
     std::set<std::string> published_;  // paths recorded by notePublished, even when the answer omits them
     std::string ownFolder_;  // normalized, with a trailing separator; "" for none
+    std::string ownFolderPath_;  // as given
     std::mutex mutex_;
     json manifest_;
     std::map<std::string, std::size_t> known_;  // normalized path to manifest index until finish()
