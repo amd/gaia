@@ -469,11 +469,11 @@ gaia uninstall --purge --purge-hf-cache     # Also remove ~/.cache/huggingface/
 | Terminal UI and agent binaries (one-line installer), plus each agent's install record (`gaia-agent.install.json` and `gaiacpp.install.json`, its version and SHA-256, which GAIA checks before starting it). It also holds the `gaia` and `gaia-mcp` commands (links to `~/.gaia/core` on Linux and macOS; on Windows the frozen `gaia` itself), and is the only GAIA directory the installer puts on your PATH | `~/.gaia/bin/` |
 | The frozen `gaia` the one-line installer runs (Linux and macOS) | `~/.gaia/core/` |
 | The copy of its `gaia` an AppImage runs, which outlives the AppImage's mount | `~/.gaia/app-core/` |
-| Agent run traces | `~/.gaia/traces/` |
+| Agent run traces | `~/.gaia/traces/` (`$GAIA_HOME/traces/` when `GAIA_HOME` is set) |
 | Daemon state (token, custody database, logs) | `~/.gaia/host/` (`$GAIA_HOME/host/` when `GAIA_HOME` is set) |
 | Models (managed by Lemonade) | The Hugging Face cache (`~/.cache/huggingface/hub/`, or under `HF_HOME`), or the folder chosen under **Use models already on this PC** |
 
-Setting `GAIA_HOME` moves everything GAIA stores as you use it: chats, documents, memory, saved website sign-ins, schedules, skills, installed agents and the MCP server list. The programs in `bin/`, `core/` and `app-core/`, the desktop app's and terminal UI's logs, the terminal UI's own chats, pasted images and traces, and the sign-ins of your connected accounts don't move. Memory settings, schedules and website sign-ins that an older version left in `~/.gaia` are still read until the new folder has its own. It must not be your home directory or one of its parents.
+Setting `GAIA_HOME` moves everything GAIA stores as you use it: chats, documents, memory, saved website sign-ins, schedules, skills, installed agents and the MCP server list. The programs in `bin/`, `core/` and `app-core/`, the desktop app's logs, the terminal UI's own chats and pasted images, and the sign-ins of your connected accounts don't move. Memory settings, schedules and website sign-ins that an older version left in `~/.gaia` are still read until the new folder has its own. It must not be your home directory or one of its parents.
 
 ## Privacy
 

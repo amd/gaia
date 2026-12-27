@@ -150,6 +150,7 @@ private:
     /// the waiting events instead, or one status when none wait.
     void runQuery(const std::string& query, bool events = false);
     json runApiRequest(const std::string& line);
+    bool applyTurnEffort(AgentConfig& cfg) const;
     bool documentControls() const;
     bool apiRequestSeen_ = false;
     /// post_event: hand the agent the event and write one status, queued or refused.
