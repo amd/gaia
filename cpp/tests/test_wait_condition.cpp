@@ -185,6 +185,26 @@ TEST(WaitForConditionTest, AsksAndGrantsLikeTheShellItPollsThrough) {
     EXPECT_TRUE(wait.needsConfirm(json::object()));
 }
 
+TEST(WaitForConditionTest, GrantsAndConfirmationSeeTheSameWorkingFolder) {
+    int calls = 0;
+    ToolInfo shell = fakeShell({exited(0)}, &calls);
+    shell.grantScope = [](const json& args) { return args.at("command").get<std::string>(); };
+    std::string checked;
+    shell.needsConfirm = [&](const json& args) {
+        checked = args.at("command").get<std::string>();
+        return true;
+    };
+    const ToolInfo wait = waitForConditionTool(shell, [] { return false; });
+    const json here = {{"command", "check-status"}};
+    const json there = {{"command", "check-status"}, {"working_directory", "other folder"}};
+    EXPECT_EQ(wait.grantScope(here), "check-status");
+    EXPECT_TRUE(wait.needsConfirm(there));
+    EXPECT_EQ(checked, "cd 'other folder' && check-status");
+    EXPECT_EQ(wait.grantScope(there), checked);
+    EXPECT_NE(wait.grantScope(there), wait.grantScope(here));
+    EXPECT_EQ(calls, 0);
+}
+
 TEST(WaitForConditionTest, TheGaiaAgentWaitsForARealCommandAfterApproval) {
     Workdir w;
     bench::MockLlmServer mock;

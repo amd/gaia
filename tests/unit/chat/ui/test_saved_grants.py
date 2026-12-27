@@ -343,6 +343,21 @@ class TestRelayedTurns:
         (card,) = self._code_card(handler, "python y.py")
         handler.set_relay_confirmation(None)
 
+    def test_a_card_with_no_always_carries_the_reason(self):
+        handler, _ = _relayed_handler()
+        event = _relayed_prompt(
+            action="bash_execute", args={"command": "mkdir a && rm b"}
+        )
+        event.pop("always_scope", None)
+        event["no_always"] = "delete"
+        relay._dispatch_one(
+            handler, event, GAIA_PROFILE, answers_confirmations=True, offers_always=True
+        )
+        (card,) = [e for e in _emitted(handler) if e["type"] == "permission_request"]
+        assert card["no_always"] == "delete"
+        assert "always_scope" not in card
+        handler.set_relay_confirmation(None)
+
     def test_a_card_auto_raises_offers_the_same_always(self):
         from gaia.ui.auto_mode import Verdict
 

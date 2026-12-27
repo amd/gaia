@@ -261,7 +261,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				scope = grantShown(e.AlwaysLabel, e.AlwaysScope)
 				changes = e.ChangesScope
 			}
-			cm = cm.WithLiveChannel(e.ConfirmID, scope).WithChangesScope(changes)
+			cm = cm.WithLiveChannel(e.ConfirmID, scope).WithChangesScope(changes).WithNoAlways(e.NoAlways)
 		}
 		cm.SetModeHint(m.permissionModeHint())
 		cm.SetWidth(m.cardWidth())

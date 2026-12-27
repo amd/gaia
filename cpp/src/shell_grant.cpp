@@ -44,7 +44,7 @@ bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPa
 }
 }  // namespace
 
-std::string shellCommandScope(const std::string& command, bool posixShell) {
+std::string shellCommandScope(const std::string& command, bool posixShell, std::string* why) {
     const std::string cmd = detail::trim(command);
     // Approved only as written, as the user saw it.
     const std::string exact = "exact:" + cmd;
@@ -75,7 +75,10 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
         bool code = false;
         const std::string family = quiet ? program : oneCommandFamily(part, code);
         // A delete's grant covers one plain command, never a line or a quoted word.
-        if (deletes.count(family) && (parts.size() > 1 || cmd.find_first_of("\"'\\") != std::string::npos)) return exact;
+        if (deletes.count(family) && (parts.size() > 1 || cmd.find_first_of("\"'\\") != std::string::npos)) {
+            if (why) *why = "delete";
+            return exact;
+        }
         if (family.empty()) return exact;
         const bool reads = quiet || isReadOnlyShellCommand(part.text, posixShell);
         if (part.fed && !reads && mayStoreInput(family, posixShell)) {
@@ -181,9 +184,14 @@ std::string codeFamily(const ShellPart& part, const std::string& language) {
 }
 
 // The name one command's grant goes by, or "" for one approved only as written. Sets `chatOnly` for a
-// program that can do anything the user can.
+// program that can do anything the user can, or that uses this PC's own ports.
 std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
     if (part.words.empty() || part.words[0].empty()) return "";
+    if (part.words[0] == "nohup" && part.words.size() > 1 && part.words[1][0] != '-') {
+        ShellPart run = part;
+        run.words.erase(run.words.begin());
+        return oneCommandFamily(run, chatOnly);
+    }
     std::string program = part.words[0], sub;
 #ifdef _WIN32
     program = detail::lowerAscii(program);
@@ -197,10 +205,19 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
     const auto runs = code.find(program.substr(0, program.find_last_not_of("0123456789.") + 1));
     if (runs != code.end() && program.back() != '.') {
         chatOnly = true;
+        // One that only this PC can reach is a smaller yes than any server.
+        if (!part.expands && !loopbackServerPort(part.words).empty()) return kLoopbackServer;
         return codeFamily(part, runs->second);
     }
     if (part.redirects || part.expands || runsAGivenArgument(program, part)) return "";
     const auto& given = part.words;
+    if (program == "curl") {
+        const std::string port = loopbackPort(given);
+        if (!port.empty()) chatOnly = true;
+        if (port.empty()) return "";
+        // Reading a page is a smaller yes than a request with its own method, headers or data.
+        return "curl localhost:" + port + (plainRequest(given)->sends ? kAnyRequest : "");
+    }
     // Programs that do one thing, whatever their arguments.
     static const std::set<std::string> plain = {
         "ls", "dir", "cat", "type", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "cd", "which",
@@ -278,13 +295,21 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
 }
 }  // namespace
 
-std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote) {
+std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote, std::string* why) {
+    std::string unused, &reason = why ? *why : unused;
+    if (!tool) return "";
     // A note's grant could not cover what a later call carries.
-    if (!tool || !riskNote.empty()) return "";
+    if (!riskNote.empty()) reason = "warned";
+    if (!riskNote.empty()) return "";
     const std::string key = grantKeyOf(*tool, args);
+    if (!isShellTool(tool->name)) return key;
+    const ShellJudgement judged = judgeShellCommand(args.value("command", ""), "", {}, nullptr);
+    if (key.empty()) reason = judged.uncertain ? "unnamed" : "one_time";
     // A chain kept as written would read as covering less than it does.
-    const bool written = isShellTool(tool->name) && key.find(":exact:") == tool->name.size();
-    return written && judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound ? "" : key;
+    if (key.find(":exact:") != tool->name.size() || !judged.compound) return key;
+    reason = "unnamed";
+    shellCommandScope(args.value("command", ""), true, &reason);
+    return "";
 }
 
 }  // namespace gaia

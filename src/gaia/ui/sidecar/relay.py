@@ -583,6 +583,8 @@ def _dispatch_one(
                 request["always_scope"] = always_scope
                 if event.get("always_label"):
                     request["always_label"] = str(event["always_label"])
+            elif event.get("no_always"):
+                request["no_always"] = str(event["no_always"])
             if changes_scope:
                 request["changes_scope"] = changes_scope
             if event.get("risk"):
@@ -1231,6 +1233,7 @@ def relay_query(
     vision_unavailable: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
+    app_ports: Optional[List[int]] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
@@ -1274,6 +1277,9 @@ def relay_query(
 
     *ctx_size* — the context window the turn's model is loaded with, for a
     sidecar that lists ``capabilities.ctx_size`` (gaiacpp).
+
+    *app_ports* — where this app itself answers, for a sidecar that lists
+    ``capabilities.app_ports`` (gaiacpp): a shell request there always asks.
 
     *documents* — absolute paths of the chat's attached files, for a sidecar
     the caller has established takes them (``profiles.documents_supported``).
@@ -1391,6 +1397,8 @@ def relay_query(
         body["reasoning_effort"] = reasoning_effort
     if ctx_size is not None:
         body["ctx_size"] = ctx_size
+    if app_ports:
+        body["app_ports"] = app_ports
 
     syncs_mode = full_access is not None and bool(session_id)
     enable_after_start = False

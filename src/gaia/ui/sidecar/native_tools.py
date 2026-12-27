@@ -21,8 +21,8 @@ _DENIED_BY_USER_RE = re.compile(r"^Tool '[^']+' execution denied by user$")
 WRITE_FILES_PROMPT = "write_files"
 
 #: What an "always" answer covers when it also opens a place outside the chat's
-#: folders, runs any code of a language or uses a skill's tool. It ends with the
-#: chat, so it is never kept for every chat.
+#: folders, runs any code of a language, uses a port on this PC or uses a
+#: skill's tool. It ends with the chat, so it is never kept for every chat.
 _CHAT_ONLY_SCOPES = (
     "new files in ",
     "reading files in ",

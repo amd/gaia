@@ -2745,20 +2745,22 @@ constexpr SectionEntry kSections[] = {
          "tool or a riskier call gets no hint.\n"
          "\n"
          "Some questions have no **Always allow**, on purpose, because a standing yes\n"
-         "would defeat the reason for asking. Each of these asks every time:\n"
-         "\n"
-         "- letting the chat use a folder it can't reach yet (a yes covers this chat\n"
-         "  only). For a file, you can also allow reading the files beside it in this chat;\n"
-         "- a call GAIA warns about (one that could delete, overwrite or reach outside\n"
-         "  what you asked);\n"
-         "- a shell line GAIA can't split into the programs it runs, or one that chains\n"
-         "  a delete (`rm`, `git reset`) with other commands;\n"
-         "- sharing context with a coding app in developer mode.",
+         "would defeat the reason for asking. Each of these asks every time:",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
-     "A line of several commands (`mkdir out && cp a out`) does get **Always allow**,\n"
+     "- letting the chat use a folder it can't reach yet (a yes covers this chat\n"
+         "  only). For a file, you can also allow reading the files beside it in this chat;\n"
+         "- a call GAIA warns about (one that could delete, overwrite or reach outside\n"
+         "  what you asked, or that reaches another device on your network);\n"
+         "- a shell line GAIA can't split into the programs it runs, or one that chains\n"
+         "  a delete or a branch switch (`rm`, `git reset`, `git checkout`) with other commands;\n"
+         "- a command that signs in, shows a password or key, or changes something online\n"
+         "  (`git push`, `gh pr merge`);\n"
+         "- sharing context with a coding app in developer mode.\n"
+         "\n"
+         "A line of several commands (`mkdir out && cp a out`) does get **Always allow**,\n"
          "for the programs it names (*Always allow running mkdir, cp commands*).\n"
          "\n"
          "For a script or inline code, the button names the language (*Always allow running\n"
@@ -2768,7 +2770,22 @@ constexpr SectionEntry kSections[] = {
          "so. It lasts for this chat only: **Keep for\n"
          "every chat** isn't offered. It covers only that language: a line that also deletes\n"
          "something, prints a password or key, or runs a program GAIA can't name still asks,\n"
-         "and a module such as `python -m pip install` has its own answer.\n"
+         "and a module such as `python -m pip install` has its own answer.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
+     "A web server for a folder that only this PC can reach (`python -m http.server\n"
+         "8123 --bind 127.0.0.1`) and a request to one port on this PC\n"
+         "(`curl http://localhost:8123`) can be allowed for this chat too. The answer for the\n"
+         "server covers servers like it on any port. The answer for a request covers\n"
+         "that port and no other address, never a request that follows redirects, and never\n"
+         "GAIA's own services. Allowing GAIA to read from the port doesn't let it send data\n"
+         "there: that card says *(any request)*. A server other PCs could reach, one for a\n"
+         "folder outside the chat's or with links that lead there, or one started in a\n"
+         "folder with Python files, is a separate, wider answer.\n"
+         "\n"
+         "When a command has no **Always allow**, the card says why in one line.\n"
          "\n"
          "Trusting a project folder asks once per folder: GAIA saves the answer, and\n"
          "`gaia trust list` and `gaia trust forget` show and undo it.",
@@ -2867,6 +2884,16 @@ constexpr SectionEntry kSections[] = {
          "  The reason is shown in the app's language, and the model writes its own in\n"
          "  the language you wrote in.\n"
          "  A local chat is never checked by a cloud model.\n"
+         "- **Showing a page on this PC.** A web server for the chat's folder that only\n"
+         "  this PC can reach (`--bind 127.0.0.1`) is checked like other routine work, and\n"
+         "  so is a plain request to it or to a public address. A server without that",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode \342\200\272 How Auto decides, and what it always asks about",
+     "  setting, one in a folder that holds Python files, one whose port another\n"
+         "  program already uses, and a request to any other local or private address\n"
+         "  always ask. A name that leads to a private address counts as one.\n"
          "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
          "  ran without a question.\n"
          "\n"

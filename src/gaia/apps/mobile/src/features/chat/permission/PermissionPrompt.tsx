@@ -9,6 +9,7 @@ import Animated, { FadeInDown, FadeOut, FadeOutDown, useReducedMotion } from 're
 import { isolate, pluralKey, type Say } from '@webui/i18n/registry';
 import type { GaiaNotification } from '@webui/types/agent';
 import {
+    alwaysNoteKey,
     alwaysScopeWith,
     chatOnlyScope,
     exactCommandRef,
@@ -390,6 +391,7 @@ export function PermissionPrompt({
 
     const scope = offeredScope(prompt);
     const chatOnly = chatOnlyScope(scope);
+    const alwaysNote = alwaysNoteKey(prompt);
     const asked = askedFiles(prompt);
     const changes = prompt.changesScope ? { ...prompt, alwaysScope: prompt.changesScope } : null;
     const [showMore, setShowMore] = useState(false);
@@ -454,6 +456,11 @@ export function PermissionPrompt({
                             <Stack gap="md">
                                 <CallDetails prompt={prompt} />
                                 {fullAccessPending ? <Notice tone="info" message={t('perm.fullPendingNote')} testID="perm-full-pending" /> : null}
+                                {alwaysNote && !expired ? (
+                                    <Text role="caption" tone="secondary" testID="perm-always-note">
+                                        {t(alwaysNote)}
+                                    </Text>
+                                ) : null}
                                 {suggestAlways && !chatOnly && !expired ? (
                                     <Text role="caption" tone="secondary">
                                         {t.compose(

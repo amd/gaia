@@ -138,7 +138,13 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
         {"poll_interval", ToolParamType::INTEGER, false, "Seconds between checks (5-60)"},
     };
     info.policy = shell.policy;
-    info.grantScope = shell.grantScope;
+    if (shell.grantScope) {
+        // A standing approval must cover the same working folder that the
+        // confirmation check sees, including on each subsequent wait.
+        info.grantScope = [scope = shell.grantScope](const json& args) {
+            return scope(json{{"command", waitCommandAsRun(args)}});
+        };
+    }
     if (shell.needsConfirm) {
         info.needsConfirm = [needs = shell.needsConfirm](const json& args) {
             return needs(json{{"command", waitCommandAsRun(args)}});

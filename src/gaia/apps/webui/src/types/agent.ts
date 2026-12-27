@@ -41,6 +41,8 @@ export interface GaiaNotification {
   alwaysScope?: string;
   /** `alwaysScope` in plain words, e.g. "editing notes.txt". */
   alwaysLabel?: string;
+  /** Why no "always allow" is offered: `warned`, `one_time`, `delete` or `unnamed`. */
+  noAlways?: string;
   /** The wider "changes to files in <folder>" the same card also offers. */
   changesScope?: string;
   /** The tool in plain words, e.g. "writing file". */
