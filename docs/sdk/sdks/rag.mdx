@@ -71,6 +71,10 @@ over 200 MB unpacked, 500,000 rows or 2,000,000 cells is refused before it is
 opened (`SpreadsheetReadError`, status `workbook_too_large`), so a hostile file
 can't exhaust memory.
 
+Line breaks inside Excel cells become spaces so each row stays on one line.
+In a new session, the first time you index a workbook that an older reader
+cached, the SDK reads it again to refresh the saved text.
+
 Images are indexed by the text the vision model (`RAGConfig.vlm_model`) reads
 from them. If that model isn't available on Lemonade, or `use_vlm=False`,
 indexing an image fails with an error that says how to fix it. It never
