@@ -4,15 +4,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
 from gaia.llm.vlm_client import VLMExtractionError
-from gaia.rag.sdk import RAGSDK, RAGConfig
+from gaia.rag.sdk import RAGSDK, RAGConfig, forget_cached_document
 
 NEW_TEXT = "Fees rise in May."
 
@@ -113,12 +115,10 @@ def _index(
     return result, " ".join(sdk.chunks)
 
 
-def _cache_older_text(tmp_path, path, **metadata):
+def _cache_older_text(tmp_path, path, text="Old text.", **metadata):
     """Leave the entry a reader with other output wrote for *path*."""
     record = {"num_pages": None, "vlm_pages": None, "total_images": None, **metadata}
-    with patch.object(
-        RAGSDK, "_extract_text_from_file", return_value=("Old text.", record)
-    ):
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=(text, record)):
         _index(tmp_path, path)
 
 
@@ -191,6 +191,7 @@ def test_image_text_is_kept_when_a_slide_cannot_be_read_again(
     assert result["from_cache"]
     assert "Old text" in served
     assert entry.read_bytes() == older
+    assert not Path(f"{entry}.image-retry").exists()
 
     # The next session tries again, and keeps what it reads.
     result, served = _index(tmp_path, deck, vision_up=True, failing_slides=set())
@@ -245,11 +246,14 @@ def test_successful_vision_calls_can_still_lose_saved_captions(tmp_path, loss):
         assert result["success"] and result.get("from_cache")
         assert "old 1" in " ".join(current.chunks)
         assert entry.read_bytes() == old
+        marker = Path(f"{entry}.image-retry")
+        assert marker.is_file()
 
         stage, failures = "new", iter([False, False])
         recovered = _sdk(tmp_path)
         assert recovered.reindex_document(str(deck))["total_images"] == 2
         assert "new 2" in " ".join(recovered.chunks)
+        assert not marker.exists()
 
 
 @pytest.mark.parametrize("cancel", [False, True], ids=["partial", "cancelled"])
@@ -295,3 +299,141 @@ def test_converted_slide_preserves_the_cache_after_a_partial_decode(tmp_path, ca
     # A cancelled model wait must not fall through to the native slide reader.
     vlm.extract_from_page_images.assert_called_once_with([good], page_num=1)
     assert entry.read_bytes() == old
+
+
+def test_only_the_slide_missing_a_picture_keeps_saved_captions(tmp_path):
+    deck = tmp_path / "deck.pptx"
+    _image_pptx(deck, 2)
+    sdk = _sdk(tmp_path)
+    old = "\n\n".join(
+        sdk._merge_page_texts(
+            f"[Page {n}]\nOld text.", [{"image_num": 1, "text": f"Saved {n}"}], n
+        )
+        for n in (1, 2)
+    )
+    _cache_older_text(tmp_path, deck, text=old, vlm_pages=2, total_images=2)
+    with patch(
+        "gaia.rag.pptx_utils.count_images_in_slide",
+        side_effect=[(False, 0), (True, 1)] * 2,
+    ):
+        first, _ = _index(tmp_path, deck, vision_up=True, failing_slides=set())
+        assert first.get("from_cache")
+        second, text = _index(tmp_path, deck, vision_up=True, failing_slides=set())
+    assert not second.get("from_cache") and second["total_images"] == 2
+    assert text.count(NEW_TEXT) == 2 and "Old text" not in text
+    assert text.count("Saved 1") == text.count("Picture 2") == 1
+    assert "Saved 2" not in text and "Picture 1" not in text
+
+
+@pytest.fixture
+def saved_pictures(tmp_path):
+    deck = tmp_path / "deck.pptx"
+    _image_pptx(deck, 1, pictures=2)
+    sdk = _sdk(tmp_path)
+    captions = [{"image_num": n, "text": f"Saved {n}"} for n in (1, 2)]
+    text = sdk._merge_page_texts("[Page 1]\nOld text.", captions, 1)
+    _cache_older_text(tmp_path, deck, text=text, vlm_pages=1, total_images=2)
+    return deck, Path(sdk._get_cache_path(str(deck)) + ".image-retry")
+
+
+def test_reject_mismatched_conversion_before_reading_pictures(tmp_path, saved_pictures):
+    from pypdf import PdfWriter
+
+    deck, _ = saved_pictures
+    pdf = tmp_path / "deck.pdf"
+    writer = PdfWriter()
+    for _ in range(2):  # The original deck has one slide.
+        writer.add_blank_page(width=400, height=300)
+    writer.write(str(pdf))
+    sdk = _sdk(tmp_path)
+    vlm = MagicMock()
+    vlm.check_availability.return_value = True
+    vlm.extract_from_page_images.return_value = [
+        {"image_num": n, "text": f"New {n}"} for n in (1, 2)
+    ]
+    with (
+        patch("gaia.llm.VLMClient", return_value=vlm),
+        patch("gaia.rag.sdk.resident_vision_model", return_value="vision-model"),
+        patch("gaia.rag.pptx_utils.convert_pptx_to_pdf", return_value=str(pdf)),
+        patch(
+            "gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)
+        ) as scan,
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        result = sdk.index_document(str(deck))
+    assert result["success"] and not result.get("from_cache")
+    scan.assert_not_called()
+    vlm.extract_from_page_images.assert_called_once()
+    text = " ".join(sdk.chunks)
+    assert "New 1" in text and "New 2" in text and "Saved" not in text
+
+
+@pytest.mark.parametrize(
+    "loss, attempts", [("wmf", 1), ("emf", 1), ("blank", 2), ("skipped", 2)]
+)
+def test_persistent_picture_loss_still_updates_the_slide(
+    tmp_path, saved_pictures, monkeypatch, caplog, loss, attempts
+):
+    deck, marker = saved_pictures
+    if loss in {"wmf", "emf"}:
+        from pptx.shapes.picture import Picture
+        from pptx.util import Inches
+
+        # The first picture cannot render here. The remaining PNG becomes
+        # picture 1, so merging by number would replace the wrong caption.
+        original = Picture.image
+        vector = SimpleNamespace(ext=loss, blob=b"unsupported vector")
+
+        def picture(shape):
+            return vector if shape.left == Inches(1) else original.__get__(shape)
+
+        monkeypatch.setattr(Picture, "image", property(picture))
+    elif loss == "skipped":
+        monkeypatch.setattr(
+            "gaia.rag.pptx_utils.count_images_in_slide", lambda slide: (False, 0)
+        )
+
+    vlm = MagicMock()
+    vlm.check_availability.return_value = True
+    replies = [{"image_num": 1, "text": "Replacement"}]
+    if loss == "blank":
+        replies.append({"image_num": 2, "text": "  "})
+    vlm.extract_from_page_images.return_value = replies
+    with (
+        patch("gaia.llm.VLMClient", return_value=vlm),
+        patch("gaia.rag.sdk.resident_vision_model", return_value="vision-model"),
+        patch("gaia.rag.pptx_utils.convert_pptx_to_pdf", return_value=None) as convert,
+    ):
+        for n in range(1, attempts + 2):
+            sdk = _sdk(tmp_path)
+            index = sdk.reindex_document if n == 2 else sdk.index_document
+            result = index(str(deck))
+            assert result["success"] and result["total_images"] == 2
+            assert bool(result.get("from_cache")) == (n != attempts)
+            assert marker.exists() == (n < attempts)
+            text = " ".join(sdk.chunks)
+            assert (NEW_TEXT in text) == (n >= attempts)
+            assert text.count("Saved 1") == text.count("Saved 2") == 1
+            assert "Replacement" not in text
+    assert convert.call_count == attempts
+    expected = 0 if loss == "skipped" else attempts
+    assert vlm.extract_from_page_images.call_count == expected
+    assert "once the vision model is available" not in caplog.text
+
+
+@pytest.mark.parametrize("remove", ["forget", "clear"])
+def test_removing_a_document_clears_its_retry(tmp_path, saved_pictures, remove):
+    deck, marker = saved_pictures
+    with patch("gaia.rag.pptx_utils.count_images_in_slide", return_value=(False, 0)):
+        _index(tmp_path, deck, vision_up=True)
+    assert marker.is_file()
+    unrelated = marker.with_name("notes.image-retry")
+    unrelated.write_bytes(b"keep")
+    sdk = _sdk(tmp_path)
+    if remove == "forget":
+        digest = hashlib.sha256(deck.read_bytes()).hexdigest()
+        forget_cached_document(digest, [], cache_dir=sdk.config.cache_dir)
+    else:
+        sdk.clear_cache()
+    assert not marker.exists()
+    assert unrelated.read_bytes() == b"keep"
