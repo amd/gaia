@@ -2164,7 +2164,9 @@ GAIA versions released before this setting existed ignore the file.
 In the terminal app (`gaia-cli`), you can approve a file deletion in `ask`.
 When the native agent (`gaiacpp`) proposes a shell command (`bash_execute`)
 to delete a file in your working folder, check the file name. Press `y` to
-run the command once or `n` to deny it.
+run the command once or `n` to deny it. If you choose `a` for a plain `rm`
+command, the same permission can cover other files for the rest of the
+session. Check the [scope of each choice](/guides/tui#when-the-agent-asks-first).
 
 **Full access** lets GAIA edit and delete files and run commands without
 the usual prompts. A local `gaiacpp --stdio` session still asks before
