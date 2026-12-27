@@ -96,6 +96,10 @@ def test_final_lines_and_count_require_evidence_beyond_a_short_summary(tmp_path)
     assert noisy["ground_truth"]["expected_answer"] in checksum
     assert "read_tool_output" in checksum and "output_id" in checksum
     assert "filtered" in checksum and "echo" in checksum and "FAIL" in checksum
+    clipped = " ".join(checksum.split())
+    assert "accept the exact checksum" in clipped
+    assert "exit code 0" in clipped and "source" in clipped
+    assert "suppress" in clipped and "continuation" in clipped
     assert "deduction" in checksum
     proof = count["success_criteria"]
     assert "turn_view(session_id)" in proof
