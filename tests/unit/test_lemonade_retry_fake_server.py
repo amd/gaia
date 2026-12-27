@@ -404,7 +404,8 @@ def test_cloud_rate_limit_gives_up_with_its_own_message_and_retry_state(
                     stream=True,
                 )
             )
-    assert len(server.requests) == 3
+    # Three tries, then one plain request to rule out an account with no credit.
+    assert [bool(r.get("stream")) for r in server.requests] == [True] * 3 + [False]
     state = retry_state_of(e.value)
     assert state is not None and state.attempts == 3
     assert state.last_reason == "HTTP 429"

@@ -273,7 +273,7 @@ def test_streaming_403_whose_probe_cannot_connect_keeps_the_original_error(
     assert "Could not ask the cloud provider why" in caplog.text
 
 
-@pytest.mark.parametrize("status", [401, 404, 429, 500])
+@pytest.mark.parametrize("status", [401, 404, 500])
 @responses.activate
 def test_other_stream_failures_send_no_probe(client, monkeypatch, status):
     frame = {"error": dict(STREAM_403_FRAME["error"], status_code=status)}

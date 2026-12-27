@@ -3170,7 +3170,7 @@ TEST(AgentStreaming, AProviderRefusalInsideTheStreamSaysWhyInsteadOfRequestFaile
         const json refusal = {{"status_code", c.status}, {"model", "fireworks.gpt-oss-120b"}};
         EXPECT_EQ(r.at("provider_error"), refusal);
         EXPECT_FALSE(r.contains("reply_cut")) << r.dump();
-        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_EQ(mock.requestCount(), c.status == 429 ? 2 : 1) << "a 429 is asked once if the account is empty";
         EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81") << "the next message still works";
     }
 }
@@ -3206,6 +3206,54 @@ TEST(AgentStreaming, ARejectedCloudKeyOrAnUnpaidAccountSaysWhatToDo) {
             EXPECT_EQ(mock.requestCount(), 1) << "asking again is refused again";
         }
     }
+}
+
+TEST(AgentStreaming, AnEmptyAccountBehindASharedStatusSaysToAddFunds) {
+    // The stream event carries only the number; the same refusal, unstreamed, names the reason.
+    const struct { int status; json error; } cases[] = {
+        {429, {{"code", "insufficient_quota"}, {"type", "insufficient_quota"}, {"message", "fake_key_1234"}}},
+        {429, {{"code", "credit_balance_exhausted"}, {"message", "No prepaid credits remaining."}}},
+        {429, {{"code", "project_spend_limit_exceeded"}, {"message", "Over the limit."}}},
+        {400, {{"type", "invalid_request_error"},
+               {"message", "Your credit balance is too low to access the Anthropic API."}}}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.error.dump());
+        const std::string body =
+            json{{"error", {{"message", "cloud (fireworks) request failed"}, {"type", "backend_error"},
+                            {"details", {{"status_code", c.status}, {"response", {{"error", c.error}}}}}}}}.dump();
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(providerRefusalEvent(c.status));
+        mock.pushResponse(body, c.status);
+        AgentConfig cfg = cloudCfg(mock, "fireworks.gpt-oss-120b");
+        cfg.llmRetries = 3;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("a private question");
+        const std::string said = r["result"];
+        EXPECT_EQ(said.rfind("Fireworks AI refused the request (HTTP " + std::to_string(c.status) + "): the account may be",
+                             0), 0u) << said;
+        EXPECT_NE(said.find("out of credit"), std::string::npos) << said;
+        EXPECT_EQ(r.value("error_kind", ""), "limit") << r.dump();
+        EXPECT_EQ(r.dump().find("fake_key"), std::string::npos) << r.dump();
+        ASSERT_EQ(mock.requestCount(), 2) << "one check, and no waiting to try again";
+        EXPECT_EQ(mock.receivedBodies().back().find("a private question"), std::string::npos)
+            << "the check never sends the conversation";
+    }
+}
+
+TEST(AgentStreaming, AnOrdinaryRateLimitIsStillRetried) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(providerRefusalEvent(429));
+    mock.pushResponse(R"({"error":{"code":"rate_limit_exceeded","message":"Rate limit reached for requests"}})", 429);
+    mock.pushSseStream(sse({delta({{"content", "81"}}, "stop")}));
+    AgentConfig cfg = cloudCfg(mock, "fireworks.gpt-oss-120b");
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81");
+    EXPECT_EQ(mock.requestCount(), 3);
 }
 
 TEST(AgentStreaming, AnotherProvidersUnpaidAccountNamesNoFireworksPage) {
@@ -3501,7 +3549,7 @@ TEST(AgentStreaming, AProviderRefusalOnTheClosingCallExplainsWhyTheTurnFailed) {
         ResilienceAgent agent(cfg);
         agent.initForTest();
         const json r = agent.processQuery("add 1 and 2");
-        ASSERT_EQ(mock.requestCount(), 2);
+        ASSERT_EQ(mock.requestCount(), c.status == 429 ? 3 : 2);
         EXPECT_EQ(agent.executed, std::vector<std::string>{"add"});
         EXPECT_EQ(r["status"], "error") << r.dump();
         EXPECT_EQ(r.value("error_kind", ""), c.kind);
