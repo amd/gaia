@@ -7,7 +7,7 @@ import { Sidebar } from '../Sidebar';
 import { useChatStore } from '../../stores/chatStore';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
-import type { Session } from '../../types';
+import type { Document, Session } from '../../types';
 import * as messageQueue from '../../utils/messageQueue';
 import { CHAT_DELETE_UNDO_MS } from '../../utils/undo';
 
@@ -80,6 +80,17 @@ describe('Sidebar', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Connectors' }));
         expect(useChatStore.getState().settingsSection).toBe('connectors');
+    });
+
+    it.each([false, true])('shows on Documents that a file is being read (collapsed: %s)', (collapsed) => {
+        const doc = { id: 'd', filename: 'survey.pdf', indexing_status: 'indexing' } as Document;
+        useChatStore.setState({ sidebarCollapsed: collapsed, documents: [doc] });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const reading = screen.getByRole('button', { name: 'Documents (Indexing)' });
+        expect(reading.querySelector('[data-eyes="read"]')).toBeInTheDocument();
+        act(() => useChatStore.setState({ documents: [{ ...doc, indexing_status: 'complete' }] }));
+        expect(screen.getByRole('button', { name: 'Documents' }).querySelector('[data-eyes]')).toBeNull();
+        act(() => useChatStore.setState({ sidebarCollapsed: false, documents: [] }));
     });
 
     it('puts search above New chat, expanded and collapsed', () => {

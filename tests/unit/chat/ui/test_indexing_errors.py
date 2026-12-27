@@ -194,7 +194,7 @@ class TestUploadIndexingFailure:
         doc_file = home_tmp_dir / "test.txt"
         doc_file.write_text("hello world")
 
-        async def mock_index_fail(path, display_name=None):
+        async def mock_index_fail(path, display_name=None, progress_key=None):
             raise RuntimeError("embedder not loaded")
 
         with patch("gaia.ui.server._index_document", mock_index_fail):
@@ -214,7 +214,7 @@ class TestUploadIndexingFailure:
         doc_file = home_tmp_dir / "report.txt"
         doc_file.write_text("hello world")
 
-        async def mock_index_fail(path, display_name=None):
+        async def mock_index_fail(path, display_name=None, progress_key=None):
             raise RuntimeError("embedder unavailable")
 
         with patch("gaia.ui.server._index_document", mock_index_fail):
@@ -233,7 +233,7 @@ class TestUploadIndexingFailure:
         doc_file = home_tmp_dir / "empty.txt"
         doc_file.write_text("x")
 
-        async def mock_index_zero(path, display_name=None):
+        async def mock_index_zero(path, display_name=None, progress_key=None):
             return 0
 
         with patch("gaia.ui.server._index_document", mock_index_zero):
@@ -245,14 +245,14 @@ class TestUploadIndexingFailure:
         assert resp.status_code == 200
         data = resp.json()
         assert data["indexing_status"] == "failed"
-        assert data["last_error"] == "indexing produced 0 chunks"
+        assert data["last_error"] == "GAIA found no text to read in this file."
 
     def test_small_file_success_has_chunks(self, home_tmp_dir, client):
         """Successful indexing returns chunk_count > 0."""
         doc_file = home_tmp_dir / "test.txt"
         doc_file.write_text("hello world")
 
-        async def mock_index_ok(path, display_name=None):
+        async def mock_index_ok(path, display_name=None, progress_key=None):
             return 5
 
         with patch("gaia.ui.server._index_document", mock_index_ok):

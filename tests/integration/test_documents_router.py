@@ -69,6 +69,18 @@ def _index_folder(client, payload):
     raise AssertionError(f"folder job {job_id} did not finish: {r.text}")
 
 
+def _settled(client, doc):
+    """The document's row once it is no longer being read."""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        rows = client.get("/api/documents").json()["documents"]
+        row = next(d for d in rows if d["id"] == doc["id"])
+        if row["indexing_status"] not in ("pending", "indexing"):
+            return row
+        time.sleep(0.05)
+    raise AssertionError(f"still being read: {row}")
+
+
 @pytest.fixture
 def mock_index_document():
     """Patch the RAG index function with an AsyncMock returning 7 chunks."""
@@ -524,8 +536,10 @@ def test_upload_blob_oversized_returns_413(
     mock_index_document.assert_not_called()
 
 
-def test_upload_blob_indexing_failure_cleans_up_file(client, managed_docs_sandbox):
-    """If _index_document raises, the final file must be unlinked."""
+def test_upload_blob_indexing_failure_leaves_a_retryable_row(
+    client, managed_docs_sandbox
+):
+    """A failed file stays listed with its reason; removing the row removes the copy."""
     with patch(
         "gaia.ui.server._index_document",
         new=AsyncMock(side_effect=RuntimeError("RAG exploded")),
@@ -534,27 +548,27 @@ def test_upload_blob_indexing_failure_cleans_up_file(client, managed_docs_sandbo
             "/api/documents/upload",
             files={"file": ("doomed.txt", b"will fail", "text/plain")},
         )
-    assert response.status_code == 500
+    assert response.status_code == 200, response.text
+    row = _settled(client, response.json())
+    assert row["indexing_status"] == "failed"
+    assert row["last_error"] == "RAG exploded"
+    assert [p.name for p in managed_docs_sandbox.iterdir()] == ["doomed.txt"]
 
-    # File should NOT be left on disk
-    leftover = list(managed_docs_sandbox.iterdir())
-    assert leftover == [], f"Orphaned files after indexing failure: {leftover}"
+    assert client.delete(f"/api/documents/{row['id']}").status_code == 200
+    assert list(managed_docs_sandbox.iterdir()) == []
 
 
-def test_upload_blob_truncated_pdf_is_a_user_error_with_its_kind(
-    client, managed_docs_sandbox
-):
-    """A dropped damaged PDF is the file's fault: 4xx with the kind, not a 500."""
+def test_upload_blob_truncated_pdf_keeps_its_kind(client, managed_docs_sandbox):
+    """A dropped damaged PDF is the file's fault, and its row says so."""
     response = client.post(
         "/api/documents/upload",
         files={"file": ("broken.pdf", b"%PDF-1.4\n1 0 obj\n<<", "application/pdf")},
     )
 
-    assert response.status_code == 422, response.text
-    detail = response.json()["detail"]
-    assert detail["status"] == "corrupted"
-    assert "broken" in detail["message"]
-    assert list(managed_docs_sandbox.iterdir()) == []
+    assert response.status_code == 200, response.text
+    row = _settled(client, response.json())
+    assert (row["indexing_status"], row["error_kind"]) == ("failed", "corrupted")
+    assert "broken" in row["last_error"]
 
 
 # ── Delete endpoint cleanup ──────────────────────────────────────────────────
@@ -730,10 +744,10 @@ def test_upload_corrupt_pdf_error_names_original_file(client, managed_docs_sandb
         files={"file": ("broken.pdf", _CORRUPT_PDF, "application/pdf")},
     )
 
-    assert r.status_code == 422, r.text
-    detail = r.json()["detail"]
-    assert detail["status"] == "corrupted"
-    _assert_names_user_file(detail["message"])
+    assert r.status_code == 200, r.text
+    row = _settled(client, r.json())
+    assert (row["indexing_status"], row["error_kind"]) == ("failed", "corrupted")
+    _assert_names_user_file(row["last_error"])
 
 
 def test_upload_path_corrupt_pdf_error_names_original_file(client, home_tmp_dir):
@@ -745,7 +759,7 @@ def test_upload_path_corrupt_pdf_error_names_original_file(client, home_tmp_dir)
     r = client.post("/api/documents/upload-path", json={"filepath": str(pdf)})
 
     assert r.status_code == 200, r.text
-    body = r.json()
+    body = _settled(client, r.json())
     assert body["indexing_status"] == "failed"
     _assert_names_user_file(body["last_error"])
     _assert_names_user_file(db.get_document(body["id"])["last_error"])
