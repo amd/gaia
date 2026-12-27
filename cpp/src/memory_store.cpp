@@ -2388,7 +2388,10 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                                                   &replaced);
             json result = {{"status", "success"}, {"id", id}};
             if (!labelNote.empty()) {
-                result["message"] = "Saved. " + labelNote + (sensitive ? "" : " Remembered: " + firstChars(fact, 80));
+                // A repeated fact keeps its original privacy even when the caller omits the flag.
+                const auto stored = entryById(id);
+                const bool hidden = sensitive || !stored || stored->sensitive;
+                result["message"] = "Saved. " + labelNote + (hidden ? "" : " Remembered: " + firstChars(fact, 80));
                 result["ignored"] = {{"category", ignoredLabel}};
             }
             if (!replaced.empty()) {

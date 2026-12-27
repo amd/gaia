@@ -277,6 +277,13 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
         return err
     if data.get("error"):
         return None
+    if (
+        tool == "forget"
+        and data.get("sensitive") is True
+        and data.get("status") in ("success", "removed")
+    ):
+        # The original preview may quote the memory, even for a successful removal.
+        return "Forgot a private memory"
     path = data.get("path")
     name = str(path).replace("\\", "/").rsplit("/", 1)[-1] if path else "the file"
     if tool == "file_edit" and isinstance(data.get("replacements"), int):

@@ -444,6 +444,12 @@ TEST(MemoryStoreTest, AnUnknownOrProfileCategoryIsSavedAsAFact) {
         "remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}, {"sensitive", true}});
     ASSERT_EQ(hidden["status"], "success") << hidden.dump();
     EXPECT_EQ(hidden.dump().find("therapist"), std::string::npos) << hidden.dump();
+    const json repeated = reg.executeTool(
+        "remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}});
+    ASSERT_EQ(repeated["status"], "success") << repeated.dump();
+    EXPECT_EQ(repeated["id"], hidden["id"]);
+    EXPECT_EQ(repeated["message"], hidden["message"]);
+    EXPECT_EQ(repeated.dump().find("therapist"), std::string::npos) << repeated.dump();
 
     const auto saved = m.recall("", "", 10, true);
     ASSERT_EQ(saved.size(), 3u);

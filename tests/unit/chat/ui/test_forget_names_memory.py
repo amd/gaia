@@ -61,9 +61,11 @@ def test_a_long_memory_is_shortened():
     assert long_fact.startswith(detail[:-1])
 
 
-def test_a_relayed_sensitive_forget_says_private_and_nothing_else():
-    _, result = _relayed_forget({"status": "success", "sensitive": True})
+@pytest.mark.parametrize("status", ["success", "removed"])
+def test_a_relayed_sensitive_forget_says_private_and_nothing_else(status):
+    _, result = _relayed_forget({"status": status, "sensitive": True})
     assert result["narration"] == "Deleting from memory: [private]"
+    assert result["summary"] == "Forgot a private memory"
 
 
 def test_a_private_memorys_text_in_the_agents_own_line_is_dropped():
@@ -71,6 +73,16 @@ def test_a_private_memorys_text_in_the_agents_own_line_is_dropped():
         {"status": "success", "sensitive": True}, preview="Forgot: sees a therapist"
     )
     assert "therapist" not in str(result)
+    assert result["summary"] == "Forgot a private memory"
+
+
+def test_a_failed_private_forget_does_not_claim_the_memory_was_removed():
+    _, result = _relayed_forget(
+        {"status": "error", "error": "Memory unavailable", "sensitive": True},
+        preview="Forgot a private memory",
+    )
+    assert not result["success"]
+    assert "Memory unavailable" in result["summary"]
 
 
 def test_a_failed_or_older_forget_result_keeps_the_call_narration():
