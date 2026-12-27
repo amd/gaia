@@ -18,8 +18,10 @@
 
 #include "support/env.h"
 #include "support/pdf_with_blank_pages.h"
+#include "support/stored_zip.h"
 
 using namespace gaia;
+using testsupport::buildStoredZip;
 namespace fs = std::filesystem;
 
 namespace {
@@ -1164,83 +1166,6 @@ void expectDocxIsRead(const fs::path& docx) {
     EXPECT_NE(text.find("The owner is Marit Oksanen."), std::string::npos) << text;
 }
 
-std::uint32_t zipCrc32(const std::string& data) {
-    std::uint32_t crc = 0xFFFFFFFFu;
-    for (unsigned char b : data) {
-        crc ^= b;
-        for (int i = 0; i < 8; ++i) crc = (crc & 1u) ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
-    }
-    return ~crc;
-}
-
-std::string buildStoredZip(const std::vector<std::pair<std::string, std::string>>& entries) {
-    auto put16 = [](std::string& out, std::uint16_t v) {
-        out.push_back(static_cast<char>(v & 0xFFu));
-        out.push_back(static_cast<char>((v >> 8) & 0xFFu));
-    };
-    auto put32 = [](std::string& out, std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((v >> (i * 8)) & 0xFFu));
-    };
-
-    std::string body;
-    std::string central;
-    for (const auto& [name, data] : entries) {
-        const std::uint32_t offset = static_cast<std::uint32_t>(body.size());
-        const std::uint32_t crc = zipCrc32(data);
-        const std::uint32_t size = static_cast<std::uint32_t>(data.size());
-        const std::uint16_t nameLen = static_cast<std::uint16_t>(name.size());
-
-        put32(body, 0x04034B50u);
-        put16(body, 20);
-        put16(body, 0);
-        put16(body, 0);
-        put16(body, 0);
-        put16(body, 0x5C21);
-        put32(body, crc);
-        put32(body, size);
-        put32(body, size);
-        put16(body, nameLen);
-        put16(body, 0);
-        body += name;
-        body += data;
-
-        put32(central, 0x02014B50u);
-        put16(central, 20);
-        put16(central, 20);
-        put16(central, 0);
-        put16(central, 0);
-        put16(central, 0);
-        put16(central, 0x5C21);
-        put32(central, crc);
-        put32(central, size);
-        put32(central, size);
-        put16(central, nameLen);
-        put16(central, 0);
-        put16(central, 0);
-        put16(central, 0);
-        put16(central, 0);
-        put32(central, 0);
-        put32(central, offset);
-        central += name;
-    }
-
-    const std::uint32_t cdOffset = static_cast<std::uint32_t>(body.size());
-    const std::uint32_t cdSize = static_cast<std::uint32_t>(central.size());
-    const std::uint16_t count = static_cast<std::uint16_t>(entries.size());
-
-    std::string eocd;
-    put32(eocd, 0x06054B50u);
-    put16(eocd, 0);
-    put16(eocd, 0);
-    put16(eocd, count);
-    put16(eocd, count);
-    put32(eocd, cdSize);
-    put32(eocd, cdOffset);
-    put16(eocd, 0);
-
-    return body + central + eocd;
-}
-
 std::string writeBinary(const fs::path& file, const std::string& bytes) {
     std::ofstream(file, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     return file.string();
@@ -2261,6 +2186,27 @@ std::string docxNotesText(const TempDir& d, const std::string& body, const std::
                           const std::vector<std::string>& endnotes = {}) {
     return docxZipText(d, buildStoredZip(docxWithNotes(body, notesPart("footnote", footnotes),
                                                        notesPart("endnote", endnotes))));
+}
+
+TEST(DocxTextTest, PageNumbersAndBrokenHeadersDoNotMakeAScanReadable) {
+    TempDir d;
+    ZipEntries parts = {
+        {"word/document.xml", R"(<w:document><w:body><w:p><w:r><w:drawing/></w:r></w:p><w:sectPr>
+            <w:headerReference w:type="default" r:id="h"/>
+            <w:footerReference w:type="default" r:id="f"/></w:sectPr></w:body></w:document>)"},
+        {"word/_rels/document.xml.rels", R"(<Relationships>
+            <Relationship Id="h" Target="h.xml"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"/>
+            <Relationship Id="f" Target="f.xml"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"/>
+            </Relationships>)"},
+        {"word/f.xml", ""}};
+    for (const auto& number : {"1", "Page 1 of 3", "1 / 3"}) {
+        parts.back().second = "<w:ftr><w:p>" + wordRun(number) + "</w:p></w:ftr>";
+        EXPECT_EQ(docxZipText(d, buildStoredZip(parts)), "");
+    }
+    parts.emplace_back("word/h.xml", "<w:hdr><w:p>" + wordRun("https://example.org INV-487") + "</w:p></w:hdr>");
+    EXPECT_EQ(docxZipText(d, buildStoredZip(parts)), "Header: https://example.org INV-487\nFooter: 1 / 3");
 }
 
 TEST(DocxTextTest, HeadersAndFootersFollowSectionReferencesOnce) {

@@ -1841,8 +1841,19 @@ WordNotes readWordNotes(ZipArchive& zip, std::string_view document, const std::s
     return notes;
 }
 
+// A scan with only page numbers still has no readable text.
+bool hasWordPageText(const std::string& value) {
+    static const std::regex number(R"((?:page )?[0-9]{1,4}(?: ?(?:of|/) ?[0-9]{1,4})?)", std::regex::icase);
+    std::istringstream lines(value);
+    for (std::string line; std::getline(lines, line);) {
+        const auto normalized = cellOnOneLine(line);
+        if (!normalized.empty() && !std::regex_match(normalized, number)) return true;
+    }
+    return false;
+}
+
 // Keep paragraphs, their notes and nested table cells in document order, as in docx_utils.py.
-std::string docxText(const std::string& path) {
+std::string docxText(const std::string& path, bool bodyOnly) {
     ZipArchive zip(path, "Word", ".docx");
     const auto name = fs::u8path(path).filename().u8string();
     const std::string entry = zip.resolve("word/document.xml");
@@ -1860,9 +1871,10 @@ std::string docxText(const std::string& path) {
     WordNotes notes = readWordNotes(zip, xml, name, rels);
     OfficeBudget budget("Word", name);
     std::vector<WordPageRef> refs;
-    std::string text = wordPartText(xml, "document", notes, budget, name, &refs);
+    std::string text = wordPartText(xml, "document", notes, budget, name, bodyOnly ? nullptr : &refs);
     budget.text(text.size());
     if (refs.empty()) return text;
+    bool hasText = !text.empty();
 
     std::map<std::string_view, const OoxmlRel*> byId;
     if (rels) {
@@ -1895,6 +1907,7 @@ std::string docxText(const std::string& path) {
             } else {
                 try {
                     value = wordPartText(zip.readEntry(member), header ? "hdr" : "ftr", notes, budget, name);
+                    if (!hasText) hasText = hasWordPageText(value);
                 } catch (const std::runtime_error&) {
                     value = warning + "damaged or too large]";
                 }
@@ -1906,6 +1919,7 @@ std::string docxText(const std::string& path) {
     appendPageParts(true);
     append("", text);
     appendPageParts(false);
+    if (!hasText) return {};
     return result;
 }
 
@@ -2221,7 +2235,8 @@ DocumentIndex::DocumentIndex(EmbedFunction embed, std::string embeddingModel,
 }
 
 std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path,
-                                                                    std::vector<int>* withoutText) {
+                                                                    std::vector<int>* withoutText,
+                                                                    bool docxBodyOnly) {
     std::error_code ec;
     if (!fs::is_regular_file(fs::u8path(path), ec)) throw std::runtime_error("No such file: " + path);
     const std::string ext = lowerExt(path);
@@ -2302,7 +2317,7 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         return pages;
     }
     if (ext == ".docx") {
-        pages.emplace_back(0, docxText(path));
+        pages.emplace_back(0, docxText(path, docxBodyOnly));
         return pages;
     }
     if (ext == ".xlsx") {

@@ -214,6 +214,23 @@ def _note_ref(kind: str, note_id: int | str):
     return parse_xml(f'<w:r {nsdecls("w")}><w:{kind}Reference w:id="{note_id}"/></w:r>')
 
 
+@pytest.mark.parametrize("number", ["1", "Page 1 of 3", "1 / 3"])
+def test_page_numbers_and_broken_headers_do_not_make_a_scan_readable(tmp_path, number):
+    doc = Document()
+    doc.add_paragraph().add_run()._r.append(parse_xml(f'<w:drawing {nsdecls("w")}/>'))
+    doc.sections[0].footer.paragraphs[0].text = number
+    path = tmp_path / "scan.docx"
+    doc.save(path)
+    assert extract_docx_text(str(path)) == ""
+
+    doc.sections[0].header.paragraphs[0].text = "Invoice INV-487"
+    doc.save(path)
+    assert extract_docx_text(str(path)) == f"Header: Invoice INV-487\nFooter: {number}"
+    doc.part.drop_rel(doc.sections[0]._sectPr.headerReference_lst[0].rId)
+    doc.save(path)
+    assert extract_docx_text(str(path)) == ""
+
+
 def test_headers_and_footers_follow_section_references_once(tmp_path):
     doc = Document()
     section = doc.sections[0]

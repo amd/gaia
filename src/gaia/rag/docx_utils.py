@@ -3,6 +3,7 @@
 
 """Word (.docx) text extraction shared by RAG indexing and the file read tools."""
 
+import re
 import zipfile
 import zlib
 from pathlib import Path
@@ -11,6 +12,10 @@ from gaia.rag.docx_math import MATH_TAGS, equation_text
 
 #: Uncompressed size above which a .docx is refused as a likely zip bomb.
 MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
+
+_PAGE_NUMBER = re.compile(
+    r"(?:page\s+)?[0-9]{1,4}(?:\s*(?:of|/)\s*[0-9]{1,4})?", re.IGNORECASE
+)
 
 
 class WordReadError(ValueError):
@@ -259,7 +264,7 @@ def _load_word(docx_path):
     )
 
 
-def extract_docx_text(docx_path: str) -> str:
+def extract_docx_text(docx_path: str, *, body_only: bool = False) -> str:
     """Extract the text of a Word (.docx) document in reading order.
 
     Walks the document body in order so paragraphs and tables stay
@@ -276,8 +281,9 @@ def extract_docx_text(docx_path: str) -> str:
     there if a note is unreadable. The reader recurses into table cells, nested
     tables and block-level content controls, including repeating rows and cells.
 
-    Each referenced header precedes the body once and each footer follows
-    it once, with a warning for unreadable parts. Embedded images are omitted.
+    Unless body_only is set, each referenced header precedes the body once
+    and each footer follows it once. Page numbers and unreadable part warnings
+    alone do not count as text. Embedded images are omitted.
 
     Raises:
         ImportError: python-docx is not installed.
@@ -426,6 +432,10 @@ def extract_docx_text(docx_path: str) -> str:
     parts: list[str] = []
     for child in body:
         _emit(child, parts)
+    if body_only:
+        return "\n".join(parts)
+
+    has_text = bool(parts)
     headers: list[str] = []
     footers: list[str] = []
     notes.clear()  # Only the main document can reference notes.
@@ -437,7 +447,12 @@ def extract_docx_text(docx_path: str) -> str:
             for child in root:
                 _emit(child, blocks)
             text = "\n".join(blocks)
+            if not has_text:
+                has_text = any(
+                    line.strip() and not _PAGE_NUMBER.fullmatch(line.strip())
+                    for line in text.splitlines()
+                )
         if text:
             target = headers if label == "Header" else footers
             target.append(f"{label}: {text}")
-    return "\n".join(headers + parts + footers)
+    return "\n".join(headers + parts + footers) if has_text else ""

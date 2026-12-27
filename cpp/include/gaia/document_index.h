@@ -79,8 +79,10 @@ public:
 
     /// Split a file into page-tagged text. Throws with the reason a file can't be read.
     /// `withoutText`, if given, collects the PDF pages that hold no text: blank, or a scan.
+    /// Set docxBodyOnly for dictation to omit Word headers and footers.
     static std::vector<std::pair<int, std::string>> extractPages(const std::string& path,
-                                                                 std::vector<int>* withoutText = nullptr);
+                                                                 std::vector<int>* withoutText = nullptr,
+                                                                 bool docxBodyOnly = false);
 
     /// A PDF page's text with each run of unreadable glyphs (U+FFFD, e.g. a
     /// table's dot leaders) and stray control characters made one space.
