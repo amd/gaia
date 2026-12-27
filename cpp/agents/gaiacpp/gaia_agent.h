@@ -415,6 +415,8 @@ protected:
     bool turnMayHaveChangedFiles() const override;
     bool changedFilesSince(size_t firstCall) const override;
     bool verificationRefused() const override;
+    bool wantsCodeEdit() const override;
+    bool isStandaloneTestRun(const json& args, const json& result) const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
