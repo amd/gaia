@@ -32,6 +32,7 @@ from .. import answer_retry, followups
 from .. import permissions as session_permissions
 from .. import saved_grants, session_environment
 from .._chat_helpers import (
+    DocumentTurn,
     _set_provisional_title,
     _spawn_background,
     _sse,
@@ -43,13 +44,17 @@ from .._chat_helpers import (
 )
 from ..database import ChatDatabase
 from ..dependencies import get_db
+from ..document_preparation import DocumentWaitError
 from ..models import ChatRequest, ChatResponse, WireModel
 from ..replaced_turns import forget_replaced_turns
 from ..restart_recovery import CANCELLED_TURN_NOTICE
 from ..run_manager import run_manager
 from ..security import (
+    AGENT_UI_CLIENT,
+    CLIENT_HEADER_NAME,
     audit_approval,
     flagship_only,
+    from_local_pc,
     refuse_on_device_listener,
     require_local_pc,
 )
@@ -185,12 +190,35 @@ async def send_message(
         }
     )
     picked = page_elements_json(request.page_elements or [])
+    options = {}
+    dispatch = getattr(http_request.app.state, "document_dispatch", None)
+    if (
+        request.stream
+        and dispatch
+        and from_local_pc(http_request)
+        and http_request.headers.get(CLIENT_HEADER_NAME) == AGENT_UI_CLIENT
+        and (
+            request.document_ids is None
+            or set(request.document_ids) == set(session["document_ids"])
+        )
+    ):
+        try:
+            question = dispatch.question(db, session, request.agent_type)
+            if question is not None:
+                options["document_turn"] = DocumentTurn.capture(question, session)
+        except DocumentWaitError as exc:
+            # The desktop retries a busy (409) turn without another user action.
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     await session_lock.acquire()
 
     # Foreground local work takes precedence over autonomous background goals.
     # Resolve once so a settings change cannot disagree with the later queue check.
-    takes_line = turn_takes_the_line(db, session, request.agent_type)
+    takes_line = (
+        options["document_turn"].takes_line
+        if "document_turn" in options
+        else turn_takes_the_line(db, session, request.agent_type)
+    )
     if takes_line:
         try:
             from gaia.ui.agent_loop import agent_loop
@@ -303,7 +331,7 @@ async def send_message(
                     # The detached lifecycle owns producer + persistence;
                     # this subscriber only relays buffered and live events.
                     async for chunk in srv._stream_chat_response(
-                        db, session, agent_request
+                        db, session, agent_request, **options
                     ):
                         yield chunk
                 finally:

@@ -127,6 +127,10 @@ def preparation_directory() -> Path:
     return runtime_home() / "document-preparations"
 
 
+class DocumentWaitError(RuntimeError):
+    """A safe, actionable reason to stop before sending an incomplete selection."""
+
+
 class UploadChanged(ValueError):
     """The checked upload no longer matches the source used for indexing."""
 
@@ -184,6 +188,7 @@ class UploadSnapshot:
     original: Path
     info: os.stat_result
     digest: str
+    settled: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     reindex: bool = field(default=False, init=False)
     _can_publish: bool = field(default=False, init=False)
 
@@ -220,7 +225,7 @@ class UploadSnapshot:
     def bind(self, conn: sqlite3.Connection, doc_id: str, status: str) -> None:
         if status == "indexing":
             self.reserve_task(conn, doc_id)
-        elif not self._can_publish or not self.manager.enabled or not self._unchanged():
+        elif not self._can_publish or not self.manager.enabled or not self.unchanged():
             return
         conn.execute(
             """UPDATE native_document_copies AS c
@@ -234,7 +239,7 @@ class UploadSnapshot:
             (doc_id, status, _LIFETIME_SECONDS, self.revision, self.lease, doc_id),
         )
 
-    def _unchanged(self) -> bool:
+    def unchanged(self) -> bool:
         try:
             info = self.original.lstat()
             return (
@@ -248,7 +253,11 @@ class UploadSnapshot:
 
     def finished(self) -> None:
         """Run after commit or on any failure, even cancellation before task start."""
-        self.manager.finish_upload(self.revision, self.lease)
+        try:
+            self.manager.finish_upload(self.revision, self.lease)
+        finally:
+            self.manager.pending.pop(self.revision, None)
+            self.settled.set()
 
 
 class DocumentPreparations:
@@ -266,6 +275,7 @@ class DocumentPreparations:
         self._transaction = transaction
         self._ready = ready
         self._issuer = secrets.token_hex(16)
+        self.pending: dict[int, UploadSnapshot] = {}
         self._root = preparation_directory()
         self._initialized = False
         self._closed = False
@@ -404,6 +414,7 @@ class DocumentPreparations:
         except BaseException:
             upload.finished()
             raise
+        self.pending[revision] = upload
         return upload
 
     def finish_upload(self, revision: int, lease: str) -> None:

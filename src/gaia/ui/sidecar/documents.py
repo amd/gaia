@@ -29,7 +29,12 @@ from gaia.this_pc import is_this_pc
 from gaia.tls import client_ssl_context
 
 from ..database import ChatDatabase
-from ..document_preparation import DocumentPreparations, PreparationGrant
+from ..document_preparation import (
+    DocumentPreparations,
+    DocumentWaitError,
+    PreparationGrant,
+    UploadSnapshot,
+)
 from . import daemon_client
 from .profiles import (
     GAIA_PROFILE,
@@ -43,6 +48,7 @@ logger = logging.getLogger(__name__)
 _MAX_JOBS = 16
 _PROBE_SECONDS = 1.0
 _REQUEST_SECONDS = 6.0
+_QUESTION_SECONDS = 120.0
 _POLL_SECONDS = 1.0
 _SETTLED_SECONDS = 10.0
 _REFUSED = {403, 409, 413, 422, 429}
@@ -132,16 +138,177 @@ def _receipt(data, revision: int) -> tuple[Progress, bool]:
     return Progress(revision, state, stage, done, total), closed
 
 
+def _enabled() -> bool:
+    return (
+        ALLOWED_PATHS_ENV not in os.environ
+        and harness_modes.current().on("document_search")
+        and (fetch.pinned_flagship() or fetch.saved_flagship()) == fetch.NATIVE_FLAGSHIP
+    )
+
+
 def _running():
-    if (
-        ALLOWED_PATHS_ENV in os.environ
-        or not harness_modes.current().on("document_search")
-        or (fetch.pinned_flagship() or fetch.saved_flagship()) != fetch.NATIVE_FLAGSHIP
-    ):
+    if not _enabled():
         return None
     return daemon_client.running_handle(
         "gaia", program=fetch.NATIVE_FLAGSHIP, timeout=_PROBE_SECONDS
     )
+
+
+_CHANGED = "An attachment changed. Check the files in this chat, then ask again."
+_UNCONFIRMED = "GAIA couldn't confirm the upload. Check Documents, then ask again."
+_NOT_READY = (
+    "Document preparation failed. Reindex the file in Documents, then ask again."
+)
+
+
+def _question_enabled() -> bool:
+    try:
+        return _enabled()
+    except _UNAVAILABLE:
+        raise DocumentWaitError(_UNCONFIRMED) from None
+
+
+@dataclass(frozen=True, repr=False)
+class ExpectedDocument:
+    """A selected library path, with the revision this app expects if managed."""
+
+    document_id: str
+    filepath: str
+    revision: int | None
+    file_hash: str
+    indexed_at: str | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class DocumentQuestion:
+    """One foreground question waiting for its original uploads, never their owner."""
+
+    dispatch: DocumentDispatch
+    owner: DocumentPreparations
+    host: _Host
+    session_id: str
+    selected: frozenset[str]
+    uploads: tuple[tuple[str, UploadSnapshot], ...]
+    companions: tuple[ExpectedDocument, ...]
+
+    @property
+    def expected(self) -> tuple[ExpectedDocument, ...]:
+        """Original pending and ready attachments, without any lease or staged path."""
+        return self.companions + tuple(
+            ExpectedDocument(
+                doc_id, str(upload.original), upload.revision, upload.digest
+            )
+            for doc_id, upload in self.uploads
+        )
+
+    async def _settle(self) -> None:
+        if await self.dispatch.attach() is not self.owner:
+            raise DocumentWaitError(_UNCONFIRMED)
+        await asyncio.gather(*(u.settled.wait() for _, u in self.uploads))
+        if await self.dispatch.attach() is not self.owner:
+            raise DocumentWaitError(_UNCONFIRMED)
+
+    async def wait(self, stopped) -> bool:
+        """Stop the waiter alone. The indexing task may have other consumers."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _QUESTION_SECONDS
+        check_at = loop.time() + 1
+        waiter = asyncio.create_task(self._settle())
+        try:
+            while not stopped():
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise DocumentWaitError(
+                        "Still indexing an attachment. Check Documents and ask again when it's ready."
+                    )
+                done, _ = await asyncio.wait({waiter}, timeout=min(remaining, 0.2))
+                if stopped():
+                    return False
+                if done:
+                    await waiter
+                    self.check()
+                    return True
+                if loop.time() >= check_at:
+                    self.check(indexing=True)
+                    check_at = loop.time() + 1
+            return False
+        except _UNAVAILABLE + (sqlite3.Error,):
+            raise DocumentWaitError(_UNCONFIRMED) from None
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+
+    def check(self, *, indexing=False, documents=None) -> None:
+        """Refresh the chat and issuance after any wait, including model admission."""
+        db = self.dispatch.db
+        if (
+            self.dispatch.closing
+            or db.document_preparations is not self.owner
+            or not self.owner.enabled
+            or not _question_enabled()
+        ):
+            raise DocumentWaitError(_UNCONFIRMED)
+        session = db.get_session(self.session_id)
+        if not session or set(session["document_ids"]) != self.selected:
+            raise DocumentWaitError(_CHANGED)
+        pending = db.pending_uploads(self.session_id) if indexing else {}
+        for companion in self.companions:
+            doc = db.get_document(companion.document_id)
+            if (
+                not doc
+                or doc["indexing_status"] != "complete"
+                or doc["filepath"] != companion.filepath
+                or doc["file_hash"] != companion.file_hash
+                or doc["indexed_at"] != companion.indexed_at
+                or (documents is not None and companion.filepath not in documents)
+            ):
+                raise DocumentWaitError(_CHANGED)
+            if companion.revision is not None and not self.dispatch.can_join_revision(
+                companion.document_id, companion.revision, self.session_id
+            ):
+                raise DocumentWaitError(_NOT_READY)
+        for doc_id, upload in self.uploads:
+            if pending.get(doc_id) is upload:
+                continue
+            grant = PreparationGrant(doc_id, upload.revision, upload.lease)
+            if not db.current_preparation(grant, session_id=self.session_id):
+                doc = db.get_document(doc_id)
+                if doc and doc["indexing_status"] == "failed":
+                    raise DocumentWaitError(_NOT_READY)
+                if doc and doc["indexing_status"] == "cancelled":
+                    raise DocumentWaitError(
+                        "Indexing was cancelled. Reindex the file in Documents, then ask again."
+                    )
+                raise DocumentWaitError(_CHANGED)
+            if not upload.unchanged() or (
+                documents is not None and str(upload.original) not in documents
+            ):
+                raise DocumentWaitError(_CHANGED)
+            if upload.settled.is_set() and not self.dispatch.can_join(grant):
+                raise DocumentWaitError(_NOT_READY)
+
+    def before_query(self, handle, documents, check_model) -> None:
+        """The interactive handle is direct. The dispatcher uses a daemon relay."""
+        try:
+            if (
+                handle.agent_id != "gaia"
+                or handle.mode != "user"
+                or handle.pid != self.host.handle.pid
+                or not is_this_pc(handle.base_url)
+                or not self.dispatch.db.shares_document_library()
+                or handle.api_version != self.host.handle.api_version
+            ):
+                raise DocumentWaitError(_UNCONFIRMED)
+            capabilities = handle.proxy(timeout=_PROBE_SECONDS).capabilities()
+            if (
+                capabilities.get("document_preparation_v1") is not True
+                or capabilities.get("document_preparation_host") != self.host.instance
+            ):
+                raise DocumentWaitError(_UNCONFIRMED)
+            check_model()
+            self.check(documents=documents or [])
+        except _UNAVAILABLE + (sqlite3.Error,):
+            raise DocumentWaitError(_UNCONFIRMED) from None
 
 
 class DocumentDispatch:
@@ -159,6 +326,76 @@ class DocumentDispatch:
         self._slots = asyncio.Semaphore(2)
         self._worker: asyncio.Task | None = None
         self._closing = False
+
+    @property
+    def db(self) -> ChatDatabase:
+        return self._db
+
+    @property
+    def closing(self) -> bool:
+        return self._closing
+
+    def question(self, db, session, agent_type) -> DocumentQuestion | None:
+        """Capture just this chat's pending uploads before it queues for the model."""
+        if (
+            db is not self._db
+            or not self._host
+            or self._closing
+            or agent_type != "gaia"
+            or session["agent_type"] != "gaia"
+            or session["kind"] != "chat"
+            or session["private"]
+            or not session["document_ids"]
+        ):
+            return None
+        owner = db.document_preparations
+        selected = frozenset(session["document_ids"])
+        uploads = db.pending_uploads(session["id"])
+        if not uploads or not selected.issuperset(uploads) or not _question_enabled():
+            return None
+        companions = []
+        for doc_id in selected.difference(uploads):
+            doc = db.get_document(doc_id)
+            if doc and doc["indexing_status"] == "complete":
+                progress = self.progress(doc_id)
+                companions.append(
+                    ExpectedDocument(
+                        doc_id,
+                        doc["filepath"],
+                        progress.revision if progress else None,
+                        doc["file_hash"],
+                        doc["indexed_at"],
+                    )
+                )
+        return DocumentQuestion(
+            self,
+            owner,
+            self._host,
+            session["id"],
+            selected,
+            tuple(uploads.items()),
+            tuple(companions),
+        )
+
+    def can_join_revision(
+        self, document_id: str, revision: int, session_id: str
+    ) -> bool:
+        job = self._jobs.get(revision)
+        return bool(
+            job
+            and job.grant.document_id == document_id
+            and self._db.current_preparation(job.grant, session_id=session_id)
+            and self.can_join(job.grant)
+        )
+
+    def can_join(self, grant: PreparationGrant) -> bool:
+        job = self._jobs.get(grant.revision)
+        return bool(
+            job
+            and not job.withdrawn
+            and job.grant == grant
+            and job.progress.state in {"queued", "running", "paused", "ready"}
+        )
 
     async def _discover(self) -> _Host | None:
         handle = await asyncio.to_thread(_running)

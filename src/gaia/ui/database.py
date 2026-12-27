@@ -919,14 +919,51 @@ class ChatDatabase:
             logger.warning("Could not verify this library for native preparation.")
             return False
 
-    def current_preparation(self, grant: PreparationGrant) -> bool:
+    def pending_uploads(self, session_id: str) -> dict[str, UploadSnapshot]:
+        """The checked copies this app is indexing for an eligible chat."""
+        with self._lock:
+            owner = self.document_preparations
+            if not owner or not owner.enabled or not owner.pending:
+                return {}
+            rows = self._conn.execute(
+                """SELECT c.document_id, c.revision, c.lease
+                   FROM native_document_copies c
+                   JOIN documents d ON d.id = c.document_id AND d.filepath = c.filepath
+                   JOIN session_documents a ON a.document_id = d.id
+                   JOIN sessions s ON s.id = a.session_id
+                   LEFT JOIN session_environment e ON e.session_id = s.id
+                   WHERE c.pending_id = d.id AND c.expires_at IS NULL
+                     AND d.indexing_status = 'indexing'
+                     AND s.id = ? AND s.agent_type = 'gaia' AND s.kind = 'chat'
+                     AND s.private = 0 AND (e.session_id IS NULL OR e.withheld = '[]')""",
+                (session_id,),
+            ).fetchall()
+            return {
+                doc_id: upload
+                for doc_id, revision, lease in rows
+                if (upload := owner.pending.get(revision)) and upload.lease == lease
+            }
+
+    def current_preparation(
+        self, grant: PreparationGrant, *, session_id: str | None = None
+    ) -> bool:
         """A fresh, read-only check. Never hold this lock across a sidecar call."""
         with self._lock:
             return (
                 self._conn.execute(
-                    """SELECT 1 FROM native_document_grants_v1
-                   WHERE document_id = ? AND revision = ? AND lease = ?""",
-                    (grant.document_id, grant.revision, grant.lease),
+                    """SELECT 1 FROM native_document_grants_v1 g
+                       WHERE document_id = ? AND revision = ? AND lease = ?
+                         AND (? IS NULL OR EXISTS (
+                             SELECT 1 FROM native_document_sessions_v1 s
+                             WHERE s.session_id = ? AND s.revision = g.revision
+                         ))""",
+                    (
+                        grant.document_id,
+                        grant.revision,
+                        grant.lease,
+                        session_id,
+                        session_id,
+                    ),
                 ).fetchone()
                 is not None
             )
