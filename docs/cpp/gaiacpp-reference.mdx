@@ -158,7 +158,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--dangerously-skip-permissions` | Interactive, `-p`, `--stdio`, `acp`, `--mcp` | Runs gated tools (shell commands that change things, file writes) without asking. `-p` does this on its own, so the flag changes nothing there. Without it, `--mcp` denies them, and each denial is reported on stderr. With it, the REPL also runs a shell command GAIA can't check (`-p` always does); `--mcp` and `serve` still need `--full-access` for one; with `--stdio` this flag turns approval prompts off as `--full-access` does there |
 | `--full-access` | All | Interactive, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. On `-p` it adds nothing, because a plain `-p` run already has full access. **With `--stdio` it only turns approval prompts off,** except for commands GAIA can't check and actions requiring a person, including clipboard and window access; the tools stay in the folders |
 | `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
-| `--accept-edits` | `-p`, `--stdio`, `acp` | File edits inside the working folder run without asking. With `--stdio` every other gated tool still asks; with `-p` it is a restricted mode: only those edits run and every other gated tool is refused. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH` are not covered |
+| `--accept-edits` | `-p`, `--stdio`, `acp` | File edits inside the working folder run without asking. With `--stdio` every other gated tool still asks; with `-p` it is a restricted mode: only those edits run and every other gated tool is refused. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH`, and a project's `mcp_servers.json`, are not covered |
 | `--workspace` | `--stdio` | Allow eligible project edits and, with the GAIA guard and bubblewrap on Linux, sandboxed commands. Cannot be combined with full access |
 | `--deny-gated` | `-p` | Refuses all tools that need approval, including file edits. Cannot be combined with automatic approvals or full access |
 | `--api-request` | `--stdio` | Reads one structured API request from stdin. Requires a session without a history file or permission overrides |
@@ -307,8 +307,8 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
 | `GAIA_COPY_TEXT` | gaiacpp | - | Internal to the clipboard writer on Linux and macOS. The agent sets it only for the approved copy command. Setting it in your shell has no effect |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
-| `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
-| `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` sets one. Takes precedence over the size saved in Settings |
+| `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset. Prints a warning |
+| `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `--ctx-size`, `GAIA_CONTEXT_SIZE`, `GAIA_CPP_CTX_SIZE` or settings file sets one. Takes precedence over the size saved in the GAIA app |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
 | `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |

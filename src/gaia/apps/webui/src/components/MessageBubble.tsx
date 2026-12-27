@@ -739,7 +739,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {canClearCustomModel && failedTurn?.kind === 'modelUnavailable' && message.stats?.model && (
                         <ClearCustomModel key={message.stats.model} model={message.stats.model} />
                     )}
-                    {failedTurn?.sections.filter((section) => !refusal || section !== 'model').map((section) => (
+                    {failedTurn?.sections.filter((section) =>
+                        (!refusal || section !== 'model') && (section !== 'browser' || browserPaneApi()),
+                    ).map((section) => (
                         <button
                             key={section}
                             type="button"

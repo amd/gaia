@@ -87,7 +87,23 @@ def _same_file(a: Path, b: Path) -> bool:
 
 def _load_working_dir_credentials(path: Path) -> None:
     """Keep the allowlisted credentials from *path*; name everything else."""
-    values = dotenv.dotenv_values(path)
+    key = str(path.resolve())
+    try:
+        values = dotenv.dotenv_values(path)
+    except (OSError, UnicodeDecodeError) as e:
+        # Any project's file, so it must not stop GAIA: PowerShell writes UTF-16.
+        if key in _reported_dotenv_files:
+            return
+        _reported_dotenv_files.add(key)
+        from gaia.logger import get_logger  # pylint: disable=import-outside-toplevel
+
+        get_logger(__name__).warning(
+            "Ignored %r, which can't be read as UTF-8 text: %s. "
+            "Save it as UTF-8 if GAIA should use it.",
+            str(path),
+            e,
+        )
+        return
     names = {_env_name(name): name for name in WORKING_DIR_CREDENTIALS}
     ignored = []
     invalid = 0
@@ -101,7 +117,6 @@ def _load_working_dir_credentials(path: Path) -> None:
             ignored.append(name)
         else:
             invalid += 1
-    key = str(path.resolve())
     if (ignored or invalid) and key not in _reported_dotenv_files:
         _reported_dotenv_files.add(key)
         # Names come from the file: list only plain identifiers, never raw text.

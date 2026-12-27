@@ -2378,7 +2378,11 @@ class EmbeddedLemonade:
             self._clear_state()
 
     def stop(
-        self, timeout: float = _STOP_TIMEOUT, allow_live_owner: bool = False
+        self,
+        timeout: float = _STOP_TIMEOUT,
+        allow_live_owner: bool = False,
+        *,
+        still_wanted: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Stop the recorded instance and its inference backends.
 
@@ -2393,9 +2397,11 @@ class EmbeddedLemonade:
             timeout: Seconds to wait for the daemon to exit.
             allow_live_owner: Stop it even while its owner daemon runs; only
                 for a restart that hands it straight back to that owner.
+            still_wanted: A conditional stop may be withdrawn after identification.
 
         Returns:
-            True if an instance was stopped, False if none was running.
+            True if an instance was stopped, False if none was running or the
+            caller withdrew the stop.
 
         Raises:
             EmbeddedLemonadeOwnedElsewhere: Another running daemon owns it.
@@ -2403,9 +2409,14 @@ class EmbeddedLemonade:
                 recorded pid could not be confirmed as GAIA's server.
         """
         with self._instance_lock():
-            return self._stop_locked(timeout, allow_live_owner)
+            return self._stop_locked(timeout, allow_live_owner, still_wanted)
 
-    def _stop_locked(self, timeout: float, allow_live_owner: bool = False) -> bool:
+    def _stop_locked(
+        self,
+        timeout: float,
+        allow_live_owner: bool = False,
+        still_wanted: Optional[Callable[[], bool]] = None,
+    ) -> bool:
         current = self.status()
         state = self._read_state()
         if state is None or not (current.running or current.unresponsive_pid):
@@ -2441,6 +2452,10 @@ class EmbeddedLemonade:
                 f"nothing. Stop the server by hand (`gaia kill --port {port}`), "
                 f"then delete {self.state_path}."
             )
+        # A caller can connect while we wait for the instance lock or identify
+        # lemond. Let it keep the server before recording a deliberate stop.
+        if still_wanted is not None and not still_wanted():
+            return False
         log.info("Stopping embedded Lemonade (pid %s, port %s)", pid, port)
 
         # Any process that finds it gone now knows the exit was deliberate.
@@ -2597,6 +2612,61 @@ class EmbeddedLemonade:
             current.port,
         )
         return True
+
+    def still_loading(self, settle: float = 3.0) -> bool:
+        """Whether a model is still loading just after :meth:`unload_models`.
+
+        lemond answers an unload without touching a load in progress, and
+        ``/health`` doesn't list one, so its backend process is the evidence.
+
+        Args:
+            settle: Seconds given to the backends the unload stopped to exit.
+        """
+        import psutil
+
+        pid = self.status().pid
+        if not pid:
+            return False
+        bin_root = os.path.normcase(str((self.cache_dir / "bin").resolve()))
+        loading = []
+        try:
+            for child in psutil.Process(pid).children(recursive=True):
+                try:
+                    if _inside(child.exe(), bin_root):
+                        loading.append(child)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except psutil.NoSuchProcess:
+            return False
+        return bool(psutil.wait_procs(loading, timeout=settle)[1])
+
+    def awaited(self) -> bool:
+        """Whether another program holds a connection open to the running instance.
+
+        ``/health`` doesn't count a request that waits for a model to load.
+        """
+        import psutil
+
+        current = self.status()
+        if not current.pid or not current.port:
+            return False
+
+        def connected(pid: int) -> list:
+            process = psutil.Process(pid)
+            # net_connections is psutil 6+; setup.py allows 5.9.
+            read = getattr(process, "net_connections", None) or process.connections
+            return [c for c in read(kind="tcp") if c.status == psutil.CONN_ESTABLISHED]
+
+        try:
+            mine = {c.laddr.port for c in connected(os.getpid())}
+            return any(
+                c.laddr.port == current.port and c.raddr.port not in mine
+                for c in connected(current.pid)
+            )
+        except psutil.NoSuchProcess:
+            return False
+        except psutil.AccessDenied:
+            return True  # can't tell, so nothing is stopped
 
     def _terminate(self, process: subprocess.Popen) -> None:
         """Kill a daemon that never became healthy, and anything it spawned.

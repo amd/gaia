@@ -16,73 +16,24 @@ Tell me if you couldn't read any part of the file.
 
 ## How it works
 
-[`gaiacpp`](/reference/harnesses) is the default engine for `gaia -p` and
-for the apps on supported platforms. It uses its file tools for this task. Its
+The Agent UI, terminal app, `gaia -p` and `gaiapy` use the
+[same engine](/reference/harnesses), `gaiacpp`. Its
 [instructions](https://github.com/amd/gaia/blob/main/cpp/agents/gaiacpp/gaia_voice.cpp)
-tell it to read the whole document when you ask for every item. It doesn't
-include the `document-extract` skill or its automatic second pass.
+tell it to read the whole document when you ask for every item. GAIA uses
+its file tools for this task. It has no built-in `document-extract` skill
+to check each page for omissions or record quote positions.
 
-Open `exercises.json` and compare the quotes with the source. Check the count
-if you know it. If a long transcript has gaps, ask for one section at a time
-and save each list under a different name.
+## Check the list
 
-## Extraction with the standalone Python agent
+Open `exercises.json` alongside `workshop.txt`. Find each quote in the source
+and check the nearby text for the name, reps and cue. If the same exercise
+appears twice, look for two entries. Compare the total with a known count
+when you have one.
 
-Only the standalone Python agent (`gaiapy`) includes `document-extract`.
-If your Agent UI offers **Full-featured** under **Settings → Models → Agent**,
-select it before sending the request above. If `gaiapy` starts `gaiacpp`,
-the [default workflow](#how-it-works) applies.
+If a long transcript has gaps, ask for one section at a time and save each
+list under a different name. Check where the sections meet for missing or
+duplicate entries.
 
-The Python extractor accepts UTF-8 text files. Convert other formats to text
-first. It reads small, overlapping sections and checks each again for omissions.
-Each entry includes the requested fields and an exact source quotation.
-A missing field is marked `not stated`.
-
-The [Python extraction tools](/sdk/core/agent-system#exhaustive-document-extraction)
-append the retained inventory to the answer. If you request a file, the exporter
-writes that inventory as JSON, CSV, or readable text and checks the saved contents.
-JSON and CSV also include the start and end positions of each quote.
-
-Full page coverage does not guarantee that a model recognized every implicit
-item. Review ambiguous passages and compare against a known item count when one
-is available. When two extractions might be the same item, both are kept and the
-later one is marked "(may repeat item N)" for you to check. Failed pages, denied
-access, changed sources, and exceeded limits are reported as incomplete.
-
-![The standalone Python agent lists two exercises with source quotes and character positions](/assets/document-extraction-validation.png)
-
-### Memory and follow-ups
-
-With memory enabled outside private mode, GAIA records the extraction action, source
-fingerprint, coverage, count, and final answer. Long extraction answers are kept
-as one bounded conversation record so later items remain searchable. Ask GAIA
-to search past conversations for details from a previous inventory.
-
-A remembered inventory describes the earlier source. GAIA must revalidate the
-current file before using it as evidence that a new extraction task is complete.
-Private mode suppresses memory persistence.
-
-### Limits and validation
-
-Each source is limited to 256,000 characters, 512 occurrences, 100,000 characters
-of retained item text and quotations, and 30 minutes of extraction time. Saved
-conversation records are limited to 256,000 characters. GAIA logs an error
-and leaves a longer answer out of memory.
-
-The extractor requests a JSON schema for each page. The Claude provider
-ignores the schema and relies on the prompt alone. Each page takes at least
-two model calls, so long files can reach the deadline.
-
-Developers can test the Python extractor with a local model or a configured
-Fireworks model. Replace `MODEL` with the model ID.
-
-```bash
-python scripts/dev/validate_document_extraction.py MODEL /tmp/extraction-validation
-python scripts/dev/validate_document_extraction.py MODEL /tmp/extraction-unlined --unlined
-```
-
-The output directory must be new. This uses a synthetic transcript with forty
-known items and checks every name, repetition count, and cue, the saved file,
-and a later answer retrieved through the memory search tool. The `--unlined`
-variant has no line breaks and starts with an entire page containing no items,
-matching the format of transcription output.
+If you're building a custom agent with the Python SDK, see
+[Exhaustive document extraction](/sdk/core/agent-system#exhaustive-document-extraction)
+for the framework's page-by-page checks.

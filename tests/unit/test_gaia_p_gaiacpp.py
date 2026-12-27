@@ -47,6 +47,7 @@ def home(tmp_path, monkeypatch):
     # `gaia -p --base-url` sets LEMONADE_BASE_URL itself; this puts it back.
     monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
     monkeypatch.delenv("GAIA_BASE_URL", raising=False)
+    monkeypatch.delenv("GAIA_CPP_BASE_URL", raising=False)
     monkeypatch.setattr("gaia.frozen.is_frozen", lambda: False)
     return gaia_home
 
@@ -549,6 +550,23 @@ def test_a_bad_max_turn_tokens_is_a_usage_error(
     assert _main(monkeypatch, ["-p", "hi", "--max-turn-tokens", value]) == 2
     assert "--max-turn-tokens" in capsys.readouterr().err
     assert started == []
+
+
+def test_disallowed_tools_help_example_matches_native_tool_names(home):
+    from fnmatch import fnmatchcase
+
+    parser = cli.build_parser()
+    option = next(
+        a for a in parser._actions if "--disallowed-tools" in a.option_strings
+    )
+    example = re.search(r"'([^']+)'", option.help)
+    assert example, option.help
+    args = parser.parse_args(["-p", "hi", "--disallowed-tools", example.group(1)])
+    catalog = Path(__file__).parents[1] / "fixtures" / "gaiacpp_tools.json"
+    tools = json.loads(catalog.read_text(encoding="utf-8"))["tools"]
+    assert args.print_disallowed_tools
+    for pattern in args.print_disallowed_tools:
+        assert any(fnmatchcase(name, pattern) for name in tools), pattern
 
 
 def test_disallowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
@@ -1137,6 +1155,7 @@ def _other_server_flags(case, tmp_path):
     [
         "base-url",
         "GAIA_BASE_URL",
+        "GAIA_CPP_BASE_URL",
         "config-baseUrl",
         "config-provider",
         "config-baseUrl-with-bom",
@@ -1149,8 +1168,8 @@ def test_a_run_on_another_model_server_starts_nothing_of_gaias(
     monkeypatch, tmp_path, gaiacpp, started, server_step, case
 ):
     flags = _other_server_flags(case, tmp_path)
-    if case == "GAIA_BASE_URL":
-        monkeypatch.setenv("GAIA_BASE_URL", _GATEWAY)
+    if case in ("GAIA_BASE_URL", "GAIA_CPP_BASE_URL"):
+        monkeypatch.setenv(case, _GATEWAY)
     daemon, ready = server_step
     assert _main(monkeypatch, ["-p", "hi", "--model", "m", *flags]) == 0
     daemon.assert_not_called()
@@ -1180,6 +1199,38 @@ def test_a_run_on_gaias_model_server_still_starts_it(
     assert ready.call_args.kwargs["model"] == "m"
     assert ready.call_args.kwargs["preload"] is False
     assert len(started) == 1
+
+
+@pytest.mark.parametrize("name", ["GAIA_BASE_URL", "GAIA_CPP_BASE_URL"])
+@pytest.mark.parametrize("entry", ["chat", "--cli"])
+def test_an_interactive_run_uses_the_named_server(
+    monkeypatch, gaiacpp, started, server, reader, name, entry
+):
+    monkeypatch.setenv(name, _GATEWAY)
+    assert _main(monkeypatch, [entry]) == 0
+    server.assert_not_called()
+    assert reader.asked == []
+    assert started[0][0] == str(gaiacpp)
+
+
+def test_print_attempts_choose_the_same_server_as_the_cli(monkeypatch, server):
+    attempts = MagicMock(return_value={"is_error": False, "result": "ok"})
+    monkeypatch.setattr(print_mode, "_run_with_attempts", attempts)
+    monkeypatch.setattr(print_mode, "read_piped_input", lambda: b"")
+
+    def target(flag=None):
+        assert (
+            print_mode.run("q", attempts=2, model="m", base_url=flag, other_server=True)
+            == 0
+        )
+        return attempts.call_args.kwargs["base_url"]
+
+    monkeypatch.setenv("GAIA_CPP_BASE_URL", _GATEWAY)
+    assert target() == _GATEWAY
+    monkeypatch.setenv("GAIA_BASE_URL", "https://current.example/v1")
+    assert target() == "https://current.example/v1"
+    assert target("https://flag.example/v1") == "https://flag.example/v1"
+    server.assert_not_called()
 
 
 def test_base_url_wins_over_the_other_ways_to_name_a_server(

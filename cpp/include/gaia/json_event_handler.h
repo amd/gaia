@@ -211,6 +211,7 @@ private:
     std::shared_ptr<State> state_;
 
     std::string currentTool_;
+    std::string ranTool_;  // the tool call_tool passed the call to, else currentTool_
     int stepsTaken_ = 0;
     int stepsLimit_ = 0;
     int toolsUsed_ = 0;

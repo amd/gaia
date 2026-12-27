@@ -235,7 +235,7 @@ Agent: "You have a busy afternoon. By the way, your online course
 
 ### forget
 
-Removes one memory, by its ID or by your own words for it ("allergic to shellfish"). Words erase a memory only when exactly one clearly matches, and if that memory was saved more than once, every copy goes; otherwise nothing is erased and GAIA checks which one you meant. The chat's step names the memory that went ("Deleted from memory: Allergic to shellfish"), or reads "Deleted a sensitive memory" for a private one, whose text never leaves the memory store. GAIA won't learn it again from the old conversations that mentioned it. If you tell GAIA again later, it learns it again.
+Removes one memory, by its ID or by your own words for it ("allergic to shellfish"). Words erase a memory only when exactly one clearly matches, and if that memory was saved more than once, every copy goes; otherwise nothing is erased and GAIA checks which one you meant. The chat's step names the memory that went ("Deleted from memory: Allergic to shellfish"), or reads "Deleted a private memory" for a private one, whose text never leaves the memory store. GAIA won't learn it again from the old conversations that mentioned it. If you tell GAIA again later, it learns it again.
 
 ```
 You: "Forget what you know about the old deployment process"
@@ -361,6 +361,7 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | `recall` and past-conversation search | Returned | Returned only when your own message asks for them (for example "my private notes", or to forget one) |
 | Tool history args | Full args logged | Args redacted to keys only |
 | Memory page | Normal display | Hidden until clicked |
+| A chat's finished steps | May quote it | Say only "Saved a private memory", "Updated a private memory" or "Forgot a private memory", also when a later save repeats its words |
 | Chat titles in the sidebar | May name it | Never name it; a chat GAIA named after it goes back to "New Chat" when it is marked or forgotten (a title you typed is kept). A message that asks to keep something private ("Remember privately: ...") never names its chat, not even while GAIA answers it |
 | Terminal `/memory` view | Normal display | Shown in full, tagged `sensitive` -- not blurred |
 

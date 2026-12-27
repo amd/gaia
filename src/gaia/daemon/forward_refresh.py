@@ -72,11 +72,11 @@ def resolve_interval() -> float:
             f"number of seconds (well below the access-token TTL), or unset it to "
             f"use the {DEFAULT_REFRESH_INTERVAL:.0f}s default."
         ) from e
-    if value <= 0:
+    if not 0 < value <= threading.TIMEOUT_MAX:
         raise ValueError(
-            f"{_INTERVAL_ENV_VAR}={raw!r} must be positive — a non-positive "
-            "interval would disable re-forwarding and let forwarded tokens expire "
-            "unrecovered (the bug this timer fixes)."
+            f"{_INTERVAL_ENV_VAR}={raw!r} must be a positive finite number of "
+            f"seconds up to {threading.TIMEOUT_MAX:g} — a value outside this "
+            "range disables or breaks the re-forward timer."
         )
     return value
 

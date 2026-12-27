@@ -4,10 +4,43 @@
 #include "mail_tools.h"
 #include "python_service.h"
 
-#include <filesystem>
 #include <gaia/security.h>
 
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
 namespace gaia {
+
+bool hasInboxReadGrant() {
+    const std::string home = gaiaHome();
+    if (home.empty()) return false;
+    const auto path = std::filesystem::u8path(home) / "connectors" / "grants.json";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) && !ec) return false;
+    std::ifstream in(path, std::ios::binary);
+    const json grants = json::parse(in, nullptr, false);
+    if (!grants.is_object()) {
+        // The mail tools stay reachable through search_tools.
+        std::cerr << "gaiacpp: could not read which mailboxes are connected from " << path.u8string() << std::endl;
+        return false;
+    }
+    // Match READ_CAPABLE_SCOPES in _email/scopes.py without starting the
+    // mail service or prompting for credentials when a new chat opens.
+    const auto granted = [&](const char* provider, const char* read, const char* readWrite) {
+        const auto agents = grants.find(provider);
+        if (agents == grants.end() || !agents->is_object()) return false;
+        const auto scopes = agents->find("installed:gaia");
+        if (scopes == agents->end() || !scopes->is_array()) return false;
+        for (const auto& scope : *scopes) {
+            if (scope == read || scope == readWrite) return true;
+        }
+        return false;
+    };
+    return granted("google", "https://www.googleapis.com/auth/gmail.readonly",
+                   "https://www.googleapis.com/auth/gmail.modify") ||
+           granted("microsoft", "https://graph.microsoft.com/Mail.Read", "https://graph.microsoft.com/Mail.ReadWrite");
+}
 
 MailTools registerMailTools(ToolRegistry& registry, std::function<json()> context) {
     const auto python = getEnvVar("GAIA_MAIL_PYTHON");
