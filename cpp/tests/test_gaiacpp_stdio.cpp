@@ -5148,6 +5148,8 @@ TEST_F(GaiacppStdioBinary, TheLargestFoldersOfAnOutsideFolderCostOneQuestion) {
         for (const auto& e : parseEvents(child->out.lines())) cards += e.value("type", "") == "needs_confirmation";
         EXPECT_EQ(cards, 1u) << seen(*child);
         ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+        // Sizes come from this tool, not from a shell command that asks each time.
+        EXPECT_NE(mock.receivedBodies().at(0).find("`grep`, `du`)"), std::string::npos);
         const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
         EXPECT_EQ(told.find("largest_folders") != std::string::npos, decision == "allow") << told;
         EXPECT_EQ(told.find("HOLIDAY-7731") != std::string::npos, decision == "allow") << told;
