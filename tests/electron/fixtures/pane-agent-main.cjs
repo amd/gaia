@@ -63,7 +63,12 @@ app.whenReady().then(async () => {
        <div role="radio" aria-checked="true">Large</div>`
     )
   );
-  const strangerPort = await listen((req, res) => res.setHeader("Content-Type", "text/html").end(`<title>secret</title>secret words for ${req.url}`));
+  // Its order page is slow, so GAIA gets there before the text does.
+  const strangerPort = await listen((req, res) => {
+    res.setHeader("Content-Type", "text/html").write("<!doctype html>");
+    const words = () => res.end(`<title>secret</title>secret words for ${req.url}`);
+    setTimeout(words, req.url === "/order-41" ? 4000 : 0);
+  });
   // Each button orders once, then the page does something GAIA wasn't approved for or can't read.
   const stranger = `http://127.0.0.1:${strangerPort}/`;
   const then = {

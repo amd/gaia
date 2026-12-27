@@ -98,6 +98,8 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
   }))()`;
 }
 const LOAD_TIMEOUT_MS = 30000;
+/** How long a read waits for a page that is still arriving, before it reads what is there. */
+const READY_TIMEOUT_MS = 10000;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
 const SHOT_TIMEOUT_MS = 20000;
@@ -1637,6 +1639,26 @@ class PaneHost {
     });
   }
 
+  /** Wait until a page that is still loading has its text: a tab read too early looks like an empty page. */
+  async pageReady(wc) {
+    const until = Date.now() + READY_TIMEOUT_MS;
+    while (typeof wc.isLoadingMainFrame === "function" && !wc.isDestroyed() && wc.isLoadingMainFrame()) {
+      const main = wc.mainFrame;
+      const arrived = Boolean(main.url) && main.url !== "about:blank";
+      const left = until - Date.now();
+      if (left <= 0) {
+        if (arrived) return;
+        throw new BridgeError("timeout", "The page is still loading, so nothing on it was read yet. Call browser_snapshot again in a moment.");
+      }
+      if (arrived) {
+        const state = await withTimeout(main.executeJavaScript("document.readyState", false), left, "Loading the page").catch(() => null);
+        // A page that has only begun to arrive answers with nothing at all.
+        if (state === "interactive" || state === "complete") return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
   /** Wait briefly for a script redirect or SPA route render, and for its load if one starts. */
   async settle(wc) {
     let started = false;
@@ -1681,6 +1703,9 @@ class PaneHost {
       if (tab.cursor && tab.state.control === "shared") {
         tab.cursor.setStatus(label || cursorLabels(this.deps.locale).observing, { thinking: true, eyes: "read" }).catch(() => {});
       }
+      const ready = await this.raceDialog(tab, this.pageReady(wc));
+      if (ready.dialog) throw this.dialogError(ready.dialog, allowedOrigins);
+      this.requirePage(tab, allowedOrigins);
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
       const code = `(${script})(${JSON.stringify(args)})`;

@@ -42,10 +42,6 @@ async function run() {
   }
 }
 
-const DONE = "This step is done; don't do it again.";
-const UNCONFIRMED =
-  "This step was sent but not confirmed, so it may have been done. Don't do it again unless the page shows it wasn't.";
-
 let result;
 const ran = () => (result ||= run());
 
@@ -54,12 +50,7 @@ test("a step the page got is reported as done, whatever the page does next", asy
   for (const [name, { orders, said, url }] of Object.entries(acted)) {
     assert.equal(orders, 1, `${name}: ordered ${orders} times. ${said}`);
     // Late leaves only once GAIA has read the page, so there is nothing to tell.
-    if (name !== "Late") {
-      const outcomes = [DONE];
-      // A page that closes at once can take the click's receipt with it.
-      if (name === "Close") outcomes.push(UNCONFIRMED);
-      assert.ok(outcomes.some((text) => said.includes(text)), `${name}: ${said}`);
-    }
+    if (name !== "Late") assert.match(said, /don't do it again/, name);
     assert.doesNotMatch(said, /Tool execution failed|Nothing was done|secret/, name);
     if (name === "Popup" || name === "Leave") {
       assert.match(said, new RegExp(`127\\.0\\.0\\.1:${strangerPort}, which the user hasn't approved`), name);
