@@ -42,6 +42,7 @@ on:
       # Both saved launcher names reach the same native agent through the daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_follow_up_reads_only_new_text.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
@@ -55,6 +56,7 @@ on:
       - 'src/gaia/ui/routers/memory.py'
       - 'src/gaia/web/client.py'
       - 'src/gaia/agents/tools/browser_tools.py'
+      - 'src/gaia/ui/auto_mode.py'
       - 'src/gaia/ui/sidecar/**'
       - 'src/gaia/ui/_chat_helpers.py'
       - 'src/gaia/ui/sse_handler.py'
@@ -91,6 +93,7 @@ on:
       # Both saved launcher names reach the same native agent through the daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_follow_up_reads_only_new_text.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
@@ -104,6 +107,7 @@ on:
       - 'src/gaia/ui/routers/memory.py'
       - 'src/gaia/web/client.py'
       - 'src/gaia/agents/tools/browser_tools.py'
+      - 'src/gaia/ui/auto_mode.py'
       - 'src/gaia/ui/sidecar/**'
       - 'src/gaia/ui/_chat_helpers.py'
       - 'src/gaia/ui/sse_handler.py'
@@ -129,7 +133,7 @@ jobs:
   distributed-seams:
     name: Distributed Seams (py3.12)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 26
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
     steps:
       - uses: actions/checkout@v7
@@ -203,7 +207,7 @@ jobs:
 
       - name: Run harness contract suite
         if: steps.gaiacpp.outputs.tested_by_build != 'true'
-        timeout-minutes: 12
+        timeout-minutes: 18
         env:
           GAIA_MEMORY_DISABLED: "1"
           GAIA_TEST_REQUIRE_GAIACPP: "1"
@@ -212,7 +216,8 @@ jobs:
         run: |
           uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
           python -m pytest tests/integration/test_harness_surface_contract.py \
-            tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300
+            tests/integration/test_gaiacpp_memory_contract.py \
+            tests/integration/test_follow_up_reads_only_new_text.py -q --timeout=300
 
       # Changes to the binary exercise their own package in build_agents.yml.
       - name: Compare model requests on Python changes

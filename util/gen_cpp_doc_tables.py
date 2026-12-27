@@ -383,7 +383,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_RESEND_REASONING": EnvVar(
         "`1` under `-p`",
-        "`1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off",
+        "`1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off. A Loom model always gets it",
     ),
     "GAIA_SESSION_KIND": EnvVar(
         "unset",

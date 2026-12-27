@@ -1115,8 +1115,12 @@ private:
     bool replyBegan_ = false;
     std::vector<Message> conversationHistory_;
     // Indexed only against the retained history. Keep the text out of history(), transcripts,
-    // saved chats and exports. Cleared on any replacement of that history or model switch.
+    // saved chats and exports. A model switch clears it. Replacing history keeps only the
+    // matching prefix when priorReasoningIsExact_ is set, and clears it otherwise.
     std::vector<std::pair<size_t, std::string>> priorReasoning_;
+    // It is kept because the engine reuses a chat only when continued exactly (needsExactHistory),
+    // so the same chat sent again gets it back.
+    bool priorReasoningIsExact_ = false;
 
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
