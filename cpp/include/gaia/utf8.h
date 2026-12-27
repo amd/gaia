@@ -24,6 +24,29 @@ inline std::string utf8Clip(const std::string& s, size_t maxBytes) {
     return s.size() <= maxBytes ? s : s.substr(0, utf8Boundary(s, maxBytes));
 }
 
+/// The first and last @p chars characters of @p s with @p note between them; @p s itself when it
+/// isn't longer than both. Cuts at a space when one is near, never inside a character.
+inline std::string utf8Ends(const std::string& s, size_t chars, const std::string& note) {
+    const auto starts = [&](size_t i) { return (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80; };
+    const auto space = [&](size_t i) { return s[i] == ' ' || s[i] == '\n'; };
+    constexpr size_t kNear = 80;
+    size_t head = 0, tail = s.size();
+    for (size_t n = 0; head < s.size(); ++head) {
+        if (starts(head) && n++ == chars) break;
+    }
+    for (size_t n = 0; tail > 0 && n < chars;) {
+        if (starts(--tail)) ++n;
+    }
+    if (head >= tail) return s;
+    for (size_t i = head; i > 0 && head - i < kNear; --i) {
+        if (space(i)) { head = i; break; }
+    }
+    for (size_t i = tail; i < s.size() && i - tail < kNear; ++i) {
+        if (space(i)) { tail = i + 1; break; }
+    }
+    return s.substr(0, head) + note + s.substr(tail);
+}
+
 /// Length in bytes of the well-formed UTF-8 sequence at s[i] (no overlong forms,
 /// surrogates or code points past U+10FFFF), or 0 when there isn't one.
 inline size_t utf8SequenceLength(const std::string& s, size_t i) {
