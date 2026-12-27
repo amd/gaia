@@ -3,6 +3,7 @@
 
 #include "gaia/file_tools.h"
 
+#include "disk_usage.h"
 #include "file_metadata.h"
 #include "path_utils.h"
 #include "settings.h"

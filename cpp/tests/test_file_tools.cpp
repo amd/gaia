@@ -8,6 +8,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
+#include "disk_usage.h"
 
 #include <algorithm>
 #include <cctype>
@@ -16,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <sstream>
@@ -2482,6 +2484,32 @@ TEST_F(FileToolsTest, Largest_ManySmallFilesDoNotHideALargerNeighbour) {
     EXPECT_NE(std::find(unread.begin(), unread.end(), "home"), unread.end()) << early.dump();
     EXPECT_NE(early.value("note", "").find("never the largest"), std::string::npos) << early.dump();
 }
+
+TEST_F(FileToolsTest, Largest_AnotherDriveIsNamedNotCounted) {
+    writeFile("mnt/backup/big.bin", std::string(300000, 'x'));
+    writeFile("mnt/notes.txt", std::string(2 * 1024 * 1024, 'x'));
+    const auto scan = [&](const std::function<bool(const fs::path&)>& otherDrive) {
+        return gaia::diskUsage(fs::canonical(tempDir_), "*", FileIOTools::kDiskUsageTimeLimit, 5, otherDrive);
+    };
+    const json found = scan([](const fs::path& folder) { return folder.filename() == "backup"; });
+    EXPECT_EQ(found["size"], "2.00 MB") << found.dump();
+    EXPECT_EQ(rowNames(found["largest_files"]), std::vector<std::string>{"notes.txt"});
+    const std::string note = found["note"], named = (fs::canonical(tempDir_) / "mnt" / "backup").u8string();
+    EXPECT_NE(note.find("Folders on other drives, to scan by themselves: " + named + "."), std::string::npos) << note;
+    EXPECT_FALSE(found.contains("incomplete")) << found.dump();
+    // Asked for by itself, it is counted.
+    EXPECT_EQ(scan({})["files"], 2);
+    EXPECT_EQ(scan({})["note"].get<std::string>().find("Folders on other drives"), std::string::npos);
+}
+
+#ifdef __linux__
+// A real one, which holds nothing on a disk.
+TEST_F(FileToolsTest, Largest_ProcIsNeitherCountedNorNamed) {
+    const json found = gaia::diskUsage("/", "*", std::chrono::seconds(2), 15);
+    EXPECT_EQ(found.dump().find("\"/proc"), std::string::npos) << found.dump();
+    EXPECT_EQ(found["note"].get<std::string>().find(" /proc"), std::string::npos) << found.dump();
+}
+#endif
 
 TEST_F(FileToolsTest, Largest_AFileWithTwoNamesIsCountedOnce) {
     const std::string first = writeFile("a/model.bin", std::string(1024 * 1024, 'x'));

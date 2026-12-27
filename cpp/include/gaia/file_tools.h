@@ -317,9 +317,6 @@ private:
     static json doFileWrite(const json& args);
     static json doFileEdit(const json& args);
     static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);
-    // file_search with "largest": the `rows` largest folders and files under `root` (links resolved), by space used.
-    static json diskUsage(const std::filesystem::path& root, const std::string& pattern,
-                          std::chrono::milliseconds limit, size_t rows);
 };
 
 } // namespace gaia

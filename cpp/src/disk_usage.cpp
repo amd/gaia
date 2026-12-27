@@ -1,6 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "disk_usage.h"
+
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -16,7 +18,6 @@
 #include <unordered_set>
 #include <vector>
 
-#include "gaia/file_tools.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/utf8.h"
@@ -43,11 +44,13 @@ std::string shown(const fs::path& path) {
 #endif
 }
 
-// Calls `each(name, isFolder, bytes, id)` for what is in `dir` until it returns false. Links and other drives are left
-// out, and so is a folder only the cloud holds; a cloud file not stored here is 0 bytes. `id` is not 0 for a file that
-// may have a second name (a hard link). False when `dir` can't be read. `drives` gets the drives opened from it.
+enum class Kind { File, Folder, Drive };  // Drive: a folder that another drive opens at
+
+// Calls `each(name, kind, bytes, id)` for what is in `dir` until it returns false. Links are left out, and so is a
+// folder only the cloud holds; a cloud file not stored here is 0 bytes. `id` is not 0 for a file that may have a second
+// name (a hard link). False when `dir` can't be read.
 template <typename Each>
-bool listFolder(const fs::path& dir, const Each& each, [[maybe_unused]] std::vector<fs::path>& drives) {
+bool listFolder(const fs::path& dir, const Each& each) {
     bool more = true;
 #ifdef _WIN32
     constexpr DWORD kRecall = 0x00440000;  // FILE_ATTRIBUTE_RECALL_ON_OPEN and _ON_DATA_ACCESS
@@ -71,7 +74,7 @@ bool listFolder(const fs::path& dir, const Each& each, [[maybe_unused]] std::vec
             if (link || name == L"." || name == L".." || (folder && (is & kRecall))) continue;
             const Size size = is & (kRecall | FILE_ATTRIBUTE_OFFLINE) ? 0 : static_cast<Size>(entry.EndOfFile.QuadPart);
             const Size id = size >= kLinkMatters && entry.FileId.QuadPart != -1 ? static_cast<Size>(entry.FileId.QuadPart) : 0;
-            more = each(name, folder, size, id);
+            more = each(name, folder ? Kind::Folder : Kind::File, size, id);
         }
     }
     return !more || GetLastError() == ERROR_NO_MORE_FILES;
@@ -86,18 +89,25 @@ bool listFolder(const fs::path& dir, const Each& each, [[maybe_unused]] std::vec
         // "/" opens onto the Data volume, a drive of its own that is also mounted below here.
         if (path == "/System/Volumes" || path == "/Volumes") continue;
         if (S_ISDIR(is.st_mode) && (is.st_flags & 0x40000000)) continue;  // SF_DATALESS
+        const bool drive = false;
 #else
-        if (S_ISDIR(is.st_mode) && is.st_dev != here.st_dev) {
-            struct statvfs drive {};
-            const bool onDisk = path != "/dev" && path != "/run" && statvfs(path.c_str(), &drive) == 0 && drive.f_blocks > 0;
-            if (onDisk) drives.push_back(path);  // not /proc and the like, which hold nothing
-            continue;
-        }
+        const bool drive = is.st_dev != here.st_dev;
 #endif
-        more = each(path.filename().native(), S_ISDIR(is.st_mode), (std::min)(Size(is.st_size), Size(is.st_blocks) * 512),
+        const Kind kind = !S_ISDIR(is.st_mode) ? Kind::File : drive ? Kind::Drive : Kind::Folder;
+        more = each(path.filename().native(), kind, (std::min)(Size(is.st_size), Size(is.st_blocks) * 512),
                     S_ISREG(is.st_mode) && is.st_nlink > 1 ? Size(is.st_ino) ^ (Size(is.st_dev) << 40) : 0);
     }
     return !ec;
+#endif
+}
+
+// Not /proc, /dev and the like, which hold no files on a disk.
+bool holdsFiles([[maybe_unused]] const fs::path& drive) {
+#ifdef _WIN32
+    return true;
+#else
+    struct statvfs is {};
+    return drive != "/dev" && drive != "/run" && statvfs(drive.c_str(), &is) == 0 && is.f_blocks > 0;
 #endif
 }
 
@@ -153,7 +163,8 @@ struct Largest : std::set<std::tuple<Size, std::string, bool>> {
 
 }  // namespace
 
-json FileIOTools::diskUsage(const fs::path& root, const std::string& pattern, std::chrono::milliseconds limit, size_t rows) {
+json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::milliseconds limit, size_t rows,
+               const std::function<bool(const fs::path&)>& otherDrive) {
     constexpr size_t kFairLevels = 6, kWide = 20000, kMostWaiting = 300000, kNamed = 8, kUnread = 20;
     constexpr size_t kReaders = 4, kAloneUpTo = 4096;  // a small tree is read sooner than threads start
     const auto deadline = std::chrono::steady_clock::now() + limit;
@@ -251,9 +262,12 @@ json FileIOTools::diskUsage(const fs::path& root, const std::string& pattern, st
             std::vector<fs::path> mounted;
             Largest big;
             Size bytes = 0, count = 0, entries = 0;
-            const bool read = listFolder(from, [&](const Name& name, bool isFolder, Size size, Size id) {
+            const bool read = listFolder(from, [&](const Name& name, Kind kind, Size size, Size id) {
                 if (++entries % 512 == 0 && ended()) return false;
-                if (isFolder) {
+                if (kind == Kind::Folder && otherDrive && otherDrive(named / name)) kind = Kind::Drive;
+                if (kind == Kind::Drive) {
+                    if (holdsFiles(named / name)) mounted.push_back(named / name);
+                } else if (kind == Kind::Folder) {
                     inside.push_back(name);
                 } else if (pattern == "*" || globMatch(pattern, shown(name), {})) {
                     ++count;
@@ -265,7 +279,7 @@ json FileIOTools::diskUsage(const fs::path& root, const std::string& pattern, st
                     big.offer(rows, size, named, name, false);
                 }
                 return true;
-            }, mounted);
+            });
 
             held.lock();
             --reading;
