@@ -1630,6 +1630,10 @@ class TestResponseEnvelopeNeverStreamsRaw:
             '// invoke\n{"tool":"search","tool_args":{}}',
             '# invoke\n{"tool":"search","tool_args":{}}',
             'call = {"tool":"search","tool_args":{}}',
+            'const call = {"tool":"search","tool_args":{}};',
+            'call =\n{"tool":"search","tool_args":{}}',
+            'dispatch(\n\t{"tool":"search","tool_args":{}}\n)',
+            '{"tool_args":{"query":"quoted ```sample```"},"tool":"search"}',
             '{"thought":"private","tool":"search"}',
             '{"tool_args":{"query":"a } or \\"b\\""},"tool":"search",}',
         ],
@@ -1644,6 +1648,13 @@ class TestResponseEnvelopeNeverStreamsRaw:
             handler.print_tool_usage("search")
             notes = [e["content"] for e in _drain(handler) if e["type"] == "commentary"]
             assert notes == [expected], cut
+
+    @pytest.mark.parametrize("indent", ["\t", "    ", " \t  "])
+    def test_prefixed_fence_keeps_an_indented_call_private(self, indent):
+        body = 'const call =\n  {"tool":"search","tool_args":{}};'
+        raw = f"Looking.\n{indent}```js\n{body}\n{indent}```\n"
+        for parts in [[raw[:i], raw[i:]] for i in range(len(raw) + 1)] + [list(raw)]:
+            assert _shown(_stream(SSEOutputHandler(), parts)).strip() == "Looking."
 
     def test_narrated_call_after_hidden_thought_at_every_split(self):
         call = '```json\n{"tool":"search","tool_args":{}}\n```'
@@ -1678,7 +1689,12 @@ class TestResponseEnvelopeNeverStreamsRaw:
 
     @pytest.mark.parametrize(
         "code",
-        ["js\n// add numbers\nconst x = 1;", 'json\n{"port": 123}', "toml\n[settings]"],
+        [
+            "js\n// add numbers\nconst x = 1;",
+            'json\n{"port": 123}',
+            "toml\n[settings]",
+            'js\nconst example = {"port": 42};',
+        ],
     )
     def test_ordinary_block_and_following_prose_stream_before_the_end(self, code):
         block = "Here is the code:\n```" + code + "\n```\n"
@@ -1692,6 +1708,53 @@ class TestResponseEnvelopeNeverStreamsRaw:
             handler.print_streaming_text("", end_of_stream=True)
             assert not _shown(_drain(handler))
 
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "python\n# load data\nimport os\n",
+            "sh\n#!/bin/sh\necho ready\n",
+            "cpp\n#include <cstdio>\nint main() {\n  return 0;\n",
+            "js\n// load data\nconst x = 42;\n",
+        ],
+    )
+    def test_complete_script_lines_stream_before_the_fence_closes(self, script):
+        prefix = "Script:\n```" + script
+        for chunks in ([prefix], list(prefix)):
+            handler = SSEOutputHandler()
+            assert _shown(_stream(handler, chunks, end=False)) == prefix
+            tail = "\n```\nMore."
+            assert _shown(_stream(handler, [tail], end=False)) == tail
+            assert not _shown(_stream(handler, []))
+
+    @pytest.mark.parametrize("indent", ["    ", "\t", " " * 20])
+    def test_prefixed_fence_resumes_after_an_indented_example(self, indent):
+        block = f'1. Step:\n\n{indent}```json\n{indent}{{"port": 1}}\n{indent}```\n\nMore prose.'
+        for chunks in ([block], list(block)):
+            handler = SSEOutputHandler()
+            assert _shown(_stream(handler, chunks, end=False)) == block
+            assert not _shown(_stream(handler, []))
+
+    @pytest.mark.parametrize("assignment", ["call = ", "call =\n"])
+    def test_late_call_after_script_lines_were_shown(self, handler, assignment):
+        prefix = "Script:\n```python\n# load data\nimport os\n"
+        assert _shown(_stream(handler, list(prefix), end=False)) == prefix
+        call = '{"tool":"search","tool_args":{"query":"private"}}\n```\n'
+        assert _shown(_stream(handler, list(assignment + call))) == "```\n"
+
+    @pytest.mark.parametrize("indent", ["    ", "\t"])
+    def test_indented_script_close_and_next_call_at_every_split(self, indent):
+        example = f"Config:\n{indent}```js\n    import os\n{indent}```\nNext.\n"
+        call = 'const call =\n{"tool":"search","tool_args":{}}'
+        text = f"{example}{indent}```js\n{call}\n{indent}```"
+        splits = [[text[:i], text[i:]] for i in range(len(text) + 1)]
+        # The opening marker can arrive without its indentation while the
+        # closing marker arrives with it. Then the next block must stay hidden.
+        prefix = f"Config:\n{indent}"
+        splits.append([prefix, *text[len(prefix) :].splitlines(keepends=True)])
+        for chunks in splits:
+            shown = _shown(_stream(SSEOutputHandler(), chunks))
+            assert shown.rstrip() == example.rstrip(), chunks
+
     def test_releasing_an_example_keeps_a_later_executable_block_private(self):
         example = 'Config:\n```json\n{"port": 42}\n```\nNext.\n'
         call = '```json\n{"tool":"search","tool_args":{}}\n```'
@@ -1701,6 +1764,20 @@ class TestResponseEnvelopeNeverStreamsRaw:
             # A standalone newline may wait for the next visible text.
             assert shown.rstrip() == example.rstrip()
             assert shown + _shown(_stream(handler, [])) == example
+
+    def test_backticks_in_prose_do_not_hold_the_explanation(self):
+        text = "The `port` and `name` fields are both required."
+        assert _shown(_stream(SSEOutputHandler(), list(text), end=False)) == text
+
+    def test_inline_fence_hides_only_the_actual_call(self):
+        call = '{"tool":"search","tool_args":{"query":"private"}}'
+        for text, expected in [
+            ("Use ``` to fence.\n" + call, "Use ``` to fence."),
+            ("Checking. ```js\nconst call = " + call + ";\n```", "Checking."),
+            ("Checking. ```js\nconst call = " + call, "Checking."),
+        ]:
+            for chunks in ([text], list(text)):
+                assert _shown(_stream(SSEOutputHandler(), chunks)).strip() == expected
 
     def test_restart_discards_a_held_fenced_call(self, handler):
         handler.print_streaming_text(

@@ -205,6 +205,9 @@ def _assert_streamed_answer(pieces, expected):
         ("// invoke\n", ""),
         ("# invoke\n", ""),
         ("call = ", ""),
+        ("const call = ", ";"),
+        ("call =\n", ""),
+        ("dispatch(\n\t", "\n)"),
     ],
 )
 def test_fenced_tool_after_prose_runs_once_and_records_only_narration(

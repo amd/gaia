@@ -280,14 +280,8 @@ _ENVELOPE_MARKER_KEYS = frozenset({"thought", "tool_args", "answer", "__tool_cal
 _ENVELOPE_LEAD_RE = re.compile(r'\{\s*"(\w+)"\s*:')
 _AFTER_NEWLINE = re.compile(r"\n[^\S\n]*(?=\{)")
 _TOOL_FENCE_END = re.compile(r"`{3,}[ \t]*(?:\r?\n)?")
-# The parser looks inside arrays, comments and assignments such as call = {...}.
-_JSON_FENCE_START = re.compile(
-    r"^[ \t]*```[^\n]*(?:\n\s*(?:([\[/{#]|\w{1,64}[ \t]*=[ \t]*[\[{])"
-    r"|(?:\w{1,64}(?:[ \t]*=)?[ \t]*)?\Z)|\Z)",
-    re.MULTILINE,
-)
-# A close can be split after the newline, up to three spaces and two backticks.
-_JSON_FENCE_CLOSE = re.compile(r"\n[ \t]{0,3}```")
+# Agent.embedded_tool_candidates pairs literal triples, regardless of indentation.
+_BACKTICKS = re.compile(r"```")
 _AFTER_PROLOGUE = re.compile(r"(?:</think>|\n)[ \t]*(?=\{)")
 _ENVELOPE_LEAD_PARTIAL_RE = re.compile(r'\{\s*(?:"\w*(?:"\s*)?)?')
 _FENCE_OPEN_RE = re.compile(r"```[ \t]*(?:json|JSON)?[ \t]*\r?\n")
@@ -473,7 +467,9 @@ _MARKUP_FAMILIES: tuple = (
 )
 _MARKUP_OPEN_RE = re.compile("|".join(f"(?:{o.pattern})" for o, _ in _MARKUP_FAMILIES))
 _LINE_START_OPENERS = frozenset(o.pattern for o, _ in _MARKUP_FAMILIES[4:7])
-_FENCE_MARK_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# Match the same indented backticks whether spaces and tabs arrive with
+# the marker or in a preceding chunk. Tildes keep Markdown's indent rule.
+_FENCE_MARK_RE = re.compile(r"[ \t]*(`{3,})| {0,3}(~{3,})")
 # One tag of a call written as Qwen-style XML. An opener cut off before its ">"
 # runs to the end; <function_calls> and <parameters> are other words.
 _CALL_TAG_RE = re.compile(
@@ -506,6 +502,69 @@ def strip_tool_call_markup(text: str) -> str:
     return "".join(kept).strip(" \t\r\n")
 
 
+class _FencedReply:
+    """Keep a possible call for the parser while ordinary script lines stream."""
+
+    def __init__(self, text: str, closed: bool, shown: int = 0):
+        self.parts = [text]
+        self.tail = None if closed else text[max(3, len(text) - 2) :]
+        self.shown = shown
+        self._line: List[str] = []
+        self._pending: List[str] = []
+        self._brace = False
+        self._hold = False
+
+    @staticmethod
+    def may_call(block: str) -> bool:
+        """Check a closed block once before releasing it as an example."""
+        if "{" not in block:
+            return False
+        # The apparent close can be backticks inside a quoted argument,
+        # even before the tool name. JSON strings cannot span raw newlines.
+        last = block[block.rfind("\n") + 1 :]
+        if re.sub(r"\\.", "", last).count('"') % 2:
+            return True
+        if '"tool"' not in block:
+            return False
+        from gaia.agents.base.agent import Agent
+
+        calls = Agent.embedded_tool_candidates(block)
+        return bool(calls.fenced or calls.cut_off)
+
+    def progress(self, text: str) -> str:
+        """Scan each complete line once, including lines split between tokens."""
+        if self._hold:
+            return ""
+        ready = []
+        *lines, last = text.split("\n")
+        for piece in lines:
+            self._line.append(piece)
+            line = "".join(self._line)
+            self._line.clear()
+            self._pending.append(line + "\n")
+            body = line.strip()
+            if not body:
+                continue
+            # A JSON object must start with a quoted key. A lone opening
+            # brace can also belong to a function, so inspect the next line.
+            if (self._brace and body.startswith('"')) or re.search(r'\{\s*"', line):
+                self._hold = True
+                self._pending.clear()
+                return "".join(ready)
+            self._brace = body.endswith("{")
+            if self._brace or body.endswith(("=", "(", "[", ":", ",", "\\")):
+                continue
+            # Do not show the opening fence, comments or a wrapper alone.
+            if not self.shown and body.startswith(("```", "#", "//", "/*", "*")):
+                continue
+            self.shown += sum(map(len, self._pending))
+            ready.extend(self._pending)
+            self._pending.clear()
+        if last:
+            self._line.append(last)
+        return "".join(ready)
+
+
 def _fence_after(
     text: str, fence: Optional[str], line_start: bool
 ) -> "tuple[Optional[str], bool]":
@@ -520,7 +579,7 @@ def _fence_after(
         if line_start:
             mark = _FENCE_MARK_RE.match(line)
             if mark is not None:
-                run = mark.group(1)
+                run = mark[1] or mark[2]
                 if fence is None:
                     fence = run
                 elif run[0] == fence[0] and len(run) >= len(fence):
@@ -850,8 +909,7 @@ class SSEOutputHandler(OutputHandler):
         self._markup_chars = 0
         self._call_progress_next = 0.0
         # JSON after narration could be a tool call or part of an example.
-        self._fenced_json: List[str] = []
-        self._fenced_json_tail: Optional[str] = None
+        self._fenced_json: Optional[_FencedReply] = None
         self._unfenced_tool_seen = False
         # Code-fence and line-start state of the text shown so far this reply.
         self._shown_fence: Optional[str] = None
@@ -1074,8 +1132,7 @@ class SSEOutputHandler(OutputHandler):
         self._call_progress_next = 0.0
         self._reply_saw_think = False
         self._reply_chunks.clear()
-        self._fenced_json.clear()
-        self._fenced_json_tail = None
+        self._fenced_json = None
         self._unfenced_tool_seen = False
         self._answer_start = None
         self._answer_end = None
@@ -2373,22 +2430,20 @@ class SSEOutputHandler(OutputHandler):
 
     def _hold_fenced_json(self, text: str, end_of_stream: bool) -> str:
         """A second call can turn the first into an example. Wait for that choice."""
-        if self._fenced_json:
-            self._fenced_json.append(text)
+        held = self._fenced_json
+        shown = 0
+        if held:
+            held.parts.append(text)
             if not end_of_stream:
-                if self._fenced_json_tail is None:
+                if held.tail is None:
                     return ""  # A complete call still needs the parser's final choice.
-                probe = self._fenced_json_tail + text
-                if not _JSON_FENCE_CLOSE.search(probe):
-                    self._fenced_json_tail = probe[-6:]
-                    return ""
-            text = "".join(self._fenced_json)
-            self._fenced_json.clear()
-            self._fenced_json_tail = None
-            if not end_of_stream:
-                # Check the completed block once, including any later block
-                # that shared the closing token.
-                return self._hold_fenced_json(text, False)
+                probe = held.tail + text
+                if "```" not in probe:
+                    held.tail = probe[-2:]
+                    return held.progress(text)
+            text = raw = "".join(held.parts)
+            self._fenced_json = None
+            shown = held.shown
         else:
             raw = self._markup_pending + text
             if (
@@ -2398,34 +2453,41 @@ class SSEOutputHandler(OutputHandler):
                 or self._answer_end == len(self._reply_chunks)
             ):
                 return text
+        if not held or not end_of_stream:
             pos = 0
+            narrated = bool(self._reply_chunks)
+            thinking = self._in_thinking
             fence, line_start = self._fence_at(self._answer_gap + self._stream_buffer)
-            for marker in _JSON_FENCE_START.finditer(raw):
+            # Markup filtering may have delayed a complete closing marker.
+            # Only a partial marker can open a new block on the next token.
+            skip = 3 if not held and self._markup_pending.startswith("```") else 0
+            for marker in _BACKTICKS.finditer(raw, skip):
                 start = marker.start()
-                fence, line_start = _fence_after(raw[pos:start], fence, line_start)
-                pos = start
-                if (
-                    fence
-                    or not line_start
-                    or self._in_thinking
-                    and THINK_CLOSE not in raw[:start]
-                    or not (self._reply_chunks or raw[:start].strip())
-                ):
+                if start < pos:
                     continue
-                if marker[1] and not end_of_stream:
-                    close = _JSON_FENCE_CLOSE.search(raw, marker.end())
-                    if close:
-                        block = raw[start : close.end()]
-                        if '"tool"' not in block:
-                            continue
-                        from gaia.agents.base.agent import Agent
-
-                        if not Agent.embedded_tool_candidates(block).fenced:
-                            continue
+                prefix = raw[pos:start]
+                narrated = narrated or bool(prefix.strip())
+                thinking = thinking and THINK_CLOSE not in prefix
+                fence, line_start = _fence_after(prefix, fence, line_start)
+                pos = start
+                if not (held and start == 0) and (fence or thinking or not narrated):
+                    continue
+                close = raw.find("```", marker.end())
+                if (
+                    close != -1
+                    and not end_of_stream
+                    and not _FencedReply.may_call(raw[start : close + 3])
+                ):
+                    pos = close + 3
+                    fence, line_start = None, False
+                    continue
                 self._markup_pending = ""
                 text = raw[start:]
                 if start:
-                    self.print_streaming_text(raw[:start])
+                    # We already matched these fences, including the close
+                    # of a script whose opening lines may have been emitted.
+                    self._emit_streaming_chunk(raw[shown:start], False)
+                    shown = 0
                     if self._answer_stream is not None or self._answer_line is not None:
                         self.print_streaming_text(text)
                         return ""
@@ -2434,15 +2496,11 @@ class SSEOutputHandler(OutputHandler):
                     ):
                         return text
                 if not end_of_stream:
-                    if marker[1]:
-                        self._fenced_json.append(text)
-                        self._fenced_json_tail = None if close else text[-6:]
-                    else:
-                        self._markup_pending = text
-                    return ""
+                    self._fenced_json = _FencedReply(text, close != -1, shown)
+                    return "" if close != -1 else self._fenced_json.progress(text)
                 break
             else:
-                return text
+                return text[shown:]
         if '"tool"' in text:
             from gaia.agents.base.agent import Agent
 
@@ -2455,15 +2513,33 @@ class SSEOutputHandler(OutputHandler):
                 if _parse_envelope(obj) is None and not _is_malformed_envelope(
                     obj, _ENVELOPE_LEAD_RE.match(obj)
                 ):
-                    return text
+                    return text[shown:]
                 # The selected object may be nested. Remove through its
                 # closing fence, preserving later blank lines and indentation.
                 close = _TOOL_FENCE_END.search(text, end)
-                return text[:start] + text[close.end() if close else end :]
-        return text
+                # An unpaired inline mention ("Use ``` to fence.") may
+                # precede a separate call. Keep the words on its own line.
+                if close is None and not shown and not self._raw_line_start:
+                    first_line = text.find("\n", start, brace)
+                    if (
+                        first_line != -1
+                        and text.startswith(("``` ", "```\t"), start)
+                        and "{" not in text[start:first_line]
+                        and not text[first_line:brace].strip()
+                    ):
+                        return text[: first_line + 1] + text[end:]
+                if shown > start:
+                    # A script may contain a later call. Close the visible
+                    # example without ever streaming the call's arguments.
+                    return text[close.start() :] if close else "```"
+                return text[shown:start] + text[close.end() if close else end :]
+        return text[shown:]
 
     def _print_streaming_text(self, text_chunk: str, end_of_stream: bool) -> None:
         text_chunk = self._hold_fenced_json(text_chunk or "", end_of_stream)
+        self._emit_streaming_chunk(text_chunk, end_of_stream)
+
+    def _emit_streaming_chunk(self, text_chunk: str, end_of_stream: bool) -> None:
         # A model can send reasoning or a line of prose and an answer in one
         # token. Filter the prefix first so '<', backticks and tag examples in
         # the JSON string go straight to the decoder, even across a split.
