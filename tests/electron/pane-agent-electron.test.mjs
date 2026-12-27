@@ -101,3 +101,9 @@ test("a page that is still filling in is waited for, and never read as empty", a
   assert.match(followed.Script.said.at(-1), /secret words for \/order-43/);
   assert.match(followed.Endless.said.at(-1), /The page is still loading and shows nothing yet, so it was not read/);
 });
+
+test("a frozen page doesn't stop the next one from opening", async () => {
+  const { frozen } = await ran();
+  assert.match(frozen.said, /\?Jump/);
+  assert.equal(frozen.orders, 1);
+});

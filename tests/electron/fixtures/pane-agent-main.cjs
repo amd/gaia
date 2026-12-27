@@ -196,7 +196,19 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed })}`);
+  // A page stuck in a script still lets the next one open, and that one works.
+  chat = "chat-pane-frozen";
+  pane.getHost().setView(chat, true);
+  await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?Keep` }]);
+  await pane.getHost().shownTab().view.webContents.executeJavaScript("setTimeout(() => { for (;;); }); 0");
+  orders = 0;
+  // Through the pane: gaiacpp would open this first address in a new tab.
+  await pane.getHost().agentNavigate(chat, null, `http://127.0.0.1:${shopPort}/?Jump`, [`http://127.0.0.1:${shopPort}`]);
+  const after = await turn(["browser_snapshot", {}]);
+  const jump = /(g\d+e\d+)\W+button\W+Late/.exec(after.said.join());
+  if (jump) await turn(["browser_click", { ref: jump[1] }]);
+  const frozen = { said: after.said.join(), orders };
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, frozen })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {
