@@ -45,11 +45,12 @@ std::string deniedActionLabel(const std::string& tool) {
     return "This action";
 }
 
-// Argument names only GAIA sets, never the model. Python's agent.py has the same list, less `_shown`.
+// Argument names only GAIA sets, never the model. Python's agent.py omits the native
+// skill preview's `_grant` and `_shown` fields.
 const std::set<std::string> kReservedArgs = {
-    "_exact_text", "_needs_person", "_rerun_question", "_resolved_file_path",
-    "_risk_note",  "_scratch_dir",  "_script",         "_shown",
-    "_site",
+    "_exact_text",     "_grant",              "_needs_person", "_new_files",
+    "_rerun_question", "_resolved_file_path", "_risk_note",    "_scratch_dir",
+    "_script",         "_shown",              "_site",
 };
 
 // The reserved names in `args`, comma-separated, or "".
@@ -580,7 +581,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
         // answer counts only where standingGrantKey() grants one. A connector (mcp:) grant is
         // chat-only: it is read from this session's set, never from the disk store.
-        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
+        json cardArgs = effectiveArgs;
+        if (!preview.shown.empty()) cardArgs.update(preview.shown);
+        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, cardArgs);
         const bool chatOnlyGrant = grantKey.rfind("mcp:", 0) == 0;
         if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
             (!grantKey.empty() && allowedStore_ &&
@@ -598,8 +601,6 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            json cardArgs = effectiveArgs;
-            if (!preview.shown.empty()) cardArgs.update(preview.shown);
             const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
             const auto put = [&](const json& shown) {
