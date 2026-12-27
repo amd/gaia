@@ -17,6 +17,7 @@ import sys
 
 import pytest
 
+from tests.fixtures.daemons import TIED_TO_THIS_RUN, stop_daemons_in
 from tests.fixtures.fake_lemonade import ANSWER, FakeLemonade
 from tests.fixtures.fake_proxy import FakeProxy
 from tests.integration.harness_contract.world import REPO, gaiacpp_binary
@@ -45,21 +46,25 @@ def _run(argv, home, env=()):
             [str(REPO / "src"), str(REPO / "hub" / "agents" / "gaia" / "python")]
         ),
         PYTHONIOENCODING="utf-8",
+        **TIED_TO_THIS_RUN,
     )
     base.update(env)
     home.mkdir(parents=True, exist_ok=True)
-    return subprocess.run(
-        argv,
-        cwd=home,
-        env=base,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=300,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            argv,
+            cwd=home,
+            env=base,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+        )
+    finally:
+        stop_daemons_in(home / ".gaia")
 
 
 @pytest.mark.parametrize(
