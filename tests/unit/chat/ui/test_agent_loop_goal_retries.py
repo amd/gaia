@@ -247,7 +247,7 @@ def test_a_run_that_times_out_counts_as_a_try_and_says_so(loop, monkeypatch):
 
     waiting = GoalStore().get_goal(goal.id)
     assert waiting.status == "queued" and waiting.attempts == 1
-    assert "timed out" in waiting.progress_notes
+    assert "timed out after 0.3 seconds" in waiting.progress_notes
 
 
 def test_a_goal_run_counts_toward_cloud_spending(loop, monkeypatch):
