@@ -24,6 +24,7 @@
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/standalone_browser.h"
 #include "../agents/gaiacpp/task_checks.h"
 #include "../agents/gaiacpp/document_summary.h"
 #include <gaia/approval_text.h>
@@ -10655,6 +10656,23 @@ TEST(GaiaAgentTest, ASkillToolsCardIsItsOwn) {
     EXPECT_FALSE(needsPersonToApprove("run_skill_tool", checked));
     // Another tool can't borrow the shape.
     EXPECT_EQ(cardCall("bash_execute", checked).tool, "bash_execute");
+}
+
+TEST(GaiaAgentTest, StandaloneBrowserUndoDistinguishesRefusedConfirmedAndUnansweredSteps) {
+    using Outcome = Agent::CallOutcome;
+    const auto lost = []() -> json { throw ServiceUnansweredError("no service reply"); };
+    for (const auto* tool : {"browser_click", "browser_type"}) {
+        SCOPED_TRACE(tool);
+        const auto outcome = [tool](const std::function<json()>& request) {
+            return Agent::callOutcome(standaloneBrowserReply(tool, request));
+        };
+        EXPECT_EQ(outcome([]() -> json { throw std::runtime_error("disabled"); }), Outcome::DidNothing);
+        EXPECT_EQ(outcome([] { return json{{"page", "The step is done."}}; }), Outcome::Acted);
+        EXPECT_EQ(outcome([] { return json{{"page", "Not confirmed."}, {"uncertain", true}}; }), Outcome::MayHaveActed);
+        EXPECT_EQ(outcome(lost), Outcome::MayHaveActed);
+        EXPECT_EQ(outcome([]() -> json { throw MCPCancelledError("cancelled"); }), Outcome::MayHaveActed);
+    }
+    EXPECT_EQ(Agent::callOutcome(standaloneBrowserReply("browser_snapshot", lost)), Outcome::DidNothing);
 }
 
 TEST(GaiaAgentTest, AStandaloneBrowserAsksOnlyToSignInOrAct) {
