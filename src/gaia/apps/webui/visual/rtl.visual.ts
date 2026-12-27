@@ -1735,6 +1735,10 @@ const RAW_MODEL_ERROR = "Failed to start the query run: Failed to preload Lemona
     + 'When registering a new model, the model name must include the `user` namespace. Received: no-such-model-xyz-123';
 
 async function withFailedTurn(page: Page): Promise<void> {
+    const model = 'no-such-model-xyz-123';
+    await page.route('**/api/providers/active', (route) => route.fulfill({
+        json: { provider: 'local', model, label: model, remote: false, is_default: false, is_custom: true, restore: { status: 'none', message: null } },
+    }));
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
         route.fulfill({
             json: {
@@ -1742,6 +1746,7 @@ async function withFailedTurn(page: Page): Promise<void> {
                     { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Say hello.', created_at: NOW.toISOString(), rag_sources: null },
                     {
                         id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: RAW_MODEL_ERROR, created_at: NOW.toISOString(), rag_sources: null,
+                        failed: true, retryable: false, stats: { model, seconds: 2 },
                         agent_steps: [{ id: 1, type: 'error', label: 'Error', detail: RAW_MODEL_ERROR, active: false, success: false }],
                     },
                 ],
@@ -1752,14 +1757,16 @@ async function withFailedTurn(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a failed turn names the cause and offers Settings, with the server error under Details (${locale})`, async ({ page }, info) => {
+    test(`a failed turn offers a model choice and clearing the failed ID, with the server error under Details (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withFailedTurn);
         const reply = page.locator('.msg-error');
         await expect(reply.locator('.msg-failed-lead')).toBeVisible();
         await expect(reply.locator('details.msg-failed-details')).not.toHaveAttribute('open', '');
         // Collapsed, the server's words are not on screen.
         await expect(reply.locator('.msg-failed-details .md-content')).toBeHidden();
-        await expect(reply.locator('.msg-try-again', { hasText: '›' })).toHaveCount(1);
+        await expect(reply.getByRole('button', { name: /Choose a model|اختيار نموذج/ })).toBeVisible();
+        await expect(reply.getByRole('button', { name: /Clear custom model ID|مسح معرّف النموذج المخصص/ })).toBeVisible();
+        await expect(reply.locator('.msg-stats')).toHaveCSS('opacity', '1');
         expect(await audit(page)).toEqual([]);
         await reply.screenshot({ path: info.outputPath(`failed-turn-${locale}.png`) });
         await reply.locator('.msg-failed-details summary').click();
@@ -6880,8 +6887,25 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale, (p) => withCloudInUse(p));
         // The customize button gives way on a phone; the menu's last item is the way in.
         await expect(page.locator('.run-mode-customize')).toBeHidden();
+        // A settled screenshot misses the frame where the animation used to cancel the sideways shift.
+        const pause = await page.addStyleTag({ content: `
+            .run-mode-menu {
+                animation-duration: 1s !important;
+                animation-delay: -500ms !important;
+                animation-play-state: paused !important;
+            }
+        ` });
         await modeChip(page).click();
-        await expect(page.getByRole('dialog').getByRole('option')).toHaveCount(2);
+        const menu = page.getByRole('dialog');
+        await expect(menu.getByRole('option')).toHaveCount(2);
+        const box = await menu.evaluate((el) => {
+            const { left, right } = el.getBoundingClientRect();
+            return { left, right, paused: el.getAnimations().some(a => a.playState === 'paused') };
+        });
+        expect(box.paused).toBe(true);
+        expect(box.left).toBeGreaterThanOrEqual(0);
+        expect(box.right).toBeLessThanOrEqual(390);
+        await pause.evaluate((el) => (el as HTMLStyleElement).remove());
         await shot(page, `run-mode-menu-phone-${locale}`);
         // The closed sidebar drawer waits off screen at this width; judge the menu and the chips.
         const problems = (await audit(page)).filter((p) => /popover|run-mode|composer|scrolls sideways/.test(p));

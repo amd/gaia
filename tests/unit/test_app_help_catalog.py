@@ -193,6 +193,14 @@ def test_a_question_finds_its_guide_section(topic, title_part):
     ]
 
 
+def test_internet_off_help_includes_the_limits_of_the_filter():
+    topic = "What does Internet off block?"
+    found = app_help.search(topic, ("agent_ui",), app_help.named_places(topic))
+    answer = found[0].text
+    assert "filter" in answer and "firewall" in answer
+    assert "scripts" in answer.lower() and "Local only" in answer
+
+
 def test_search_keeps_to_the_app_it_is_asked_about():
     assert {s.app for s in app_help.search("switch model", ("tui",))} == {"tui"}
     assert app_help.search("zxqv", ("agent_ui", "tui")) == []
