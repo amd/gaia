@@ -3638,6 +3638,9 @@ struct RefusalRig {
     std::string pageText = "x";
     bool blankPage = false;
     std::string button;                               // also on the page, as g1e4
+    gaia::json embedded = gaia::json::array();        // what the pane reports for the page's frames
+    gaia::json embeddedSites = gaia::json::array();
+    gaia::json lastRead;                              // the last request to read the page
     std::atomic<int> acts{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     gaia::json readReply = gaia::json::object();      // added to the reply for reading the page
@@ -3674,7 +3677,7 @@ struct RefusalRig {
             reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}});
         });
         bridge.Post("/v1/origin", [this, reply](const httplib::Request&, httplib::Response& res) {
-            reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"origin", gaia::browserOriginOf(tabUrl)}});
+            reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"origin", gaia::browserOriginOf(tabUrl)}, {"frameOrigins", embeddedSites}});
         });
         bridge.Post("/v1/act", [this, reply](const httplib::Request&, httplib::Response& res) {
             if (!actError.empty()) {
@@ -3690,7 +3693,8 @@ struct RefusalRig {
             body.update(actReply);
             reply(res, body);
         });
-        bridge.Post("/v1/evaluate", [this, reply](const httplib::Request&, httplib::Response& res) {
+        bridge.Post("/v1/evaluate", [this, reply](const httplib::Request& req, httplib::Response& res) {
+            lastRead = gaia::json::parse(req.body);
             if (acts > 0 && !readError.first.empty()) {
                 res.status = 409;
                 return reply(res, {{"error", {{"code", readError.first}, {"message", readError.second}}}});
@@ -3708,6 +3712,9 @@ struct RefusalRig {
             gaia::json body = {{"tabId", "t"}, {"url", tabUrl},
                                {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
                                                               {"value", value}}})}};
+            if (lastRead.value("frames", "") == "all") {
+                for (const auto& frame : embedded) body["frames"].push_back(frame);
+            }
             body.update(readReply);
             reply(res, body);
         });
@@ -3924,6 +3931,51 @@ TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndO
     rig.run("browser_click", {{"ref", "g1e3"}});
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 5);
+}
+
+TEST(BrowserPaneFrameTest, TextOfAnEmbeddedPageIsReadAndFound) {
+    RefusalRig rig;
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://example.com/form"}, {"ok", true},
+                            {"value", {{"elements", gaia::json::array()}, {"text", "Booking confirmed"},
+                                       {"matches", gaia::json::array({"Booking confirmed"})}}}});
+    const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
+    EXPECT_NE(page.find("Booking confirmed"), std::string::npos) << page;
+    EXPECT_NE(page.find("embedded page from https://example.com"), std::string::npos) << page;
+    EXPECT_LT(page.find("Booking confirmed"), page.rfind("[/UNTRUSTED PAGE CONTENT")) << page;
+    EXPECT_EQ(page.find("Not read"), std::string::npos) << page;
+    const std::string found = rig.run("browser_find", {{"text", "confirmed"}}).value("result", "");
+    EXPECT_NE(found.find("Booking confirmed"), std::string::npos) << found;
+}
+
+TEST(BrowserPaneFrameTest, LongFramesShareOneLimit) {
+    RefusalRig rig;
+    for (int i = 0; i < 6; ++i) {
+        rig.embedded.push_back({{"frameId", "1:" + std::to_string(i)}, {"url", "https://example.com/ad"}, {"ok", true},
+                                {"value", {{"elements", gaia::json::array()}, {"text", std::string(3000, 'a')}}}});
+    }
+    const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
+    EXPECT_LT(page.size(), 6000u);
+    EXPECT_NE(page.find("(text truncated)"), std::string::npos);
+}
+
+TEST(BrowserPaneFrameTest, AnUnapprovedEmbeddedSiteIsNamedAndReadOnlyOnceTheUserAgrees) {
+    RefusalRig rig;
+    rig.embeddedSites = {"https://pay.example"};
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://pay.example/card"}, {"ok", false},
+                            {"error", "Not read"}, {"unapproved", "https://pay.example"}});
+    const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
+    EXPECT_NE(page.find("content from https://pay.example, which the user hasn't approved"), std::string::npos) << page;
+    EXPECT_NE(rig.run("browser_find", {{"text", "card"}}).value("result", "").find("https://pay.example"), std::string::npos);
+    EXPECT_EQ(rig.lastRead["allowedOrigins"].dump().find("pay.example"), std::string::npos);
+
+    const int before = rig.cards;
+    EXPECT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example/card"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, before + 1);
+    EXPECT_NE(rig.lastRead["allowedOrigins"].dump().find("https://pay.example"), std::string::npos);
+    // Nothing to read there, so agreeing opens nothing.
+    const auto absent = rig.run("browser_snapshot", {{"frame_site", "https://other.example"}});
+    EXPECT_EQ(absent.value("status", ""), "error") << absent.dump();
+    EXPECT_EQ(rig.lastRead["allowedOrigins"].dump().find("other.example"), std::string::npos);
 }
 
 TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {

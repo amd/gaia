@@ -94,6 +94,9 @@ public:
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
     json snapshot(const std::string& cursorLabel = "");
 
+    /// Approve the embedded pages from `site` and read the active tab with them. Ask the user first.
+    json snapshotWithFrame(const std::string& site);
+
     /// Click an element by snapshot ref ("g1e3") or picked ref ("p1").
     json click(const std::string& ref, const std::string& cursorLabel = "");
 

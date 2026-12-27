@@ -107,8 +107,10 @@ page's own or the chat's dev servers asks for that site first, one site per
 prompt, and **Always allow** covers that site from then on. Until you approve
 it, the frame is left out of what GAIA reads, and GAIA takes no picture of a
 page that shows it. `browser_snapshot` is the read that asks; other tools leave
-such a frame out and say so. A frame with no site of its own (a sandboxed or
-`data:` frame) is never read or acted in.
+such a frame out and say so. In Fast and light, a result names the sites it left
+out, and `browser_snapshot` with `frame_site` asks for the one GAIA needs. A
+frame with no site of its own (a sandboxed or `data:` frame) is never read or
+acted in.
 
 A step that needs approval for more than one site (a click in a frame, on a
 page you allowed only once) names every site it hasn't been approved for, and

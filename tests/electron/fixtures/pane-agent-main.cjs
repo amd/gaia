@@ -89,6 +89,13 @@ app.whenReady().then(async () => {
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
   });
+  // One frame from the page's own site and one from another, which nothing else here opens.
+  const cardPort = await listen((_req, res) => res.setHeader("Content-Type", "text/html").end("card number, please"));
+  const framesPort = await listen((req, res) => {
+    const frames = `<title>Shop front</title>Welcome<iframe src="/inner"></iframe><iframe src="http://127.0.0.1:${cardPort}/"></iframe>`;
+    const inner = `<p id="p">Booking open</p><button onclick="p.textContent = 'Booking confirmed'">Book</button>`;
+    res.setHeader("Content-Type", "text/html").end(req.url === "/inner" ? inner : frames);
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -196,7 +203,13 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed })}`);
+  const framed = {};
+  framed.opened = await turn(["browser_open", { url: `http://127.0.0.1:${framesPort}/` }]);
+  const [, book] = /(f\d+g\d+e\d+)\W+button\W+Book/.exec(framed.opened.said.join()) || [];
+  framed.clicked = await turn(["browser_click", { ref: book }]);
+  framed.found = await turn(["browser_find", { text: "confirmed" }]);
+  framed.approved = await turn(["browser_snapshot", { frame_site: `http://127.0.0.1:${cardPort}` }]);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, framesPort, cardPort, refused, opened, chosen, acted, followed, framed })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {
