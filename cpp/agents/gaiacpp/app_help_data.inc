@@ -860,7 +860,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Connect and extend \342\200\272 Memory",
-     "GAIA remembers your preferences and what you've told it, across chats. You can search, edit and forget any of it.\n"
+     "GAIA remembers your preferences and what you've told it across chats. You can search, edit and forget entries. When you forget one, you can review other entries that may say the same thing.\n"
          "\n"
          "**Good for:** not repeating yourself. \302\267 Memory",
      "",
@@ -3146,6 +3146,13 @@ constexpr SectionEntry kSections[] = {
      "",
      "settings.memory"},
     {"agent_ui",
+     "Connect and extend \342\200\272 Memory \342\200\272 Forget a memory saved in different words",
+     "Under **About you**, click **Forget**. GAIA removes the entry and its copies. If it finds a possible rewording, it shows the full text. Choose **Forget this too** beside each one you want removed. Anything you leave stays available to future chats.\n"
+         "\n"
+         "**Undo** restores the original entry, its copies and the rewordings you chose. Sensitive memories have no Undo or suggestions.",
+     "",
+     ""},
+    {"agent_ui",
      "Connect and extend \342\200\272 Memory \342\200\272 The embedding model and its device",
      "**Settings \342\206\222 Memory** shows the embedding model and the device it runs on. GAIA uses this model for document search and for searching by meaning on the Memory page. In a chat, GAIA recalls memories by keyword without loading an embedding model. The device setting applies across chats. Unavailable devices and the NPU are listed but cannot be selected. A device change waits for the current reply to finish. If it changes the model, GAIA rebuilds the Memory page's search vectors.",
      "",
@@ -3490,6 +3497,10 @@ constexpr SectionEntry kSections[] = {
          "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
          "  own name for the button, so check the site after them. If GAIA can't tell\n"
          "  what it would press, or the page has changed since it looked, the prompt says so.\n"
+         "- **GAIA doesn't send the same thing twice.** After a press that sent\n"
+         "  something, such as an order, it won't press the same button again while the\n"
+         "  site hasn't answered or the page looks the same. If it can't tell whether the\n"
+         "  order went through, it asks you. Your next message lets it press again.\n"
          "- **The GAIA window has to be open for clicks.** It can sit behind your other\n"
          "  windows while GAIA works. If it is minimized or in the tray, a page may not\n"
          "  get GAIA's clicks or typing; GAIA then stops after the first one and asks you\n"
@@ -3498,16 +3509,16 @@ constexpr SectionEntry kSections[] = {
          "  one of GAIA's own services uses. It is told why and what to use instead.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
-         "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
-         "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
-         "  programs on this PC listen on `localhost` too, so a local page is not\n"
-         "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
-         "  page moves to another site while GAIA is reading it,",
+         "- **Any other site asks first, `localhost` included,** with **Allow once**,",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  the move is stopped, and if it moves on its own later, you still see it but\n"
+     "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
+         "  programs on this PC listen on `localhost` too, so a local page is not\n"
+         "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
+         "  page moves to another site while GAIA is reading it,\n"
+         "  the move is stopped, and if it moves on its own later, you still see it but\n"
          "  GAIA is told only where it went.\n"
          "- **Frames from another site ask for that site.** GAIA can read, click and\n"
          "  type inside frames, including ones from another site, but a frame doesn't\n"
@@ -3905,10 +3916,11 @@ constexpr SectionEntry kSections[] = {
          "and any German one (de-DE, de-AT, de-CH) in German. In Arabic the\n"
          "whole layout reads right to left, with the sidebar on the right, and each label\n"
          "keeps its English in brackets, such as \"\331\205\330\255\330\247\330\257\330\253\330\251 \330\254\330\257\331\212\330\257\330\251 (New chat)\", set smaller\n"
-         "and lighter so the Arabic leads. It changes the app, not the language GAIA\n"
-         "answers in, and this device remembers it. In every language, each paragraph of an answer runs in\n"
-         "its own direction, so an answer mixing Arabic and English shows each part the\n"
-         "right way round, and code always reads left to right.\n"
+         "and lighter so the Arabic leads. This device remembers your choice. It applies\n"
+         "to labels such as the document search step and leaves the language of GAIA's\n"
+         "replies unchanged. Each paragraph follows its own direction as GAIA writes,\n"
+         "so an English paragraph stays left-aligned in the Arabic app even after an\n"
+         "Arabic paragraph. Code always reads left to right.\n"
          "\n"
          "**Appearance** switches the app between **Light** and **Dark**, or **Match\n"
          "system** to follow your computer's setting. It is the dark mode switch; the\n"

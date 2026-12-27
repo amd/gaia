@@ -69,7 +69,8 @@ public:
         std::shared_ptr<WebRequestSchedule> webSchedule;
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
-        std::chrono::milliseconds searchPatience = SearchPatience::kDefault;
+        // A turn the unattended check says nobody watches gets SearchPatience::kDefault instead.
+        std::chrono::milliseconds searchPatience = SearchPatience::kWatched;
         bool searchPatiencePerCall = false;  // --mcp: calls come one by one, with no turn around them
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill

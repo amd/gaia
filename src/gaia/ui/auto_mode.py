@@ -40,6 +40,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.agents.tools.wait_tools import MAX_SLEEP_SECONDS
 from gaia.llm.reasoning import strip_reasoning
+from gaia.llm.retry import cancel_retries_when
 from gaia.logger import get_logger
 from gaia.ui.sidecar.native_tools import WRITE_FILES_PROMPT
 
@@ -77,7 +78,7 @@ _USER_MESSAGES = 8
 _USER_MESSAGE_CHARS = 1500
 _ACTION_CHARS = 4000
 
-#: The check gives up after this long, and the call is asked about.
+#: Each pass shares this budget with its own crash recovery.
 CHECK_TIMEOUT_SECONDS = 60
 
 _RULES = """\
@@ -205,7 +206,7 @@ class AutoReviewer:
 
         *truncated* says the caller already cut the arguments short.
         *on_check* is called just before the model is asked, so the caller can
-        say GAIA is deciding; *stopped* ends the check between its two passes.
+        say GAIA is deciding; *stopped* prevents a resend or a second pass.
         """
         args = args if isinstance(args, dict) else {}
         if tool in ALWAYS_ASKED_TOOLS:
@@ -242,7 +243,9 @@ class AutoReviewer:
         try:
             if on_check is not None:
                 on_check()
-            verdict = self._check(ask_model, tool, args, risk, stopped)
+            # Make Stop visible inside a pass as well as between the two passes.
+            with cancel_retries_when(stopped):
+                verdict = self._check(ask_model, tool, args, risk, stopped)
         except AutoCheckError as exc:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
@@ -379,7 +382,7 @@ def model_asker(model_id: str) -> AskModel:
     """Send a check to *model_id* the way a chat title is written.
 
     Through the model client, under the model lease, on the model's side slot
-    when it has one, with thinking off, one attempt, and a bound on the wait.
+    when it has one, with thinking off and one budget even after a restart.
     """
     from gaia.daemon.broker_client import BrokerUnavailableError
     from gaia.llm.lemonade_client import (
