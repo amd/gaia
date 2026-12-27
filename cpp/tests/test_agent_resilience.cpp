@@ -3585,18 +3585,17 @@ TEST(AgentStreaming, AProviderDropAfterVisibleTextIsNotRetriedWhereSomeoneSawIt)
     EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
 }
 
-TEST(AgentStreaming, ALocalModelsBrokenStreamIsNotRetried) {
-    for (const std::string& broke : {kProviderDropEvent, std::string("data: {\"error\":{\"message\":\"CURL error: Timeout was reached\"}}\n\n")}) {
-        bench::MockLlmServer mock;
-        mock.enableSseStreaming(true);
-        mock.pushSseStream(broke);
-        AgentConfig cfg = cloudCfg(mock, kModel);
-        cfg.llmRetries = 2;
-        ResilienceAgent agent(cfg);
-        agent.initForTest();
-        EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
-        EXPECT_EQ(mock.requestCount(), 1);
-    }
+// A dead engine gets one resend; a slow one is not asked again.
+TEST(AgentStreaming, ALocalModelThatTimesOutIsNotRetried) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: {\"error\":{\"message\":\"CURL error: Timeout was reached\"}}\n\n");
+    AgentConfig cfg = cloudCfg(mock, kModel);
+    cfg.llmRetries = 2;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 // The closing request (here at the step limit) waits to retry too.
