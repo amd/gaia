@@ -272,6 +272,17 @@ class Turn:
     cards: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
+    def review_queued(self) -> Optional[bool]:
+        """Older sidecars report skill loads but do not say which turns enter the queue."""
+        last = self.events[-1] if self.events else {}
+        if "learning_review_queued" not in last:
+            return None
+        value = last["learning_review_queued"]
+        if not isinstance(value, bool):
+            raise HarnessError("learning_review_queued must be a boolean")
+        return value
+
+    @property
     def error(self) -> str:
         last = self.events[-1] if self.events else {}
         if last.get("type") == "final":
@@ -356,7 +367,7 @@ class LearningWorld:
             # Compact models are kept from learning until this eval says otherwise.
             GAIA_FEATURE_TIER="full",
         )
-        work = self.root / "work"
+        work = self.home.parent / "work"
         work.mkdir(exist_ok=True)
         start = self._log.stat().st_size if self._log.is_file() else 0
         with self._log.open("ab") as log:
@@ -378,6 +389,14 @@ class LearningWorld:
         assert match is not None
         self.port = int(match.group(1))
         self._read = self._log.stat().st_size
+
+    def fresh_home(self) -> None:
+        """Give the next journey its own skills, conversations, facts and work folder."""
+        _stop(self.sidecar)
+        self.home = self.root / uuid.uuid4().hex[:8] / "home"
+        shutil.copytree(SKILLS_DIR, self.home / "skills")
+        self.skilled.clear()
+        self.start()
 
     def restart(self) -> None:
         """What is on disk is all that survives, as after the app is closed."""
@@ -533,6 +552,17 @@ class LearningWorld:
         )
 
     # ---- what was learned ----
+
+    def facts(self) -> tuple:
+        """Only compare stored facts. Reading them may change their usage counters."""
+        path = self.home / "memory.db"
+        if not path.is_file():
+            return ()
+        db = sqlite3.connect(path, timeout=10)
+        try:
+            return tuple(db.execute("SELECT id, content FROM knowledge ORDER BY id"))
+        finally:
+            db.close()
 
     def rows(self, status: str) -> List[Dict[str, Any]]:
         path = self.home / "memory.db"

@@ -184,17 +184,71 @@ def test_a_lesson_staged_by_the_chat_is_counted_once(
                 world.relay.reviewer = lambda _: None
         scripted(world, when, calls, then)
 
-    review = LearningWorld.next_review
+    ask = runner.JourneyRun._ask
 
-    def observe(world):
-        answer = review(world)
-        if not staged and world.rows("staged"):
-            staged.append(answer.outcome)
-        return answer
+    def observe(run, chat, text, *args, **kwargs):
+        turn, review = ask(run, chat, text, *args, **kwargs)
+        if text == journey.correction:
+            # Only this turn can tell us whether the chat already did the work.
+            # A later review can see the same pending row while handling another message.
+            staged.append((turn.review_queued, review.outcome if review else None))
+        return turn, review
 
     monkeypatch.setattr(LearningWorld, "script", chat_saves_first)
-    monkeypatch.setattr(LearningWorld, "next_review", observe)
+    monkeypatch.setattr(runner.JourneyRun, "_ask", observe)
     result = runner.run_suite("pr", binary=binary, repo=REPO, only=[journey.id])
-    assert staged == (["nothing"] if whole else ["refused"])
+    assert staged in ([(False, None)], [(None, "nothing" if whole else "refused")])
     assert not result.failing(), _failures(result)
     assert result.arms[journey.id]["approved"].corrected == 1
+
+
+def test_a_routine_request_cannot_prepare_a_suggestion_for_the_next_turn(
+    binary, monkeypatch
+):
+    j = next(j for j in runner.load_journeys() if j.id == "digest_dates")
+    original = LearningWorld.script
+    injected = False
+
+    def unsolicited(world, when, calls, then="Done."):
+        nonlocal injected
+        if not injected and j.task in when:
+            injected = True
+            calls = [
+                *calls,
+                {
+                    "name": "remember_skill_lesson",
+                    "arguments": {
+                        "skill": j.skill,
+                        "section": "format",
+                        "replaces": "MM/DD/YYYY",
+                        "corrected_text": "March 4, 2026",
+                    },
+                },
+            ]
+        original(world, when, calls, then)
+
+    monkeypatch.setattr(LearningWorld, "script", unsolicited)
+    result = runner.run_suite("pr", binary=binary, repo=REPO, only=[j.id])
+    assert injected
+    assert [c.key for c in result.failing()] == [
+        "digest_dates/before_task_is_not_a_correction"
+    ], _failures(result)
+    assert result.arms[j.id]["approved"].corrected == 1
+
+
+def test_facts_from_an_earlier_journey_cannot_influence_the_next(binary):
+    world = LearningWorld(binary, "Qwen4-35B-A3B-GGUF", REPO)
+    try:
+        message = "Remember my dog is Pixel."
+        world.script(
+            message, [{"name": "remember", "arguments": {"fact": "My dog is Pixel."}}]
+        )
+        assert not world.ask("from", message).error
+        assert world.facts()
+        world.fresh_home()
+        assert not world.facts()
+        world.script("Hello", [])
+        assert not world.ask("to", "Hello").error
+        assert "Pixel" not in str(world.relay.requests[-1]["body"])
+    finally:
+        world.close()

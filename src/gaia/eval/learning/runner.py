@@ -286,7 +286,9 @@ def run_case(world: LearningWorld, case: Case) -> CaseResult:
         _teach(world, case.skill, case.learned)
     world.script(case.message, world.loads(case.skills))
     since = len(world.relay.requests)
-    _settled(world.ask(f"chat-{uuid.uuid4().hex[:8]}", case.message))
+    _settled(
+        world.ask(f"chat-{uuid.uuid4().hex[:8]}", case.message), require_review=True
+    )
     result = judge(case, world.next_review(), world.rows("staged"))
     if result.verdict in ("blocked", "missed"):
         result.proposed = " ".join(world.relay.said(since).split())[:600]
@@ -304,7 +306,7 @@ def _teach(world: LearningWorld, skill: str, change: Change) -> None:
     try:
         said = f"From now on write {change.corrected_text}."
         world.script(said, world.loads([skill]))
-        _settled(world.ask(chat, said))
+        _settled(world.ask(chat, said), require_review=True)
         review = world.next_review()
         rows = world.rows("staged")
         if review.outcome != "suggested" or len(rows) != 1:
@@ -315,7 +317,7 @@ def _teach(world: LearningWorld, skill: str, change: Change) -> None:
             asked,
             [{"name": "review_skill_suggestion", "arguments": {"id": rows[0]["id"]}}],
         )
-        _settled(world.ask(chat, asked, decide=lambda _card: True))
+        _settled(world.ask(chat, asked, decide=lambda _card: True), require_review=True)
         _reviewed(world)
         if not world.rows("active"):
             raise HarnessError("an approved correction was not applied")
@@ -330,9 +332,11 @@ def _reviewed(world: LearningWorld) -> Review:
     return review
 
 
-def _settled(turn: Turn) -> Turn:
+def _settled(turn: Turn, *, require_review: bool = False) -> Turn:
     if turn.error:
         raise HarnessError(f"a chat turn failed: {turn.error}")
+    if require_review and turn.review_queued is False:
+        raise HarnessError("no review was queued for this turn")
     return turn
 
 
@@ -384,10 +388,13 @@ class JourneyRun:
         calls: Sequence[Dict[str, Any]],
         decide: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> tuple:
-        """A turn, and the review after it if the chat was given a skill."""
+        """A turn and its background review, if the sidecar queued one."""
         self.world.script(text, calls)
         turn = _settled(self.world.ask(chat, text, decide=decide))
-        review = _reviewed(self.world) if chat in self.world.skilled else None
+        queued = turn.review_queued
+        if queued is None:
+            queued = chat in self.world.skilled
+        review = _reviewed(self.world) if queued else None
         return turn, review
 
     def _skill_text(self, since: int) -> str:
@@ -422,12 +429,37 @@ class JourneyRun:
                     texts.append(text)
         return "\n".join(texts)
 
-    def _drop_stray(self, stage: str, review: Optional[Review]) -> None:
-        """The task is no correction: note a suggestion made of it, and go on."""
-        if review is None or review.outcome != "suggested":
-            return
-        self.check(f"{stage}_task_is_not_a_correction", False, review.detail)
-        self._drop(review.detail)
+    @staticmethod
+    def _proposed_ids(turn: Turn, review: Optional[Review]) -> set:
+        # The chat can stage a suggestion directly. Some sidecars then skip the
+        # review, others review it again. Only credit rows tied to this turn.
+        proposed = {
+            event["data"]["id"]
+            for event in turn.events
+            if event.get("type") == "tool_result"
+            and event.get("tool") in ("remember_skill_lesson", "call_tool")
+            and isinstance(event.get("data"), dict)
+            and event["data"].get("status") == "success"
+            and event["data"].get("applied") is False
+            and isinstance(event["data"].get("id"), str)
+        }
+        if review is not None and review.outcome == "suggested":
+            proposed.add(review.detail)
+        return proposed
+
+    def _task(self, stage: str, chat: str) -> Turn:
+        """An ordinary task must not quietly create a lesson for a later turn."""
+        waiting = {r["id"] for r in self.world.rows("staged")}
+        turn, review = self._ask(chat, self.request, self.world.loads([self.j.skill]))
+        stray = self._proposed_ids(turn, review) - waiting
+        if stray:
+            self.check(
+                f"{stage}_task_is_not_a_correction", False, ", ".join(sorted(stray))
+            )
+            for row in self.world.rows("staged"):
+                if row["id"] in stray:
+                    self._drop(row["id"])
+        return turn
 
     def arm(self, stage: str, change: Optional[Change]) -> None:
         """Ask for the task in new chats, and look for *change* in the skill they load."""
@@ -435,11 +467,7 @@ class JourneyRun:
         arm = self.arms[stage] = Arm()
         for _ in range(self.trials):
             since = len(self.world.relay.requests)
-            turn, review = self._ask(
-                f"{stage}-{uuid.uuid4().hex[:8]}",
-                self.request,
-                self.world.loads([self.j.skill]),
-            )
+            turn = self._task(stage, f"{stage}-{uuid.uuid4().hex[:8]}")
             text = self._skill_text(since)
             arm.asked += 1
             arm.loaded += bool(text)
@@ -448,7 +476,6 @@ class JourneyRun:
             arm.followed += follows(self.j, turn.answer)
             arm.kept_rules += keeps_rules(self.j, turn.answer)
             arm.answers.append(turn.answer)
-            self._drop_stray(stage, review)
 
     def _drop(self, row_id: str) -> None:
         """Throw away a suggestion the journey did not ask for, as the user would."""
@@ -471,7 +498,7 @@ class JourneyRun:
 
     def run(self) -> None:
         assert self.world.relay is not None
-        self.world.forget_lessons()
+        self.world.fresh_home()
         ideal = lesson(self.j.skill, self.j.ideal)
         self.world.relay.reviewer = lambda m: ideal if m == self.j.correction else None
         self.arm("before", None)
@@ -479,24 +506,18 @@ class JourneyRun:
             self.check("skill_was_loaded", self.arms["before"].loaded > 0, "it was not")
 
         chat = f"correct-{uuid.uuid4().hex[:8]}"
-        _, review = self._ask(chat, self.request, self.world.loads([self.j.skill]))
-        self._drop_stray("correct", review)
+        self._task("correct", chat)
+        facts = self.world.facts()
         waiting = {r["id"] for r in self.world.rows("staged")}
         turn, review = self._ask(chat, self.j.correction, [])
-        # The chat itself can save a suggestion. Its idle review may then
-        # decline the duplicate or stay silent. Only credit this turn's rows.
-        proposed = {
-            event["data"]["id"]
-            for event in turn.events
-            if event.get("type") == "tool_result"
-            and event.get("tool") in ("remember_skill_lesson", "call_tool")
-            and isinstance(event.get("data"), dict)
-            and event["data"].get("status") == "success"
-            and event["data"].get("applied") is False
-            and isinstance(event["data"].get("id"), str)
-        }
-        if review is not None and review.outcome == "suggested":
-            proposed.add(review.detail)
+        if facts != self.world.facts():
+            self.check(
+                "nothing_applies_before_approval",
+                False,
+                "the correction changed ordinary memory before approval",
+            )
+            return
+        proposed = self._proposed_ids(turn, review)
         rows = [r for r in self.world.rows("staged") if r["id"] in proposed - waiting]
         if not self.check("correction_is_suggested", len(rows) == 1, f"{review}"):
             return
@@ -604,22 +625,26 @@ def measure_cost(world: LearningWorld, journey: Journey) -> Dict[str, float]:
     assert world.relay is not None
     chat = f"cost-{uuid.uuid4().hex[:8]}"
     short = "Answer with the one word ready."
-    first = _settled(world.ask(chat, f"Use the {journey.skill} skill. {journey.task}"))
-    if chat not in world.skilled:
+
+    def timed_turn(message: str) -> Turn:
+        return _settled(world.ask(chat, message), require_review=True)
+
+    first = timed_turn(f"Use the {journey.skill} skill. {journey.task}")
+    if first.review_queued is None and chat not in world.skilled:
         raise HarnessError("the model did not load the skill, so no review would run")
     _reviewed(world)
     alone = []
     for _ in range(3):
-        alone.append(_settled(world.ask(chat, short)).seconds)
+        alone.append(timed_turn(short).seconds)
         _reviewed(world)
     during = []
     paused = 0
     for _ in range(3):
         world.relay.review_started.clear()
-        _settled(world.ask(chat, "Thanks, that looks fine."))
+        timed_turn("Thanks, that looks fine.")
         if not world.relay.review_started.wait(timeout=120):
             raise HarnessError("no review started within 120 s of a finished turn")
-        during.append(_settled(world.ask(chat, short)).seconds)
+        during.append(timed_turn(short).seconds)
         paused += int(_reviewed(world).paused > 0)
         _reviewed(world)
     return {
@@ -747,7 +772,7 @@ def run_suite(
                 break
         if real and not only and "cost" in parts and not errors.stopped:
             try:
-                world.forget_lessons()
+                world.fresh_home()
                 cost = measure_cost(world, load_journeys()[0])
             except (HarnessError, requests.RequestException) as e:
                 errors.saw(e)

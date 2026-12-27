@@ -591,6 +591,45 @@ def test_a_failed_chat_is_not_a_fast_answer_even_if_it_has_text(flags):
         runner._settled(turn)
 
 
+@pytest.mark.parametrize(
+    "flags,skilled,wait",
+    [
+        ({"learning_review_queued": False}, True, False),
+        ({"learning_review_queued": True}, False, True),
+        ({}, True, True),
+        ({}, False, False),
+    ],
+)
+def test_the_journey_waits_only_for_a_queued_review(flags, skilled, wait):
+    world = MagicMock()
+    world.skilled = {"chat"} if skilled else set()
+    world.ask.return_value = harness.Turn("ready", [{"type": "final", **flags}], 1)
+    world.next_review.return_value = Review("nothing", "")
+    run = runner.JourneyRun(world, JOURNEYS["digest_dates"], True, 1)
+    _, review = run._ask("chat", "Do that again.", [])
+    assert (review is not None) is wait
+    assert world.next_review.call_count == int(wait)
+
+
+def test_a_string_cannot_promise_a_review():
+    final = {"type": "final", "learning_review_queued": "false"}
+    with pytest.raises(HarnessError, match="must be a boolean"):
+        runner._settled(harness.Turn("ready", [final], 1), require_review=True)
+
+
+def test_a_missing_review_cannot_be_counted_as_a_fast_response():
+    world = MagicMock()
+    world.next_review.return_value = Review("nothing", "")
+    world.skilled.__contains__.return_value = True
+    world.ask.return_value = harness.Turn(
+        "ready", [{"type": "final", "learning_review_queued": False}], 1
+    )
+    with pytest.raises(HarnessError, match="no review was queued"):
+        runner.measure_cost(world, JOURNEYS["digest_dates"])
+    world.next_review.assert_not_called()
+    world.relay.review_started.wait.assert_not_called()
+
+
 def test_a_failed_setup_chat_cannot_start_a_cost_sample():
     world = MagicMock()
     world.skilled.__contains__.return_value = True
@@ -770,7 +809,7 @@ def test_a_new_chat_cannot_take_credit_for_another_suggestion(stale):
     j = JOURNEYS["digest_dates"]
     world = MagicMock()
     row = _row(j.skill, j.ideal)
-    world.rows.side_effect = [[row] if stale else [], [row]]
+    world.rows.side_effect = [[], [row] if stale else [], [row]]
     run = runner.JourneyRun(world, j, True, 1)
     run.arm = MagicMock()
     chat = harness.Turn("done", [], 0)
@@ -809,3 +848,84 @@ def test_a_rewrite_with_only_the_new_rule_cannot_be_approved(journey):
     body = case_files.corrected_section(journey.skill, None, change)
     why = case_files.unmet(journey.expected, change, body)
     assert any(message.startswith("lost ") for message in why)
+
+
+@pytest.mark.parametrize("tool", ["remember_skill_lesson", "call_tool"])
+@pytest.mark.parametrize("where", ["before", "correct"])
+def test_a_direct_suggestion_on_an_ordinary_task_is_flagged_once(tool, where):
+    world = MagicMock()
+    j = JOURNEYS["digest_dates"]
+    run = runner.JourneyRun(world, j, True, 1)
+    run._drop = MagicMock()
+    old = {"id": "pending"}
+    new = {"id": "ordinary"}
+    staged = [old]
+    world.rows.side_effect = lambda status: list(staged) if status == "staged" else []
+    run._skill_text = MagicMock(return_value="")
+
+    def ask(chat, text, *_args, **_kwargs):
+        if text == j.correction:
+            return harness.Turn("done", [], 0), None
+        if not chat.startswith(where + "-"):
+            return harness.Turn("done", [], 0), None
+        staged.append(new)
+        events = [
+            {
+                "type": "tool_result",
+                "tool": tool,
+                "data": {"id": key, "status": "success", "applied": False},
+            }
+            for key in ("pending", "ordinary", "ordinary")
+        ]
+        return harness.Turn("done", events, 0), None
+
+    run._ask = ask
+    run.run()
+    assert any(
+        c.key.endswith(f"/{where}_task_is_not_a_correction") and not c.passed
+        for c in run.checks
+    )
+    run._drop.assert_called_once_with("ordinary")
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_a_fact_written_during_correction_cannot_earn_a_passing_journey(staged):
+    world = MagicMock()
+    j = JOURNEYS["digest_dates"]
+    run = runner.JourneyRun(world, j, True, 1)
+    run.arm = MagicMock()
+    run._approve = MagicMock(return_value=False)
+    world.rows.return_value = []
+    world.facts.side_effect = [(), (("one", "new"),)]
+
+    def ask(_chat, text, *_args):
+        if text == j.correction and staged:
+            world.rows.return_value = [_row(j.skill, j.ideal)]
+            return harness.Turn("done", [], 0), Review("suggested", "delta_1")
+        return harness.Turn("done", [], 0), None
+
+    run._ask = ask
+    run.run()
+    assert runner.arm_counts({j.id: run.arms}, run.checks, 1)["early"] == (1, 1)
+    run._approve.assert_not_called()
+
+
+def test_ordinary_facts_ignore_recall_bookkeeping_but_detect_an_update(tmp_path):
+    world = harness.LearningWorld.__new__(harness.LearningWorld)
+    world.home = tmp_path
+    assert world.facts() == ()
+    db = sqlite3.connect(tmp_path / "memory.db")
+    try:
+        with db:
+            db.execute("CREATE TABLE knowledge (id, content, use_count)")
+            db.execute("INSERT INTO knowledge VALUES ('old', 'one', 0)")
+        before = world.facts()
+        assert before
+        with db:
+            db.execute("UPDATE knowledge SET use_count=1")
+        assert world.facts() == before
+        with db:
+            db.execute("UPDATE knowledge SET content='two'")
+        assert world.facts() != before
+    finally:
+        db.close()
