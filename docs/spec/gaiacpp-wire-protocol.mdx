@@ -237,6 +237,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET /health` | `{"status": "ok", "service": "gaia-agent-gaia", "active_runs": 0}`; `active_runs` counts turns running or waiting on an answer. No token |
 | `GET /version`, `GET /v1/gaia/version` | `apiVersion` (`2.27`), the agent version, `capabilities` (with `one_shot_fields`, `turns_complete: true` and `end_session: true`) and `harness_settings`: `memory`, `web`, `skills`, `documents`, `vision`, `media`, `file_tools`, `browser`, `scratchpad`, `step_list`, `image_generation`, `image_editing`, `mesh_generation`, `audio_generation`, `max_helpers`, `ctx_size`. No token |
 | `GET /v1/gaia/init` | Whether the model server answers and the model is there: 200 when ready, 503 with a `hint` otherwise |
+| `POST /v1/gaia/document-preparations/{prepare,status,cancel}` | Private, authenticated library requests for one upload. See the preparation contract below. |
 | `POST /v1/gaia/query` | Runs a turn; the reply is an SSE stream (below) |
 | `POST /v1/gaia/query/{run_id}/cancel` | Stops the run. An id not seen yet is remembered, so a cancel that races the query still lands |
 | `POST /v1/gaia/query/{run_id}/tool_decision` | `decision` (`allow`, `deny`, `always`, `always_changes`, `timeout`), `confirm_id`: answers an approval. `always_changes` allows the event's `changes_scope`. 404 no such run, 409 nothing waiting, 422 a bad decision or `allow`/`always` without `confirm_id` |
@@ -251,6 +252,90 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET`, `POST /v1/gaia/memory`; `PUT`, `DELETE /v1/gaia/memory/{id}` | The shared memory store. See [the memory routes](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
 | `GET /v1/gaia/skills` | Installed skills |
 | `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. Posting counts as using the chat: of the 256 idle chats kept, the ones with events waiting are forgotten last. See §5.7 of the flagship contract |
+
+**Library preparation.** The supported desktop role advertises
+`capabilities.document_preparation_v1`, `capabilities.document_revisions_v1`
+and a new 32-character lowercase
+hexadecimal `capabilities.document_preparation_host` each time the process
+starts. A configured local model endpoint or running managed server is required.
+Discovery reads local settings and runtime state without calling a model host.
+This marker identifies the reader. It grants no access. The private
+desktop backend can attach to an already running, authenticated native GAIA
+agent with Document search on. The desktop does not activate this integration
+until progress and cancellation are available there.
+
+Send a JSON object of at most 1,024 bytes containing exactly `document_id`,
+a positive integer `revision` and the opaque `lease` from an active desktop upload.
+The app forms the lease from the host marker followed by 32 fresh random
+hexadecimal characters. A different host cannot claim it even through a
+foreground chat. Keep the lease inside the backend. It never belongs in a
+URL, chat or tool call.
+The sidecar obtains the approved file and its checked copy from the local library.
+
+- `prepare` starts or joins the exact upload. It returns 202 while the source
+  is in use and 200 for a closed source. Delivery can follow the first chat
+  that selects the upload. Repeated delivery does not restart a failed,
+  cancelled or expired job.
+- `status` returns progress without starting work. `cancel` withdraws this
+  upload for every waiter. Stopping a chat with `/query/{run_id}/cancel`
+  releases only that chat's wait. These operations return 200 for a known job.
+- Replies contain `revision`, `state` and `source_closed`. States are `queued`,
+  `running`, `paused`, `ready`, `failed`, `cancelled` and `expired`. An optional
+  `stage` names the current operation. When measurable, `done` and `total`
+  count units in that stage. Release the app copy only after confirming
+  closure for this lease and host. A timeout or 404 does not confirm closure.
+  After an uncertain submission, poll `status` for that reference. A receipt
+  from another revision cannot release the copy. A withdrawn or expired
+  grant goes through the library's cleanup once the reader releases its pin.
+- Expect 403 for an unsupported policy, 404 for an unknown reference, 409
+  when a running local server is required, 413 or 422 for an invalid request,
+  429 at capacity and 503 when verification cannot finish. A change of
+  provider expires the previous jobs. Retire the old lease before retrying.
+
+The current lease lasts five minutes from Python indexing completion, including
+pauses. A terminal failure remains visible until that lease expires or the
+user withdraws or retries the exact revision. An explicit retry stages a
+fresh copy and issues a new lease. Never replay a timed-out submission.
+
+An interactive desktop chat can join through its existing `documents` list.
+The current session must be attached to the same revision and the registered
+`index_document` tool must authorize the read. Preparation adds no file to a
+chat. Unrelated background work yields at reader and embedding checkpoints.
+
+If the desktop waits for Python indexing, it checks both capabilities and the
+same host again before sending the question. The wait lasts up to two minutes
+and uses no model slot. Stopping the question leaves the upload running.
+An accepted queued question continues if its stream disconnects.
+
+A regular desktop session (`surface` set to `agent_ui`) can include
+`document_revisions` with its explicit `documents` list on `/query`.
+Require the exact managed attachments from the original selection, including
+any already ready when the wait began. A request with one managed file and
+one ordinary attachment might contain these fields.
+
+```json
+{
+  "documents": ["/work/report.pdf", "/work/notes.txt"],
+  "document_revisions": [
+    {"path": "/work/report.pdf", "document_id": "report-id", "revision": 17}
+  ]
+}
+```
+
+Supply 1–16 distinct paths, IDs and positive integer revisions. Every path
+must match an entry in `documents`. Keep ordinary attachments out of
+`document_revisions`. The list grants no additional access. A malformed
+list or an unsupported session returns 422. If a managed document is
+missing, replaced or newly added, the sidecar ends the turn with a failed
+`final` before asking the model. The next turn must send a fresh explicit
+selection. Clients that omit the field retain the existing behavior.
+
+Send the current `documents` list on each desktop turn. Omitting it keeps
+the previous selection only while its library revisions are still authorized.
+If a revision expired, changed or was withdrawn, the turn ends with a failed
+`final` asking for an updated list. The sidecar does not reopen the saved
+path. After checking the user's current selection, resend the request with
+that explicit list, or send `"documents": []` to clear the attachments.
 
 When the version response advertises `capabilities.workspace_folders`, a query
 with a `session_id` can set `workspace_folders` before its first tool call.

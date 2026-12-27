@@ -14,13 +14,14 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, FastAPI, Query
 from fastapi.responses import StreamingResponse
 from gaiapy import _api_models as models
 from gaiapy import caller_auth
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 AGENT_ID = "gaia"
 ARTIFACT_PATH = Path(__file__).resolve().parents[1] / "openapi.gaia.json"
@@ -32,7 +33,51 @@ OPENAPI_DESCRIPTION = (
 )
 
 
+_MAX_REVISION = (1 << 63) - 1
+
+
+class _DocumentReference(models._Strict):
+    document_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[^\x00]+$",
+        description="Library identifier of up to 128 UTF-8 bytes.",
+    )
+    revision: int = Field(strict=True, gt=0, le=_MAX_REVISION)
+
+    @field_validator("document_id")
+    @classmethod
+    def _document_id_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 128:
+            raise ValueError("document_id exceeds 128 UTF-8 bytes")
+        return value
+
+
+class DocumentRevision(_DocumentReference):
+    """A condition on an existing attachment, with no upload lease."""
+
+    path: str = Field(min_length=1, pattern=r"^[^\x00]+$")
+
+
 class QueryRequest(models.QueryRequest):
+    model_config = {
+        "json_schema_extra": {
+            "dependentRequired": {
+                "document_revisions": ["documents", "surface", "session_id"]
+            }
+        }
+    }
+    document_revisions: (
+        Annotated[List[DocumentRevision], Field(min_length=1, max_length=16)]
+        | SkipJsonSchema[None]
+    ) = Field(
+        default_factory=lambda: None,
+        description=(
+            "Require document_revisions_v1. For an interactive, non-private agent_ui "
+            "chat, list the exact managed paths from documents. Paths, IDs and "
+            "revisions must each be distinct. Omit for ordinary requests."
+        ),
+    )
     model: Optional[str] = Field(
         default=None, description="Model ID on the configured server for this turn."
     )
@@ -80,7 +125,29 @@ class QueryRequest(models.QueryRequest):
             raise ValueError("send vision_model or vision_unavailable, not both")
         if self.allowed_tools and self.session_id:
             raise ValueError("allowed_tools applies only to one-shot requests")
+        if "document_revisions" in self.model_fields_set:
+            entries = self.document_revisions
+            if (
+                not entries
+                or not self.session_id
+                or self.surface != "agent_ui"
+                or self.memory == "private"
+                or self.can_answer_questions is False
+            ):
+                raise ValueError("document_revisions requires a regular desktop chat")
+            if not {entry.path for entry in entries}.issubset(self.documents or []):
+                raise ValueError("Every document revision must name an attachment")
+            for field in ("path", "document_id", "revision"):
+                if len({getattr(entry, field) for entry in entries}) != len(entries):
+                    raise ValueError(f"Duplicate document {field}")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_revisions(self, handler):
+        result = handler(self)
+        if self.document_revisions is None:
+            result.pop("document_revisions", None)
+        return result
 
 
 class QueryRespondRequest(models._Strict):
@@ -99,7 +166,19 @@ class QueryFollowUpResponse(models.QueryFollowUpResponse):
 
 class Capabilities(models._Strict):
     # New capabilities may be advertised independently of the contract version.
-    model_config = {"extra": "allow"}
+    model_config = {
+        "extra": "allow",
+        "json_schema_extra": {
+            "dependentRequired": {
+                "document_preparation_v1": ["document_preparation_host"],
+                "document_preparation_host": ["document_preparation_v1"],
+                "document_revisions_v1": [
+                    "document_preparation_v1",
+                    "document_preparation_host",
+                ],
+            }
+        },
+    }
     one_shot_fields: List[str]
     vision_model: bool
     reasoning_effort: bool
@@ -110,6 +189,60 @@ class Capabilities(models._Strict):
     ]
     turns_complete: bool
     end_session: bool
+    document_preparation_v1: Literal[True] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description="This sidecar can prepare a desktop library upload for attached chats.",
+    )
+    document_revisions_v1: Literal[True] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description="Queries can require exact library revisions before reading attachments.",
+    )
+    document_preparation_host: (
+        Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | SkipJsonSchema[None]
+    ) = Field(
+        default_factory=lambda: None,
+        description="Identifies this process. A different value invalidates existing preparation leases.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_preparation_host(cls, data):
+        # Older hosts can prepare documents without checking revisions on a query.
+        if isinstance(data, dict) and "document_revisions_v1" in data:
+            if (
+                data["document_revisions_v1"] is not True
+                or data.get("document_preparation_v1") is not True
+            ):
+                raise ValueError(
+                    "Document revisions require preparation and its host marker"
+                )
+        # Never coerce 1 to a capability flag.
+        if (
+            isinstance(data, dict)
+            and (
+                "document_preparation_v1" in data or "document_preparation_host" in data
+            )
+            and (
+                data.get("document_preparation_v1") is not True
+                or not isinstance(data.get("document_preparation_host"), str)
+            )
+        ):
+            raise ValueError(
+                "Document preparation requires the host marker and capability together"
+            )
+        return data
+
+    @model_serializer(mode="wrap")
+    def _omit_unadvertised_controls(self, handler):
+        # An older or restricted sidecar omits these keys entirely. Other
+        # controls such as workspace_commands_ask can legitimately be null.
+        result = handler(self)
+        if self.document_revisions_v1 is None:
+            result.pop("document_revisions_v1", None)
+        if self.document_preparation_v1 is None:
+            result.pop("document_preparation_v1", None)
+            result.pop("document_preparation_host", None)
+        return result
 
 
 class HarnessSettings(models._Strict):
@@ -175,6 +308,44 @@ class MemoryChange(models._Strict):
     status: Literal["created", "updated", "deleted"]
 
 
+class DocumentUpload(_DocumentReference):
+    """A desktop upload handle. The full JSON request is limited to 1024 bytes."""
+
+    lease: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+        description="Opaque lease held by the desktop backend. Never send it to a model.",
+        json_schema_extra={"writeOnly": True},
+    )
+
+
+class DocumentProgress(models._Strict):
+    model_config = {
+        "json_schema_extra": {
+            "dependentRequired": {"done": ["total"], "total": ["done"]}
+        }
+    }
+    revision: int = Field(gt=0, le=_MAX_REVISION)
+    state: Literal[
+        "queued", "running", "paused", "ready", "failed", "cancelled", "expired"
+    ]
+    source_closed: bool = Field(
+        description="Whether the host has released this upload's checked copy."
+    )
+    stage: Optional[
+        Literal[
+            "checking",
+            "reading",
+            "chunking",
+            "embedding",
+            "validating",
+            "indexing",
+            "finishing",
+        ]
+    ] = None
+    done: Optional[int] = Field(default=None, ge=0)
+    total: Optional[int] = Field(default=None, gt=0)
+
+
 class AgentEvent(models._Strict):
     session_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     source: str
@@ -200,6 +371,49 @@ router = APIRouter()
 )
 async def post_event(body: AgentEvent) -> EventReceipt:
     """Queue input for an existing session without starting a turn."""
+    raise RuntimeError("Schema only")
+
+
+_UPLOAD_ERRORS = {
+    400: {"description": "Expected a loopback host"},
+    401: {"description": "Sidecar authentication required"},
+    403: {"description": "Origin or document policy does not allow preparation"},
+    404: {"description": "Unknown upload or preparation"},
+    413: {"description": "Request exceeds 1024 bytes"},
+    422: {"description": "Invalid document ID, revision or lease"},
+    503: {"description": "Could not verify the upload or search settings"},
+}
+
+
+@router.post(
+    "/document-preparations/prepare",
+    responses={
+        **_UPLOAD_ERRORS,
+        202: {"model": DocumentProgress, "description": "Source still in use"},
+        409: {"description": "Requires a running local model server"},
+        429: {"description": "Preparation queue full"},
+    },
+)
+async def prepare_document(body: DocumentUpload) -> DocumentProgress:
+    """Start or join a desktop upload. A repeated request cannot restart a terminal job."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/document-preparations/status", responses=_UPLOAD_ERRORS)
+async def document_status(body: DocumentUpload) -> DocumentProgress:
+    """Read progress without starting work. A missing job does not confirm closure."""
+    raise RuntimeError("Schema only")
+
+
+@router.post(
+    "/document-preparations/cancel",
+    responses={
+        **_UPLOAD_ERRORS,
+        429: {"description": "Preparation queue full"},
+    },
+)
+async def cancel_document(body: DocumentUpload) -> DocumentProgress:
+    """Cancel an upload for all waiters. Stopping one chat uses the query route."""
     raise RuntimeError("Schema only")
 
 
@@ -344,6 +558,13 @@ def native_operations(source: str):
         method, pattern, literal = match.groups()
         path = pattern or literal
         if pattern:
+            # A final group of literal alternatives registers one operation
+            # per verb. Leave any more complex pattern to the drift check.
+            choices = re.fullmatch(r"(.+/)\(([a-z_]+(?:\|[a-z_]+)+)\)", path)
+            if choices:
+                for action in choices[2].split("|"):
+                    yield choices[1] + action, method.lower()
+                continue
             if "/query/" in path:
                 key = "run_id"
             elif "/sessions/" in path:
@@ -392,6 +613,16 @@ def build_spec() -> Dict[str, Any]:
             f"Native API mismatch. Missing operations {sorted(native - published)}, "
             f"obsolete operations {sorted(published - native)}"
         )
+    # FastAPI casts numeric bounds to float. Rounding INT64_MAX up would
+    # tell clients that the first invalid revision can be submitted.
+    schemas = spec["components"]["schemas"]
+    # FastAPI represents dependentRequired entries as sets. Keep their order
+    # stable across hash seeds so a fresh process produces the same artifact.
+    for schema in schemas.values():
+        for dependencies in schema.get("dependentRequired", {}).values():
+            dependencies.sort()
+    for name in ("DocumentUpload", "DocumentProgress", "DocumentRevision"):
+        schemas[name]["properties"]["revision"]["maximum"] = _MAX_REVISION
     return spec
 
 

@@ -207,6 +207,11 @@ public:
         embeddingResponse_ = std::move(body);
     }
 
+    void holdNextEmbedding(std::shared_future<void> release) {
+        std::lock_guard<std::mutex> lk(mu_);
+        holdEmbedding_ = std::move(release);
+    }
+
     int modelsRequestCount() const { return modelsCount_.load(); }
 
     /// Body GET /api/v1/health answers with from now on.
@@ -229,6 +234,14 @@ public:
 
     /// GET /api/v1/models answers after `ms`, as Lemonade takes about half a second to.
     void setModelsDelayMs(int ms) { modelsDelayMs_ = ms; }
+
+    // Snapshot one catalogue, then let a newer probe reply first.
+    std::future<void> holdNextCatalogue(std::shared_future<void> release) {
+        std::lock_guard<std::mutex> lk(mu_);
+        holdCatalogue_ = std::move(release);
+        capturedCatalogue_ = std::promise<void>();
+        return capturedCatalogue_.get_future();
+    }
 
     /// Body every later POST /api/v1/pull answers with, as an event stream (one
     /// `complete` event by default).
@@ -367,14 +380,26 @@ private:
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
             ++modelsCount_;
             if (const int ms = modelsDelayMs_.load(); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-            std::lock_guard<std::mutex> lk(mu_);
-            res.set_content(modelsList_, "application/json");
+            std::shared_future<void> release;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                res.set_content(modelsList_, "application/json");
+                release = std::move(holdCatalogue_);
+                if (release.valid()) capturedCatalogue_.set_value();
+            }
+            if (release.valid()) release.wait();
         });
 
         server_->Post("/api/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
-            std::lock_guard<std::mutex> lk(mu_);
-            embeddingRequests_.push_back(req.body);
-            res.set_content(embeddingHandler_ ? embeddingHandler_(req.body) : embeddingResponse_, "application/json");
+            std::shared_future<void> release;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                embeddingRequests_.push_back(req.body);
+                res.set_content(embeddingHandler_ ? embeddingHandler_(req.body) : embeddingResponse_, "application/json");
+                release = std::move(holdEmbedding_);
+            }
+            // Catalogue probes for a concurrent chat must still complete.
+            if (release.valid()) release.wait();
         });
 
         server_->Post("/api/v1/chat/completions",
@@ -627,6 +652,9 @@ private:
     std::vector<std::string> embeddingRequests_;
     std::string embeddingResponse_;
     std::function<std::string(const std::string&)> embeddingHandler_;
+    std::shared_future<void> holdEmbedding_;
+    std::shared_future<void> holdCatalogue_;
+    std::promise<void> capturedCatalogue_;
     std::string modelsList_ = kModelsList;
     std::string health_;
     int healthStatus_ = 200;

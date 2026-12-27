@@ -8,6 +8,7 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/security.h"
+#include "tool_invocation.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -651,6 +652,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         const ChildEnvScope marked(toolChildEnv_);
         const FileChangeScope recorded(changeRecorder_);
         if (runObserver_) runObserver_(*tool, effectiveArgs);
+        const detail::ToolInvocation invocation(args, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};

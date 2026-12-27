@@ -89,6 +89,70 @@ def test_query_route_declares_bearer_security(spec):
     assert op["security"] == [{"bearerAuth": []}]
 
 
+def test_preparation_routes_name_all_actions_and_keep_the_lease_private(spec):
+    paths = spec["paths"]
+    prefix = "/v1/gaia/document-preparations/"
+    assert {path[len(prefix) :] for path in paths if path.startswith(prefix)} == {
+        "prepare",
+        "status",
+        "cancel",
+    }
+    for action in ("prepare", "status", "cancel"):
+        op = paths[prefix + action]["post"]
+        assert op["security"] == [{"bearerAuth": []}]
+        request = op["requestBody"]["content"]["application/json"]["schema"]
+        assert request["$ref"] == "#/components/schemas/DocumentUpload"
+        assert {"404", "413", "422", "503"} <= op["responses"].keys()
+        for code in (["200", "202"] if action == "prepare" else ["200"]):
+            reply = op["responses"][code]["content"]["application/json"]["schema"]
+            assert reply["$ref"] == "#/components/schemas/DocumentProgress"
+    schemas = spec["components"]["schemas"]
+    upload = schemas["DocumentUpload"]
+    assert set(upload["required"]) == {"document_id", "revision", "lease"}
+    assert upload["properties"]["lease"]["writeOnly"]
+    assert upload["additionalProperties"] is False
+    progress = schemas["DocumentProgress"]
+    assert set(progress["required"]) == {"revision", "state", "source_closed"}
+    assert "lease" not in progress["properties"]
+    assert progress["dependentRequired"] == {"done": ["total"], "total": ["done"]}
+    for schema in (upload, progress):
+        assert schema["properties"]["revision"]["maximum"] == 2**63 - 1
+
+
+def test_preparation_capabilities_are_optional_and_advertised_together(spec):
+    capabilities = spec["components"]["schemas"]["Capabilities"]
+    flag = "document_preparation_v1"
+    instance = "document_preparation_host"
+    revisions = "document_revisions_v1"
+    assert not {flag, instance, revisions}.intersection(capabilities["required"])
+    assert capabilities["dependentRequired"] == {
+        flag: [instance],
+        instance: [flag],
+        revisions: sorted([flag, instance]),
+    }
+    properties = capabilities["properties"]
+    assert properties[instance]["type"] == "string"
+    assert properties[instance]["pattern"] == "^[0-9a-f]{32}$"
+    assert properties[flag]["type"] == "boolean"
+    assert properties[flag]["const"] is True
+    assert properties[revisions]["const"] is True
+    for name in (flag, instance, revisions):
+        assert "default" not in properties[name]
+
+
+def test_native_action_groups_expand_only_literal_choices():
+    source = (
+        'server_.Post(R"(/v1/gaia/jobs/(start|pause|stop))", handler);\n'
+        'server_.Post(R"(/v1/gaia/jobs/(start|.*))", handler);\n'
+    )
+    assert list(export_openapi.native_operations(source)) == [
+        ("/v1/gaia/jobs/start", "post"),
+        ("/v1/gaia/jobs/pause", "post"),
+        ("/v1/gaia/jobs/stop", "post"),
+        ("/v1/gaia/jobs/(start|.*)", "post"),
+    ]
+
+
 def test_probe_routes_declare_no_security_requirement(spec):
     # /health, /version, /v1/gaia/version are registered on the app, outside
     # the token-guarded router — they must read as deliberately public.
@@ -162,6 +226,65 @@ def test_native_query_supports_short_ids_and_one_shot_allowlist():
         export_openapi.QueryRequest(**request, ctx_size=512)
     with pytest.raises(ValueError):
         export_openapi.QueryRequest(**request, session_id="chat")
+
+
+def test_native_query_can_require_its_original_document_revisions(spec, tmp_path):
+    schemas = spec["components"]["schemas"]
+    query = schemas["QueryRequest"]
+    field = query["properties"]["document_revisions"]
+    assert "document_revisions" not in query["required"]
+    assert (field["minItems"], field["maxItems"]) == (1, 16)
+    assert field["items"]["$ref"].endswith("/DocumentRevision")
+    assert set(query["dependentRequired"]["document_revisions"]) == {
+        "documents",
+        "surface",
+        "session_id",
+    }
+    item = schemas["DocumentRevision"]
+    assert item["additionalProperties"] is False
+    assert set(item["required"]) == {"path", "document_id", "revision"}
+    assert item["properties"]["revision"]["maximum"] == 2**63 - 1
+
+    model = export_openapi.QueryRequest
+    request = dict(
+        query="hello",
+        context=[],
+        run_id="r",
+        session_id="chat",
+        documents=[str(tmp_path / name) for name in ("book", "map", "other")],
+        surface="agent_ui",
+    )
+    assert "document_revisions" not in model(**request).model_dump()
+    book = dict(path=str(tmp_path / "book"), document_id="book", revision=1)
+    other = dict(path=str(tmp_path / "map"), document_id="map", revision=2**63 - 1)
+    valid = dict(request, document_revisions=[book, other])
+    assert model(**valid).model_dump(exclude_unset=True) == valid
+    for field, value in (
+        ("session_id", None),
+        ("documents", [book["path"]]),
+        ("documents", None),
+        ("surface", "tui"),
+        ("memory", "private"),
+        ("can_answer_questions", False),
+    ):
+        with pytest.raises(ValueError):
+            model(**{**valid, field: value})
+    for invalid in (
+        None,
+        [],
+        [book] * 17,
+        [dict(book, lease="extra")],
+        [dict(book, revision=True)],
+        [dict(book, revision=0)],
+        [dict(book, revision=2**63)],
+        [dict(book, document_id="á" * 65)],
+        [dict(book, document_id="x\x00y")],
+        [book, dict(other, path=book["path"])],
+        [book, dict(other, document_id="book")],
+        [book, dict(other, revision=1)],
+    ):
+        with pytest.raises(ValueError):
+            model(**request, document_revisions=invalid)
 
 
 def test_native_query_uses_local_provider_and_turn_controls(spec):
@@ -247,6 +370,38 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
             **fields,
         )
         assert model.model_validate(body).model_dump() == body
+        prepared = dict(
+            capabilities,
+            document_preparation_v1=True,
+            document_preparation_host="0a" * 16,
+        )
+        enabled = dict(body, capabilities=prepared)
+        assert model.model_validate(enabled).model_dump() == enabled
+        revisions = dict(body, capabilities=dict(prepared, document_revisions_v1=True))
+        assert model.model_validate(revisions).model_dump() == revisions
+        for invalid in (False, None, 1, "true"):
+            with pytest.raises(ValueError):
+                model.model_validate(
+                    dict(
+                        body, capabilities=dict(prepared, document_revisions_v1=invalid)
+                    )
+                )
+        for pair in (
+            {"document_revisions_v1": True},
+            {"document_preparation_v1": True},
+            {"document_preparation_host": "0a" * 16},
+            {"document_preparation_v1": 1, "document_preparation_host": "0a" * 16},
+            {"document_preparation_v1": True, "document_preparation_host": None},
+            {"document_preparation_v1": None, "document_preparation_host": None},
+        ):
+            with pytest.raises(ValueError, match="host marker"):
+                model.model_validate(
+                    dict(body, capabilities=dict(capabilities, **pair))
+                )
+        with pytest.raises(ValueError, match="document_preparation_host"):
+            model.model_validate(
+                dict(body, capabilities=dict(prepared, document_preparation_host="aa"))
+            )
         content = spec["paths"][path]["get"]["responses"]["200"]["content"]
         assert content["application/json"]["schema"]["$ref"].endswith(
             "/" + model.__name__

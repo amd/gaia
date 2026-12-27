@@ -29,8 +29,18 @@ import time as _time
 import unicodedata
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Dict, Iterable, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    ContextManager,
+    Dict,
+    Iterable,
+    Optional,
+    Tuple,
+)
 
 from fastapi import HTTPException
 
@@ -55,7 +65,12 @@ from gaia.disk_full import (
     unsaved_answer_message,
 )
 from gaia.llm import lemonade_client as _lemonade_client_mod
-from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
+from gaia.llm.hybrid import (
+    HybridConfigError,
+    HybridSettings,
+    candidate_models,
+    is_hybrid_model,
+)
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
 from gaia.llm.local_model import cloud_provider_of as _ui_cloud_provider
 from gaia.llm.local_model import runs_on_this_pc as _runs_on_this_pc  # noqa: F401
@@ -118,6 +133,7 @@ from . import chat_icons, followups
 from . import permissions as session_permissions
 from . import spending
 from .database import PLACEHOLDER_TITLES, SESSION_DEFAULT_MODEL, ChatDatabase
+from .document_preparation import DocumentWaitError, SnapshotLog
 from .generated_media import media_card
 from .models import ChatRequest
 from .session_environment import apply_environment, folders_refusal, held_internet_off
@@ -134,6 +150,9 @@ from .utils import (
     resolve_upload_links,
 )
 from .warmup import turn_ended, wait_for_warm_up
+
+if TYPE_CHECKING:
+    from .sidecar.documents import DocumentQuestion
 
 logger = logging.getLogger(__name__)
 
@@ -3755,6 +3774,9 @@ def _dispatch_sidecar_query(
     max_steps: int | None = None,
     turns: list | None = None,
     document_status: list | None = None,
+    document_revisions: Optional[
+        Callable[[Any, Optional[list]], list[dict] | None]
+    ] = None,
 ) -> None:
     """Relay one chat turn to *agent_type*'s daemon sidecar (#2109, #4161).
 
@@ -4289,6 +4311,7 @@ def _dispatch_sidecar_query(
                     )
                     return
                 sse_handler.relay_ignores_internet = True
+
         relay_query(
             sse_handler,
             proxy,
@@ -4345,6 +4368,11 @@ def _dispatch_sidecar_query(
             turns=relayed_turns,
             turns_complete=turns_complete,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
+            document_revisions=(
+                functools.partial(document_revisions, handle, relayed_documents)
+                if document_revisions is not None
+                else None
+            ),
         )
     finally:
         sse_handler.relay_ignores_internet = False
@@ -4931,6 +4959,82 @@ def _ran_on(model_id: Optional[str], route: Optional[dict], agent: Any = None):
 def _cloud_place(loc: InferenceLocation) -> Optional[str]:
     """A cloud turn's place, e.g. "via Fireworks AI"; None for a local one."""
     return f"via {loc.display}" if loc.remote else None
+
+
+_MODEL_CHANGED = "The model or its destination changed. Check Settings, then ask again."
+
+
+@dataclass(frozen=True, repr=False)
+class DocumentTurn:
+    """Keep a pending upload's model, destination and line admission together."""
+
+    question: "DocumentQuestion"
+    custom_model: str | None
+    device: str | None
+    model_id: str | None
+    device_ctx: int | None
+    server: str
+    context_cap: int | None
+    hybrid: HybridSettings | None
+    destinations: tuple[tuple[InferenceLocation, str | None, int | None], ...]
+
+    @classmethod
+    def capture(cls, question, session):
+        from gaia.llm import cloud_providers, context_choice
+
+        try:
+            custom = question.dispatch.db.get_setting("custom_model")
+            model, ctx = resolve_session_model(session, "gaia", custom, _agent_registry)
+            hybrid = HybridSettings.load() if is_hybrid_model(model) else None
+            models = (
+                (hybrid.cheap_model, hybrid.strong_model, hybrid.classifier_model)
+                if hybrid
+                else (model,)
+            )
+            destinations = []
+            for name in models:
+                if name:
+                    location = _turn_location(name)
+                    entry = (
+                        cloud_providers.find(location.provider)
+                        if location.remote
+                        else None
+                    )
+                    destinations.append(
+                        (
+                            location,
+                            entry["base_url"] if entry else None,
+                            context_choice.saved_context_size(name),
+                        )
+                    )
+            return cls(
+                question,
+                custom,
+                session.get("device"),
+                model,
+                ctx,
+                _lemonade_client_mod.resolve_lemonade_base_url(),
+                context_choice.context_cap(),
+                hybrid,
+                tuple(destinations),
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            # Never disclose a provider's URL, model path or configuration error.
+            logger.warning(
+                "Could not confirm the selected model (%s)", type(exc).__name__
+            )
+            raise DocumentWaitError(
+                "GAIA couldn't confirm the model. Check Settings, then ask again."
+            ) from None
+
+    @property
+    def takes_line(self) -> bool:
+        return not (self.destinations and self.destinations[0][0].remote)
+
+    def check_model(self) -> None:
+        session = self.question.dispatch.db.get_session(self.question.session_id)
+        if not session or self.capture(self.question, session) != self:
+            raise DocumentWaitError(_MODEL_CHANGED)
 
 
 def turn_takes_the_line(
@@ -6219,6 +6323,17 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         held = []
         rag_file_paths, library_paths = _resolve_rag_paths(db, document_ids, held=held)
 
+        document_turn = getattr(run, "document_turn", None)
+        if document_turn is not None:
+            question = document_turn.question
+            if listed_uploads:
+                question = replace(
+                    question,
+                    selected=question.selected | {d["id"] for d in listed_uploads},
+                )
+                document_turn = replace(document_turn, question=question)
+            question.check(documents=rag_file_paths)
+            document_turn.check_model()
         document_status = _document_status(held)
         all_doc_paths = rag_file_paths + library_paths
         if all_doc_paths:
@@ -6236,7 +6351,11 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         model_id = session.get("model")
 
         # Use custom model override if set in user settings
-        custom_model = db.get_setting("custom_model")
+        custom_model = (
+            document_turn.custom_model
+            if document_turn
+            else db.get_setting("custom_model")
+        )
         if custom_model:
             logger.info(
                 "Streaming: using custom model override: %s (session default: %s)",
@@ -6277,10 +6396,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         )
 
         # The UI device dropdown drives the model + ctx window.
-        device = session.get("device")
-        model_id, device_ctx = resolve_session_model(
-            session, agent_type, custom_model, registry
-        )
+        if document_turn is not None:
+            device = document_turn.device
+            model_id, device_ctx = document_turn.model_id, document_turn.device_ctx
+        else:
+            device = session.get("device")
+            model_id, device_ctx = resolve_session_model(
+                session, agent_type, custom_model, registry
+            )
         sse_handler.auto_reviewer = await asyncio.to_thread(
             _auto_reviewer, db, session_id, request.message, model_id
         )
@@ -6321,6 +6444,15 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         }
         inbox_holder: dict = {}
 
+        def _confirm_documents(handle, documents) -> list[dict] | None:
+            try:
+                return document_turn.question.query_revisions(
+                    handle, documents, document_turn.check_model
+                )
+            except DocumentWaitError as exc:
+                result_holder["document_error"] = exc
+                return None
+
         def _run_agent():
             _turn_tls.handler = sse_handler
             recording = TurnRecording(session_id)
@@ -6336,8 +6468,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 wait_for_warm_up(handler=sse_handler, model=model_id)
                 if sse_handler.cancelled.is_set():
                     return
-                cached_agent = _get_cached_agent(
-                    session_id, model_id, agent_type, document_ids
+                cached_agent = (
+                    _get_cached_agent(session_id, model_id, agent_type, document_ids)
+                    if document_turn is None
+                    else None
                 )
                 working_directory = _session_working_directory(
                     load_environment(db, session_id)["folders"]
@@ -6420,6 +6554,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         agent_type,
                         session_id=session_id,
                         document_status=document_status,
+                        document_revisions=(
+                            _confirm_documents if document_turn is not None else None
+                        ),
                         documents=_relayed_documents(
                             rag_file_paths,
                             _chat_upload_paths(db, session_id, attached),
@@ -7215,6 +7352,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         # Only a Stop (run_manager.cancel() or POST /api/chat/cancel) sets
         # ``cancelled`` before this point, so True means not a normal completion.
         turn_cancelled = sse_handler.cancelled.is_set()
+        if not turn_cancelled and "document_error" in result_holder:
+            raise result_holder["document_error"]
         # Reply text reached the user (a failure notice isn't one), before any error is added.
         turn_replied = bool(full_response.strip()) and not (
             isinstance(answer_event, dict) and answer_event.get("failed")
@@ -7732,6 +7871,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     yield _undo_link_warning_event(link_warning)
                 yield _sse(saved_event)
 
+    except DocumentWaitError as exc:
+        for event in _finish_preflight(db, session_id, exc):
+            yield event
     except Exception as e:
         logger.error("Chat streaming error: %s", e, exc_info=True)
         await _cleanup_stream()
@@ -7857,6 +7999,36 @@ def _record_run_outcome(db: ChatDatabase, session_id: str, status: str) -> None:
         )
 
 
+def _finish_preflight(
+    db, session_id: str, reason: DocumentWaitError | None
+) -> Iterable[str]:
+    """Close a stopped or refused turn even when its message cannot be saved."""
+    cancelled = reason is None
+    text = "Cancelled." if cancelled else str(reason)
+    try:
+        msg_id = db.add_message(
+            session_id,
+            "assistant",
+            text,
+            ends_turn=True,
+            stopped=cancelled,
+            failed=not cancelled,
+            answered=False,
+            no_answer=True,
+            retryable=None if cancelled else True,
+        )
+    except Exception as exc:
+        if not is_disk_full(exc):
+            raise
+        yield _sse(_unsaved_done_event("", not cancelled, cancelled, full_drive(exc)))
+        return
+    if cancelled:
+        yield _sse(_done_event(msg_id, text, turn_cancelled=True))
+        return
+    yield _sse({"type": "answer", "content": text})
+    yield _sse(_done_event(msg_id, text, False, failed=True, retryable=True))
+
+
 async def _run_chat_lifecycle(
     run, db: ChatDatabase, session: dict, request: ChatRequest
 ):
@@ -7897,6 +8069,12 @@ async def _run_chat_lifecycle(
     def _announce_resume() -> None:
         _emit(_sse(_RESUMED_STATUS_EVENT))
 
+    document_turn = getattr(run, "document_turn", None)
+    takes_line = (
+        document_turn.takes_line
+        if document_turn is not None
+        else turn_takes_the_line(db, session, request.agent_type)
+    )
     # The producer thread hands this back while the turn waits on the user.
     run.slot = (
         TurnSlot(
@@ -7906,9 +8084,33 @@ async def _run_chat_lifecycle(
             on_position=_announce_place,
             on_resume=_announce_resume,
         )
-        if turn_takes_the_line(db, session, request.agent_type)
+        if takes_line
         else None
     )
+
+    async def _wait_for_documents(question):
+        from .sse_handler import SSEOutputHandler
+
+        handler = SSEOutputHandler()
+
+        # A queued desktop send deliberately detaches on the first event.
+        # Its run remains stoppable even while there are no subscribers.
+        stopped = handler.cancelled.is_set
+
+        run.handler = _active_sse_handlers[session_id] = handler
+        try:
+            status = {
+                "type": "status",
+                "status": "working",
+                "phase": "document_status",
+                "message": "Waiting for attached documents to finish indexing",
+            }
+            _emit(_sse(status) + _KEEPALIVE_FRAME)
+            if not await question.wait(stopped) or stopped():
+                raise TurnCancelled(session_id)
+        finally:
+            _active_sse_handlers.pop(session_id, None)
+            run.handler = None
 
     async def _keep_alive_while_queued() -> None:
         # The same comment frame the stream loop sends, so clients can tell
@@ -7918,22 +8120,19 @@ async def _run_chat_lifecycle(
             run.emit(_KEEPALIVE_FRAME)
 
     try:
-        if run.slot is not None:
+        if run.slot is not None or document_turn is not None:
             keep_alive = asyncio.create_task(_keep_alive_while_queued())
             heartbeat = asyncio.create_task(_heartbeat())
             try:
-                await run.slot.acquire()
-            except TurnCancelled:
-                msg_id = db.add_message(
-                    session_id,
-                    "assistant",
-                    "Cancelled.",
-                    ends_turn=True,
-                    stopped=True,
-                    answered=False,
-                    no_answer=True,
-                )
-                _emit(_sse(_done_event(msg_id, "Cancelled.", turn_cancelled=True)))
+                if document_turn is not None:
+                    await _wait_for_documents(document_turn.question)
+                    document_turn.check_model()
+                if run.slot is not None:
+                    await run.slot.acquire()
+            except (DocumentWaitError, TurnCancelled) as exc:
+                reason = exc if isinstance(exc, DocumentWaitError) else None
+                for event in _finish_preflight(db, session_id, reason):
+                    _emit(event)
                 return
             finally:
                 keep_alive.cancel()
@@ -7974,7 +8173,9 @@ async def _run_chat_lifecycle(
         logger.warning("Could not notify agent loop: %s", exc)
 
 
-async def _stream_chat_response(db: ChatDatabase, session: dict, request: ChatRequest):
+async def _stream_chat_response(
+    db: ChatDatabase, session: dict, request: ChatRequest, *, document_turn=None
+):
     """Stream a chat turn as SSE for the ``/api/chat/send`` client.
 
     Starts the run's detached lifecycle (the chat router guarantees no run
@@ -7989,10 +8190,12 @@ async def _stream_chat_response(db: ChatDatabase, session: dict, request: ChatRe
     session_id = request.session_id
     run = run_manager.get(session_id)
     if run is None:
-        run = run_manager.start(
-            session_id,
-            lambda r: _run_chat_lifecycle(r, db, session, request),
-        )
+
+        def start(r):
+            r.document_turn = document_turn
+            return _run_chat_lifecycle(r, db, session, request)
+
+        run = run_manager.start(session_id, start)
     q = run.subscribe()
     try:
         while True:
@@ -8172,6 +8375,8 @@ async def _index_document(
     filepath: Path,
     display_name: Optional[str] = None,
     progress_key: Optional[str] = None,
+    *,
+    private_copy: bool = False,
 ) -> int:
     """Index a document using RAG SDK. Returns chunk count.
 
@@ -8263,15 +8468,18 @@ async def _index_document(
         if progress_key is not None:
             pages["total"] = _page_total(filepath)
             _report("reading", 0, pages["total"])
-        # Allow access to the file's directory (and user home) since the UI
-        # explicitly selected this file via the file browser. The file itself
-        # too: no folder grant opens a copy in GAIA's chat data.
-        allowed = [str(filepath), str(filepath.parent), str(Path.home())]
+        # A preparation reader needs just this file. Its private folder can
+        # also contain copies from unrelated uploads.
+        allowed = [str(filepath)]
+        if not private_copy:
+            allowed.extend((str(filepath.parent), str(Path.home())))
         # The embedder chat searches with, so the upload's vectors are reused.
         config = RAGConfig(
             allowed_paths=allowed, embedding_model=machine_embedding_model()
         )
         rag = RAGSDK(config)
+        if private_copy:
+            rag.log = SnapshotLog(rag.log, {"path": filepath, "name": name})
         if extraction_worker.offloads(str(filepath)):
             # A big spreadsheet is read in a child process, so the server's
             # loop keeps answering while it is cut into chunks.
@@ -8297,7 +8505,10 @@ async def _index_document(
         # A stop absorbed on the way (a degraded image page) is still a stop.
         if stop.is_set():
             raise IndexingStopped(name)
-        logger.info("RAG index_document result for %s (%s): %s", name, filepath, result)
+        if not private_copy:
+            logger.info(
+                "RAG index_document result for %s (%s): %s", name, filepath, result
+            )
 
         if not isinstance(result, dict):
             raise RuntimeError(
@@ -8334,7 +8545,8 @@ async def _index_document(
             raise RuntimeError(f"RAG indexing unsuccessful for {name}")
 
         chunks = result.get("num_chunks", 0) or result.get("chunk_count", 0)
-        logger.info("Indexed %s (%s): %d chunks", name, filepath, chunks)
+        if not private_copy:
+            logger.info("Indexed %s (%s): %d chunks", name, filepath, chunks)
         # A vision model loaded for this file may have pushed the embedder out,
         # even when it then read none of the images.
         read_with_vision = (

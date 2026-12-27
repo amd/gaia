@@ -37,6 +37,10 @@
 
 namespace gaia {
 
+namespace detail {
+class DocumentPreparation;
+}
+
 /// Turns text into vectors; throws on failure. Typically wraps
 /// LemonadeClient::embeddings for the configured embedding model.
 using EmbedFunction = std::function<std::vector<std::vector<float>>(const std::vector<std::string>&)>;
@@ -183,6 +187,10 @@ public:
                        size_t maxChunks);
 
 private:
+    friend class detail::DocumentPreparation;
+    struct PreparedFile;
+    struct Content;
+
     struct Term {
         uint32_t id = 0;
         uint32_t chunks = 0;  // how many chunks contain it
@@ -196,9 +204,14 @@ private:
     std::vector<DocumentHit> rank(const std::string& query, size_t k, const std::string& fileFilter,
                                   bool exactFile, bool expand, size_t maxChunks, const EmbedFunction& embed) const;
     size_t indexFile(const std::string& path, std::vector<std::string>& evicted);
-    void removeFileLocked(const std::string& file);
-    /// How often each term occurs in one chunk, sorted by term id; counts the chunk in `terms_`.
-    std::vector<TermCount> countTermsLocked(const std::vector<std::string>& toks);
+    using Checkpoint = std::function<void(const char* stage, size_t done, size_t total)>;
+    std::shared_ptr<const PreparedFile> prepareFile(const std::string& file, const Checkpoint& checkpoint) const;
+    using ReadPages = std::function<std::vector<std::pair<int, std::string>>(std::vector<int>*)>;
+    std::shared_ptr<const PreparedFile> prepareFile(const std::string& file, const Checkpoint& checkpoint,
+                                                    const ReadPages& read) const;
+    static size_t preparedBytes(const PreparedFile& prepared);
+    size_t installPrepared(const std::string& file, const PreparedFile& prepared, std::vector<std::string>& evicted);
+    void removeFileLocked(const std::string& file, std::vector<std::string>* evicted = nullptr);
     std::vector<std::string> tokens(const std::string& text) const;
 
     EmbedFunction embed_;
@@ -208,13 +221,12 @@ private:
     uint64_t nextRevision_ = 0;
     struct Extract {
         uint64_t revision;
-        std::string text;
-        std::vector<std::pair<int, size_t>> pageEnds;
+        std::shared_ptr<const Content> content;
     };
     std::map<std::string, Extract> extracts_;
 
     mutable std::mutex mutex_;
-    std::vector<DocumentChunk> chunks_;
+    std::vector<std::shared_ptr<const DocumentChunk>> chunks_;
     // Each term's text is stored once, in `terms_`; chunks refer to it by id.
     std::vector<std::vector<TermCount>> termFreq_;
     std::vector<size_t> lengths_;
@@ -229,7 +241,7 @@ private:
         bool operator()(const std::string& a, const std::string& b) const;
     };
     mutable std::map<std::string, uint64_t, FileLess> lastUsed_;
-    std::map<std::string, std::vector<int>, FileLess> pagesWithoutText_;
+    std::map<std::string, std::shared_ptr<const Content>, FileLess> pagesWithoutText_;
     std::unique_ptr<VectorIndex> vectors_;
 
     struct WatchedFolder {

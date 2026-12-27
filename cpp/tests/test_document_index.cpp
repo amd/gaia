@@ -5,18 +5,29 @@
 
 #include <gaia/chunking.h>
 #include <gaia/document_index.h>
+#include <gaia/file_tools.h>
+#include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <random>
+#include <thread>
 
+#include "../agents/gaiacpp/document_owner.h"
+#include "document_coordinator.h"
+#include "document_grant.h"
+#include "document_preparation.h"
 #include "support/env.h"
+#include "support/library_upload.h"
+#include "support/mock_llm_server.h"
 #include "support/pdf_with_blank_pages.h"
 
 using namespace gaia;
@@ -75,6 +86,9 @@ struct PathPrefix {
 
 const fs::path kNorthwind =
     fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf";
+
+using Preparation = gaia::detail::DocumentPreparation;
+const auto allowDocument = [](const std::string&) { return std::string(); };
 
 }  // namespace
 
@@ -401,6 +415,1597 @@ TEST(DocumentIndexTest, ABadEmbeddingLeavesThePreviousIndexIntact) {
     auto hits = idx.query("alpha", 5);
     ASSERT_FALSE(hits.empty());
     EXPECT_NE(hits[0].chunk.text.find("alpha"), std::string::npos);
+}
+
+TEST(DocumentIndexTest, AnOverflowingNormalizationCannotReplaceOrEvictAFile) {
+    TempDir d;
+    const auto a = d.write("a.txt", "alpha original");
+    const auto b = d.write("b.txt", "bravo original");
+    const auto c = d.write("c.txt", "charlie new");
+    std::vector<float> vector{1.f, 0.f};
+    DocumentIndex idx([&](const auto& texts) {
+        return std::vector<std::vector<float>>(texts.size(), vector);
+    }, "test", {}, true);
+    idx.setCapacity(2, 0);
+    idx.indexFile(a);
+    idx.indexFile(b);
+    const auto files = idx.files();
+    const auto first = idx.exportRevision(a), second = idx.exportRevision(b);
+
+    // The reciprocal of this nonzero length overflows a float. Storing it
+    // used to break the next rebuild, even when removing a different file.
+    vector[0] = std::numeric_limits<float>::denorm_min();
+    d.write("a.txt", "alpha replacement");
+    ASSERT_THROW(idx.indexFile(a), std::runtime_error);
+    ASSERT_THROW(idx.indexFile(c), std::runtime_error);
+    EXPECT_THROW(Preparation::prepare(idx, c, allowDocument), std::runtime_error);
+    EXPECT_EQ(idx.files(), files);
+    EXPECT_EQ(idx.exportText(a, first), "alpha original");
+    EXPECT_EQ(idx.exportText(b, second), "bravo original");
+
+    vector[0] = 1.f;
+    idx.removeFile(b);
+    EXPECT_EQ(idx.files().size(), 1u);
+    EXPECT_EQ(idx.exportRevision(a), first);
+    EXPECT_THROW(idx.exportText(b, second), std::invalid_argument);
+    const auto hits = idx.query("alpha");
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits.front().chunk.text, "alpha original");
+
+    // Rebuilding down to zero rows must still retain the model's dimension.
+    idx.removeFile(a);
+    vector.push_back(0.f);
+    EXPECT_THROW(idx.indexFile(c), std::runtime_error);
+    EXPECT_TRUE(idx.files().empty());
+}
+
+TEST(DocumentIndexTest, OnePreparationMatchesColdSearchInIndependentChats) {
+    TempDir d;
+    std::string table = "Year Amber Juniper\n";
+    for (int year = 1980; year < 2025; ++year) table += std::to_string(year) + " 541 368\n";
+    const auto file = d.write("inventory.txt", table + "2025 173 8610\n");
+    const auto other = d.write("other.txt", "juniper outside the table");
+    const auto old = d.write("old.txt", "unrelated words whose IDs can be reused");
+    const ChunkingConfig config{32, 2};
+    for (bool hybrid : {false, true}) {
+        size_t calls = 0;
+        const auto count = [&calls](const auto& texts) {
+            ++calls;
+            return letterEmbed(texts);
+        };
+        const EmbedFunction embed = hybrid ? EmbedFunction(count) : EmbedFunction{};
+        const std::string model = hybrid ? "letters" : "";
+        Preparation::File prepared;
+        {
+            DocumentIndex reader(embed, model, config, true);
+            prepared = Preparation::prepare(reader, file, allowDocument);
+            EXPECT_TRUE(reader.files().empty());
+            EXPECT_EQ(calls, hybrid ? 1u : 0u);
+        }
+        DocumentIndex cold(embed, model, config, true), first(embed, model, config, true),
+            second(embed, model, config, true);
+        first.indexFile(old);
+        first.removeFile(old);
+        cold.indexFile(other);
+        first.indexFile(other);
+        const auto chunks = cold.indexFile(file);
+        ASSERT_GT(chunks, 1u);
+        const auto before = calls;
+        std::vector<std::string> evicted;
+        EXPECT_EQ(Preparation::install(first, file, prepared, allowDocument, evicted), chunks);
+        EXPECT_EQ(Preparation::install(second, file, prepared, allowDocument, evicted), chunks);
+        EXPECT_EQ(calls, before);
+        EXPECT_TRUE(evicted.empty());
+        prepared.reset();
+        EXPECT_EQ(cold.passages(file), first.passages(file));
+        ASSERT_EQ(first.passages(file), second.passages(file));
+        const auto passages = second.passages(file);
+        ASSERT_EQ(passages.size(), chunks);
+        EXPECT_EQ(passages.back().find("Year Amber Juniper"), 0u);
+        EXPECT_NE(passages.back().find("2025 173 8610"), std::string::npos);
+        const auto a = cold.query("Juniper 8610", 12), b = first.query("Juniper 8610", 12);
+        ASSERT_FALSE(a.empty());
+        ASSERT_EQ(a.size(), b.size());
+        for (size_t i = 0; i < a.size(); ++i) {
+            EXPECT_EQ(a[i].chunk.file, b[i].chunk.file);
+            EXPECT_EQ(a[i].chunk.page, b[i].chunk.page);
+            EXPECT_EQ(a[i].chunk.text, b[i].chunk.text);
+            EXPECT_DOUBLE_EQ(a[i].score, b[i].score);
+        }
+        const auto revision = first.exportRevision(file);
+        EXPECT_NE(revision, second.exportRevision(file));
+        first.removeFile(file);
+        EXPECT_THROW(first.exportText(file, revision), std::invalid_argument);
+        EXPECT_EQ(second.exportText(file, second.exportRevision(file)),
+                  cold.exportText(file, cold.exportRevision(file)));
+        EXPECT_EQ(first.files().count(other), 1u);
+    }
+}
+
+TEST(DocumentIndexTest, PreparedPdfPreservesExportAndPageCoverage) {
+    TempDir d;
+    const auto file = (d.path / "mixed.pdf").string();
+    std::ofstream(file, std::ios::binary) << test::pdfWithBlankPages();
+    DocumentIndex cold({}, "", {}, true), target({}, "", {}, true);
+    cold.indexFile(file);
+    std::vector<std::string> evicted;
+    Preparation::install(target, file, Preparation::prepare(cold, file, allowDocument), allowDocument, evicted);
+    const auto a = cold.exportRevision(file), b = target.exportRevision(file);
+    const auto text = cold.exportText(file, a);
+    ASSERT_EQ(target.exportText(file, b), text);
+    EXPECT_EQ(target.pagesWithoutText(file), (std::vector<int>{2, 3, 5}));
+    const auto split = text.find("dollars");
+    ASSERT_NE(split, std::string::npos);
+    for (size_t bytes : {size_t{0}, split, split + 7, text.size()}) {
+        const auto expected = cold.pageCoverage(file, a, bytes);
+        const auto actual = target.pageCoverage(file, b, bytes);
+        EXPECT_EQ(actual.covered, expected.covered);
+        EXPECT_EQ(actual.partial, expected.partial);
+        EXPECT_EQ(actual.missing, expected.missing);
+        EXPECT_EQ(actual.withoutText, "2-3, 5");
+    }
+}
+
+TEST(DocumentIndexTest, PreparedContentCarriesNeitherAccessNorARevisionGrant) {
+    TempDir d;
+    const auto file = d.write("report.txt", "earlier 7842");
+    const auto other = d.write("other.txt", "unrelated");
+    DocumentIndex target({}, "", {}, true);
+    target.indexFile(file);
+    const auto revision = target.exportRevision(file);
+    d.write("report.txt", "updated 6531");
+    const auto denied = [](const std::string&) { return "No longer attached"; };
+    EXPECT_THROW(Preparation::prepare(target, file, {}), std::invalid_argument);
+    EXPECT_THROW(Preparation::prepare(target, file, denied), std::runtime_error);
+    EXPECT_THROW(Preparation::prepare(target, d.write(".env", "private"), allowDocument), std::runtime_error);
+    const auto size = fs::file_size(fs::u8path(file));
+    auto prepared = Preparation::prepare(target, file, allowDocument);
+    std::vector<std::string> evicted;
+    EXPECT_THROW(Preparation::install(target, file, {}, allowDocument, evicted), std::invalid_argument);
+    EXPECT_THROW(Preparation::install(target, file, prepared, {}, evicted), std::invalid_argument);
+    EXPECT_THROW(Preparation::install(target, file, prepared, denied, evicted), std::runtime_error);
+    EXPECT_THROW(Preparation::install(target, other, prepared, allowDocument, evicted), std::invalid_argument);
+    d.write("report.txt", "newer revision 4107");
+    const auto invalidated = [&](const std::string& path) {
+        EXPECT_EQ(path, file);
+        EXPECT_EQ(target.exportRevision(file), revision);  // Authorization must run outside the index lock.
+        prepared.reset();
+        return fs::file_size(fs::u8path(path)) == size ? "" : "File changed during preparation";
+    };
+    EXPECT_THROW(Preparation::install(target, file, prepared, invalidated, evicted), std::runtime_error);
+    EXPECT_FALSE(prepared);
+    EXPECT_TRUE(evicted.empty());
+    EXPECT_EQ(target.exportText(file, revision), "earlier 7842");
+    EXPECT_TRUE(target.query("6531").empty());
+}
+
+TEST(DocumentIndexTest, IncompatiblePreparationNeverReplacesOrEvicts) {
+    TempDir d;
+    const auto file = d.write("record.txt", "original 4861");
+    DocumentIndex target(letterEmbed, "letters", {20, 0}, true);
+    target.setCapacity(1, 1);
+    target.indexFile(file);
+    const auto revision = target.exportRevision(file);
+    std::vector<std::string> evicted;
+    const auto install = [&](const DocumentIndex& reader, const std::string& path) {
+        const auto prepared = Preparation::prepare(reader, path, allowDocument);
+        return Preparation::install(target, path, prepared, allowDocument, evicted);
+    };
+    const auto other = d.write("other.txt", "new file");
+    EXPECT_THROW(Preparation::prepare(DocumentIndex(letterEmbed), other, allowDocument), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex({}, "", {20, 0}, true), other), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "different", {20, 0}, true), other), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "letters", {21, 0}, true), other), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "letters", {20, 1}, true), other), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "letters", {20, 0}, false), other), std::invalid_argument);
+    const auto narrower = [](const auto& texts) {
+        return std::vector<std::vector<float>>(texts.size(), {1.f, 0.f});
+    };
+    try {
+        install(DocumentIndex(narrower, "letters", {20, 0}, true), other);
+        FAIL() << "Wrong vector dimension was accepted";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("the file was not re-indexed"), std::string::npos);
+        EXPECT_NE(std::string(e.what()).find("embedding model letters"), std::string::npos);
+    }
+    const std::string paragraph(100, 'x');
+    d.write("record.txt", paragraph + "\n\n" + paragraph);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "letters", {20, 0}, true), file), std::runtime_error);
+    EXPECT_TRUE(evicted.empty());
+    EXPECT_EQ(target.exportText(file, revision), "original 4861");
+    EXPECT_EQ(target.files().count(other), 0u);
+}
+
+TEST(DocumentIndexTest, PreparedInstallUsesDestinationRecencyAndRevokesReplacedExports) {
+    TempDir d;
+    const auto first = d.write("one.txt", "first");
+    const auto second = d.write("two.txt", "second");
+    const auto third = d.write("three.txt", "third");
+    DocumentIndex target({}, "", {}, true), reader({}, "", {}, true);
+    target.setCapacity(2, 2);
+    target.indexFile(first);
+    target.indexFile(second);
+    const auto old = target.exportRevision(second);
+    ASSERT_FALSE(target.query("first").empty());
+    std::vector<std::string> evicted;
+    const auto prepared = Preparation::prepare(reader, third, allowDocument);
+    Preparation::install(target, third, prepared, allowDocument, evicted);
+    ASSERT_EQ(evicted, (std::vector<std::string>{second}));
+    EXPECT_THROW(target.exportText(second, old), std::invalid_argument);
+    const auto previous = target.exportRevision(third);
+    Preparation::install(target, third, prepared, allowDocument, evicted);
+    EXPECT_THROW(target.exportText(third, previous), std::invalid_argument);
+    EXPECT_EQ(evicted.size(), 1u);
+    EXPECT_EQ(target.files().count(first), 1u);
+}
+
+namespace {
+using Coordinator = gaia::detail::DocumentCoordinator;
+using JobState = Coordinator::State;
+
+// Every wait has a deadline, including when an earlier assertion aborts the test.
+auto stopIfStuck() {
+    return [end = std::chrono::steady_clock::now() + std::chrono::seconds(5)] {
+        return std::chrono::steady_clock::now() >= end;
+    };
+}
+
+bool reaches(Coordinator& queue, const Coordinator::Ticket& ticket, JobState state) {
+    const auto stop = stopIfStuck();
+    while (!stop()) {
+        if (queue.status(ticket).state == state) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+struct FirstBatch {
+    std::atomic<int> calls{0};
+    std::promise<void> entered, release;
+    std::shared_future<void> gate = release.get_future().share();
+
+    auto embed(const std::vector<std::string>& texts) {
+        if (++calls == 1) {
+            entered.set_value();
+            if (gate.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+                throw std::runtime_error("Timed out waiting for the test to release the first batch");
+        }
+        return letterEmbed(texts);
+    }
+
+    bool started() { return entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready; }
+};
+}  // namespace
+
+TEST(DocumentIndexTest, AStoppedChatDoesNotCancelAnotherChatsReadOfTheSameFile) {
+    TempDir d;
+    const auto file = d.write("same.txt", "read just once");
+    FirstBatch batch;
+    std::atomic<bool> attached{true};
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto upload = queue.submit(file, 1, [&](const std::string&) { return attached ? "" : "Detached"; });
+    ASSERT_TRUE(batch.started());
+    const auto progress = queue.status(upload);
+    EXPECT_EQ(progress.stage, "embedding");
+    EXPECT_EQ(progress.done, 0u);
+    EXPECT_EQ(progress.total, 1u);
+    Coordinator::Turn turn(queue);
+    const auto first = queue.submit(file, 1, allowDocument);
+    const auto second = queue.submit(file, 1, allowDocument);
+    DocumentIndex a(letterEmbed, "letters", {}, true), b(letterEmbed, "letters", {}, true);
+    std::vector<std::string> evicted;
+    int polls = 0;
+    EXPECT_THROW(queue.install(first, a, file, 1, allowDocument, evicted, [&] { return ++polls >= 2; }),
+                 std::runtime_error);
+    EXPECT_EQ(queue.status(first).state, JobState::Cancelled);
+    EXPECT_TRUE(a.files().empty());
+    attached = false;
+    batch.release.set_value();
+    EXPECT_EQ(queue.install(second, b, file, 1, allowDocument, evicted, stopIfStuck()), 1u);
+    EXPECT_EQ(queue.status(second).state, JobState::Ready);
+    attached = true;
+    EXPECT_EQ(queue.status(upload).state, JobState::Cancelled);
+    const auto third = queue.submit(file, 1, allowDocument);
+    EXPECT_EQ(queue.install(third, a, file, 1, allowDocument, evicted, stopIfStuck()), 1u);
+    EXPECT_EQ(batch.calls.load(), 1);
+    a.removeFile(file);
+    EXPECT_EQ(b.exportText(file, b.exportRevision(file)), "read just once");
+}
+
+TEST(DocumentIndexTest, CancellingTheLastRequestReachesTheWorkersCommandScope) {
+    TempDir d;
+    const auto file = d.write("long.txt", "work in progress");
+    std::promise<void> entered;
+    std::promise<bool> cancelled;
+    Coordinator queue({}, [&](const auto& texts) {
+        entered.set_value();
+        const auto stop = stopIfStuck();
+        while (!CommandCancelScope::requested() && !stop())
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        cancelled.set_value(CommandCancelScope::requested());
+        return letterEmbed(texts);
+    }, "letters");
+    const auto ticket = queue.submit(file, 1, allowDocument);
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    queue.cancel(ticket);
+    auto result = cancelled.get_future();
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_TRUE(result.get());
+    EXPECT_EQ(queue.status(ticket).state, JobState::Cancelled);
+}
+
+TEST(DocumentIndexTest, WaitingForOneDocumentDoesNotResumeUnrelatedWorkDuringAChat) {
+    TempDir d;
+    const auto a = d.write("active.txt", "background");
+    const auto b = d.write("wanted.txt", "needed now");
+    const auto c = d.write("later.txt", "later");
+    FirstBatch batch;
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto active = queue.submit(a, 1, allowDocument);
+    ASSERT_TRUE(batch.started());
+    Coordinator::Ticket later;
+    {
+        Coordinator::Turn turn(queue);
+        later = queue.submit(c, 1, allowDocument);
+        const auto wanted = queue.submit(b, 1, allowDocument);
+        batch.release.set_value();
+        ASSERT_TRUE(reaches(queue, active, JobState::Paused));
+        DocumentIndex target(letterEmbed, "letters", {}, true);
+        std::vector<std::string> evicted;
+        ASSERT_EQ(queue.install(wanted, target, b, 1, allowDocument, evicted, stopIfStuck()), 1u);
+        EXPECT_EQ(queue.status(active).state, JobState::Paused);
+        EXPECT_EQ(queue.status(later).state, JobState::Queued);
+        // The paused job is promoted in place, without repeating its first embedding.
+        ASSERT_EQ(queue.install(active, target, a, 1, allowDocument, evicted, stopIfStuck()), 1u);
+        EXPECT_EQ(batch.calls.load(), 2);
+        EXPECT_EQ(queue.status(later).state, JobState::Queued);
+    }
+    EXPECT_TRUE(reaches(queue, later, JobState::Ready));
+    EXPECT_EQ(batch.calls.load(), 3);
+}
+
+TEST(DocumentIndexTest, StoppingAPriorityReadLeavesRoomForTheNextQuestion) {
+    TempDir d;
+    const auto a = d.write("upload.txt", "still attached");
+    const auto b = d.write("wanted.txt", "needed now");
+    FirstBatch batch;
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    Coordinator::Ticket upload;
+    {
+        Coordinator::Turn turn(queue);
+        upload = queue.submit(a, 1, allowDocument);
+        const auto first = queue.submit(a, 1, allowDocument);
+        DocumentIndex target(letterEmbed, "letters", {}, true);
+        std::vector<std::string> evicted;
+        bool waiting = false, started = false;
+        const auto stop = [&] {
+            if (!waiting) {
+                waiting = true;
+                return false;
+            }
+            started = batch.started();
+            return true;
+        };
+        EXPECT_THROW(queue.install(first, target, a, 1, allowDocument, evicted, stop), std::runtime_error);
+        batch.release.set_value();
+        ASSERT_TRUE(started);
+        ASSERT_TRUE(reaches(queue, upload, JobState::Queued));
+        const auto next = queue.submit(b, 1, allowDocument);
+        ASSERT_EQ(queue.install(next, target, b, 1, allowDocument, evicted, stopIfStuck()), 1u);
+        EXPECT_EQ(queue.status(upload).state, JobState::Queued);
+        EXPECT_EQ(target.files().count(a), 0u);
+    }
+    EXPECT_TRUE(reaches(queue, upload, JobState::Ready));
+}
+
+TEST(DocumentIndexTest, SharingAJobDoesNotShareAGrantOrAProvider) {
+    TempDir d;
+    const auto file = d.write("record.txt", "earlier");
+    DocumentIndex target(letterEmbed, "letters", {}, true);
+    target.indexFile(file);
+    const auto revision = target.exportRevision(file);
+    d.write("record.txt", "new copy");
+    std::atomic<bool> allowed{true};
+    const auto grant = [&](const std::string&) { return allowed ? "" : "No longer attached"; };
+    Coordinator queue({}, letterEmbed, "letters"), changedProvider({}, letterEmbed, "letters");
+    const auto attachment = queue.submit(file, 5, grant);
+    const auto other = queue.submit(file, 5, allowDocument);
+    ASSERT_TRUE(reaches(queue, other, JobState::Ready));
+    allowed = false;
+    std::vector<std::string> evicted;
+    EXPECT_THROW(queue.submit(file, 5, grant), std::runtime_error);
+    EXPECT_THROW(queue.install(attachment, target, file, 5, allowDocument, evicted), std::runtime_error);
+    EXPECT_EQ(queue.status(attachment).state, JobState::Cancelled);
+    EXPECT_THROW(queue.install(other, target, file, 5, grant, evicted), std::runtime_error);
+    EXPECT_THROW(queue.install(other, target, file, 6, allowDocument, evicted), std::runtime_error);
+    EXPECT_THROW(changedProvider.install(other, target, file, 5, allowDocument, evicted), std::invalid_argument);
+    DocumentIndex different(letterEmbed, "letters", {21, 0}, true);
+    EXPECT_THROW(queue.install(other, different, file, 5, allowDocument, evicted), std::invalid_argument);
+    int checks = 0;
+    const auto revoke = [&](const std::string&) {
+        if (++checks == 2) queue.cancel(other);
+        return "";
+    };
+    EXPECT_THROW(queue.install(other, target, file, 5, revoke, evicted), std::runtime_error);
+    EXPECT_EQ(checks, 2);
+    EXPECT_EQ(target.exportText(file, revision), "earlier");
+    EXPECT_TRUE(evicted.empty());
+}
+
+TEST(DocumentIndexTest, EditingDuringPreparationInvalidatesTheResultAndAllowsARetry) {
+    TempDir d;
+    const auto file = d.write("edit.txt", "original");
+    FirstBatch batch;
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto first = queue.submit(file, 1, allowDocument);
+    ASSERT_TRUE(batch.started());
+    d.write("edit.txt", "updated record");
+    batch.release.set_value();
+    ASSERT_TRUE(reaches(queue, first, JobState::Failed));
+    DocumentIndex target(letterEmbed, "letters", {}, true);
+    std::vector<std::string> evicted;
+    EXPECT_THROW(queue.install(first, target, file, 1, allowDocument, evicted), std::runtime_error);
+    EXPECT_TRUE(target.files().empty());
+    const auto next = queue.submit(file, 2, allowDocument);
+    EXPECT_EQ(queue.install(next, target, file, 2, allowDocument, evicted, stopIfStuck()), 1u);
+    EXPECT_EQ(target.exportText(file, target.exportRevision(file)), "updated record");
+    d.write("edit.txt", "changed again");
+    EXPECT_EQ(queue.status(next).state, JobState::Expired);
+    EXPECT_THROW(queue.install(next, target, file, 2, allowDocument, evicted), std::runtime_error);
+    EXPECT_EQ(batch.calls.load(), 2);
+}
+
+TEST(DocumentIndexTest, PendingAndCompletedPreparationsAreBoundedEvenWithOutstandingTickets) {
+    TempDir d;
+    const auto a = d.write("a.txt", "alpha");
+    const auto b = d.write("b.txt", "beta");
+    Coordinator::Limits limits;
+    limits.jobs = 1;
+    Coordinator queue(limits);
+    Coordinator::Ticket second;
+    {
+        Coordinator::Turn turn(queue);
+        const auto first = queue.submit(a, 1, allowDocument);
+        EXPECT_THROW(queue.submit(b, 1, allowDocument), std::runtime_error);
+        queue.cancel(first);
+        second = queue.submit(b, 1, allowDocument);
+    }
+    ASSERT_TRUE(reaches(queue, second, JobState::Ready));
+    const auto third = queue.submit(a, 2, allowDocument);
+    EXPECT_EQ(queue.status(second).state, JobState::Expired);
+    EXPECT_TRUE(reaches(queue, third, JobState::Ready));
+    limits.jobs = 2;
+    limits.bytes = 32 * 1024;
+    Coordinator bounded(limits);
+    const auto kept = bounded.submit(a, 1, allowDocument);
+    ASSERT_TRUE(reaches(bounded, kept, JobState::Ready));
+    std::string text;
+    for (int i = 0; i < 1000; ++i) text += "This is a long inventory document.\n\n";
+    const auto tooLarge = bounded.submit(d.write("large.txt", text), 1, allowDocument);
+    EXPECT_TRUE(reaches(bounded, tooLarge, JobState::Expired));
+    EXPECT_EQ(bounded.status(kept).state, JobState::Ready);
+    limits.bytes = 1024 * 1024;
+    limits.lifetime = std::chrono::milliseconds(10);
+    Coordinator shortLived(limits);
+    const auto timed = shortLived.submit(a, 1, allowDocument);
+    EXPECT_TRUE(reaches(shortLived, timed, JobState::Expired));
+}
+
+TEST(DocumentIndexTest, AFailedPreparationReportsTheOriginalErrorAndCanBeRetried) {
+    TempDir d;
+    const auto file = d.write("failed.txt", "record");
+    std::atomic<int> calls{0};
+    Coordinator queue({}, [&](const auto& texts) {
+        if (++calls == 1) throw MissingDocumentReader(file, "reader");
+        return letterEmbed(texts);
+    }, "letters");
+    const auto failed = queue.submit(file, 1, allowDocument);
+    DocumentIndex target(letterEmbed, "letters", {}, true);
+    std::vector<std::string> evicted;
+    EXPECT_THROW(queue.install(failed, target, file, 1, allowDocument, evicted, stopIfStuck()),
+                 MissingDocumentReader);
+    EXPECT_EQ(queue.status(failed).state, JobState::Failed);
+    EXPECT_TRUE(target.files().empty());
+    const auto retry = queue.submit(file, 1, allowDocument);
+    EXPECT_EQ(queue.install(retry, target, file, 1, allowDocument, evicted, stopIfStuck()), 1u);
+    DocumentIndex other(letterEmbed, "letters", {}, true);
+    const auto waiter = queue.join(failed, file, 1, allowDocument);
+    EXPECT_THROW(queue.install(waiter, other, file, 1, allowDocument, evicted, stopIfStuck()),
+                 MissingDocumentReader);
+    ToolRegistry tools;
+    other.registerTools(tools, allowDocument);
+    const auto result = queue.indexViaTool(tools, other, failed, file, 1, allowDocument, allowDocument, stopIfStuck());
+    ASSERT_EQ(result.value("status", ""), "error") << result.dump();
+    EXPECT_EQ(result.at("failed").at(0).value("missing_program", ""), "reader");
+    EXPECT_TRUE(other.files().empty());
+    EXPECT_EQ(calls.load(), 2);
+}
+
+TEST(DocumentIndexTest, ShutdownDuringJoinClosesAdmissionEvenForReadyWork) {
+    TempDir d;
+    const auto file = d.write("ready.txt", "prepared before shutdown");
+    Coordinator queue({});
+    auto upload = queue.submit(file, 5, allowDocument);
+    ASSERT_TRUE(reaches(queue, upload, JobState::Ready));
+    const auto shutdown = [&](const std::string&) {
+        queue.shutdown();
+        return std::string();
+    };
+    EXPECT_THROW(queue.join(upload, file, 5, shutdown), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, JoiningRequiresBothGrantsAndTheOriginalJob) {
+    TempDir d;
+    const auto file = d.write("leased.txt", "shared work");
+    const auto other = d.write("other.txt", "shared work");
+    Coordinator queue({1}), different({});
+    Coordinator::Turn turn(queue);
+    auto upload = queue.submit(file, 5, allowDocument);
+    const auto denied = [](const std::string&) { return "Detached"; };
+    EXPECT_THROW(queue.join(upload, file, 5, denied), std::runtime_error);
+    EXPECT_THROW(queue.join(upload, other, 5, allowDocument), std::runtime_error);
+    EXPECT_THROW(queue.join(upload, file, 6, allowDocument), std::runtime_error);
+    EXPECT_THROW(different.join(upload, file, 5, allowDocument), std::invalid_argument);
+
+    auto waiter = queue.join(upload, file, 5, allowDocument);
+    queue.cancel(waiter);
+    EXPECT_EQ(queue.status(upload).state, JobState::Queued);
+    EXPECT_THROW(queue.join(waiter, file, 5, allowDocument), std::runtime_error);
+    const auto revoke = [&](const std::string&) {
+        queue.cancel(upload);  // During admission, with no queue or publication lock held.
+        return std::string();
+    };
+    EXPECT_THROW(queue.join(upload, file, 5, revoke), std::runtime_error);
+    EXPECT_EQ(queue.status(upload).state, JobState::Cancelled);
+    const auto fresh = queue.submit(file, 5, allowDocument);
+    EXPECT_THROW(queue.join(upload, file, 5, allowDocument), std::runtime_error);
+    const auto joined = queue.join(fresh, file, 5, allowDocument);
+    DocumentIndex target({}, "", {}, true);
+    std::vector<std::string> evicted;
+    ASSERT_EQ(queue.install(joined, target, file, 5, allowDocument, evicted, stopIfStuck()), 1u);
+    const auto replacement = queue.submit(other, 6, allowDocument);
+    EXPECT_EQ(queue.status(fresh).state, JobState::Expired);
+    EXPECT_THROW(queue.join(fresh, file, 5, allowDocument), std::runtime_error);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    const auto revision = target.exportRevision(file);
+    const auto expired = queue.indexViaTool(tools, target, fresh, file, 5, allowDocument, allowDocument, stopIfStuck());
+    EXPECT_EQ(expired.value("status", ""), "error");
+    EXPECT_EQ(target.exportRevision(file), revision);
+    EXPECT_EQ(queue.status(replacement).state, JobState::Queued);
+}
+
+TEST(DocumentIndexTest, RevokingTheUploadAtPublicationStopsOnlyItsOwnWaiters) {
+    TempDir d;
+    const auto file = d.write("leased.txt", "document");
+    Coordinator queue({});
+    const auto upload = queue.submit(file, 1, allowDocument);
+    const auto independent = queue.submit(file, 1, allowDocument);
+    const auto waiting = queue.join(upload, file, 1, allowDocument);
+    EXPECT_THROW(queue.join(waiting, file, 1, allowDocument), std::invalid_argument);
+    DocumentIndex target({}, "", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    int checks = 0;
+    const auto revoke = [&](const std::string&) {
+        if (++checks == 2) queue.cancel(upload);
+        return std::string();
+    };
+    const auto result = queue.indexViaTool(tools, target, upload, file, 1, allowDocument, revoke, stopIfStuck());
+    EXPECT_EQ(result.value("status", ""), "error") << result.dump();
+    EXPECT_TRUE(target.files().empty());
+    EXPECT_EQ(queue.status(waiting).state, JobState::Cancelled);
+    EXPECT_EQ(queue.status(independent).state, JobState::Ready);
+    const auto valid = queue.indexViaTool(tools, target, independent, file, 1, allowDocument, allowDocument, stopIfStuck());
+    EXPECT_EQ(valid.value("status", ""), "success") << valid.dump();
+}
+
+TEST(DocumentIndexTest, AJobFinishingDuringTheWorkspaceCheckSurvivesUntilTheCallEnds) {
+    TempDir d;
+    const auto file = d.write("large.txt", "larger than the idle cache");
+    FirstBatch batch;
+    Coordinator::Limits limits;
+    limits.bytes = 0;
+    Coordinator queue(limits, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto upload = queue.submit(file, 1, allowDocument);
+    ASSERT_TRUE(batch.started());
+    DocumentIndex target(letterEmbed, "letters", {}, true);
+    ToolRegistry tools;
+    bool released = false;
+    target.registerTools(tools, [&](const std::string&) {
+        if (!released) {
+            released = true;
+            batch.release.set_value();
+            EXPECT_TRUE(reaches(queue, upload, JobState::Ready));
+        }
+        return std::string();
+    });
+    const auto result = queue.indexViaTool(tools, target, upload, file, 1, allowDocument, allowDocument, stopIfStuck());
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_TRUE(released);
+    EXPECT_EQ(queue.status(upload).state, JobState::Expired);
+    EXPECT_EQ(target.files().count(file), 1u);
+    EXPECT_EQ(batch.calls.load(), 1);
+}
+
+TEST(DocumentIndexTest, ASecondChatCanFinishDuringARefusalWithoutSharingItsApproval) {
+    TempDir d;
+    const auto file = d.write("shared.txt", "shared reading");
+    Coordinator::Limits limits;
+    limits.bytes = 0;
+    Coordinator queue(limits);
+    Coordinator::Turn turn(queue);
+    const auto upload = queue.submit(file, 1, allowDocument);
+    DocumentIndex denied({}, "", {}, true), allowed({}, "", {}, true);
+    ToolRegistry first, second;
+    allowed.registerTools(second, allowDocument);
+    denied.registerTools(first, [&](const std::string&) {
+        // A reservation is not a waiter. This turn still pauses background work.
+        EXPECT_EQ(queue.status(upload).state, JobState::Queued);
+        const auto other = queue.indexViaTool(second, allowed, upload, file, 1, allowDocument, allowDocument,
+                                              stopIfStuck());
+        EXPECT_EQ(other.value("status", ""), "success") << other.dump();
+        EXPECT_EQ(queue.status(upload).state, JobState::Ready);
+        return "Detached";
+    });
+    const auto result = queue.indexViaTool(first, denied, upload, file, 1, allowDocument, allowDocument, stopIfStuck());
+    EXPECT_EQ(result.value("error", ""), "Detached");
+    EXPECT_TRUE(denied.files().empty());
+    EXPECT_EQ(allowed.files().count(file), 1u);
+    EXPECT_EQ(queue.status(upload).state, JobState::Expired);
+    first.setSettingsCheck([](const ToolInfo&, const json&) -> std::optional<json> {
+        return json{{"status", "error"}, {"error", "Disabled"}};
+    });
+    const auto stale = queue.indexViaTool(first, denied, upload, file, 1, allowDocument, allowDocument, stopIfStuck());
+    EXPECT_EQ(stale.value("error", ""), "Disabled");
+}
+
+namespace {
+using Upload = gaia::detail::LibraryUpload;
+namespace projection = gaia::detail::library_document;
+
+// The native reader knows just the two projections. No chat tables, content,
+// approved directories or application migrations exist in this fixture.
+struct LibraryProfile {
+    testsupport::ScopedHome user;
+    testsupport::EnvGuard profile{"GAIA_HOME"}, allowed{"GAIA_ALLOWED_PATHS"};
+    const fs::path home = fs::canonical(user.path()) / ".gaia";
+    const fs::path file = home.parent_path() / "report.TXT";
+    const fs::path copy = home / "document-preparations" / (std::string(32, 'c') + ".TXT");
+    const Upload::Reference ref{"document", 17, std::string(64, 'a')};
+    Database db{(home / "chat" / "gaia_chat.db").u8string()};
+
+    LibraryProfile() {
+        profile.set(home.u8string());
+        allowed.clear();
+        testsupport::libraryUpload(db, file, copy, ref);
+    }
+
+    bool reaches(Coordinator& queue, const Upload& upload, JobState state) const {
+        const auto stop = stopIfStuck();
+        while (!stop()) {
+            if (upload.status(queue).progress.state == state) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    }
+};
+}  // namespace
+
+namespace {
+using Owner = gaia::detail::DocumentOwner;
+using Provider = gaia::detail::DocumentProvider;
+
+AgentConfig documentEndpoint(const std::string& url = "http://127.0.0.1:1") {
+    AgentConfig cfg;
+    cfg.baseUrl = url;
+    cfg.apiKey = "fixture-only";
+    return cfg;
+}
+
+Provider keywordProvider(uint64_t revision = 1) {
+    return Provider::keywords(documentEndpoint(), {}, false, GaiaAgent::Options{}, revision);
+}
+}  // namespace
+
+TEST(DocumentIndexTest, ReusedLibraryReaderSeesAnotherConnectionAndDoesNotQueueChecksBehindIt) {
+    LibraryProfile fixture;
+    auto reader = std::make_shared<projection::Reader>();
+    const auto first = projection::read(&fixture.ref, {}, {}, reader);
+    ASSERT_TRUE(first && reader->connection);
+    EXPECT_FALSE(reader->connection->inTransaction());
+    EXPECT_THROW(reader->connection->execute("DELETE FROM copies"), DatabaseError);
+    Database other(fixture.db.path());
+    other.execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    EXPECT_TRUE(projection::current(*first, false));
+    EXPECT_FALSE(projection::current(*first, true));
+    ASSERT_FALSE(reader->connection->inTransaction());
+    other.execute("DELETE FROM copies");
+    std::unique_lock<std::mutex> busy(reader->mutex);
+    auto query = std::async(std::launch::async, [&] { return projection::current(*first, false); });
+    const auto done = query.wait_for(std::chrono::seconds(5));
+    busy.unlock();
+    EXPECT_EQ(done, std::future_status::ready);
+    EXPECT_FALSE(query.get());
+    EXPECT_FALSE(projection::current(*first, false));
+}
+
+TEST(DocumentIndexTest, EarlyLibraryJoinAndLateDispatchShareTheDownloadedLocalModelAndOneJob) {
+    LibraryProfile fixture;
+    bench::MockLlmServer server;
+    server.setModelsList(R"({"data":[{"id":"tiny","recipe":"llamacpp","downloaded":true}]})");
+    const json vector = {{"index", 0}, {"embedding", letterEmbed({"morning"}).front()}};
+    server.setEmbeddingResponse(json{{"data", json::array({vector})}}.dump());
+    Owner owner(allowDocument);
+    Owner::Turn turn(owner);  // A queue first created during a turn must already be paused.
+    const auto cfg = documentEndpoint(server.baseUrl());
+    GaiaAgent::Options options;
+    options.embeddingModel = "tiny";
+    const auto id = owner.configure([&] {
+        auto selected = Provider::local(cfg, {}, false, options, 1);
+        EXPECT_EQ(selected.embeddingModel(), "tiny");
+        return selected;
+    });
+    ToolRegistry tools;
+    DocumentIndex target(letterEmbed, "tiny", options.documentChunks(), options.retainDocumentText());
+    target.registerTools(tools, allowDocument);
+    const auto index = [&](const char* session) {
+        return owner.indexViaTool(id, tools, target, session, fixture.file.u8string(), allowDocument, stopIfStuck());
+    };
+    EXPECT_FALSE(index("unattached"));
+    const auto early = index("first");
+    ASSERT_TRUE(early);
+    ASSERT_EQ(early->value("status", ""), "success") << early->dump();
+    const auto status = owner.status(id, fixture.ref);
+    ASSERT_TRUE(status.sourceClosed);
+    EXPECT_EQ(status.progress.state, JobState::Ready);
+    fixture.db.execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    ASSERT_TRUE(fs::remove(fixture.copy));
+    EXPECT_EQ(owner.prepare(id, fixture.ref).progress.state, JobState::Ready);
+    target.removeFile(fixture.file.u8string());
+    const auto second = index("second");
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->value("status", ""), "success") << second->dump();
+    EXPECT_FALSE(target.query("morning").empty());
+    ASSERT_EQ(server.embeddingRequests().size(), 1u);
+    EXPECT_EQ(json::parse(server.embeddingRequests().front()).at("model"), "tiny");
+    EXPECT_EQ(server.modelsRequestCount(), 1);
+    EXPECT_TRUE(server.receivedLoadBodies().empty());
+    EXPECT_TRUE(server.receivedPullBodies().empty());
+
+    // A failed refresh cannot turn an explicit embedding request into a
+    // keyword job or continue using the previous generation.
+    server.setModelsList(R"({"data":[{"id":"tiny","recipe":"llamacpp","cloud_provider":"hosted"}]})");
+    EXPECT_THROW(owner.configure([&] { return Provider::local(cfg, {}, false, options, 1); }), std::runtime_error);
+    EXPECT_THROW(owner.status(id, fixture.ref), std::runtime_error);
+    EXPECT_THROW(Provider::keywords(cfg, {}, false, options, 1), std::invalid_argument);
+}
+
+TEST(DocumentIndexTest, DispatchRacingAnAdmissionCannotStartATwinAndOneStoppedWaiterLeavesItQueued) {
+    LibraryProfile fixture;
+    std::promise<void> admitted, release;
+    auto gate = release.get_future().share();
+    std::atomic<int> checks{0};
+    Owner owner([&](const std::string&) {
+        if (++checks == 1) {
+            admitted.set_value();
+            if (gate.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return "Timed out";
+        }
+        return "";
+    });
+    Owner::Turn turn(owner);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    auto dispatch = std::async(std::launch::async, [&] { return owner.prepare(id, fixture.ref); });
+    ASSERT_EQ(admitted.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    const auto concurrent = owner.prepare(id, fixture.ref);
+    EXPECT_EQ(concurrent.progress.state, JobState::Queued);
+    EXPECT_FALSE(concurrent.sourceClosed);
+    ToolRegistry tools;
+    DocumentIndex target({}, "", {}, true);
+    target.registerTools(tools, allowDocument);
+    int polls = 0;
+    EXPECT_THROW(owner.indexViaTool(id, tools, target, "first", fixture.file.u8string(), allowDocument,
+                                    [&] { return ++polls == 2; }), std::runtime_error);
+    EXPECT_EQ(checks.load(), 1);
+    release.set_value();
+    ASSERT_EQ(dispatch.get().progress.state, JobState::Queued);
+    const auto second = owner.indexViaTool(id, tools, target, "second", fixture.file.u8string(), allowDocument,
+                                          stopIfStuck());
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->value("status", ""), "success") << second->dump();
+    EXPECT_EQ(target.files().size(), 1u);
+}
+
+TEST(DocumentIndexTest, RolloverJoinsTheOldWorkerWithoutBlockingANewTurn) {
+    LibraryProfile fixture;
+    const auto caller = std::this_thread::get_id();
+    std::atomic<bool> hold{true};
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    Owner owner([&](const std::string&) {
+        if (std::this_thread::get_id() != caller && hold.exchange(false)) {
+            entered.set_value();
+            if (gate.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return "Timed out";
+        }
+        return "";
+    });
+    const auto old = owner.configure([] { return keywordProvider(); });
+    owner.prepare(old, fixture.ref);
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    auto change = std::async(std::launch::async, [&] { return owner.configure([] { return keywordProvider(2); }); });
+    const auto deadline = stopIfStuck();
+    bool retired = false;
+    while (!retired && !deadline()) {
+        try {
+            owner.status(old, fixture.ref);
+            std::this_thread::yield();
+        } catch (const std::runtime_error&) {
+            retired = true;
+        }
+    }
+    EXPECT_TRUE(retired);
+    Owner::Turn duringRefresh(owner);  // No host lock is held over the join.
+    EXPECT_EQ(change.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+    release.set_value();
+    const auto fresh = change.get();
+    ASSERT_NE(old, fresh);
+    EXPECT_THROW(owner.prepare(old, fixture.ref), std::runtime_error);
+    EXPECT_EQ(owner.prepare(fresh, fixture.ref).progress.state, JobState::Queued);
+    EXPECT_EQ(owner.cancel(fresh, fixture.ref).progress.state, JobState::Cancelled);
+    EXPECT_EQ(owner.prepare(fresh, fixture.ref).progress.state, JobState::Cancelled);
+}
+
+TEST(DocumentIndexTest, FailedPermissionCallbackCopyClosesTheReservedSource) {
+    struct Check {
+        Check() = default;
+        Check(Check&&) noexcept = default;
+        Check(const Check&) { throw std::runtime_error("Cannot copy permission check"); }
+        std::string operator()(const std::string&) const { return {}; }
+    };
+    LibraryProfile fixture;
+    Owner owner{Check{}};
+    const auto id = owner.configure([] { return keywordProvider(); });
+    EXPECT_THROW(owner.prepare(id, fixture.ref), std::runtime_error);
+    const auto failed = owner.status(id, fixture.ref);
+    EXPECT_EQ(failed.progress.state, JobState::Failed);
+    EXPECT_TRUE(failed.sourceClosed);
+    EXPECT_EQ(owner.prepare(id, fixture.ref).progress.state, JobState::Failed);
+}
+
+TEST(DocumentIndexTest, CancellingDuringAdmissionStopsThePendingUploadAndItsLateDispatch) {
+    LibraryProfile fixture;
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    std::atomic<int> checks{0};
+    Owner owner([&](const std::string&) {
+        if (++checks == 1) {
+            entered.set_value();
+            if (gate.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return "Timed out";
+        }
+        return "";
+    });
+    const auto id = owner.configure([] { return keywordProvider(); });
+    auto dispatch = std::async(std::launch::async, [&] { return owner.prepare(id, fixture.ref); });
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    const auto cancelled = owner.cancel(id, fixture.ref);
+    EXPECT_EQ(cancelled.progress.state, JobState::Cancelled);
+    EXPECT_FALSE(cancelled.sourceClosed);
+    release.set_value();
+    EXPECT_THROW(dispatch.get(), std::runtime_error);
+    const auto late = owner.prepare(id, fixture.ref);
+    EXPECT_EQ(late.progress.state, JobState::Cancelled);
+    EXPECT_TRUE(late.sourceClosed);
+    EXPECT_EQ(checks.load(), 1);
+}
+
+TEST(DocumentIndexTest, ChangingTheProviderDuringAJoinInvalidatesTheReceivingIndex) {
+    LibraryProfile fixture;
+    Owner owner(allowDocument);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    Owner::Turn turn(owner);
+    ToolRegistry tools;
+    DocumentIndex target({}, "", {}, true);
+    target.registerTools(tools, allowDocument);
+    int checks = 0;
+    const auto change = [&](const std::string&) {
+        if (++checks == 2) owner.disable();
+        return std::string();
+    };
+    EXPECT_THROW(owner.indexViaTool(id, tools, target, "first", fixture.file.u8string(), change, stopIfStuck()),
+                 std::runtime_error);
+    EXPECT_EQ(checks, 2);
+    EXPECT_TRUE(target.files().empty());
+}
+
+TEST(DocumentIndexTest, DocumentGenerationIncludesEffectiveBindingAndIndexSettingsNotRetrievalCount) {
+    Owner owner(allowDocument);
+    auto cfg = documentEndpoint();
+    ServerOrigin origin;
+    bool shared = false;
+    GaiaAgent::Options options;
+    const auto configure = [&] {
+        return owner.configure([&] { return Provider::keywords(cfg, origin, shared, options, 4); });
+    };
+    options.chunkSize = 250;
+    EXPECT_EQ(options.documentChunks().chunkOverlap, 50u);
+    auto current = configure();
+    options.maxChunks = 2;
+    options.chunkOverlap = 50;
+    EXPECT_EQ(configure(), current);
+    const auto changed = [&] {
+        const auto next = configure();
+        EXPECT_NE(next, current);
+        current = next;
+    };
+    cfg.apiKey = "rotated-fixture";
+    changed();
+    cfg.apiKeyHeader = "api-key";
+    changed();
+    cfg.baseUrl = "http://127.0.0.1:2";
+    changed();
+    cfg.usersServer = true;
+    changed();
+    shared = true;
+    changed();
+    origin.source = ServerSource::Flag;
+    changed();
+    options.maxTotalChunks = 20;
+    changed();
+    options.chunkOverlap = 4;
+    changed();
+    options.chunkSize = 200;
+    changed();
+    options.unattended = true;
+    changed();
+    EXPECT_FALSE(options.retainDocumentText());
+    options.documentsOff = true;
+    EXPECT_THROW(configure(), std::invalid_argument);
+}
+
+TEST(DocumentIndexTest, OwnerDoesNotRepeatExpiredWorkAndReclaimsWithdrawnLeasesAtCapacity) {
+    LibraryProfile fixture;
+    Coordinator::Limits limits;
+    limits.jobs = 1;
+    limits.bytes = 0;
+    Owner owner(allowDocument, limits);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    owner.prepare(id, fixture.ref);
+    const auto stop = stopIfStuck();
+    while (owner.status(id, fixture.ref).progress.state != JobState::Expired && !stop())
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_EQ(owner.prepare(id, fixture.ref).progress.state, JobState::Expired);
+    Owner::Turn turn(owner);
+    auto another = fixture.ref;
+    ++another.revision;
+    EXPECT_THROW(owner.prepare(id, another), std::runtime_error);
+    fixture.db.execute("UPDATE copies SET revision = revision + 1");
+    EXPECT_EQ(owner.prepare(id, another).progress.state, JobState::Queued);
+    EXPECT_THROW(owner.status(id, fixture.ref), std::runtime_error);
+    fixture.db.execute("DELETE FROM copies");
+    owner.sweep(id);
+    EXPECT_THROW(owner.status(id, another), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, EarlyRefusalsReclaimOnlyVerifiedWithdrawalsWithOrWithoutAProvider) {
+    for (const bool active : {false, true}) {
+        SCOPED_TRACE(active);
+        LibraryProfile fixture;
+        Coordinator::Limits limits;
+        limits.jobs = 1;
+        Owner owner(allowDocument, limits, Owner::Lifetime::AppLease);
+        if (active) owner.configure([] { return keywordProvider(); });
+        ASSERT_TRUE(owner.refusePending(fixture.ref).sourceClosed);
+        auto fresh = fixture.ref;
+        ++fresh.revision;
+        fresh.lease.assign(64, 'd');
+        EXPECT_THROW(owner.refusePending(fresh), Owner::Full);
+        fixture.db.execute("UPDATE copies SET file_size = -1");
+        EXPECT_THROW(owner.refusePending(fresh), std::runtime_error);
+        EXPECT_TRUE(owner.poll(fixture.ref));
+        EXPECT_FALSE(owner.poll(fresh));
+        fixture.db.run("UPDATE copies SET revision = ?, lease = ?, file_size = 7", fresh.revision, fresh.lease);
+        EXPECT_EQ(owner.refusePending(fresh).progress.state, JobState::Cancelled);
+        EXPECT_FALSE(owner.poll(fixture.ref));
+        EXPECT_TRUE(owner.poll(fresh));
+        EXPECT_EQ(owner.active() != 0, active);
+    }
+}
+
+TEST(DocumentIndexTest, RefusalPressureWaitsForAWithdrawnAdmissionToClose) {
+    LibraryProfile fixture;
+    Coordinator::Limits limits;
+    limits.jobs = 1;
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    Owner owner([&](const std::string&) {
+        entered.set_value();
+        return gate.wait_for(std::chrono::seconds(10)) == std::future_status::ready ? "" : "Timed out";
+    }, limits, Owner::Lifetime::AppLease);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    auto preparing = std::async(std::launch::async, [&] { return owner.prepare(id, fixture.ref); });
+    ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    auto fresh = fixture.ref;
+    ++fresh.revision;
+    fresh.lease.assign(64, 'd');
+    fixture.db.run("UPDATE copies SET revision = ?, lease = ?", fresh.revision, fresh.lease);
+    EXPECT_THROW(owner.refusePending(fresh), Owner::Full);
+    EXPECT_FALSE(owner.status(id, fixture.ref).sourceClosed);
+    release.set_value();
+    EXPECT_THROW(preparing.get(), std::runtime_error);
+    EXPECT_EQ(owner.refusePending(fresh).progress.state, JobState::Cancelled);
+    EXPECT_FALSE(owner.poll(fixture.ref));
+}
+
+TEST(DocumentIndexTest, EvictingTheSharedCopyAfterInstallDoesNotRevokeTheReceivingChat) {
+    LibraryProfile fixture;
+    Coordinator::Limits limits;
+    limits.bytes = 0;
+    Owner owner(allowDocument, limits, Owner::Lifetime::AppLease);
+    Owner::Turn turn(owner);
+    const auto id = owner.configure([] { return keywordProvider(); });
+    ToolRegistry tools;
+    DocumentIndex target({}, "", {}, true);
+    target.registerTools(tools, allowDocument);
+    const auto installed = owner.indexViaTool(id, tools, target, "first", fixture.file.u8string(),
+                                               allowDocument, stopIfStuck());
+    ASSERT_TRUE(installed);
+    ASSERT_EQ(installed->value("status", ""), "success") << installed->dump();
+    EXPECT_EQ(owner.status(id, fixture.ref).progress.state, JobState::Expired);
+    EXPECT_TRUE(owner.mayKeepInstalled(id, fixture.ref));
+    EXPECT_FALSE(target.query("morning").empty());
+    owner.cancel(id, fixture.ref);
+    EXPECT_FALSE(owner.mayKeepInstalled(id, fixture.ref));
+}
+
+TEST(DocumentIndexTest, StaleCatalogueReplyCannotReplaceTheProviderOrCancelAnotherUpload) {
+    LibraryProfile fixture;
+    Owner owner(allowDocument, {}, Owner::Lifetime::AppLease);
+    Owner::Turn turn(owner);
+    const auto first = owner.configure([] { return keywordProvider(1); });
+    EXPECT_EQ(owner.prepare(first, fixture.ref).progress.state, JobState::Queued);
+    const auto next = owner.configure([] { return keywordProvider(2); });
+    const auto expired = owner.poll(fixture.ref);
+    ASSERT_TRUE(expired);
+    EXPECT_TRUE(expired->sourceClosed);
+    EXPECT_EQ(expired->progress.state, JobState::Expired);
+    EXPECT_EQ(owner.prepare(next, fixture.ref).progress.state, JobState::Expired);
+
+    auto fresh = fixture.ref;
+    ++fresh.revision;
+    fresh.lease.assign(64, 'b');
+    fixture.db.run("UPDATE copies SET revision = ?, lease = ?", fresh.revision, fresh.lease);
+    ASSERT_EQ(owner.prepare(next, fresh).progress.state, JobState::Queued);
+    EXPECT_THROW(owner.configure([] { return keywordProvider(1); }, [] { return false; }), std::runtime_error);
+    EXPECT_EQ(owner.active(), next);
+    EXPECT_EQ(owner.status(next, fresh).progress.state, JobState::Queued);
+    owner.sweep(next);
+    EXPECT_FALSE(owner.poll(fixture.ref));
+    EXPECT_EQ(owner.status(next, fresh).progress.state, JobState::Queued);
+}
+
+TEST(DocumentIndexTest, AnEarlyLibraryAttachmentFindsTheExactUploadAndOutlivesItsCopy) {
+    LibraryProfile fixture;
+    const auto file = fixture.file.u8string();
+    const auto early = Upload::lookup("first", file);
+    ASSERT_TRUE(early && *early == fixture.ref);
+    EXPECT_FALSE(Upload::lookup("another", file));
+    EXPECT_FALSE(Upload::lookup("first", fixture.copy.u8string()));
+    EXPECT_FALSE(Upload::lookup("first", file + " "));
+    Coordinator queue({});
+    const auto upload = Upload::submit(queue, *early, allowDocument);
+    ASSERT_TRUE(fixture.reaches(queue, upload, JobState::Ready));
+    const auto status = upload.status(queue);
+    EXPECT_EQ(status.revision, fixture.ref.revision);
+    ASSERT_TRUE(status.sourceClosed);
+    fixture.db.execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    ASSERT_TRUE(fs::remove(fixture.copy));
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    ASSERT_TRUE(Upload::lookup("second", file));
+
+    DocumentIndex target({}, "", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    const auto index = [&](const auto& session) {
+        return upload.indexViaTool(queue, tools, target, session, file, allowDocument, stopIfStuck());
+    };
+    fixture.db.execute("DELETE FROM chats WHERE session_id = 'first'");
+    EXPECT_EQ(index("first").value("status", ""), "error");
+    EXPECT_TRUE(target.files().empty());
+    const auto result = index("second");
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(result.dump().find(fixture.ref.lease), std::string::npos);
+    EXPECT_EQ(result.dump().find(fixture.copy.filename().u8string()), std::string::npos);
+    EXPECT_EQ(target.exportText(file, target.exportRevision(file)), "morning");
+    fixture.db.execute("DELETE FROM copies");
+    EXPECT_EQ(upload.status(queue).progress.state, JobState::Cancelled);
+    EXPECT_FALSE(Upload::lookup("second", file));
+}
+
+TEST(DocumentIndexTest, ANewLeaseOrExpiredLibraryRowCannotStandInForTheOriginal) {
+    LibraryProfile fixture;
+    Coordinator queue({});
+    Coordinator::Turn turn(queue);
+    auto ref = fixture.ref;
+    ++ref.revision;
+    EXPECT_THROW(Upload::submit(queue, ref, allowDocument), std::runtime_error);
+    ref = fixture.ref;
+    ref.lease[0] = 'b';
+    EXPECT_THROW(Upload::submit(queue, ref, allowDocument), std::runtime_error);
+    ref = fixture.ref;
+    ref.documentId = "elsewhere";
+    EXPECT_THROW(Upload::submit(queue, ref, allowDocument), std::runtime_error);
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, {}), std::runtime_error);
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, [](const auto&) { return "Disabled"; }), std::runtime_error);
+    const auto first = Upload::submit(queue, fixture.ref, allowDocument);
+    EXPECT_EQ(first.status(queue).progress.state, JobState::Queued);
+    fixture.db.execute("UPDATE copies SET revision = revision + 1");
+    EXPECT_EQ(first.status(queue).progress.state, JobState::Cancelled);
+    const auto next = Upload::lookup("first", fixture.file.u8string());
+    ASSERT_TRUE(next);
+    const auto second = Upload::submit(queue, *next, allowDocument);
+    fixture.db.execute("UPDATE copies SET expires_at = 0");
+    EXPECT_EQ(second.status(queue).progress.state, JobState::Cancelled);
+    EXPECT_FALSE(Upload::lookup("first", fixture.file.u8string()));
+    EXPECT_THROW(Upload::submit(queue, *next, allowDocument), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, DetachingAtTheLastReceivingCheckRevokesOnlyThatWaiter) {
+    LibraryProfile fixture;
+    Coordinator queue({});
+    const auto upload = Upload::submit(queue, fixture.ref, allowDocument);
+    ASSERT_TRUE(fixture.reaches(queue, upload, JobState::Ready));
+    DocumentIndex target({}, "", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    const auto file = fixture.file.u8string();
+    int calls = 0;
+    const auto detach = [&](const std::string&) {
+        // Before waiting, after waiting, then after hashing the logical file.
+        if (++calls == 3) fixture.db.execute("DELETE FROM chats WHERE session_id = 'first'");
+        return std::string();
+    };
+    const auto denied = upload.indexViaTool(queue, tools, target, "first", file, detach, stopIfStuck());
+    EXPECT_EQ(calls, 3);
+    EXPECT_EQ(denied.value("status", ""), "error");
+    EXPECT_TRUE(target.files().empty());
+    EXPECT_EQ(upload.status(queue).progress.state, JobState::Ready);
+    const auto accepted = upload.indexViaTool(queue, tools, target, "second", file, allowDocument, stopIfStuck());
+    EXPECT_EQ(accepted.value("status", ""), "success") << accepted.dump();
+}
+
+TEST(DocumentIndexTest, StoppingDuringTheFinalUploadCheckLeavesTheOtherChatReady) {
+    LibraryProfile fixture;
+    std::atomic<bool> finalCheck{false}, stopped{false};
+    Coordinator queue({});
+    const auto upload = Upload::submit(queue, fixture.ref, [&](const std::string&) {
+        if (finalCheck.exchange(false)) stopped = true;
+        return std::string();
+    });
+    ASSERT_TRUE(fixture.reaches(queue, upload, JobState::Ready));
+    DocumentIndex target({}, "", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    const auto file = fixture.file.u8string();
+    int calls = 0;
+    const auto receiving = [&](const std::string&) {
+        if (++calls == 3) finalCheck = true;  // After hashing, before rechecking both grants.
+        return std::string();
+    };
+    const auto denied = upload.indexViaTool(queue, tools, target, "first", file, receiving,
+                                            [&] { return stopped.load(); });
+    ASSERT_TRUE(stopped.load());
+    EXPECT_EQ(denied.value("status", ""), "error");
+    EXPECT_TRUE(target.files().empty());
+    EXPECT_EQ(upload.status(queue).progress.state, JobState::Ready);
+    const auto accepted = upload.indexViaTool(queue, tools, target, "second", file, allowDocument, stopIfStuck());
+    EXPECT_EQ(accepted.value("status", ""), "success") << accepted.dump();
+}
+
+TEST(DocumentIndexTest, AmbiguousOrInvalidProjectionsNeverSelectAnArbitraryFile) {
+    LibraryProfile fixture;
+    Coordinator queue({});
+    const auto file = fixture.file.u8string();
+    fixture.allowed.set(fixture.home.parent_path().u8string());
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    fixture.allowed.clear();
+    fixture.db.execute("INSERT INTO chats VALUES ('first')");
+    EXPECT_THROW(Upload::lookup("first", file), std::runtime_error);
+    EXPECT_TRUE(Upload::lookup("second", file));
+    fixture.db.execute("UPDATE copies SET snapshot = '../other.txt'");
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    fixture.db.run("UPDATE copies SET snapshot = ?", fixture.copy.filename().u8string());
+    fixture.db.execute("INSERT INTO copies SELECT * FROM copies");
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    fixture.db.execute("DROP VIEW native_document_grants_v1");
+    try {
+        (void)Upload::submit(queue, fixture.ref, allowDocument);
+        FAIL() << "A missing projection was accepted";
+    } catch (const std::runtime_error& error) {
+        EXPECT_EQ(error.what(), std::string(projection::unavailable));
+    }
+    fixture.db.execute("DROP VIEW native_document_sessions_v1");
+    EXPECT_FALSE(Upload::lookup("first", file));  // Before the first upload.
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    // A read-only consumer must never create the library or run a migration.
+    const auto unused = fixture.home / "elsewhere";
+    fixture.profile.set(unused.u8string());
+    EXPECT_THROW(Upload::lookup("first", file), std::runtime_error);
+    EXPECT_FALSE(fs::exists(unused));
+}
+
+TEST(DocumentIndexTest, LibraryChecksFileIdentityEvenWhenBytesAndTimesMatch) {
+#ifdef _WIN32
+    FILE_ID_128 wide{};
+    wide.Identifier[15] = 1;
+    EXPECT_EQ(projection::File::index(wide), "1329227995784915872903807060280344576");
+#endif
+    LibraryProfile fixture;
+    Coordinator queue({});
+    const auto original = Upload::submit(queue, fixture.ref, allowDocument);
+    ASSERT_TRUE(fixture.reaches(queue, original, JobState::Ready));
+    const auto timestamp = fs::last_write_time(fixture.file);
+    const auto previous = fixture.file.parent_path() / "previous.txt";
+    fs::rename(fixture.file, previous);
+    fs::copy_file(previous, fixture.file);
+    fs::last_write_time(fixture.file, timestamp);
+    EXPECT_EQ(original.status(queue).progress.state, JobState::Cancelled);
+    EXPECT_THROW(Upload::submit(queue, fixture.ref, allowDocument), std::runtime_error);
+    fs::remove(fixture.file);
+    fs::rename(previous, fixture.file);
+    fs::rename(fixture.copy, previous);
+    fs::copy_file(previous, fixture.copy);
+    const auto changed = Upload::submit(queue, fixture.ref, allowDocument);
+    EXPECT_TRUE(fixture.reaches(queue, changed, JobState::Failed));
+    EXPECT_TRUE(changed.status(queue).sourceClosed);
+}
+
+TEST(DocumentIndexTest, APrivateCopyStaysPinnedAcrossExtractionAndIsRecheckedOnClosure) {
+    LibraryProfile fixture;
+    const auto row = projection::read(&fixture.ref);
+    ASSERT_TRUE(row);
+    const auto snapshot = projection::snapshot(std::make_shared<const projection::Row>(*row));
+    bool pinned = false;
+    const auto checkpoint = [&](const char* stage, size_t, size_t) {
+        if (std::string(stage) != "reading") return;
+#ifdef _WIN32
+        const auto handle = CreateFileW(fixture.copy.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        pinned = handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+#else
+        const auto fd = ::open(fixture.copy.c_str(), O_RDONLY | O_CLOEXEC);
+        pinned = fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+        if (fd >= 0) ::close(fd);
+#endif
+        fixture.db.execute("UPDATE copies SET snapshot = NULL, snapshot_id = NULL");
+    };
+    std::vector<int> missing;
+    EXPECT_THROW(snapshot.read(row->file, &missing, checkpoint), std::runtime_error);
+    EXPECT_TRUE(pinned);
+    EXPECT_TRUE(fs::remove(fixture.copy));
+}
+
+TEST(DocumentIndexTest, OneStoppedLibraryWaiterLeavesTheUploadForTheOtherChat) {
+    LibraryProfile fixture;
+    FirstBatch batch;
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto upload = Upload::submit(queue, fixture.ref, allowDocument);
+    ASSERT_TRUE(batch.started());
+    Coordinator::Turn turn(queue);
+    DocumentIndex first(letterEmbed, "letters", {}, true), second(letterEmbed, "letters", {}, true);
+    ToolRegistry firstTools, secondTools;
+    first.registerTools(firstTools, allowDocument);
+    second.registerTools(secondTools, allowDocument);
+    const auto file = fixture.file.u8string();
+    int polls = 0;
+    const auto stopped = upload.indexViaTool(queue, firstTools, first, "first", file, allowDocument,
+                                             [&] { return ++polls >= 3; });
+    EXPECT_EQ(stopped.value("status", ""), "error");
+    EXPECT_TRUE(first.files().empty());
+    EXPECT_EQ(upload.status(queue).progress.state, JobState::Running);
+    batch.release.set_value();
+    const auto result = upload.indexViaTool(queue, secondTools, second, "second", file, allowDocument, stopIfStuck());
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(second.exportText(file, second.exportRevision(file)), "morning");
+    EXPECT_EQ(batch.calls.load(), 1);
+}
+
+TEST(DocumentIndexTest, ACancelledUploadDoesNotPromiseClosureWhileItsWorkerIsStillRunning) {
+    LibraryProfile fixture;
+    FirstBatch batch;
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto upload = Upload::submit(queue, fixture.ref, allowDocument);
+    ASSERT_TRUE(batch.started());
+    upload.cancel(queue);
+    const auto status = upload.status(queue);
+    EXPECT_EQ(status.progress.state, JobState::Cancelled);
+    EXPECT_FALSE(status.sourceClosed);
+    batch.release.set_value();
+    const auto stop = stopIfStuck();
+    while (!upload.status(queue).sourceClosed && !stop()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(upload.status(queue).sourceClosed);
+    EXPECT_TRUE(fs::remove(fixture.copy));
+}
+
+TEST(DocumentIndexTest, AFailedOwnerCheckWithdrawsQueuedWorkAndKeepsItsDetailsPrivate) {
+    LibraryProfile fixture;
+    std::atomic<bool> enabled{true};
+    Coordinator queue({});
+    Coordinator::Turn turn(queue);
+    const auto upload = Upload::submit(queue, fixture.ref, [&](const std::string&) {
+        if (!enabled) throw std::runtime_error(fixture.copy.u8string());
+        return std::string();
+    });
+    enabled = false;
+    const auto status = upload.status(queue);
+    EXPECT_EQ(status.progress.state, JobState::Cancelled);
+    EXPECT_TRUE(status.progress.stage.empty());
+    EXPECT_TRUE(status.sourceClosed);
+}
+
+TEST(DocumentIndexTest, APreparedCopyCanBeDeletedBeforeTheChatAndStillCitesTheOriginal) {
+    TempDir d;
+    const auto file = (d.path / "annual.pdf").string();
+    const auto copy = (d.path / "private-copy.pdf").string();
+    std::ofstream(file, std::ios::binary) << test::pdfWithBlankPages();
+    fs::copy_file(file, copy);
+    std::atomic<int> checks{0};
+    Coordinator::Snapshot source{copy, FileStateTracker::hashFile(file), [&](const std::string& name) {
+        ++checks;
+        return name == copy ? "" : "Wrong snapshot";
+    }};
+    Coordinator queue({});
+    const auto upload = queue.submit(file, 1, allowDocument, source);
+    ASSERT_TRUE(reaches(queue, upload, JobState::Ready));
+    EXPECT_GE(checks.load(), 2);
+    EXPECT_THROW(queue.submit(file, 1, allowDocument), std::invalid_argument);
+    auto other = source;
+    other.path = d.write("private-other.pdf", "different");
+    EXPECT_THROW(queue.submit(file, 1, allowDocument, other), std::invalid_argument);
+    ASSERT_TRUE(fs::remove(copy));
+    DocumentIndex target({}, "", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    const auto result = queue.indexViaTool(tools, target, upload, file, 1, allowDocument, allowDocument, stopIfStuck());
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(result.at("indexed").at(0).value("pages_without_text", ""), "2-3, 5");
+    EXPECT_EQ(result.dump().find("private-copy"), std::string::npos);
+    EXPECT_EQ(target.files().count(file), 1u);
+    EXPECT_EQ(target.files().count(copy), 0u);
+    EXPECT_EQ(target.pagesWithoutText(file), (std::vector<int>{2, 3, 5}));
+    const auto hits = target.query("dollars");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits.front().chunk.file, file);
+    EXPECT_NE(target.exportText(file, target.exportRevision(file)).find("dollars"), std::string::npos);
+}
+
+TEST(DocumentIndexTest, AChangedOrUnapprovedCopyNeverReachesTheEmbedder) {
+    TempDir d;
+    const auto file = d.write("report.txt", "first");
+    const auto copy = d.write("secret-name.txt", "other");
+    const auto hash = FileStateTracker::hashFile(file);
+    std::atomic<int> calls{0}, checks{0};
+    Coordinator queue({}, [&](const auto& texts) {
+        ++calls;
+        return letterEmbed(texts);
+    }, "letters");
+    DocumentIndex target(letterEmbed, "letters", {}, true);
+    std::vector<std::string> evicted;
+    const auto reject = [&](Coordinator::Snapshot source) {
+        const auto upload = queue.submit(file, 1, allowDocument, source);
+        EXPECT_THROW(queue.install(upload, target, file, 1, allowDocument, evicted, stopIfStuck()),
+                     std::runtime_error);
+        EXPECT_EQ(queue.status(upload).state, JobState::Failed);
+    };
+    reject({copy, hash, allowDocument});
+    d.write("secret-name.txt", "first");
+    reject({copy, hash, {}});
+    reject({copy, hash, [](const std::string&) { return "No grant"; }});
+    reject({file, hash, allowDocument});
+    reject({d.write("copy.md", "first"), hash, allowDocument});
+    reject({copy, hash, [&](const std::string&) {
+        if (++checks == 2) d.write("secret-name.txt", "other");
+        return std::string();
+    }});
+    EXPECT_EQ(checks.load(), 2);
+    EXPECT_EQ(calls.load(), 0);
+    EXPECT_TRUE(target.files().empty());
+}
+
+TEST(DocumentIndexTest, AReadyCopyCannotReplaceAnEditWithTheSameSizeAndTimestamp) {
+    TempDir d;
+    const auto file = d.write("report.txt", "first");
+    const auto copy = d.write("copy.txt", "first");
+    const auto modified = fs::last_write_time(file);
+    Coordinator queue({});
+    Coordinator::Snapshot source{copy, FileStateTracker::hashFile(file), allowDocument};
+    const auto upload = queue.submit(file, 7, allowDocument, source);
+    ASSERT_TRUE(reaches(queue, upload, JobState::Ready));
+    d.write("report.txt", "later");
+    fs::last_write_time(file, modified);
+    DocumentIndex target({}, "", {}, true);
+    target.indexFile(file);
+    const auto revision = target.exportRevision(file);
+    std::vector<std::string> evicted;
+    EXPECT_THROW(queue.install(upload, target, file, 7, allowDocument, evicted), std::runtime_error);
+    EXPECT_EQ(target.exportText(file, revision), "later");
+    EXPECT_TRUE(evicted.empty());
+}
+
+TEST(DocumentIndexTest, AReaderFailureNamesOnlyTheOriginalDocument) {
+    TempDir d;
+    const auto file = d.write("public-report.docx", "broken");
+    const auto copy = d.write("private-snapshot.docx", "broken");
+    Coordinator queue({});
+    Coordinator::Snapshot source{copy, FileStateTracker::hashFile(file), allowDocument};
+    const auto upload = queue.submit(file, 1, allowDocument, source);
+    ToolRegistry tools;
+    DocumentIndex target({}, "", {}, true);
+    target.registerTools(tools, allowDocument);
+    const auto result = queue.indexViaTool(tools, target, upload, file, 1, allowDocument, allowDocument, stopIfStuck());
+    ASSERT_EQ(result.value("status", ""), "error") << result.dump();
+    const auto error = result.value("error", "");
+    EXPECT_NE(error.find("public-report.docx"), std::string::npos);
+    EXPECT_NE(error.find("not a valid .docx"), std::string::npos);
+    EXPECT_EQ(result.dump().find("private-snapshot"), std::string::npos);
+    EXPECT_TRUE(target.files().empty());
+}
+
+TEST(DocumentIndexTest, APreparedInstallBelongsToOneCheckedCallEvenWhenAHookIndexesTheSameFile) {
+    TempDir d;
+    const auto file = d.write("lease.txt", "deposit");
+    std::atomic<int> reads{0};
+    Coordinator queue({}, [&](const auto& texts) {
+        ++reads;
+        return letterEmbed(texts);
+    }, "letters");
+    Coordinator::Turn turn(queue);
+    const auto upload = queue.submit(file, 1, allowDocument);
+    int direct = 0;
+    DocumentIndex target([&](const auto& texts) {
+        ++direct;
+        return letterEmbed(texts);
+    }, "letters", {}, true);
+    ToolRegistry tools;
+    target.registerTools(tools, allowDocument);
+    bool nested = false;
+    const json request = {{"path", file}};
+    tools.setPreCheck([&](const ToolInfo&, const json& args) -> std::optional<json> {
+        EXPECT_EQ(args, request);  // No token reaches approval cards or history.
+        if (!nested) {
+            nested = true;
+            const auto inner = tools.executeTool("index_document", args);
+            EXPECT_EQ(inner.value("status", ""), "success") << inner.dump();
+            EXPECT_EQ(direct, 1);
+            EXPECT_EQ(queue.status(upload).state, JobState::Queued);
+        }
+        return std::nullopt;
+    });
+    const auto result = queue.indexViaTool(tools, target, upload, file, 1, allowDocument, allowDocument, stopIfStuck());
+    EXPECT_TRUE(nested);
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(result.at("indexed").at(0).at("file"), file);
+    EXPECT_EQ(direct, 1);
+    EXPECT_EQ(reads.load(), 1);
+    EXPECT_EQ(queue.status(upload).state, JobState::Ready);
+    tools.setPreCheck({});
+    EXPECT_EQ(tools.executeTool("index_document", request).value("status", ""), "success");
+    EXPECT_EQ(direct, 2);
+}
+
+TEST(DocumentIndexTest, ARefusedOrRewrittenPreparedCallCannotReadEitherFile) {
+    TempDir d;
+    const auto file = d.write("selected.txt", "selected");
+    const auto other = d.write("unrelated.txt", "unrelated");
+    std::atomic<int> requests{0};
+    Coordinator queue({});
+    Coordinator::Turn turn(queue);
+    const auto upload = queue.submit(file, 1, allowDocument);
+    DocumentIndex target({}, "", {}, true), wrong({}, "", {}, true);
+    const auto lease = [&](const std::string&) {
+        ++requests;
+        return std::string();
+    };
+    const auto reject = [&](ToolRegistry& tools) {
+        const auto result = queue.indexViaTool(tools, target, upload, file, 1, lease, allowDocument, stopIfStuck());
+        EXPECT_EQ(result.value("status", ""), "error") << result.dump();
+        EXPECT_EQ(queue.status(upload).state, JobState::Queued);
+        EXPECT_TRUE(target.files().empty());
+        EXPECT_EQ(requests.load(), 0);
+    };
+    ToolRegistry tools, noWorkspace, otherAgent;
+    wrong.registerTools(otherAgent, allowDocument);
+    reject(otherAgent);
+    EXPECT_TRUE(wrong.files().empty());
+    target.registerTools(noWorkspace);
+    reject(noWorkspace);
+    bool allowed = false;
+    target.registerTools(tools, [&](const std::string&) { return allowed ? "" : "Access was removed"; });
+    reject(tools);
+    allowed = true;
+    tools.setSettingsCheck([](const ToolInfo&, const json&) -> std::optional<json> {
+        return json{{"status", "error"}, {"error", "Disabled in settings"}};
+    });
+    reject(tools);
+    tools.setSettingsCheck({});
+    tools.setCallGate([](const ToolInfo&, const json&) { return "Requires approval"; });
+    reject(tools);  // No approval callback.
+    tools.setCallGate({});
+    tools.setArgRewrite([&](const ToolInfo&, json& args) { args["path"] = other; });
+    reject(tools);
+    tools.setArgRewrite({});
+    tools.withholdTools({"index_document"});
+    reject(tools);
+}
+
+TEST(DocumentIndexTest, APreparedWaitRechecksTheWorkspaceAndNeverReadsColdOnStopOrCancellation) {
+    TempDir d;
+    const auto file = d.write("joined.txt", "joined");
+    FirstBatch batch;
+    Coordinator queue({}, [&](const auto& texts) { return batch.embed(texts); }, "letters");
+    const auto upload = queue.submit(file, 1, allowDocument);
+    ASSERT_TRUE(batch.started());
+    DocumentIndex target(letterEmbed, "letters", {}, true);
+    ToolRegistry tools;
+    bool allowed = true;
+    target.registerTools(tools, [&](const std::string&) { return allowed ? "" : "Detached"; });
+    const auto index = [&](Coordinator::Stop stop) {
+        return queue.indexViaTool(tools, target, upload, file, 1, allowDocument, allowDocument, stop);
+    };
+    int polls = 0;
+    EXPECT_EQ(index([&] { return ++polls >= 3; }).value("status", ""), "error");
+    EXPECT_EQ(queue.status(upload).state, JobState::Running);
+    const auto deadline = stopIfStuck();
+    polls = 0;
+    const auto refused = index([&] {
+        if (++polls == 3) {
+            allowed = false;
+            batch.release.set_value();
+        }
+        return deadline();
+    });
+    EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+    EXPECT_NE(refused.value("error", "").find("Detached"), std::string::npos);
+    EXPECT_EQ(queue.status(upload).state, JobState::Ready);
+    EXPECT_TRUE(target.files().empty());
+    allowed = true;
+    queue.cancel(upload);
+    EXPECT_EQ(index(stopIfStuck()).value("status", ""), "error");
+    EXPECT_TRUE(target.files().empty());
+    EXPECT_EQ(batch.calls.load(), 1);
+}
+
+TEST(DocumentIndexTest, QueuedEmbeddingBatchesKeepTheOrderAndScoresOfTheDirectRead) {
+    TempDir d;
+    std::string text;
+    for (int i = 0; i < 100; ++i) text += "inventory count for the warehouse " + std::to_string(i) + "\n\n";
+    const auto file = d.write("inventory.txt", text);
+    const ChunkingConfig chunks{10, 0};
+    std::vector<size_t> calls;
+    const auto count = [&](const auto& texts) {
+        calls.push_back(texts.size());
+        return letterEmbed(texts);
+    };
+    DocumentIndex cold(count, "letters", chunks, true), target(letterEmbed, "letters", chunks, true);
+    const auto total = cold.indexFile(file);
+    ASSERT_GT(total, 32u);
+    ASSERT_EQ(calls, (std::vector<size_t>{total}));
+    calls.clear();
+    Coordinator queue({}, count, "letters", chunks);
+    const auto ticket = queue.submit(file, 1, allowDocument);
+    std::vector<std::string> evicted;
+    ASSERT_EQ(queue.install(ticket, target, file, 1, allowDocument, evicted, stopIfStuck()), total);
+    ASSERT_EQ(calls.size(), (total + 31) / 32);
+    EXPECT_EQ(calls.front(), 32u);
+    EXPECT_EQ(calls.back(), (total - 1) % 32 + 1);
+    EXPECT_EQ(target.passages(file), cold.passages(file));
+    const auto queued = target.query("warehouse 76"), direct = cold.query("warehouse 76");
+    ASSERT_FALSE(direct.empty());
+    ASSERT_EQ(queued.size(), direct.size());
+    for (size_t i = 0; i < direct.size(); ++i) {
+        EXPECT_EQ(queued[i].chunk.text, direct[i].chunk.text);
+        EXPECT_DOUBLE_EQ(queued[i].score, direct[i].score);
+    }
 }
 
 TEST(DocumentIndexTest, EvaluationUsesOnlyReturnedPassagesAndCountsCharacters) {

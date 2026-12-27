@@ -63,6 +63,7 @@ struct GaiaServer {
     // LEMONADE_BASE_URL the app chose GAIA's own server over.
     bool envKeyForeign = false;
     std::filesystem::path configFile;   // GAIA's config.json
+    long long runningPid = 0;          // identifies a restart even if the port and key are reused
 };
 
 /// <GAIA_HOME>/lemonade, else ~/.gaia/lemonade (as GAIA's embedded server lays it out).
