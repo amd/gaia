@@ -48,6 +48,12 @@ class ProjectIndex;
 
 class GaiaAgent : public Agent {
 public:
+    struct ShellRefusal {
+        std::string command;
+        std::string reason;
+        bool privateFetch = false;
+    };
+
     struct Options {
         /// Documents, Desktop and the like, for tests. Empty: where the system says they are.
         std::vector<std::pair<std::string, std::filesystem::path>> userFolders;
@@ -130,6 +136,8 @@ public:
         std::string answerSchema;
         std::string sessionId;           // desktop chat session id for GAIA Browser pane
         bool enableImageEditing = false;
+        // A private fetch or an unchecked command can be refused before ordinary confirmation.
+        std::function<void(const std::string& tool, const ShellRefusal&)> onShellApprovalRefused;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the

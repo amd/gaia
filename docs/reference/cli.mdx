@@ -103,6 +103,15 @@ answer, so it can be piped or captured; progress, warnings and logs go to
 stderr. GAIA starts Lemonade Server through the daemon if it is not running, so
 there is nothing to launch first.
 
+While working on the prompt, GAIA has no way to get a reply. It is told to
+state safe assumptions for minor preferences and report missing facts or
+permissions. You can include a folder on a later run with `--allow-dir`,
+within the limits of `GAIA_ALLOWED_PATHS`. If a shell command needs approval
+under `--deny-gated` or `--accept-edits`, the run stops with exit code 1.
+This includes scripts whose actions GAIA cannot check and requests to
+fetch a local or private address that needs separate approval. Full access
+alone does not approve such a fetch.
+
 **Another model server.** On `gaiacpp`, a run that names a model server other
 than GAIA's own starts nothing of GAIA's: no background service, and no check
 of the address. That is a `--base-url` that isn't GAIA's own server,
@@ -2125,9 +2134,9 @@ wasn't checked. `gaia config show` lists the policy file and the current level.
 What it does not cover:
 
 - Web search, page fetch, file download, connectors and MCP servers: they keep
-  working and keep their own permissions. Local only is about which models answer,
-  not about using the web. To keep a chat off the internet, turn off its Internet
-  setting instead.
+  working and keep their own permissions. **Local only** controls which models
+  answer. Turning off **Internet** in a chat also filters recognised web tools
+  and commands. Scripts can still go online.
 - A Lemonade Server you run on another machine: GAIA treats the models it lists as
   local, so prompts go to that machine.
 - An agent sidecar built before this setting existed: it runs its
