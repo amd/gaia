@@ -5511,11 +5511,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Said once a turn; the step log has each one.
         if (std::exchange(overCapWarned, true)) return;
         console_->printKeyedWarning(
-            "This request is about " + std::to_string(left) + " tokens, more than the " + std::to_string(room) +
-                " a " + std::to_string(window) +
-                "-token context window leaves beside the reply, even after older tool results were "
-                "cleared. It is sent anyway, so the model may refuse it or miss part of it. Raise the context "
-                "cap in Settings › Models › Agent (max_context_tokens) if you set one, or start a new chat.",
+            "This request is about " + std::to_string(left) +
+                " tokens. After reserving space for the reply, only " + std::to_string(room) + " of " +
+                std::to_string(window) + " tokens are available. GAIA will send the request, but the model "
+                "may refuse it or miss part of it. Try a shorter message. If you set a context limit in "
+                "Settings › Models › Agent (max_context_tokens), you can raise it.",
             "chat.contextOverCap",
             {{"size", std::to_string(left)}, {"room", std::to_string(room)}, {"window", std::to_string(window)}});
     };
