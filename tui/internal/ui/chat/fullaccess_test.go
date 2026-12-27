@@ -357,6 +357,13 @@ func TestLaunchFlagShowsTheBannerImmediately(t *testing.T) {
 	if !strings.Contains(m.View(), "FULL ACCESS") {
 		t.Error("the banner must be up from the very first frame")
 	}
+	for _, msg := range m.messages {
+		if msg.Role == RoleStatus && msg.Startup &&
+			strings.Contains(msg.Content, "can run commands and delete files without asking") {
+			return
+		}
+	}
+	t.Error("missing the full-access startup warning about commands and file deletion")
 }
 
 // A call the agent would not scope offers only y/n in the live chat view. This
