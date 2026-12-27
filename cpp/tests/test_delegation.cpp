@@ -1534,7 +1534,10 @@ TEST(DelegateTask, TheParentDelegatesThenAnswersFromTheConclusions) {
 
     int helperLines = 0, helperTools = 0;
     for (const auto& s : steps) {
-        if (s.value("kind", "") == "helper") ++helperLines;
+        if (s.value("kind", "") == "helper") {
+            ++helperLines;
+            EXPECT_EQ(s.value("conclusion_chars", size_t{0}), s.value("conclusion", "").size()) << s.dump();
+        }
         if (s.value("kind", "") == "tool" && s.contains("helper")) ++helperTools;
     }
     EXPECT_EQ(helperLines, 2);

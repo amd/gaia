@@ -417,7 +417,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_STEP_LOG": EnvVar(
         "-",
-        "File that gets one JSON line per model call and tool call, as each finishes",
+        "Records model and tool calls as JSON Lines. With `stream-json`, also records status messages",
     ),
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"

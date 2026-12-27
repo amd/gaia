@@ -528,6 +528,8 @@ const messages: Messages = {
     'live.autoChecking': 'Verificando se isto precisa da sua aprovação…',
     'live.workspaceAuto': 'O acesso às pastas está ativado, então o GAIA não perguntou antes. {action}',
     'live.toolAction': '{action}: {detail}',
+    'live.searchLimited': 'O DuckDuckGo está limitando as pesquisas. Nova tentativa em {seconds} s.',
+    'live.searchSpaced': 'O DuckDuckGo recusa pesquisas muito seguidas. Pesquisando em {seconds} s.',
     'live.readingPage': 'Lendo a página {page} de {total}…',
     'live.queued': 'Aguardando a GPU — {place} na fila',
     'live.replyReady': 'O GAIA respondeu.',
