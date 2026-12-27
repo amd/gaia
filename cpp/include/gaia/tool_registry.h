@@ -121,7 +121,7 @@ public:
     /// @return Pointer to ToolInfo if found, nullptr otherwise.
     const ToolInfo* findTool(const std::string& name) const;
 
-    /// Resolve an unrecognized tool name to a registered one.
+    /// The registered tool a call by this name runs: the exact name first, else its one near match.
     /// Handles common LLM mistakes (unprefixed MCP names, case-insensitive match).
     /// Mirrors Python Agent._resolve_tool_name().
     /// @return Resolved name, or empty string if no unique match.

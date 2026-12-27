@@ -132,6 +132,8 @@ SUMMARY_VIEW_KEYS = (
     "success",
     # The tool's own outcome word, e.g. "skipped" when a private chat saves nothing.
     "status",
+    # A memory write can learn that the entry is private only after it ran.
+    "sensitive",
     # A model the call needed and didn't find ("vision"), so the UI offers it.
     "needs_model",
     # Set on a "denied" call nobody answered, so it isn't shown as the user's no.
@@ -910,7 +912,9 @@ def _project_trust_question(args: Dict[str, Any]) -> str:
     return (
         f"Trust {visible_strict(args['folder'])}? GAIA would put {shown} in the model's prompt "
         "as that project's instructions, now and every time you work in this "
-        "folder. They come from the folder, not from you."
+        "folder. The project provides these instructions. Trusting it also lets "
+        "new terminal sessions save ordinary files here without asking unless "
+        "you turn on Ask mode."
     )
 
 

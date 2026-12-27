@@ -253,7 +253,7 @@ func (c *Client) request(ctx context.Context, method, path string, data any, res
 	if err := validateURL(base, true); err != nil {
 		return err
 	}
-	if err := RefuseRequest(method, path); err != nil {
+	if err := refuseRequestWithBody(method, path, data); err != nil {
 		return err
 	}
 	var body io.Reader

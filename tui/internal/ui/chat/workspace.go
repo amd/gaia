@@ -212,8 +212,10 @@ func (m ChatModel) reconcileLaunchWorkspace() ChatModel {
 		_ = setter.SetWorkspace(false)
 	}
 	m.workspace = false
-	return m.statusNote("[!] Workspace mode is off: you trusted this folder, but " + why +
+	m = m.WithNotice("[!] Workspace mode is off: you trusted this folder, but " + why +
 		". GAIA asks first, as in ask mode.")
+	m.updateViewport()
+	return m
 }
 
 // applyLaunchWorkspace reflects a launch in a trusted folder into the model, so
@@ -230,6 +232,7 @@ func (m ChatModel) applyLaunchWorkspace() ChatModel {
 		Content: "[✓] Workspace mode is on: you trusted this folder (/workspace always). " +
 			"File edits here and commands that start here run without asking, commands in a sandbox.\n" +
 			"    /workspace off for this session, or /workspace never to stop trusting the folder.",
+		Startup: true,
 	})
 	return m
 }

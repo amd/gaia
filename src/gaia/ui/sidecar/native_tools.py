@@ -230,6 +230,13 @@ def normalize_native_result(data: Any) -> Any:
     return {**data, "status": "denied"}
 
 
+def skill_tool_result(tool: str, data: Any) -> Any:
+    """What a skill's own tool returned, out of ``run_skill_tool``'s wrapper; else *data*."""
+    if tool == "run_skill_tool" and isinstance(data, dict):
+        return data.get("result")
+    return data
+
+
 def native_command_output(
     tool: str, command: Any, data: Any
 ) -> Optional[Dict[str, Any]]:

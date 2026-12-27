@@ -51,6 +51,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND, chat_connect_card
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
@@ -58,8 +59,10 @@ from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
-    forget_result_narration,
     is_private_memory_write,
+    memory_result_narration,
+    private_memory_detail,
+    private_memory_summary,
     sanitize_memory_args,
     sanitize_memory_result,
     step_reason,
@@ -77,6 +80,7 @@ from gaia.ui.sidecar.native_tools import (
     native_result_summary,
     normalize_native_result,
     skill_tool_call,
+    skill_tool_result,
     unwrap_call_tool,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
@@ -875,22 +879,26 @@ def _dispatch_one(
             preview = ""
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
+        private_summary = private_memory_summary(tool, data, was_sensitive)
+        data = sanitize_memory_result(tool, data, was_sensitive)
         if was_sensitive:
-            data = sanitize_memory_result(tool, data)
             preview = ""  # it can quote the memory
         success = _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(ran_tool, data)
+            "summary": private_summary
+            or native_result_summary(ran_tool, data)
             or _derive_summary(tool, data, profile, preview),
             "success": success,
             "data": data if data is not None else {},
         }
-        finished = forget_result_narration(tool, data)
+        finished = memory_result_narration(tool, data)
         if finished:
             out["narration"] = finished
+        if masked := private_memory_detail(tool, data):
+            out["detail"] = _format_tool_args(tool, masked)
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
             out["latency_ms"] = latency_ms
@@ -907,7 +915,13 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
-        # gaiacpp sends app_help's card inside its raw result, as the tool returned it.
+        # gaiacpp sends a card inside its raw result, as the tool returned it.
+        elif (
+            connect := chat_connect_card(skill_tool_result(ran_tool, data), success)
+        ) is not None:
+            out["summary"] = connect["display_message"]
+            out["render"] = CONNECT_CARD_KIND
+            out["data"] = connect
         elif tool == APP_HELP_TOOL and (app_card := app_card_in(data)):
             app_card = {
                 **app_card,

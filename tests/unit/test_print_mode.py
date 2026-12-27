@@ -1301,6 +1301,48 @@ def test_a_downloaded_model_is_never_asked_about(stub_env, monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize(
+    "choice, expected",
+    [(None, "older"), ("current", "current"), ("flag", "flag")],
+)
+def test_hybrid_routes_and_runs_on_the_same_named_server(
+    stub_env, monkeypatch, choice, expected
+):
+    from gaia.llm import hybrid
+
+    def url(name):
+        return f"https://{name}.example/v1"
+
+    monkeypatch.delenv("GAIA_MODEL_ID", raising=False)
+    monkeypatch.delenv("GAIA_BASE_URL", raising=False)
+    monkeypatch.setenv("GAIA_CPP_BASE_URL", url("older"))
+    if choice:
+        monkeypatch.setenv("GAIA_BASE_URL", url("current"))
+    _config(monkeypatch, last_model="hybrid")
+    router = MagicMock()
+    router.settings = hybrid.HybridSettings(
+        classifier_model="classifier", cheap_model="small", strong_model="large"
+    )
+    router.decide.return_value = hybrid.RouteDecision(
+        model="small",
+        kind="chat",
+        difficulty=1,
+        stakes="low",
+        reason="test",
+        classified=True,
+        seconds=0.01,
+        policy=router.settings.policy,
+    )
+    monkeypatch.setattr(hybrid, "HybridRouter", lambda: router)
+    flag = url("flag") if choice == "flag" else None
+    assert print_mode.run("q", base_url=flag, other_server=True) == 0
+    router.decide.assert_called_once_with("q", base_url=url(expected))
+    assert {call.kwargs["base_url"] for call in stub_env.call_args_list} == {
+        url(expected)
+    }
+    assert _agent().config.base_url == url(expected)
+
+
 @pytest.mark.parametrize("source", ["last_model", "hybrid_classifier", "hybrid_routed"])
 def test_a_model_the_user_did_not_name_is_asked_about_too(
     stub_env, monkeypatch, capsys, source

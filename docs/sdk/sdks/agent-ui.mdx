@@ -2427,7 +2427,7 @@ one else's:
     Set the mode new chats start in. Writes `full_access` and `ask_mode` (true
     or false) to `~/.gaia/config.json` and keeps every other key. `full_access`
     is the key the TUI's `/full-access always` writes; the TUI has no Auto and
-    starts in `ask`. Chats already open keep their mode.
+    starts in `accept edits`, or in `ask` when `ask_mode` is true. Chats already open keep their mode.
 
     **Request:** `{"mode": "ask"}`, `{"mode": "auto"}` or `{"mode": "full_access"}` — any other
     value is a **422**, `workspace` included: it covers one chat's folders, so
@@ -3071,9 +3071,8 @@ OAuth and MCP-server connections for the Settings page and per-agent grants
   <Accordion title="POST /api/connectors/eval-mailbox">
     **Eval-only**, gated by `GAIA_EVAL_MAILBOX`; requires `X-Gaia-UI: 1`.
     `{"attached": false}` makes the mail tools answer as if no mailbox were
-    connected, for sessions that start reading mail afterwards; `true` restores
-    the fixture. The eval runner calls it from each scenario's
-    `setup.mailbox_fixture`.
+    connected, for running and later sessions; `true` restores the fixture.
+    The eval runner calls it from each scenario's `setup.mailbox_fixture`.
   </Accordion>
 
   <Accordion title="GET /api/connectors/_debug">

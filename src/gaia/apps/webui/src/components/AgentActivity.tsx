@@ -44,8 +44,8 @@ import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
     AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, cutShort,
-    finishedToolNarration, formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
-    skillName, stageItemStatuses, stageUnderWay, thoughtLabel, toTimeline,
+    finishedToolNarration, formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableArgRows, readableListValue,
+    skillName, stageItemStatuses, stageUnderWay, stepResultText, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
@@ -249,7 +249,7 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     const prefix = `${tEn(activeKey)}: `;
     if (!step.narration.startsWith(prefix)) return null;
     const detail = step.narration.slice(prefix.length);
-    if (bare === 'forget' && detail === '[private]') return t('tool.forget.doneSensitive');
+    if (bare === 'forget' && detail === '[private]') return t('tool.forget.donePrivate');
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
@@ -1830,7 +1830,7 @@ function stepInput(step: ActivityRow): string | undefined {
     }
     // The model's short reason is the row's title, never part of what ran.
     const all = argRows(step.detail);
-    const rows = all.filter((r) => r.key !== 'description');
+    const rows = readableArgRows(step).filter((r) => r.key !== 'description');
     const command = rows.find((r) => r.key === 'command' || (!r.key && rows.length === 1));
     if (command && isCommand) return command.value;
     if (rows.length === 0) return undefined;
@@ -1878,7 +1878,7 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
             )}
             {step.result && !output && !step.mcpOutput && (
                 <div className={`flow-io flow-io-out ${failed ? 'is-error' : ''}`}>
-                    <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
+                    <StepResult text={stepResultText(step.result, t)} renderShort={(text) => linkifyPaths(text, t)} />
                 </div>
             )}
             {step.retrievalChunks && step.retrievalChunks.length > 0 && <ChunksView chunks={step.retrievalChunks} />}

@@ -21,7 +21,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
@@ -37,7 +37,7 @@ from gaia.agents.base.console import (
 )
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
-from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
+from gaia.agents.base.tool_outcome import FAILED_STATUSES
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
 from gaia.agents.base.tools import (
     REASONING_LINE,
@@ -55,8 +55,7 @@ from gaia.agents.tools.app_help import (
 )
 from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
-    CONNECT_CARD_SUMMARY,
-    connect_card_in,
+    chat_connect_card,
 )
 from gaia.agents.tools.plan_tools import PLAN_TOOL, check_stages
 from gaia.llm.providers.lemonade import (
@@ -70,10 +69,12 @@ from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
-    forget_result_narration,
     format_count,
     grant_phrase,
     is_private_memory_write,
+    memory_result_narration,
+    private_memory_detail,
+    private_memory_summary,
     sanitize_memory_args,
     sanitize_memory_result,
     step_reason,
@@ -1040,6 +1041,8 @@ class SSEOutputHandler(OutputHandler):
         self.delivered_answer: str = ""
         # What this turn's tools used, wrote and contacted, for the side rail.
         self.turn_ledger = TurnLedger()
+        # The relay finishes before library registration. Keep only this turn's callback.
+        self.report_unlisted_documents: Optional[Callable[[List[str]], None]] = None
         # The diff print_diff drew for the call in flight; its result carries it.
         self._pending_diff_card: Optional[Dict[str, Any]] = None
         # Live line for a draft answer a check is replacing; the draft is taken
@@ -1383,11 +1386,14 @@ class SSEOutputHandler(OutputHandler):
         # fence-injection hack, #1000, removed here).
         render_card = self._render_card_payload(data)
 
-        if self._last_tool_sensitive:
-            data = sanitize_memory_result(self._last_tool_name, data)
+        was_private = self._last_tool_sensitive
+        private_summary = private_memory_summary(
+            self._last_tool_name, data, was_private
+        )
+        data = sanitize_memory_result(self._last_tool_name, data, was_private)
 
         # For tool results, provide a detailed summary
-        summary = _summarize_tool_result(data)
+        summary = private_summary or _summarize_tool_result(data)
         success = not tool_result_failed(data)
         latency_ms = self.record_tool_result(data, success)
         event = {
@@ -1398,10 +1404,16 @@ class SSEOutputHandler(OutputHandler):
             "summary": summary,
             "success": success,
         }
-        # The row names the memory forget removed, which its arguments only identify.
-        finished = forget_result_narration(self._last_tool_name, data)
+        # Only the result says which memory forget removed, or that one is private.
+        finished = memory_result_narration(self._last_tool_name, data)
         if finished:
             event["narration"] = finished
+        if masked := private_memory_detail(self._last_tool_name, data):
+            event["detail"] = _format_tool_args(self._last_tool_name, masked)
+        # A relayed write needs the stored flag too. Masking an edit's
+        # arguments as a precaution doesn't make the stored entry private.
+        if success and private_summary and data.get("sensitive") is True:
+            event["sensitive"] = True
         # A relayed result is reduced to this event, and a "skipped" save
         # must not reach the chat's Outputs as made.
         if isinstance(data, dict) and isinstance(data.get("status"), str):
@@ -1537,18 +1549,10 @@ class SSEOutputHandler(OutputHandler):
                     "chunks": structured_chunks,
                 }
 
-        connect = connect_card_in(data)
+        connect = chat_connect_card(data, success)
         if connect is not None:
-            fault = str((tool_result_dict(data) or {}).get("error") or "")
-            said = fault.splitlines()[0][:200] if fault else CONNECT_CARD_SUMMARY
-            event["summary"] = said
             # A relaying host reads the outcome and the summary off this payload.
-            connect = {
-                **connect,
-                "success": success,
-                "status": "ok" if success else "error",
-                "display_message": said,
-            }
+            event["summary"] = connect["display_message"]
             event["result_data"] = connect
             event["render"] = CONNECT_CARD_KIND
             event["data"] = connect
