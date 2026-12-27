@@ -584,6 +584,14 @@ class EmbeddedLemonadeOwner:
             return False
         return self._factory().unload_models()
 
+    def still_loading(self) -> bool:
+        """Whether a model the last unload didn't stop is still loading."""
+        return not self.configured_url() and self._factory().still_loading()
+
+    def awaited(self) -> bool:
+        """Whether a program holds a request open on GAIA's own server."""
+        return not self.configured_url() and self._factory().awaited()
+
     def unload_model(self, name: str, still_wanted: Callable[[], bool]) -> bool:
         """Unload one model from GAIA's own server; the others stay.
 
@@ -604,7 +612,7 @@ class EmbeddedLemonadeOwner:
     def stop(
         self,
         reason: str = "the daemon is shutting down",
-        still_wanted: Callable[[], bool] = lambda: True,
+        still_wanted: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Stop GAIA's embedded server, unless another running daemon owns it.
 
@@ -614,9 +622,8 @@ class EmbeddedLemonadeOwner:
 
         Args:
             reason: Why, for the log.
-            still_wanted: Checked under the start lock as the last step before
-                the stop, so a client that registered, or a request that
-                arrived, since the caller decided keeps its server.
+            still_wanted: Checked under the start lock and again after
+                confirming the server's identity. An explicit shutdown has no guard.
 
         Returns:
             True if a server was stopped.
@@ -645,14 +652,15 @@ class EmbeddedLemonadeOwner:
                     current.owner_pid,
                 )
                 return False
-            # Last, right before the signal, so a request that just landed wins.
-            if not still_wanted():
+            if still_wanted is not None and not still_wanted():
                 return False
             logger.info(
                 "daemon: stopping embedded Lemonade (pid %s) because %s",
                 current.pid or current.unresponsive_pid,
                 reason,
             )
-            return embedded.stop()
+            if still_wanted is None:
+                return embedded.stop()
+            return embedded.stop(still_wanted=still_wanted)
         finally:
             self._lock.release()
