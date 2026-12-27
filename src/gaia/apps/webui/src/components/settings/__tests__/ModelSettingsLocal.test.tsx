@@ -92,6 +92,15 @@ async function renderAgent() {
 }
 
 describe('ModelSettings local models', () => {
+    it.each([[6.4, '6.0 GB'], [0, '0.0 GB']] as const)('shows a %s GB model budget even when the device has more memory', async (budget, display) => {
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'local', models: MODELS, memory_gb: 9.7, capacity_gb: budget,
+            memory_source: 'AMD iGPU', capacity_error: null,
+        });
+        await renderLocal();
+        expect(await screen.findByText(`Memory for models: ${display} (AMD iGPU).`)).toBeInTheDocument();
+    });
+
     it('has no CPU/GPU/NPU switch', async () => {
         await renderLocal();
         expect(screen.queryByText('Run local models on')).not.toBeInTheDocument();

@@ -115,7 +115,8 @@ jobs:
             exe: gaia
             required: true
             timeout: 60
-          - os: macos-26-intel
+          # Not macos-26-intel; build_gaiapy.yml says why.
+          - os: macos-15-intel
             key: darwin-x64
             exe: gaia
             required: false
