@@ -534,8 +534,9 @@ def create_app(
         # GoalStore approval workflow — but they share AgentLoop's tunnel
         # gate (no background runs while a public tunnel is active).
         from gaia.ui.scheduler import Scheduler
+        from gaia.ui.sidecar.proxy import parse_timeout_env
 
-        _sched_timeout = float(os.environ.get("GAIA_SCHEDULE_TIMEOUT", "300"))
+        _sched_timeout = parse_timeout_env("GAIA_SCHEDULE_TIMEOUT", 300.0)
         scheduled_runs = _ScheduledRuns(db, _sched_timeout)
 
         def _tunnel_blocks_runs() -> bool:

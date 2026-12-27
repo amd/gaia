@@ -734,6 +734,8 @@ _classify_chat_exception = classify_lemonade_exception
 #     (_AUTO_TITLE_SETTLED)
 #   * Its title requests failed _AUTO_TITLE_MAX_TRIES times in this server
 #     run, so a cloud chat is not billed every turn
+#   * The model has one llama.cpp slot, where a title request would make the
+#     next message re-read the whole chat (_one_slot)
 #   * It was asked for a title _AUTO_TITLE_MAX_ATTEMPTS times in this server
 #     run, whatever came of them, so no reply (small talk, a busy model) can
 #     bill a chat every turn
@@ -821,6 +823,11 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
     _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
+#: A path with spaces ends at its own closing quote. A double-quoted
+#: Windows path can include apostrophes in both folders and filenames.
+_LONG_PATH_RE = _re.compile(
+    r"""(["'`])((?:[A-Za-z]:|~)?[\\/].*?)\1|(?<!\S)((?:[A-Za-z]:|~)?[\\/]\S+)"""
+)
 #: A first message at most this long can merely have opened the chat, so a
 #: topicless judgment on it may hand titling to the next turn. Longer first
 #: messages are pastes or real requests and keep their own title material.
@@ -1114,6 +1121,21 @@ def _title_excerpt(text: str, limit: int = 400) -> str:
     return f"{text[:head]}\n[...]\n{text[-head:]}"
 
 
+def _title_file_name(match: _re.Match) -> str:
+    """Shorten a path without turning a route such as /api/v1/chat into chat."""
+    quote, quoted, bare = match.groups()
+    path = quoted or bare
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    if not name or not (
+        "." in name.rstrip(".!?;:,")
+        or "\\" in path
+        or " " in path
+        or path.startswith("~/")
+    ):
+        return match[0]
+    return f"{quote}{name}{quote}" if quote else name
+
+
 def _title_from_question(user_msg: str) -> Optional[str]:
     """The first question itself, cut at a word boundary, as a title.
 
@@ -1143,6 +1165,8 @@ def _title_from_question(user_msg: str) -> Optional[str]:
         if candidate is not None:
             text = candidate
     text = _mask_title_secrets(text, text)
+    if len(text) > _QUESTION_TITLE_MAX_CHARS:
+        text = _LONG_PATH_RE.sub(_title_file_name, text)
     if len(text) > _QUESTION_TITLE_MAX_CHARS:
         cut = text[:_QUESTION_TITLE_MAX_CHARS]
         text = (cut.rsplit(" ", 1)[0] or cut) + "…"
@@ -1199,9 +1223,19 @@ def _set_provisional_title(db: ChatDatabase, session_id: str, user_msg: str) -> 
     if not title or says_sensitive(user_msg):
         # A question that asks to keep something private is no name for its chat.
         return
+
+    def opening_title(message: str) -> Optional[str]:
+        if message == user_msg:
+            return title
+        if not message.strip() or says_sensitive(message):
+            return None
+        return _title_from_question(message)
+
     try:
         private = _private_title(title, None)
-        named = not private and db.set_provisional_title(session_id, title)
+        named = not private and db.set_provisional_title(
+            session_id, title, opening_title=opening_title
+        )
     except sqlite3.Error as exc:
         # The chat stays unnamed until its after-turn title; the send goes on.
         logger.warning(
@@ -1394,6 +1428,22 @@ async def _has_side_slot(base_url: str, model_id: str) -> bool:
     return slots > SIDE_SLOT
 
 
+async def _one_slot(base_url: str, model_id: str) -> bool:
+    """True when local *model_id* was loaded on llama.cpp with ``--parallel 1``.
+
+    Any other request there pushes the chat out of the model server's memory,
+    so its next message is read from the start again.
+    """
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+    try:
+        client = LemonadeClient(base_url=base_url, verbose=False)
+        return await asyncio.to_thread(client.has_one_slot, model_id)
+    except (LemonadeClientError, OSError) as exc:
+        logger.info("Auto-title: could not read %s's slots (%s)", model_id, exc)
+        return False
+
+
 async def _title_when_model_free(
     base_url: str, model_id: str, user_msg: str, assistant_msg: str, latest_msg: str
 ) -> Optional[str]:
@@ -1553,6 +1603,14 @@ async def _maybe_update_session_title(
         return
     # Use the same Lemonade endpoint the chat just used.
     base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
+
+    if not _ui_cloud_provider(title_model) and await _one_slot(base_url, title_model):
+        logger.info(
+            "Auto-title: %s has one slot, which holds the chat; keeping the title "
+            "made from the user's first message",
+            title_model,
+        )
+        return
 
     with _AUTO_TITLE_LOCK:
         if (
@@ -6976,6 +7034,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         tool_step["success"] = event.get("success", True)
                         if event.get("narration"):
                             tool_step["narration"] = event["narration"]
+                        # Sent only to take a private memory's text off the step.
+                        if event.get("detail"):
+                            tool_step["detail"] = event["detail"]
                         denial = _denial(event)
                         if denial:
                             tool_step[denial] = True

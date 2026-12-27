@@ -201,13 +201,19 @@ bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
             index = unindexedSlot_;
         }
         ++positional;
-        ToolCall& tc = toolCallsByIndex_[index];
-        if (tc.id.empty() && hasId) {
+        auto [slot, inserted] = toolCallsByIndex_.try_emplace(index);
+        ToolCall& tc = slot->second;
+        const bool gainedId = tc.id.empty() && hasId;
+        if (gainedId) {
             tc.id = entry["id"].get<std::string>();
             grew = true;
         }
 
-        if (!entry.contains("function") || !entry["function"].is_object()) continue;
+        if (!entry.contains("function") || !entry["function"].is_object()) {
+            // A slot or id can arrive before the function. The call has already begun.
+            if (toolCallProgress_ && (inserted || gainedId)) toolCallProgress_(tc);
+            continue;
+        }
         const auto& fn = entry["function"];
 
         if (fn.contains("name") && fn["name"].is_string()) {

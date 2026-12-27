@@ -13,6 +13,8 @@ rather than looking like "no goals".
 import asyncio
 import os
 import sqlite3
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -396,3 +398,44 @@ class TestHourlyBudgetOnlySpentOnRealTicks:
                 await self._run(loop, tmp_path)
             limited = await self._run(loop, tmp_path)
         assert limited.reason == "hourly rate limit"
+
+
+class TestPositiveIntEnvValidation:
+    """GAIA_AGENT_TICK_INTERVAL and GAIA_AGENT_TICK_TIMEOUT must be > 0."""
+
+    def test_unset_blank_and_valid_values(self, monkeypatch):
+        parse = agent_loop_mod._parse_positive_int_env
+        monkeypatch.delenv("GAIA_AGENT_TICK_INTERVAL", raising=False)
+        assert parse("GAIA_AGENT_TICK_INTERVAL", 60) == 60
+
+        monkeypatch.setenv("GAIA_AGENT_TICK_INTERVAL", "   ")
+        assert parse("GAIA_AGENT_TICK_INTERVAL", 60) == 60
+
+        monkeypatch.setenv("GAIA_AGENT_TICK_INTERVAL", "120")
+        assert parse("GAIA_AGENT_TICK_INTERVAL", 60) == 120
+
+    @pytest.mark.parametrize("raw", ["0", "-5", "abc", "1.5"])
+    def test_rejects_invalid_values(self, monkeypatch, raw):
+        monkeypatch.setenv("GAIA_AGENT_TICK_INTERVAL", raw)
+        with pytest.raises(ValueError, match="GAIA_AGENT_TICK_INTERVAL"):
+            agent_loop_mod._parse_positive_int_env("GAIA_AGENT_TICK_INTERVAL", 60)
+
+        monkeypatch.setenv("GAIA_AGENT_TICK_TIMEOUT", raw)
+        with pytest.raises(ValueError, match="GAIA_AGENT_TICK_TIMEOUT"):
+            agent_loop_mod._parse_positive_int_env("GAIA_AGENT_TICK_TIMEOUT", 300)
+
+    @pytest.mark.parametrize(
+        "env_var", ["GAIA_AGENT_TICK_INTERVAL", "GAIA_AGENT_TICK_TIMEOUT"]
+    )
+    def test_import_rejects_zero(self, env_var):
+        env = os.environ.copy()
+        env[env_var] = "0"
+        proc = subprocess.run(
+            [sys.executable, "-c", "import gaia.ui.agent_loop"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0
+        assert env_var in proc.stderr
