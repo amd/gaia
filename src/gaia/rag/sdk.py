@@ -275,6 +275,9 @@ class PresentationReadError(ValueError):
 # Legacy .xls and password-protected .xlsx are both OLE2 compound files.
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
+#: Older indexes split Excel rows at line breaks inside cells.
+_XLSX_READER = 1
+
 # Bounds on what one .xlsx may unpack to: openpyxl holds every cell in memory,
 # and a few KB of zip can declare gigabytes of sheet XML.
 XLSX_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
@@ -3199,7 +3202,7 @@ These positions indicate where to split the text."""
                 rows = []
                 row_numbers = []
                 for number, row in enumerate(sheet.iter_rows(values_only=True), 1):
-                    cells = [str(c) if c is not None else "" for c in row]
+                    cells = [_one_line(str(c)) if c is not None else "" for c in row]
                     if any(c.strip() for c in cells):
                         rows.append(cells)
                         row_numbers.append(number)
@@ -3566,6 +3569,7 @@ These positions indicate where to split the text."""
 
         # Excel files
         elif file_type == ".xlsx":
+            metadata["xlsx_reader"] = _XLSX_READER
             return self._extract_text_from_xlsx(file_path), metadata
 
         # Word files
@@ -4783,6 +4787,11 @@ These positions indicate where to split the text."""
                     "html_text"
                 ):
                     raise ValueError("cached HTML was indexed as raw markup")
+                if (
+                    file_type == ".xlsx"
+                    and cached_metadata.get("xlsx_reader") != _XLSX_READER
+                ):
+                    raise ValueError("cached Excel text predates the current reader")
                 if (
                     file_type in SETTINGS_EXTENSIONS
                     and cached_metadata.get("secrets_masked") != _SETTINGS_MASK

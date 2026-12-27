@@ -1340,6 +1340,33 @@ TEST(DocumentIndexTest, XlsxExtractsMultipleSheetsSharedAndInlineStringsNumbersA
     EXPECT_NE(hits[0].chunk.text.find("38.5"), std::string::npos) << hits[0].chunk.text;
 }
 
+TEST(DocumentIndexTest, XlsxCellLineBreaksStayInsideTheirRow) {
+    TempDir d;
+    const std::string shared = "<sst><si><t>Payment&#13;&#10;notes</t></si></sst>";
+    const std::string labeled =
+        "<worksheet><sheetData>"
+        R"(<row><c t="inlineStr"><is><t>Quarterly&#13;report</t></is></c></row>)"
+        R"(<row><c t="str"><v>Region</v></c><c t="s"><v>0</v></c><c t="str"><v>Total</v></c></row>)"
+        R"(<row><c t="str"><v>North</v></c><c t="inlineStr"><is><t>Late)"
+        "\n"
+        R"(Paid</t></is></c><c><v>40</v></c></row>)"
+        R"(<row><c t="str"><v>South</v></c><c t="str"><v>&#10;</v></c><c><v>0</v></c></row>)"
+        R"(<row><c t="str"><v>East</v></c><c t="str"><v>A  B&#9;C&#13;&#10;D</v></c><c><v>8</v></c></row>)"
+        "</sheetData></worksheet>";
+    const std::string raw =
+        R"(<worksheet><sheetData><row><c t="str"><v>No&#10;header</v></c><c><v>42</v></c></row></sheetData></worksheet>)";
+    const auto path = writeBinary(d.path / "invoices.xlsx",
+                                  buildStoredZip({{"xl/sharedStrings.xml", shared},
+                                                  {"xl/worksheets/sheet1.xml", labeled},
+                                                  {"xl/worksheets/sheet2.xml", raw}}));
+    const auto pages = DocumentIndex::extractPages(path);
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_EQ(pages[0].second, "Sheet: Sheet1\nQuarterly report\nColumns: Region, Payment notes, Total\n"
+                               "Region: North | Payment notes: Late Paid | Total: 40\nRegion: South | Total: 0\n"
+                               "Region: East | Payment notes: A  B\tC D | Total: 8");
+    EXPECT_EQ(pages[1].second, "Sheet: Sheet2\nNo header | 42");
+}
+
 TEST(DocumentIndexTest, XlsxFallsBackToNumericWorksheetOrderWithoutWorkbookXml) {
     TempDir d;
     const std::string s10 =
