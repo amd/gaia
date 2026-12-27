@@ -6,7 +6,7 @@
 - ``start_model_server_owner`` brings up the daemon (which owns Lemonade) off
   the main thread. Only the runners that serve the UI call it; ``create_app``
   is a library factory and must not.
-- Scheduled runs build the flagship ``GaiaAgent``, not ``ChatAgent``.
+- Scheduled runs use the flagship relay with an unattended console.
 """
 
 import asyncio
@@ -118,37 +118,17 @@ def test_standalone_runner_starts_the_owner_only_for_a_local_server(
 
 
 def test_scheduled_runs_use_the_flagship(monkeypatch):
-    built = []
+    calls = []
 
-    class FakeConfig:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
+    def relay(handler, prompt, **options):
+        calls.append((handler, options))
+        return f"did {prompt}"
 
-    class FakeGaiaAgent:
-        def __init__(self, config):
-            built.append(config)
-
-        def process_query(self, prompt):
-            return {"result": f"did {prompt}"}
-
-        def close(self):
-            pass
-
-    fake = types.ModuleType("gaiapy.agent")
-    fake.GaiaAgent = FakeGaiaAgent
-    fake.GaiaAgentConfig = FakeConfig
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake)
-    chat_mod = types.ModuleType("gaiapy.chat_agent")
-
-    def _chat_agent(*_a, **_k):
-        raise AssertionError("scheduled runs must not build ChatAgent")
-
-    chat_mod.ChatAgent = chat_mod.ChatAgentConfig = _chat_agent
-    monkeypatch.setitem(sys.modules, "gaiapy.chat_agent", chat_mod)
+    monkeypatch.setattr(helpers, "relay_one_prompt", relay)
     monkeypatch.setattr(lemonade_service, "ensure_daemon_owns_lemonade", lambda: None)
 
     with TestClient(server.create_app(db_path=":memory:")) as client:
-        # An in-process (wheel) flagship, whatever this machine has installed.
+        # Even a stale in-process registration must go through the relay.
         monkeypatch.setattr(
             helpers,
             "_agent_registry",
@@ -160,6 +140,7 @@ def test_scheduled_runs_use_the_flagship(monkeypatch):
         executor = client.app.state.scheduler._executor
         assert asyncio.run(executor("summarize")) == "did summarize"
 
-    assert len(built) == 1
-    assert built[0].kwargs["max_steps"] == 5
-    assert built[0].kwargs["silent_mode"] is True
+    [(handler, options)] = calls
+    assert handler.background_mode
+    assert options["agent_type"] == "gaia"
+    assert options["max_steps"] == 5

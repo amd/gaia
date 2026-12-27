@@ -5,7 +5,9 @@ package developer
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -42,7 +44,7 @@ func SetLaunch(l Launch) { launch = l }
 type Session struct {
 	// ModelID is the model this chat runs on, "" before the agent has said.
 	ModelID string
-	// Native is true when the agent is gaiacpp, which has no developer mode.
+	// Native is true for a direct gaiacpp launch.
 	Native bool
 }
 
@@ -302,8 +304,8 @@ func (m Model) state() (string, bool) {
 		return "Off from the next launch. This session keeps it until GAIA is restarted.", false
 	case !m.cfg.Enabled:
 		return "Off.", false
-	case m.session.Native:
-		return "On, but not running: gaiacpp can't work on GAIA's code. Switch with /agent gaiapy.", true
+	case m.session.Native && !filepath.IsAbs(os.Getenv("GAIA_ENGINEERING_PYTHON")):
+		return "Set GAIA_ENGINEERING_PYTHON to an absolute Python path with amd-gaia installed, then restart GAIA.", true
 	case m.session.ModelID != "" && !IsDeveloperModel(m.session.ModelID):
 		return fmt.Sprintf("On, but not running: this chat is on %s. Developer mode needs %s; switch with /model %s.",
 			m.session.ModelID, RequiredModelLabel, RecommendedModel), true
@@ -350,7 +352,7 @@ func (m Model) View() string {
 	for i, l := range []string{
 		"Lets GAIA work on its own code: describe a bug or an improvement in chat, and GAIA investigates it in a separate copy of its source.",
 		"Nothing is shared with a coding app until you approve exactly what is sent.",
-		"Runs only when the chat model is " + RequiredModelLabel + ", with the gaiapy agent.",
+		"Runs only when the chat model is " + RequiredModelLabel + ".",
 		"Leave it off for everyday use: it adds tools and a longer prompt to every chat.",
 	} {
 		first := "  "

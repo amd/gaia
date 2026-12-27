@@ -41,6 +41,7 @@ func newInputReader(r io.Reader, enableMouse bool) (cancelreader.CancelReader, e
 	modes := []uint32{
 		windows.ENABLE_WINDOW_INPUT,
 		windows.ENABLE_EXTENDED_FLAGS,
+		windows.ENABLE_VIRTUAL_TERMINAL_INPUT, // GAIA patch: ConPTY otherwise strips paste markers.
 	}
 
 	// Since we have options to enable mouse events, [WithMouseCellMotion],

@@ -151,6 +151,7 @@ type ChatModel struct {
 	updateCheckOnLaunch bool
 
 	providerPanel *providers.Model
+	missingModels map[string]bool
 	// modelSetup is /models, /gpu or first-run setup. It outlives its screen
 	// while a /models download runs in the background; modelSetupOpen is
 	// whether it is on screen.
@@ -261,6 +262,8 @@ type ChatModel struct {
 	// skillCommands are the installed skills the agent reported; the "/"
 	// palette lists each as /<name>, which the agent runs on that skill.
 	skillCommands []event.SkillCommand
+	skillReview   *skillLinkReview
+	skillPending  *skillLinkRequest
 
 	width  int
 	height int
@@ -1323,6 +1326,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateViewport()
 		return m, nil
 
+	case skillLinkMsg:
+		return m.showSkillLink(msg)
+
 	case skillsCommandListedMsg:
 		return m.showListedSkills(msg)
 
@@ -1510,15 +1516,6 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m = updated
 		}
 	}
-
-	// Windows Terminal over ConPTY never wraps a paste in the markers above at
-	// all — it types the clipboard text out a character at a time, newlines
-	// included, so a multi-line paste arrives as ordinary keystrokes with a real
-	// Enter between the lines (microsoft/terminal#395, zellij-org/zellij#4885).
-	// There is deliberately no timing heuristic to catch that: "this Enter came
-	// too fast to be a person" also fires for a fast typist and for every
-	// programmatic driver, including this TUI's own control API. Ctrl+V reads the
-	// clipboard directly and is the multi-line paste path on such terminals.
 
 	if msg.Type == tea.KeyEsc && m.warming && !m.warmHidden {
 		return m.hideWarmUpStage()
@@ -1880,9 +1877,6 @@ func (m *ChatModel) restoreToComposer(text string) {
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	query = normalizeCommand(query)
-	if why := m.nativeUnavailable(query); why != "" {
-		return m.refuseCommand(why)
-	}
 	if isQuitCommand(query) {
 		return m, tea.Quit
 	}
@@ -1984,10 +1978,7 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 			m.updateViewport()
 			return m, nil
 		}
-		panel := providers.New(m.lemonadeBaseURL, m.width, m.height).WithCurrent(providerOfBackend(m.modelBackend)).WithCurrentModel(m.modelID)
-		m.providerPanel = &panel
-		m.palette.open = false
-		return m, panel.Init()
+		return m.openModelPicker()
 
 	case "/agents":
 		if m.hubClient == nil {

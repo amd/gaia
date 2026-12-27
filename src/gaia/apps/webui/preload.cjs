@@ -103,6 +103,8 @@ contextBridge.exposeInMainWorld("gaiaWindow", {
   titleBar: { darwin: "mac", win32: "overlay" }[process.platform] || "native",
   /** Match the native window controls to the app: { color, symbolColor } as #rrggbb. */
   setColors: (colors) => ipcRenderer.invoke("window:set-titlebar-colors", colors),
+  /** Quit GAIA, asking first when work would be lost. */
+  quit: () => ipcRenderer.invoke("app:quit"),
 });
 
 // ── Browser pane ─────────────────────────────────────────────────────────

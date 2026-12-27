@@ -66,7 +66,7 @@ export async function updateSettings(data: Partial<Settings>): Promise<Settings>
     return apiFetch<Settings>('PUT', '/settings', data);
 }
 
-/** Both agent programs: installed or not, their size, and any running gaiacpp download. */
+/** Native agent installation, size and any running download. */
 export async function getAgentPrograms(): Promise<AgentPrograms> {
     return apiFetch<AgentPrograms>('GET', '/agent-programs');
 }
@@ -273,12 +273,12 @@ export * from './connectorsApi';
 export const SESSION_PAGE_SIZE = 200;
 
 /** Every chat, newest first, fetched page by page so none past the first page go missing. */
-export async function listSessions(): Promise<{ sessions: Session[]; total: number }> {
+export async function listSessions(signal?: AbortSignal): Promise<{ sessions: Session[]; total: number }> {
     const byId = new Map<string, Session>();
     let total = 0;
     for (let offset = 0; ; offset += SESSION_PAGE_SIZE) {
         const page: { sessions: Session[]; total: number } = await apiFetch(
-            'GET', `/sessions?limit=${SESSION_PAGE_SIZE}&offset=${offset}`,
+            'GET', `/sessions?limit=${SESSION_PAGE_SIZE}&offset=${offset}`, undefined, undefined, signal,
         );
         total = page.total;
         // A chat updated between two page reads can shift into both; keep one.
@@ -365,8 +365,8 @@ export async function exportSession(sessionId: string): Promise<{ content: strin
     return apiFetch('GET', `/sessions/${sessionId}/export?format=markdown`);
 }
 
-export async function deleteMessage(sessionId: string, messageId: number): Promise<void> {
-    return apiFetch('DELETE', `/sessions/${sessionId}/messages/${messageId}`);
+export async function deleteMessage(sessionId: string, messageId: number, options?: { keepalive?: boolean }): Promise<void> {
+    return apiFetch('DELETE', `/sessions/${sessionId}/messages/${messageId}`, undefined, undefined, undefined, options?.keepalive);
 }
 
 // -- Chat (Streaming with Agent Events) ----------------------------------------
@@ -1061,8 +1061,10 @@ export async function getTurnDiff(sessionId: string, turnId: string): Promise<{ 
     return apiFetch('GET', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/diff`);
 }
 
-export async function undoTurn(sessionId: string, turnId: string, force = false): Promise<UndoResult> {
-    return apiFetch('POST', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/undo`, { force });
+export async function undoTurn(sessionId: string, turnId: string, force = false, originalPaths: string[] = []): Promise<UndoResult> {
+    return apiFetch('POST', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/undo`, {
+        force, ...(originalPaths.length ? { original_paths: originalPaths } : {}),
+    });
 }
 
 export async function getUndoSettings(): Promise<UndoSettings> {

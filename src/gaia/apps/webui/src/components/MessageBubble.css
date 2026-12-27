@@ -153,11 +153,6 @@
 }
 
 .msg-delete:hover { color: var(--danger); }
-.msg-delete.confirm {
-    color: var(--danger);
-    background: var(--danger-dim);
-    opacity: 1;
-}
 
 /* A sent message opened for editing takes the column's width.
    :has() sits on the bubble itself: on an ancestor it restyles every bubble on each keystroke anywhere. */

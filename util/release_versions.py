@@ -142,6 +142,12 @@ TARGETS: tuple[Target, ...] = (
     ),
     Target(
         "hub/agents/gaia/npm/SKILL.md",
+        "prerequisite core",
+        re.compile(r"(on `PATH` and be \*\*)(\d+\.\d+\.\d+)( or newer\*\*)"),
+        "core-floor",
+    ),
+    Target(
+        "hub/agents/gaia/npm/SKILL.md",
         "minimum core",
         re.compile(r"(must also be \*\*)(\d+\.\d+\.\d+)(\+\*\*)"),
         "core-floor",

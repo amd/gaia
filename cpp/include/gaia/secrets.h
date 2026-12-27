@@ -42,6 +42,9 @@ GAIA_API std::string redactCredentials(const std::string& text);
 /// a placeholder ("?key={api_key}") and a hyphenated name ("sk-learn-...") stay.
 GAIA_API std::string redactFileText(const std::string& text);
 
+/// Settings file text with named secret values hidden before chunking and embedding.
+GAIA_API std::string redactConfigSecrets(const std::string& text);
+
 /// True when redactFileText() would change @p text.
 GAIA_API bool holdsCredentials(const std::string& text);
 

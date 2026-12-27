@@ -25,13 +25,13 @@ func TestFeaturesNoticeListsThePartsThatAreOff(t *testing.T) {
 		{"light", nil, catalog.PythonAgentChoice,
 			"GAIA is running in Light on this PC to save memory: memory, document search, image reading, skills and media creation are off."},
 		{"light", nil, catalog.NativeAgentBinary,
-			"GAIA is running in Light on this PC to save memory: memory, document search, image reading, skills and helper agents are off."},
+			"GAIA is running in Light on this PC to save memory: memory, document search, image reading, skills, media creation and helper agents are off."},
 		{"balanced", nil, catalog.PythonAgentChoice,
 			"GAIA is running in Balanced on this PC to save memory: media creation is off."},
 		{"balanced", nil, catalog.NativeAgentBinary,
-			"GAIA is running in Balanced on this PC to save memory: helper agents are off."},
+			"GAIA is running in Balanced on this PC to save memory: media creation and helper agents are off."},
 		{"balanced", map[string]any{"web": false, "helpers": true}, catalog.NativeAgentBinary,
-			"GAIA is running in Balanced on this PC to save memory: web lookups are off."},
+			"GAIA is running in Balanced on this PC to save memory: web lookups and media creation are off."},
 		{"balanced", map[string]any{"media": true, "helpers": true}, catalog.PythonAgentChoice,
 			"GAIA is running in Balanced on this PC to save memory."},
 	} {
@@ -64,7 +64,7 @@ func TestWithFeaturesNoticeUsesTheSessionsAgent(t *testing.T) {
 		m          ChatModel
 		has, lacks string
 	}{
-		{nativeChat(t), "helper agents", "media creation"},
+		{nativeChat(t), "media creation and helper agents", "model server"},
 		{hostedGaiaModel(t), "media creation", "helper agents"},
 	} {
 		before := len(c.m.messages)

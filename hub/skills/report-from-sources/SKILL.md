@@ -2,7 +2,7 @@
 name: report-from-sources
 description: "Work from a folder of the user's own documents and spreadsheets: find the newest copy of each dataset, pull named time series with cell citations, and check the finished report, deck or workbook against the sources. Use when a deliverable must be built from several source files. Pairs with office-docs and slide-decks, which write the file."
 license: MIT
-version: 1.1.0
+version: 1.1.1
 metadata:
   gaia:
     security_tier: community
@@ -57,6 +57,7 @@ metadata:
           type: object
         atomic: true
       - name: chart_into_workbook
+        requires_confirmation: true
         description: Chart named time series from a source file into an .xlsx as a native Excel chart with a source footnote, verified on reopen.
         parameters:
           output_path:

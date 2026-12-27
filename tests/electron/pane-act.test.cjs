@@ -101,6 +101,18 @@ describe("trusted input", () => {
     await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toBeTruthy();
   });
 
+  test("a pop-up to a refused address leaves a notice without invalidating the click", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    const url = "file:///C:/notes.html";
+    cdp.send.mockImplementation(async (_method, params) => {
+      if (params?.type === "mouseReleased") expect(wc.windowOpenHandler({ url })).toEqual({ action: "deny" });
+      return {};
+    });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toMatchObject({ tabId: tab.state.id });
+    expect(tab.state.notice).toMatchObject({ kind: "blocked", url });
+  });
+
   test("the page is watched for the press before it is sent, and asked after the release", async () => {
     const { host, wc, cdp } = makeHost();
     pageSays(wc, POINT);

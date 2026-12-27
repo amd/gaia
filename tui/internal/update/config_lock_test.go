@@ -49,6 +49,28 @@ func TestConcurrentWritesKeepEveryKey(t *testing.T) {
 	}
 }
 
+func TestLocalConfigQueueHasABoundedWaitAndReleasesOnFailure(t *testing.T) {
+	withHome(t)
+	path, err := ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No settings directory yet, so no cross-process lock to block the
+	// second reader. Only the local queue can keep it out.
+	err = within(t, func() error {
+		return withConfigLock(path, true, func() error {
+			_, err := ReadConfig()
+			return err
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "busy in this app") {
+		t.Fatalf("expected a bounded wait for the local reader, got %v", err)
+	}
+	if err := SetAutoUpdate(true); err != nil {
+		t.Fatalf("failed read left the queue locked: %v", err)
+	}
+}
+
 func TestStaleLockIsTakenOver(t *testing.T) {
 	withHome(t)
 	path, _ := ConfigPath()
@@ -121,7 +143,7 @@ func within(t *testing.T, fn func() error) error {
 	case err := <-done:
 		return err
 	case <-time.After(lockWait + 3*time.Second):
-		t.Fatal("still retrying a stale lock long after the wait ran out")
+		t.Fatal("still waiting for the settings lock long after the wait ran out")
 		return nil
 	}
 }

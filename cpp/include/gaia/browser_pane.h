@@ -181,6 +181,8 @@ private:
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
     };
 
+    json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
+                      int pollIntervalMs, std::string& lastUrl);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
     std::string pageFileAddress(const std::string& path) const;

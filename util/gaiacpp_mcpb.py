@@ -4,9 +4,9 @@
 """Pack a release's gaiacpp binaries as an MCP bundle and write its registry entry.
 
 MCP clients and the official MCP Registry install servers from an ``.mcpb``
-bundle: a zip with a ``manifest.json`` at its root. This packs the three bare
+bundle: a zip with a ``manifest.json`` at its root. This packs the four bare
 binaries ``gaiacpp_release_assets.py`` attached into one bundle that runs
-``gaiacpp --mcp`` on Windows x64, Linux x64 and macOS on Apple Silicon, and
+``gaiacpp --mcp`` on Windows x64, Linux x64 and both Mac architectures, and
 writes the ``server.json`` that ``mcp-publisher publish`` sends to the registry,
 naming the bundle by its release URL and SHA-256.
 
@@ -48,12 +48,22 @@ SERVER_SCHEMA = (
 DESCRIPTION = "GAIA's local tools: files, shell, git, document and code search, keyless web search"
 # Tools only: no helper agents, no image model, GAIA's memory left untouched.
 MCP_ARGS = ["--mcp", "--max-helpers", "0", "--no-vision", "--no-memory"]
-# mcpb platform -> bare binary attached to the release
+# MCPB dispatches by operating system only. A Mac client running under
+# Rosetta gets the Intel executable, just like a native Intel process.
 BINARIES = {
     "win32": "gaiacpp-windows-x64.exe",
     "linux": "gaiacpp-linux-x64",
-    "darwin": "gaiacpp-darwin-arm64",
+    "darwin": "gaiacpp-darwin",
 }
+MAC_BINARIES = {"arm64": "gaiacpp-darwin-arm64", "x86_64": "gaiacpp-darwin-x64"}
+MAC_LAUNCHER = """#!/bin/sh
+set -eu
+case "$(/usr/bin/uname -m)" in
+    arm64) exec "${0%/*}/gaiacpp-darwin-arm64" "$@" ;;
+    x86_64) exec "${0%/*}/gaiacpp-darwin-x64" "$@" ;;
+    *) echo "GAIA requires an Apple Silicon or Intel Mac" >&2; exit 1 ;;
+esac
+"""
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")
 
 
@@ -145,22 +155,32 @@ def _sums(assets: Path) -> dict[str, str]:
     return sums
 
 
+def _executable(bundle: zipfile.ZipFile, name: str, data: bytes) -> None:
+    info = zipfile.ZipInfo(f"server/{name}")
+    info.create_system = 3  # Unix file mode even if a developer builds on Windows
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o100755 << 16
+    bundle.writestr(info, data)
+
+
 def build(assets: Path, tag: str, version: str, out: Path) -> list[str]:
     """Write the bundle and server.json into ``out``; returns their names."""
     if not SEMVER.match(version):
         raise ReleaseAssetError(f"{version!r} is not a semantic version")
     attached = {bare for _, bare in PLATFORMS.values()}
-    if set(BINARIES.values()) != attached:
+    binaries = {BINARIES["linux"], BINARIES["win32"], *MAC_BINARIES.values()}
+    if binaries != attached:
         raise ReleaseAssetError(
             "the bundle's binaries no longer match the release's: "
-            f"{sorted(BINARIES.values())} vs {sorted(attached)}"
+            f"{sorted(binaries)} vs {sorted(attached)}"
         )
     sums = _sums(assets)
     out.mkdir(parents=True, exist_ok=True)
     bundle = out / BUNDLE_NAME
     with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps(manifest(version), indent=2) + "\n")
-        for name in sorted(BINARIES.values()):
+        _executable(z, BINARIES["darwin"], MAC_LAUNCHER.encode("utf-8"))
+        for name in sorted(binaries):
             binary = assets / name
             if not binary.is_file():
                 raise ReleaseAssetError(f"{binary} is missing")
@@ -168,10 +188,7 @@ def build(assets: Path, tag: str, version: str, out: Path) -> list[str]:
                 raise ReleaseAssetError(f"{name} does not match {SUMS_NAME}")
             if not is_stamped(binary, version):
                 raise ReleaseAssetError(f"{name} is not stamped 'gaiacpp {version}'")
-            info = zipfile.ZipInfo(f"server/{name}")
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o100755 << 16  # executable once unpacked
-            z.writestr(info, binary.read_bytes())
+            _executable(z, name, binary.read_bytes())
     entry = server_json(tag, version, sha256_hex(bundle))
     (out / SERVER_JSON).write_text(
         json.dumps(entry, indent=2) + "\n", encoding="utf-8", newline="\n"

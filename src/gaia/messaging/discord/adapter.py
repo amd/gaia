@@ -53,7 +53,7 @@ from gaia.messaging.bridge import (
     PLAN_TOOL,
     AgentChannel,
     Turn,
-    resolve_agent_argv,
+    attachment_path,
     split_reply,
     stage_line,
     written_file_path,
@@ -225,11 +225,6 @@ HELP_TEXT = "\n".join(
 )
 #: A message that is only one of these re-runs the request an expired approval ended.
 RETRY_WORDS = frozenset({"retry", "try again", "run it again", "again"})
-#: Tools whose result names a file made for the user, and the keys naming it.
-PRODUCER_TOOLS = frozenset(
-    {"take_screenshot", "generate_image", "generate_music", "generate_sound_effect"}
-)
-PRODUCED_FILE_KEYS = ("file_path", "image_path", "audio_path")
 #: A reply line asking for a file on this PC to be attached.
 SEND_MARK = re.compile(r"^[ \t]*\[\[send:\s*(.+?)\s*\]\][ \t]*$", re.MULTILINE)
 #: Where the OS keeps app settings and sign-ins, directly under the home folder.
@@ -732,12 +727,11 @@ class DiscordAdapter:
 
     def start_agent(self) -> None:
         """Spawn the agent child. Called before the Gateway connects."""
-        argv = list(self._agent_argv or resolve_agent_argv())
-        if self.config.model:
-            argv += ["--model", self.config.model]
         self._channel = self._channel_factory(
             on_event=self._on_agent_event,
-            argv=argv,
+            argv=self._agent_argv,
+            model=self.config.model or None,
+            inbox=state.inbox_dir(),
             env=agent_env(),
             on_busy=self._on_busy,
             restart_hint=RESTART_HINT,
@@ -1554,7 +1548,6 @@ class DiscordAdapter:
             if tool not in target.tools:
                 target.tools.append(tool)
             target.text = ""
-            target.last_tool = tool
             self._update(target, f"-# {neutralize(tool_words(tool))}…")
             self._remember_written_file(target, tool, event.get("args"))
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
@@ -1674,29 +1667,15 @@ class DiscordAdapter:
         self._agent().cancel()
 
     def _remember_written_file(self, target: ReplyTarget, tool: str, args: Any) -> None:
-        path = written_file_path(tool, args)
-        if path is not None:
-            target.pending_upload = path
+        target.last_tool = tool
+        target.pending_upload = written_file_path(tool, args) or ""
 
     def _maybe_upload(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
-        """Send back the file the preceding tool wrote or made, within limits."""
-        raw = target.pending_upload
-        target.pending_upload = ""
-        tool, target.last_tool = target.last_tool, ""
-        data = event.get("data")
-        if isinstance(data, dict) and (
-            data.get("success") is False or data.get("status") == "error"
-        ):
-            return
-        if not raw and tool in PRODUCER_TOOLS and isinstance(data, dict):
-            raw = next(
-                (
-                    data[key]
-                    for key in PRODUCED_FILE_KEYS
-                    if isinstance(data.get(key), str) and data[key]
-                ),
-                "",
-            )
+        """Send a successful write or approved media output once, within upload limits."""
+        raw = attachment_path(
+            target.last_tool, target.pending_upload, event, legacy_discord=True
+        )
+        target.pending_upload = target.last_tool = ""
         if raw:
             self._upload(target, raw)
 
@@ -1719,7 +1698,7 @@ class DiscordAdapter:
 
         try:
             path = Path(raw).expanduser().resolve()
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RuntimeError) as e:
             return refuse(f"`{neutralize(raw)}` is not a path I can read ({e}).")
         key = str(path)
         if key in target.uploaded:

@@ -9,7 +9,6 @@ import { EnvironmentSection } from '../EnvironmentSection';
 import { formatWindow } from '../../modelMeta';
 import { OfflineNotice } from '../OfflineNotice';
 import { PermissionModeChip } from '../../PermissionModeChip';
-import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { stripIsolates } from '../../../i18n/registry';
 import { announceMobileAccess } from '../../../utils/mobileAccessEvents';
@@ -561,16 +560,37 @@ describe('Permission mode', () => {
         expect(screen.getByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
     });
 
-    it('leaves Workspace out on Fast and light, which would refuse it', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
-        try {
-            render(<EnvironmentSection sessionId={SID} busy={false} />);
-            await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
-            expect(screen.queryByRole('radio', { name: /Workspace/ })).not.toBeInTheDocument();
-            expect(screen.getByRole('radio', { name: /Full access/ })).toBeInTheDocument();
-        } finally {
-            useActiveAgentStore.setState({ current: null });
-        }
+    it.each(['chip', 'panel'])('rechecks both controls after Workspace saves from the %s but the agent cannot be told', async (source) => {
+        render(
+            <>
+                <PermissionModeChip sessionId={SID} />
+                <EnvironmentSection sessionId={SID} busy={false} />
+            </>,
+        );
+        const chip = await screen.findByRole('button', { name: 'Permission mode: ask before acting' });
+        await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
+        mocked.setPermissionMode.mockRejectedValueOnce(new Error('Workspace is saved, but the agent could not be told.'));
+        mocked.getPermissions.mockResolvedValueOnce({
+            session_id: SID, mode: 'workspace', grants: [], workspace_folders: ['/home/me/proj'], commands_ask: 'unsupported_os',
+        });
+        const workspace = screen.getByRole('radio', { name: /Workspace/ });
+        if (source === 'chip') {
+            fireEvent.click(chip);
+            fireEvent.click(await screen.findByRole('button', { name: /Workspace/ }));
+        } else fireEvent.click(workspace);
+
+        expect(await screen.findByText(/Workspace is saved/)).toBeVisible();
+        expect(workspace).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
+        expect(screen.getAllByText(/no sandbox for them on this operating system/)).toHaveLength(source === 'chip' ? 2 : 1);
+    });
+
+    it('offers Workspace on the native agent without changing permissions on open', async () => {
+        render(<EnvironmentSection sessionId={SID} busy={false} />);
+        await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
+        expect(screen.getByRole('radio', { name: /Workspace/ })).toHaveAttribute('aria-checked', 'false');
+        expect(screen.getByRole('radio', { name: /Full access/ })).toHaveAttribute('aria-checked', 'false');
+        expect(mocked.setPermissionMode).not.toHaveBeenCalled();
     });
 
     it('keeps Ask after a double-click on Full access, until "Turn it on"', async () => {
