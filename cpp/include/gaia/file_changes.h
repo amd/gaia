@@ -97,11 +97,13 @@ public:
     /// Virtual so an agent that never records doesn't link the recorder.
     virtual void noteUntracked(const std::string& kind, const std::string& detail);
 
-    /// GAIA's own temporary folder: finish() leaves its files off the record, since nobody else sees them.
+    /// GAIA's own temporary folder. Its files are marked "temporary" by finish() unless the answer names them:
+    /// undo covers them, but the apps don't list or count them.
     void setOwnFolder(const std::string& folder);
 
     /// Save the state the turn left each file in. A turn that changed nothing leaves no record.
-    void finish();
+    /// Without an answer, nothing says which temporary files matter, so none is marked.
+    void finish(const std::string& answer = "");
 
     /// The turn's folder: <root>/<session>/<turn>.
     const std::string& directory() const { return dir_; }
@@ -115,7 +117,7 @@ private:
     void saveNote();
     void saveResult(json& entry, const std::string& name);
     void dropUnchangedWatched();
-    void dropFilesIf(const std::function<bool(const json&)>& unwanted);
+    void markTemporary(const std::string& answer);
     std::string remedy() const;
 
     std::string dir_;

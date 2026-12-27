@@ -2036,7 +2036,7 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
      "- **Review changes** shows what the turn did to each file, as a diff.\n"
-         "- Temporary files GAIA makes for itself while it works aren't counted or listed.\n"
+         "- Temporary files GAIA makes for itself while it works aren't counted or listed, unless its answer names them.\n"
          "- **Undo this turn** asks you to confirm. It restores edited or deleted files\n"
          "  and removes new files, even after you restart GAIA.\n"
          "\n"

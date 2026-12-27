@@ -871,18 +871,40 @@ void TurnRecorder::setOwnFolder(const std::string& folder) {
     ownFolder_ = folder.empty() ? "" : keyOf(realPath(fs::u8path(folder)) / "");
 }
 
-void TurnRecorder::dropUnchangedWatched() {
-    // Compare the states bracketing the command, never a later user edit.
-    dropFilesIf([](const json& entry) {
-        return entry.contains("watched") && !entry.contains("turn_start") && entry["existed"] == true &&
-               entry["after_exists"] == true && entry["before_sha256"] == entry["after_sha256"];
-    });
+void TurnRecorder::markTemporary(const std::string& answer) {
+    if (ownFolder_.empty() || answer.empty()) return;
+    // An answer writes a path with either slash, as a link (%20) or with an escaped underscore.
+    const auto plain = [](std::string text) {
+        const std::pair<const char*, const char*> spellings[] = {{"%20", " "}, {"\\_", "_"}, {"\\", "/"}};
+        for (const auto& [from, to] : spellings)
+            for (std::size_t at = 0; (at = text.find(from, at)) != std::string::npos; ++at)
+                text.replace(at, std::string(from).size(), to);
+        return detail::lowerAscii(text);
+    };
+    const std::string said = plain(answer);
+    std::set<std::string> elsewhere;  // names the person also has in a folder of theirs
+    const auto own = [&](const json& entry) {
+        return keyOf(fs::u8path(entry["path"].get<std::string>())).rfind(ownFolder_, 0) == 0;
+    };
+    const auto nameOf = [&](const json& entry) {
+        return plain(fs::u8path(entry["path"].get<std::string>()).filename().u8string());
+    };
+    for (const auto& entry : manifest_["files"]) if (!own(entry)) elsewhere.insert(nameOf(entry));
+    for (auto& entry : manifest_["files"]) {
+        if (!own(entry)) continue;
+        const bool named = said.find(plain(entry["path"].get<std::string>())) != std::string::npos ||
+                           (!elsewhere.count(nameOf(entry)) && said.find(nameOf(entry)) != std::string::npos);
+        if (!named) entry["temporary"] = true;
+    }
 }
 
-void TurnRecorder::dropFilesIf(const std::function<bool(const json&)>& unwanted) {
+void TurnRecorder::dropUnchangedWatched() {
     json kept = json::array();
     for (auto& entry : manifest_["files"]) {
-        if (unwanted(entry)) {
+        // Compare the states bracketing the command, never a later user edit.
+        if (entry.contains("watched") && !entry.contains("turn_start") && entry["existed"] == true &&
+            entry["after_exists"] == true &&
+            entry["before_sha256"] == entry["after_sha256"]) {
             for (const char* key : {"before_blob", "after_blob"}) {
                 std::error_code ec;
                 if (entry[key].is_string()) fs::remove(fs::u8path(dir_) / "blobs" / entry[key].get<std::string>(), ec);
@@ -894,16 +916,12 @@ void TurnRecorder::dropFilesIf(const std::function<bool(const json&)>& unwanted)
     manifest_["files"] = std::move(kept);
 }
 
-void TurnRecorder::finish() {
+void TurnRecorder::finish(const std::string& answer) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) return;
     closed_ = true;
-    if (!ownFolder_.empty()) {
-        dropFilesIf([this](const json& entry) {
-            return keyOf(fs::u8path(entry["path"].get<std::string>())).rfind(ownFolder_, 0) == 0;
-        });
-    }
     dropUnchangedWatched();
+    markTemporary(answer);
     if (manifest_["files"].empty() && manifest_["untracked"].empty()) {
         std::error_code ec;
         if (started_) fs::remove_all(fs::u8path(dir_), ec);

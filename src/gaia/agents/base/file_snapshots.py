@@ -664,6 +664,11 @@ def link_turn_message(
     return True
 
 
+def _temporary(entry: Dict[str, Any]) -> bool:
+    """A leftover in GAIA's own temporary folder: undone if still there, never listed."""
+    return entry.get("temporary") is True
+
+
 def _change_kind(entry: Dict[str, Any]) -> str:
     after = entry.get("after_exists")
     if after is None:
@@ -706,6 +711,8 @@ def _summary(turn: _Turn) -> Dict[str, Any]:
     m = turn.manifest
     changed = []
     for entry in m["files"]:
+        if _temporary(entry):
+            continue
         change = _change_kind(entry)
         item = {"path": entry["path"], "change": change, "tool": entry.get("tool")}
         original = _original(entry)
@@ -764,7 +771,7 @@ def diff_turn(
     out = []
     for entry in turn.manifest["files"]:
         kind = _change_kind(entry)
-        if kind == "unchanged":
+        if kind == "unchanged" or _temporary(entry):
             continue
         item: Dict[str, Any] = {
             "path": entry["path"],
@@ -1007,6 +1014,10 @@ def _apply(
     return kept_dirs
 
 
+def _folders_made_by(entries: Iterable[Dict[str, Any]]) -> set:
+    return {d for e in entries for d in e.get("created_dirs") or []}
+
+
 def restore_turn(
     session_id: str,
     turn_id: str,
@@ -1038,6 +1049,7 @@ def restore_turn(
 
     requested = set(original_paths)
     entries = []
+    leftovers = []
     others = []
     for entry in m["files"]:
         original = _original(entry)
@@ -1051,7 +1063,10 @@ def restore_turn(
                 )
             requested.remove(entry["path"])
             entry = original
-        if _change_kind(entry) != "unchanged":
+        if _temporary(entry):
+            if _change_kind(entry) != "unchanged" and not _current_matches_after(entry):
+                leftovers.append(entry)
+        elif _change_kind(entry) != "unchanged":
             entries.append(entry)
             others += [
                 (entry["path"], turn.dir / "blobs" / b, entry["before_sha256"])
@@ -1061,7 +1076,7 @@ def restore_turn(
         raise SnapshotError(
             "A selected file is not in this turn. Nothing was restored."
         )
-    steps = [_Step.before(turn, e) for e in entries]
+    steps = [_Step.before(turn, e) for e in entries + leftovers]
     _check_copies(steps)
     if not force:
         _raise_conflicts(
@@ -1078,7 +1093,7 @@ def restore_turn(
         "turn_id": turn_id,
         "restored": [e["path"] for e in entries if e["existed"]],
         "removed": [e["path"] for e in entries if not e["existed"]],
-        "kept_folders": sorted(set(kept_dirs)),
+        "kept_folders": sorted(set(kept_dirs) - _folders_made_by(leftovers)),
         "kept_copies": kept_copies,
         "untracked": _may_have_written(m),
         "incomplete": bool(_may_have_written(m)),
@@ -1119,6 +1134,8 @@ class _Span:
     start: Optional[Dict[str, Any]] = None
     #: Saved versions someone else left along the way.
     reviewed: List[Path] = field(default_factory=list)
+    #: No turn that changed it showed it to the person.
+    temporary: bool = True
 
     @property
     def change(self) -> str:
@@ -1178,10 +1195,12 @@ def _spans(turns: List[_Turn], include_unchanged: bool = False) -> List[_Span]:
                     span.start_turn = before.start_turn or before.first_turn
                     span.start = before.start or before.first
                     span.reviewed = before.reviewed
+                    span.temporary = before.temporary
                 elif original is not None:
                     span.start_turn, span.start = turn, original
             span.reviewed += [turn.dir / "blobs" / b for b in _reviewed_blobs(entry)]
             span.last_turn, span.last = turn, entry
+            span.temporary = span.temporary and _temporary(entry)
             if message_id is not None and message_id not in span.message_ids:
                 span.message_ids.append(message_id)
     if include_unchanged:
@@ -1277,7 +1296,7 @@ def session_changes(session_id: str, root: Optional[Path] = None) -> Dict[str, A
     """
     turns = _live_turns(session_id, root)
     finished = [t for t in turns if t.manifest.get("finished_at")]
-    files = [_span_diff(span) for span in _spans(finished)]
+    files = [_span_diff(span) for span in _spans(finished) if not span.temporary]
     untracked = [u for t in finished for u in _may_have_written(t.manifest)]
     counted = [f for f in files if f["additions"] is not None]
     return {
@@ -1324,17 +1343,24 @@ def restore_session(
             + str(unfinished[0].dir / "blobs")
             + "."
         )
-    spans = _spans(turns)
+    spans = [
+        s
+        for s in _spans(turns)
+        if not s.temporary or not _current_matches_after(s.last)
+    ]
     requested = set(original_paths)
     if requested - {s.first["path"] for s in spans if s.original is not None}:
         raise SnapshotError(
             "No separate original for a selected file. Nothing was restored."
         )
-    targets, steps, others = [], [], []
+    targets, leftovers, steps, others = [], [], [], []
     for span in spans:
         entry, step = span.step(span.first["path"] in requested)
-        targets.append(entry)
         steps.append(step)
+        if span.temporary:
+            leftovers.append(entry)
+            continue
+        targets.append(entry)
         sources = list(span.reviewed)
         if span.original is not None and span.original["before_blob"]:
             sources.append(span.start_turn.dir / "blobs" / span.original["before_blob"])
@@ -1367,7 +1393,7 @@ def restore_session(
         "turn_ids": [t.manifest["turn_id"] for t in turns],
         "restored": [e["path"] for e in targets if e["existed"]],
         "removed": [e["path"] for e in targets if not e["existed"]],
-        "kept_folders": sorted(set(kept_dirs)),
+        "kept_folders": sorted(set(kept_dirs) - _folders_made_by(leftovers)),
         "kept_copies": kept_copies,
         "untracked": untracked,
         "incomplete": bool(untracked),

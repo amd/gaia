@@ -7,6 +7,7 @@ Each artifact appears once with the turn that made it, survives a reload
 Undo restores its turn.
 """
 
+import json
 import os
 
 import pytest
@@ -153,6 +154,28 @@ def test_every_artifact_appears_once_newest_first(client, session_id, tmp_path):
         by["page.html"]["openable"] is False and by["page.html"]["revealable"] is True
     )
     assert first < second
+
+
+def test_a_chart_a_command_made_is_listed_unless_it_was_a_leftover(
+    client, session_id, tmp_path
+):
+    """A chart only in GAIA's own folder has no other way to be opened."""
+    db = client.app.state.db
+    chart, draft = tmp_path / "chart.png", tmp_path / "draft.png"
+    with fs.recording_turn(session_id) as rec:
+        for file in (chart, draft):
+            fs.before_change(file, "bash_execute")
+            file.write_bytes(b"png")
+    manifest = rec.dir / "manifest.json"
+    record = json.loads(manifest.read_text("utf-8"))
+    for entry in record["files"]:
+        if entry["path"].endswith("draft.png"):
+            entry["temporary"] = True
+    manifest.write_text(json.dumps(record), "utf-8")
+    rec.link_message(_answer(db, session_id, _summary()))
+
+    (item,) = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
+    assert (item["name"], item["openable"]) == ("chart.png", True)
 
 
 def test_undone_turn_shows_its_files_as_undone(client, session_id, tmp_path):

@@ -2893,7 +2893,7 @@ private:
             if (changes) {
                 if (s->agent) s->agent->toolRegistry().setChangeRecorder(nullptr);
                 try {
-                    changes->finish();
+                    changes->finish(terminal.value("answer", ""));
                 } catch (const std::exception& e) {
                     // The work is done and answered; only undoing it is lost.
                     std::cerr << "turn " << run->id << ": could not finish undo history: " << e.what() << std::endl;

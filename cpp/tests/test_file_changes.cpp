@@ -171,30 +171,34 @@ TEST_F(FileChangesTest, TheRecordIsTheOnePythonWritesAndReads) {
     }
 }
 
-TEST_F(FileChangesTest, GaiasOwnTemporaryFilesAreNotOnTheRecord) {
+TEST_F(FileChangesTest, OnlyTemporaryFilesTheAnswerDoesNotNameAreMarked) {
     const fs::path own = base_ / "gaia-scratch-1", beside = base_ / "gaia-scratch-10";
-    fs::create_directories(own);
-    fs::create_directories(beside);
-    turn_->setOwnFolder(own.u8string());
-    EXPECT_TRUE(write(own / "charts" / "chart.png", "temporary").value("success", false));
-    EXPECT_TRUE(write(work_ / "report.txt", "kept").value("success", false));
-    EXPECT_TRUE(write(beside / "mine.txt", "kept").value("success", false));
-    const json m = finished();
-    EXPECT_TRUE(entry(m, own / "charts" / "chart.png").is_null()) << m.dump(2);
-    EXPECT_FALSE(entry(m, work_ / "report.txt").is_null()) << m.dump(2);
-    EXPECT_FALSE(entry(m, beside / "mine.txt").is_null()) << m.dump(2);
-    std::size_t blobs = 0;
-    for (const auto& blob : fs::directory_iterator(record() / "blobs")) blobs += blob.is_regular_file();
-    EXPECT_EQ(blobs, 2u) << "the temporary file's copy is gone too";
-}
-
-TEST_F(FileChangesTest, ATurnThatOnlyMadeTemporaryFilesChangedNothing) {
-    const fs::path own = base_ / "gaia-scratch-1";
-    fs::create_directories(own);
-    turn_->setOwnFolder(own.u8string());
-    EXPECT_TRUE(write(own / "chart.png", "temporary").value("success", false));
-    EXPECT_TRUE(finished()["files"].empty());
-    EXPECT_FALSE(fs::exists(record()));
+    const auto marked = [&](const std::string& answer, const std::vector<fs::path>& files) {
+        fs::create_directories(own);
+        TurnRecorder turn("chat", kTurn, (base_ / "marks").u8string());
+        turn.setOwnFolder(own.u8string());
+        for (const auto& file : files) {
+            turn.capture(file.u8string(), "file_write");
+            put(file, answer);
+        }
+        turn.finish(answer);
+        const json m = json::parse(bytesOf(fs::u8path(turn.directory()) / "manifest.json"));
+        EXPECT_EQ(m["files"].size(), files.size()) << "every file stays covered by undo";
+        std::set<std::string> names;
+        for (const auto& e : m["files"])
+            if (e.contains("temporary")) names.insert(fs::u8path(e["path"].get<std::string>()).filename().u8string());
+        std::error_code ec;
+        for (const auto& folder : {base_ / "marks", own, beside}) fs::remove_all(folder, ec);
+        for (const auto& file : files) fs::remove(file, ec);
+        return names;
+    };
+    using Names = std::set<std::string>;
+    EXPECT_EQ(marked("The report is ready.", {own / "chart.png", work_ / "report.txt", beside / "mine.txt"}), Names{"chart.png"});
+    EXPECT_EQ(marked("Here is your chart: `Chart.png`.", {own / "chart.png", own / "make_chart.py"}), Names{"make_chart.py"});
+    EXPECT_EQ(marked("![Rain](C:/x/rain%20per%20day.png)", {own / "rain per day.png"}), Names{});
+    EXPECT_EQ(marked("Saved report.docx in your folder.", {own / "report.docx", work_ / "report.docx"}), Names{"report.docx"});
+    EXPECT_EQ(marked("It is at " + (own / "report.docx").u8string(), {own / "report.docx", work_ / "report.docx"}), Names{});
+    EXPECT_EQ(marked("", {own / "chart.png"}), Names{}) << "a stopped turn hides nothing";
 }
 
 TEST_F(FileChangesTest, AUserEditBeforeTurnEndIsNotPartOfTheRecordedWrite) {
