@@ -418,6 +418,7 @@ def create_app(
         """Manage startup/shutdown lifecycle for background services."""
         # Eval provider opt-in (GAIA_EVAL_AGENT_PROVIDER): validate at startup
         # so a bad value fails in seconds, not minutes into an eval run.
+        from gaia.agents.tools._email import fixture as eval_mailbox_fixture
         from gaia.ui._chat_helpers import _eval_provider_kwargs
         from gaia.ui.dispatch import DispatchQueue
 
@@ -426,6 +427,9 @@ def create_app(
         # A client resetting a queued connection must not close the listener.
         keep_listening_after_client_resets(asyncio.get_running_loop())
         _eval_provider_kwargs()
+        # A crashed eval run can leave the fixture mailbox detached on disk.
+        if eval_mailbox_fixture.fixture_path():
+            eval_mailbox_fixture.reset_attached()
         try:
             harness_router_mod.settle(free_models=False)
         except (GaiaConfigError, ValueError) as e:
