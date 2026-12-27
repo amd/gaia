@@ -96,6 +96,14 @@ app.whenReady().then(async () => {
       `<!doctype html><title>Store</title><p id="cart" style="position:fixed;top:0;right:0">Cart:</p><ul>${rows.join("")}</ul><a href="/help">Help</a>${Array.from({ length: 150 }, (_, i) => ` <a href="/about/${i}">About ${i}</a>`).join("")}`
     );
   });
+  // Headings and buttons side by side, a numbered choice, and a quantity far below more boxes than the list holds.
+  const flatPort = await listen((_req, res) => {
+    const boxes = Array.from({ length: 150 }, (_, i) => `<p><input aria-label="Box ${i}"></p>`).join("");
+    res.setHeader("Content-Type", "text/html").end(
+      `<!doctype html><title>Flat</title><h3>Exercise one</h3><p>Sum</p><button>Solution</button><h3>Exercise two</h3><p>Sort</p><button>Solution</button>
+       <ul><li role="option" value="3">Three</li></ul>${boxes}<input id="qty" aria-label="Quantity" value="0"><button onclick="qty.value++">More</button>`
+    );
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -209,7 +217,14 @@ app.whenReady().then(async () => {
   store.end = (await turn(["browser_scroll", { pages: 7 }], ["browser_scroll", { pages: 7 }])).said.at(-1);
   store.last = (await turn(["browser_click", { ref: add(store.end, 200) }])).said.join();
   store.cart = await pane.getHost().shownTab().view.webContents.executeJavaScript("cart.textContent");
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, store })}`);
+  const flat = { page: (await turn(["browser_open", { url: `http://127.0.0.1:${flatPort}/` }])).said.join() };
+  flat.end = (await turn(["browser_scroll", { pages: 9 }], ["browser_scroll", { pages: 9 }])).said.at(-1);
+  for (let i = 0; i < 4; i++) {
+    const [, more] = /(g\d+e\d+)\W+button\W+More\W/.exec(flat.end) || [];
+    flat.end = (await turn(["browser_click", { ref: more }], ["browser_snapshot", {}])).said.at(-1);
+  }
+  flat.quantity = await pane.getHost().shownTab().view.webContents.executeJavaScript("qty.value");
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, store, flat })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

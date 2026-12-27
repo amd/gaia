@@ -12909,7 +12909,8 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 sameUrlLabelClicks.clear();
             }
             if (action == "click" && !beforeUrl.empty() && lastUrl == beforeUrl) {
-                const std::string slot = stripRefGeneration(actionRef) + "\n" + actionContext;
+                const std::string slot = stripRefGeneration(actionRef) +
+                                         (isDestructiveBrowserLabel(actionLabel) ? "" : "\n" + actionContext);
                 int maxRepeat = 0;
                 if (!actionRef.empty()) {
                     maxRepeat = std::max(maxRepeat, ++sameUrlSlotClicks[slot]);

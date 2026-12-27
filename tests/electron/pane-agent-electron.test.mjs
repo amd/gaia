@@ -109,3 +109,11 @@ test("each of many same-named buttons can be told apart and pressed", async () =
   assert.match(store.page, /more elements omitted; scroll to where they are/);
   assert.equal(store.cart, "Cart: got-6 got-200");
 });
+
+test("a page with no box around each item still names its buttons and reads every kind of control", async () => {
+  const { flat } = await ran();
+  assert.match(flat.page, /Solution\W+in\W+Exercise one Sum/);
+  assert.match(flat.page, /Solution\W+in\W+Exercise two Sort/);
+  assert.match(flat.page, /option\W+Three/);
+  assert.equal(flat.quantity, "4", "a number that changes far down the page is a change");
+});

@@ -3948,6 +3948,20 @@ TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {
     EXPECT_EQ(rig.acts, 2);
 }
 
+TEST(BrowserPaneActOnceTest, AStockCountBesideTheButtonDoesNotAllowAThirdOrder) {
+    RefusalRig rig;
+    rig.button = "Buy now";
+    rig.buttonContext = "Lamp, 9 left";
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    std::string last;
+    for (int i = 1; i <= 3; ++i) {
+        rig.buttonContext = "Lamp, " + std::to_string(9 - i) + " left";
+        last = rig.run("browser_click", {{"ref", "g1e4"}}).value("status", "");
+    }
+    EXPECT_EQ(last, "error");
+    EXPECT_EQ(rig.acts, 2);
+}
+
 TEST(BrowserPaneActOnceTest, AStoppedTurnStillEndsInThePane) {
     httplib::Server bridge;
     std::string op;

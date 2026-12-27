@@ -243,8 +243,8 @@ constexpr const char* kSnapshotJs = R"JS(
   const chosen = new Set([0, 1, 2].flatMap((r) => found.filter((item) => item.rank === r)).slice(0, maxElements));
   if (chosen.size < found.length) truncated = true;
   // What a page is known by must not change with where it is scrolled to.
-  const known = found.slice(0, maxElements).map(({ el, name }) =>
-    name + '\t' + (el.type === 'password' ? '' : clean(el.value)) + (el.checked || el.getAttribute('aria-checked') === 'true' ? 'x' : ''));
+  const known = found.slice(0, 10 * maxElements).map(({ el, name }) =>
+    name + '\t' + (el.type === 'password' ? '' : clean(String(el.value ?? ''))) + (el.checked || el.getAttribute('aria-checked') === 'true' ? 'x' : ''));
   // The words around one of several same-named controls, up to where the next one begins.
   const contextOf = (item) => {
     if (item.same.length < 2) return '';
@@ -254,7 +254,17 @@ constexpr const char* kSnapshotJs = R"JS(
       card = up;
     }
     const around = squash(card.innerText);
-    return around.toLowerCase() === item.name.toLowerCase() ? '' : around.slice(0, maxNameChars);
+    if (around.toLowerCase() !== item.name.toLowerCase()) return around.slice(0, maxNameChars);
+    // Nothing wraps the item, so it is named by what comes before it, back to its heading or the last such control.
+    let before = '';
+    for (let node = card.previousSibling; node; node = node.previousSibling) {
+      if (item.same.some((other) => node.contains(other.el))) break;
+      if (node.nodeType === Node.TEXT_NODE) before = node.data + ' ' + before;
+      if (node.nodeType !== Node.ELEMENT_NODE || !visible(node)) continue;
+      before = node.innerText + ' ' + before;
+      if (/^H[1-6]$/.test(node.tagName)) return squash(before).slice(0, maxNameChars);
+    }
+    return squash(before).slice(-maxNameChars);
   };
   const elements = [];
   for (const item of found) {
@@ -1397,7 +1407,8 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
         }
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         // On a long page another control can take the same place in the list.
-        if (targetMeta) slot += "\n" + targetMeta->context;
+        // What can't be undone is counted by place alone: the words around it may be a stock count.
+        if (targetMeta && !wasDestructive) slot += "\n" + targetMeta->context;
 
         // Strip snapshot generation prefix (e.g. "g53e5" -> "e5") so repeated toggles of the
         // same control across snapshots are caught before burning the turn budget.
