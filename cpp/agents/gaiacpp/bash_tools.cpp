@@ -86,8 +86,7 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "line between them saying how much was left out. A command gets " +
         std::to_string(detail::kShellTimeoutMs / 1000) +
         " seconds unless timeout_ms asks for more, for example for a long build. "
-        "To see what uses disk space or how many files folders hold, call file_search "
-        "with largest: true instead of du or find. "
+        "For folder sizes or file counts use file_search with largest: true, not du or find. "
         "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
