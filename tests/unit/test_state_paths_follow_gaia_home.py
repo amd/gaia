@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from contextlib import closing
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,10 @@ def test_stores_expand_only_a_tilde_in_the_original_path(
     assert not (user / ".gaia").exists()
 
 
+@pytest.mark.skipif(
+    find_spec("gaia_reference") is None,
+    reason="The checkout-only reference agent requires the optional hub package",
+)
 def test_reference_agent_uses_the_selected_store_defaults(tmp_path, monkeypatch):
     from gaia_reference.chat_agent import ChatAgentConfig
 
