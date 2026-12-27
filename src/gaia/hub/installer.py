@@ -985,7 +985,6 @@ def _default_run_pip(args: List[str]) -> None:
     would wait on the same lock.
     """
     from gaia.agents.install_hints import FROZEN_NO_INSTALL
-    from gaia.frozen import is_frozen
 
     if is_frozen():
         raise InstallError(FROZEN_NO_INSTALL)
