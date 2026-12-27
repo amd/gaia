@@ -9314,9 +9314,12 @@ bool runsScriptProgram(const std::string& text) {
     return false;
 }
 
-// Whether a file's write time says it was written at or after `began`.
+// Whether a file's write time says it was written at or after `began`. Pass the moment itself: the
+// ways a file can look older than it is are allowed for here.
 bool writtenSince(fs::file_time_type written, fs::file_time_type began) {
-    if (written >= began) return true;
+    // Windows stamps files from a clock that ticks every 15.6 ms.
+    constexpr std::chrono::milliseconds kFileClockLag{32};
+    if (written + kFileClockLag >= began) return true;
     // A drive can keep write times in steps (two seconds on FAT32), so a new file can look older than it is.
     // Only a time on a whole second can come from such a drive.
     constexpr std::chrono::seconds kCoarsestStep{2};
@@ -11572,9 +11575,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 const bool generated = !ec && std::any_of(calls.begin(), calls.end(), [&](const auto& c) {
                     if (!c.succeeded || c.name != "bash_execute" || !c.args.is_object() ||
                         c.started == fs::file_time_type::min()) return false;
-                    // Linux can timestamp a write on the preceding clock tick.
-                    // Keep that tolerance local to this output check.
-                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(10))) return false;
+                    if (!writtenSince(modified, c.started)) return false;
                     const auto cmd = c.args.value("command", "");
                     return !cmd.empty() && !isReadOnlyShellCommand(cmd);
                 });
