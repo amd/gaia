@@ -16,6 +16,10 @@ from typing import Any, Dict, Optional
 
 log = logging.getLogger(__name__)
 
+#: Added to a resend, as ``lengthened()`` in ``cpp/src/agent.cpp`` does: a graphics
+#: driver can crash the server on a prompt of one exact length.
+_LONGER = "\n\u200b"
+
 #: Engines whose chat templates take ``enable_thinking``, read off the loaded
 #: model, so a model GAIA doesn't know by name (a Loom build) still gets it.
 _THINKING_SWITCH_RECIPES = frozenset({"llamacpp", "loom"})
@@ -62,7 +66,7 @@ def ask_resident_model(
     is *max_tokens* plus its reasoning headroom; a cloud model's is
     *cloud_max_tokens*. *timeout* bounds both the wait for the model slot and
     the request; *priority* is the lease priority. A local request that fails
-    because its engine died and was restarted is sent once more.
+    because its engine died and was restarted is sent once more, slightly longer.
 
     Returns None when local *model_id* isn't loaded. Errors from the client or
     the broker (``LemonadeClientError``, ``BrokerUnavailableError``,
@@ -100,10 +104,10 @@ def ask_resident_model(
             if client.slot_count(model_id) > SIDE_SLOT:
                 kwargs["id_slot"] = SIDE_SLOT
 
-        def send() -> Dict[str, Any]:
+        def send(text: str) -> Dict[str, Any]:
             return client.chat_completions(
                 model_id,
-                [{"role": "user", "content": prompt}],
+                [{"role": "user", "content": text}],
                 max_tokens=budget,
                 temperature=temperature,
                 timeout=timeout,
@@ -112,10 +116,10 @@ def ask_resident_model(
             )
 
         try:
-            return send()
+            return send(prompt)
         except (LemonadeClientError, OSError) as failed:
             # A reload can outlast *timeout*; Lemonade holds this one until it ends.
             if not local or not _server_restarted(client, model_id, entry):
                 raise
             log.warning("The model server restarted under a side request: %s", failed)
-            return send()
+            return send(prompt + _LONGER)

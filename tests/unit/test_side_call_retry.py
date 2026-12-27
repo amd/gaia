@@ -3,6 +3,8 @@
 
 """A side question whose model server died is asked once more, and only then."""
 
+import json
+
 import pytest
 import requests
 import responses
@@ -66,7 +68,11 @@ def test_a_question_lost_to_a_server_restart_is_asked_once_more():
     responses.post(f"{BASE}/chat/completions", json=ANSWER)
     assert _ask() == ANSWER
     first, second = _chats()
-    assert first.request.body == second.request.body
+    # The length that crashed the server would crash it again.
+    said = [
+        json.loads(c.request.body)["messages"][0]["content"] for c in (first, second)
+    ]
+    assert said == ["May it run?", "May it run?\n\u200b"]
 
 
 @responses.activate
