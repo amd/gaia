@@ -661,6 +661,31 @@ protected:
     std::string getSystemPrompt() const override { return "test"; }
 };
 
+// An agent with one CONFIRM connector (MCP) tool that counts its runs.
+class McpGatedAgent : public Agent {
+public:
+    using Agent::Agent;
+    std::atomic<int> ran{0};
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {
+        ToolInfo info;
+        info.name = "mcp_tide_tide_height";
+        info.description = "Connector tool";
+        info.policy = ToolPolicy::CONFIRM;
+        info.allowAlways = true;
+        info.mcpServer = "tide";
+        info.mcpToolName = "tide_height";
+        info.callback = [this](const json&) -> json {
+            ++ran;
+            return json{{"status", "success"}, {"message", "tide read"}};
+        };
+        toolRegistry().registerTool(std::move(info));
+    }
+    std::string getSystemPrompt() const override { return "test"; }
+};
+
 AgentConfig mockConfig(const bench::MockLlmServer& mock) {
     AgentConfig cfg;
     cfg.baseUrl = mock.baseUrl();
@@ -703,6 +728,42 @@ struct GatedRun {
     }
     ~GatedRun() {
         handler->cancelConfirmations();  // a failed assertion must not leave the turn waiting
+        join();
+    }
+};
+
+// GatedRun with the connector agent: same loop, a tool carrying MCP metadata.
+struct McpGatedRun {
+    bench::MockLlmServer mock;
+    LineSink sink;
+    std::ostream out{&sink};
+    McpGatedAgent agent{mockConfig(mock)};
+    JsonEventOutputHandler* handler = nullptr;
+    std::thread turn;
+    json result;
+
+    McpGatedRun() {
+        agent.initForTest();
+        agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+        JsonEventOptions options;
+        options.schema = JsonEventSchema::Stdio;
+        options.out = &out;
+        auto h = std::make_unique<JsonEventOutputHandler>(options);
+        handler = h.get();
+        handler->attach(agent);
+        agent.setOutputHandler(std::move(h));
+    }
+    void start(const std::string& query = "read the tide") {
+        turn = std::thread([this, query] {
+            result = agent.processQuery(query);
+            handler->emitRunResult(result);
+        });
+    }
+    void join() {
+        if (turn.joinable()) turn.join();
+    }
+    ~McpGatedRun() {
+        handler->cancelConfirmations();
         join();
     }
 };
@@ -903,6 +964,24 @@ TEST(JsonEventStdio, StepListCallsAreNotCountedAsToolsUsed) {
     EXPECT_FALSE(ev[1].contains("usage") && ev[1]["usage"].contains("tools_used")) << ev[1].dump();
 }
 
+TEST(JsonEventStdio, ProviderErrorAccompaniesTheReadableAnswerOnlyOnFailure) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json refusal = {{"status_code", 404}, {"model", "fireworks.gpt-oss-120b"}};
+    const std::string answer = "Fireworks AI doesn't offer gpt-oss-120b any more.";
+    h.emitRunResult({{"status", "error"}, {"result", answer}, {"provider_error", refusal}});
+    const std::string accountError = "Fireworks AI rejected the API key.";
+    h.emitRunResult({{"status", "error"}, {"result", accountError}, {"error_kind", "auth"}});
+    h.emitRunResult({{"status", "cancelled"}, {"provider_error", refusal}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 3u);
+    EXPECT_EQ(ev[0], json({{"type", "final"}, {"answer", answer}, {"failed", true}, {"provider_error", refusal}}));
+    EXPECT_EQ(ev[1], json({{"type", "final"}, {"answer", accountError}, {"failed", true}}));
+    EXPECT_EQ(ev[2], json({{"type", "final"}, {"answer", ""}}));
+}
+
 TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     LineSink sink;
     std::ostream out(&sink);
@@ -1043,6 +1122,53 @@ TEST(JsonEventConfirm, AllowRunsTheToolAndForgedLateOrRepeatedAnswersChangeNothi
     EXPECT_EQ(run.sink.waitFor("final")["answer"], "Saved.");
     EXPECT_EQ(run.sink.count("final") + run.sink.count("error"), 1u);
     expectStdioContract(run.sink.lines());
+}
+
+TEST(JsonEventConfirm, McpToolCardCarriesServerAndTool) {
+    McpGatedRun run;
+    run.mock.pushResponse(toolCall("mcp_tide_tide_height", {{"harbour", "Whitby"}}));
+    run.mock.pushResponse(answerReply("Read."));
+    run.start();
+    const json card = run.sink.waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.value("mcp_server", ""), "tide");
+    EXPECT_EQ(card.value("mcp_tool", ""), "tide_height");
+    std::string why;
+    EXPECT_TRUE(run.handler->answerConfirmation(card["confirm_id"].get<std::string>(), "allow", &why)) << why;
+    run.join();
+    EXPECT_EQ(run.agent.ran.load(), 1);
+}
+
+TEST(JsonEventConfirm, PlainToolCardOmitsMcpFields) {
+    GatedRun run;
+    run.mock.pushResponse(toolCall("write", {{"path", "notes.txt"}}));
+    run.mock.pushResponse(answerReply("Saved."));
+    run.start();
+    const json card = run.sink.waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_FALSE(card.contains("mcp_server")) << "a tool with no connector metadata names no server";
+    EXPECT_FALSE(card.contains("mcp_tool")) << "a tool with no connector metadata names no tool";
+    std::string why;
+    EXPECT_TRUE(run.handler->answerConfirmation(card["confirm_id"].get<std::string>(), "deny", &why)) << why;
+    run.join();
+    EXPECT_EQ(run.agent.ran.load(), 0);
+}
+
+TEST(JsonEventConfirm, UnknownToolCardOmitsMcpFieldsAndStillAnswers) {
+    bench::MockLlmServer mock;
+    LineSink sink;
+    std::ostream out{&sink};
+    JsonEventOutputHandler h(stdioOptions(out));
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    h.attach(agent);
+    std::thread asker([&] { EXPECT_EQ(h.requestConfirmation("ghost_tool", json{{"x", "y"}}), ToolConfirmResult::DENY); });
+    const json card = sink.waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_FALSE(card.contains("mcp_server")) << "missing tool metadata names no server";
+    EXPECT_FALSE(card.contains("mcp_tool")) << "missing tool metadata names no tool";
+    EXPECT_TRUE(h.answerConfirmation(card["confirm_id"].get<std::string>(), "deny"));
+    asker.join();
 }
 
 TEST(JsonEventConfirm, EachAnswerMapsToTheResultTheStdioServerGives) {
@@ -1348,7 +1474,13 @@ TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
     EXPECT_EQ(toolRisk("take_screenshot"), "read");
     EXPECT_EQ(grantLabel("bash_execute:cmd:git status"), "Run git status commands");
     EXPECT_EQ(grantLabel("bash_execute:exact:make all"), "Run `make all`");
+    EXPECT_EQ(grantLabel("bash_execute:chat:python"), "Run Python code, which can read and change any file you can, start other programs and use the internet");
+    EXPECT_EQ(grantLabel("bash_execute:chat:mkdir, python"),
+              "Run mkdir, python commands, which can read and change any file you can, start other programs and use the internet");
     EXPECT_EQ(grantLabel("mcp_tool:x"), "Use mcp_tool");
+    // A connector tool's chat-only grant names the tool and the server it came from.
+    EXPECT_EQ(grantLabel("mcp:tide:tide_height"), "tide_height (tide)");
+    EXPECT_EQ(grantLabel("mcp:tide"), "tide");
 }
 
 // ---- lifetimes: the handler keeps no pointer to the agent ----
@@ -2001,7 +2133,9 @@ TEST(JsonEventParity, TheLibraryEmitsWhatGaiacppStdioEmitsForTheSameTurn) {
         agent->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
         LineSink sink;
         std::ostream out(&sink);
-        auto events = std::make_unique<JsonEventOutputHandler>(stdioOptions(out));
+        auto wire = stdioOptions(out);
+        wire.includeRunStatus = true;  // Match the server's terminal status contract.
+        auto events = std::make_unique<JsonEventOutputHandler>(wire);
         JsonEventOutputHandler* h = events.get();
         h->attach(*agent);
         agent->setOutputHandler(std::move(events));

@@ -383,6 +383,29 @@ def test_a_fatal_across_many_nodes_outranks_a_bigger_flood_of_noise(tmp_path):
     assert ", worst FATAL 2025-03-04 04:00:00" in res.compact()["headline"]
 
 
+def test_burst_templates_favor_simultaneous_failures_in_that_window(tmp_path):
+    lines = [_bgl(T0, "R00", "KERNEL", "INFO", "boot")]
+    diagnostics = ("address", "register", "offset", "threshold", "status")
+    for hour, failures in [(1, 8), (2, 8), (3, 16)]:
+        ts = T0 + hour * 3600
+        for i in range(12):
+            node = "R00" if hour == 1 else f"R{i:02}"
+            for name in diagnostics:
+                lines.append(_bgl(ts, node, "KERNEL", "FATAL", f"dump {name}"))
+            lines.append(_bgl(ts, f"R{i:02}", "MMCS", "ERROR", "packet timeout"))
+        for i in range(failures):
+            node = f"R{i:02}" if hour == 1 else "R00"
+            lines.append(_bgl(ts, node, "KERNEL", "FATAL", "rts: kernel terminated"))
+
+    result, _ = _formats(tmp_path, "bgl.log", lines)
+    first, second, third = sorted(result.compact()["bursts"], key=lambda b: b["start"])
+    # Five louder diagnostics on one node would crowd out the failure.
+    assert first["templates"][0]["template"] == "KERNEL: rts: kernel terminated"
+    assert all("dump" in row["template"] for row in second["templates"])
+    # Half the terminations are in this window, so they still lead here.
+    assert third["templates"][0]["template"] == "KERNEL: rts: kernel terminated"
+
+
 def test_syslog_rfc5424_and_rfc3164(tmp_path):
     lines = [
         f"<{8 * 1 + 3}>1 2025-03-04T10:00:0{i}.000Z host-{i} sshd 123 - - Failed password for root"

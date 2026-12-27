@@ -169,16 +169,13 @@ export function FeatureSettings() {
     // What Automatic resolves to before the server says: the mode it would pick.
     const shownMode = pendingMode && pendingMode !== 'auto' ? pendingMode : pendingMode === 'auto' && !view.auto ? view.recommended : view.mode;
     const spinner = <Loader2 size={13} className="spin" aria-hidden="true" />;
-    // On Full-featured, Memory keeps the search model loaded while it is on;
-    // Fast and light searches documents by words and needs no search model.
-    const docsOffFrees = view.harness !== 'gaiacpp' && !view.parts.memory;
-    // Parts the chat model never gets, whatever the mode: said, not left looking on.
+    // Native memory uses no embedder. Document search can release it independently.
+    const docsOffFrees = view.harness === 'gaiacpp' || !view.parts.memory;
     const notOffered = view.not_offered ?? {};
     const limitedModel = view.chat_model ?? ref('features.notOffered.thisModel');
 
     const partWhat = (part: HarnessPartId): string => {
         if (part === 'image_reading' && noTextBuild) return t('features.part.image_reading.whatNoTextBuild');
-        if (part === 'document_search' && view.harness === 'gaiacpp') return t('features.part.document_search.whatWords');
         return t(`features.part.${part}.what`);
     };
 

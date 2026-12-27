@@ -45,7 +45,7 @@ def meter(monkeypatch):
     calls = []
     answers = []
 
-    def get(url, headers=None, params=None, timeout=None):
+    def get(url, headers=None, params=None, timeout=None, proxies=None):
         calls.append({"url": url, "headers": headers, "params": params})
         return answers.pop(0)
 

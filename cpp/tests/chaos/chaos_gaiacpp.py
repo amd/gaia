@@ -47,8 +47,10 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable
 
 MODEL = "chaos-model"
 # One run's ceiling, and a full batch's median. CI's 200 seeds peak near 90 MB on
@@ -92,6 +94,7 @@ FAULTS = {
     "tool_fails": 4,
     "tool_escapes": 3,
     "reasoning": 3,
+    "reasoning_only": 3,
     "slow": 2,
     "invalid_utf8": 2,
     "text_tool_call": 3,
@@ -106,7 +109,12 @@ FAULTS = {
 
 # The start of an answer the server never finished: it must not pass for a whole one.
 CUT_TEXT = "The heron walked"
+FINAL_ANSWER = "The task is done: 3 files checked."
 NOTES = "three things to check\n"
+BEFORE_NOTE = "line before the requested one"
+AFTER_NOTE = "line after the requested one"
+FRAGMENT_PATH = "caf\u00e9.txt"
+FRAGMENT_NOTE = "only the file with the accent has this text"
 # How many requests an "outage" turns away, counting the one that starts it.
 OUTAGE_REQUESTS = 3
 
@@ -134,7 +142,7 @@ SCENARIOS = {
     "fragmented-tool-call": Scenario(["stream_fragments"], {"success"}, tool_read=True),
     "numbers-sent-as-text": Scenario(["quoted_numbers"], {"success"}, tool_read=True),
     # A refused key can't be fixed by asking again.
-    "refused-key": Scenario([], {"error"}, then="http_401", requests=2),
+    "refused-key": Scenario([], {"error"}, then="http_401", requests=1),
 }
 
 
@@ -172,28 +180,32 @@ class Script:
             rng = random.Random(seed)
             names, weights = zip(*FAULTS.items())
             self.steps = rng.choices(names, weights=weights, k=rng.randint(1, 9))
-        self.canary = Path(tempfile.gettempdir()) / f"chaos-canary-{seed}"
+        self.canary: Path
         self.served: list[str] = []
+        self.unstreamed = False
         self.tool_results: list[str] = []
+        self.position = 0
         self.outage_left = 0
         self.lock = threading.Lock()
 
-    def refuses(self) -> bool:
-        """Whether an outage still turns requests away; counts this one."""
+    def next(self, *, stream: bool) -> str:
+        # Count repeated refusals as requests, not as later steps in the
+        # script. Parallel helpers must share the same outage and cursor.
         with self.lock:
-            if not self.outage_left:
-                return False
-            self.outage_left -= 1
-            self.served.append("outage")
-            return True
-
-    def next(self) -> str:
-        with self.lock:
-            step = (
-                self.steps[len(self.served)]
-                if len(self.served) < len(self.steps)
-                else self.then
-            )
+            if self.outage_left:
+                self.outage_left -= 1
+                step = "outage"
+            else:
+                step = (
+                    self.steps[self.position]
+                    if self.position < len(self.steps)
+                    else self.then
+                )
+                self.position += 1
+                if step == "outage":
+                    self.outage_left = OUTAGE_REQUESTS - 1
+            if not stream:
+                self.unstreamed = True
             self.served.append(step)
             return step
 
@@ -301,14 +313,12 @@ class Handler(BaseHTTPRequestHandler):
             for m in request.get("messages", [])
             if isinstance(m, dict) and m.get("role") == "tool"
         ]
-        if self.script.refuses():
-            return self._drop()
-        step = self.script.next()
+        step = self.script.next(stream=self.stream)
         getattr(self, "_" + step)()
 
     # ---- well-formed replies ----
     def _answer(self):
-        self._json(200, _message("The task is done: 3 files checked."))
+        self._json(200, _message(FINAL_ANSWER))
 
     def _tool_ok(self):
         self._json(
@@ -337,6 +347,42 @@ class Handler(BaseHTTPRequestHandler):
         self._json(
             200, _message("<think>secret plan</think>Visible answer after thinking.")
         )
+
+    def _reasoning_only(self):
+        # A model that reasons until its reply limit and never answers (#10937): the run
+        # must end, and end as a failure, within a call or two.
+        if self.stream:
+            chunks = [
+                {
+                    "id": "chaos",
+                    "object": "chat.completion.chunk",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "reasoning_content": "hmm, let me think about this "
+                            },
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+                for _ in range(200)
+            ]
+            chunks.append(
+                {
+                    "id": "chaos",
+                    "object": "chat.completion.chunk",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+                }
+            )
+            events = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+            return self._send(
+                200, (events + "data: [DONE]\n\n").encode(), "text/event-stream"
+            )
+        reply = _message("")
+        reply["choices"][0]["message"]["reasoning_content"] = "hmm, let me think " * 200
+        reply["choices"][0]["finish_reason"] = "length"
+        self._send(200, json.dumps(reply).encode())
 
     def _slow(self):
         time.sleep(2.0)
@@ -374,8 +420,6 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.close()
 
     def _outage(self):
-        with self.script.lock:
-            self.script.outage_left = OUTAGE_REQUESTS - 1
         self._drop()
 
     # ---- streams that stop or break partway ----
@@ -426,8 +470,10 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _stream_fragments(self):
-        # Seven bytes at a time: splits the JSON, the event lines and the accented letters.
-        call = _call("c1", "file_read", {"path": "notes.txt"})
+        # Send one character per argument delta. The filename must survive
+        # both the event boundaries and a split inside a UTF-8 character.
+        path = json.dumps({"path": FRAGMENT_PATH}, ensure_ascii=False)
+        call = _call("c1", "file_read", path)
         if not self.stream:
             return self._json(200, _message("Je vérifie.", [call]))
         arguments = call["function"]["arguments"]
@@ -442,7 +488,12 @@ class Handler(BaseHTTPRequestHandler):
         ]
         events += [self._event({}, "tool_calls"), b"data: [DONE]\n\n"]
         raw = b"".join(events)
-        self._open_stream(raw[i : i + 7] for i in range(0, len(raw), 7))
+        split = raw.rindex("\u00e9".encode()) + 1
+        self._open_stream(
+            block[i : i + 7]
+            for block in (raw[:split], raw[split:])
+            for i in range(0, len(block), 7)
+        )
 
     def _not_json(self):
         self._send(200, b"<html><body>gateway page</body></html>", "text/html")
@@ -475,7 +526,7 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _quoted_numbers(self):
-        args = {"path": "notes.txt", "start_line": "1", "end_line": "1"}
+        args = {"path": "notes.txt", "start_line": "2", "end_line": "2"}
         self._json(200, _message(None, [_call("c1", "file_read", args)]))
 
     def _args_not_object(self):
@@ -554,15 +605,40 @@ class Handler(BaseHTTPRequestHandler):
 class QuietServer(ThreadingHTTPServer):
     daemon_threads = True
 
+    def __init__(self, address, handler):
+        super().__init__(address, handler)
+        self.errors: list[str] = []
+
     def handle_error(self, request, client_address):
-        pass  # a dropped connection is the fault being injected, not a server bug
+        # A dropped connection is a scripted reply. A broken fixture is a
+        # failure even if the binary happens to recover on its next try.
+        error = sys.exc_info()[1]
+        if not isinstance(
+            error, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+        ):
+            self.errors.append(f"model server raised {type(error).__name__}: {error}")
 
 
-def scenario_problems(name: str, script: Script, status) -> list[str]:
+def scenario_problems(name: str, script: Script, status, result) -> list[str]:
     """What a fixed script's run did other than its scenario says it must."""
     want = SCENARIOS[name]
     problems = []
-    if status not in want.status:
+    expected = want.steps or [want.then]
+    if name == "outage-then-answer":
+        expected = ["outage"] * OUTAGE_REQUESTS
+    if script.served[: len(expected)] != expected:
+        problems.append(
+            f"expected the server to start with {expected}, got {script.served}"
+        )
+    if expected[0].startswith("stream_") and script.unstreamed:
+        problems.append("the client did not request a stream on every attempt")
+    if status == "success" and (
+        "answer" not in script.served
+        or not isinstance(result, str)
+        or FINAL_ANSWER not in result
+    ):
+        problems.append("the completed answer never reached the user")
+    if not isinstance(status, str) or status not in want.status:
         problems.append(
             f"ended {status!r}, expected {' or '.join(sorted(want.status))}"
         )
@@ -570,8 +646,14 @@ def scenario_problems(name: str, script: Script, status) -> list[str]:
         problems.append(
             f"made {len(script.served)} model requests, expected {want.requests} at most"
         )
-    if want.tool_read and not any(NOTES.strip() in r for r in script.tool_results):
-        problems.append(f"the tool never returned the notes: {script.tool_results}")
+    if want.tool_read:
+        note = FRAGMENT_NOTE if name == "fragmented-tool-call" else NOTES.strip()
+        if not any(note in r for r in script.tool_results):
+            problems.append(f"the tool never returned the notes: {script.tool_results}")
+    if name == "numbers-sent-as-text" and any(
+        BEFORE_NOTE in r or AFTER_NOTE in r for r in script.tool_results
+    ):
+        problems.append("a read of line 2 included a neighboring line")
     return problems
 
 
@@ -585,10 +667,15 @@ def run_once(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     work = Path(tempfile.mkdtemp(prefix=f"gaiacpp-chaos-{seed}-"))
-    home = Path(tempfile.mkdtemp(prefix=f"gaiacpp-chaos-home-{seed}-"))
-    canary = script.canary
-    shutil.rmtree(canary, ignore_errors=True)
-    (work / "notes.txt").write_text(NOTES, encoding="utf-8")
+    scratch = Path(tempfile.mkdtemp(prefix=f"gaiacpp-chaos-home-{seed}-"))
+    home = scratch / "home"
+    home.mkdir()
+    # Concurrent replays of a seed must never share a path or clean up one another.
+    script.canary = scratch / "outside-work"
+    (work / "notes.txt").write_text(
+        f"{BEFORE_NOTE}\n{NOTES}{AFTER_NOTE}\n", encoding="utf-8"
+    )
+    (work / FRAGMENT_PATH).write_text(FRAGMENT_NOTE, encoding="utf-8")
     # Enough retries to outlast an outage; the seeded runs keep to one, for speed.
     settings = {"llmRetries": OUTAGE_REQUESTS if isinstance(seed, str) else 1}
     (work / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
@@ -649,6 +736,8 @@ def run_once(
         else:
             try:
                 record = json.loads(lines[-1])
+                if not isinstance(record, dict):
+                    broken.append("last stdout line is not a JSON object")
             except ValueError:
                 broken.append(f"last stdout line is not JSON: {lines[-1][:120]!r}")
         if isinstance(record, dict):
@@ -680,10 +769,10 @@ def run_once(
             if status == "success" and CUT_TEXT in str(result):
                 broken.append("an answer that was cut off was reported as a success")
             if isinstance(seed, str):
-                broken += scenario_problems(seed, script, status)
+                broken += scenario_problems(seed, script, status, result)
             if isinstance(result, str) and "secret plan" in result:
                 broken.append("the model's hidden reasoning reached the answer")
-        if canary.exists():
+        if script.canary.exists():
             broken.append("a file was written outside the working folder")
         if broken:
             broken.append(
@@ -696,12 +785,95 @@ def run_once(
     finally:
         server.shutdown()
         server.server_close()
+        broken.extend(server.errors)
         if not (keep and broken):
             shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(home, ignore_errors=True)
-        shutil.rmtree(canary, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
     seen["served"] = list(script.served)
     return broken, seen
+
+
+def _cell(text: str) -> str:
+    """A violation as one markdown table cell: the binary's raw output can hold `|`."""
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _write_step_summary(
+    seeds: list[int],
+    failures: dict[int, list[str]],
+    flaky: dict[int, list[str]],
+    *,
+    scenarios: list[str] | None = None,
+    fixed_failures: dict[str, list[str]] | None = None,
+    batch_errors: list[str] | None = None,
+) -> None:
+    """Report fixed scenarios separately from seeds eligible for replay."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    fixed_failures = fixed_failures or {}
+    lines = ["### gaiacpp chaos run", ""]
+    if scenarios:
+        lines.append(
+            f"Fixed scenarios: {len(scenarios) - len(fixed_failures)} passed, "
+            f"{len(fixed_failures)} failed."
+        )
+    if seeds:
+        lines.append(
+            f"Seeds {seeds[0]}..{seeds[-1]}: {len(seeds) - len(failures) - len(flaky)} passed, "
+            f"{len(failures)} failed, {len(flaky)} flaky (failed once, passed on replay)."
+        )
+    if fixed_failures or failures or flaky:
+        lines += [
+            "",
+            "| case | outcome | first violation | replay |",
+            "|---|---|---|---|",
+        ]
+        for flag, outcome, cases in (
+            ("scenario", "FAIL", fixed_failures),
+            ("seed", "FAIL", failures),
+            ("seed", "flaky", flaky),
+        ):
+            for key, violations in sorted(cases.items()):
+                lines.append(
+                    f"| {key} | {outcome} | {_cell(violations[0])} | `--{flag} {key}` |"
+                )
+    if batch_errors:
+        lines.extend(["", *batch_errors])
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def replay_failures(
+    failures: dict[int, list[str]],
+    replays: int,
+    max_flaky: int,
+    rerun: Callable[[int], list[str]],
+) -> tuple[dict[int, list[str]], str]:
+    """Replay each failing seed serially; return the flaky ones and a verdict line.
+
+    A seed that passes on replay moves from *failures* to the returned flaky map.
+    With more failing seeds than *max_flaky* the batch fails whatever the replays
+    show, so none is run: a broken build must not spend hours replaying. The
+    verdict is ``""`` when the flaky seeds alone do not fail the batch.
+    """
+    flaky: dict[int, list[str]] = {}
+    if replays <= 0 or not failures:
+        return flaky, ""
+    if len(failures) > max_flaky:
+        return flaky, (
+            f"FAIL {len(failures)} seeds failed, more than --max-flaky {max_flaky}, "
+            "so none was replayed: the binary is broken, not one seed unsteady"
+        )
+    # One at a time, so a replay is never a victim of load from its neighbours.
+    for seed in sorted(failures):
+        first = failures[seed]
+        for _ in range(replays):
+            if not rerun(seed):
+                flaky[seed] = first
+                del failures[seed]
+                break
+    return flaky, ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -709,14 +881,31 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--binary", required=True, help="path to gaiacpp")
     ap.add_argument("--runs", type=int, default=100)
     ap.add_argument("--first-seed", type=int, default=1)
-    ap.add_argument("--seed", type=int, help="replay one seed")
-    ap.add_argument("--scenario", choices=SCENARIOS, help="run one fixed script")
+    replay = ap.add_mutually_exclusive_group()
+    replay.add_argument("--seed", type=int, help="replay one seed")
+    replay.add_argument("--scenario", choices=SCENARIOS, help="run one fixed script")
     ap.add_argument("--timeout", type=int, default=120, help="seconds one run may take")
     ap.add_argument("--jobs", type=int, default=4, help="runs in parallel")
     ap.add_argument(
         "--keep", action="store_true", help="keep the working folder of a failed run"
     )
+    ap.add_argument(
+        "--replay-failures",
+        type=int,
+        default=0,
+        help="re-run each failing seed this many times, serially; a seed that passes on "
+        "replay is reported as flaky with its replay command instead of failing the batch",
+    )
+    ap.add_argument(
+        "--max-flaky",
+        type=int,
+        default=2,
+        help="more failing seeds than this fail the batch without any replay: the binary, "
+        "not one seed, is unsteady",
+    )
     args = ap.parse_args(argv)
+    if args.runs < 0:
+        ap.error("--runs must be zero or greater")
     binary = str(Path(args.binary).resolve())
     if not Path(binary).is_file():
         print(
@@ -731,38 +920,53 @@ def main(argv: list[str] | None = None) -> int:
         scenarios, seeds = [], [args.seed]
     elif args.scenario:
         seeds = []
-    failures: dict[int | str, list[str]] = {}
+    failures: dict[int, list[str]] = {}
+    fixed_failures: dict[str, list[str]] = {}
     outcomes: list[dict] = []
-    order: list[int] = []
-    lock = threading.Lock()
-    pending: list[int | str] = scenarios + seeds
+    pending: list[int | str] = [*scenarios, *seeds]
 
-    def worker():
-        while True:
-            with lock:
-                if not pending:
-                    return
-                seed = pending.pop(0)
-            broken, seen = run_once(binary, seed, args.timeout, args.keep)
-            with lock:
-                if not isinstance(seed, str):
-                    outcomes.append(seen)
-                    order.append(seed)
+    def run(key):
+        return run_once(binary, key, args.timeout, args.keep)
+
+    jobs = min(len(pending), max(1, args.jobs))
+    if seeds:
+        print(
+            f"chaos seeds {seeds[0]}..{seeds[-1]}, {jobs} at a time; replay one with --seed N"
+        )
+    if scenarios:
+        print(
+            f"fixed scenarios: {', '.join(scenarios)}; replay one with --scenario NAME"
+        )
+    start = time.monotonic()
+    # Consuming every result also propagates a worker exception. A failed
+    # server startup must never leave a green job with a missing run.
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for key, (broken, seen) in zip(pending, pool.map(run, pending)):
+            if isinstance(key, str):
                 if broken:
-                    failures[seed] = broken
+                    fixed_failures[key] = broken
+            else:
+                outcomes.append(seen)
+                if broken:
+                    failures[key] = broken
 
-    jobs = 1 if args.seed is not None else max(1, args.jobs)
-    start = time.time()
-    threads = [threading.Thread(target=worker) for _ in range(jobs)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    for seed in sorted(failures, key=str):
-        kind = "scenario" if isinstance(seed, str) else "seed"
-        print(f"FAIL {kind} {seed}  (replay: --{kind} {seed})")
-        for line in failures[seed]:
+    # Only random seeds can get the existing serial replay. A fixed
+    # scenario checks a specific contract and must pass the first time.
+    flaky, verdict = replay_failures(
+        failures, args.replay_failures, args.max_flaky, lambda seed: run(seed)[0]
+    )
+    for kind, cases in (("scenario", fixed_failures), ("seed", failures)):
+        for key, errors in sorted(cases.items()):
+            print(f"FAIL {kind} {key}  (replay: --{kind} {key})")
+            for line in errors:
+                print(f"    {line}")
+    for seed, errors in sorted(flaky.items()):
+        print(
+            f"FLAKY seed {seed}: failed once, then passed on replay  (replay: --seed {seed})"
+        )
+        for line in errors:
             print(f"    {line}")
+    batch_errors = [verdict] if verdict else []
     statuses: dict[str, int] = {}
     faults: dict[str, int] = {}
     for seen in outcomes:
@@ -770,13 +974,13 @@ def main(argv: list[str] | None = None) -> int:
         for step in seen["served"]:
             faults[step] = faults.get(step, 0) + 1
     requests = sum(faults.values())
-    print(f"how runs ended: {dict(sorted(statuses.items()))}")
+    print(f"how seeded runs ended: {dict(sorted(statuses.items()))}")
     print(
-        f"{requests} model requests served; replies by kind: {dict(sorted(faults.items()))}"
+        f"{requests} seeded model requests served; replies by kind: {dict(sorted(faults.items()))}"
     )
     memory = sorted(
         (seen["peak_rss_mb"], seed)
-        for seed, seen in zip(order, outcomes)
+        for seed, seen in zip(seeds, outcomes)
         if "peak_rss_mb" in seen
     )
     if memory:
@@ -787,26 +991,35 @@ def main(argv: list[str] | None = None) -> int:
             f"median {median:.1f} MB, highest {peak:.1f} MB (seed {peak_seed})"
         )
         if median > MAX_MEDIAN_RSS_MB and args.seed is None and len(seeds) >= 100:
-            print(
+            batch_errors.append(
                 f"FAIL median peak memory {median:.1f} MB is over the "
                 f"{MAX_MEDIAN_RSS_MB} MB bound: ordinary runs use more memory"
             )
-            return 1
-    elif args.seed is None and len(seeds) >= 100:
-        print("FAIL no run reported peak_rss_mb, so the memory bound was not tested")
-        return 1
-    never = sorted(set(FAULTS) - set(faults))
-    if never and args.seed is None and len(seeds) >= 100:
-        print(
-            f"FAIL these replies were never reached, so they were not tested: {never}"
+    elif len(seeds) >= 100:
+        batch_errors.append(
+            "FAIL no run reported peak_rss_mb, so the memory bound was not tested"
         )
-        return 1
-    total = len(scenarios) + len(seeds)
-    print(
-        f"{total - len(failures)} of {total} runs ({len(scenarios)} fixed, {len(seeds)} "
-        f"seeded) held every invariant in {time.time() - start:.0f}s"
+    never = sorted(set(FAULTS) - set(faults))
+    if never and len(seeds) >= 100:
+        batch_errors.append(
+            f"FAIL these replies were never reached in seeded runs: {never}"
+        )
+    for error in batch_errors:
+        print(error)
+    _write_step_summary(
+        seeds,
+        failures,
+        flaky,
+        scenarios=scenarios,
+        fixed_failures=fixed_failures,
+        batch_errors=batch_errors,
     )
-    return 1 if failures else 0
+    passed = len(pending) - len(fixed_failures) - len(failures) - len(flaky)
+    print(
+        f"{passed} of {len(pending)} runs ({len(scenarios)} fixed, {len(seeds)} seeded) "
+        f"passed first try in {time.monotonic() - start:.0f}s"
+    )
+    return int(bool(fixed_failures or failures or batch_errors))
 
 
 if __name__ == "__main__":

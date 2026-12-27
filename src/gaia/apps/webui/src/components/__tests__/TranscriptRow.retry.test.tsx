@@ -5,7 +5,8 @@
 
 import { render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TranscriptRow } from '../TranscriptRow';
+import { TranscriptRow, type TranscriptRowProps } from '../TranscriptRow';
+import { useModelStore } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import type { Message } from '../../types';
@@ -26,10 +27,11 @@ const base: Message = {
     created_at: '2026-07-16T00:00:00.000Z', rag_sources: null, failed: true,
 };
 
-function renderRow(message: Message) {
+function renderRow(message: Message, state: Partial<Pick<TranscriptRowProps, 'busy' | 'readOnly' | 'isLast'>> = {}) {
     return render(
         <TranscriptRow
             message={message}
+            latencyMs={message.stats?.seconds != null ? message.stats.seconds * 1000 : undefined}
             busy={false}
             readOnly={false}
             unsent={false}
@@ -51,6 +53,7 @@ function renderRow(message: Message) {
             onContinue={vi.fn()}
             onKeepAnswer={vi.fn()}
             onCloseComparison={vi.fn()}
+            {...state}
         />,
     );
 }
@@ -65,6 +68,30 @@ beforeEach(() => {
 
 afterEach(() => useChatStore.setState({ settingsSection: null, settingsProvider: null, settingsJump: null }));
 
+describe('a failed turn with an active custom model ID', () => {
+    const model = 'fireworks.nope';
+    const stats = { model, seconds: 2, input_tokens: 0, output_tokens: 0, time_to_first_token: 0 };
+    const failed = { ...base, stats, content: CLOUD_404 };
+    beforeEach(() => {
+        useModelStore.setState({ active: { provider: 'fireworks', model, label: model, remote: true, is_default: false, is_custom: true } });
+    });
+    afterEach(() => useModelStore.setState({ active: null }));
+
+    it('shows both remedies and the failed footer on a saved 404', () => {
+        renderRow(failed);
+        expect(screen.getByText("This model isn't available")).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Choose a model' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Clear custom model ID' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Failed after 2 s' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
+
+    it.each([{ isLast: false }, { busy: true }, { readOnly: true }])('hides the clear action when the chat is busy or the row cannot be changed (%o)', state => {
+        renderRow(failed, state);
+        expect(screen.queryByRole('button', { name: 'Clear custom model ID' })).toBeNull();
+    });
+});
+
 describe('TranscriptRow Try again', () => {
     it('is hidden on a model-not-found failure the server marked not retryable', () => {
         renderRow({ ...base, content: CLOUD_404, retryable: false });
@@ -74,6 +101,18 @@ describe('TranscriptRow Try again', () => {
     it('is hidden on a saved model-not-found failure with no retryable flag', () => {
         renderRow({ ...base, content: 'There is no model called `nope` to download: the model server doesn\'t list it. Check the name for a typo.' });
         expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
+
+    it('offers a new model, without a futile retry, when the provider has removed it', () => {
+        renderRow({ ...base, failure: 'model_unavailable', content: 'Fireworks AI no longer offers nope. Pick another model.' });
+        expect(screen.getByRole('button', { name: 'Choose a model' })).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
+
+    it('keeps Try again when a missing provider key can be restored', () => {
+        renderRow({ ...base, failure: 'model_unavailable', content: "Kimi isn't connected, so GAIA can't answer. Reconnect Fireworks AI under Settings > Models > Model provider, or pick another model." });
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Open Settings › Model provider' })).toBeVisible();
     });
 
     it('stays on a transient failure, including one after partial output', () => {

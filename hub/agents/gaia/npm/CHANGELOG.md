@@ -4,6 +4,48 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0]
+
+Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
+
+### Changed
+
+- **Internet setting.** The API reference now explains that `internet_off`
+  filters recognised online tool calls. Scripts can still use the network.
+- **One native engine.** Chat, terminal and Python sessions now run on
+  `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
+  Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python
+  package is a compatibility wrapper.
+- **Direct native HTTP.** `gaia serve` launches the native sidecar.
+  `--sidecar-dir` requests the wrapper around that same engine. The current
+  native contract reports `apiVersion: "2.27"`. Check `/version` capabilities
+  before opting into one-shot flags, workspace grants or complete history.
+- **Intel Mac release target.** Native locks now include
+  `gaiacpp-darwin-x64` on releases that supply it, first built for GAIA 0.28.3.
+  Use a release that contains the asset or set `GAIA_GAIACPP_PATH` to a local
+  build.
+- **Skill tools ask as themselves.** A tool of a skill that ships with GAIA is
+  confirmed under its own name (`action: "send-email/send_now"`) with the text or
+  details it prepared, and one that only reads isn't confirmed at all. A skill the
+  user installed is still confirmed as `run_skill_tool`.
+- **`gaia fetch` installs the native agent for terminal sessions.** Its JSON
+  reports `gaiacpp`, with `kept` when an installed binary was left in place.
+  Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
+  `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
+  `fetchGaiacpp` and `ConfigError`.
+- A failed `gaiacpp` turn now includes `final.provider_error` when an online
+  model reports 404, 403 or 429 inside its stream. Clients can mark the exact
+  unavailable model while keeping the explanation in `answer`.
+- **A request that kills a local model server is sent once more.** `gaiacpp` sends
+  it again at a slightly different length, if nothing of the reply had arrived. It
+  used to end the turn with an error.
+
+### Fixed
+
+- **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
+  stopped mid-reply, the text stayed on screen but the next turn was told only that the
+  reply failed, so the model said it had never written it.
+
 ## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.

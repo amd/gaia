@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 
 import * as api from '../services/api';
+import type { ConnectorTestResponse } from '../types/api.gen';
 import { SAFE_DISALLOWED_ELEMENTS, safeUrlTransform } from '../utils/markdown';
 import { useChatStore } from '../stores/chatStore';
 import { useConnectorsSSE } from '../hooks/useConnectorsSSE';
@@ -204,7 +205,7 @@ export function ConnectorsSection() {
             const result = await api.testConnector(id);
             next = result.ok
                 ? { state: 'ok' }
-                : { state: 'failed', detail: result.detail, slow: result.reason === 'timeout' };
+                : { state: 'failed', detail: result.detail, reason: result.reason };
         } catch (e) {
             next = { state: 'failed', detail: e instanceof Error ? e.message : String(e) };
         }
@@ -432,7 +433,7 @@ function UnavailableTile({ connector }: { connector: UnavailableConnectorRow }) 
 type McpCheck =
     | { state: 'checking' }
     | { state: 'ok' }
-    | { state: 'failed'; detail: string; slow?: boolean };
+    | { state: 'failed'; detail: string; reason?: ConnectorTestResponse['reason'] };
 
 function ConnectorTile({
     connector,
@@ -503,7 +504,7 @@ function ConnectorTile({
             return <span className="connector-status disabled">{t('settings.connectors.paused')}</span>;
         }
         // A server that won't start is not working, whatever was saved for it.
-        if (check?.state === 'failed' && !check.slow) {
+        if (check?.state === 'failed' && !check.reason) {
             return <span className="connector-status failed" role="status">{t('settings.connectors.notWorking')}</span>;
         }
         // An MCP server is only known to work once a check has started it.
@@ -702,6 +703,7 @@ function OAuthConfigureBody({
         ),
     );
 
+    const [disconnectAsk, setDisconnectAsk] = useState(false);
     // Accounts the server found when this tile showed one: removed only once the user agrees.
     const [removeAll, setRemoveAll] = useState<string[] | null>(null);
     const handleDisconnect = async (all = false) => {
@@ -859,6 +861,21 @@ function OAuthConfigureBody({
                     <AlertCircle size={12} /> {err}
                 </div>
             )}
+            {disconnectAsk && (
+                <ConfirmSheet
+                    title={t('settings.connectors.disconnectAsk', { name: connector.display_name })}
+                    confirmLabel={t('settings.connectors.disconnect')}
+                    cancelLabel={t('settings.connectors.cancel')}
+                    onConfirm={() => {
+                        setDisconnectAsk(false);
+                        void handleDisconnect();
+                    }}
+                    onCancel={() => setDisconnectAsk(false)}
+                    danger
+                >
+                    <p>{t('settings.connectors.disconnectSignInBody', { name: connector.display_name })}</p>
+                </ConfirmSheet>
+            )}
             {removeAll && (
                 <ConfirmSheet
                     title={t('settings.connectors.disconnectAllAsk', { n: removeAll.length, name: connector.display_name })}
@@ -890,7 +907,7 @@ function OAuthConfigureBody({
                         <button
                             className="btn-secondary"
                             disabled={busy}
-                            onClick={() => void handleDisconnect()}
+                            onClick={() => setDisconnectAsk(true)}
                         >
                             {busy ? <Loader2 size={12} className="spin" /> : t('settings.connectors.disconnect')}
                         </button>
@@ -1159,7 +1176,6 @@ function MCPServerConfigureBody({
     // The minted key, shown once and dropped when the panel closes.
     const [revealedKey, setRevealedKey] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
-    // A key GAIA generated has no other copy, so removing it asks first.
     const [disconnectAsk, setDisconnectAsk] = useState(false);
 
     // Reset inputs when the key set changes (e.g. after a server-side update).
@@ -1395,7 +1411,9 @@ function MCPServerConfigureBody({
             )}
             {disconnectAsk && (
                 <ConfirmSheet
-                    title={t('settings.connectors.disconnectGeneratedTitle')}
+                    title={connector.can_generate
+                        ? t('settings.connectors.disconnectGeneratedTitle')
+                        : t('settings.connectors.disconnectAsk', { name: connector.display_name })}
                     confirmLabel={t('settings.connectors.disconnect')}
                     cancelLabel={t('settings.connectors.cancel')}
                     onConfirm={() => {
@@ -1406,7 +1424,11 @@ function MCPServerConfigureBody({
                     danger
                     busy={busy}
                 >
-                    <p>{t('settings.connectors.disconnectGeneratedBody')}</p>
+                    <p>
+                        {connector.can_generate
+                            ? t('settings.connectors.disconnectGeneratedBody')
+                            : t(keyless ? 'settings.connectors.disconnectServerBody' : 'settings.connectors.disconnectKeysBody', { name: connector.display_name })}
+                    </p>
                 </ConfirmSheet>
             )}
             <div className="configure-actions">
@@ -1449,11 +1471,7 @@ function MCPServerConfigureBody({
                     <button
                         className="btn-secondary"
                         disabled={busy}
-                        onClick={() => {
-                            // A generated key has no other copy: ask before deleting it.
-                            if (connector.can_generate) setDisconnectAsk(true);
-                            else void handleDisconnect();
-                        }}
+                        onClick={() => setDisconnectAsk(true)}
                     >
                         {t('settings.connectors.disconnect')}
                     </button>
@@ -1484,12 +1502,28 @@ function MCPServerConfigureBody({
             {check?.state === 'failed' && (
                 <div className="connector-check connector-check--failed" role="alert">
                     <p>
-                        {check.slow
-                            ? t('settings.connectors.checkSlow', { name: connector.display_name })
-                            : keyless
-                              ? t('settings.connectors.checkFailed', { name: connector.display_name })
-                              : t('settings.connectors.checkFailedKey', { name: connector.display_name })}
+                        {t(
+                            check.reason === 'settings_changed'
+                                ? 'settings.connectors.checkSettingsChanged'
+                                : check.reason === 'timeout'
+                                  ? 'settings.connectors.checkSlow'
+                                  : keyless
+                                    ? 'settings.connectors.checkFailed'
+                                    : 'settings.connectors.checkFailedKey',
+                            { name: connector.display_name },
+                        )}
                     </p>
+                    {check.reason === 'settings_changed' && (
+                        <p>
+                            {t(
+                                connector.can_generate
+                                    ? 'settings.connectors.restoreGenerated'
+                                    : keyless
+                                      ? 'settings.connectors.restoreKeyless'
+                                      : 'settings.connectors.restoreCredentials',
+                            )}
+                        </p>
+                    )}
                     <details>
                         <summary>{t('settings.connectors.checkDetails')}</summary>
                         <pre dir="ltr">{check.detail}</pre>

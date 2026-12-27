@@ -725,3 +725,16 @@ def test_cli_add_installs_at_the_pin_it_just_showed(monkeypatch, library, capsys
     assert rc == 0
     assert seen and seen[0].startswith("sha256:")
     assert (library.user_root / "deslop" / "SKILL.md").is_file()
+
+
+def test_cli_add_refuses_a_changed_review(monkeypatch, library, capsys):
+    import json
+
+    assert _cli(["add", "acme/skills", "--list", "--json"], monkeypatch, library) == 0
+    pin = json.loads(capsys.readouterr().out)["pin"]
+    args = ["add", "acme/skills", "--skill", "deslop", "--yes", "--pin"]
+    assert _cli([*args, pin + "0"], monkeypatch, library) != 0
+    assert "changed after review" in capsys.readouterr().err
+    assert not (library.user_root / "deslop").exists()
+    assert _cli([*args, pin], monkeypatch, library) == 0
+    assert (library.user_root / "deslop" / "SKILL.md").is_file()

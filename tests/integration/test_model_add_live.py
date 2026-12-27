@@ -71,6 +71,18 @@ def _on_server(entry: dict) -> dict:
     return next((m for m in catalog if m.get("id") == name), {})
 
 
+def test_the_running_llamacpp_is_checked_against_the_shipped_list():
+    """Else adding a model depends on GitHub answering, here and for users."""
+    from gaia.llm.custom_models import llamacpp_release
+    from gaia.llm.lemonade_client import LemonadeClient
+    from gaia.llm.lemonade_model_support import LLAMACPP_ARCHITECTURES
+
+    info = LemonadeClient(verbose=False).get_system_info()
+    assert (
+        llamacpp_release(info, None) in LLAMACPP_ARCHITECTURES
+    ), "run python util/gen_lemonade_model_support.py"
+
+
 def test_a_model_added_from_a_link_downloads_on_first_use_and_answers(tmp_path):
     home = tmp_path / "gaia_home"
     home.mkdir()

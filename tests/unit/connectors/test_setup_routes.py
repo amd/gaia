@@ -33,7 +33,8 @@ def test_unknown_provider_returns_none_not_a_crash():
 
 def test_google_route_is_registered():
     assert sr.get_route("google") is sr.GOOGLE_PERSONAL
-    assert sr.ROUTES["google"] is sr.GOOGLE_PERSONAL
+    assert sr.GOOGLE_WORKSPACE is sr.GOOGLE_PERSONAL
+    assert sr.get_route("google_workspace") is None
 
 
 def test_google_route_has_two_credential_collecting_steps_id_and_secret():
@@ -43,9 +44,8 @@ def test_google_route_has_two_credential_collecting_steps_id_and_secret():
 
 
 def test_only_the_google_secret_step_is_marked_sensitive():
-    for route in (sr.GOOGLE_PERSONAL, sr.GOOGLE_WORKSPACE):
-        for step in route.steps:
-            assert step.sensitive == (step.id == "client_secret"), step.id
+    for step in sr.GOOGLE_PERSONAL.steps:
+        assert step.sensitive == (step.id == "client_secret"), step.id
     for route in (sr.MS_PERSONAL, sr.MS_WORK):
         for step in route.steps:
             assert step.sensitive is False, step.id
@@ -69,24 +69,23 @@ def test_google_route_faq_confirms_a_secret_is_required():
     assert "requires a client secret" in route_qa.answer.lower()
 
 
-def test_google_console_steps_render_matches_provider_error(monkeypatch):
-    """The one-source-of-truth guard for Google, mirroring the Microsoft
-    guard above — providers/google.py must derive its console_steps from
-    this same route, never a second hand-maintained copy (#2116)."""
-    monkeypatch.delenv("GAIA_GOOGLE_CLIENT_ID", raising=False)
+@pytest.mark.parametrize("connector_id,route", sr.ROUTES.items(), ids=list(sr.ROUTES))
+def test_every_route_reaches_its_provider_error(monkeypatch, connector_id, route):
+    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.connectors import providers
+    from gaia.connectors.errors import OAuthClientNotConfiguredError
+    from gaia.connectors.registry import REGISTRY
+
+    spec = REGISTRY.get(connector_id)
+    assert spec.oauth_provider_ref == route.provider == connector_id
+    monkeypatch.setattr(providers, "_registry", {})
+    monkeypatch.delenv(f"GAIA_{connector_id.upper()}_CLIENT_ID", raising=False)
     monkeypatch.setattr(
         "gaia.connectors.store.peek_provider_credentials", lambda provider: None
     )
-    from gaia.connectors.errors import OAuthClientNotConfiguredError
-    from gaia.connectors.providers.google import GoogleOAuthProvider
-
-    try:
-        GoogleOAuthProvider(client_id="", client_secret="")
-    except OAuthClientNotConfiguredError as exc:
-        rendered = sr.render_console_steps(sr.GOOGLE_PERSONAL)
-        assert exc.console_steps == rendered
-    else:
-        raise AssertionError("expected OAuthClientNotConfiguredError")
+    with pytest.raises(OAuthClientNotConfiguredError) as exc:
+        providers.get(spec.oauth_provider_ref)
+    assert exc.value.console_steps == sr.render_console_steps(route)
 
 
 def test_route_has_exactly_one_credential_collecting_step():
@@ -203,34 +202,14 @@ def test_steps_for_rejects_an_unknown_sign_in_mechanism():
 
 
 # ---------------------------------------------------------------------------
-# Work/school Microsoft 365 and Google Workspace (#4090). Both were deferred
-# to an issue that was closed as not-planned; these assert the authored
-# content exists, is reachable, and is not a copy of its personal sibling.
+# Work/school Microsoft 365 and Google Workspace.
 # ---------------------------------------------------------------------------
-
-
-def test_every_route_key_is_registered():
-    assert set(sr.ROUTES) == {
-        "microsoft",
-        "microsoft_work",
-        "google",
-        "google_workspace",
-    }
 
 
 def test_work_microsoft_route_is_registered():
     assert sr.get_route("microsoft_work") is sr.MS_WORK
     assert sr.ROUTES["microsoft_work"] is sr.MS_WORK
     assert sr.MS_WORK.provider == "microsoft_work"
-
-
-def test_google_workspace_route_is_registered():
-    assert sr.get_route("google_workspace") is sr.GOOGLE_WORKSPACE
-    assert sr.ROUTES["google_workspace"] is sr.GOOGLE_WORKSPACE
-    # The key is the account KIND; the provider field names the connector
-    # that actually carries a Workspace mailbox. No google_workspace
-    # ConnectorSpec exists, so this asymmetry is deliberate, not a typo.
-    assert sr.GOOGLE_WORKSPACE.provider == "google"
 
 
 def test_work_route_collects_a_client_id_and_never_a_secret():
@@ -273,32 +252,24 @@ def test_work_route_answers_the_admin_consent_question():
     assert "admin consent" in answers
 
 
-def test_workspace_route_has_two_credential_collecting_steps_id_and_secret():
-    credential_steps = [s for s in sr.GOOGLE_WORKSPACE.steps if s.collects_credential]
-    assert [s.id for s in credential_steps] == ["client_id", "client_secret"]
+def test_google_consent_step_covers_both_audiences_without_the_faq():
+    route = sr.get_route("google")
+    project = next(s for s in route.steps if s.id == "project")
+    assert "organization" in project.instruction
+    consent = next(s for s in route.steps if s.id == "consent_screen")
+    assert "personal Gmail, choose 'External'" in consent.instruction
+    assert "'Test users'" in consent.instruction
+    assert "Google Workspace organization, choose 'Internal'" in consent.instruction
 
 
-def test_workspace_route_has_no_loopback_only_steps():
-    assert not any(s.loopback_only for s in sr.GOOGLE_WORKSPACE.steps)
-    assert sr.steps_for(sr.GOOGLE_WORKSPACE, sign_in=sr.SIGN_IN_DEVICE_CODE) == (
-        sr.steps_for(sr.GOOGLE_WORKSPACE, sign_in=sr.SIGN_IN_LOOPBACK)
-    )
-
-
-def test_workspace_consent_screen_is_internal_and_personal_stays_external():
-    workspace = next(s for s in sr.GOOGLE_WORKSPACE.steps if s.id == "consent_screen")
-    personal = next(s for s in sr.GOOGLE_PERSONAL.steps if s.id == "consent_screen")
-    assert "Internal" in workspace.instruction
-    assert "External" in personal.instruction
-
-
-def test_personal_google_route_answers_the_workspace_question():
-    """The live path: the mailbox chooser offers one 'Gmail' option for both
-    account kinds, so a Workspace user walks GOOGLE_PERSONAL and its
-    'choose External' instruction is wrong for them."""
-    consent = next(s for s in sr.GOOGLE_PERSONAL.steps if s.id == "consent_screen")
+def test_google_route_keeps_workspace_troubleshooting():
+    route = sr.get_route("google")
+    consent = next(s for s in route.steps if s.id == "consent_screen")
     qa = next(q for q in consent.faq if "workspace" in q.question_hints)
     assert "Internal" in qa.answer
+    assert "organization" in qa.answer
+    admin = next(q for q in route.faq if "admin" in q.question_hints)
+    assert "admin_policy_enforced" in admin.answer
 
 
 @pytest.mark.parametrize("route", list(sr.ROUTES.values()), ids=list(sr.ROUTES))

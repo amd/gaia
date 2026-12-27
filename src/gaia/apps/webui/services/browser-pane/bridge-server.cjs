@@ -247,6 +247,7 @@ function terminalSpec(value) {
 const PARSERS = {
   hello: () => ({}),
   attach: (b) => ({ sessionId: str(b, "sessionId", { max: 200 }) }),
+  checkUrl: (b) => ({ url: str(b, "url") }),
   tabs: (b) => {
     const sessionId = session(b);
     const op = oneOf(b, "op", ["list", "open", "select", "show", "pause_for_login"]);
@@ -384,10 +385,9 @@ function devServerOrigins(port) {
 
 function createHandlers({ getHost, devServers, appVersion, getTerminals = () => null }) {
   // The chat's own running dev servers need no approval; any other page, localhost included, does.
-  const scope = (req) => [
-    ...req.allowedOrigins,
-    ...devServers.list(req.sessionId).filter((s) => LIVE_SERVER.has(s.status)).flatMap((s) => devServerOrigins(s.port)),
-  ];
+  const liveOrigins = (sessionId) =>
+    devServers.list(sessionId).filter((s) => LIVE_SERVER.has(s.status)).flatMap((s) => devServerOrigins(s.port));
+  const scope = (req) => [...req.allowedOrigins, ...liveOrigins(req.sessionId)];
   // Every op after attach is checked again: the user may have switched chats since.
   const host = (sessionId) => {
     const h = getHost();
@@ -401,13 +401,19 @@ function createHandlers({ getHost, devServers, appVersion, getTerminals = () => 
       const h = getHost();
       return h ? h.attachSession(sessionId) : { status: "not_in_desktop" };
     },
+    // Asked before the user is, so an approval card never leads to a refusal.
+    checkUrl: async ({ url }) => {
+      const h = getHost();
+      return { refusal: h ? h.urlRefusal(url) : "" };
+    },
     tabs: async (req) => {
       const h = host(req.sessionId);
       if (req.op === "open") return h.agentOpen(req.sessionId, req.url, scope(req));
-      if (req.op === "select") return h.agentSelect(req.sessionId, req.tabId);
       if (req.op === "show") return h.agentShow(req.sessionId);
       if (req.op === "pause_for_login") return h.agentPauseForLogin(req.sessionId, req.tabId, req.reason);
-      return h.listTabs(req.sessionId);
+      const listing = req.op === "select" ? h.agentSelect(req.sessionId, req.tabId) : h.listTabs(req.sessionId);
+      const devServerOrigins = liveOrigins(req.sessionId);
+      return devServerOrigins.length ? { ...listing, devServerOrigins } : listing;
     },
     navigate: async (req) => host(req.sessionId).agentNavigate(req.sessionId, req.tabId, req.to, scope(req)),
     evaluate: async (req) => host(req.sessionId).agentEvaluate(req.sessionId, req.tabId, req.script, req.args, req.frames, scope(req), req.label),

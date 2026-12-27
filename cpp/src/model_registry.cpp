@@ -264,34 +264,38 @@ const std::vector<std::string>& compactWithheldTools() {
         // to be honoured, and forget + remember covers a correction.
         "update_memory",
         "env_inspect",                                    // the prompt names the shell and Python
-        "generate_image", "list_sd_models",               // mirrors Python COMPACT image_generation=False
+        "generate_music", "generate_sound_effect", "list_audio_generation_models",
+        "generate_image", "list_sd_models", "get_generation_history",  // mirrors Python COMPACT image_generation=False
     };
     return kWithheld;
 }
 
-const std::vector<std::string>& fullFeaturedOnlyTools() {
-    static const std::vector<std::string> kPythonOnly = {
-        "transcribe_media", "refine_transcript", "dictate_document", "text_to_speech",
-        "generate_music",   "generate_sound_effect", "browser_open", "list_inbox",
-        "search_email",     "read_email",
-    };
-    return kPythonOnly;
-}
+namespace {
+// Names used by distributed skills. Other requirements can be supplied by
+// skill packages or use older aliases, so absence alone cannot rule them out.
+const std::vector<std::pair<std::string, std::string>> features = {
+    {"transcribe_media", "transcribe recordings"}, {"refine_transcript", "refine transcripts"},
+    {"dictate_document", "turn documents into speech"}, {"text_to_speech", "save speech to a file"},
+    {"generate_music", "make music"}, {"generate_sound_effect", "make sound effects"},
+    {"browser_open", "open pages in the browser pane"}, {"list_inbox", "list inbox messages"},
+    {"search_email", "search email"}, {"read_email", "read email"},
+    {"search_skill_hub", "search the skill library"}, {"install_skill", "install skills"},
+};
+} // namespace
 
 std::string skillUnavailableReason(const std::string& skillName, const std::vector<std::string>& toolsRequired,
-                                   const std::string& modelId, bool compact, bool imageModelSet) {
+                                   const std::string& modelId, bool compact, bool imageModelSet, const ToolAvailable& available) {
     const auto has = [](const std::vector<std::string>& list, const std::string& name) {
         return std::find(list.begin(), list.end(), name) != list.end();
     };
     std::vector<std::string> missing;
-    for (const auto& tool : toolsRequired) {
-        if (has(fullFeaturedOnlyTools(), tool) && !has(missing, tool)) missing.push_back(tool);
+    for (const auto& feature : features) {
+        if (available && has(toolsRequired, feature.first) && !available(feature.first))
+            missing.push_back(feature.first);
     }
     if (!missing.empty()) {
         return "Skill '" + skillName + "' needs " + detail::join(missing, ", ") +
-               ", which only GAIA's Full-featured agent (gaiapy) has. Tell the user this; they can "
-               "switch from the agent menu under the message box in the app, or with /agent in the "
-               "terminal app. Don't do the task another way.";
+               ". These tools are unavailable in this session. Explain the limitation and stop.";
     }
     if (!compact) return "";
     // Only image creation is a feature a compact model lacks; the rest of compactWithheldTools has a stand-in.
@@ -306,29 +310,23 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
 }
 
 std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, bool imageModelSet,
-                                      bool canTranscribe, bool hasMailTools, bool hasBrowserPane) {
+                                      const ToolAvailable& available) {
     std::vector<std::string> missing;
-    if (!hasMailTools) missing.push_back("read or send email");
-    if (!canTranscribe) missing.push_back("transcribe audio or video");
-    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects"}) {
-        missing.push_back(f);
+    for (const auto& [name, action] : features) {
+        if (!available(name) && !(name == "transcribe_media" && available("transcribe_audio")))
+            missing.push_back(action);
     }
-    if (!hasBrowserPane) missing.push_back("open pages in the browser pane");
-    std::string list;
-    for (size_t i = 0; i < missing.size(); ++i) {
-        list += (i == 0 ? "" : i + 1 == missing.size() ? ", or " : ", ") + missing[i];
+    std::string block;
+    if (!missing.empty()) {
+        block = " In this session the built-in tools cannot " + detail::join(missing, ", ") + ".";
     }
-    std::string block = "\n\n## Not available here\nYou can't " + list +
-                        ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it from the "
-                        "agent menu under the message box in the app, or with /agent in the terminal app. "
-                        "You can't search for or install new skills from the skill library either: the user "
-                        "adds them in Settings > Abilities > Skills > Add skills.";
     if (compact && !imageModelSet) {
         block += " The model in use, " + modelId +
                  ", isn't offered creating pictures: that needs a larger model, which the user picks in the "
                  "model list.";
     }
-    return block + " Asked for one of these, say so in a sentence and stop: don't work around it with the shell, "
+    if (block.empty()) return "";
+    return "\n\n## Not available here\n" + block + " Asked for one of these, say so in a sentence and stop: don't work around it with the shell, "
                    "scripts or connector setup, and never make up a result.";
 }
 

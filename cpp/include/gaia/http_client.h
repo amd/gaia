@@ -57,9 +57,9 @@ struct GAIA_API HttpResponse {
 
 /// Limits on one reply read whole (HttpClient::postWithLimits). 0 leaves a limit off.
 struct GAIA_API HttpReplyLimits {
-    /// Seconds the whole reply may take, counted from when the request starts. The read
-    /// timeout restarts with every byte, so a server that keeps sending needs this to be
-    /// ended. It is checked as data arrives; a silent server is ended by the read timeout.
+    /// Seconds for the whole reply, measured from the start of the request.
+    /// Incoming bytes restart the read timeout. They do not extend this limit,
+    /// which also applies when the server stops sending.
     int totalTimeoutSec = 0;
 
     /// Largest reply body kept, in bytes. A larger one is an error, not a shortened reply.
@@ -129,6 +129,13 @@ private:
     TransportFailure transport_;
 };
 
+/// The caller's cancel check stopped this request before it started or
+/// while waiting for a response. Server and transport failures stay HttpError.
+class GAIA_API HttpCancelledError : public HttpError {
+public:
+    using HttpError::HttpError;
+};
+
 // ---- Config ----
 
 struct GAIA_API HttpClientConfig {
@@ -185,7 +192,7 @@ struct GAIA_API HttpClientConfig {
     std::size_t maxResponseBytes = 0;
 
     /// Asked about ten times a second while a request is in flight. Once it
-    /// returns true the caller gets HttpError at once, so it is never held for a
+    /// returns true the caller gets HttpCancelledError without waiting for a
     /// whole read timeout; the request itself is closed, or left to end alone
     /// where a blocked read can't be interrupted (Windows).
     std::function<bool()> cancelCheck;
@@ -240,8 +247,8 @@ public:
                       const HttpHeaders& headers = {}, int timeoutSec = 0,
                       int connectTimeoutSec = 0);
 
-    /// post() that gives up on a reply past `limits`: one still arriving after
-    /// `limits.totalTimeoutSec`, or larger than `limits.maxBytes`.
+    /// Like post(), but stops when the reply takes longer than `limits.totalTimeoutSec`
+    /// or grows larger than `limits.maxBytes`.
     /// @throws HttpError as post() does, and when a limit is passed (status() is 0)
     HttpResponse postWithLimits(const std::string& path, const std::string& body,
                                 const HttpReplyLimits& limits, const HttpHeaders& headers = {},
@@ -261,6 +268,10 @@ public:
     HttpResponse postMultipart(const std::string& path, const std::vector<HttpMultipartPart>& parts,
                                const HttpHeaders& headers = {}, int timeoutSec = 0,
                                int connectTimeoutSec = 0);
+
+    /// Upload a file and bound both the time and size of the response, as in postWithLimits().
+    HttpResponse postMultipartWithLimits(const std::string& path, const std::vector<HttpMultipartPart>& parts,
+                                         const HttpReplyLimits& limits);
 
     HttpResponse postStreaming(const std::string& path, const std::string& body,
                                HttpChunkCallback onChunk,

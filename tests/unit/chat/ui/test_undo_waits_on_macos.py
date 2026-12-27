@@ -53,6 +53,14 @@ def dialog(monkeypatch):
 
     monkeypatch.setattr(protected_folders, "_read_first_entry", read)
     monkeypatch.setattr(protected_folders, "MACOS_PROMPT_WAIT_S", 0.05)
+    real_join = protected_folders._Probe.join
+
+    def join(self, timeout=None):
+        # Only a read the dialog holds may run out of time, never a slow thread.
+        held = self.folder.name in state["held"] and not state["answer"].is_set()
+        real_join(self, timeout if held else 30)
+
+    monkeypatch.setattr(protected_folders._Probe, "join", join)
     yield state
     state["answer"].set()
 

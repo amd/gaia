@@ -43,6 +43,14 @@ def test_readme_min_version_matches_manifest(min_gaia_version):
     assert version == min_gaia_version
 
 
+def test_guide_min_version_matches_manifest(min_gaia_version):
+    version = _extract(
+        GAIA_DIR.parents[2] / "docs" / "guides" / "gaia.mdx",
+        r"`gaia` Python CLI \((\d+\.\d+\.\d+) or newer\)",
+    )
+    assert version == min_gaia_version
+
+
 def test_skill_min_version_matches_manifest(min_gaia_version):
     version = _extract(
         NPM_DIR / "SKILL.md",

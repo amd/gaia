@@ -278,8 +278,8 @@ TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
     EXPECT_EQ(beforeRecall.front().rfind("[evicted: read_file", 0), 0u) << beforeRecall.front();
     EXPECT_NE(beforeRecall.front().find("read_tool_output(output_id=1)"), std::string::npos);
     EXPECT_EQ(bodies[kReads].find(fileText(1)), std::string::npos);
-    // The stub keeps the lines with numbers in them, so many follow-ups need no read.
-    EXPECT_NE(beforeRecall.front().find("Key lines:"), std::string::npos) << beforeRecall.front();
+    // The stub must not retain answer-bearing lines: a model must re-read the archived output.
+    EXPECT_EQ(beforeRecall.front().find(secretOf(1)), std::string::npos) << beforeRecall.front();
     // read_tool_output returns it verbatim.
     const auto afterRecall = toolTexts(json::parse(bodies[kReads + 1])["messages"]);
     EXPECT_NE(afterRecall.back().find(secretOf(1)), std::string::npos) << afterRecall.back().substr(0, 300);
@@ -793,31 +793,6 @@ TEST(ContextEviction, OffStaysOffOnACappedCheapCacheModel) {
     EXPECT_EQ(chat.ask("read every file").value("cleared_tool_results", -1L), 0);
 }
 
-// ---- What a stub keeps, and when its stored text stops being true ----
-
-TEST(ContextEviction, ADigestKeepsTheFirstLineNumbersHeadingsAndDeclarations) {
-    const std::string text = "Report part 07\nfiller words only here\n\n  Depot tally: 9387 pallets  \n"
-                             "more filler\n# Totals\ndef load(path):\nplain prose again\n";
-    EXPECT_EQ(resultDigest(text), "Report part 07\nDepot tally: 9387 pallets\n# Totals\ndef load(path):");
-    // A tool's JSON envelope is read through to its text.
-    const std::string wrapped = json{{"content", text + std::string(300, 'z')}, {"lines", 9}}.dump();
-    EXPECT_EQ(resultDigest(wrapped).rfind("Report part 07\nDepot tally: 9387 pallets", 0), 0u);
-    EXPECT_EQ(resultDigest(""), "");
-}
-
-TEST(ContextEviction, ADigestStaysInsideItsBudgetAndSplitsNoCharacter) {
-    std::string text;
-    for (int i = 0; i < 200; ++i) text += "line " + std::to_string(i) + " \xF0\x9F\x91\x8B\xF0\x9F\x91\x8B\n";
-    const std::string digest = resultDigest(text, 120);
-    EXPECT_LE(digest.size(), 124u);
-    EXPECT_EQ(digest.substr(digest.size() - 4), "\n...");
-    std::string longLine = "1";
-    for (int i = 0; i < 100; ++i) longLine += "\xE4\xBD\xA0";  // 3-byte characters across the 160-byte cut
-    const std::string clipped = resultDigest(longLine);
-    EXPECT_LE(clipped.size(), 163u);
-    EXPECT_NO_THROW((void)json(clipped).dump());  // valid UTF-8, or dump() throws
-}
-
 TEST(ContextEviction, TheBatchShareIs15PercentAtEveryWindow) {
     // A bigger batch at 16K formed too late next to the small-model load and the reply reserve.
     EXPECT_EQ(evictionLimits(8192).minBatch, 1228);
@@ -930,7 +905,7 @@ TEST(ContextEviction, AStoredOutputOfADeletedFileIsTheLastCopyAndSaysSo) {
     EXPECT_NE(page.value("note", "").find("no longer exists"), std::string::npos);
 }
 
-TEST(ContextEviction, EarlierTurnsKeepTheirKeyLinesInsteadOfBeingDropped) {
+TEST(ContextEviction, EarlierTurnsBecomeRetrievalStubsInsteadOfKeepingKeyLines) {
     CleanEvictionEnv clean;
     bench::MockLlmServer mock;
     for (int n = 1; n <= 12; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
@@ -951,8 +926,17 @@ TEST(ContextEviction, EarlierTurnsKeepTheirKeyLinesInsteadOfBeingDropped) {
     agent.processQuery("and now?");
     agent.processQuery("which file held " + secretOf(3) + "?");
     const std::string third = mock.receivedBodies().back();
-    // Every turn-one result is still named, with its number, two turns later.
-    for (int n = 1; n <= 12; ++n) EXPECT_NE(third.find(secretOf(n)), std::string::npos) << n;
+    const auto messages = json::parse(third)["messages"];
+    bool sawStub = false;
+    for (const auto& message : messages) {
+        if (!message.contains("content") || !message["content"].is_string()) continue;
+        const std::string body = message["content"];
+        if (body.rfind("[evicted: ", 0) != 0) continue;
+        sawStub = true;
+        EXPECT_EQ(body.find("SECRET-"), std::string::npos) << body.substr(0, 300);
+        EXPECT_NE(body.find("read_tool_output(output_id="), std::string::npos) << body;
+    }
+    EXPECT_TRUE(sawStub);
     EXPECT_NE(third.find("read twelve files"), std::string::npos);
     EXPECT_LT(third.size() / 3, 16384u);
 }

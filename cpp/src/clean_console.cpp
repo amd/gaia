@@ -205,6 +205,10 @@ void CleanConsole::printWarning(const std::string& message) {
               << sanitizeTerminalText(message) << std::endl;
 }
 
+void CleanConsole::printPrompt(const std::string& prompt, const std::string& title) {
+    std::cerr << "[" << title << "] " << prompt << '\n';
+}
+
 void CleanConsole::printInfo(const std::string& /*message*/) {}
 
 void CleanConsole::startProgress(const std::string& /*message*/) {}
