@@ -213,6 +213,45 @@ def _note_ref(kind: str, note_id: int | str):
     return parse_xml(f'<w:r {nsdecls("w")}><w:{kind}Reference w:id="{note_id}"/></w:r>')
 
 
+def _note_picture(parts, damage):
+    """An image linked from a note, including an endnote in a custom folder."""
+    note = "notes/payment.xml" if damage == "endnote picture" else "word/footnotes.xml"
+    folder, name = note.split("/")
+    rels = f"{folder}/_rels/{name}.rels"
+    target = "media/fee.jpeg" if folder == "word" else "../word/media/fee.jpeg"
+    image = (
+        '<Relationship Id="rIdPhoto" Type="http://schemas.openxmlformats.org/'
+        f'officeDocument/2006/relationships/image" Target="{target}"/>'
+    ).encode()
+    parts[rels] = (
+        b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + image
+        + b"</Relationships>"
+    )
+    drawing = (
+        f'<w:drawing {nsdecls("w", "a", "r")}><a:blip r:embed="rIdPhoto"/></w:drawing>'
+    ).encode()
+    parts[note] = parts[note].replace(b"</w:t>", b"</w:t>" + drawing, 1)
+    if damage == "note links crc":
+        parts["word/media/fee.jpeg"] = parts["docProps/thumbnail.jpeg"]
+    elif damage == "note links xml":
+        parts[rels] = b"<broken>"
+    elif damage == "note links root":
+        parts[rels] = b"<broken/>"
+    elif damage == "note links target":
+        parts[rels] = parts[rels].replace(b' Target="media/fee.jpeg"', b"")
+    elif damage == "shared picture":
+        body_rels = "word/_rels/document.xml.rels"
+        parts[body_rels] = parts[body_rels].replace(
+            b"</Relationships>", image + b"</Relationships>"
+        )
+        parts["word/document.xml"] = parts["word/document.xml"].replace(
+            b"</w:t>", b"</w:t>" + drawing, 1
+        )
+    elif damage == "missing styles and picture":
+        del parts["word/styles.xml"]
+
+
 def test_decimal_note_ids_are_read_once(tmp_path):
     doc = Document()
     # The package also has a separator with id -1, which must not count.
@@ -292,16 +331,45 @@ def _note_document(path, damage):
         )
     elif damage == "missing styles":
         del parts["word/styles.xml"]
+    elif damage == "body links xml":
+        parts["word/_rels/document.xml.rels"] = b"<broken>"
     elif damage == "no body":
         parts["word/document.xml"] = f'<w:document {nsdecls("w")}/>'.encode()
     elif damage == "wrong kind":
         parts["word/footnotes.xml"] = parts["notes/payment.xml"]
+    elif damage.startswith("note links") or damage.endswith("picture"):
+        _note_picture(parts, damage)
     with zipfile.ZipFile(path, "w") as archive:
         for name, data in parts.items():
             archive.writestr(name, data)
     if damage == "crc":
         # Stored bytes, same length, stale checksum. The XML itself is still valid.
         path.write_bytes(path.read_bytes().replace(b"Monthly.", b"Weekly!!"))
+    elif damage == "note links crc":
+        path.write_bytes(
+            path.read_bytes().replace(
+                b'Target="media/fee.jpeg"', b'Target="media/tea.jpeg"'
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "note links crc",
+        "note links xml",
+        "note links root",
+        "note links target",
+        "footnote picture",
+        "endnote picture",
+    ],
+)
+def test_note_link_damage_keeps_all_readable_text(tmp_path, damage):
+    path = tmp_path / "notes.docx"
+    _note_document(path, damage)
+    assert extract_docx_text(str(path)) == (
+        "Fee x=5\nEndnote: Paid Monday.\nRent | 900 Footnote: Monthly.\nTotal."
+    )
 
 
 @pytest.mark.parametrize(
@@ -336,7 +404,16 @@ def test_unreadable_endnote_does_not_hide_footnotes(tmp_path):
 
 @pytest.mark.parametrize(
     "damage",
-    ["document", "no body", "bad body and missing note", "not Word", "missing styles"],
+    [
+        "document",
+        "no body",
+        "bad body and missing note",
+        "not Word",
+        "missing styles",
+        "body links xml",
+        "shared picture",
+        "missing styles and picture",
+    ],
 )
 def test_unreadable_document_still_fails(tmp_path, damage):
     path = tmp_path / "broken.docx"

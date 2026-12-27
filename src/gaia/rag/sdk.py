@@ -98,6 +98,9 @@ from gaia.utils.vector_index import METRIC_L2, FlatIndex
 #: Raise when settings files hide more: indexes built with less are rebuilt.
 _SETTINGS_MASK = 2
 
+#: Bump when Word extraction changes. Older cached text may omit notes silently.
+_DOCX_READER = 1
+
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
     (codecs.BOM_UTF32_LE, "utf-32"),
@@ -3566,6 +3569,7 @@ These positions indicate where to split the text."""
 
         # Word files
         elif file_type == ".docx":
+            metadata["docx_reader"] = _DOCX_READER
             return self._extract_text_from_docx(file_path), metadata
 
         # E-books
@@ -4769,6 +4773,11 @@ These positions indicate where to split the text."""
 
                 if self._images_readable_now(cached_metadata):
                     raise _ImagesReadableNow()
+                if (
+                    file_type == ".docx"
+                    and cached_metadata.get("docx_reader") != _DOCX_READER
+                ):
+                    raise ValueError("cached Word text predates the current reader")
                 if file_type in HTML_EXTENSIONS and not cached_metadata.get(
                     "html_text"
                 ):

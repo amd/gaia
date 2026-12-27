@@ -42,14 +42,54 @@ def _relationships(archive, source):
         raise ValueError("Invalid Word relationships")
     targets = {}
     for rel in root.Relationship_lst:
-        if rel.target_mode == RTM.INTERNAL and rel.target_ref:
-            target = PackURI.from_rel_ref(source.baseURI, rel.target_ref)
-            targets.setdefault(rel.reltype, []).append(target)
+        if rel.target_mode != RTM.INTERNAL:
+            continue
+        if not rel.target_ref:
+            raise ValueError("Missing Word relationship target")
+        target = PackURI.from_rel_ref(source.baseURI, rel.target_ref)
+        targets.setdefault(rel.reltype, []).append(target)
     return targets
 
 
+def _broken_note_links(archive, part):
+    """A note's optional relationships and pictures are separate from its text."""
+    try:
+        archive.getinfo(part.rels_uri.membername)
+    except KeyError:
+        return False  # Notes without links have no .rels file.
+    try:
+        for links in _relationships(archive, part).values():
+            for target in links:
+                archive.getinfo(target.membername)
+    except _PART_ERRORS + (SyntaxError, ValueError):
+        return True
+    return False
+
+
+def _recover_notes(archive, targets, kinds):
+    """Return readable notes only when damage is confined to the notes."""
+    parts = {}
+    broken = False
+    for kind, links in targets.items():
+        if kind not in kinds:
+            # A missing picture also linked by the body is not a note-only fault.
+            for target in links:
+                archive.getinfo(target.membername)
+            continue
+        (part,) = links
+        try:
+            parts[kind] = archive.read(part.membername)
+        except _PART_ERRORS as error:
+            broken = True
+            if not isinstance(error, KeyError):
+                parts[kind] = None
+        else:
+            broken = broken or _broken_note_links(archive, part)
+    return parts if broken else None
+
+
 def _read_document(stream, archive):
-    """Keep a readable body when a linked notes file cannot be opened."""
+    """Keep a readable body when a note or one of its links cannot be opened."""
     from docx import Document
     from docx.opc.constants import CONTENT_TYPE as CT
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -61,24 +101,13 @@ def _read_document(stream, archive):
     kinds = (RT.FOOTNOTES, RT.ENDNOTES)
     try:
         doc = Document(stream)
-    except _PART_ERRORS:
-        # Document opens every linked member before returning the body. A
-        # missing note file or bad checksum can stop it before we see any text.
+    except _PART_ERRORS + (SyntaxError, AttributeError, TypeError):
+        # Document follows every link, including the notes' own relationships,
+        # before returning the body. A wrong .rels root raises AttributeError
+        # and a missing Target raises TypeError. Confirm note damage below.
         (main,) = _relationships(archive, PACKAGE_URI)[RT.OFFICE_DOCUMENT]
-        targets = _relationships(archive, main)
-        parts = {}
-        broken = False
-        for kind in kinds:
-            if kind not in targets:
-                continue
-            (part,) = targets[kind]
-            try:
-                parts[kind] = archive.read(part.membername)
-            except _PART_ERRORS as error:
-                broken = True
-                if not isinstance(error, KeyError):
-                    parts[kind] = None
-        if not broken:
+        parts = _recover_notes(archive, _relationships(archive, main), kinds)
+        if parts is None:
             raise
         # Require the same main content type as Document, even with broken notes.
         types = parse_manifest(archive.read(CONTENT_TYPES_URI.membername))

@@ -17,7 +17,9 @@ import gaia.rag.sdk as rag_sdk
 import gaia.ui._chat_helpers as helpers
 
 
-@pytest.mark.parametrize("damage", ["crc", "document"])
+@pytest.mark.parametrize(
+    "damage", ["crc", "note links crc", "footnote picture", "document"]
+)
 def test_word_upload_indexes_readable_body_and_marks_bad_notes(
     tmp_path, monkeypatch, damage
 ):
@@ -62,7 +64,11 @@ def test_word_upload_indexes_readable_body_and_marks_bad_notes(
         assert row["chunk_count"] > 0
         text = " ".join(" ".join(indexed).split())
         assert "Fee x=5 Endnote: Paid Monday." in text
-        assert "Rent | 900 Footnote: [not readable:" in text
+        if damage == "crc":
+            assert "Rent | 900 Footnote: [not readable:" in text
+        else:
+            assert "Rent | 900 Footnote: Monthly." in text
+            assert "[not readable:" not in text
         assert "Total." in text
 
 
