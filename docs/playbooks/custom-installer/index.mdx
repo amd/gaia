@@ -223,10 +223,10 @@ The bundle is a `.zip` containing your custom agents plus a `bundle.json` table 
 
 ```bash
 gaia agent export
-# → creates ~/.gaia/export.zip containing every agent under ~/.gaia/agents/
+# Creates export.zip in the GAIA folder
 ```
 
-Under the hood this calls `export_custom_agents()` in [`src/gaia/installer/export_import.py`](https://github.com/amd/gaia/blob/main/src/gaia/installer/export_import.py), which walks `~/.gaia/agents/` and writes a deterministic zip with a `bundle.json` manifest.
+The [exporter](https://github.com/amd/gaia/blob/main/src/gaia/installer/export_import.py) reads `agents/` in the GAIA folder (`GAIA_HOME`, then `GAIA_CONFIG_DIR`, otherwise `~/.gaia`) and writes a deterministic zip with a `bundle.json` manifest.
 
 ### Import
 
