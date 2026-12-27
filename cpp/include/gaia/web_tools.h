@@ -63,6 +63,8 @@ private:
 /// one of these share its time, so many in one answer don't each wait the whole of it.
 struct GAIA_API SearchPatience {
     static constexpr std::chrono::milliseconds kDefault{11 * 60 * 1000};  // tries after 1, 3, 6 and 10 minutes
+    /// With a person watching, who can ask again: one more try after a minute, then the answer.
+    static constexpr std::chrono::milliseconds kWatched{90 * 1000};
 
     explicit SearchPatience(std::chrono::milliseconds limit = kDefault,
                             std::function<void(const std::string& message)> onWait = nullptr)
@@ -70,10 +72,12 @@ struct GAIA_API SearchPatience {
 
     /// Start over with the whole time, for a new turn.
     void refill() { left = total; }
+    void refill(std::chrono::milliseconds limit) { total = left = limit; }
 
     std::chrono::milliseconds total;
     std::chrono::milliseconds left;
     bool eachSearch = false;  // every search gets the whole time: a host with no turns
+    bool keyOptionNamed = false;  // the search key a person could set is named once, not at every refusal
     std::function<void(const std::string& message)> progress;  // told what is being waited for
 };
 

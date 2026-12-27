@@ -555,6 +555,8 @@ export const enMessages = {
     'live.autoChecking': 'Checking whether this needs your OK…',
     'live.workspaceAuto': "Workspace access is on, so GAIA didn't ask first. {action}",
     'live.toolAction': '{action}: {detail}',
+    'live.searchLimited': 'DuckDuckGo is limiting searches. Trying again in {seconds} s.',
+    'live.searchSpaced': 'DuckDuckGo refuses quick searches. Searching in {seconds} s.',
     'live.readingPage': 'Reading page {page} of {total}…',
     'live.queued': 'Waiting for the GPU — {place} in line',
     'live.replyReady': 'GAIA has replied.',

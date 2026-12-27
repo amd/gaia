@@ -216,6 +216,11 @@ export function localizeLiveStatus(t: Translate, label: string): string {
     // A model id has no spaces, so "Downloading the embedding model …" is not one of these.
     m = /^Loading (\S+) into memory$/.exec(label);
     if (m) return t('live.loadingModel', { model: m[1] });
+    // `waitToSearch` in cpp/src/web_tools.cpp.
+    m = /^DuckDuckGo is limiting searches\. Trying again in (\d+) s\.$/.exec(label);
+    if (m) return t('live.searchLimited', { seconds: m[1] });
+    m = /^DuckDuckGo refuses quick searches\. Searching in (\d+) s\.$/.exec(label);
+    if (m) return t('live.searchSpaced', { seconds: m[1] });
     m = /^Reading page (\d+) of (\d+)…$/.exec(label);
     if (m) return t('live.readingPage', { page: m[1], total: m[2] });
     // `_queued_status_event` in _chat_helpers.py.

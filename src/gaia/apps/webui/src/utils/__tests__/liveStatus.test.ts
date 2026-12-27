@@ -3,6 +3,8 @@
 
 /** The live status line under a question reads in the chosen language. */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
@@ -57,6 +59,8 @@ describe('localizeLiveStatus', () => {
             'The model server stopped. GAIA is restarting it…',
             'Starting the model server…',
             'Reading page 4 of 12…',
+            'DuckDuckGo is limiting searches. Trying again in 45 s.',
+            'DuckDuckGo refuses quick searches. Searching in 12 s.',
             'Waiting for the GPU — 3rd in line',
             'Waiting for the GPU — 11th in line',
         ]) {
@@ -66,6 +70,19 @@ describe('localizeLiveStatus', () => {
 
     it('translates the reading line for Arabic', () => {
         expect(ar('Reading your request')).toBe('جارٍ قراءة طلبك (Reading your request)');
+    });
+
+    it('translates a wait for web search, in the words gaiacpp uses', () => {
+        const source = readFileSync(resolve(process.cwd(), '../../../../cpp/src/web_tools.cpp'), 'utf8');
+        expect(source).toContain('why + " in " + std::to_string(left) + " s."');
+        for (const why of ['DuckDuckGo is limiting searches. Trying again', 'DuckDuckGo refuses quick searches. Searching']) {
+            expect(source).toContain(`"${why}"`);
+            for (const lang of ['ar', 'de', 'es-419', 'pt-BR'] as const) {
+                const said = stripIsolates(localizeLiveStatus(translator(lang), `${why} in 45 s.`));
+                expect(said).toContain('45');
+                expect(said.startsWith(why)).toBe(false);
+            }
+        }
     });
 
     it('translates the model-server restart line for Arabic', () => {

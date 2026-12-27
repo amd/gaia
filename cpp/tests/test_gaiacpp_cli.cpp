@@ -8,6 +8,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <iterator>
@@ -234,6 +235,64 @@ TEST_F(GaiacppCli, StreamJsonShowsEachStepThenTheFinalRecordOnStdout) {
     EXPECT_TRUE(sawTool) << r.stdout_output;
     EXPECT_EQ(lines.back()["result"], "all done") << "the final record comes last";
     EXPECT_EQ(lines.back()["status"], "success");
+}
+
+// A search DuckDuckGo refuses waits up to ten minutes, which must not look like a hang.
+TEST_F(GaiacppCli, AWaitForSearchIsSaidOnStderrAndInTheStream) {
+    const std::string said = "DuckDuckGo is limiting searches. Trying again in ";
+    httplib::Server search;
+    search.Post("/s", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"(<a class="result__a" href="https://example.com/">Example</a>)", "text/html");
+    });
+    const int port = search.bind_to_any_port("127.0.0.1");
+    std::thread serving([&] { search.listen_after_bind(); });
+    std::map<std::string, std::string> env = isolated();
+    const std::string site = "http://127.0.0.1:" + std::to_string(port);
+    env["GAIA_WEB_SEARCH_URL"] = site + "/s";
+    env["GAIA_WEB_FETCH_ALLOW_PRIVATE"] = "1";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    fs::create_directories(dir_ / "gaia-home");
+    for (const std::string how : {"text", "json", "stream-json", "text --quiet"}) {
+        SCOPED_TRACE(how);
+        // Another run was refused, and has seconds left to wait.
+        std::ofstream(dir_ / "gaia-home" / "search_wait.json")
+            << json{{site, {{"until", std::time(nullptr) + 5}, {"blocked", 1}}}}.dump();
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall("web_search", R"({"query":"weather"})"), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(
+            bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+                " --native-tools always --no-memory --no-skills --no-final-check --output-format " + how,
+            60000, (dir_ / "work").string(), env);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(r.stderr_output.find(said) != std::string::npos, how != "text --quiet") << r.stderr_output;
+        int statusLines = 0;
+        std::istringstream in(r.stdout_output);
+        for (std::string line; std::getline(in, line);) {
+            const json parsed = json::parse(line, nullptr, false);
+            if (!parsed.is_object() || parsed.value("kind", "") != "status") continue;
+            ++statusLines;
+            EXPECT_EQ(parsed["phase"], "web_search");
+            EXPECT_EQ(parsed["message"].get<std::string>().rfind(said, 0), 0u) << line;
+        }
+        EXPECT_EQ(statusLines > 0, how == "stream-json") << r.stdout_output;
+        if (how != "stream-json") EXPECT_EQ(r.stdout_output.find(said), std::string::npos) << r.stdout_output;
+    }
+    // Nobody can ask a -p run again, so it waits longer than a chat does.
+    std::ofstream(dir_ / "gaia-home" / "search_wait.json")
+        << json{{site, {{"until", std::time(nullptr) + 300}, {"blocked", 3}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("web_search", R"({"query":"weather"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("gave up"), 100, 0, 5));
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(
+        bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+            " --native-tools always --no-memory --no-skills --no-final-check",
+        10000, (dir_ / "work").string(), env);
+    EXPECT_NE(r.stderr_output.find(said), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(r.stdout_output.find("gave up"), std::string::npos) << r.stdout_output;
+    search.stop();
+    serving.join();
 }
 
 // One reader takes both agents: select(.type == "result") finds the record, and only the record.

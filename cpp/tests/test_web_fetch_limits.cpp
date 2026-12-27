@@ -634,6 +634,34 @@ TEST(WebSearchRateLimit, ABlockThatStaysIsAskedAgainAfterOneThreeSixAndTenMinute
     for (const std::string& m : said) EXPECT_TRUE(has(m, "DuckDuckGo is limiting searches. Trying again in ")) << m;
 }
 
+// A person who is watching can ask again, so they get an answer after about a minute, not eleven.
+TEST(WebSearchRateLimit, AWatchedSearchStopsAtTheSecondRefusalAndNamesTheKeyOnce) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    RateLimitedSearch s(1000, "");
+    AllowPrivateFetch allow;
+    const auto patience = std::make_shared<SearchPatience>(SearchPatience::kWatched);
+    const std::string endpoint = "http" + s.at("/s");
+    const std::string first = search(endpoint, patience).value("error", "");
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_LE(WebTools::searchWaitSkippedForTests().count(), 60 * 1000);
+    EXPECT_TRUE(has(first, "the web search was refused, so nothing in it was looked up just now")) << first;
+    EXPECT_TRUE(has(first, "asking again later can work")) << first;
+    EXPECT_TRUE(has(first, "TAVILY_API_KEY")) << first;
+
+    // Another search in the same turn ends at once, without asking DuckDuckGo again.
+    const std::string second = search(endpoint, patience).value("error", "");
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_TRUE(has(second, "the web search was refused, so nothing in it was looked up just now")) << second;
+    EXPECT_FALSE(has(second, "TAVILY_API_KEY")) << second;
+}
+
 // DuckDuckGo refused gaiacpp's second search when it came within 12 seconds, from a new process too.
 TEST(WebSearchRateLimit, ManySearchesAreSpacedOutAcrossProcesses) {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();

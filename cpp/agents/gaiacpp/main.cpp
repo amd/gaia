@@ -1780,7 +1780,7 @@ extern "C" void onSignal(int) {
 extern "C" void onStopGraceOver(int) { std::_Exit(143); }
 #endif
 
-void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false);
+std::function<void(const gaia::json&)> writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false);
 
 // Tools only: the calling program brings its own model, so none is contacted.
 int runMcp(const Cli& cli) {
@@ -1851,11 +1851,12 @@ std::string newPrintSessionId() {
 
 // Keep explicit GAIA_STEP_LOG records intact. An automatically named trace
 // includes timings and counts only: tool arguments and errors can contain user data.
-void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui) {
+// Returns the writer, for lines that are not steps; empty when nothing is written.
+std::function<void(const gaia::json&)> writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui) {
     std::string path = startupEnv()[gaia::Setting::StepLog];
     // Capture stdout before print mode redirects progress to stderr.
     std::streambuf* wire = cli.outputFormat == "stream-json" ? std::cout.rdbuf() : nullptr;
-    if (path.empty() && !cli.trace && !cli.stats && !wire) return;
+    if (path.empty() && !cli.trace && !cli.stats && !wire) return {};
     const bool automatic = cli.trace && path.empty();
     if (automatic) {
         const auto home = gaia::gaiaHome();
@@ -1879,7 +1880,7 @@ void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui) {
         }
         if (cli.trace) std::cerr << "gaiacpp trace: " << path << '\n';
     }
-    agent.setStepLogger([writer, automatic, stats = cli.stats, tui, &agent, wire](const gaia::json& step) {
+    const auto write = [writer, automatic, stats = cli.stats, tui, &agent, wire](const gaia::json& step) {
         std::lock_guard<std::mutex> lock(writer->mutex);
         if (stats && step.value("kind", "") == "llm") {
             std::ostringstream line;
@@ -1912,7 +1913,9 @@ void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui) {
             writer->log.close();
             std::cerr << "gaiacpp: step log write failed. Check available disk space.\n";
         }
-    });
+    };
+    agent.setStepLogger(write);
+    return write;
 }
 
 void indexNamedDocuments(gaia::GaiaAgent& agent, const Cli& cli) {
@@ -2356,7 +2359,19 @@ std::string headlessWording(std::string text) {
 
 class HeadlessConsole : public gaia::CleanConsole {
 public:
+    using Line = std::function<void(const gaia::json&)>;
+
+    /// `statusLine` also gets each progress message, for a program that reads the run as it happens.
+    explicit HeadlessConsole(Line statusLine = nullptr) : statusLine_(std::move(statusLine)) {}
+
     void printError(const std::string& message) override { CleanConsole::printError(headlessWording(message)); }
+    void printToolProgress(const std::string& phase, const std::string& message) override {
+        CleanConsole::printToolProgress(phase, message);
+        if (statusLine_) statusLine_({{"kind", "status"}, {"phase", phase}, {"message", message}});
+    }
+
+private:
+    Line statusLine_;
 };
 
 int runPrint(const Cli& cli) {
@@ -2417,6 +2432,7 @@ int runPrint(const Cli& cli) {
     const bool approved = !cli.denyGated && (cli.skipPermissions || !cli.acceptEdits);
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     options.operatorApproved = approved;
+    options.searchPatience = gaia::SearchPatience::kDefault;  // nobody is there to ask again
     // Nothing narrowed the folders (--allow-dir, GAIA_ALLOWED_PATHS), so the run has full access.
     if (approved && cli.allowDirs.empty() && !gaia::envAllowedPaths()) options.fullAccess = true;
     if (!gaia::detail::trim(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
@@ -2467,7 +2483,8 @@ int runPrint(const Cli& cli) {
                                      ". Point GAIA_TURN_LOG at a writable file, or unset it.");
         }
     }
-    writeStepLog(agent, cli);
+    const auto writeStep = writeStepLog(agent, cli);
+    if (streamJson) agent.setOutputHandler(std::make_unique<HeadlessConsole>(writeStep));
 
     // Last, so start-up uses up the wait for a pipe that stays silent.
     if (pipedInput) agent.setTurnMaterial(readPipedInput(*pipedInput));
@@ -2648,7 +2665,9 @@ int runServe(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
-    gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
+    gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    options.searchPatience = gaia::SearchPatience::kDefault;
+    gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     writeStepLog(agent, cli);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
