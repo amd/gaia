@@ -7,9 +7,12 @@
 
 #ifndef _WIN32
 
+#include "../src/process_tree.h"
+#include "support/ticking_program.h"
 #include "support/wait_until.h"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -22,6 +25,7 @@
 
 #include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <gaia/mcp_client.h>
@@ -111,6 +115,63 @@ constexpr bool kTracksEveryDescendant = false;  // macOS: the command's process 
 #endif
 
 }  // namespace
+
+#ifdef __linux__
+TEST(PosixProcessCleanup, OnlyAConfirmedZombieWithNoLiveWorkersCanBeIgnored) {
+    const auto stat = [](const std::string& state, const std::string& threads) {
+        // A command name may contain a closing parenthesis. Threads and start time are fields 20 and 22.
+        return "42 (task ) with spaces) " + state + " 7 25 25 0 -1 0 0 0 0 0 0 0 0 0 20 0 " +
+               threads + " 0 12345 654";
+    };
+    gaia::detail::ProcStat member;
+    ASSERT_TRUE(gaia::detail::parseProcStat(42, stat("Z", "1"), member));
+    EXPECT_TRUE(member.zombie);
+    EXPECT_EQ(member.ppid, 7);
+    EXPECT_EQ(member.startTime, 12345u);
+    for (const auto& line : {stat("R", "1"), stat("S", "1"), stat("Z", "2"), stat("Z", "?")}) {
+        ASSERT_TRUE(gaia::detail::parseProcStat(42, line, member));
+        EXPECT_FALSE(member.zombie) << line;
+    }
+    EXPECT_FALSE(gaia::detail::parseProcStat(42, "", member));
+    EXPECT_FALSE(gaia::detail::parseProcStat(42, "42 (incomplete) Z 7", member));
+}
+#endif
+
+#if defined(__linux__) || defined(__APPLE__)
+TEST(PosixProcessCleanup, AFinishedCommandsWatcherIsReapedWhileAnotherCommandKeepsRunning) {
+    const fs::path dir = freshDir("watchers");
+    {
+        gaia::ShellSession session(dir.string());
+        session.endBackgroundPrograms();
+        const auto start = [&](const std::string& name) {
+            const auto launch = testsupport::startTicking(name, true) + " echo $! > " + name + ".pid";
+            EXPECT_EQ(session.run(launch).exitCode, 0);
+            const auto pid = readPid(dir / (name + ".pid"));
+            return pid ? ::getpgid(*pid) : -1;
+        };
+        const pid_t first = start("short"), second = start("long");
+        ASSERT_GT(first, 1);
+        ASSERT_GT(second, 1);
+        ASSERT_NE(first, second);
+        // Only the watcher is our child in each group. Observe it without reaping it.
+        const auto watching = [](pid_t group) {
+            siginfo_t info{};
+            return ::waitid(P_PGID, group, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == 0;
+        };
+        ASSERT_TRUE(testsupport::waitUntil([&] { return watching(first) && watching(second); },
+                                           "the watchers to join both groups"));
+        std::ofstream(dir / "short.stop") << "stop";
+        EXPECT_TRUE(testsupport::waitUntil([&] {
+            session.reviewBackgroundPrograms();
+            siginfo_t info{};
+            return ::waitid(P_PGID, first, &info, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD;
+        }, "the completed program's watcher to be reaped"));
+        EXPECT_TRUE(watching(second));
+        EXPECT_TRUE(testsupport::stillTicking(dir / "long"));
+    }
+    fs::remove_all(dir);
+}
+#endif
 
 TEST(PosixProcessCleanup, AProgramStartedInTheBackgroundStopsWithTheCommandAtItsTimeLimit) {
     const fs::path dir = freshDir("bg");

@@ -55,6 +55,7 @@
 #   endif
 #   ifdef __APPLE__
 #       include <crt_externs.h>
+#       include <sys/sysctl.h>
 #   else
 extern char** environ;
 #   endif
@@ -105,12 +106,15 @@ private:
 #else
     /// `group` is the process group of a command that has ended.
     void keep(pid_t group);
-    void look() {}  // the watcher judges them once, at the end
+    void look(std::unique_lock<std::mutex>& session);
 
 private:
+    void reap();
+    std::chrono::steady_clock::time_point nextReview_{};
     struct Kept {
         pid_t watcher;
-        int hold;  // the watcher ends the group once this closes
+        pid_t group;
+        int hold;  // EOF ends the group. A byte retires the watcher alone.
     };
 #endif
     std::vector<Kept> kept_;
@@ -1892,8 +1896,13 @@ void ShellSession::endBackgroundPrograms() {
 }
 
 void ShellSession::reviewBackgroundPrograms() {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->background) impl_->background->look();
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    if (!impl_->background) return;
+#ifdef _WIN32
+    impl_->background->look();
+#else
+    impl_->background->look(lock);
+#endif
 }
 
 #ifdef _WIN32
@@ -2088,29 +2097,33 @@ MachineLock::~MachineLock() {
 #ifndef _WIN32
 namespace gaia {
 
+bool detail::parseProcStat(pid_t pid, const std::string& line, ProcStat& out) {
+    const size_t close = line.rfind(')');
+    if (close == std::string::npos) return false;
+    std::istringstream rest(line.substr(close + 1));
+    std::string state, field;
+    long ppid = 0;
+    if (!(rest >> state >> ppid) || state.size() != 1) return false;
+    bool singleThread = false;
+    for (int i = 5; i < 22; ++i) {
+        if (!(rest >> field)) return false;
+        // A dead thread-group leader can still have live worker threads.
+        if (i == 20) singleThread = field == "1";
+    }
+    unsigned long long start = 0;
+    if (!(rest >> start)) return false;
+    out = {pid, static_cast<pid_t>(ppid), start, state == "Z" && singleThread};
+    return true;
+}
+
 namespace {
 
-struct ProcStat {
-    pid_t pid = 0;
-    pid_t ppid = 0;
-    unsigned long long startTime = 0;
-};
+using detail::ProcStat;
 
 bool readProcStat(pid_t pid, ProcStat& out) {
     std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
     std::string line;
-    if (!std::getline(in, line)) return false;
-    const size_t close = line.rfind(')');
-    if (close == std::string::npos) return false;
-    std::istringstream rest(line.substr(close + 1));
-    std::string field;
-    long ppid = 0;
-    rest >> field >> ppid;  // state, ppid
-    for (int i = 0; i < 17 && (rest >> field); ++i) {}
-    unsigned long long start = 0;
-    if (!(rest >> start)) return false;
-    out = {pid, static_cast<pid_t>(ppid), start};
-    return true;
+    return std::getline(in, line) && detail::parseProcStat(pid, line, out);
 }
 
 }  // namespace
@@ -2204,7 +2217,88 @@ void endOwnGroup() {
 
 }  // namespace
 
+void BackgroundPrograms::reap() {
+    kept_.erase(std::remove_if(kept_.begin(), kept_.end(), [](const Kept& k) {
+        const pid_t done = ::waitpid(k.watcher, nullptr, WNOHANG);
+        if (done != k.watcher && !(done < 0 && errno == ECHILD)) return false;
+        if (k.hold >= 0) ::close(k.hold);
+        return true;
+    }), kept_.end());
+}
+
+void BackgroundPrograms::look(std::unique_lock<std::mutex>& session) {
+    reap();
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    if (kept_.empty() || now < nextReview_) return;
+    nextReview_ = now + std::chrono::seconds(1);
+    struct Candidate {
+        pid_t watcher;
+        bool alone = false;
+    };
+    std::map<pid_t, Candidate> groups;
+    for (const Kept& k : kept_) {
+        if (k.hold >= 0) groups.emplace(k.group, Candidate{k.watcher});
+    }
+    if (groups.empty()) return;
+
+    // One bounded check for the whole turn, outside the session lock. An incomplete
+    // scan cannot prove a group is empty. A later turn can check again.
+    session.unlock();
+    const auto deadline = Clock::now() + std::chrono::milliseconds(10);
+#ifdef __linux__
+    DIR* dir = ::opendir("/proc");
+    if (!dir) return;
+    bool complete = false;
+    while (!groups.empty() && Clock::now() < deadline) {
+        errno = 0;
+        const dirent* entry = ::readdir(dir);
+        if (!entry) {
+            complete = errno == 0;
+            break;
+        }
+        const pid_t pid = static_cast<pid_t>(std::strtol(entry->d_name, nullptr, 10));
+        if (pid <= 0) continue;
+        const pid_t group = ::getpgid(pid);
+        if (group < 0 && errno != ESRCH) break;
+        const auto it = groups.find(group);
+        if (it == groups.end()) continue;
+        if (it->second.watcher == pid) {
+            it->second.alone = true;
+        } else {
+            // A container's init may never reap a finished program. Keep watching
+            // a live group member or one whose state cannot be read.
+            ProcStat member;
+            if (!readProcStat(pid, member) || !member.zombie) groups.erase(it);
+        }
+    }
+    ::closedir(dir);
+    if (!complete) return;
+#elif defined(__APPLE__)
+    for (auto& [group, candidate] : groups) {
+        if (Clock::now() >= deadline) break;
+        int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group};
+        struct kinfo_proc members[2]{};
+        size_t size = sizeof(members);
+        candidate.alone = ::sysctl(mib, 4, members, &size, nullptr, 0) == 0 &&
+                          size == sizeof(members[0]) && members[0].kp_proc.p_pid == candidate.watcher;
+    }
+#endif
+    if (!session.try_lock()) return;
+    for (Kept& k : kept_) {
+        const auto it = groups.find(k.group);
+        if (k.hold < 0 || it == groups.end() || !it->second.alone || it->second.watcher != k.watcher) continue;
+        // This is the only byte ever sent down the empty pipe. The watcher exits
+        // without signalling anything, even if the process list has since changed.
+        if (writeAllNoSigpipe(k.hold, "x", 1)) {
+            ::close(k.hold);
+            k.hold = -1;
+        }
+    }
+}
+
 void BackgroundPrograms::keep(pid_t group) {
+    reap();
     int hold[2];
     if (::kill(-group, 0) != 0 || ::pipe(hold) != 0) return;
     for (int fd : hold) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
@@ -2219,18 +2313,24 @@ void BackgroundPrograms::keep(pid_t group) {
         }
         if (::setpgid(0, group) != 0) ::_exit(0);  // the group is already gone
         char byte;
-        while (::read(hold[0], &byte, 1) < 0 && errno == EINTR) {}
-        endOwnGroup();
+        ssize_t n;
+        do {
+            n = ::read(hold[0], &byte, 1);
+        } while (n < 0 && errno == EINTR);
+        if (n == 0) endOwnGroup();
         ::_exit(0);
     }
     ::close(hold[0]);
     if (watcher < 0) ::close(hold[1]);
-    else kept_.push_back({watcher, hold[1]});
+    else kept_.push_back({watcher, group, hold[1]});
 }
 
 BackgroundPrograms::~BackgroundPrograms() {
+    // Notify every group before waiting for any one watcher.
     for (const Kept& k : kept_) {
-        ::close(k.hold);
+        if (k.hold >= 0) ::close(k.hold);
+    }
+    for (const Kept& k : kept_) {
         while (::waitpid(k.watcher, nullptr, 0) < 0 && errno == EINTR) {}
     }
 }

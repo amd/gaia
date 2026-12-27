@@ -900,7 +900,7 @@ private:
         return it == sessions_.end() ? nullptr : it->second;
     }
 
-    std::shared_ptr<Session> session(const std::string& id) {
+    std::shared_ptr<Session> session(const std::string& id, std::vector<std::shared_ptr<Session>>& evicted) {
         std::lock_guard<std::mutex> lock(sessionsMu_);
         auto it = sessions_.find(id);
         if (it != sessions_.end()) {
@@ -923,6 +923,7 @@ private:
             }
             if (oldest == sessions_.end()) oldest = oldestWaiting;
             if (oldest == sessions_.end()) break;  // every chat is mid-turn
+            evicted.push_back(std::move(oldest->second));
             sessions_.erase(oldest);
         }
         auto s = std::make_shared<Session>();
@@ -2480,7 +2481,8 @@ private:
             if (earlyCancels_.erase(runId)) run->cancelled = true;
         }
         // '~' is not a session id character, so a one-turn key can never name a real chat.
-        auto s = session(sid.empty() ? "~" + runId : sid);
+        std::vector<std::shared_ptr<Session>> evicted;
+        auto s = session(sid.empty() ? "~" + runId : sid, evicted);
         if (!takeTurn(*s, run)) {
             {
                 std::lock_guard<std::mutex> lock(runsMu_);
@@ -2488,6 +2490,9 @@ private:
             }
             throw BadRequest(409, "This session is already running a turn");
         }
+        // Claim this turn before waiting for idle chats' MCP servers and
+        // background programs to stop. Other sessions can use the map meanwhile.
+        evicted.clear();
         if (workspace) {
             std::lock_guard<std::mutex> lock(s->workspaceMu);
             s->workspaceFolders = std::move(*workspace);
