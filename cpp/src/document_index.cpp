@@ -1158,6 +1158,23 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
     return pages;
 }
 
+// A table row is one line of text, so a line break in a cell must not end it.
+std::string cellOnOneLine(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    bool space = false;
+    for (const char c : text) {
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            space = !out.empty();
+            continue;
+        }
+        if (space) out += ' ';
+        space = false;
+        out += c;
+    }
+    return out;
+}
+
 std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
     std::vector<std::string> lines;
     XmlTag tag;
@@ -1209,6 +1226,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
                         if (!para.empty()) cellText += (cellText.empty() ? "" : " ") + para;
                         pPos = afterP;
                     }
+                    cellText = cellOnOneLine(cellText);
                     if (!cellText.empty()) rowLine += (rowLine.empty() ? "" : " | ") + cellText;
                 }
                 if (!rowLine.empty()) lines.push_back(std::move(rowLine));
@@ -1618,6 +1636,7 @@ std::string docxText(const std::string& path) {
             budget.parsed(part.text.size());
             if (part.kind == "tc") {
                 if (parent.kind != "tr") invalid();
+                part.text = cellOnOneLine(part.text);
                 if (parent.hasCell) parent.text += " | ";
                 parent.hasCell = true;
                 parent.hasText = parent.hasText || !part.text.empty();

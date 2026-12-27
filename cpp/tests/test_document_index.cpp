@@ -1417,6 +1417,23 @@ TEST(DocumentIndexTest, PptxExtractsSlidesInNumericOrderWithNotesAndTables) {
     EXPECT_NE(hits[0].chunk.text.find("Slide 2"), std::string::npos);
 }
 
+TEST(DocumentIndexTest, PptxLineBreakInATableCellStaysInItsRow) {
+    TempDir d;
+    const std::string xml =
+        R"(<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Plans</a:t></a:r><a:br/>)"
+        R"(<a:r><a:t>2026</a:t></a:r></a:p></p:txBody></p:sp><a:tbl>)"
+        R"(<a:tr><a:tc><a:p><a:r><a:t>Pro</a:t></a:r></a:p></a:tc>)"
+        R"(<a:tc><a:p><a:r><a:t>SSO</a:t></a:r><a:br/><a:r><a:t>Audit  log</a:t></a:r></a:p>)"
+        R"(<a:p><a:r><a:t>Support</a:t></a:r></a:p></a:tc></a:tr>)"
+        R"(<a:tr><a:tc><a:p><a:r><a:t>Free</a:t></a:r></a:p></a:tc>)"
+        R"(<a:tc><a:p><a:r><a:t>Chat</a:t></a:r></a:p></a:tc></a:tr>)"
+        R"(</a:tbl></p:spTree></p:cSld></p:sld>)";
+    const auto pages =
+        DocumentIndex::extractPages(writeBinary(d.path / "plans.pptx", buildStoredZip({{"ppt/slides/slide1.xml", xml}})));
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages[0].second, "Slide 1\nPlans\n2026\nPro | SSO Audit log Support\nFree | Chat");
+}
+
 TEST(DocumentIndexTest, PptxRespectsPresentationSlideOrder) {
     TempDir d;
     const std::string pres =
@@ -2292,6 +2309,19 @@ TEST(DocxTextTest, LineBreaksBecomeNewlines) {
     EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Page one</w:t><w:br w:type="page"/><w:t>Page two</w:t>)"
                               R"(<w:cr/><w:t>End</w:t></w:r></w:p>)"),
               "Page one\nPage two\nEnd");
+}
+
+TEST(DocxTextTest, LineBreakInATableCellStaysInItsRow) {
+    TempDir d;
+    const auto cell = [](const std::string& run) { return "<w:tc><w:p><w:r>" + run + "</w:r></w:p></w:tc>"; };
+    const auto table = [](const std::string& cells) { return "<w:tbl><w:tr>" + cells + "</w:tr></w:tbl>"; };
+    const std::string pro = cell("<w:t>Pro</w:t>");
+    EXPECT_EQ(docxBodyText(d, table(pro + cell("<w:t>SSO</w:t><w:br/><w:t>Audit log</w:t><w:cr/><w:t>Support</w:t>"))),
+              "Pro | SSO Audit log Support");
+    EXPECT_EQ(docxBodyText(d, table(pro + "<w:tc><w:p/>" + table(cell("<w:t>a</w:t><w:br/><w:t>b</w:t>")) + "</w:tc>")),
+              "Pro | a b");
+    // A cell with only a break is an empty column, and a row of them is an empty row.
+    EXPECT_EQ(docxBodyText(d, table(cell("<w:br/>") + pro) + table(cell("<w:br/>"))), " | Pro");
 }
 
 TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
