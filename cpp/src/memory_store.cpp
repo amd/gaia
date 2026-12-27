@@ -2388,7 +2388,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                                                   &replaced);
             json result = {{"status", "success"}, {"id", id}};
             if (!labelNote.empty()) {
-                result["message"] = "Saved. " + labelNote + " Remembered: " + firstChars(fact, 80);
+                result["message"] = "Saved. " + labelNote + (sensitive ? "" : " Remembered: " + firstChars(fact, 80));
                 result["ignored"] = {{"category", ignoredLabel}};
             }
             if (!replaced.empty()) {

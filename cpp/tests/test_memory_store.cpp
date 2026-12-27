@@ -5,6 +5,7 @@
 
 #include "support/env.h"
 #include <gaia/database.h>
+#include <gaia/approval_text.h>
 #include <gaia/memory_store.h>
 #include <gaia/secrets.h>
 #include <gaia/tool_registry.h>
@@ -439,8 +440,13 @@ TEST(MemoryStoreTest, AnUnknownOrProfileCategoryIsSavedAsAFact) {
     EXPECT_EQ(todo.value("message", ""),
               "Saved. Filed as a fact: 'todo' is not a category" + use + " Remembered: Buy oat milk on Friday");
 
+    const json hidden = reg.executeTool(
+        "remember", json{{"fact", "Seeing a therapist on Tuesdays"}, {"category", "todo"}, {"sensitive", true}});
+    ASSERT_EQ(hidden["status"], "success") << hidden.dump();
+    EXPECT_EQ(hidden.dump().find("therapist"), std::string::npos) << hidden.dump();
+
     const auto saved = m.recall("", "", 10, true);
-    ASSERT_EQ(saved.size(), 2u);
+    ASSERT_EQ(saved.size(), 3u);
     for (const auto& e : saved) EXPECT_EQ(e.category, "fact") << e.content;
     EXPECT_TRUE(m.recall("", "profile", 10, true).empty()) << "a chat never writes a profile memory";
     EXPECT_NE(m.promptBlock().find("Known facts:"), std::string::npos) << m.promptBlock();
@@ -868,12 +874,14 @@ TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
     EXPECT_EQ(shown["status"], "success");
     EXPECT_EQ(shown.value("erased", ""), "Allergic to shellfish");
     EXPECT_FALSE(shown.contains("sensitive"));
+    EXPECT_EQ(toolResultPreview("forget", shown), "Forgot: Allergic to shellfish");
 
     const json hidden = reg.executeTool("forget", json{{"id", secret}});
     EXPECT_EQ(hidden["status"], "success");
     EXPECT_EQ(hidden.value("sensitive", false), true);
     EXPECT_FALSE(hidden.contains("erased"));
     EXPECT_EQ(hidden.dump().find("therapist"), std::string::npos) << hidden.dump();
+    EXPECT_EQ(toolResultPreview("forget", hidden), "Forgot a private memory");
 
     const json missing = reg.executeTool("forget", json{{"id", plain}});
     EXPECT_EQ(missing["status"], "error");

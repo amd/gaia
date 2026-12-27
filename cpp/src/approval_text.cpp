@@ -111,8 +111,9 @@ std::string outcomeOf(const std::string& tool, const json& r) {
         return verb->second + (skill.empty() ? " the skill" : " the " + clip(skill, 120) + " skill");
     }
     if (tool == "remember" && argOf(r, "message").empty()) return "Saved to memory";
-    if (tool == "update_memory") return "Updated the memory";
+    if (tool == "update_memory" && argOf(r, "message").empty()) return "Updated the memory";
     if (tool == "forget") {
+        if (r.value("sensitive", json()) == true) return "Forgot a private memory";
         const std::string text = argOf(r, "erased");
         return text.empty() ? "Forgot a memory" : "Forgot: " + clip(text, 180);
     }

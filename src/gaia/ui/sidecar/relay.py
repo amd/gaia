@@ -871,6 +871,7 @@ def _dispatch_one(
         handler.relay_sensitive_memory = False
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
+        if was_sensitive or (isinstance(data, dict) and data.get("sensitive") is True):
             preview = ""  # it can quote the memory
         success = _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
