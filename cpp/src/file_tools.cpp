@@ -2388,27 +2388,22 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
-        "Search for files by name pattern and/or content. The pattern supports "
-        "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
-        "containing '/' is matched against the path relative to the search "
-        "root, otherwise against the file name. Files excluded by .gitignore, "
-        ".git/info/exclude, and the .git directory are skipped. Use recent_days for the latest files "
-        "or content_pattern for a literal substring. The search ignores case only if it finds no exact match.";
+        "Search for files by name, content or age. Skips .git and files that git ignores. Ignores case only "
+        "when nothing matches exactly.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
-         "Glob pattern to match file names or relative paths "
-         "(e.g. '*.cpp', 'test_*', 'src/**/*.h'), or a full path such as "
-         "'C:\\work\\notes.txt' or '/home/me/*.txt', which searches that folder"},
+         "Glob (*, ?, [abc], ** for folders) for the file name, or with '/' for the path under the search "
+         "folder, e.g. 'test_*' or 'src/**/*.h'. A full path searches that folder."},
         {"path", ToolParamType::STRING, /*required=*/false,
-         "Root directory to search in (default: current directory)"},
+         "Folder to search (default: current directory)"},
         {"content_pattern", ToolParamType::STRING, /*required=*/false,
-         "Substring to search for within matched files"},
+         "Literal text to find in the matched files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
-         "Maximum number of results to return (default: 50)"},
+         "Default: 50"},
         {"recent_days", ToolParamType::INTEGER, false,
-         "Return files modified in the last 1-36500 days, newest first, with size and age. "
-         "Use pattern '*' for all files. Cannot combine with content_pattern. Limit 200 results."},
+         "Only files modified in the last 1-36500 days, newest first, with size and age. Not with "
+         "content_pattern. Limit 200 results."},
     };
     info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;

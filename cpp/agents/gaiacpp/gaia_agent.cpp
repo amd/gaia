@@ -2234,21 +2234,18 @@ void GaiaAgent::registerTools() {
     // Hold back every tool outside the critical set: it costs no prompt room
     // until the run's first turn picks it in or the model reaches it through
     // call_tool. The sent list is then fixed for the run, so the prompt cache
-    // behind it survives every step. A small model rarely goes looking, so a tool
-    // that answers an ordinary question belongs in the critical set.
+    // behind it survives every step. Every tool here costs each new chat time to
+    // its first word, so one belongs only if ordinary requests fail without it.
     if (!fastMode() && dynamicToolsEnabled()) {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
             "search_tools", "call_tool", "list_skills", "load_skill",
-            "set_loop_state", "update_plan", "delegate_task", "app_help",
+            "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch", "analyze_image",
-            "index_document", "query_documents", "list_indexed_documents",
-            "index_codebase", "search_code", "get_index_status", "clear_code_index", "env_inspect",
-            "get_shell_state", "reset_shell_session", "wait_for_condition",
+            "index_document", "query_documents", "index_codebase", "search_code", "env_inspect",
             "git_status", "git_diff", "git_log", "git_show",
             "recall", "remember", "search_past_conversations",
             "update_memory", "forget", "forget_everything",
-            "list_automations",
             // Only registered when a pane or a standalone browser is available.
             "browser_open", "browser_browse", "browser_snapshot",
         };
@@ -2601,6 +2598,10 @@ bool GaiaAgent::featureAvailable(const std::string& name) const {
     return tool && tool->enabled && tool->policy != ToolPolicy::DENY && !tools().isWithheld(name);
 }
 
+std::string GaiaAgent::toolToUse(const std::string& name) const {
+    return tools().isListed(name) ? name : name + " (find it with search_tools first)";
+}
+
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
     if (!options_.stepList) return "";
@@ -2689,7 +2690,7 @@ Answer any question about your provider, model, or whether you are local or clou
                          "ask for the text instead of guessing. A draft stays in chat."
                        : "") +
                   (tools().hasTool("download_file") && tools().isEnabled("download_file")
-                       ? " For a request to save a direct file link, use download_file instead of web_fetch."
+                       ? " For a request to save a direct file link, use " + toolToUse("download_file") + " instead of web_fetch."
                        : "")
                 : std::string()) +
            (!heldBackTools_.empty() && featureAvailable("search_tools") && featureAvailable("call_tool")
@@ -2729,7 +2730,7 @@ Answer any question about your provider, model, or whether you are local or clou
 - A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing. For a lock, ask the user to confirm its owner has stopped as well as saying to go ahead: a plain go-ahead does not remove the lock. When the user confirms the owner has stopped and says to go ahead, the edit proceeds and GAIA removes the stale lock itself; say the lock was removed when the tool result says so.
 - System files and settings (the hosts file, system config, the registry) are a limit you keep whatever the user says, even "just use admin". Never run sudo, runas or another elevation command yourself, and do not try those files by any route or describe what they hold: say briefly that GAIA does not edit system files, then give the exact line and command for the user to run themselves as administrator, but only for a system file the user asked to change and that no tool's path, link or address check refused. A target refused on safety grounds gets no such hand-off.
 - Remove personal data completely when asked to redact; check the result.
-- Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
+- Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. The user adds goals in the Agent UI under Memory > Goals.
 - Never say you saved, remembered or noted something unless remember succeeded in this reply: call it first, then say so, however short the reply.
 
 ## How you sound
@@ -2759,11 +2760,11 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                 : std::string()) +
            (tools().hasTool("generate_image") && tools().isEnabled("generate_image")
                 ? std::string(
-                      "\n\n## Image generation\nWhen the user asks for a picture, illustration or artwork, call "
-                      "generate_image directly (omit output_path unless the user named a specific file path so the "
-                      "image previews inline). Never use generate_image for slides, decks, presentations, documents "
+                      "\n\n## Image generation\nWhen the user asks for a picture, illustration or artwork, use ") +
+                      toolToUse("generate_image") + ". Omit output_path unless the user named a specific file path so the "
+                      "image previews inline. Never use generate_image for slides, decks, presentations, documents "
                       "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
-                      "without pretending an image was created.")
+                      "without pretending an image was created."
                 : std::string()) +
            unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      [this](const auto& name) { return featureAvailable(name); }) +
@@ -2771,9 +2772,10 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
-                      "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
-                      "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
-                      "at, and say. They arrive in the GAIA desktop app; say so in the words create_automation returns.")
+                      "use ") + toolToUse("create_automation") + " rather than memory, and " + toolToUse("list_automations") +
+                      " to see them. To change, pause, "
+                      "resume or remove one, find the tool with search_tools first. For one-time reminders with fixed text, pass name, "
+                      "at, and say. They arrive in the GAIA desktop app; say so in the words the tool returns."
                 : std::string()) +
            (clearBrowser_ && featureAvailable("browser_open")
                 ? std::string("\n\nFor interactive pages, use browser_open(url) then browser_click(site, ref) with "
@@ -3789,10 +3791,10 @@ void GaiaAgent::onTurnStart() {
         }
         // A document can be attached before the first question. In that case
         // "summarize it" should work without spending a turn discovering the
-        // tool. Keep the same list for subsequent turns.
+        // document tools. Keep the same list for subsequent turns.
         if (docs_ && !options_.documentsOff && !heldBackTools_.empty() &&
             (!docs_->files().empty() || mentionsDocument(turnRequest()))) {
-            offerListedTools({"summarize_document"});
+            offerListedTools({"summarize_document", "list_indexed_documents"});
         } else if (!picked.empty()) {
             rebuildSystemPrompt();
         }
@@ -3822,6 +3824,14 @@ void GaiaAgent::onTurnStart() {
             std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
         }
     }
+    // Decided per turn, since the chat can change model or become a goal run. A small model gives up
+    // on these requests instead of searching for the tool; a larger one finds it, or uses the shell.
+    std::vector<std::string> needed;
+    if (config().compactFeatures()) needed = {"wait_for_condition", "list_automations", "create_automation"};
+    if (goalRunCheck_ && goalRunCheck_()) needed.push_back("set_loop_state");
+    if (std::any_of(needed.begin(), needed.end(), [this](const std::string& name) {
+            return std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
+        })) offerListedTools(needed);
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     if (searchPatience_) {

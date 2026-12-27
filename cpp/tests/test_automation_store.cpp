@@ -93,6 +93,12 @@ TEST(AutomationTimingTest, ParseWhenRelativeClockAndIso) {
     EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("at 12:15am", now), localEpoch(2026, 11, 7, 0, 15));
     EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("2026-12-01T09:00", now), localEpoch(2026, 12, 1, 9, 0));
 
+    EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("6am tomorrow", now), localEpoch(2026, 11, 7, 6, 0));
+    EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("at 17:30 today", now), localEpoch(2026, 11, 6, 17, 30));
+    EXPECT_DOUBLE_EQ(AutomationStore::parseWhen("2026-12-27T06:00:00-0800", now),
+                     AutomationStore::parseWhen("2026-12-27T06:00:00-08:00", now));
+
+    EXPECT_THROW(AutomationStore::parseWhen("tomorrow", now), std::invalid_argument);
     EXPECT_THROW(AutomationStore::parseWhen("today 9am", now), std::invalid_argument);
     EXPECT_THROW(AutomationStore::parseWhen("yesterday", now), std::invalid_argument);
     EXPECT_THROW(AutomationStore::parseWhen("25:00", now), std::invalid_argument);
@@ -481,6 +487,37 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     fs::create_directories(dir.path / "discord");
     std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
     EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), "");
+}
+
+// The calls a small model really sent for "Remind me to water the garden at 6".
+TEST(AutomationStoreTest, AReminderIsSavedAsAskedOrRefusedWithTheOneThingToChange) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    ToolRegistry reg;
+    store.registerTools(reg);
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; });
+    const json base = {{"at", "06:00"}, {"name", "water the garden"}};
+    const auto create = [&](json more) {
+        more.update(base);
+        return reg.executeTool("create_automation", more);
+    };
+    for (const json& more : {json{{"text", "Water the garden"}}, json{{"text", "Water the garden"}, {"say", true}},
+                             json{{"text", "Water the garden"}, {"say", "speak"}}}) {
+        const json r = create(more);
+        EXPECT_EQ(r.value("status", ""), "error") << r;
+        EXPECT_NE(r.value("error", "").find("there is no 'text'. The message the user will read goes in 'say'"),
+                  std::string::npos) << r;
+    }
+    EXPECT_EQ(cards, 0) << "nobody is asked about a call that can't be right";
+    const json silent = create(json::object());
+    EXPECT_NE(silent.value("error", "").find("put what the user will read in 'say'"), std::string::npos) << silent;
+    EXPECT_TRUE(store.list().empty());
+
+    const json saved = create({{"say", "Water the garden"}});
+    ASSERT_EQ(saved.value("status", ""), "success") << saved;
+    EXPECT_NE(saved.value("message", "").find("It will say: \"Water the garden\"."), std::string::npos) << saved;
+    EXPECT_NE(saved.value("message", "").find("06:00"), std::string::npos) << saved;
 }
 
 // An app that drives gaiacpp in its own data folder has no GAIA app to show a reminder.

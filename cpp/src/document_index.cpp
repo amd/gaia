@@ -3102,9 +3102,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     ToolInfo index;
     index.name = "index_document";
     index.description =
-        "Index a document (PDF, Word .docx, Excel .xlsx, PowerPoint .pptx, EPUB, text, Markdown, CSV, TSV, JSON, code) "
-        "or every supported file in a folder so query_documents can find passages in it, with page "
-        "numbers for PDFs, slide numbers for PowerPoint and chapter numbers for EPUB.";
+        "Index a document (PDF, Word, Excel, PowerPoint, EPUB, text, CSV, JSON, code), or every one in a folder, "
+        "so query_documents can find passages in it.";
     index.parameters = {
         {"path", ToolParamType::STRING, true, "File or folder to index."},
         {"recursive", ToolParamType::BOOLEAN, false, "Include subfolders (default true)."},

@@ -95,11 +95,17 @@ def test_relative_times(text, delta):
         ("9am", 9, 0, 1),  # already passed today: the next one
         ("tomorrow 9am", 9, 0, 1),
         ("at 12:15am", 0, 15, 1),
+        ("9am tomorrow", 9, 0, 1),
     ],
 )
 def test_clock_times_mean_their_next_occurrence(text, hour, minute, days):
     expected = NOW.replace(hour=hour, minute=minute) + timedelta(days=days)
     assert parse_when(text, NOW) == expected
+
+
+def test_an_offset_without_a_colon_is_read():
+    spelled = parse_when("2026-12-01T09:00:00-08:00", NOW)
+    assert parse_when("2026-12-01T09:00:00-0800", NOW) == spelled
 
 
 @pytest.mark.parametrize(
