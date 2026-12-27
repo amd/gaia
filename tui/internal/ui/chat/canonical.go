@@ -95,6 +95,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			m.gaiaVersion = reportedVersion(e.GaiaVersion)
 			// Replaced too: what a respawned build offers is what it says now.
 			m.permissionModes = e.PermissionModes
+			if m.permissionModes == nil {
+				m.permissionModes = []string{} // The agent answered without listing modes.
+			}
 			m.commandsAsk = e.CommandsAsk
 			m = m.takeAuto()
 			if e.LemonadeReachable != nil {

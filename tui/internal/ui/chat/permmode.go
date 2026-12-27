@@ -145,19 +145,8 @@ func (m ChatModel) cyclePermissionMode() (tea.Model, tea.Cmd) {
 			break
 		}
 		next, _ = cm.toFullAccess()
-	default:
-		updated, _ := m.setFullAccess(false)
-		next = updated
-		// Out of full access always lands on ask, whatever was on before it.
-		if cm := updated.(ChatModel); !cm.fullAccess && cm.acceptEdits {
-			next, _ = cm.setAcceptEdits(false)
-		}
-		if cm := next.(ChatModel); !cm.fullAccess && cm.auto {
-			next, _ = cm.setAuto(false)
-		}
-		if cm := next.(ChatModel); !cm.fullAccess && cm.workspace {
-			next, _ = cm.setWorkspace(false)
-		}
+	case modeFullAccess:
+		next, _ = m.leaveFullAccess()
 	}
 	cm := next.(ChatModel)
 	cm.refreshConfirmationModeHint()
@@ -334,7 +323,7 @@ func (m ChatModel) saveTrust(trusted bool) (tea.Model, tea.Cmd) {
 		return m.statusNote("Saving files asks first here, and GAIA won't load this project's instructions or skills. " +
 			"To change that, type /trust."), nil
 	}
-	if project.AllowsEdits() {
+	if m.CanStartInAcceptEdits() && project.AllowsEdits() {
 		m = m.StartUnasked()
 	}
 	note := "[✓] Trusted " + project.Folder + ". " + components.ProjectGuidanceNote + " "
@@ -345,7 +334,12 @@ func (m ChatModel) saveTrust(trusted bool) (tea.Model, tea.Cmd) {
 	case modeAsk:
 		note += "It still asks before saving files (Shift+Tab to change)."
 	case modeAcceptEdits:
-		note += "It saves files here without asking. Commands still ask."
+		if _, ok := m.client.(client.AutoSetter); ok && m.wantsAuto && m.permissionModes == nil {
+			// The trust question can be answered before the agent lists its modes.
+			note += "GAIA starts in accept edits and checks for Auto. The status bar shows the current mode."
+		} else {
+			note += "It saves files here without asking. Commands still ask."
+		}
 	case modeAuto:
 		note += "It does routine work without asking and stops before anything that could do lasting harm."
 	case modeWorkspace, modeFullAccess:

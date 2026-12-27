@@ -328,9 +328,8 @@ type ChatModel struct {
 	// and shell commands that start there run unasked, the commands inside the
 	// OS sandbox. Set only after the transport confirmed it.
 	workspace bool
-	// permissionModes are the modes the agent said it offers (the status
-	// ping's permission_modes); nil until it says, and from an agent that
-	// never does, which is then offered no workspace mode.
+	// permissionModes is nil until the first model ping. An older agent
+	// that lists no modes reports an empty set.
 	permissionModes []string
 	// commandsAsk is why workspace mode's commands still ask on this PC, as
 	// the agent reported it; "" when they run in the sandbox.
@@ -2065,7 +2064,7 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 
 	case "/full-access":
 		if m.fullAccess {
-			return m.setFullAccess(false)
+			return m.leaveFullAccess()
 		}
 		return m.armFullAccess()
 
@@ -2086,7 +2085,7 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		if !m.fullAccess {
 			return m.fullAccessNote("Full access is already off."), nil
 		}
-		return m.setFullAccess(false)
+		return m.leaveFullAccess()
 
 	// The retired name, recognised only to point at the new one, so an old
 	// habit never turns into a question sent to the agent.

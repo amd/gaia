@@ -672,7 +672,7 @@ func TestTrustDescribesTheModeThatRemainsActive(t *testing.T) {
 		note string
 	}{
 		{"ask", onAsk, "It still asks before saving files"},
-		{"accept edits", onAcceptEdits, "It saves files here without asking. Commands still ask."},
+		{"accept edits", onAcceptEdits, "GAIA starts in accept edits and checks for Auto."},
 		{"workspace", onWorkspace, "This session stays in workspace mode."},
 		{"full access", onFullAccess, "This session stays in full access mode."},
 	} {
