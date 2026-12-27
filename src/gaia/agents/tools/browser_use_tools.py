@@ -2000,6 +2000,13 @@ class BrowserUseToolsMixin:
                     "approved it, or it was never approved. Call browser-pane/dev_server again and "
                     "GAIA will ask the user."
                 )
+            if pending[2] and not any(
+                _same_server(s, spec) for s in driver.dev_servers()
+            ):
+                raise _Refused(
+                    "Error: not started. The server was running and has just stopped. "
+                    "Call browser-pane/dev_server again and GAIA will ask the user."
+                )
             res = driver.dev_server_ensure(spec.key, spec.to_wire())
             snap = driver.goto(spec.url)
             seen(snap)

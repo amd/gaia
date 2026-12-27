@@ -112,7 +112,11 @@ class _PanePreflight:
         agent = _browser()
         if not preapproved(getattr(agent, "console", None)):
             return {}
-        if not agent.pane_call_needs_person(self._tool_name, args):
+        # Reads the lookup the card shows; a second one could find another command.
+        if (
+            self._tool_name == "dev_server"
+            and not agent.browser_call_needs_confirmation(self._tool_name, args)
+        ):
             return {}
         return {NEEDS_PERSON_ARG: True}
 

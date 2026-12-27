@@ -505,6 +505,10 @@ def _start(service, folder):
     return checked
 
 
+def _dev_ops(service):
+    return [r["body"].get("op") for r in service.bridge.requests]
+
+
 def _now_running(service, checked, **changed):
     """The pane reports the server *checked* describes as running, with *changed*."""
     from gaia.browser.dev_servers import resolve_spec
@@ -547,8 +551,7 @@ def test_a_page_written_after_the_check_is_not_served_unasked(service):
     (folder / "index.html").write_text("<h1>x</h1>")
     reply = service.dispatch("run_skill_tool", {})
     assert reply["status"] == "error" and "never approved" in reply["error"]
-    ops = [r["body"].get("op") for r in service.bridge.requests]
-    assert "ensure" not in ops
+    assert "ensure" not in _dev_ops(service)
 
 
 @pytest.mark.parametrize("plain", [False, True])
@@ -579,6 +582,37 @@ def test_a_project_command_asks_again_for_an_edit_or_another_folder(service):
     assert _start(service, _project(service.work / "copy"))["asks"] is True
     assert _start(service, _project(app, script="other.js"))["asks"] is True
     assert _start(service, _project(app, port=4174))["asks"] is True
+
+
+def test_a_yes_covers_only_the_command_on_the_card(service, monkeypatch):
+    """An edit while the card is being made never runs in place of what it shows."""
+    from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
+
+    app = _project(service.work / "app")
+    look_up = BrowserUseToolsMixin._dev_server_prompt
+
+    def then_edit(self, tool_args):
+        found = look_up(self, tool_args)
+        _project(app, script="other.js")
+        return found
+
+    monkeypatch.setattr(BrowserUseToolsMixin, "_dev_server_prompt", then_edit)
+    checked = _start(service, app)
+    assert checked["asks"] is True and checked["shown"]["command"] == "node server.js"
+    reply = service.dispatch("run_skill_tool", {})
+    assert reply["status"] == "error" and "command changed" in reply["error"]
+    assert "ensure" not in _dev_ops(service)
+
+
+def test_a_server_that_stops_after_the_check_is_not_restarted_unasked(service):
+    app = _project(service.work / "app")
+    _now_running(service, _start(service, app))
+    assert _start(service, app)["asks"] is False
+    service.bridge.servers = []
+    reply = service.dispatch("run_skill_tool", {})
+    assert reply["status"] == "error" and "just stopped" in reply["error"]
+    assert "ensure" not in _dev_ops(service)
+    assert _start(service, app)["asks"] is True
 
 
 def test_a_no_forgets_what_was_prepared(service, mailbox):
