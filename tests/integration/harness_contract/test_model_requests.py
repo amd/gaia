@@ -106,7 +106,9 @@ def _run_turn(world: World, surface: str, selected: str) -> list[dict]:
     prompt = "Lighthouse color?"
     rule = {"when": prompt, "then": ANSWER}
     if selected == SMALL:
-        rule["tool_calls"] = [{"name": "list_skills", "arguments": {}}]
+        # Light can list files. An unavailable tool would test error recovery
+        # and turn thinking back on for the second reply.
+        rule["tool_calls"] = [{"name": "list_files", "arguments": {}}]
     # A cheap, low-stakes request should resolve to the saved local model.
     decision = {
         "kind": "answer_question",

@@ -198,8 +198,8 @@ class World:
             PYTHONIOENCODING="utf-8",
             PYTHONPATH=str(self.src / "src"),
             GAIA_MEMORY_DISABLED="1",
-            # The whole agent on every runner: automatic features would make a
-            # small one run Light, on another model with other tools.
+            # Keep the PC side of Automatic constant across runners. A small
+            # model can still select Light and a smaller set of tools.
             GAIA_HARNESS_RAM_GB="64",
             # A temp folder of this world's own: the agents keep every shared
             # temp folder out of reach, and `outside` must not be inside one.
