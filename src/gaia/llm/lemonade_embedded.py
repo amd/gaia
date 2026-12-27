@@ -2402,7 +2402,11 @@ class EmbeddedLemonade:
             self._clear_state()
 
     def stop(
-        self, timeout: float = _STOP_TIMEOUT, allow_live_owner: bool = False
+        self,
+        timeout: float = _STOP_TIMEOUT,
+        allow_live_owner: bool = False,
+        *,
+        still_wanted: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Stop the recorded instance and its inference backends.
 
@@ -2417,9 +2421,11 @@ class EmbeddedLemonade:
             timeout: Seconds to wait for the daemon to exit.
             allow_live_owner: Stop it even while its owner daemon runs; only
                 for a restart that hands it straight back to that owner.
+            still_wanted: A conditional stop may be withdrawn after identification.
 
         Returns:
-            True if an instance was stopped, False if none was running.
+            True if an instance was stopped, False if none was running or the
+            caller withdrew the stop.
 
         Raises:
             EmbeddedLemonadeOwnedElsewhere: Another running daemon owns it.
@@ -2427,9 +2433,14 @@ class EmbeddedLemonade:
                 recorded pid could not be confirmed as GAIA's server.
         """
         with self._instance_lock():
-            return self._stop_locked(timeout, allow_live_owner)
+            return self._stop_locked(timeout, allow_live_owner, still_wanted)
 
-    def _stop_locked(self, timeout: float, allow_live_owner: bool = False) -> bool:
+    def _stop_locked(
+        self,
+        timeout: float,
+        allow_live_owner: bool = False,
+        still_wanted: Optional[Callable[[], bool]] = None,
+    ) -> bool:
         current = self.status()
         state = self._read_state()
         if state is None or not (current.running or current.unresponsive_pid):
@@ -2465,6 +2476,10 @@ class EmbeddedLemonade:
                 f"nothing. Stop the server by hand (`gaia kill --port {port}`), "
                 f"then delete {self.state_path}."
             )
+        # A caller can connect while we wait for the instance lock or identify
+        # lemond. Let it keep the server before recording a deliberate stop.
+        if still_wanted is not None and not still_wanted():
+            return False
         log.info("Stopping embedded Lemonade (pid %s, port %s)", pid, port)
 
         # Any process that finds it gone now knows the exit was deliberate.

@@ -613,6 +613,31 @@ class TestPortProbe:
 
 
 class TestStopWaitsForExit:
+    def test_a_consumer_arriving_during_identification_vetoes_stop(
+        self, manager, monkeypatch
+    ):
+        from gaia.daemon.lemonade import EmbeddedLemonadeOwner
+
+        _record(manager)
+        state = manager._read_state()
+        arrived = threading.Event()
+
+        def identify(*args):
+            arrived.set()
+            return OWN
+
+        monkeypatch.setattr(manager, "_identify", identify)
+        monkeypatch.setattr(manager, "_health", lambda *args, **kwargs: {"ok": 1})
+        monkeypatch.setattr(
+            manager, "_kill_tree", lambda pid: pytest.fail("unexpected stop")
+        )
+        monkeypatch.setattr("gaia.daemon.singleton.stop_refusal", lambda *args: None)
+        owner = EmbeddedLemonadeOwner(factory=lambda: manager)
+        monkeypatch.setattr(owner, "configured_url", lambda: None)
+        assert owner.stop(still_wanted=lambda: not arrived.is_set()) is False
+        assert arrived.is_set()
+        assert manager._read_state() == state
+
     def test_stop_does_not_return_while_the_process_lives(self, manager, monkeypatch):
         """The port closes before the process is gone; stop must wait for both."""
         _record(manager)

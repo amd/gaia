@@ -247,19 +247,20 @@ GAIA manages it for you, and it gives its memory back when you stop using GAIA:
 |---|---|
 | You open the app (desktop, `npx @amd-gaia/agent-ui`, or `gaia-cli`) | GAIA's background service starts the server if it is not running |
 | The desktop app has sat in the tray or minimised, unused, for 15 minutes | Every model is unloaded, so the memory is free again. The app, the server and your chats stay as they are, and your next message loads the model again |
-| You close the last GAIA app | Every model is unloaded and the agent processes it used are stopped, so your memory is free again. The server itself stays up for a quick next launch, unless a model was still loading: then it stops too, so nothing keeps filling your memory |
-| Another GAIA app or command is still using it, an agent is still answering, or a request is in flight | Nothing is unloaded until it is done |
+| You close the last GAIA app | GAIA stops idle agents and unloads unused models. If a model is still loading and nobody is waiting for it, GAIA stops its own server to cancel the load |
+| Another GAIA app or command is still using it, an agent is still answering, or a request is in flight | GAIA lets the request finish. This includes a command waiting for a model to load |
 | No GAIA process has held it, and it has served no request, for 15 minutes | The server stops entirely |
 | A GAIA process sends a request after it stopped | It starts again and the request goes through, after a cold model load |
 | `gaia daemon stop` | The server stops, including the one first-time setup started |
 
-Every GAIA process that talks to the server holds a lease on it while it
-runs: the app, each `gaia` command, and a process started with another
-`GAIA_HOME` that points `LEMONADE_BASE_URL` at this server. The server is never
-stopped while a lease is held, an agent is answering, or a request is in
-flight. An agent running in the background on GAIA's behalf does not count on
-its own: it is there to serve the apps, so it is stopped when the last one
-closes and started again on your next message.
+GAIA apps and `gaia` commands register with the background service while they
+use the server. A program that connects directly, such as `gaiacpp -p`, can
+also be waiting for the same model. Closing the app leaves that load running.
+
+Once the last app closes and nothing needs the service for 30 seconds, the
+service can exit and stop its server. A scheduled automation can keep the
+service running. In that case, if GAIA delayed an unload to finish a request,
+it waits for a minute of quiet before unloading the model.
 
 The server keeps the same port and API key from one start to the next, so a
 chat that was open before a restart keeps working. If another program has taken
