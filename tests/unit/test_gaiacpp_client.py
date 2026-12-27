@@ -8,6 +8,7 @@ The real binary: tests/integration/test_gaiacpp_client.py.
 import importlib.util
 import io
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -475,6 +476,23 @@ def test_registry_does_not_drop_unknown_options_or_path_limits(tmp_path):
         factory(allowed_paths=[])
     with pytest.raises(ValueError, match="GAIA_ALLOWED_PATHS"):
         factory(allowed_paths=[tmp_path], env={"GAIA_ALLOWED_PATHS": str(tmp_path)})
+
+
+def test_allowed_paths_reach_the_engine(tmp_path, monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
+    monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **kwargs: kwargs)
+    folders = [tmp_path / "one", tmp_path / "two"]
+    for folder in folders:
+        folder.mkdir()
+
+    launch = GaiaAgentConfig(allowed_paths=folders).session()
+
+    roots = [str(folder.resolve()) for folder in folders]
+    args = launch["args"]
+    assert launch["env"]["GAIA_ALLOWED_PATHS"] == os.pathsep.join(roots)
+    assert [args[i + 1] for i, a in enumerate(args) if a == "--allow-dir"] == roots
 
 
 @pytest.mark.parametrize("path", ["", "a\0b", b"bytes.txt"])

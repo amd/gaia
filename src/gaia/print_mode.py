@@ -591,6 +591,12 @@ def run(
         text = read_prompt(prompt)
         # As on a direct launch, the environment overrides a saved hybrid profile.
         model = model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
+        # Resolve the server before hybrid picks a model so the classifier,
+        # every attempt and the final answer all use the same endpoint.
+        if other_server and not base_url:
+            from gaia.harness_cli import native_server_from_env
+
+            base_url = native_server_from_env()
         model, route, settings = _route(text, model, base_url, yes, quiet=quiet)
         # Piped material must never participate in routing or become the prompt.
         piped = (
@@ -691,7 +697,7 @@ def _print_target(
 ):
     """Leave a user-supplied server to the same native client on every attempt."""
     if other_server:
-        return model, base_url or os.environ.get("GAIA_BASE_URL")
+        return model, base_url
     model = _model_on_disk(model, base_url, yes=yes)
     return model, _start_server(model, base_url)
 

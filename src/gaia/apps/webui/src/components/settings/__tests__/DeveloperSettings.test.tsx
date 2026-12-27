@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../../../services/api';
 import { useChatStore } from '../../../stores/chatStore';
 import { SETTINGS } from '../../../test/setupApiMocks';
@@ -97,6 +97,26 @@ describe('DeveloperSettings', () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_settings_error: "developer_coder must be one of gaia, claude-code, got 'cursor'." }));
         render(<DeveloperSettings />);
         expect(await screen.findByText(/must be one of gaia, claude-code/)).toBeInTheDocument();
+    });
+
+    describe('developer tools', () => {
+        afterEach(() => act(() => useChatStore.getState().setLocale('en')));
+
+        it.each([
+            ['en', 'Fixes are done by', 'Tools for small models'],
+            ['de', 'Korrekturen erledigt', 'Tools für kleine Modelle'],
+            ['es-419', 'Las correcciones las hace', 'Herramientas para modelos pequeños'],
+            ['pt-BR', 'As correções são feitas por', 'Ferramentas para modelos pequenos'],
+            // Arabic labels include direction marks and an English gloss.
+            ['ar', /من ينفّذ الإصلاحات/, /الأدوات للنماذج الصغيرة/],
+        ] as const)('omits the retired tool set and skill store in %s', async (locale, coder, retired) => {
+            mockedApi.getSettings.mockResolvedValue(settings(RUNNING));
+            act(() => useChatStore.getState().setLocale(locale));
+            const { container } = render(<DeveloperSettings />);
+            expect(await screen.findByRole('radiogroup', { name: coder })).toBeVisible();
+            expect(screen.queryByRole('radiogroup', { name: retired })).not.toBeInTheDocument();
+            expect(container).not.toHaveTextContent(/\bhub\b|central de skills|متجر مهارات/i);
+        });
     });
 
     it('names the chat model that holds it back and leads to the model choice', async () => {

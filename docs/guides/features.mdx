@@ -169,6 +169,12 @@ smaller cache, and the window is capped at 32K unless you chose a size in
 Settings or set `GAIA_CTX_SIZE`. NPU (FastFlowLM) models are not affected.
 About 1.1 GB less.
 
+The one slot holds your chat, and any other question to the model makes it read
+the whole chat again. So GAIA names the chat from your first message instead of
+asking the model for a title, and decides on a list of stages up front only for a
+chat's first message. Auto mode still asks the model to check actions, so a step
+after a check starts later in a long chat.
+
 ### The native agent
 
 [gaiacpp](/cpp/gaia-agent) leaves out what Automatic leaves off for its chat model

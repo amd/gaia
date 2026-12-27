@@ -235,11 +235,14 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_CPP_BASE_URL": EnvVar(
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
-    "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_CPP_CTX_SIZE": EnvVar(
+        "-", "", replaced_by="GAIA_CONTEXT_SIZE", note="Prints a warning"
+    ),
     "GAIA_CTX_SIZE": EnvVar(
         "-",
-        "Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` "
-        "sets one. Takes precedence over the size saved in Settings",
+        "Context window for local models when no `--ctx-size`, `GAIA_CONTEXT_SIZE`, "
+        "`GAIA_CPP_CTX_SIZE` or settings file sets one. Takes precedence over the "
+        "size saved in the GAIA app",
     ),
     "GAIA_DAEMON_HOME": EnvVar(
         "`$GAIA_HOME/host`",

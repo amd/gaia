@@ -201,6 +201,8 @@ class World:
             # Keep the PC side of Automatic constant across runners. A small
             # model can still select Light and a smaller set of tools.
             GAIA_HARNESS_RAM_GB="64",
+            # Else the check for leftover daemons cannot see this world's.
+            GAIA_DAEMON_EXIT_WITH_PID=str(os.getpid()),
             # A temp folder of this world's own: the agents keep every shared
             # temp folder out of reach, and `outside` must not be inside one.
             TMPDIR=str(self.tmp),
