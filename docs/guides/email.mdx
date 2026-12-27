@@ -25,7 +25,7 @@ The reading tools are always there. The drafting and sending tools ship in the `
 | `list_waiting_on_you` | *"What's waiting on me?"* — inbox threads where someone asked you directly for a reply, a decision, or a meeting time, and you were already in that conversation. Oldest first, with how many days each has waited. |
 | `list_connected_mailboxes` | *"Which account are you reading?"* — each mailbox's connection state and which one the other tools use. Reads local connector state only, so it works with the internet off. |
 | `send-email/list_drafts` | *"What have I got in drafts?"* — saved drafts with the ids the other draft tools take. |
-| `send-email/create_draft` | *"Draft a reply to Dana"* — saves a new draft, a reply draft, or a forward draft. Nothing leaves the mailbox, so it doesn't ask. |
+| `send-email/create_draft` | *"Draft a reply to Dana"* — saves a new draft, a reply draft, or a forward draft. Asks first, showing the draft. "Always allow" covers new drafts for the rest of that chat. |
 | `send-email/update_draft` | *"Make that shorter"* — changes the fields you name and keeps the rest. Asks first, showing the new text and what it replaces, because the draft may be one you wrote. Refuses a Gmail draft with attachments, since the edit would drop them. |
 | `send-email/discard_draft` | *"Throw that draft away"* — asks first, because a discarded draft can't be recovered. |
 | `send-email/send_draft` | *"Send it"* — asks first, showing the saved draft as it will go out. Refuses if the draft changed after you approved it. |
@@ -44,18 +44,19 @@ you haven't.
 
 ### 1. Connect your mailbox
 
-**In the Agent UI, just ask.** Ask about your mail or calendar before an account is
-connected ("what came in today?") and the reply comes with a **Connect Google** and
-**Connect Microsoft** button. Press one, sign in in the browser tab that opens, and
-ask again; GAIA gets access to the account in the same step. The same buttons are
-under **Settings › Connectors**. The agent never asks you to run a command for this.
+**In the Agent UI, just ask.** When a mail or calendar question needs a sign-in,
+choose **Connect Google** or **Connect Microsoft Personal** on the card. When the
+browser opens, sign in and return to chat to ask again. GAIA gets access in the same step.
+
+For a Microsoft work or school account, open **Settings › Connectors › Microsoft
+Work or School**. You can sign in there, but chat can’t use that account’s mail
+or calendar.
 
 The rest of this step is for a terminal, a headless host, or a first-time Google
 client.
 
-These steps connect **Gmail**. For Outlook or Microsoft 365, follow the
-[Microsoft connector guide](/connectors/microsoft) instead, then come back to step 2 —
-everything after the connection is the same.
+These steps connect **Gmail**. For a personal Outlook.com, Hotmail or Live account,
+follow the [Microsoft connector guide](/connectors/microsoft), then return to step 2.
 
 <Note>
   **First time connecting Gmail or Google Workspace?** You need to create your own
@@ -155,11 +156,11 @@ That is a local ledger write — no browser, no OAuth round-trip. It replaces th
 ## Privacy
 
 - **Local LLM only by default** — email bodies are processed by your local Lemonade model. Nothing pins them there: if you configure the flagship against a cloud provider, mail content goes with it.
-- **Nothing is sent without your yes** — an instruction planted in an email body could make the model try to send. The prompt shows the account it sends from, then the recipients, subject and body exactly as they will go out, so you can see where it is going; if the connected mailbox changes while it waits, nothing is sent, and declining or letting it time out sends nothing. There is no "always" option for mail.
+- **Nothing is sent without your yes** — an instruction planted in an email body could make the model try to send. The prompt shows the account it sends from, then the recipients, subject and body exactly as they will go out, so you can see where it is going; if the connected mailbox changes while it waits, nothing is sent, and declining or letting it time out sends nothing. There is no "always" option for sending mail.
 - **The prompt can't be disguised** — a subject or address with a line break or control character is refused before you're asked, naming the field. So is a display name with invisible or direction-changing characters, or one that looks like an address. A reply goes to bare addresses, because a name on incoming mail is whatever the sender typed. An international domain is shown and sent in its ASCII form (`xn--bcher-kva.de` for `bücher.de`). Text in the body keeps its characters, because Arabic and Hebrew mail needs them, and the prompt shows the ones that could hide or reorder text as `[U+202E]`. A Gmail draft with an HTML version shows that too.
 - **A long email must be read to the end in the terminal** — where it doesn't fit, the terminal UI scrolls it with `↑`/`↓`/`PgUp`/`PgDn`, and `y` only works once the last line has been on screen. `n` and `Esc` work throughout.
 - **`sent: "unknown"` means check Sent** — if the connection drops after the request went out, or the provider answers with a server error, GAIA can't tell whether the mail left. The agent says so and doesn't retry on its own. If you ask it to try again, the prompt warns the first try may have gone out. `sent: false` means it definitely didn't.
-- **Full access doesn't skip this** — in the terminal UI and Agent UI the send still asks. Where nobody can answer, as with `gaia -p` or `GAIA_AUTO_APPROVE_TOOLS`, the send is refused and nothing goes out. Discarding or changing a saved draft are the mail actions full access runs unasked, since nothing leaves the mailbox.
+- **Full access doesn't skip this** — in the terminal UI and Agent UI the send still asks. Where nobody can answer, as with `gaia -p` or `GAIA_AUTO_APPROVE_TOOLS`, the send is refused and nothing goes out. Saving, changing or discarding a draft are the mail actions full access runs unasked, since nothing leaves the mailbox.
 - **Untrusted input** — message bodies are wrapped in `<<<UNTRUSTED_EMAIL_BODY_*>>>` delimiters and flagged when they show phishing signals ([#4150](https://github.com/amd/gaia/issues/4150)). That is not a general injection defence: the flagship also holds web, file, and shell tools, so treat mail from untrusted senders as untrusted input.
 
 ## Upgrading from the email agent
@@ -186,10 +187,10 @@ The error says the mail was not sent, and GAIA does not retry it. If the connect
 
 The agent could not reach any mailbox. It names each provider's own state, and the Agent UI shows a Connect card with the reply when signing in is the fix:
 
-- *not connected* → press **Connect Google** or **Connect Microsoft** on the card
+- *not connected* → press **Connect Google** or **Connect Microsoft Personal** on the card
 - *connected, but without permission to read mail* → press **Reconnect** on the card and leave mail access ticked on the consent screen
 - *connected and readable, but GAIA has not been given access to it* → turn GAIA's access on for that account under **Settings › Connectors** (no sign-in needed)
-- *this PC has no sign-in client for the provider yet* → the card says it needs a one-time setup; press **Set up Google** (or Microsoft) to open that provider in **Settings › Connectors**
+- *this PC has no sign-in client for the provider yet* → press **Set up Google** or **Set up Microsoft Personal** to open that provider in **Settings › Connectors**
 
 The card's sign-in asks only for what the request needs. Asking about your inbox asks to read mail (`gmail.readonly`, or `Mail.Read` on Outlook) and nothing else; the first draft or send asks for `gmail.compose` (`Mail.ReadWrite` and `Mail.Send`), and the first calendar request for calendar access, each keeping what the account already allows. It never asks for `gmail.modify` or Google Drive. Connecting from **Settings › Connectors**, or with the terminal command in [setup](#1-connect-your-mailbox), asks for all of it at once.
 

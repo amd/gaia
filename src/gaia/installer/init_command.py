@@ -1875,6 +1875,7 @@ class InitCommand:
         self._chose_now = False
         # GAIA's own was chosen; saved only once that server is running.
         self._gaia_choice_pending = False
+        self._server_failure_kind: Optional[str] = None
         self.profile = profile.lower()
         # This machine's chat model, resolved once so download and verify agree.
         self._chat_choice: Optional[ChatModelChoice] = None
@@ -2299,7 +2300,7 @@ class InitCommand:
             self._print_step(step_num, total_steps, "Starting Lemonade Server...")
             self._component("server", "active")
             if not self._ensure_lemonade_ready():
-                self._component("server", "failed")
+                self._component("server", "failed", kind=self._server_failure_kind)
                 return self._fail_before_agent(installs_agent)
             self._component("server", "done")
             self._check_gpu_driver()
@@ -2683,6 +2684,7 @@ class InitCommand:
         Returns:
             True when a server is up, False after printing why it is not.
         """
+        self._server_failure_kind = None
         if self._lemonade_base_url:
             return self._check_configured_server()
         return self._start_embedded_server()
@@ -2735,6 +2737,7 @@ class InitCommand:
             EmbeddedLemonade,
             EmbeddedLemonadeError,
             EmbeddedLemonadeExitedError,
+            FedoraOpenSSL3Missing,
         )
 
         embedded = EmbeddedLemonade(progress_callback=self._download_progress)
@@ -2796,6 +2799,11 @@ class InitCommand:
                     ) from again
         except (EmbeddedLemonadeError, OSError) as e:
             self._print_error(str(e))
+            if isinstance(e, FedoraOpenSSL3Missing):
+                self._server_failure_kind = (
+                    "fedora_openssl3_ostree" if e.ostree else "fedora_openssl3"
+                )
+                self.events.emit("error", message=str(e))
             return False
 
         self._print_success(
@@ -3021,8 +3029,7 @@ class InitCommand:
     ) -> None:
         """Report one piece setup fetches: ``active``, ``done`` or ``failed``.
 
-        A failed piece may carry *kind*: ``transient`` when running setup again
-        may fix it, ``other`` when it can't.
+        A failed piece can carry a reason such as ``transient`` or ``fedora_openssl3``.
         """
         if kind is None:
             self.events.emit("component", component=component, state=state)
