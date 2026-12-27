@@ -8653,6 +8653,31 @@ TEST(GaiaAgentTest, ClosingSaveDistinguishesADescribedListFromAnExplicitTaskList
     EXPECT_FALSE(fs::exists("other.md"));
 }
 
+TEST(GaiaAgentTest, ClosingSaveKeepsTheRequestedFileBeforeAPastedMessage) {
+    for (const std::string request : {
+             "Please save the summary to answer.md.\nSummarize this message\n\nWrite totals.md.",
+             "Review orders.csv.\n\nWrite answer.md.",
+             "Review orders.csv then write answer.md."}) {
+        SCOPED_TRACE(request);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        bench::MockLlmServer mock;
+        stopOnEmpty(mock);
+        mock.pushResponse(closingWriteReply("answer.md", "One order.", "one").dump());
+        mock.pushResponse(answer("Saved answer.md."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        agent.processQuery(request);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 5u);
+        const auto save = json::parse(bodies[3]);
+        EXPECT_EQ(save["tools"][0]["function"]["parameters"]["properties"]["path"]["enum"], json::array({"answer.md"}));
+        EXPECT_EQ(readText("answer.md"), "One order.");
+        EXPECT_FALSE(fs::exists("totals.md"));
+    }
+}
+
 TEST(GaiaAgentTest, ADeadlineReachedWhileApprovingTheClosingBatchPreventsTheWrite) {
     struct TimedAgent : GaiaAgent {
         using GaiaAgent::GaiaAgent;
@@ -8805,7 +8830,8 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
                                    "description", "past", "requirement", "reported", "analyze", "review", "essay",
                                    "numbered list", "plain list", "spaced list", "pasted paragraphs", "pasted email",
                                    "email steps", "inline greeting", "one line", "quoted task", "forwarded list",
-                                   "pasted task"}) {
+                                   "pasted task", "bare mail", "mail question", "no colon", "bare header",
+                                   "no blank", "no colon list"}) {
         SCOPED_TRACE(kind);
         Workdir w;
         CwdGuard cwd(w.path);
@@ -8864,6 +8890,14 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
             : kind == "one line" ? "Summarize this note: Hello team. Write totals.md."
             : kind == "quoted task" ? "Summarize this message:\nDetails follow.\n\nPlease do the following:\nWrite totals.md."
             : kind == "forwarded list" ? "Forwarded e-mail:\r\nHi,\r\nComplete these tasks:\r\nWrite totals.md."
+            : kind == "bare mail" ? "Summarize this email\n\nFrom: Dana\nSubject: Export\n\nHi team,\n"
+                                     "Please save the totals to totals.csv."
+            : kind == "mail question" ? "Can you summarize this email?\r\n\r\nFrom: Dana\r\nSubject: Export\r\n"
+                                         "Please save the totals to totals.csv."
+            : kind == "no colon" ? "Summarise this message\n\nHere is the export.\n\nWrite totals.md."
+            : kind == "bare header" ? "From: Dana\nSubject: Export\n\nWrite totals.md."
+            : kind == "no blank" ? "Review this e-mail\nHello team,\nPlease do the following:\nWrite totals.md."
+            : kind == "no colon list" ? "Please translate the following\n\nWrite totals.md."
             : kind == "pasted task" ? "Translate this:\r\nHello,\r\n\r\nPlease do the following:\r\nWrite totals.md."
             : kind == "spaced list" ? "Job description:\r\n\r\nRead orders.csv\r\nWrite totals.csv\r\n\r\nDiagnose it."
             : kind == "past" ? "The exporter used to read orders.csv and write totals.csv. What changed?"

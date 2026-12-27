@@ -6119,7 +6119,6 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
 
 // A line in a description or quoted procedure is not a new instruction.
 static std::string withoutDescribedSteps(const std::string& text) {
-    if (text.find(':') == std::string::npos) return text;
     static const std::regex taskList(
         R"(^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:do|perform|complete|follow|write|save|create)\s+)"
         R"((?:the\s+)?(?:following|these)(?:\s+(?:steps|tasks|files|outputs))?\s*:$)", std::regex::icase);
@@ -6129,21 +6128,32 @@ static std::string withoutDescribedSteps(const std::string& text) {
         R"(\b(?:e-?mails?|messages?|threads?|transcripts?|notes?|quotes?|pasted|copied|forwarded|)"
         R"(summari[sz]e|review|translate|paraphrase|proofread|rewrite|classify|explain)\b)",
         std::regex::icase);
+    static const std::regex mailHeader(R"(^(?:from|subject|sent|reply-to)\s*:)", std::regex::icase);
+    static const std::regex pointsToText(
+        R"(\b(?:this|these|following|below|pasted|copied|forwarded|e-?mails?|messages?|transcripts?)\b)",
+        std::regex::icase);
+    static const std::regex namedFile(R"(\w\.[a-zA-Z0-9]{1,10}\b)");
     std::istringstream lines(text);
     std::string line, kept;
-    bool describing = false;
+    bool describing = false, possiblePaste = false;
     while (std::getline(lines, line)) {
         const auto trimmed = detail::trim(line);
         // A description can span paragraphs. A blank line alone never
         // starts a new list of instructions.
         // The first line of a pasted message may share its heading.
+        if ((possiblePaste && trimmed.empty()) || std::regex_search(trimmed, mailHeader)) break;
         const auto colon = trimmed.find(':');
-        if (colon != std::string::npos && std::regex_search(trimmed.substr(0, colon), pasted)) break;
+        const bool introduction = std::regex_search(trimmed.substr(0, colon), pasted);
+        if (colon != std::string::npos && introduction) break;
         if (!trimmed.empty() && trimmed.back() == ':') {
             describing = !std::regex_match(trimmed, taskList);
         } else if (!describing) {
             kept += line + '\n';
         }
+        // Keep the user's own line, including any destination on it. A
+        // pasted block need not have a colon or even a blank first line.
+        possiblePaste = introduction && !std::regex_search(trimmed, namedFile);
+        if (introduction && std::regex_search(trimmed, pointsToText)) break;
     }
     return kept;
 }
@@ -6155,7 +6165,7 @@ static std::vector<std::string> outputInstructions(const std::string& text) {
         R"(\b(?:never|no|not|don'?t|avoid|without|instead|explain|instructions?|how\s+to|read[- ]only|dry[- ]run|)"
         R"(script|program|code|inline|stdout|folder|directory|beside|alongside|next\s+to|)"
         R"(how\s+(?:do|can|could|should|would)\s+(?:i|we|you))\b)"
-        R"(|\b(?:in|to|as|on|inside)\s+(?:(?:the|your|my|this)\s+)?(?:chat|answer|reply|response|message|screen)\b)",
+        R"(|\b(?:in|to|as|on|inside)\s+(?:(?:the|your|my|this)\s+)?(?:chat|answer|reply|response|message|screen)\b(?!\.\w))",
         std::regex::icase);
     // "Analyze why the exporter used to read A and write B" does not authorize B.
     // Accept a direct request, or a write following an explicit operation on named inputs.
