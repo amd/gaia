@@ -940,6 +940,7 @@ jobs:
             grep -qF "${VERSION}" /tmp/v || fail "gaia-cli version: expected ${VERSION}, got $(cat /tmp/v)"
             grep -q '^Terminal=true' /usr/share/applications/gaia-tui.desktop || fail "gaia-tui.desktop lacks Terminal=true"
             mkdir -p /root/.gaia && echo keep > /root/.gaia/smoke-marker
+            rpm -q --recommends gaia | grep -Fx 'libssl.so.3()(64bit)' || fail "the RPM does not recommend the engine's OpenSSL 3 library"
             rpm -e gaia
             absent /usr/bin/gaia-cli
             absent /usr/bin/gaia-agent

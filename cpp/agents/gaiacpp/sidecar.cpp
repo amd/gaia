@@ -181,6 +181,7 @@ struct Run {
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
     std::string refusedBinary;   // the program, when that tool was an install
+    std::string refusedFile;     // the file, when that tool was to save one
     bool refusedNeedsPerson = false;  // no switch could have answered it
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
@@ -225,6 +226,31 @@ void logLine(const std::string& line) {
     static std::mutex mu;
     std::lock_guard<std::mutex> lock(mu);
     std::cerr << line << std::endl;
+}
+
+// A step as the chat log keeps it: numbers, names and fixed words as they are, a list as its count,
+// any other text as its size.
+json chatLogLine(const json& step) {
+    static const std::set<std::string> kShown = {"kind",   "name",   "arg_names", "finish_reason", "failure",
+                                                 "status", "reason", "check"};
+    // Already sized or named by another field.
+    static const std::set<std::string> kLeftOut = {"args", "error", "task"};
+    json line = json::object();
+    for (const auto& item : step.items()) {
+        const std::string& key = item.key();
+        const json& value = item.value();
+        if (kLeftOut.count(key)) continue;
+        if (kShown.count(key) || value.is_number() || value.is_boolean()) {
+            line[key] = value;
+        } else if (value.is_array()) {
+            line[key] = value.size();
+        } else if (value.is_object()) {
+            line[key] = chatLogLine(value);
+        } else if (value.is_string() && !step.contains(key + "_chars")) {
+            line[key + "_chars"] = value.get_ref<const std::string&>().size();
+        }
+    }
+    return line;
 }
 
 // What a turn did, kept as it runs so a turn that is stopped still leaves a record.
@@ -1358,7 +1384,7 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (tool == "file_write" || tool == "file_edit") {
+        if (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool") {
             std::lock_guard<std::mutex> lock(s.workspaceMu);
             if (!s.workspaceFolders.empty() && acceptsEdit(tool, args, s.workspaceFolders)) {
                 run->push({{"type", "status"}, {"level", "warning"},
@@ -1380,6 +1406,7 @@ private:
                 run->refusedAction = shownCall.tool;
                 run->refusedNeedsPerson = personal;
                 if (tool == "install_cli" && args.is_object()) run->refusedBinary = args.value("binary", "");
+                run->refusedFile = visible(savedFileOf(shownCall), Shown::Line);
             }
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
@@ -1498,6 +1525,11 @@ private:
             if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
         }
         if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
+        if (tool == "run_skill_tool") {
+            const json files = shownCall.args.value("_new_files", json::array());
+            if (!files.empty()) ev["prompt_context"]["new_files"] = files;
+            ev["args"].erase("_new_files");
+        }
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();
@@ -1991,6 +2023,7 @@ private:
                      "Unattended runs, such as scheduled tasks and autonomous goals, "
                      "can't use steps that ask first, such as writing files or running commands. "
                      "Ask GAIA in a chat instead, where you can approve it.";
+            if (!run.refusedFile.empty()) answer += " Not saved: " + run.refusedFile;
         } else {
             answer = "I stopped before running '" + run.refusedAction +
                      "' because it needs your explicit approval, and this request has nobody to ask: it "
@@ -2524,6 +2557,7 @@ private:
             const auto t0 = std::chrono::steady_clock::now();
             auto tally = std::make_shared<TurnTally>();
             json terminal;
+            std::string failureLog;  // the log's wording of a failure, when it differs from the user's
             std::vector<std::string> withheld;
             std::string routedModel;
             const bool started = !run->cancelled;
@@ -2795,7 +2829,8 @@ private:
                             if (!step.value("ok", true)) ++tally->toolFailures;
                         }
                     }
-                    logLine("step " + runId + " " + step.dump(-1, ' ', false, json::error_handler_t::replace));
+                    logLine("step " + runId + " " +
+                            chatLogLine(step).dump(-1, ' ', false, json::error_handler_t::replace));
                 });
                 struct ClearFollowupHook {
                     Run& r;
@@ -2856,6 +2891,7 @@ private:
                         bool nothing = false;
                         const std::string down =
                             serverDownReason(probe, server.origin, surfaceOf(run->surface), &nothing);
+                        if (down.empty() && !cut.is_object()) failureLog = r.value("failure_log", "");
                         if (!down.empty()) {
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
@@ -2974,7 +3010,7 @@ private:
                     why = terminal.value("detail", "");
                 } else if (terminal.value("failed", false)) {
                     outcome = "failed";
-                    why = terminal.value("failure", "");
+                    why = failureLog.empty() ? terminal.value("failure", "") : failureLog;
                 }
                 // The turn includes saving the reply and finalizing undo history.
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -3466,7 +3502,11 @@ private:
                 outcome = learner_.reviewNext(
                     store, skills,
                     [&](const std::string& modelId, const std::string& system, const std::string& user) {
-                        return askForReview(server, modelId, system, user, interrupted);
+                        try {
+                            return askForReview(server, modelId, system, user, interrupted);
+                        } catch (const std::exception& e) {
+                            throw std::runtime_error(failureForLog(e));
+                        }
                     },
                     interrupted, &detail);
             } catch (const std::exception& e) {
@@ -3480,7 +3520,10 @@ private:
                     std::cerr << "learning: suggestion " << detail << " is waiting for the user" << std::endl;
                     break;
                 case SkillLearner::Outcome::Refused:
-                    std::cerr << "learning: a proposed correction was not kept: " << detail << std::endl;
+                    // The reason, without the names and words it quotes.
+                    std::cerr << "learning: a proposed correction was not kept: "
+                              << detail.substr(0, (std::min)(detail.find(": "), detail.find(" '")))
+                              << std::endl;
                     break;
                 case SkillLearner::Outcome::Failed:
                     std::cerr << "learning: review failed: " << detail << std::endl;

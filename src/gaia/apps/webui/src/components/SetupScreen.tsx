@@ -16,7 +16,7 @@ import { useGatewayNetwork } from '../hooks/useGatewayNetwork';
 import { tEn, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import { ConfirmSheet } from './setup/ConfirmSheet';
-import { DownloadContents } from './setup/DownloadContents';
+import { DownloadContents, SetupFailureText } from './setup/DownloadContents';
 import { GatewayKeyRetry, gatewayKeyStatus, ProviderConnect, serverHasProvider, type Connected } from './setup/ProviderConnect';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
@@ -142,8 +142,10 @@ function RunError({ run }: { run: SetupRunStatus }) {
     }
     return (
         <div className="setup-error" role="alert">
-            {/* GAIA's own model server is downloaded first, so a failure there is usually the internet. */}
-            <p>{t(run.components?.server === 'failed' ? 'setup.server.ownFailed' : 'setup.stopped')}</p>
+            <SetupFailureText
+                kind={run.component_kinds?.server}
+                fallback={t(run.components?.server === 'failed' ? 'setup.server.ownFailed' : 'setup.stopped')}
+            />
             {run.error && (
                 <details className="dl-details">
                     <summary>{t('setup.progress.details')}</summary>
