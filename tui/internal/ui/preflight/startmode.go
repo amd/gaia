@@ -5,10 +5,12 @@ package preflight
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -50,6 +52,28 @@ type UntrustedProject struct {
 	Folder       string
 	Instructions bool
 	ToolServers  bool
+
+	// A prompt covers these folders and sources, even if the same short
+	// description would also fit a different set of instructions or servers.
+	start                  string
+	startInfo, projectInfo os.FileInfo
+	sources                []projectSource
+}
+
+// Notice a server list edited while the question is up without reading its contents.
+type projectSource struct {
+	path     string
+	size     int64
+	modified time.Time
+}
+
+// ErrProjectChanged means the question no longer describes the current project.
+var ErrProjectChanged = errors.New("the project changed while you were deciding")
+
+func (p UntrustedProject) matches(other UntrustedProject) bool {
+	return sameFolder(p.start, other.start) && sameFolder(p.Folder, other.Folder) &&
+		os.SameFile(p.startInfo, other.startInfo) && os.SameFile(p.projectInfo, other.projectInfo) &&
+		slices.Equal(p.sources, other.sources)
 }
 
 // ReadStartMode decides how a new session in folder starts. Anything that can't
@@ -59,15 +83,14 @@ func ReadStartMode(folder string) StartMode {
 	if TooBroadForWorkspace(folder) || asksByDefault(p) {
 		return StartMode{}
 	}
-	start := canonicalFolder(folder)
-	project := projectOf(start)
-	decision, err := projectTrust(p, project)
+	brings, err := inspectProject(folder)
+	if err != nil {
+		return StartMode{Note: "Saving files asks first. " + err.Error()}
+	}
+	decision, err := projectTrust(p, brings.Folder)
 	if err != nil {
 		return StartMode{Note: fmt.Sprintf("Saving files asks first: GAIA can't read which folders you trust in %s. "+
 			"Fix that file, or delete it to forget every answer.", trustStore(configPath(p)))}
-	}
-	brings := UntrustedProject{
-		Folder: project, Instructions: hasAny(project, guidance), ToolServers: hasToolServers(start, project),
 	}
 	switch {
 	case decision == "trusted" || (decision == "" && !brings.Instructions && !brings.ToolServers):
@@ -78,28 +101,51 @@ func ReadStartMode(folder string) StartMode {
 	return StartMode{Note: "Saving files asks first here. If you trust this project and its instructions, type /trust."}
 }
 
-// SaveProjectTrust saves whether the person trusts the project folder is in,
-// exactly as `gaia trust add` and `gaia trust decline` do, and returns that
-// project's folder.
-func SaveProjectTrust(folder string, trusted bool) (string, error) {
-	if os.Getenv(agentChildEnv) != "" {
-		return "", fmt.Errorf("only you can trust a folder, from a terminal you opened yourself")
+// AllowsEdits checks the saved yes still applies before changing the live mode.
+// A different project starting in accept edits is not a match.
+func (p UntrustedProject) AllowsEdits() bool {
+	current, err := inspectProject(p.start)
+	if err != nil || !p.matches(current) {
+		return false
 	}
-	if TooBroadForWorkspace(folder) {
-		return "", fmt.Errorf("%s is your home folder or a drive root; start GAIA in a project folder instead", folder)
+	host := realHostProbe()
+	if asksByDefault(host) {
+		return false
+	}
+	decision, err := projectTrust(host, p.Folder)
+	return err == nil && decision == "trusted"
+}
+
+// SaveProjectTrust checks a pending question again under the trust store lock.
+// An explicit /trust has no pending question.
+func SaveProjectTrust(folder string, trusted bool, shown *UntrustedProject) (UntrustedProject, error) {
+	var current UntrustedProject
+	if os.Getenv(agentChildEnv) != "" {
+		return current, fmt.Errorf("only you can trust a folder, from a terminal you opened yourself")
 	}
 	config := configPath(realHostProbe())
 	if config == "" {
-		return "", fmt.Errorf("cannot locate ~/.gaia (no home directory)")
+		return current, fmt.Errorf("cannot locate ~/.gaia (no home directory)")
 	}
-	project := projectOf(canonicalFolder(folder))
 	_, err := editDoc(trustStore(config), func(doc map[string]any) error {
+		project, err := inspectProject(folder)
+		if err != nil {
+			return err
+		}
+		if shown != nil && !shown.matches(project) {
+			return ErrProjectChanged
+		}
+		current = project
 		for key := range doc {
-			if sameFolder(filepath.Clean(key), project) {
+			if sameFolder(filepath.Clean(key), project.Folder) {
+				// A different session already answered while this prompt was up.
+				if shown != nil {
+					return ErrProjectChanged
+				}
 				delete(doc, key)
 			}
 		}
-		key := project
+		key := project.Folder
 		if runtime.GOOS == "windows" {
 			key = strings.ToLower(key) // how Python's folder_key looks it up
 		}
@@ -112,20 +158,97 @@ func SaveProjectTrust(folder string, trusted bool) (string, error) {
 		}
 		return nil
 	})
-	return project, err
+	return current, err
 }
 
-// HasToolServers reports whether trusting folder's project lets GAIA start tool
-// servers the project itself names.
-func HasToolServers(folder string) bool {
-	start := canonicalFolder(folder)
-	return hasToolServers(start, projectOf(start))
+// On Windows os.Stat can defer looking up the file ID until os.SameFile
+// runs. Capture it from an open handle now, before the folder can be replaced
+// while the question is on screen.
+func folderIdentity(path string) (os.FileInfo, error) {
+	folder, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := folder.Stat()
+	return info, errors.Join(err, folder.Close())
 }
 
-// hasToolServers looks where GAIA reads the file: in the folder it starts in,
-// which is the project's own folder or one below it.
-func hasToolServers(start, project string) bool {
-	return hasAny(start, toolServers) || hasAny(project, toolServers)
+// The native engine applies GAIA_PROJECT_ROOT to project guidance, but
+// accept edits applies to the launch folder. One answer must cover both.
+func inspectProject(folder string) (UntrustedProject, error) {
+	var project UntrustedProject
+	if TooBroadForWorkspace(folder) {
+		return project, fmt.Errorf("start GAIA in a project folder instead of your home folder or a drive root")
+	}
+	start, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		return project, err
+	}
+	start, err = filepath.Abs(start)
+	if err != nil {
+		return project, err
+	}
+	project.start = start
+	project.startInfo, err = folderIdentity(start)
+	if err != nil || !project.startInfo.IsDir() {
+		return project, fmt.Errorf("the launch folder is unavailable. Restart GAIA in an existing project folder")
+	}
+	project.Folder = projectOf(start)
+	project.projectInfo, err = folderIdentity(project.Folder)
+	if err != nil || !project.projectInfo.IsDir() {
+		return project, fmt.Errorf("the project folder is unavailable. Restart GAIA in an existing project folder")
+	}
+	if selected := strings.TrimSpace(os.Getenv("GAIA_PROJECT_ROOT")); selected != "" {
+		root, info, err := explicitProjectRoot(start, selected)
+		if err != nil || !info.IsDir() {
+			return project, fmt.Errorf("GAIA_PROJECT_ROOT must point to an existing folder. Correct it or unset it and restart GAIA")
+		}
+		if !sameFolder(root, project.Folder) || !os.SameFile(info, project.projectInfo) {
+			return project, fmt.Errorf("GAIA_PROJECT_ROOT selects a different project. Restart GAIA in that project or unset GAIA_PROJECT_ROOT and restart here")
+		}
+	}
+	for _, group := range []struct {
+		dir     string
+		names   []string
+		present *bool
+	}{
+		{project.Folder, guidance, &project.Instructions},
+		{project.Folder, toolServers, &project.ToolServers},
+		{start, toolServers, &project.ToolServers},
+	} {
+		for _, name := range group.names {
+			path := filepath.Join(group.dir, name)
+			if info, err := os.Lstat(path); err == nil {
+				*group.present = true
+				project.sources = append(project.sources, projectSource{path, info.Size(), info.ModTime()})
+			} else if !os.IsNotExist(err) {
+				return project, err
+			}
+		}
+	}
+	return project, nil
+}
+
+// Resolve relative paths from the session folder, as SkillLibrary::projectRoot does.
+func explicitProjectRoot(start, selected string) (string, os.FileInfo, error) {
+	selected = filepath.FromSlash(selected)
+	if selected == "~" || strings.HasPrefix(selected, "~"+string(os.PathSeparator)) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", nil, err
+		}
+		selected = home + selected[1:]
+	}
+	if !filepath.IsAbs(selected) {
+		// Resolve links before "..", which filepath.Join would otherwise clean.
+		selected = start + string(os.PathSeparator) + selected
+	}
+	root, err := filepath.EvalSymlinks(selected)
+	if err != nil {
+		return "", nil, err
+	}
+	info, err := os.Stat(root)
+	return root, info, err
 }
 
 func trustStore(config string) string {
@@ -205,15 +328,6 @@ func isRepository(folder string) bool {
 	}
 	for _, name := range projectManifests {
 		if info, err := os.Stat(filepath.Join(folder, name)); err == nil && info.Mode().IsRegular() {
-			return true
-		}
-	}
-	return false
-}
-
-func hasAny(folder string, names []string) bool {
-	for _, name := range names {
-		if _, err := os.Lstat(filepath.Join(folder, name)); err == nil {
 			return true
 		}
 	}

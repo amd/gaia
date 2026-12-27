@@ -4,6 +4,7 @@
 package chat
 
 import (
+	"errors"
 	"os"
 	"strings"
 
@@ -315,9 +316,17 @@ func (m ChatModel) trustProject() (tea.Model, tea.Cmd) {
 func (m ChatModel) saveTrust(trusted bool) (tea.Model, tea.Cmd) {
 	folder, err := os.Getwd()
 	if err != nil {
+		m.trustAsk = nil
 		return m.statusNote("Could not tell which folder this session runs in: " + err.Error()), nil
 	}
-	project, err := preflight.SaveProjectTrust(folder, trusted)
+	project, err := preflight.SaveProjectTrust(folder, trusted, m.trustAsk)
+	m.trustAsk = nil
+	if errors.Is(err, preflight.ErrProjectChanged) {
+		if next := preflight.ReadStartMode(folder).AskTrust; next != nil {
+			m = m.AskingTrust(*next)
+		}
+		return m.statusNote("The project changed. GAIA did not save your answer. Saving files still asks first."), nil
+	}
 	if err != nil {
 		return m.statusNote("Could not save your answer about this project: " + err.Error()), nil
 	}
@@ -325,11 +334,11 @@ func (m ChatModel) saveTrust(trusted bool) (tea.Model, tea.Cmd) {
 		return m.statusNote("Saving files asks first here, and GAIA won't load this project's instructions or skills. " +
 			"To change that, type /trust."), nil
 	}
-	if preflight.ReadStartMode(folder).AcceptEdits {
+	if project.AllowsEdits() {
 		m = m.StartUnasked()
 	}
-	note := "[✓] Trusted " + project + ". GAIA can use its instructions and skills from your next message. "
-	if preflight.HasToolServers(folder) {
+	note := "[✓] Trusted " + project.Folder + ". " + components.ProjectGuidanceNote + " "
+	if project.ToolServers {
 		note += components.ToolServersNote + " "
 	}
 	switch mode := m.permissionMode(); mode {
@@ -359,8 +368,8 @@ func (m ChatModel) handleTrustKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.Paste || (answer != "y" && answer != "n" && answer != "esc") {
 		return m, nil
 	}
-	m.trustAsk = nil
 	if answer == "esc" {
+		m.trustAsk = nil
 		return m.statusNote("Saving files asks first in this session. To trust this project, type /trust."), nil
 	}
 	return m.saveTrust(answer == "y")
