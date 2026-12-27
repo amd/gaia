@@ -217,6 +217,8 @@ using ToolConfirmCallback =
     std::function<ToolConfirmResult(const std::string& toolName, const json& args)>;
 ```
 
+A few argument names are reserved for what GAIA itself adds to the card, such as `_risk_note` and `_exact_text`. A call to any tool, built-in or MCP, that includes one is refused before the callback runs, with an error naming the arguments to leave out.
+
 ### Zero-config terminal agents
 
 For agents running in a terminal (`silentMode = false`, which is the default), the `Agent` constructor **automatically installs a stdin/stderr confirm callback**. Setting `policy = ToolPolicy::CONFIRM` on a tool is all you need:

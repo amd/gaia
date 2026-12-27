@@ -6,6 +6,7 @@ With Lemonade down, every embedding search raised, the tool swallowed each one
 and answered as if the documents held nothing on the topic.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -203,6 +204,23 @@ class TestSdk:
         assert "download" in advice["next_step"]
         assert "--profile rag" not in advice["next_step"]
 
+        host = _RagHost(sdk)
+        host.config = SimpleNamespace(surface="agent_ui")
+        desktop = rag_tools._embedding_error(exc.value, host)
+        assert "Settings > Models > Setup" in desktop["error"]
+        assert "gaia init" not in str(desktop)
+        entry = rag_tools._reindex_failure(
+            "file.txt",
+            {
+                "error_type": "embedding_unavailable",
+                "error": str(exc.value),
+                "embedder_missing": True,
+            },
+            host,
+        )
+        assert "Settings > Models > Setup" in entry["message"]
+        assert "gaia init" not in str(entry)
+
     @pytest.mark.parametrize("recipe", ["cloud", "collection.router"])
     def test_a_hosted_or_routed_embedder_is_never_loaded(self, sdk, recipe):
         sdk.config.embedding_model = "company.embedding"
@@ -385,6 +403,31 @@ class TestQueryTools:
         assert "tray icon" in result["next_step"]
         assert "No relevant information" not in str(result)
 
+    @pytest.mark.parametrize(
+        "surface,step", [("agent_ui", "Settings > Models > Setup"), ("tui", "/setup")]
+    )
+    def test_apps_get_setup_instead_of_a_launch_or_install_command(self, surface, step):
+        for cause in (
+            _lemonade_down(),
+            LemonadeClientError("Error generating embeddings: 500"),
+        ):
+            down = EmbeddingUnavailableError(MODEL, cause)
+            host = _RagHost(_rag(["the vacation policy is 20 days"], down))
+            host.config = SimpleNamespace(surface=surface)
+            host.register_rag_tools()
+            result = _tool("query_documents", query="vacation policy")
+            assert step in result["next_step"]
+            assert "gaia init" not in str(result) and "tray icon" not in str(result)
+
+    def test_missing_document_search_in_the_app_does_not_prescribe_pip(self):
+        host = _RagHost(None)
+        host.config = SimpleNamespace(surface="agent_ui")
+        host._rag_init_error = ImportError("missing module")
+        host.register_rag_tools()
+        result = _tool("list_indexed_documents")
+        assert "Paste the relevant text" in result["error"]
+        assert "pip" not in str(result)
+
     def test_query_documents_genuine_empty_result_is_a_success(self):
         _RagHost(_rag(["the vacation policy is 20 days"])).register_rag_tools()
         result = _tool("query_documents", query="quarterly revenue")
@@ -478,6 +521,25 @@ class TestIndexTools:
         assert "download" in result["next_step"]
         assert "gaia init" not in result["next_step"]
         assert rag.index_document.call_count == 1
+
+    def test_app_directory_failure_names_no_command_even_in_per_file_reasons(
+        self, tmp_path
+    ):
+        (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+        rag = MagicMock()
+        rag.index_document.return_value = {
+            "success": False,
+            "error": f"Not downloaded. Run `gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`.",
+            "error_type": "embedding_unavailable",
+            "embedder_missing": True,
+        }
+        host = _RagHost(rag)
+        host.config = SimpleNamespace(surface="agent_ui")
+        host.register_rag_tools()
+        result = _tool("index_directory", directory_path=str(tmp_path))
+        assert result["status"] == "error"
+        assert "Settings > Models > Setup" in result["failure_reasons"]["a.txt"]
+        assert "gaia init" not in str(result)
 
     def test_index_directory_with_every_file_failing_is_an_error(self, tmp_path):
         for name in ("a.txt", "b.txt"):
