@@ -446,6 +446,11 @@ def _is_read_timeout(exc: BaseException) -> bool:
     return False
 
 
+def _missing_image_text(results: list, expected: int) -> bool:
+    """A successful model response can still contain an empty caption."""
+    return len(results) != expected or any(not item["text"].strip() for item in results)
+
+
 def _vision_record(extracted: Dict[str, Any]) -> Dict[str, Any]:
     """What the cache keeps about reading images, so a later load can redo them."""
     return {
@@ -1283,7 +1288,9 @@ class RAGSDK:
             f"Index it again once the vision model is available ({reason})"
         )
 
-    def _read_images_again(self, file_path: str, file_type: str) -> Optional[tuple]:
+    def _read_images_again(
+        self, file_path: str, file_type: str, saved_text: str
+    ) -> Optional[tuple]:
         """:meth:`_extract_and_chunk`, or None when text in an image would be lost."""
         try:
             read = self._extract_and_chunk(file_path, file_type)
@@ -1300,6 +1307,13 @@ class RAGSDK:
         )
         if unread:
             self._warn_older_text_kept(f"images on {unread} slide(s) were not read")
+            return None
+        # A converted slide with enough native text skips vision entirely.
+        # Compare the positions written by _merge_page_texts, since equal
+        # totals can refer to different slides.
+        marker = re.compile(r"^\[Page \d+\] ### 🖼️ IMAGE \d+$", re.MULTILINE)
+        if set(marker.findall(saved_text)).difference(marker.findall(read[0])):
+            self._warn_older_text_kept("a previously read picture was skipped")
             return None
         return read
 
@@ -2239,8 +2253,10 @@ class RAGSDK:
                             f"image extraction failed on page {i}: {img_error}"
                         )
                         self.log.warning(page_warning)
-                        failed_image_pages += 1
                         attempts.record_failure(img_error)
+                    # PDFium may have returned only the images it could decode.
+                    if page_warning or _missing_image_text(image_texts, len(images)):
+                        failed_image_pages += 1
 
                 # Step 4: Merge
                 merged_text = self._merge_page_texts(
@@ -2522,7 +2538,7 @@ class RAGSDK:
                         f"📝 Extracted {len(pdf_text):,} characters via PDF conversion in {extract_duration:.2f}s"
                     )
                     return pdf_text, pdf_pages, metadata
-                except (IndexingStopped, VisionModelFailedError):
+                except (IndexingStopped, LeaseWaitCancelled, VisionModelFailedError):
                     # The fallback would ask the same broken model again.
                     raise
                 except Exception as pdf_err:
@@ -2630,6 +2646,7 @@ class RAGSDK:
                     try:
                         has_imgs, num_imgs = count_images_in_slide(slide)
                     except Exception as e:  # pylint: disable=broad-except
+                        failed_image_pages += 1
                         self.log.debug(
                             "count_images_in_slide failed on slide %d: %s", i, e
                         )
@@ -2656,18 +2673,20 @@ class RAGSDK:
                             if image_texts:
                                 vlm_slides_count += 1
                                 total_images_processed += len(image_texts)
-                    except LeaseWaitCancelled:
+                    except (IndexingStopped, LeaseWaitCancelled):
                         raise
                     except VLMExtractionError as img_error:
                         self.log.warning(
                             f"Image extraction failed on slide {i}: {img_error}"
                         )
-                        failed_image_pages += 1
                         attempts.record_failure(img_error)
                     except Exception as img_error:
                         self.log.warning(
                             f"Image extraction failed on slide {i}: {img_error}"
                         )
+                    # The model numbers only the pictures that reached it.
+                    # A skipped picture can shift every later number on the slide.
+                    if _missing_image_text(image_texts, num_imgs):
                         failed_image_pages += 1
 
                 # Step 5: Merge native text + VLM image texts
@@ -4847,7 +4866,9 @@ These positions indicate where to split the text."""
                 if self._read_by_older_reader(file_type, cached_metadata):
                     has_image_text = bool(cached_metadata.get("vlm_pages"))
                     if has_image_text:
-                        reread = self._read_images_again(file_path, file_type)
+                        reread = self._read_images_again(
+                            file_path, file_type, cached_full_text
+                        )
                     if reread is not None or not has_image_text:
                         raise ValueError(
                             f"cached {file_type} text is from an older reader"

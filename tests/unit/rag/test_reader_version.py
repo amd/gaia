@@ -32,8 +32,8 @@ def _pptx(path):
     deck.save(str(path))
 
 
-def _image_pptx(path, slides, titled=True):
-    """A deck with one picture on each slide."""
+def _image_pptx(path, slides, titled=True, pictures=1):
+    """A deck with pictures on each slide."""
     pptx = pytest.importorskip("pptx")
     image = pytest.importorskip("PIL.Image")
     png = io.BytesIO()
@@ -44,7 +44,8 @@ def _image_pptx(path, slides, titled=True):
         if titled:
             slide.shapes.title.text = NEW_TEXT
         inch = pptx.util.Inches(1)
-        slide.shapes.add_picture(io.BytesIO(png.getvalue()), inch, inch)
+        for n in range(pictures):
+            slide.shapes.add_picture(io.BytesIO(png.getvalue()), (n + 1) * inch, inch)
     deck.save(str(path))
 
 
@@ -200,3 +201,97 @@ def test_image_text_is_kept_when_a_slide_cannot_be_read_again(
     result, served = _index(tmp_path, deck, vision_up=True, failing_slides=set())
     assert result["from_cache"]
     assert "Picture 1" in served
+
+
+@pytest.mark.parametrize("loss", ["decode", "blank", "skipped"])
+def test_successful_vision_calls_can_still_lose_saved_captions(tmp_path, loss):
+    from gaia.rag.pdf_utils import prepare_image_for_vlm
+
+    deck = tmp_path / "deck.pptx"
+    _image_pptx(deck, 1, pictures=2)
+    entry = Path(_sdk(tmp_path)._get_cache_path(str(deck)))
+    vlm = MagicMock()
+    vlm.check_availability.return_value = True
+
+    def read(images, page_num):
+        return [
+            {"image_num": n, "text": "   " if stage == "blank" else f"{stage} {n}"}
+            for n in range(1, len(images) + 1)
+        ]
+
+    def prepare(data):
+        # Losing the other picture still leaves one image numbered 1.
+        if next(failures):
+            raise OSError("picture failed to decode")
+        return prepare_image_for_vlm(data)
+
+    vlm.extract_from_page_images.side_effect = read
+    with (
+        patch("gaia.llm.VLMClient", return_value=vlm),
+        patch("gaia.rag.sdk.resident_vision_model", return_value="vision-model"),
+        patch("gaia.rag.pptx_utils.convert_pptx_to_pdf", return_value=None),
+        patch("gaia.rag.pdf_utils.prepare_image_for_vlm", side_effect=prepare),
+    ):
+        stage, failures = "old", iter([False, True])
+        with patch.dict("gaia.rag.sdk._READER_VERSIONS", {".pptx": 0}):
+            assert _sdk(tmp_path).index_document(str(deck))["total_images"] == 1
+        old = entry.read_bytes()
+
+        stage, failures = loss, iter([loss == "decode", False])
+        current = _sdk(tmp_path)
+        count = (False, 0) if loss == "skipped" else (True, 2)
+        with patch("gaia.rag.pptx_utils.count_images_in_slide", return_value=count):
+            result = current.reindex_document(str(deck))
+        assert result["success"] and result.get("from_cache")
+        assert "old 1" in " ".join(current.chunks)
+        assert entry.read_bytes() == old
+
+        stage, failures = "new", iter([False, False])
+        recovered = _sdk(tmp_path)
+        assert recovered.reindex_document(str(deck))["total_images"] == 2
+        assert "new 2" in " ".join(recovered.chunks)
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["partial", "cancelled"])
+def test_converted_slide_preserves_the_cache_after_a_partial_decode(tmp_path, cancel):
+    from pypdf import PdfWriter
+
+    from gaia.daemon.broker_client import LeaseWaitCancelled
+    from gaia.rag.pdf_utils import PdfImageExtractionError
+
+    deck = tmp_path / "deck.pptx"
+    _image_pptx(deck, 1, pictures=2)
+    _cache_older_text(tmp_path, deck, vlm_pages=1, total_images=2)
+    sdk = _sdk(tmp_path)
+    entry = Path(sdk._get_cache_path(str(deck)))
+    old = entry.read_bytes()
+
+    pdf = tmp_path / "deck.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=400, height=300)
+    writer.write(str(pdf))
+    good = {"image_bytes": b"first"}
+    error = PdfImageExtractionError("second picture failed", page_num=1, images=[good])
+    vlm = MagicMock()
+    vlm.check_availability.return_value = True
+    vlm.extract_from_page_images.side_effect = (
+        LeaseWaitCancelled("stopped") if cancel else _reads_all_but(set())
+    )
+    with (
+        patch("gaia.llm.VLMClient", return_value=vlm),
+        patch("gaia.rag.sdk.resident_vision_model", return_value="vision-model"),
+        patch("gaia.rag.pptx_utils.convert_pptx_to_pdf", return_value=str(pdf)),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 2)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", side_effect=error),
+    ):
+        if cancel:
+            with pytest.raises(LeaseWaitCancelled, match="stopped"):
+                sdk.reindex_document(str(deck))
+        else:
+            result = sdk.reindex_document(str(deck))
+            assert result["success"] and result.get("from_cache")
+            assert "Old text" in " ".join(sdk.chunks)
+
+    # A cancelled model wait must not fall through to the native slide reader.
+    vlm.extract_from_page_images.assert_called_once_with([good], page_num=1)
+    assert entry.read_bytes() == old
