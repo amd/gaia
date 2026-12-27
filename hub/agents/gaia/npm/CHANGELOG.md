@@ -53,6 +53,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 - **`gaiacpp` asks about the path a command really names.** A folder with a space in
   its name was cut short (`Harbor` for `Harbor Coffee`), and a piece of code in a
   command could be taken for a drive (`B:\`).
+- **`gaia serve` reports an agent that stopped on its own.** It ended silently with
+  exit code 0, so a supervisor set to restart on failure never did. It now prints the
+  agent's exit code or signal and exits 1.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.
