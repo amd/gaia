@@ -31,7 +31,17 @@
   root.appendChild(style);
   const layer = document.createElement("div");
   root.appendChild(layer);
-  (document.documentElement || document).appendChild(host);
+  // In a page still arriving, GAIA's element would become the root and the page's own content would never show.
+  let waiting = null;
+  if (document.documentElement) document.documentElement.appendChild(host);
+  else {
+    waiting = new MutationObserver(() => {
+      if (!document.documentElement) return;
+      waiting.disconnect();
+      document.documentElement.appendChild(host);
+    });
+    waiting.observe(document, { childList: true });
+  }
 
   /** @type {Element | null} */
   let hovered = null;
@@ -340,6 +350,7 @@
   function stop() {
     for (const [type, fn] of listeners) window.removeEventListener(type, fn, true);
     if (frame) cancelAnimationFrame(frame);
+    if (waiting) waiting.disconnect();
     host.remove();
     if (globalThis.__gaiaPicker === api) delete globalThis.__gaiaPicker;
   }

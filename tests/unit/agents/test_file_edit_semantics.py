@@ -17,7 +17,7 @@ These tests pin the replacement contract for every ``edit_*`` tool:
 Each test reads the file through the same mixin first: the edit tools refuse a
 file the agent hasn't read (``test_read_before_edit.py`` covers that rule).
 
-The behaviour table is parametrized over all three implementations, so the
+The behaviour table covers all three registrations, so the
 suite fails if any one of them drifts from the others.
 
 No LLM or external service required.
@@ -85,9 +85,8 @@ EDIT_TOOL_IDS = [entry[0] for entry in EDIT_TOOLS]
 def edit_tool(request, tmp_path, mock_home, sample_file):
     """Every edit tool, behind one ``(path, old, new) -> dict`` signature.
 
-    The two ``edit_file`` implementations register under the same name and
-    overwrite each other in the registry, so each is registered and captured
-    on its own. ``mock_home`` keeps ``edit_python_file``'s backup out of the
+    Each registrar is exercised separately, including the File Search path
+    to the shared editor. ``mock_home`` keeps ``edit_python_file``'s backup out of the
     real ``~/.gaia``. ``sample_file`` has been read through the same mixin,
     and ``call.read`` reads again.
     """
@@ -115,7 +114,7 @@ def edit_tool(request, tmp_path, mock_home, sample_file):
 
         read(sample_file)
         call.read = read
-        call.module_name = module_name
+        call.module_name = function.__module__
         call.tool_name = tool_name
         yield call
     finally:

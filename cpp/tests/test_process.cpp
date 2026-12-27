@@ -1385,6 +1385,11 @@ TEST(BashToolsTest, ATimedOutCommandSaysHowToAskForMoreTime) {
     EXPECT_TRUE(r.value("timed_out", false)) << r.dump();
     EXPECT_NE(r.value("note", "").find("time limit of 1500 ms"), std::string::npos) << r.dump();
     EXPECT_NE(r.value("note", "").find("larger timeout_ms"), std::string::npos) << r.dump();
+    auto suite = r;
+    BashTools::noteUnfinishedSuite(suite);
+    EXPECT_EQ(suite.value("note", "").find("larger timeout_ms"), std::string::npos);
+    EXPECT_NE(suite.value("note", "").find("time limit of 1500 ms"), std::string::npos);
+    EXPECT_NE(suite.value("note", "").find("full suite did not finish"), std::string::npos);
 }
 
 // A loop over a few commits or one big regex needs more than 30 s; the tool's text names the real default.

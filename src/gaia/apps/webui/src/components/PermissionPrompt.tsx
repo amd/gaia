@@ -28,6 +28,7 @@ import {
     EXACT_SUMMARY_TOOLS,
     PROMPT_CODE_PREVIEW_LINES,
     SCOPE_COMMAND_CHARS,
+    chatOnlyCommand,
     chatOnlyScope,
     exactCommandRef,
     formatCountdown,
@@ -505,7 +506,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const scopeText = alwaysScopeText(markedNotice, t)
         ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
     // A multi-line grant that isn't the command shown is spelled out, its line breaks as "↵".
-    const buttonScope = notification.alwaysScope && /^bash_execute:(?:exact|cmd):/.test(notification.alwaysScope)
+    const buttonScope = notification.alwaysScope && /^(?:bash_execute|wait_for_condition):(?:exact|cmd|chat):/.test(notification.alwaysScope)
         ? visibleStrict(notification.alwaysScope.replace(/\r?\n/g, ' ↵ '))
         : markedScope;
     const thisCommand = exactCommandRef(notification);
@@ -520,7 +521,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
-    const [everywhere, setEverywhere] = useState(readEverywhere);
+    const codeOnly = chatOnlyCommand(scope);
+    const [keepEverywhere, setEverywhere] = useState(readEverywhere);
+    const everywhere = keepEverywhere && !codeOnly;
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
         saveEverywhere(on);
@@ -743,7 +746,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     />
                 </p>
             )}
-            {scope && !chatOnlyAnswer && !expired && everywhereBox}
+            {codeOnly && !expired && <p className="perm-card-hint" data-testid="perm-code-reach">{t('prompt.always.codeReach')}</p>}
+            {scope && !chatOnly && !codeOnly && !chatOnlyAnswer && !expired && everywhereBox}
             {changesFolder && !expired && (
                 <div className="perm-card-more">
                     <button type="button" className="perm-card-args-toggle" onClick={() => setShowMore((v) => !v)} aria-expanded={showMore}>

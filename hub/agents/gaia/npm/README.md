@@ -223,14 +223,20 @@ with `failed: true` reports a failed turn even when HTTP returned 200. See
   saved `model_messages`. Use `turns_complete: true` only when the sidecar
   advertises it and you send the complete history.
 - **Tools and access** — Send the chat's documents, read scope, working
-  directory, memory and internet settings with the turn. For interactive
-  sessions, set `can_answer_questions: true` and handle both
-  `needs_input` and `needs_confirmation`. Return the matching `request_id`
-  or `confirm_id`. An unattended turn stops at a tool requiring approval.
+  directory, memory and internet settings with the turn. `internet_off: true`
+  filters recognised online tools and commands. Scripts can still use the
+  network. For interactive sessions, set `can_answer_questions: true`
+  and handle both `needs_input` and `needs_confirmation`. Return the matching
+  `request_id` or `confirm_id`. An unattended turn stops at a tool requiring
+  approval.
 - **Optional features** — Check `GET /version` before using workspace
   permissions, one-shot options or session cleanup. The
   [request reference](./SPEC.md#query-request-body) lists the meanings
   and constraints of these fields.
+
+For a provider refusal inside a stream, a failed `gaiacpp` turn can include
+`final.provider_error` with the model ID and provider status. Keep showing
+`final.answer` for the explanation.
 
 Every failure throws a typed error (`IntegrityError`, `PlatformError`,
 `HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `ConfigError`) with a message

@@ -651,8 +651,8 @@ async def _confirm_relayed_tool(
             status_code=409,
             detail=(
                 "This answer is kept for this chat only: it opens a folder "
-                "outside the chat's own, or a connector's tool that can do "
-                "something different next time."
+                "outside the chat's own, runs code that can do anything, or is "
+                "a connector's tool that can do something different next time."
             ),
         )
     undo_id = None

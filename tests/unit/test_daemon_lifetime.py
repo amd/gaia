@@ -556,7 +556,7 @@ def test_a_second_daemon_exits_before_binding_a_port(
         monkeypatch.setattr(target, mock.Mock())
     for target, what in (
         ("gaia.daemon.migrate.run_migrations", "migrations ran"),
-        ("gaia.daemon.server._find_free_port", "a port was bound"),
+        ("gaia.daemon.server.find_free_port", "a port was bound"),
     ):
         monkeypatch.setattr(target, mock.Mock(side_effect=AssertionError(what)))
     with caplog.at_level(logging.WARNING, logger="gaia.daemon.server"):
@@ -752,7 +752,7 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
         monkeypatch.setattr(target, mock.Mock())
     monkeypatch.setenv(BROKER_URL_ENV_VAR, "test-before-startup")
     monkeypatch.setattr(lifetime, "serving_daemon", lambda _pid: None)
-    monkeypatch.setattr(daemon_server, "_find_free_port", lambda _host: 12345)
+    monkeypatch.setattr(daemon_server, "find_free_port", lambda _host: 12345)
     monkeypatch.setattr(daemon_server, "_keychain_auth", mock.Mock())
     monkeypatch.setattr(daemon_server, "_build_registry", mock.Mock())
     monkeypatch.setattr(daemon_server, "_load_extra_specs", lambda: {})
