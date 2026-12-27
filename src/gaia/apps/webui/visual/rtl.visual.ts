@@ -11815,6 +11815,25 @@ async function openMemory(page: Page, locale: string, state: MemoryState = {}, t
 
 const memoryTab = (page: Page, name: RegExp) => page.getByRole('tab', { name }).click();
 
+// Arabic can include the English gloss. Check the button itself as well as its label:
+// a no-wrap button can grow past the sheet without overflowing its own content box.
+async function checkNarrowMemoryActions(page: Page, sheet: Locator): Promise<void> {
+    const original = page.viewportSize();
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expect(sheet).toBeInViewport({ ratio: 1 });
+    await expect(sheet.locator('.btn-secondary')).toBeFocused();
+    await expect.poll(() => sheet.evaluate((panel) => {
+        const bounds = panel.getBoundingClientRect();
+        return Array.from(panel.querySelectorAll('button'), (button) => {
+            const rect = button.getBoundingClientRect();
+            return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
+                && button.scrollWidth <= button.clientWidth + 1
+                && button.scrollHeight <= button.clientHeight + 1;
+        });
+    }), { message: 'Cancel and Delete should fit inside the sheet with their full labels' }).toEqual([true, true]);
+    if (original) await page.setViewportSize(original);
+}
+
 /** The audit, plus no English left on an Arabic screen. */
 async function checkMemory(page: Page, locale: string, name: string): Promise<void> {
     await shot(page, `memory-${locale}-${name}`);
@@ -12011,6 +12030,7 @@ for (const locale of ['ar', 'en']) {
             await shot(page, `memory-delete-all-${locale}`);
             expect(await audit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await checkNarrowMemoryActions(page, sheet);
             await page.keyboard.press('Escape');
             await expect(sheet).toHaveCount(0);
             await expect(remove).toBeFocused();
@@ -12037,6 +12057,7 @@ for (const locale of ['ar', 'en']) {
             await shot(page, `memory-delete-changed-${locale}`);
             expect(await audit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await checkNarrowMemoryActions(page, sheet);
             await page.keyboard.press('Escape');
             await expect(remove).toBeFocused();
             expect(counts).toEqual(['7']);
