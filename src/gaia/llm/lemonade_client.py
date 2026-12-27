@@ -124,7 +124,7 @@ from gaia.ports import (
 )
 from gaia.this_pc import proxies_for
 from gaia.utils import awake_clock, perf_trace
-from gaia.utils.file_lock import read_bytes_retrying
+from gaia.utils.file_lock import READ_RENAME_SECONDS, read_bytes_retrying
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 from gaia.version import base_version, parse_version
@@ -209,8 +209,8 @@ def _read_embedded_lemonade_state(
     if state_path is None:
         return None
     try:
-        # Waits out the swap when GAIA rewrites the record: no record means no key is sent.
-        state = json.loads(read_bytes_retrying(state_path))
+        # UI probes read this on the event loop. Wait only for a brief rename.
+        state = json.loads(read_bytes_retrying(state_path, wait=READ_RENAME_SECONDS))
     except (OSError, ValueError):
         return None
     if not isinstance(state, dict):
