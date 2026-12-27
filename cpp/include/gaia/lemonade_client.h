@@ -72,6 +72,7 @@ struct GAIA_API LemonadeHealth {
 /// How many requests a loaded model serves at once.
 struct GAIA_API ModelCapacity {
     int slots = 0;        // llama.cpp slots; 0 when the server did not say
+    bool slotsStated = false;  // its launch flags name the count
     int contextSize = 0;  // the window the model was loaded with; 0 when not reported
     bool sharedWindow = false;  // --kv-unified: every slot draws on the one window
     std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
@@ -215,6 +216,10 @@ public:
     /// slot right now, else -1 (send none). Read on every call, as Python does: a reload can drop
     /// to one slot, and llama.cpp holds a request pinned to a missing slot indefinitely.
     int sideSlot(const std::string& modelId);
+
+    /// Whether modelId was loaded on llama.cpp with `--parallel 1`, where any other request pushes
+    /// the chat out of the model server's memory. As Python's has_one_slot().
+    bool hasOneSlot(const std::string& modelId);
 
     /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
     /// @throws HttpError or json::parse_error when the server cannot answer.

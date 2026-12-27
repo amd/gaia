@@ -459,6 +459,30 @@ TEST(ConversationSlot, OneSlotOrAnotherRecipeSendsNoSlot) {
     }
 }
 
+TEST(ConversationSlot, WithOneSlotTheStageCheckNeverPushesTheChatOut) {
+    for (const int slots : {1, 3}) {
+        Workdir w;
+        RoutedServer server([](const json& body) {
+            return RoutedServer::Reply{answer(body.contains("tools") ? "walrus" : R"({"stages": null})")};
+        });
+        server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                         R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel )" +
+                         std::to_string(slots) + R"("}}]})");
+        GaiaAgent::Options options = optionsFor(w);
+        options.stepList = true;
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), options);
+        for (const char* q : {"Reply with only the word walrus", "Reply with only the word otter"}) {
+            agent.processQuery(q, 4);
+        }
+        int checks = 0;
+        for (const auto& b : server.bodies()) {
+            if (has(text(b), "Decide if the user's request is a multi-step task")) ++checks;
+        }
+        // Before the first reply there is no chat to push out.
+        EXPECT_EQ(checks, slots == 1 ? 1 : 2) << slots << " slot(s)";
+    }
+}
+
 TEST(ConversationSlot, ABareLlamaServerOrAnotherEndpointSendsNoSlot) {
     Workdir w;
     RoutedServer server([](const json&) { return RoutedServer::Reply{answer("hi")}; });

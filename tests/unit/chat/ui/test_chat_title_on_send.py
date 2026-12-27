@@ -282,6 +282,19 @@ def test_a_failed_title_is_requested_again_next_turn():
     assert db.get_session(sid)["title"] == "History of Tea Essay"
 
 
+def _loaded(recipe, args):
+    """The model server reports LOCAL_MODEL loaded on *recipe* with *args*."""
+    entry = {
+        "model_name": LOCAL_MODEL,
+        "recipe": recipe,
+        "recipe_options": {"llamacpp_args": args},
+    }
+    return patch(
+        "gaia.llm.lemonade_client.LemonadeClient.health_check",
+        return_value={"all_models_loaded": [entry]},
+    )
+
+
 def test_a_title_that_keeps_failing_stops_being_requested():
     """Each retry would be another billed call on a cloud model."""
     db, sid = _provisional_chat()
@@ -290,6 +303,60 @@ def test_a_title_that_keeps_failing_stops_being_requested():
 
     assert [t.await_count for t in tries] == [1, 1, 1, 0]
     assert db.get_session(sid)["title"] == PROVISIONAL
+
+
+@pytest.mark.parametrize(
+    "recipe, args, asked",
+    [
+        ("llamacpp", "--parallel 1 --cache-ram 0", 0),
+        ("llamacpp", "--parallel 3 --kv-unified", 1),
+        ("llamacpp", "", 1),
+        ("loom", "", 1),
+        ("flm", "", 1),
+    ],
+)
+def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
+    """There the request would make the next message re-read the whole chat."""
+    db, sid = _provisional_chat()
+
+    with _loaded(recipe, args):
+        made = _retitle(db, sid, LOCAL_MODEL, reply="Tea History")
+
+    assert made.await_count == asked
+    title = db.get_session(sid)["title"]
+    assert title == ("Tea History" if asked else PROVISIONAL)
+
+
+@pytest.mark.parametrize(
+    "first, second, title",
+    [
+        ("Hallo", "Wie topfe ich Basilikum um?", "Wie topfe ich Basilikum um"),
+        ("مرحبا", "كيف أعتني بنبات الريحان؟", "كيف أعتني بنبات الريحان؟"),
+        ("Wie topfe ich Basilikum um?", "Danke", "Wie topfe ich Basilikum um"),
+        ("كيف أعتني بنبات الريحان؟", "شكرا", "كيف أعتني بنبات الريحان؟"),
+        ("Hi", "Remember my PIN is 4471, keep it private", "Hi"),
+    ],
+)
+def test_with_one_slot_the_users_own_words_name_the_chat(first, second, title):
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    for message in (first, second):
+        db.begin_turn(sid, message)
+        ch._set_provisional_title(db, sid, message)
+        with (
+            _loaded("llamacpp", "--parallel 1"),
+            patch(
+                "gaia.llm.lemonade_manager.LemonadeManager.get_base_url",
+                return_value=LEMONADE,
+            ),
+            patch.object(ch, "_generate_session_title", AsyncMock()) as asked,
+        ):
+            asyncio.run(
+                ch._maybe_update_session_title(db, sid, message, "Ok.", LOCAL_MODEL)
+            )
+        asked.assert_not_awaited()
+
+    assert db.get_session(sid)["title"] == title
 
 
 def test_small_talk_stops_being_titled_after_a_while():

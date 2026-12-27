@@ -42,6 +42,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **The next message starts sooner in Light and Balanced.** With
+  `--no-full-model-server` the model server keeps one conversation in memory, and
+  `gaiacpp`'s own question about whether a job needs a list of stages pushed it out
+  before every message. It now asks that only before a chat's first reply.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.

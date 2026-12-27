@@ -734,6 +734,8 @@ _classify_chat_exception = classify_lemonade_exception
 #     (_AUTO_TITLE_SETTLED)
 #   * Its title requests failed _AUTO_TITLE_MAX_TRIES times in this server
 #     run, so a cloud chat is not billed every turn
+#   * The model has one llama.cpp slot, where a title request would make the
+#     next message re-read the whole chat (_one_slot)
 #   * It was asked for a title _AUTO_TITLE_MAX_ATTEMPTS times in this server
 #     run, whatever came of them, so no reply (small talk, a busy model) can
 #     bill a chat every turn
@@ -1094,6 +1096,12 @@ def _is_short_opener(user_msg: str) -> bool:
     return bool(text) and len(text) <= _SHORT_OPENER_MAX_CHARS
 
 
+def _is_one_word_opener(user_msg: str) -> bool:
+    """True for "Hallo" or "مرحبا": the next message names the chat better."""
+    text = user_msg.strip()
+    return len(text) <= 12 and len(text.split()) == 1
+
+
 def _is_question_like(line: str) -> bool:
     """True when a line ends in a real question mark and has words to name."""
     words = _re.findall(r"[^\W\d_]+", line.lower())
@@ -1394,6 +1402,22 @@ async def _has_side_slot(base_url: str, model_id: str) -> bool:
     return slots > SIDE_SLOT
 
 
+async def _one_slot(base_url: str, model_id: str) -> bool:
+    """True when local *model_id* was loaded on llama.cpp with ``--parallel 1``.
+
+    Any other request there pushes the chat out of the model server's memory,
+    so its next message is read from the start again.
+    """
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+    try:
+        client = LemonadeClient(base_url=base_url, verbose=False)
+        return await asyncio.to_thread(client.has_one_slot, model_id)
+    except (LemonadeClientError, OSError) as exc:
+        logger.info("Auto-title: could not read %s's slots (%s)", model_id, exc)
+        return False
+
+
 async def _title_when_model_free(
     base_url: str, model_id: str, user_msg: str, assistant_msg: str, latest_msg: str
 ) -> Optional[str]:
@@ -1553,6 +1577,22 @@ async def _maybe_update_session_title(
         return
     # Use the same Lemonade endpoint the chat just used.
     base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
+
+    if not _ui_cloud_provider(title_model) and await _one_slot(base_url, title_model):
+        logger.info(
+            "Auto-title: %s has one slot, which holds the chat; keeping the title "
+            "made from the user's message",
+            title_model,
+        )
+        if _is_one_word_opener(user_msg) and not says_sensitive(said):
+            named = _title_from_question(said)
+            if (
+                named
+                and named != current_title
+                and not _private_title(named, session.get("created_at"))
+            ):
+                db.replace_auto_title(session_id, current_title, named)
+        return
 
     with _AUTO_TITLE_LOCK:
         if (
