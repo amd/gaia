@@ -34,6 +34,7 @@ import posixpath
 import re
 import shlex
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import (
     Any,
     Callable,
@@ -1116,7 +1117,10 @@ def _source_numbers(text: str) -> Set[float]:
     return numbers
 
 
-_SHARE_EXCEPTION = r"(?:\s*,\s*except\s+per[- ]share(?:\s+(?:data|amounts|figures))?)?"
+_SCALE_QUALIFIER = (
+    r"(?:[ \t]*,[ \t]*(?:except[ \t]+per[- ]share(?:[ \t]+(?:data|amounts|figures))?"
+    r"|unless[ \t]+otherwise[ \t]+(?:stated|noted|specified|indicated)))?"
+)
 _SCALE_WORD = r"(?:thousand|million|billion|trillion)"
 _SCALE_CURRENCY = rf"(?:{_CURRENCY}|(?:U\.?S\.?[ \t]+)?{_MONEY_SUFFIX})"
 _SCALE_OF = rf"[ \t]+(?:of[ \t]+)?{_SCALE_CURRENCY}"
@@ -1129,7 +1133,10 @@ _SCALE_HEADER = re.compile(
     rf"[(\[]\s*{_FIGURES}(?:in\s+)?"
     rf"(?:{_SCALE_CURRENCY}\s*(?:in\s+)?([a-z]+?)s?|"
     rf"({_SCALE_WORD}|bn)s?(?:{_SCALE_OF})?)"
-    rf"{_SHARE_EXCEPTION}\s*[)\]]",
+    rf"{_SCALE_QUALIFIER}\s*[)\]]"
+    # An unbracketed "$ millions" must end its label or caption.
+    rf"|(?<!\w){_SCALE_CURRENCY}[ \t]+({_SCALE_WORD})s?{_SCALE_QUALIFIER}"
+    rf"(?=[ *_]*(?:[|,:\t\r\n]|$))",
     re.I,
 )
 # Without brackets, require a standalone caption. "Downloads in millions"
@@ -1138,7 +1145,7 @@ _SCALE_CAPTION = re.compile(
     rf"^[ \t#*_]*{_FIGURES}"
     rf"(?:(?:{_SCALE_CURRENCY}[ \t]+)?in[ \t]+(?:{_SCALE_CURRENCY}[ \t]+)?"
     rf"({_SCALE_WORD})s?(?:{_SCALE_OF})?|({_SCALE_WORD})s?{_SCALE_OF})"
-    rf"{_SHARE_EXCEPTION}[ \t*_:.]*\r?$",
+    rf"{_SCALE_QUALIFIER}[ \t*_:.]*\r?$",
     re.I | re.M,
 )
 
@@ -1201,7 +1208,7 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
             and not line[heading.end() :].strip(" \t*_:.")
             and not re.search(r"[|,\t]", line[: heading.start()])
         ):
-            caption = _MAGNITUDES.get((heading[1] or heading[2]).lower())
+            caption = _MAGNITUDES.get((heading[1] or heading[2] or heading[3]).lower())
             separator = None
             continue
         if heading or caption:
@@ -1230,7 +1237,9 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
             for i, cell in enumerate(cells):
                 header = _SCALE_HEADER.search(cell)
                 if header:
-                    scale = _MAGNITUDES.get((header[1] or header[2]).lower())
+                    scale = _MAGNITUDES.get(
+                        (header[1] or header[2] or header[3]).lower()
+                    )
                     if scale:
                         columns[i] = scale
                 elif caption and not _unscaled_label(cell):
@@ -1415,17 +1424,18 @@ class _MoneyColumn:
 
     total: float = 0
     count: int = 0
-    has_small: bool = False
+    small_prices: Set[float] = dataclass_field(default_factory=set)
 
     def add(self, value: _Value, small: bool) -> None:
         self.total += value.number
         self.count += 1
-        self.has_small |= small
+        if small:
+            self.small_prices.add(value.number)
 
     def supports(self, value: _Value) -> bool:
         return (
             value.unit == "money"
-            and self.has_small
+            and bool(self.small_prices)
             and self.count >= 2
             and _rounds_to(self.total, value)
         )
@@ -1449,6 +1459,48 @@ def _row_supports(value: _Value, operands: Sequence[Tuple[_Value, bool]]) -> boo
             if _pair_supports(value, left.number, right.number, mixed_price=mixed):
                 return True
     return False
+
+
+_COUNT_NOUN = re.compile(r"\s+[^\W\d_]")
+_YEAR_LEAD = re.compile(r"\b(?:in|during|since|year|fy)\s*$", re.I)
+
+
+def _table_summary(
+    line: str, columns: Sequence[_MoneyColumn], corpus: _Corpus
+) -> Iterable[_Value]:
+    """The prose immediately below a table can use its total or a unit price."""
+    claims = [v for v in _prose_values(line) if v.unit == "money"]
+    if not claims:
+        return
+    if re.match(r"^\s*\**(?:grand\s+)?total\b", line, re.I):
+        for claim in claims:
+            if any(column.supports(claim) for column in columns):
+                yield claim
+
+    # A quantity such as "150 seats" can multiply a price, never add to it.
+    # Neither the year in the table nor an unrelated measurement is a count.
+    prices = {price for column in columns for price in column.small_prices}
+    if not prices:
+        return
+    counts = set()
+    for match in _OPERAND.finditer(line):
+        if (
+            _PROSE_UNIT.match(line, match.end())
+            or _PERCENT_SUFFIX.match(line, match.end())
+            or _is_money_number(line, match.start(), match.end())
+            or (match.start() and line[match.start() - 1] in "$€£¥")
+            or not _COUNT_NOUN.match(line, match.end())
+            or _YEAR_LEAD.search(line[max(0, match.start() - 16) : match.start()])
+        ):
+            continue
+        count = _value(match[0]).number
+        if count in corpus.numbers:
+            counts.add(count)
+        if len(counts) == 20:
+            break
+    for claim in claims:
+        if any(_rounds_to(n * p, claim) for n in counts for p in prices):
+            yield claim
 
 
 def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
@@ -1494,12 +1546,13 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
                 results.add(value)
             else:
                 unsupported.add(value)
-        if index + 1 < len(lines) and re.match(
-            r"^\s*\**total\b", lines[index + 1], re.I
-        ):
-            for value in _prose_values(lines[index + 1]):
-                if any(column.supports(value) for column in columns.values()):
-                    results.add(value)
+        following = index + 1
+        while following < len(lines) and not lines[following].strip():
+            following += 1
+        if following < len(lines) and not lines[following].lstrip().startswith("|"):
+            results.update(
+                _table_summary(lines[following], list(columns.values()), corpus)
+            )
     # A valid row cannot justify the same total in another row.
     return results - unsupported
 

@@ -1625,6 +1625,14 @@ def test_a_count_of_a_total_supports_only_the_stated_ratio():
     "source",
     [
         "(In millions)\n| Revenue | 26,044 |",
+        "(In millions, unless otherwise stated)\n| Revenue | 26,044 |",
+        "Amounts (in millions, unless otherwise noted)\n\n| Revenue | 26,044 |",
+        "In millions, unless otherwise indicated\n| Revenue | 26,044 |",
+        "$ millions\n| Revenue | 26,044 |",
+        "USD millions\n| Revenue | 26,044 |",
+        "| $ millions | FY24 |\n|---|---|\n| Revenue | 26,044 |",
+        "| Item | $ millions |\n|---|---|\n| Revenue | 26,044 |",
+        "| Revenue $ millions | Cache (MB) |\n|---|---|\n| 26,044 | 123 |",
         "(In millions)\n\n| Revenue | 26,044 |",
         "Income statement (in millions)\n\n| Revenue | 26,044 |",
         "(in millions, except per share data)\n| Revenue | 26,044 |",
@@ -1694,6 +1702,10 @@ def test_row_scales_cover_all_years_but_never_the_year_labels(source):
         "All figures in millions\n| Rate (%) | Revenue |\n| 26,044 | 5.5 |",
         "All figures in millions\n| Revenue | 5.5 |\n\n| Other | 26,044 |",
         "Figures in millions of downloads\n| Count | 26,044 |",
+        "In millions, unless otherwise stated\n| EPS | 26,044 |",
+        "$ millions\n| Cost (ms) | 26,044 |",
+        "| Revenue $ millions | Cache (MB) |\n|---|---|\n| 123 | 26,044 |",
+        "Values in $ millions of bytes\n| Revenue | 26,044 |",
         "| Revenue (millions of dollars) | ID |\n| 5.5 | 26,044 |",
     ],
 )
@@ -1804,6 +1816,51 @@ def test_small_whole_amounts_support_their_cost_column_total(total):
     assert content_findings(table + total, records) == []
     assert content_findings(table + total.replace("205", "206"), records)
     assert content_findings(table + total, [_run_python("East cost 120")])
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\n", "\n  \n\n"])
+@pytest.mark.parametrize("price", ["85", "$85"])
+def test_prose_total_after_a_table_can_follow_blank_lines(gap, price):
+    records = [_run_python("East cost 1120, West cost 85")]
+    table = f"| Region | Cost |\n|---|---|\n| East | $1,120 |\n| West | {price} |"
+    for total in ("Total: $1,205", "**Total:** $1,205.00"):
+        assert content_findings(table + gap + total, records) == []
+        assert content_findings(table + gap + total.replace("205", "206"), records)
+        assert content_findings(table + gap + total, [_run_python("East cost 1120")])
+
+
+@pytest.mark.parametrize(
+    "text", ["150 seats cost $3,000.", "For 150 seats, the fee is $3,000."]
+)
+def test_prose_can_use_the_price_in_the_table_it_follows(text):
+    records = [_run_python("Pro costs $20 per seat. The request is for 150 seats.")]
+    table = "| Plan | Price |\n|---|---|\n| Pro | $20 |\n\n"
+    assert content_findings(table + text, records) == []
+    assert content_findings(table + text.replace("3,000", "3,010"), records)
+    assert content_findings(table + text, [_run_python("Pro costs $20 per seat.")])
+    assert content_findings(table + text, [_run_python("150 seats")])
+    other = "| Plan | Price |\n|---|---|\n| Lite | $15 |\n\n"
+    assert content_findings(table + other + text, records)
+
+
+def test_a_quantity_that_looks_like_a_year_can_use_the_price_above():
+    records = [_run_python("Pro costs $20 per seat. The request is for 2024 seats.")]
+    answer = "| Plan | Price |\n|---|---|\n| Pro | $20 |\n\n2024 seats cost $40,480."
+    assert content_findings(answer, records) == []
+
+
+def test_a_table_price_does_not_support_unrelated_prose_amounts():
+    records = [_run_python("The year is 2024. Pro is $20. Capacity 150 MB.")]
+    table = "| Year | Price |\n|---|---|\n| 2024 | $20 |\n\n"
+    for text in (
+        "Total: $2,044.",
+        "In 2024, the cost was $40,480.",
+        "In 2024 the cost was $40,480.",
+        "With 150 MB, the cost was $3,000.",
+        "A 150% increase costs $3,000.",
+        "150 seats cost $170.00.",
+    ):
+        assert content_findings(table + text, records), text
 
 
 @pytest.mark.parametrize("heading", ["ID", "Rank", "Cost (%)", "Cost (ms)", "Count"])
