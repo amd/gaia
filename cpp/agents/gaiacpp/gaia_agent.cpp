@@ -3876,14 +3876,17 @@ void GaiaAgent::onTurnStart() {
             std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
         }
     }
-    // Decided per turn, since the chat can change model or become a goal run. A small model gives up
-    // on a wait instead of searching for the tool; a larger one finds it, or uses the shell.
-    std::vector<std::string> needed;
-    if (config().compactFeatures()) needed = {"wait_for_condition"};
-    if (goalRunCheck_ && goalRunCheck_()) needed.push_back("set_loop_state");
-    if (std::any_of(needed.begin(), needed.end(), [this](const std::string& name) {
-            return std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
-        })) offerListedTools(needed);
+    // A small model gives up on a wait instead of searching, and a goal needs to report its state.
+    // Keep these temporary choices in the held-back set so a later turn can undo them. Tools
+    // picked for the whole run (e.g. by an explicit tool list) are no longer in that set.
+    const bool compact = config().compactFeatures();
+    const auto listForTurn = [this](const std::string& name, bool needed) {
+        if (std::find(heldBackTools_.begin(), heldBackTools_.end(), name) == heldBackTools_.end()) return false;
+        return tools().isListed(name) != needed && toolRegistry().setListed(name, needed);
+    };
+    const bool waitChanged = listForTurn("wait_for_condition", compact);
+    const bool goalChanged = listForTurn("set_loop_state", goalRunCheck_ && goalRunCheck_());
+    if (waitChanged || goalChanged) rebuildSystemPrompt();
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     if (searchPatience_) {
@@ -3894,8 +3897,6 @@ void GaiaAgent::onTurnStart() {
         skills_->refresh();
         syncSkillTools();
     }
-    // The model can change between turns, so its tier is applied per turn.
-    const bool compact = config().compactFeatures();
     if (skills_) skills_->setCompact(compact);
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
     const bool memOff = memoryOff();

@@ -13248,7 +13248,7 @@ TEST(GaiaAgentTest, OnlyAGoalRunIsSentTheToolThatReportsOnAGoal) {
     mode.set("1");
     Workdir w;
     bench::MockLlmServer mock;
-    mock.pushResponses(answer("Hello."), 2);
+    mock.pushResponses(answer("Hello."), 3);
     auto cfg = cfgFor(mock);
     cfg.nativeToolCalls = NativeToolCalls::Always;
     GaiaAgent agent(cfg, optionsFor(w));
@@ -13259,6 +13259,38 @@ TEST(GaiaAgentTest, OnlyAGoalRunIsSentTheToolThatReportsOnAGoal) {
     goal = true;
     agent.processQuery("[Autonomous tick] Write a haiku.");
     EXPECT_TRUE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "set_loop_state"));
+    goal = false;
+    agent.processQuery("hello again");
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    EXPECT_FALSE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "set_loop_state"));
+}
+
+TEST(GaiaAgentTest, TheWaitToolFollowsTheModelUnlessExplicitlyListed) {
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hi."), 5);
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.featureTier = "full";
+    GaiaAgent agent(cfg, optionsFor(w));
+    const auto ask = [&](const std::string& tier, bool listed) {
+        cfg.featureTier = tier;
+        agent.setConfig(cfg);
+        const auto before = mock.receivedBodies().size();
+        agent.processQuery("Hello.");
+        ASSERT_EQ(mock.receivedBodies().size(), before + 1);
+        const auto sent = toolNamesIn(json::parse(mock.receivedBodies().back()));
+        EXPECT_EQ(has(sent, "wait_for_condition"), listed) << tier;
+        EXPECT_TRUE(agent.tools().isEnabled("wait_for_condition"));
+    };
+    ask("full", false);
+    ask("compact", true);
+    ask("full", false);
+    ask("compact", true);
+    agent.offerListedTools({"wait_for_condition"});
+    ask("full", true);
 }
 
 TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
