@@ -220,6 +220,7 @@ export interface ApiSchemas {
   MemoryConversationTurn: MemoryConversationTurn;
   MemoryEmbeddingCoverage: MemoryEmbeddingCoverage;
   MemoryEntity: MemoryEntity;
+  MemoryForgetSuggestion: MemoryForgetSuggestion;
   MemoryHealthResponse: MemoryHealthResponse;
   MemoryKnowledgeItem: MemoryKnowledgeItem;
   MemoryKnowledgePage: MemoryKnowledgePage;
@@ -2777,6 +2778,15 @@ export interface MemoryEntity {
   [k: string]: unknown | undefined;
 }
 /**
+ * An active, plain row to review before forgetting it separately.
+ */
+export interface MemoryForgetSuggestion {
+  content: string;
+  id: string;
+  revision: string;
+  [k: string]: unknown | undefined;
+}
+/**
  * The damaged memory file, or nulls when it is sound.
  */
 export interface MemoryHealthResponse {
@@ -2846,6 +2856,7 @@ export interface MemoryKnowledgeWriteResponse {
   knowledge_id: string;
   knowledge_ids?: string[] | null;
   status: "created" | "updated" | "deleted";
+  suggestions?: MemoryForgetSuggestion[] | null;
   [k: string]: unknown | undefined;
 }
 /**

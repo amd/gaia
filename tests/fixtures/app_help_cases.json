@@ -13,7 +13,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1465
+            "text_bytes": 1519
           },
           {
             "app": "GAIA desktop app",
@@ -90,12 +90,10 @@
             "text_bytes": 752
           },
           {
-            "app": "GAIA desktop app",
-            "title": "Settings and troubleshooting › Settings › General",
-            "where": [
-              "Settings › General"
-            ],
-            "text_bytes": 1465
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
+            "where": [],
+            "text_bytes": 1435
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -801,7 +799,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1465
+            "text_bytes": 1519
           },
           {
             "app": "GAIA desktop app",
@@ -867,7 +865,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1465
+            "text_bytes": 1519
           },
           {
             "app": "GAIA desktop app",
@@ -897,7 +895,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1465
+            "text_bytes": 1519
           },
           {
             "app": "GAIA desktop app",
@@ -963,7 +961,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1465
+            "text_bytes": 1519
           },
           {
             "app": "GAIA desktop app",
@@ -1189,7 +1187,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1465
+            "text_bytes": 1519
           },
           {
             "app": "GAIA desktop app",

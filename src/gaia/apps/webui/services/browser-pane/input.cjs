@@ -736,4 +736,4 @@ async function perform({ ctx, action, frame, selector }) {
   else await fill(ctx, frame, selector, action.text, action.pressEnter, action.label || "Typing");
 }
 
-module.exports = { BOX_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SCROLL_JS, SELECT_TEXT_JS, VIEWPORT_CENTER_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform, windowHiddenError };
+module.exports = { BOX_JS, DEEP_QUERY_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SCROLL_JS, SELECT_TEXT_JS, VIEWPORT_CENTER_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform, windowHiddenError };
