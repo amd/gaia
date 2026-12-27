@@ -132,6 +132,8 @@ SUMMARY_VIEW_KEYS = (
     "success",
     # The tool's own outcome word, e.g. "skipped" when a private chat saves nothing.
     "status",
+    # A memory write can learn that the entry is private only after it ran.
+    "sensitive",
     # A model the call needed and didn't find ("vision"), so the UI offers it.
     "needs_model",
     # Set on a "denied" call nobody answered, so it isn't shown as the user's no.

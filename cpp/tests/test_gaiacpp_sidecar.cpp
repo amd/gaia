@@ -8029,6 +8029,8 @@ TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
 TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
     const fs::path sales = work_ / "sales.csv";
     std::ofstream(sales) << "region,revenue\nNorth,5\nSouth,7\n";
+    // A table saved in the last few milliseconds counts as this turn's own output.
+    fs::last_write_time(sales, fs::file_time_type::clock::now() - std::chrono::hours(1));
     mock().pushResponse(toolReply("bash_execute", {{"command", "awk -F, 'NR>1 {s+=$2} END {print s}' " + sales.string()}}));
     mock().pushResponse(answerReply("12."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -10800,6 +10802,58 @@ TEST_F(GaiacppSidecar, FullAccessForgetsAndOpensLinksWithoutACard) {
     ASSERT_GE(opened, 0) << t.describe();
     EXPECT_NE(events[opened].dump().find("local or private address"), std::string::npos)
         << "open_url didn't run: " << t.describe();
+}
+
+TEST_F(GaiacppSidecar, SaveActivityHidesAPrivateRepeatAndKeepsAPublicFact) {
+    const auto path = (root_ / "home" / "memory.db").u8string();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DB", path}}));
+    const std::string fact = "My favourite tea is Zorbelline";
+    gaia::MemoryStore store(path);
+    const auto id = store.remember(fact, "fact", "", "", true);
+    const json visible = {{"fact", "My favourite fruit is quince"}, {"category", "fact"}};
+    mock().pushResponse(toolReply("remember", {{"fact", fact}, {"category", "todo"}}));
+    mock().pushResponse(toolReply("remember", visible));
+    mock().pushResponse(answerReply("Done."));
+    Turn turn(port_, queryBody("r-private-repeat", "Remember my favourites.", {{"session_id", "s-private-repeat"}}));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    const auto events = turn.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0);
+    const int result = indexOf(events, "tool_result");
+    ASSERT_GT(result, call);
+    EXPECT_EQ(events[call].dump().find("Zorbelline"), std::string::npos);
+    EXPECT_EQ(events[call]["args"]["sensitive"], true);
+    EXPECT_EQ(events[result].dump().find("Zorbelline"), std::string::npos);
+    EXPECT_EQ(events[result]["data"]["id"], id);
+    const int next = indexOf(events, "tool_call", result);
+    ASSERT_GT(next, result);
+    EXPECT_EQ(events[next]["args"], visible);
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1);
+}
+
+TEST_F(GaiacppSidecar, UpdateActivityShowsNoMemoryText) {
+    const auto path = (root_ / "home" / "memory.db").u8string();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DB", path}}));
+    gaia::MemoryStore store(path);
+    const auto id = store.remember("My favourite tea is Zorbelline", "fact", "", "", true);
+    const std::string fact = "My favourite tea is Quillmint";
+    mock().pushResponse(toolReply("update_memory", {{"id", id}, {"fact", fact}}));
+    mock().pushResponse(answerReply("Done."));
+    Turn turn(port_, queryBody("r-private-update", "Update my favourite tea.", {{"full_access", true}}));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    const auto events = turn.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0);
+    const int result = indexOf(events, "tool_result");
+    ASSERT_GT(result, call);
+    EXPECT_EQ(events[call]["args"], (json{{"fact", "[private]"}}));
+    EXPECT_EQ(events[result]["data"]["status"], "success") << events[result].dump();
+    EXPECT_EQ(events[result].dump().find("Quillmint"), std::string::npos);
+    const auto saved = store.recall("", "", 10, true);
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved[0].content, fact);
 }
 
 TEST_F(GaiacppSidecar, MemoryDashboardStatsRecordRecallsAndToolCalls) {

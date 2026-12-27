@@ -160,6 +160,9 @@ constexpr AddedColumn kAddedColumns[] = {
 };
 
 constexpr size_t kMaxFact = 2000;  // MAX_CONTENT_LENGTH
+constexpr const char* kDuplicate =
+    "SELECT id FROM knowledge WHERE content = ? AND category = ? AND context = 'global' "
+    "AND superseded_by IS NULL";
 constexpr size_t kMaxTurn = 4000;  // MAX_TURN_LENGTH
 constexpr const char* kCredentialWithheld =
     "[redacted: this memory looks like a credential. Use /memory to review or remove it.]";
@@ -486,6 +489,11 @@ std::string MemoryStore::refusalFor(const std::string& content) {
     return matched || looksLikeCredential(content) ? kCredentialNotStored : "";
 }
 
+bool MemoryStore::holdsCredential(const std::string& content) {
+    // A public repository address may include a login name without a password.
+    return !refusalFor(content).empty() || holdsCredentials(content);
+}
+
 std::string MemoryStore::normalizeDueAt(const std::string& iso) {
     static const std::regex shape(
         R"(^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,6})?)?)?(Z|[+-]\d{2}:?\d{2})?$)");
@@ -621,6 +629,13 @@ std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId,
                                          const std::string& now);
 }  // namespace
 
+bool MemoryStore::repeatsPrivateFact(const std::string& content, const std::string& category) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto dup = db_->prepare(std::string(kDuplicate) + " AND sensitive");
+    dup.bindAll(firstChars(content, kMaxFact), chatCategoryNote(category).empty() ? category : "fact");
+    return dup.step();
+}
+
 std::string MemoryStore::remember(const std::string& rawContent, const std::string& category,
                                   const std::string& domain, const std::string& entity,
                                   bool sensitive, const std::string& rawDueAt, bool correction,
@@ -651,9 +666,7 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
     std::string existing;
     {
         // The same statement twice is one memory, refreshed.
-        auto dup = db_->prepare(
-            "SELECT id FROM knowledge WHERE content = ? AND category = ? AND context = 'global' "
-            "AND superseded_by IS NULL");
+        auto dup = db_->prepare(kDuplicate);
         dup.bindAll(content, category);
         if (dup.step()) existing = dup.columnText(0);
     }
@@ -2286,6 +2299,9 @@ bool askedToKeepPrivate(const std::string& userText) {
     return std::regex_search(userText, pattern);
 }
 
+// Whether a tool result may quote a memory. The stored entry decides, never one call's arguments.
+bool mayQuote(const MemoryEntry& entry) { return !entry.sensitive && !MemoryStore::holdsCredential(entry.content); }
+
 }  // namespace
 
 void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText,
@@ -2387,8 +2403,12 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                                                   sensitive, a.value("due_at", ""), asksToChangeMemory(request),
                                                   &replaced);
             json result = {{"status", "success"}, {"id", id}};
+            // Saving a private memory's words again keeps it private, whatever this call said.
+            const auto saved = entryById(id);
+            const bool quote = saved && mayQuote(*saved);
+            if (!saved || saved->sensitive) result["sensitive"] = true;
             if (!labelNote.empty()) {
-                result["message"] = "Saved. " + labelNote + " Remembered: " + firstChars(fact, 80);
+                result["message"] = "Saved. " + labelNote + (quote ? " Remembered: " + firstChars(fact, 80) : "");
                 result["ignored"] = {{"category", ignoredLabel}};
             }
             if (!replaced.empty()) {
@@ -2397,7 +2417,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                 for (const auto& e : replaced) {
                     json item = {{"id", e.id}};
                     // A private entry's text stays out of the result and its logs.
-                    if (e.sensitive || !refusalFor(e.content).empty()) item["sensitive"] = true;
+                    if (!mayQuote(e)) item["sensitive"] = true;
                     else {
                         item["content"] = e.content;
                         named += (named.empty() ? "" : "; ") + firstChars(e.content, 80);
@@ -2490,6 +2510,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             if (!this->update(id, fact)) {
                 return {{"status", "error"}, {"error", "No memory with id " + id}};
             }
+            const auto changed = entryById(id);
+            if (!changed || changed->sensitive) return {{"status", "success"}, {"sensitive", true}};
             return {{"status", "success"}};
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
@@ -2509,11 +2531,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             const auto gone = this->forget(a.value("id", ""));
             if (!gone) return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
             // The Agent UI names what went; a private or credential-like memory's text stays out of the result and its logs.
-            const std::string& text = gone->content;
-            if (gone->sensitive || !refusalFor(text).empty() || redactCredentials(text) != text) {
-                return {{"status", "success"}, {"sensitive", true}};
-            }
-            return {{"status", "success"}, {"erased", text}};
+            if (!mayQuote(*gone)) return {{"status", "success"}, {"sensitive", true}};
+            return {{"status", "success"}, {"erased", gone->content}};
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }
