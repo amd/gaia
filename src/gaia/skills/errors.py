@@ -15,7 +15,15 @@ FORMAT_DOCS_URL = "https://amd-gaia.ai/docs/plans/skill-format"
 
 
 class SkillError(Exception):
-    """Base class for every skills-runtime failure."""
+    """Base class for every skills-runtime failure.
+
+    Keep the full diagnosis in the exception for CLI users and logs. Supply
+    an app message when the remedy needs a terminal or a separate approval.
+    """
+
+    def __init__(self, *args: object, app_message: str | None = None):
+        super().__init__(*args)
+        self.app_message = app_message
 
 
 class SkillValidationError(SkillError):

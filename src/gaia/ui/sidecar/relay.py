@@ -41,12 +41,13 @@ import time
 import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional, TypeGuard
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
+    is_mcp_tool_name,
 )
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
@@ -594,6 +595,10 @@ def _dispatch_one(
                 sent = str(event["tool_label"])
                 # gaiacpp sends its tool's name as the label.
                 request["tool_label"] = label if sent == tool else sent
+            # Which connector an MCP call reaches, so the card names it.
+            for field in MCP_TOOL_FIELDS:
+                if event.get(field):
+                    request[field] = str(event[field])
             # The whole call: the summary shortens code, and a path prompt is
             # worded from the path's kind. The card reads GAIA's folder, risk note
             # and resolved path from args, as in-process, so prompt_context goes
@@ -601,7 +606,8 @@ def _dispatch_one(
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
             context = event.get("prompt_context")
             if isinstance(context, dict):
-                if context.get("working_directory"):
+                # A connector's tool receives no folder: the card must not suggest one was sent.
+                if context.get("working_directory") and not is_mcp_tool_name(tool):
                     args["working_directory"] = str(context["working_directory"])
                 if context.get("risk_note"):
                     args[RISK_NOTE_ARG] = str(context["risk_note"])
@@ -615,6 +621,9 @@ def _dispatch_one(
                 if isinstance(context.get("shown_args"), dict):
                     args.update(context["shown_args"])
             _, args = as_flagship_call(tool, args)
+            # Only the agent's own finding counts, never one among the arguments.
+            args.pop(NEW_FILES_ARG, None)
+            new_files = context.get("new_files") if isinstance(context, dict) else None
             if args:
                 request["args"] = args
                 if event.get("args_truncated"):
@@ -624,7 +633,7 @@ def _dispatch_one(
             if auto_verdict is not None and "needs_person" not in request:
                 verdict = auto_verdict(
                     shown_tool,
-                    args,
+                    {**args, NEW_FILES_ARG: new_files} if new_files else args,
                     request.get("risk"),
                     truncated=bool(event.get("args_truncated")),
                 )
@@ -1207,6 +1216,7 @@ def relay_query(
     answers_confirmations: bool = False,
     offers_always: bool = False,
     documents: Optional[List[str]] = None,
+    document_status: Optional[List[Dict[str, str]]] = None,
     allowed_paths: Optional[List[str]] = None,
     working_directory: Optional[str] = None,
     memory: Optional[str] = None,
@@ -1348,6 +1358,8 @@ def relay_query(
         body["session_id"] = session_id
     if documents is not None:
         body["documents"] = list(documents)
+    if document_status:
+        body["document_status"] = document_status
     if allowed_paths is not None:
         body["allowed_paths"] = list(allowed_paths)
     if working_directory is not None:

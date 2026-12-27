@@ -333,14 +333,25 @@ git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 
 ### gaiacpp against the last release
 
-Every flagship eval run on a release or RC tag also compares the gaiacpp built from that commit with the
-last final release's, on the same runner, for each model on the default ladder
-(`util/compare_gaiacpp_release.py`). Both answer the same short question from a cold
-prompt cache, then write a longer reply. The job fails when this build's first-turn
-prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
-decoding more than 10% slower than the release's on any model. Both run in the same hour
-on the same machine, so no stored timings go stale. The job summary has the table. A model
-that could not be measured also fails the job, as not measured rather than as a regression.
+On release and RC tags, the flagship eval compares the new gaiacpp with the last final
+release on the same runner for every model on the default ladder
+(`util/compare_gaiacpp_release.py`). The two builds take turns, starting with two runs
+each. In each run they answer a short question with a cold prompt cache, then write
+four longer replies. The first model call gives the prompt size and time to the first
+token. For each longer turn, the script times the call that produced the most tokens.
+
+If any decoding speed differs from its build's median by more than 10%, both builds
+continue to five runs each. If more than 10% of either build's replies still fall
+outside that range around its final median, the job lists the speeds and marks
+decoding as **not measured**.
+
+The job fails on any model whose median first-turn prompt grows by more than 5%,
+whose median first-token time exceeds the release median by more than 20% plus
+0.5 seconds, or whose median decoding speed drops by **at least 10%**. A wrong
+answer with usable timing still counts and appears in the log. A missing or unusable
+measurement also fails the job. The job summary shows the comparison, and
+`compare.json` keeps completed runs of interrupted comparisons in `partial_runs`
+for diagnosis only.
 
 Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
 in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.

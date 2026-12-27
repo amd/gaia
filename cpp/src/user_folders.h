@@ -4,6 +4,11 @@
 #pragma once
 
 #include <filesystem>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "gaia/export.h"
 
 namespace gaia::detail {
 
@@ -12,5 +17,13 @@ namespace gaia::detail {
 /// Downloads and the like themselves (wherever Windows, OneDrive or XDG put them), an app's data folder,
 /// or the shared temp folder. A folder of the person's own inside Documents is not broad.
 bool isBroadFolder(const std::filesystem::path& folder);
+
+/// The person's Desktop, Documents, Downloads and Pictures and where each really is: Windows and Linux can
+/// keep them elsewhere, such as in OneDrive or under a translated name. An empty path is one that isn't there.
+GAIA_API std::vector<std::pair<std::string, std::filesystem::path>> namedUserFolders(const std::filesystem::path& home);
+
+/// Whether the path of the `name` folder says more than the home path does: anything but <home>/<name> and
+/// <home>/OneDrive/<name>, such as "OneDrive - Company".
+GAIA_API bool pathSaysMore(const std::string& name, const std::filesystem::path& folder, const std::filesystem::path& home);
 
 }  // namespace gaia::detail

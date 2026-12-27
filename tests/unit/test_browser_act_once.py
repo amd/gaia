@@ -78,6 +78,16 @@ def test_the_address_the_page_was_stopped_from_is_fenced(agent, bridge):  # noqa
     assert "The step is done; don't do it again." in out
 
 
+def test_what_was_pressed_comes_with_the_page(agent, bridge):  # noqa: F811
+    said = 'GAIA pressed "Place order" on example.com once this turn.'
+    bridge.replies["evaluate"] = {
+        **fixture("evaluate_snapshot.json"),
+        "pressed": [said],
+    }
+    assert said in tool(agent, "browser_click")(ref="g1e2")
+    assert said in tool(agent, "browser_snapshot")()
+
+
 def test_a_batch_marks_the_step_done_and_stops(agent, bridge):  # noqa: F811
     bridge.replies["act"] = fixture("act_after.json")
     step = {"tool": "browser_type", "ref": "g1e1", "text": "Ada"}

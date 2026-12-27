@@ -2,7 +2,7 @@
 name: send-email
 description: Draft, reply to, forward and send email from the user's connected Gmail or Outlook account, with their approval of the exact message. Use when the user asks to send, write, reply to, answer, forward or draft an email, or to change, send or delete a saved draft.
 license: MIT
-version: 1.0.1
+version: 1.0.2
 metadata:
   gaia:
     security_tier: community
@@ -24,6 +24,7 @@ metadata:
           type: string
         atomic: true
       - name: create_draft
+        requires_confirmation: true
         description: Save an email as a draft in the user's mailbox. Sends nothing.
         parameters:
           to:
@@ -175,9 +176,9 @@ metadata:
 Writes mail from the account the reading tools use. Every send, reply and
 forward shows the person the exact message and the account it goes out from, and
 waits for their yes, even under Full access or when tools are approved
-automatically; a run with nobody to ask is refused. Changing or deleting a saved
-draft asks too, since it may be one the user wrote. Saving a new draft does not
-ask: it stays in the user's own mailbox.
+automatically; a run with nobody to ask is refused. Saving, changing or deleting
+a draft asks too, since it changes the user's mailbox. For new drafts the person
+can answer "always" for the rest of the chat.
 
 ## Procedure
 
