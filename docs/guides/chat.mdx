@@ -88,7 +88,7 @@ gaia chat --stats
   </Accordion>
 </AccordionGroup>
 
-`/clear` starts a fresh conversation in the current session. Use `Ctrl-C` to interrupt the current response.
+`/clear` empties the conversation without saving it. GAIA saves a chat when you exit, so to keep the current one, use `/exit` and start `gaia chat` again. Continue a saved chat with `gaia chat --resume <id>`, using an ID from `/history`. `Ctrl-C` stops the current response, or exits when none is running.
 
 ### Single Query Mode
 
