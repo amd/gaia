@@ -347,6 +347,18 @@ func TestDefaultTracePathNamesTheRunAndAgent(t *testing.T) {
 	}
 }
 
+func TestDefaultTracePathFollowsTheGaiaHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAIA_HOME", home)
+	got, err := DefaultTracePath("gaia", time.Now())
+	if err != nil {
+		t.Fatalf("DefaultTracePath: %v", err)
+	}
+	if want := filepath.Join(home, "traces"); filepath.Dir(got) != want {
+		t.Errorf("DefaultTracePath is in %q, want %q", filepath.Dir(got), want)
+	}
+}
+
 func TestTraceSlugIsFilenameSafe(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"gaia", "gaia"},

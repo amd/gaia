@@ -182,7 +182,11 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
                      {"value", {
                          {"url", "https://example.com"},
                          {"title", "Example Domain"},
-                         {"elements", gaia::json::array({{{"ref", "g1e1"}, {"role", "link"}, {"name", "More information"}}})},
+                         {"elements", gaia::json::array({
+                             {{"ref", "g1e1"}, {"role", "link"}, {"name", "More information"}},
+                             {{"ref", "g1e2"}, {"role", "select"}, {"name", "Drink"}, {"value", "Latte"}, {"options", {"Espresso", "Latte"}}, {"more_options", 293}},
+                             {{"ref", "g1e3"}, {"role", "option"}, {"name", "Oat milk"}, {"selected", true}},
+                         })},
                          {"truncated", false},
                          {"text", "Example Domain body text"},
                          {"text_truncated", false},
@@ -241,6 +245,9 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
     EXPECT_EQ(confirmCalls, 1);
     EXPECT_NE(openRes.value("snapshot", "").find("UNTRUSTED PAGE CONTENT"), std::string::npos);
     EXPECT_NE(openRes.value("snapshot", "").find("[g1e1] link \"More information\""), std::string::npos);
+    EXPECT_NE(openRes.value("snapshot", "").find("[g1e2] select \"Drink\" value=\"Latte\" (options: Espresso, Latte and 293 more)"), std::string::npos)
+        << openRes.value("snapshot", "");
+    EXPECT_NE(openRes.value("snapshot", "").find("[g1e3] option \"Oat milk\" (selected)"), std::string::npos) << openRes.value("snapshot", "");
 
     // Click and find work through the bridge.
     auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});
@@ -281,6 +288,9 @@ TEST(BrowserPanePhase1Test, ScriptsIncludeHrefShadowDomAndNoiseTrimming) {
 
     // Repetitive identical-label button cap.
     EXPECT_NE(snapJs.find("buttonLabelCounts"), std::string::npos);
+
+    // A dropdown says what is chosen, so a choice that worked doesn't read as one that didn't.
+    EXPECT_NE(snapJs.find("el.selectedOptions"), std::string::npos);
 
     // ARIA-disabled and fieldset-disabled detection matches input.cjs actionability checks.
     EXPECT_NE(snapJs.find("aria-disabled"), std::string::npos);
@@ -729,9 +739,10 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
     TestAgent agent(cfg, opts);
     agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
 
-    // Active tab appears in turnContext().
-    EXPECT_NE(agent.turnContext().find("Active GAIA Browser tab: Start Page (https://example.com/start)"),
+    // The tab's site isn't approved yet, so turnContext() names the site and not the page.
+    EXPECT_NE(agent.turnContext().find("Active GAIA Browser tab: a page on https://example.com that the user hasn't approved"),
               std::string::npos);
+    EXPECT_EQ(agent.turnContext().find("example.com/start"), std::string::npos);
 
     // Confirm callback approves browser_browse once, denies destructive browser_click inside the loop.
     std::vector<std::string> confirmLog;
@@ -1895,6 +1906,9 @@ TEST(BrowserPanePhase3Test, BrowserBrowseExitsImmediatelyOnUnapprovedOrigin) {
     EXPECT_EQ(res.value("steps_taken", 0), 1);
     EXPECT_TRUE(res.value("approval_needed", false));
     EXPECT_TRUE(res.value("browsing_stopped", false));
+    // Opening the site's bare address shows another page, which reads as if the steps had failed.
+    EXPECT_NE(res.value("note", "").find("don't repeat them"), std::string::npos) << res.dump();
+    EXPECT_NE(res.value("note", "").find("browser_tabs with its id in switch_to"), std::string::npos) << res.dump();
 
     std::error_code ec;
     fs::remove(discFile, ec);
@@ -3622,6 +3636,7 @@ struct RefusalRig {
     std::unique_ptr<TestAgent> agent;
     std::string tabUrl = "https://example.com/";
     std::string pageText = "x";
+    bool blankPage = false;
     std::atomic<int> acts{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     std::string actError;                             // a bridge error code: the step never reached the page
@@ -3681,11 +3696,12 @@ struct RefusalRig {
             const auto link = [](const char* ref, const char* name, const char* href) {
                 return gaia::json{{"ref", ref}, {"role", "link"}, {"name", name}, {"href", href}};
             };
-            const gaia::json value = {
+            gaia::json value = {
                 {"url", tabUrl}, {"title", ""}, {"text", pageText}, {"truncated", false}, {"text_truncated", false},
                 {"elements", gaia::json::array({link("g1e1", "Admin", "http://localhost:8765/"),
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
+            if (blankPage) value["elements"] = gaia::json::array();
             reply(res, {{"tabId", "t"}, {"url", tabUrl},
                         {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
                                                        {"value", value}}})}});
@@ -3834,11 +3850,11 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
         {"new tab elsewhere", {{"after", {"It opened a new tab (tab-2) on https://shop.example, which the user hasn't approved."}}},
          {}, false, "https://shop.example", true},
         {"stopped from leaving", {{"after", {"The page then tried to go to https://shop.example."}}, {"blockedUrl", "https://shop.example/pay"}},
-         {}, false, "tried to go to", true},
+         {}, false, "call browser_open with the address in blocked_url, which asks", true},
         {"page moved while read", none, {"off_scope", "The page is on https://shop.example, which this call was not approved to read."},
-         false, "a site the user hasn't approved", false},
+         false, "To read it, call browser_snapshot, which asks", false},
         {"redirect while read", none, {"blocked_navigation", "The destination was not approved."},
-         false, "not approved", false},
+         false, "To open that address, call browser_open with it, which asks", false},
         {"input unconfirmed", {{"uncertain", true}}, {}, false, "may have been done", true},
         {"tab closed", none, {"no_such_tab", "That tab is gone."}, false, "That tab is gone.", false},
         {"element gone", none, {"element_not_found", "Gone."}, false, "Gone.", false},
@@ -3957,4 +3973,96 @@ TEST(BrowserPaneActOnceTest, AStepThatNeverReachedThePageIsStillAFailure) {
     rig.actError = "not_actionable";
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 0);
+}
+
+TEST(BrowserPaneActOnceTest, APageWithNothingToReadIsNotReportedAsEmpty) {
+    RefusalRig rig;
+    const std::string nothing = "The page shows nothing GAIA can read yet.";
+    EXPECT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "").find(nothing), std::string::npos);
+    rig.blankPage = true;
+    rig.pageText.clear();
+    const auto res = rig.run("browser_snapshot", gaia::json::object());
+    EXPECT_NE(res.value("snapshot", "").find(nothing), std::string::npos) << res.dump();
+}
+
+TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly) {
+    const std::string token = "tab-names-tok";
+    const auto tab = [](const char* id, const gaia::json& url, const char* title, bool active) {
+        return gaia::json{{"id", id}, {"url", url}, {"title", title}, {"active", active}, {"openedBy", "chat-names"}, {"control", "shared"}};
+    };
+    std::atomic<bool> running{true};
+    std::atomic<bool> titled{true};
+    std::string active = "t2";
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto body = gaia::json::parse(req.body);
+        if (body.value("op", "") == "select") active = body.value("tabId", "");
+        gaia::json listing = {{"activeTabId", active},
+            {"tabs", {tab("t1", "https://example.com/a", "Example", active == "t1"),
+                      tab("t2", "https://bank.example/acct?token=s3cret", "Balance s3cret", active == "t2"),
+                      tab("t3", "https://always.example/", "Always", active == "t3"),
+                      tab("t4", "", "s3cret", active == "t4"),
+                      tab("t5", nullptr, "s3cret", active == "t5"),
+                      tab("t6", "about:blank", "s3cret", active == "t6"),
+                      tab("t7", "data:text/plain,s3cret", "s3cret", active == "t7"),
+                      tab("dev", "http://localhost:5210/index", titled ? "Preview" : "", active == "dev"),
+                      tab("other", "http://localhost:5211/s3cret", "s3cret", active == "other")}}};
+        // Even bad dev-server metadata must not approve a remote site.
+        if (running) listing["devServerOrigins"] = {"http://localhost:5210", "https://bank.example"};
+        res.set_content(listing.dump(), "application/json");
+    });
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serving([&] { bridge.listen_after_bind(); });
+    struct Stop {
+        httplib::Server& s;
+        std::thread& t;
+        ~Stop() { s.stop(); t.join(); }
+    } stop{bridge, serving};
+    bridge.wait_until_ready();
+    const fs::path disc = fs::temp_directory_path() / ("gaia-bp-names-" + std::to_string(gaia_getpid()) + ".json");
+    std::ofstream(disc) << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
+
+    gaia::BrowserPaneSession session("chat-names");
+    session.setOriginGrantCheck([](const std::string& origin) { return origin == "https://always.example"; });
+    session.allowOrigin("https://example.com");
+
+    for (const char* switchTo : {"", "t2"}) {
+        const auto res = session.tabs(switchTo);
+        ASSERT_EQ(res["tabs"].size(), 9u) << res.dump();
+        EXPECT_EQ(res["tabs"][0].value("title", ""), "Example");
+        EXPECT_EQ(res["tabs"][2].value("url", ""), "https://always.example/");
+        EXPECT_EQ(res["tabs"][1].value("id", ""), "t2");
+        EXPECT_NE(res["tabs"][1].value("page", "").find("a page on https://bank.example that"), std::string::npos) << res.dump();
+        EXPECT_EQ(res["tabs"][7].value("title", ""), "Preview");
+        EXPECT_EQ(res["tabs"][7].value("url", ""), "http://localhost:5210/index");
+        EXPECT_FALSE(res.contains("devServerOrigins"));
+        EXPECT_EQ(res.dump().find("s3cret"), std::string::npos) << res.dump();
+        EXPECT_EQ(res.dump().find("bank.example/"), std::string::npos) << res.dump();
+    }
+    EXPECT_NE(session.activeTabSummary().find("a page on https://bank.example that"), std::string::npos);
+    EXPECT_EQ(session.activeTabSummary().find("bank.example/"), std::string::npos);
+    for (const char* id : {"t4", "t5", "t6", "t7"}) {
+        EXPECT_EQ(session.tabs(id).dump().find("s3cret"), std::string::npos);
+        EXPECT_EQ(session.activeTabSummary().find("s3cret"), std::string::npos);
+    }
+    session.tabs("t2");
+    session.allowOrigin("https://bank.example");
+    EXPECT_NE(session.activeTabSummary().find("bank.example/acct"), std::string::npos);
+
+    titled = false;
+    EXPECT_EQ(session.tabs("dev")["tabs"][7].value("title", "missing"), "");
+    EXPECT_EQ(session.activeTabSummary(), "http://localhost:5210/index");
+    titled = true;
+    EXPECT_EQ(session.activeTabSummary(), "Preview (http://localhost:5210/index)");
+    EXPECT_FALSE(session.isOriginAllowed("http://localhost:5210"));
+    running = false;
+    EXPECT_EQ(session.activeTabSummary().find("Preview"), std::string::npos);
+    EXPECT_EQ(session.tabs().dump().find("localhost:5210/index"), std::string::npos);
+    session.allowOrigin("http://localhost:5210");
+    EXPECT_EQ(session.activeTabSummary(), "Preview (http://localhost:5210/index)");
+
+    std::error_code ec;
+    fs::remove(disc, ec);
 }

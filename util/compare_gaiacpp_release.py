@@ -4,17 +4,23 @@
 """Compare this build's gaiacpp with the last release's, model by model, on this machine.
 
 For each model, both programs answer the same short question from a cold prompt
-cache and then write a longer reply. Lemonade's ``/stats`` gives the time to first
-token and the decode speed of each, and gaiacpp's JSON result the prompt size.
+cache and then write a longer reply four times. The first turn is measured by its
+first model call. Decode speed uses the longest reply of each subsequent turn.
 Both programs run on the same box in the same minutes, alternating, so the gates
 are ratios against the release and need no committed seconds that go stale when
 the hardware changes.
+
+When any decode speed differs from its build's median by more than the allowed
+drop, both builds are measured again, up to ``--max-runs``. If more than a tenth of either
+build's replies are still that far from its median, the speed is reported as
+not measured. An unusable timing also fails the job. The JSON keeps completed
+runs of an interrupted comparison in partial_runs for diagnosis only.
 
 It fails when, on any model, this build:
 
 * sends a bigger first-turn prompt than the release by more than ``--max-prompt-growth``;
 * takes longer to its first token by more than ``--max-ttft-growth``; or
-* decodes slower by more than ``--max-tps-drop``.
+* decodes slower by ``--max-tps-drop`` or more.
 
 Exit codes: 0 every model measured and within the margins, 3 a regression, 2 a model
 that could not be measured. Any other code is a crash, which measured nothing either.
@@ -32,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -40,7 +47,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 FIRST_TURN_PROMPT = "Reply with just the word: hi"
 DECODE_PROMPT = "Count from 1 to 150, one number per line. Write nothing else."
@@ -50,6 +57,10 @@ RUN_TIMEOUT_SECONDS = 900
 MAX_COLD_CACHE_SHARE = 0.1
 #: Below this the first-token time is noise, so the ratio gate gets this much slack.
 TTFT_SLACK_SECONDS = 0.5
+#: Decode replies per load: enough that a slowdown in a third of the replies shows up.
+DECODES_PER_RUN = 4
+#: A build's speed is steady when at most this share of its replies is far from its median.
+MAX_ODD_SHARE = 0.1
 
 EXIT_NOT_MEASURED = 2
 #: Not 1, which is also what Python exits with when this script crashes.
@@ -83,24 +94,31 @@ def _request(
     return json.loads(text)
 
 
-def parse_result(
+def parse_calls(
     stdout: str, binary: str, model: str, returncode: int, stderr: str
-) -> Dict[str, Any]:
-    """gaiacpp's ``--output-format json`` result: the first line that is a JSON object."""
-    for line in stdout.splitlines():
-        if line.startswith("{"):
-            result = json.loads(line)
-            if result.get("is_error"):
-                raise RuntimeError(
-                    f"{binary} on {model} answered with an error: {result.get('result')!r}"
-                )
-            return result
-    raise RuntimeError(
-        f"{binary} on {model} printed no JSON result (exit {returncode}). Last of its stderr:\n{stderr[-1500:]}"
-    )
+) -> Runs:
+    """The model calls of one gaiacpp ``--output-format stream-json`` run, in order."""
+    lines = [json.loads(x) for x in stdout.splitlines() if x.startswith("{")]
+    result = next((x for x in lines if x.get("type") == "result"), None)
+    if result is None:
+        raise RuntimeError(
+            f"{binary} on {model} printed no JSON result (exit {returncode}). Last of its stderr:\n{stderr[-1500:]}"
+        )
+    calls = [x for x in lines if x.get("kind") == "llm"]
+    if result.get("is_error"):
+        problem = (
+            f"{binary} on {model} answered with an error: {result.get('result')!r}"
+        )
+        if not any(x.get("output_tokens") for x in calls):
+            raise RuntimeError(problem)
+        # A small model's wrong answer still took the time it took.
+        print(f"{problem}; its timing still counts.", flush=True)
+    if not calls:
+        raise RuntimeError(f"{binary} on {model} reported no model call.")
+    return calls
 
 
-def _run(base: str, binary: str, model: str, prompt: str, home: str) -> Dict[str, Any]:
+def _run(base: str, binary: str, model: str, prompt: str, home: str) -> Runs:
     env = dict(os.environ)
     # A scratch home: no memories, skills or chats of the runner's reach the prompt.
     env.update(
@@ -111,7 +129,7 @@ def _run(base: str, binary: str, model: str, prompt: str, home: str) -> Dict[str
     env.pop("GAIA_LEMONADE_EMBEDDED", None)
     env["LEMONADE_BASE_URL"] = base
     proc = subprocess.run(
-        [binary, "-p", prompt, "-m", model, "--output-format", "json"],
+        [binary, "-p", prompt, "-m", model, "--output-format", "stream-json"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -121,32 +139,50 @@ def _run(base: str, binary: str, model: str, prompt: str, home: str) -> Dict[str
         timeout=RUN_TIMEOUT_SECONDS,
         check=False,
     )
-    return parse_result(proc.stdout, binary, model, proc.returncode, proc.stderr)
+    return parse_calls(proc.stdout, binary, model, proc.returncode, proc.stderr)
 
 
-def cold_numbers(
-    model: str, first: Dict[str, Any], cold: Dict[str, Any], decode: Dict[str, Any]
-) -> Dict[str, Any]:
-    """One measurement from a first-turn result and the two ``/stats`` reads after it."""
-    prompt_tokens = int(first.get("input_tokens") or cold.get("prompt_tokens") or 0)
+def decode_speed(model: str, calls: Runs) -> float:
+    """Tokens a second of a turn's longest reply."""
+    longest = max(calls, key=lambda c: c.get("output_tokens") or 0)
+    ttft = float(longest.get("ttft_s") or 0.0)
+    seconds = float(longest.get("wall_s") or 0.0) - ttft
+    tokens = int(longest.get("output_tokens") or 0)
+    speed = tokens / seconds if seconds > 0 else 0.0
+    if not (0 < ttft < math.inf and 0 < speed < math.inf):
+        raise RuntimeError(
+            f"{model}: gaiacpp gave no decode timing ({tokens} tokens in {seconds:.2f} s). "
+            "It times streamed replies only."
+        )
+    return speed
+
+
+def cold_numbers(model: str, first: Runs, decodes: Iterable[Runs]) -> Dict[str, Any]:
+    """One measurement from the model calls of a cold first turn and of each decode turn."""
+    call = first[0]
+    prompt_tokens = int(call.get("input_tokens") or 0)
     if not prompt_tokens:
         raise RuntimeError(
-            f"{model}: neither gaiacpp nor Lemonade reported a prompt size for the first turn."
+            f"{model}: gaiacpp reported no prompt size for the first turn."
         )
-    cached = int(cold.get("cache_tokens") or 0)
+    cached = int(call.get("cached_tokens") or 0)
     if cached > prompt_tokens * MAX_COLD_CACHE_SHARE:
         raise RuntimeError(
-            f"{model}: the first turn read {cached} of {prompt_tokens} tokens from the cache after an unload, "
-            "so its time to first token is not a cold one. Is another program using this Lemonade?"
+            f"{model}: the first call read {cached} of {prompt_tokens} tokens from the cache after an unload "
+            f"({call.get('llm_retries', 0)} retries), so its time to first token is not a cold one. "
+            "Is another program using this Lemonade?"
         )
-    ttft = float(cold.get("time_to_first_token") or 0.0)
-    tps = float(decode.get("tokens_per_second") or 0.0)
-    if ttft <= 0 or tps <= 0:
+    ttft = float(call.get("ttft_s") or 0.0)
+    if not 0 < ttft < math.inf:
         raise RuntimeError(
-            f"{model}: Lemonade's /stats gave no timing (first token {ttft}, tokens/s {tps}). "
-            "Its backend may not report them (Loom doesn't); compare on a llama.cpp (GGUF) model."
+            f"{model}: gaiacpp gave no first-token timing. It times streamed replies only."
         )
-    return {"prompt_tokens": prompt_tokens, "ttft_s": ttft, "tps": tps}
+    return {
+        "prompt_tokens": prompt_tokens,
+        "ttft_s": ttft,
+        # Round only for display. Rounding here can hide a drop of exactly 10%.
+        "tps": [decode_speed(model, calls) for calls in decodes],
+    }
 
 
 def unload(base: str, model: str) -> None:
@@ -161,20 +197,80 @@ def unload(base: str, model: str) -> None:
 
 
 def measure(base: str, binary: str, model: str, home: str) -> Dict[str, Any]:
-    """One cold first turn and one decode run of ``binary`` on ``model``."""
-    # Unloading drops every cached prompt; /stats never counts the reload.
-    # /stats holds only a run's last request, so both prompts must answer in one model call;
-    # a second call reads warm, and cold_numbers refuses it.
+    """One cold first turn and the decode turns of ``binary`` on ``model``."""
+    # Unloading drops every cached prompt; gaiacpp loads the model before it starts timing.
     unload(base, model)
     first = _run(base, binary, model, FIRST_TURN_PROMPT, home)
-    cold = _request(base, "GET", "/stats")
-    _run(base, binary, model, DECODE_PROMPT, home)
-    decode = _request(base, "GET", "/stats")
-    return cold_numbers(model, first, cold, decode)
+    if len(first) > 1:
+        print(
+            f"{model}: the first turn took {len(first)} model calls; measuring the first. "
+            f"All of them: {json.dumps(first)}",
+            flush=True,
+        )
+    # Validate the first turn and each reply before spending time on the next.
+    decodes = (
+        _run(base, binary, model, DECODE_PROMPT, home) for _ in range(DECODES_PER_RUN)
+    )
+    return cold_numbers(model, first, decodes)
 
 
 def _median(runs: Runs, key: str) -> float:
     return statistics.median(r[key] for r in runs)
+
+
+def _speeds(runs: Runs) -> List[float]:
+    return [tps for run in runs for tps in run["tps"]]
+
+
+def odd_share(runs: Runs, margin: float) -> float:
+    """The share of replies whose speed is further than ``margin`` from the build's median."""
+    speeds = _speeds(runs)
+    middle = statistics.median(speeds)
+    # A reply exactly at the margin is allowed, even with floating-point noise.
+    limit = margin * middle + 1e-9
+    return sum(abs(s - middle) > limit for s in speeds) / len(speeds)
+
+
+def unstable(results: Results, max_tps_drop: float) -> Dict[str, str]:
+    """The models whose decode speed can't be judged, each with the numbers that say so."""
+    reasons = {}
+    for model, legs in results.items():
+        if any(odd_share(runs, max_tps_drop) > MAX_ODD_SHARE for runs in legs.values()):
+            shown = "; ".join(
+                f"{label} {' '.join(f'{s:.1f}' for s in _speeds(legs[leg]))} "
+                f"(median {statistics.median(_speeds(legs[leg])):.1f})"
+                for leg, label in (("old", "release"), ("new", "this build"))
+            )
+            reasons[model] = f"decode speed is unstable, tokens a second: {shown}"
+    return reasons
+
+
+def compare_model(
+    model: str,
+    measure_leg: Callable[[str], Dict[str, Any]],
+    runs: int,
+    max_runs: int,
+    max_tps_drop: float,
+    *,
+    completed: Optional[Dict[str, Runs]] = None,
+) -> Dict[str, Runs]:
+    """Measure both builds ``runs`` times, or ``max_runs`` when either one's speeds disagree."""
+    # Keep finished runs available to the caller even if a later one fails.
+    legs = completed if completed is not None else {}
+    legs.update(old=[], new=[])
+    for run in range(max(runs, max_runs)):
+        if run == runs:
+            if not any(odd_share(r, max_tps_drop) for r in legs.values()):
+                break
+            print(
+                f"{model}: decode speeds disagree, so both builds are measured {max_runs} times.",
+                flush=True,
+            )
+        # Alternate which program goes first, so neither always meets a warmer GPU.
+        for leg in ("old", "new") if run % 2 == 0 else ("new", "old"):
+            legs[leg].append(measure_leg(leg))
+            print(f"{model} {leg} run {run + 1}: {legs[leg][-1]}", flush=True)
+    return legs
 
 
 def judge(
@@ -185,6 +281,7 @@ def judge(
 ) -> List[str]:
     """Every gate this build fails, one line each. ``results[model]["old"|"new"]`` holds its runs."""
     failures = []
+    no_speed = unstable(results, max_tps_drop)
     for model, legs in results.items():
         old, new = legs["old"], legs["new"]
         p_old, p_new = _median(old, "prompt_tokens"), _median(new, "prompt_tokens")
@@ -199,11 +296,12 @@ def judge(
                 f"{model}: time to first token rose from {t_old:.2f} s to {t_new:.2f} s, "
                 f"past the {max_ttft_growth:.0%} allowed."
             )
-        s_old, s_new = _median(old, "tps"), _median(new, "tps")
-        if s_new < s_old * (1 - max_tps_drop):
+        s_old, s_new = (statistics.median(_speeds(r)) for r in (old, new))
+        # The tiny allowance keeps a drop of exactly the limit from passing on rounding.
+        if model not in no_speed and s_new <= s_old * (1 - max_tps_drop) + 1e-9:
             failures.append(
                 f"{model}: decoding fell from {s_old:.1f} to {s_new:.1f} tokens a second, "
-                f"past the {max_tps_drop:.0%} drop allowed."
+                f"at or past the {max_tps_drop:.0%} limit."
             )
     return failures
 
@@ -218,7 +316,7 @@ def table(results: Results) -> str:
         lines.append(
             f"| {model} | {_median(old, 'prompt_tokens'):.0f} → {_median(new, 'prompt_tokens'):.0f} "
             f"| {_median(old, 'ttft_s'):.2f} → {_median(new, 'ttft_s'):.2f} "
-            f"| {_median(old, 'tps'):.1f} → {_median(new, 'tps'):.1f} |"
+            f"| {statistics.median(_speeds(old)):.1f} → {statistics.median(_speeds(new)):.1f} |"
         )
     return "\n".join(lines)
 
@@ -242,6 +340,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Runs of each program per model; the median is judged",
     )
     parser.add_argument(
+        "--max-runs",
+        type=int,
+        default=5,
+        help="Runs of each program when the decode speeds disagree",
+    )
+    parser.add_argument(
         "--base-url", help="Lemonade's API (default: LEMONADE_BASE_URL)"
     )
     parser.add_argument("--max-prompt-growth", type=float, default=0.05)
@@ -260,27 +364,31 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             return EXIT_NOT_MEASURED
     base = base_url(args.base_url)
+    binaries = {"old": args.old, "new": args.new}
     results: Results = {}
+    partial_runs: Results = {}
     not_measured: List[str] = []
     with tempfile.TemporaryDirectory(prefix="gaiacpp-release-compare-") as home:
         for model in args.models:
-            legs: Dict[str, Runs] = {"old": [], "new": []}
+            completed: Dict[str, Runs] = {}
             try:
-                for run in range(args.runs):
-                    # Alternate which program goes first, so neither always meets a warmer GPU.
-                    order = ("old", "new") if run % 2 == 0 else ("new", "old")
-                    for leg in order:
-                        binary = args.old if leg == "old" else args.new
-                        legs[leg].append(measure(base, binary, model, home))
-                        print(
-                            f"{model} {leg} run {run + 1}: {legs[leg][-1]}", flush=True
-                        )
+                results[model] = compare_model(
+                    model,
+                    lambda leg, model=model: measure(base, binaries[leg], model, home),
+                    args.runs,
+                    args.max_runs,
+                    args.max_tps_drop,
+                    completed=completed,
+                )
             # What a run raises: RuntimeError, a timeout, no connection (OSError), bad JSON (ValueError).
             except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError) as e:
-                not_measured.append(f"{model}: {e}")
-                continue
-            results[model] = legs
+                if any(completed.values()):
+                    partial_runs[model] = completed
+                reason = str(e).removeprefix(f"{model}: ")
+                not_measured.append(f"{model}: {reason}")
 
+    for model, reason in unstable(results, args.max_tps_drop).items():
+        not_measured.append(f"{model}: {reason}")
     failures = judge(
         results, args.max_prompt_growth, args.max_ttft_growth, args.max_tps_drop
     )
@@ -291,6 +399,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             json.dumps(
                 {
                     "results": results,
+                    "partial_runs": partial_runs,
                     "failures": failures,
                     "not_measured": not_measured,
                 },

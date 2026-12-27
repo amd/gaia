@@ -87,8 +87,7 @@ def _discard_keychain_credential() -> None:
     except OSError as e:
         raise RuntimeError(
             f"Could not delete the keychain credential the GAIA daemon left at "
-            f"{path}: {e}. Delete it, then restart the agent with "
-            "`gaia daemon restart`."
+            f"{path}: {e}. Delete it, then quit GAIA and open it again."
         ) from e
     print(
         "WARNING: the native launcher cannot read the keychain through the GAIA daemon. "
@@ -98,12 +97,20 @@ def _discard_keychain_credential() -> None:
     )
 
 
+def _upgrade_hint(args: List[str]) -> str:
+    """A bundled app and a daemon-launched sidecar have no pip to offer."""
+    if getattr(sys, "frozen", False) or selects_http(args):
+        return "Update GAIA and open it again."
+    return "pip install --upgrade amd-gaia"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Dispatch this process onto one of the agent's two transports.
 
     A flag belonging to the other transport is an argparse error from the one
     that was selected — never a quiet switch to the other.
     """
+    args = list(sys.argv[1:] if argv is None else argv)
     try:
         from gaia.platform_guard import avoid_wmi
     except ImportError:  # amd-gaia older than the WMI guard; the pin allows it
@@ -121,7 +128,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(
             "WARNING: this amd-gaia cannot use the system certificate store, so "
             "web requests fail behind a TLS-inspecting proxy. "
-            "Fix: pip install --upgrade amd-gaia",
+            f"Fix: {_upgrade_hint(args)}",
             file=sys.stderr,
             flush=True,
         )
@@ -134,13 +141,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             "WARNING: this amd-gaia cannot read your login PATH, so tools "
             "installed outside the system directories (Homebrew's on macOS) "
             "may not be reachable from the agent's shell. "
-            "Fix: pip install --upgrade amd-gaia",
+            f"Fix: {_upgrade_hint(args)}",
             file=sys.stderr,
             flush=True,
         )
     else:
         apply_login_path()
-    args = list(sys.argv[1:] if argv is None else argv)
 
     if selects_print(args):
         return print_main(args)

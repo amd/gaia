@@ -1114,7 +1114,7 @@ gaia agent import PATH [--yes]
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `--output <path>` | string | Destination `.zip` file (default: `~/.gaia/export.zip`, or `$GAIA_HOME/export.zip`) |
+| `--output <path>` | string | Destination `.zip` file. Defaults to `export.zip` in the [GAIA folder](#configuration). |
 
 **Import options:**
 
@@ -1862,9 +1862,9 @@ Over HTTP, every request needs `Authorization: Bearer <token>`:
 
 Serves GAIA's semantic code search for one repository over stdio, so an
 external code assistant can find code by meaning. Embeddings run on your local
-Lemonade Server, and the index is cached in `~/.gaia/code_index/`. The GAIA
-installer includes what it needs; a pip or source install needs the `[mcp]` and
-`[rag]` extras.
+Lemonade Server, and the index is cached in the [GAIA folder](#configuration)
+under `code_index/`. The GAIA installer includes what it needs. A pip or source
+install needs the `[mcp]` and `[rag]` extras.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -1903,7 +1903,7 @@ gaia connectors <subcommand> [OPTIONS]
 | `list` (alias `status`) | List connectors in the catalog with their status, then the MCP servers you added to `mcp_servers.json` yourself (`--json` for machine-readable output; those rows have `"custom": true`). A connector with several accounts, or one whose sign-in expired, gets a line per account underneath; the JSON row carries them in `accounts` |
 | `connect <id>` | Authorize an OAuth connector (opens a browser); `--scopes` to request specific scopes, `--grant-agent <agent-id>` to also grant the connector to that agent (e.g. `installed:gaia`) in the same flow, `--device` for the device-code flow, `--callback-port <port>` to pin the callback port for SSH forwarding. The browser sign-in link works for 15 minutes. `--add` connects another account beside the ones already connected (the provider shows its account picker); `--account <address>` reconnects that account. Signing in as the same account again updates it; a different account is added, never written over another |
 | `configure <id>` | Configure a connector — `--set KEY=VALUE` (repeatable) or `--json '<object>'` (e.g. MCP API keys), or `--client-id` / `--client-secret` to store an OAuth connector's client credentials (the secret is required for Google only; cannot be combined with `--set`/`--json`) |
-| `test <id>` | Check a configured connector. An OAuth account refreshes its sign-in. An MCP server is started once, and the check reports whether it started (with its tool count) or why it didn't. Some servers, like GitHub and Tavily, only check their key when a tool runs, so they pass with a bad key |
+| `test <id>` | Check a configured connector. An OAuth account refreshes its sign-in. If a saved MCP launch differs from the catalog, GAIA [skips the check](/connectors#check-your-setup) and names the changed setting. Otherwise GAIA tries to start the enabled server once and reports the tool count or the error. GitHub and Tavily only check the key when a tool runs, so startup can succeed with a bad key |
 | `disconnect <id>` | Remove local credentials and reset a connector's state. Also attempts a provider-side revoke when the connector supports one and owns the token — Microsoft has no revoke endpoint, and a forwarded connection's token belongs to the host app, so neither is revoked remotely; the command reports which happened. With several accounts connected, name one with `--account <address>` or remove them all with `--all`; a bare `disconnect` refuses and lists them. Agent grants are kept until the last account is removed |
 | `set-default <id> <account>` | Make that account the one agents use when they don't name an account. The first account connected is the default until changed |
 | `grants {list\|grant\|revoke}` | Manage per-agent scope grants (credential access) |
@@ -2009,9 +2009,11 @@ does. `LEMONADE_AMD_API_KEY` in **Lemonade's** environment still takes
 precedence over a stored token; if both are set, Lemonade says so rather than
 silently choosing.
 
-Chat with Claude models (`amd.Claude-*`) skips Lemonade for the gateway's Anthropic route,
-which caches prompts; `test` uses that route for them too. Set
-`GAIA_GATEWAY_ANTHROPIC_BASE_URL` if your gateway isn't AMD's. See
+The GAIA agent (`gaia chat`, `gaia -p` and both apps) re-sends the whole chat to Claude
+models (`amd.Claude-*`) at full price on every step, without prompt caching. `gaia prompt`,
+`gaia talk` and `gaia gateway test` skip Lemonade for the gateway's Anthropic route,
+which caches prompts. Set `GAIA_GATEWAY_ANTHROPIC_BASE_URL` for them if your gateway
+isn't AMD's. See
 [Claude models and prompt caching](/guides/llm-gateway#claude-models-and-prompt-caching).
 
 When a gateway model answers HTTP 404, GAIA records it. `status` and `models` then
@@ -2029,10 +2031,10 @@ model per turn — see [Hybrid model](/guides/llm-gateway#hybrid-model).
 GAIA keeps a small persistent config at `~/.gaia/config.json`. Use
 `GAIA_CONFIG_FILE` to move only that file. `GAIA_CONFIG_DIR` changes its
 directory and, when `GAIA_HOME` is unset, also relocates GAIA's state home,
-including skills, MCP server registrations, saved approvals and sessions.
-Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`;
-they stay under `~/.gaia` unless `GAIA_HOME` is set. `GAIA_MEMORY_DB` can
-separately override the memory database file.
+including skills, MCP server registrations, saved approvals, sessions and
+the Agent UI's chat database. With only `GAIA_CONFIG_DIR` set, agent memory,
+chat attachments, the daemon and GAIA's own Lemonade Server stay under
+`~/.gaia`. Set `GAIA_MEMORY_DB` to choose a separate memory database file.
 Set `GAIA_HOME` to relocate the state home explicitly.
 In `GAIA_HOME`, `GAIA_CONFIG_DIR`, `GAIA_CONFIG_FILE` and `GAIA_DAEMON_HOME`
 (the background service's own folder, `<GAIA_HOME>/host` by default), every GAIA
@@ -2072,7 +2074,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `hybrid_classifier_model` | _(the cheap model)_ | Model that labels each turn for `hybrid` |
 | `hybrid_classifier_timeout` | `15` | Seconds `hybrid` waits for the label (1-120) before running the turn on the strong model |
 | `hybrid_policy` | `quality` | How readily `hybrid` uses the cheap model: `quality` or `balanced`, which also sends medium-difficulty code changes to the cheap model — cheaper, with a measurable quality cost on harder fixes. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
-| `flagship_agent` | unset | GAIA runs `gaiacpp` on every platform. The legacy value `gaiapy` resolves to the same executable. An unavailable binary produces a launch error. |
+| `flagship_agent` | unset | GAIA runs `gaiacpp` on every platform. The legacy value `gaiapy` is now part of `gaiacpp`: setting it saves `gaiacpp` and says so. An unavailable binary produces a launch error. |
 | `harness_mode` | unset | Which parts of the agent run: `light` (chat, files, code and the web), `balanced` (adds memory, document search and skills) or `full` (everything). Unset is Automatic: by installed RAM (16 GB or less Light, up to 32 GB Balanced, more Full), Light for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat runs on a cloud model. `gaia config set harness_mode auto` (or `default`, or empty) goes back to Automatic. Shared by both apps: Settings › Abilities › Features in the Agent UI, `/features` in the terminal UI. See [Features](/guides/features) |
 | `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory":true}'`. Windows PowerShell 5.1 needs `'{\"memory\":true}'` and Command Prompt needs `"{\"memory\":true}"`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
 | `features_notice_seen` | `false` | Suppresses the one-time notice after Automatic drops from a previous Full launch to Light or Balanced. Set when either app acknowledges the notice or changes Features, and on a first launch already below Full (which has no notice) |
@@ -2134,9 +2136,9 @@ wasn't checked. `gaia config show` lists the policy file and the current level.
 What it does not cover:
 
 - Web search, page fetch, file download, connectors and MCP servers: they keep
-  working and keep their own permissions. Local only is about which models answer,
-  not about using the web. To keep a chat off the internet, turn off its Internet
-  setting instead.
+  working and keep their own permissions. **Local only** controls which models
+  answer. Turning off **Internet** in a chat also filters recognised web tools
+  and commands. Scripts can still go online.
 - A Lemonade Server you run on another machine: GAIA treats the models it lists as
   local, so prompts go to that machine.
 - An agent sidecar built before this setting existed: it runs its
@@ -2216,7 +2218,7 @@ them, and the status bar shows the one that is on:
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
 | `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
-| `workspace` | Python, and shell commands that start outside that folder or name a path outside it, install into the system, push or reach the local network. Edits run unasked as under `accept edits`, and so do the other shell commands, inside an OS sandbox (bubblewrap, Linux) with no network that can write only the folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config). A command that needs the internet (`pip install`, `git fetch`) asks. Without bubblewrap, and on Windows and macOS, commands ask. Deletes are refused. See [Workspace mode](/guides/tui#workspace-mode) |
+| `workspace` | Python, and shell commands that start outside that folder or name a path outside it, install into the system, push or reach the local network. Edits run unasked as under `accept edits`, and so do the other shell commands, inside an OS sandbox (bubblewrap, Linux) with no network that can write only the folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config, a project's `mcp_servers.json`). A command that needs the internet (`pip install`, `git fetch`) asks. Without bubblewrap, and on Windows and macOS, commands ask. Deletes are refused. See [Workspace mode](/guides/tui#workspace-mode) |
 | `full access` | Nothing, except that with the Fast and light agent (`gaiacpp`) a shell command GAIA can't check (a script, an interpreter) still asks, because its tools stay in the folder. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
 
 Ways to turn full access on — each is deliberate:
@@ -4308,7 +4310,7 @@ Options accepted by every `gaia-cli` command:
 | `--full-access` | off | Run every tool without asking, with the shell running any command — arbitrary code execution. Subprocess agents only (the flagship when the TUI launches it); refused over the background service. A banner stays on screen while it is on, and `/full-access off` ends it mid-session. See [Full access](#full-access). The retired `--bypass-permissions` fails naming this flag. |
 | `--use-claude` | off | Answer with Anthropic's Claude API instead of local Lemonade. **Your conversation is sent to Anthropic.** Needs `ANTHROPIC_API_KEY`; the local server is not started and first-run setup is skipped, so RAG, memory and the code index (which embed through Lemonade) need `gaia init --skip-chat-model` later |
 | `--claude-model <id>` | `claude-sonnet-5` | The Claude model `--use-claude` runs on. Only valid with `--use-claude`; an id the agent does not offer is refused before the TUI opens. `""` lets the agent pick |
-| `--dev` | off | Developer mode: turns on the loopback control API (same as `--control`) on an interactive launch, connection diagnostics in `~/.gaia/logs/gaia-tui.log`, and DEBUG logging for agents the TUI launches. The screen is the same as a normal launch; detail is behind `Ctrl+O` and in `--trace`. `--debug` is an alias |
+| `--dev` | off | Developer mode: turns on the loopback control API (same as `--control`) on an interactive launch, connection diagnostics in `~/.gaia/logs/gaia-tui.log` (under `$GAIA_HOME` when it is set), and DEBUG logging for agents the TUI launches. The screen is the same as a normal launch; detail is behind `Ctrl+O` and in `--trace`. `--debug` is an alias |
 | `--control`, `--control-port <n>` | off | The loopback control API — see [TUI Control API](#tui-control-api) |
 | `--trace[=<path>]` | off | Record every agent event to a JSONL file — see [TUI Event Trace](#tui-event-trace) |
 
@@ -4496,7 +4498,7 @@ like an agent that did nothing.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--trace` | string | off | Record every agent event to a JSONL file. Bare `--trace` picks `~/.gaia/traces/<timestamp>-<agent>.jsonl`. |
+| `--trace` | string | off | Record every agent event to a JSONL file. Bare `--trace` picks `~/.gaia/traces/<timestamp>-<agent>.jsonl` (under `$GAIA_HOME` when it is set). |
 
 <Note>
   The path must be **attached** — `--trace=run.jsonl`, not `--trace run.jsonl`.
@@ -4707,7 +4709,7 @@ The bundle includes:
 - System info snapshot: OS version (`uname -a` and distro on Linux, `sw_vers` on macOS, `ver` on Windows), relevant env vars with secrets redacted, the pid and port of the GAIA daemon, GAIA's Lemonade and the Agent UI backend with what listens on them, and all TCP listeners (`ss -tlnp` on Linux, `lsof -iTCP -sTCP:LISTEN` on macOS, `netstat -ano` on Windows)
 - `~/.gaia/electron-install-state.json` (no chat content)
 - The last 10 model-failure reports (`~/.gaia/failures/GF-*.json`), each saved with secrets redacted when a model call failed, omitted with `--no-logs` since each holds a Lemonade log tail
-- Log files, omitted with `--no-logs`: `~/.gaia/gaia.log`, the Electron logs (`electron-install.log`, `electron-main.log`, `electron-updater.log`), `~/.gaia/logs/*.log`, the daemon log (`~/.gaia/host/daemon.log`), GAIA's Lemonade log (`~/.gaia/lemonade/lemond.log`) and agent sidecar logs (`~/.gaia/agents/*/logs/*.log`), each with its rotated copies (`gaia.log.1`, ...). A log over 50 MB is bundled as its last 50 MB, named `<file>.tail`.
+- Log files, omitted with `--no-logs`: `~/.gaia/gaia.log`, the Electron logs (`electron-install.log`, `electron-main.log`, `electron-updater.log`), `~/.gaia/logs/*.log` (with `GAIA_HOME` set, `$GAIA_HOME/logs/*.log`, and what `~/.gaia/logs` still holds under `older-logs/`), the daemon log (`~/.gaia/host/daemon.log`), GAIA's Lemonade log (`~/.gaia/lemonade/lemond.log`) and agent sidecar logs (`~/.gaia/agents/*/logs/*.log`), each with its rotated copies (`gaia.log.1`, ...). A log over 50 MB is bundled as its last 50 MB, named `<file>.tail`.
 
 API keys and tokens in GAIA's state files (`lemonade/state.json`, `host/instance.json`) are never bundled.
 
@@ -4723,7 +4725,7 @@ despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `--logging-level` | string | INFO | Logging verbosity [DEBUG, INFO, WARNING, ERROR, CRITICAL] |
+| `--logging-level` | string | - | Show log lines from this level up on stderr [DEBUG, INFO, WARNING, ERROR, CRITICAL]. One-shot commands normally keep details in `~/.gaia/gaia.log`. `skill` and `agent` still show warnings. Servers, voice chat and evals keep showing log lines. With `-p`, use `--debug` instead |
 | `-v, --version` | flag | - | Show program's version and exit |
 | `--no-lemonade-check` | flag | - | Skip the Lemonade server reachability check (CI/testing without Lemonade) |
 

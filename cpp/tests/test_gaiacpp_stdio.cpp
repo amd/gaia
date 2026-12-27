@@ -449,6 +449,7 @@ protected:
         c.maxSteps = 6;
         c.llmRetries = 0;
         c.nativeToolCalls = s.nativeTools;
+        c.reasoningEffort = s.launchEffort;
         if (s.asLaunched) applyStdioModel(c, s.model, s.nativeTools);
         GaiaAgent::Options o;
         o.skills = false;
@@ -701,6 +702,59 @@ TEST_F(GaiacppStdio, ApiRequestKeepsMessagesAndSamplingAndCannotDispatchTerminal
     EXPECT_EQ(waitTerminal(2).value("type", ""), "error");
     EXPECT_EQ(mock_.requestCount(), 1);
 }
+
+namespace {
+struct ApiEffort {
+    const char* model;
+    const char* cloud;
+    const char* launch;
+    const char* expected;
+    bool streaming;
+};
+class GaiacppApiEffort : public GaiacppStdio, public ::testing::WithParamInterface<ApiEffort> {};
+}  // namespace
+
+TEST_P(GaiacppApiEffort, SendsTheSavedLevelUnlessOverriddenAtLaunch) {
+    const auto& test = GetParam();
+    const fs::path path = work_ / "gaia-config.json";
+    std::ofstream(path) << json{{"cloud_reasoning_effort", test.cloud},
+                                {"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "high"}}}}.dump();
+    configGuard_.set(path.string());
+    testsupport::EnvGuard gateway("GAIA_GATEWAY_FILE");
+    gateway.set((work_ / "gateway.json").string());
+    if (test.streaming) {
+        mock_.enableSseStreaming(true);
+        mock_.pushSseStream(sse({"Hi."}));
+    } else {
+        mock_.pushResponse(answer("Hi."));
+    }
+    Start s;
+    s.apiRequest = true;
+    s.model = test.model;
+    s.launchEffort = test.launch;
+    start(s);
+    askRaw(json{{"gaia_query", "hello"}, {"history", json::array()},
+                {"streaming", test.streaming}, {"show_prompts", false}}.dump());
+    const json reply = waitTerminal(1);
+    ASSERT_EQ(reply.value("answer", ""), "Hi.") << reply.dump();
+    ASSERT_EQ(mock_.requestCount(), 1);
+    const auto body = json::parse(mock_.receivedBodies().front());
+    EXPECT_EQ(body.at("model"), test.model);
+    EXPECT_EQ(body.value("stream", false), test.streaming);
+    if (*test.expected) {
+        EXPECT_EQ(body.at("reasoning_effort"), test.expected);
+    } else {
+        EXPECT_FALSE(body.contains("reasoning_effort"));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Thinking, GaiacppApiEffort, ::testing::Values(
+    ApiEffort{"fireworks.fast", "low", "", "low", false},
+    ApiEffort{"fireworks.fast", "low", "", "low", true},
+    ApiEffort{"fireworks.fast", "off", "", "", false},
+    ApiEffort{"fireworks.fast", "low", "high", "high", true},
+    ApiEffort{"mock-model", "low", "", "", false},
+    ApiEffort{"Qwen4-35B-A3B-GGUF", "low", "", "high", true}));
 
 TEST_F(GaiacppStdio, ApiRequestRejectsInvalidSamplingBeforeCallingTheModel) {
     Start s;
@@ -5642,6 +5696,23 @@ TEST_F(GaiacppStdioBinary, EventsReachTheRealBinaryWhileIdleAndDuringATurn) {
     expectCanonical(all);
     EXPECT_EQ(countTerminals(all), 2u);
     EXPECT_EQ(countInbox(all, "waiting"), 1u);
+}
+
+TEST_F(GaiacppStdioBinary, AContentSearchTellsTheModelALineInOtherUpperAndLowerCase) {
+    std::ofstream(dir_ / "work" / "travel.txt") << "Passport number: 0000\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_search", {{"pattern", "*"}, {"path", (dir_ / "work").string()}, {"content_pattern", "passport"}}));
+    mock.pushResponse(answer("done"));
+    auto child = spawn(mock.baseUrl());
+    child->send(json{{"gaia_query", "which file mentions my passport?"}}.dump());
+    ASSERT_TRUE(child->out.waitUntil([](const std::vector<std::string>& lines) {
+        const auto events = parseEvents(lines);
+        return std::any_of(events.begin(), events.end(), [](const json& e) { return e.is_object() && isTerminal(e); });
+    })) << seen(*child);
+    ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+    const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
+    EXPECT_NE(told.find("Passport number: 0000"), std::string::npos) << told;
+    EXPECT_NE(told.find("other_case"), std::string::npos) << told;
 }
 
 // 2,000 mutated post_event lines: stdout stays JSON Lines, nothing hangs or
