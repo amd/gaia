@@ -523,6 +523,7 @@ function Internet({ sessionId }: { sessionId: string }) {
             icon={icon}
             label={t('env.internet')}
             title={env.internet ? undefined : t('env.blocked')}
+            info={{ text: t('env.internetNote'), label: t('env.aboutInternet') }}
             below={error && <span className="sp-error" role="alert">{error}</span>}
         >
             <Switch

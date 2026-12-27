@@ -45,6 +45,31 @@ std::string deniedActionLabel(const std::string& tool) {
     return "This action";
 }
 
+// Argument names only GAIA sets, never the model. Python's agent.py has the same list, less `_shown`.
+const std::set<std::string> kReservedArgs = {
+    "_exact_text", "_needs_person", "_rerun_question", "_resolved_file_path",
+    "_risk_note",  "_scratch_dir",  "_script",         "_shown",
+    "_site",
+};
+
+// The reserved names in `args`, comma-separated, or "".
+std::string reservedArgsIn(const json& args) {
+    std::string found;
+    if (!args.is_object()) return found;
+    for (const auto& name : kReservedArgs) {
+        if (args.contains(name)) found += (found.empty() ? "" : ", ") + name;
+    }
+    return found;
+}
+
+std::optional<json> reservedArgsRefusal(const std::string& tool, const json& args) {
+    const std::string reserved = reservedArgsIn(args);
+    if (reserved.empty()) return std::nullopt;
+    return json{{"status", "error"},
+                {"error", "Unexpected argument(s) for " + tool + ": " + reserved + ". Call the tool again without them."},
+                {"executed", false}};
+}
+
 }  // namespace
 
 std::string grantKeyOf(const ToolInfo& tool, const json& args) {
@@ -477,6 +502,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' is denied by policy"}};
     }
 
+    // Even a name the tool's own schema declares, as on the Python agent. GAIA adds its values below.
+    if (auto refused = reservedArgsRefusal(resolvedName, args)) return *refused;
+
     // 2. Argument validation (runs before confirmation so user sees clean args)
     json effectiveArgs = args;
     if (tool->validateArgs.has_value()) {
@@ -492,6 +520,11 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (!validationError.empty()) {
             return json{{"status", "error"}, {"error", "Invalid arguments for '" + resolvedName + "': " + validationError}};
         }
+    }
+
+    // The card can show a skill tool's own arguments, sent as an object or as its JSON text.
+    if (resolvedName == "run_skill_tool" && effectiveArgs.is_object() && effectiveArgs.contains("arguments")) {
+        if (auto refused = reservedArgsRefusal(resolvedName, effectiveArgs["arguments"])) return *refused;
     }
 
     if (argRewrite_) argRewrite_(*tool, effectiveArgs);

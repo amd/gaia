@@ -41,6 +41,8 @@ For [Google](/connectors/google), the sign-in guide covers both personal Gmail (
 
 ### MCP servers
 
+Use **Check** on a connector to see whether its server starts. If the saved settings differ from the catalog, GAIA skips the check. Open **Details** to see which setting differs. Back up any custom settings, then follow the steps on the tile to [restore the catalog settings](/connectors#check-your-setup).
+
 The agent supports the **Model Context Protocol** in both directions: connect external tools to expand what it can do, or expose the Agent UI so other AI tools can drive it.
 
 <CardGroup cols={2}>
@@ -160,6 +162,7 @@ Mobile access opens this PC's GAIA on your phone. It needs ngrok, a free helper 
 
 - Your phone reaches this PC through ngrok, a third-party service. Anyone with the link can use GAIA until you turn mobile access off.
 - On the phone, **Add to Home Screen** (Safari's Share menu, or Chrome's menu) installs GAIA as an app that opens full screen.
+- To [switch models](/guides/agent-ui/control#choose-where-gaia-runs), tap the chip under the message box. **Customize…** is at the bottom of the menu.
 - Access doesn't carry over: each time you turn mobile access on, scan the new QR code.
 - API keys, logs and the full-access default can't be read or changed from the phone.
 - Scheduled tasks are suspended while mobile access is on.

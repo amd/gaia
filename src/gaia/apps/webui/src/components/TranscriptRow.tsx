@@ -103,6 +103,7 @@ export const TranscriptRow = memo(function TranscriptRow({
                 onTryAgain={canTryAgain ? () => onTryAgain(msg) : undefined}
                 onContinue={canTryAgain && (stopped || cutOffAfterTools) ? onContinue : undefined}
                 latest={msg.role === 'assistant' && isLast}
+                canClearCustomModel={isLast && !busy && !readOnly && msg.failed === true}
                 latencyMs={latencyMs}
                 fixShownBelow={serverDown}
             />}
