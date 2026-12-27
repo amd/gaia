@@ -75,14 +75,16 @@ describe('NotificationSettings', () => {
         vi.unstubAllGlobals();
     });
 
-    it('in a browser, asks for banner permission and says keep-awake needs the app', () => {
+    it('in a browser, asks for banner permission and omits desktop sleep controls', () => {
         delete window.gaiaAPI;
         const requestPermission = vi.fn().mockResolvedValue('granted');
         vi.stubGlobal('Notification', Object.assign(function Notification() {}, { permission: 'default', requestPermission }));
         render(<NotificationSettings />);
         fireEvent.click(screen.getByRole('button', { name: 'Allow banners in this browser' }));
         expect(requestPermission).toHaveBeenCalled();
-        expect(screen.getByText('Keep-awake needs the GAIA desktop app.')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Keep awake' })).toBeNull();
+        expect(screen.queryByText(/Keep-awake needs/)).toBeNull();
+        expect(screen.queryByLabelText('On battery, let it sleep below')).toBeNull();
         vi.unstubAllGlobals();
     });
 });

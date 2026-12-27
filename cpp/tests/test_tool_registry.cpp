@@ -141,6 +141,13 @@ TEST_F(ToolRegistryTest, ExecuteToolException) {
     EXPECT_TRUE(result["error"].get<std::string>().find("intentional failure") != std::string::npos);
 }
 
+TEST_F(ToolRegistryTest, AnExactNameComesBeforeAUniqueEnding) {
+    registry.registerTool("remember", "Save", [](const json&) -> json { return "own"; });
+    registry.registerTool("mcp_notes_remember", "Save elsewhere", [](const json&) -> json { return "other"; });
+    EXPECT_EQ(registry.resolveName("remember"), "remember");
+    EXPECT_EQ(registry.resolveName("notes_remember"), "mcp_notes_remember");
+}
+
 TEST_F(ToolRegistryTest, ResolveNameSuffix) {
     // Register an MCP-style tool name
     registry.registerTool("mcp_windows_Shell", "Windows shell",

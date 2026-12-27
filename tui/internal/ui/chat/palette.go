@@ -37,6 +37,7 @@ var paletteCommands = []paletteCommand{
 	{"/memory", "View this agent's memory"},
 	{"/full-access", "Run commands and change files with fewer prompts — shows a warning first"},
 	{"/workspace", "Edit and run commands in this folder without asking, sandboxed — /workspace always trusts it"},
+	{"/trust", "Trust this project's instructions and skills. Keeps Ask if ask_mode is on"},
 	{"/setup", "Run first-time setup (gaia flagship agent only)"},
 	{"/connectors", "See connected apps and accounts; then personalize, allow, revoke, add, remove, reconnect or default <id>"},
 	{"/models", "Choose the models on this PC: download, skip, or pick the chat model"},
