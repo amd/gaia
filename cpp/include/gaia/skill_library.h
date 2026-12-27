@@ -49,6 +49,9 @@ struct GAIA_API SkillRoot {
     bool projectPinned = false;  // the project path was resolved before checking trust
 };
 
+/// The parameters a skill's tool declares. An unknown or missing type accepts anything.
+GAIA_API std::vector<ToolParameter> declaredParameters(const SkillTool& tool);
+
 /// A `/<name>` or `/<plugin>:<name>` skill invocation found in a user message.
 struct GAIA_API SkillCommand {
     std::string name;
@@ -245,11 +248,15 @@ public:
     /// The folder of each skill loaded into requests or opened with load_skill, that came from disk.
     std::vector<std::string> loadedDirectories() const;
 
+    /// The Python tools of the skills open in this chat, by skill name. Empty where run_skill_tool can't run.
+    std::vector<std::pair<std::string, SkillTool>> openTools() const;
+
     /// Whether a skill loaded into requests or opened with load_skill declares `shell:execute:<binary>`
     /// and may hold it: bundled or installed, not imported, and not experimental.
     bool grantsBinary(const std::string& binary, bool fullAccess = false) const;
 
 private:
+    bool runsOwnTools(const Skill& skill) const;
     std::string renderPromptWithStatus(json* status) const;
     std::vector<SkillRoot> roots_;
     std::map<std::string, Skill> skills_;

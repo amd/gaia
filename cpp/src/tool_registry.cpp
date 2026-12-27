@@ -219,6 +219,58 @@ bool matchesAny(const std::vector<std::string>& patterns, const std::string& nam
 
 }  // namespace
 
+std::vector<SkillToolRef> ToolRegistry::skillToolsNamed(const std::string& name) const {
+    if (!skillTools_ || name.size() > detail::kMaxToolName || !isEnabled("run_skill_tool")) return {};
+    return skillTools_(name);
+}
+
+std::string ToolRegistry::offReason(const std::string& name) const {
+    const std::string lower = toLower(name);
+    for (const auto& [off, notice] : offNotices_) {
+        if (!notice.empty() && toLower(off) == lower && !tools_.count(off)) return notice;
+    }
+    for (const auto& [tool, info] : tools_) {
+        if (!info.enabled && toLower(tool) == lower) return "Tool '" + tool + "' is disabled";
+    }
+    const bool withheld =
+        name.size() > detail::kMaxToolName || matchesAny(withheldPatterns_, name, GlobOptions{false, true}) ||
+        std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                    [&](const std::string& n) { return toLower(n) == lower; });
+    return withheld ? "Tool '" + name.substr(0, detail::kMaxToolName) + "' is not available in this session"
+                    : std::string();
+}
+
+bool ToolRegistry::canonicalizeCall(std::string& name, json& args) const {
+    if (!skillTools_ || !jsonDepthWithin(args)) return false;
+    std::string called = name;
+    json given = args;
+    if (const ToolInfo* wrapper = findTool("call_tool"); wrapper && wrapper->enabled && name == "call_tool") {
+        const json call = coerceArgsToSchema(wrapper->parameters, args);
+        // Without them call_tool's own check answers, so nothing the model sent is dropped.
+        if (!call.is_object() || !call.contains("arguments") || !call.contains("name") || !call["name"].is_string()) {
+            return false;
+        }
+        called = call["name"].get<std::string>();
+        given = call["arguments"];
+    }
+    if (called.size() > detail::kMaxToolName) return false;
+    const std::string lower = toLower(called);
+    const std::string suffix = "_" + lower;
+    for (const auto& [registered, _] : tools_) {
+        const std::string own = toLower(registered);
+        if (own == lower || (own.size() > suffix.size() &&
+                             own.compare(own.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+            return false;
+        }
+    }
+    const auto found = skillToolsNamed(called);
+    if (found.size() != 1) return false;
+    const auto& [skill, tool, parameters] = found.front();
+    name = "run_skill_tool";
+    args = {{"skill", skill}, {"tool", tool}, {"arguments", coerceArgsToSchema(parameters, given)}};
+    return true;
+}
+
 std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns,
                                                      bool requireMatch) {
     checkToolGlobs(patterns);
@@ -526,6 +578,12 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         }
     }
 
+    if (resolvedName == "run_skill_tool" && effectiveArgs.is_object() && effectiveArgs.contains("tool") &&
+        effectiveArgs["tool"].is_string()) {
+        if (const std::string off = offReason(effectiveArgs["tool"].get<std::string>()); !off.empty()) {
+            return json{{"status", "error"}, {"error", off}, {"executed", false}};
+        }
+    }
     // The card can show a skill tool's own arguments, sent as an object or as its JSON text.
     if (resolvedName == "run_skill_tool" && effectiveArgs.is_object() && effectiveArgs.contains("arguments")) {
         if (auto refused = reservedArgsRefusal(resolvedName, effectiveArgs["arguments"])) return *refused;

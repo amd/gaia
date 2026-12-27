@@ -30,6 +30,17 @@ using ToolPreCheck = std::function<std::optional<json>(const ToolInfo& tool, con
 /// Runs before the pre-check and may correct the arguments the tool will get.
 using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 
+/// A tool that an open skill declares.
+struct SkillToolRef {
+    std::string skill;
+    std::string tool;
+    std::vector<ToolParameter> parameters;
+};
+
+/// The open skills' tools that `name` can mean, in any case: "office-docs/verify_workbook", or just
+/// "verify_workbook" for a skill that ships with GAIA.
+using SkillToolLookup = std::function<std::vector<SkillToolRef>(const std::string& name)>;
+
 /// Answers a gated call before the confirm callback: true runs it as approved,
 /// false puts it to the callback as usual.
 using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& args)>;
@@ -73,6 +84,9 @@ class GAIA_API ToolRegistry {
 public:
     /// Install (or clear, with {}) the argument correction.
     void setArgRewrite(ToolArgRewrite rewrite) { argRewrite_ = std::move(rewrite); }
+
+    /// Lets canonicalizeCall() find the tools of the skills open in this chat.
+    void setSkillTools(SkillToolLookup lookup) { skillTools_ = std::move(lookup); }
 
     /// Install (or clear, with {}) the pre-confirmation check.
     void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
@@ -126,6 +140,18 @@ public:
     /// Mirrors Python Agent._resolve_tool_name().
     /// @return Resolved name, or empty string if no unique match.
     std::string resolveName(const std::string& name) const;
+
+    /// Turn a model's call that names an open skill's tool, directly or through call_tool, into the
+    /// run_skill_tool call it stands for. Run it before anything checks, shows or records the call.
+    /// A registered tool's own name, or one that could mean several connectors' tools, is never rewritten.
+    /// @return Whether the call changed.
+    bool canonicalizeCall(std::string& name, json& args) const;
+
+    /// Whether `name` is an open skill's tool that run_skill_tool can run here.
+    bool isSkillTool(const std::string& name) const { return !skillToolsNamed(name).empty(); }
+
+    /// Why no tool of this name, in any case, may run in this chat; empty when none is off.
+    std::string offReason(const std::string& name) const;
 
     /// *args* without the tool's display-only arguments: what makes two calls the same call.
     json callIdentity(const std::string& name, const json& args) const;
@@ -296,6 +322,8 @@ public:
     void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
 
 private:
+    std::vector<SkillToolRef> skillToolsNamed(const std::string& name) const;
+
     /// The refusal for a call that repeats or reroutes a declined one, else nullopt.
     std::optional<json> declinedRefusal(const std::string& tool, const json& args) const;
     void noteDeclined(const std::string& tool, const json& args);
@@ -313,6 +341,7 @@ private:
     ToolPreCheck settingsCheck_;
     ToolPreCheck sandboxExecutor_;
     ToolArgRewrite argRewrite_;
+    SkillToolLookup skillTools_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
     std::map<std::string, std::string> toolChildEnv_;

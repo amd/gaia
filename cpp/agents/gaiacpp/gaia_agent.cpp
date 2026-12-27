@@ -1560,6 +1560,9 @@ void GaiaAgent::registerTools() {
             int n = 0;
             for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
             return n;
+        },
+        [this] {
+            return skills_ ? searchableSkillTools(skills_->openTools()) : std::vector<ToolInfo>{};
         }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {

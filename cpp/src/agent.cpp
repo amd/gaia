@@ -6567,6 +6567,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     break;
                 }
             }
+            for (size_t i = 0; decodeError.empty() && i < decodedArgs.size(); ++i) {
+                auto& tc = llmResult.toolCalls[i];
+                if (tools_.canonicalizeCall(tc.name, decodedArgs[i])) {
+                    tc.arguments = decodedArgs[i].dump(-1, ' ', false, json::error_handler_t::replace);
+                }
+            }
 
             Message nativeAssistantMsg;
             nativeAssistantMsg.role = MessageRole::ASSISTANT;
@@ -6835,7 +6841,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // Parse response
         ParsedResponse parsed =
-            parseLlmResponse(response, [this](const std::string& name) { return tools_.hasTool(name); });
+            parseLlmResponse(response, [this](const std::string& name) {
+                return tools_.hasTool(name) || tools_.isSkillTool(name);
+            });
 
         // Tool-call text repeated from the request or from a file read this turn is a quote, not a call,
         // even one that could not be run as written.
@@ -6970,6 +6978,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             std::string toolName = parsed.toolName.value();
             json toolArgs = parsed.toolArgs.value_or(json::object());
             if (toolArgs.is_null()) toolArgs = json::object();
+            tools_.canonicalizeCall(toolName, toolArgs);
             if (parsed.toolArgsAreText) toolArgs = typeTextArgs(tools_, toolName, std::move(toolArgs));
             malformedStreak = 0;
             const json sameCall = tools_.callIdentity(toolName, toolArgs);

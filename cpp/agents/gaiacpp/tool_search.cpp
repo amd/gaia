@@ -9,6 +9,8 @@
 #include <sstream>
 #include <vector>
 
+#include <gaia/skill_library.h>
+
 namespace gaia {
 
 namespace {
@@ -80,7 +82,7 @@ std::vector<std::pair<std::string, int>> top(const std::vector<std::pair<std::st
 }  // namespace
 
 json searchTools(const ToolRegistry& registry, const std::map<std::string, std::string>& skills,
-                 const std::string& rawQuery) {
+                 const std::string& rawQuery, const std::vector<ToolInfo>& skillTools) {
     std::string query;
     std::istringstream in(rawQuery);
     for (std::string w; in >> w;) query += (query.empty() ? "" : " ") + w;
@@ -93,10 +95,17 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
     const std::set<std::string> wanted(queryWords.begin(), queryWords.end());
 
     std::vector<std::pair<std::string, int>> toolScores;
+    std::map<std::string, const ToolInfo*> byName;
     for (const auto& [name, tool] : registry.allTools()) {
         // Held-back tools stay searchable: hidden from the sent list is not off.
         if (!tool.enabled || name == "search_tools" || name == "call_tool") continue;
         toolScores.emplace_back(name, score(wanted, name, tool.description));
+        byName[name] = &tool;
+    }
+    for (const auto& tool : skillTools) {
+        if (!registry.offReason(tool.name.substr(tool.name.find('/') + 1)).empty()) continue;
+        toolScores.emplace_back(tool.name, score(wanted, tool.name, tool.description));
+        byName[tool.name] = &tool;
     }
     std::vector<std::pair<std::string, int>> skillScores;
     for (const auto& [name, description] : skills) skillScores.emplace_back(name, score(wanted, name, description));
@@ -118,7 +127,7 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
     for (size_t i = 0; i < tools.size(); ++i) {
         toolNames.push_back(tools[i].first);
         if (i < kToolDocs) {
-            docs += (docs.empty() ? "" : "\n\n") + formatDocs(*registry.findTool(tools[i].first));
+            docs += (docs.empty() ? "" : "\n\n") + formatDocs(*byName.at(tools[i].first));
         }
     }
     json skillList = json::array();
@@ -131,6 +140,18 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
             // prompt cache behind it) unchanged for the rest of the run.
             {"next_step", "Call a tool above directly, or through call_tool when it is not in your tool list. "
                           "Call load_skill first for a skill."}};
+}
+
+std::vector<ToolInfo> searchableSkillTools(const std::vector<std::pair<std::string, SkillTool>>& open) {
+    std::vector<ToolInfo> out;
+    for (const auto& [skill, tool] : open) {
+        ToolInfo info;
+        info.name = skill + "/" + tool.name;
+        info.description = tool.description;
+        info.parameters = declaredParameters(tool);
+        out.push_back(std::move(info));
+    }
+    return out;
 }
 
 /// Run one held-back tool by name, through every check the direct call gets.
@@ -193,7 +214,7 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
 }
 
 ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<std::string, std::string>()> skills,
-                         std::function<int()> searchesThisTurn) {
+                         std::function<int()> searchesThisTurn, std::function<std::vector<ToolInfo>()> skillTools) {
     ToolInfo info;
     info.name = "search_tools";
     info.description =
@@ -202,8 +223,8 @@ ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<st
     info.parameters = {{"query", ToolParamType::STRING, true, "What you want to do, in plain words."}};
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
-    info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn)](
-                        const json& args) -> json {
+    info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn),
+                     skillTools = std::move(skillTools)](const json& args) -> json {
         if (searchesThisTurn && searchesThisTurn() >= kMaxToolSearches) {
             return {{"status", "error"},
                     {"error", "Searched " + std::to_string(kMaxToolSearches) +
@@ -211,7 +232,7 @@ ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<st
                     {"executed", false}};
         }
         return searchTools(registry, skills ? skills() : std::map<std::string, std::string>{},
-                           args.value("query", ""));
+                           args.value("query", ""), skillTools ? skillTools() : std::vector<ToolInfo>{});
     };
     return info;
 }
