@@ -92,7 +92,7 @@ describe('toolRowText', () => {
 
     it('says a memory save happened once it succeeded, and keeps a sensitive memory unnamed', () => {
         expect(toolRowText(done('remember', { narration: 'Saving to memory: likes tea' }))).toBe('Saved to memory: likes tea');
-        expect(toolRowText(done('forget', { narration: 'Deleting from memory: [private]' }))).toBe('Deleted a sensitive memory');
+        expect(toolRowText(done('forget', { narration: 'Deleting from memory: [private]' }))).toBe('Deleted a private memory');
     });
 
     it('replaces a narration that only spells the tool id with GAIA\u2019s own label', () => {

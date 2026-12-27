@@ -212,10 +212,15 @@ A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on
 from there, and **Try again** asks the question afresh. The stopped answer goes away only
 once the new one is finished.
 
-If the model server stops while GAIA is answering, the reply also keeps what it
-wrote, with a line under it saying the model server stopped. Send your message
-again, or press **Try again**. If the server is still down, press **Start the
-model server** first.
+If the model server on this PC reports a crash while the model is still
+thinking, GAIA tries once more. You may see it start thinking again. Once
+the model starts writing an answer or calling a tool, GAIA won't repeat
+that request.
+
+If the server stops again or the answer breaks off, GAIA keeps any text it
+already wrote and tells you the server stopped. Send your message again or
+press **Try again**. If the server is still down, press **Start the model
+server** first.
 
 If a cloud provider drops the connection before any of the answer has arrived,
 GAIA asks it again a few times. If that doesn't help, or part of the answer

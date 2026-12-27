@@ -294,13 +294,17 @@ The first refusal ends the run with exit code 1. Start `gaia chat` to review req
 
 Agents stop after a maximum number of reasoning/tool steps. The flagship GAIA agent (`gaia chat`, the Agent UI, the TUI) defaults to **1000**: a backstop for a turn that never finishes, set high enough that long, multi-part desktop tasks do not reach it. Other agents default to **50**.
 
-When 20, 10 and 5 steps remain, the agent is told so and asked to produce what the request asked for from what it already has, marking anything it couldn't verify, rather than keep researching. An agent that runs out of steps before finishing still answers: it gets one more model call in which it can't use tools, and reports what it found, what it couldn't finish and why, and what you can do next. If a file the request asked for doesn't exist yet, the agent first gets one step in which it may only write those files. The summary is kept even when a requested file still wasn't written; the missing file is listed after it. If that last call fails, you get the step-limit notice with the agent's latest write-up and a line saying why the summary couldn't be written. Set `GAIA_AGENT_BUDGET_NOTICES=0` to turn the step-budget notices off.
+When 20, 10 and 5 steps remain, the agent is told so and asked to produce what the request asked for from what it already has, marking anything it couldn't verify, rather than keep researching. An agent that runs out of steps before finishing still answers: it gets one more model call in which it can't use tools, and reports what it found, what it couldn't finish and why, and what you can do next. If a file the request asked for doesn't exist yet, the agent first gets one step in which it may only write those files. The summary is kept even when a requested file still wasn't written; the missing file is listed after it. If that last call fails, you get the step-limit notice with the agent's latest write-up and a line saying why the summary couldn't be written. In Python SDK agents, set `GAIA_AGENT_BUDGET_NOTICES=0` to turn the step-budget notices off.
 
-Before an agent answers, it reads back the files it edited that turn. If one is missing, empty, or does not parse (Python and JSON), the agent gets two extra steps to fix it, on top of the step limit. Content the user gave word for word in the request is left as written. This happens at most twice per turn; anything still broken after that is listed under the answer. A turn that stops early (step limit, time limit, a repeating call) still reads its edits back, but has no steps left to fix them, so anything broken is listed under the answer. Set `GAIA_AGENT_VERIFY_EDITS=0` to turn the read-back off.
+Before an agent answers, it reads back the files it edited that turn. If one is missing, empty, or does not parse (Python and JSON), the agent gets two extra steps to fix it, on top of the step limit. Content the user gave word for word in the request is left as written. This happens at most twice per turn; anything still broken after that is listed under the answer. A turn that stops early (step limit, time limit, a repeating call) still reads its edits back, but has no steps left to fix them, so anything broken is listed under the answer. In Python SDK agents, set `GAIA_AGENT_VERIFY_EDITS=0` to turn the read-back off.
 
-A turn that built a document or data file from other files, or built an office file, is asked once before it answers to check it against the request: each stated requirement met or not, and whether the result is plausible. When nothing is wrong this costs one short model step and the answer is unchanged; a miss is fixed or stated in the answer. The check is shortened or skipped when a time limit is nearly used up, and each firing is logged on a line starting `[check:self]`. Set `GAIA_AGENT_SELF_CHECK=0` to turn it off. Details: [Agent system](/sdk/core/agent-system).
+A turn that built a document or data file from other files, or built an office file, is asked once before it answers to check it against the request: each stated requirement met or not, and whether the result is plausible. When nothing is wrong this costs one short model step and the answer is unchanged; a miss is fixed or stated in the answer. The check is shortened or skipped when a time limit is nearly used up, and each firing is logged on a line starting `[check:self]`. In Python SDK agents, set `GAIA_AGENT_SELF_CHECK=0` to turn it off. Details: [Agent system](/sdk/core/agent-system).
 
-A model that writes its tool calls as JSON text can answer with a plan of several calls, which run without a model call between them. When the plan finishes, the agent restates the request and the whole plan before asking for an answer or another plan. Set `GAIA_AGENT_PLAN_RECAP=0` to send a one-line note instead (how many plan steps ran and how many steps are left): the plan and its results are already in the conversation, so this cuts what every later call re-sends. Models that call tools natively never take this path.
+A model that writes its tool calls as JSON text can answer with a plan of several calls, which run without a model call between them. When the plan finishes, the agent restates the request and the whole plan before asking for an answer or another plan. In Python SDK agents, set `GAIA_AGENT_PLAN_RECAP=0` to send a one-line note instead (how many plan steps ran and how many steps are left): the plan and its results are already in the conversation, so this cuts what every later call re-sends. Models that call tools natively never take this path.
+
+<Note>
+  `GAIA_AGENT_BUDGET_NOTICES`, `GAIA_AGENT_VERIFY_EDITS`, `GAIA_AGENT_SELF_CHECK`, and `GAIA_AGENT_PLAN_RECAP` apply only to Python SDK agents — `gaia chat`, the Agent UI, and the terminal app ignore them. `GAIA_AGENT_MAX_STEPS` applies to both Python SDK agents and the native agent.
+</Note>
 
 The same closing call, and the same write step for a missing requested file, run when an agent is stopped for repeating one tool call with identical arguments, back to back or in any order as long as it keeps returning the same result (`max_consecutive_repeats`, default **4**; a wait resets the count): the model gets one correction first, and if it asks for the same call again the turn ends — a run that finished its work and then kept re-checking it reports what it did instead of a "can't confirm" notice. Repeats that failed or were refused get the same closing call, told what failed, and the failure is reported after the answer, so research done before the loop is kept. The same applies to one tool that keeps failing with different arguments, and to an agent that, having answered, starts work the request never asked for: the off-request call is not run, and a second one ends the turn with an answer to what you asked.
 
@@ -319,14 +323,14 @@ Some skills intentionally need more headroom than the default (e.g. multi-file c
 
 Each tool call is bounded so a hung tool (e.g. a stuck connector or network request) surfaces an actionable error instead of leaving the agent — and the UI — stuck indefinitely. The default is **180 seconds** per tool. Time a tool spends waiting for you to answer a file-access prompt doesn't count toward it, and neither does time the PC spends in S3 sleep or hibernation. Modern Standby counts as running time.
 
-- **Fleet-wide:** set `GAIA_AGENT_TOOL_TIMEOUT` (seconds) to change the default for every tool at once.
+- **Python SDK agents:** set `GAIA_AGENT_TOOL_TIMEOUT` (seconds) to change the default per-tool timeout in Python SDK agents. On the daemon relay, API host, and terminal app, it only extends the SSE idle-read connection budget — it does not set per-tool execution timeouts in the native (`gaiacpp`) agent.
 
 ```bash
 # Allow long-running tools more headroom in this shell
 export GAIA_AGENT_TOOL_TIMEOUT=300
 ```
 
-Tools that legitimately run longer opt out in code via `@tool(timeout=...)` — for example image generation, which may need to download a model on first use. A tool that takes its own `timeout` argument, like `run_python` and `execute_python_file`, is never abandoned before the time that call asked for plus 30 seconds. For relayed agent queries, the same variable also extends the SSE idle-read budget in the daemon relay, API host, and thin client. That transport budget remains at least **300 seconds** and adds a 60-second grace period above a larger configured tool timeout so the sidecar can return its own timeout error. An invalid `GAIA_AGENT_TOOL_TIMEOUT` value (non-numeric or ≤ 0) fails fast with an actionable error rather than silently removing the guard.
+Tools that legitimately run longer opt out in code via `@tool(timeout=...)` — for example image generation, which may need to download a model on first use. A Python SDK tool that takes its own `timeout` argument is never abandoned before the time that call asked for plus 30 seconds. For relayed agent queries, the same variable also extends the SSE idle-read budget in the daemon relay, API host, and thin client. That transport budget remains at least **300 seconds** and adds a 60-second grace period above a larger configured tool timeout so the sidecar can return its own timeout error. An invalid `GAIA_AGENT_TOOL_TIMEOUT` value (non-numeric or ≤ 0) fails fast with an actionable error rather than silently removing the guard.
 
 ### Confirming dangerous tools
 
@@ -346,8 +350,8 @@ Allow this? [y]es / [N]o:
 The default is **no** — a bare Enter, Ctrl-C, or EOF denies. Where the call has
 a narrow enough scope, the prompt adds `[a]lways for <scope>` and names it — a
 command family such as `pytest` or `git commit`, one file, or one skill — and
-`a` stops asking about that scope until the command exits. It is never offered
-for a delete or for a command line GAIA cannot read.
+`a` stops asking about that scope until the command exits. A line that combines a delete
+with another command has no `a` option.
 
 When GAIA is not attached to a terminal — output piped or redirected, a CI job, a
 host process — there is nobody to ask, so gated tools are **denied** with an
@@ -394,9 +398,8 @@ $env:GAIA_ALLOWED_PATHS = "C:\evals\task-17"; gaia-cli
   content searches in the selected folder,
   indexing a document, code search and its index, the project map, saving
   downloads, capturing a skill from a local folder, and the path checks on shell
-  commands outside full access (under it the shell and Python tools run in any
-  folder). The agent's own scratch folder stays writable.
-- **It does not sandbox code.** A `run_python` script or a shell command the
+  commands. The agent's own scratch folder stays writable.
+- **It does not sandbox code.** A script or a shell command the
   agent runs can open any file your OS account can read (code whose text names a
   credential folder or file is refused, but code that works a path out while it
   runs is not caught). This setting confines
@@ -453,6 +456,7 @@ gaia init [OPTIONS]
 | `--skip-models` | flag | false | Skip model downloads (only set up Lemonade Server) |
 | `--agent-only` | flag | false | Verify and refresh `gaiacpp` without changing Lemonade or models. Desktop updates use this to refresh the native engine and any existing managed compatibility launcher. Exit code `5` means the refresh is incomplete and can be retried. |
 | `--skip-webui-build` | flag | false | Skip building the Agent UI frontend (dev/source installs only; same effect as setting `GAIA_SKIP_WEBUI_BUILD`) |
+| `--skip-pip-extras` | flag | false | Don't install the extra Python packages the profile needs. The desktop app passes this because it ships its own; if you pass it yourself, install them separately |
 | `--force-reinstall` | flag | false | Reinstall GAIA's own Lemonade Server |
 | `--force-models` | flag | false | Force re-download models (deletes then re-downloads each model) |
 | `--yes, -y` | flag | false | Skip confirmation prompts (non-interactive) |
@@ -1212,19 +1216,21 @@ gaia chat [OPTIONS]
 
 A single query writes the answer to stdout and diagnostics to stderr. It stops before any tool that requires approval. Start an interactive session to review tool calls.
 
-The previous Python chat flags for chunk sizes and limits, MCP tool limits, traces, stats, prompt display, listing tools and direct Claude access are unavailable. Use the [native reference](/cpp/gaiacpp-reference) to inspect available tools.
+See the [native reference](/cpp/gaiacpp-reference) for the engine behind these options and its tools.
 
 **Options:**
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `--query, -q` | string | - | Single query to execute |
-| `--agent` | string | flagship | Run a registered agent instead, such as a custom agent in `~/.gaia/agents/<id>/`. Ids come from `gaia agent status`. The agent keeps its own default model; only an explicit `--model` overrides it, and `default_model` from config does not. An unknown id exits `2` and lists the registered ids. The flagship-only flags (`--index`, `--watch`, `--chunk-size`, `--max-chunks`, `--max-indexed-files`, `--max-total-chunks`, `--mcp-tool-limit`, `--allowed-paths`, `--no-learned-skills`, `--ui`) are rejected with it. See [Custom agents](/guides/custom-agent#running-it-from-the-cli) |
+| `--agent` | string | flagship | Run a registered agent instead, such as a custom agent in `~/.gaia/agents/<id>/`. Ids come from `gaia agent status`. The agent keeps its own default model; only an explicit `--model` overrides it, and `default_model` from config does not. An unknown id exits `2` and lists the registered ids. The flagship-only flags (`--index`, `--library-document`, `--watch`, `--resume`, `--chunk-size`, `--chunk-overlap`, `--max-chunks`, `--max-indexed-files`, `--max-total-chunks`, `--mcp-tool-limit`, `--allowed-paths`, `--no-learned-skills`, `--ui`) are rejected with it. See [Custom agents](/guides/custom-agent#running-it-from-the-cli) |
 | `--model` | string | saved model | Choose the chat model. |
 | `--resume` | string | - | Continue a session ID from `/history` or a JSON print result. |
 | `--index, -i` | path(s) | - | Index documents or folders before the first turn. |
+| `--library-document` | path | - | Tell the model this file is available without indexing its contents. The file must be in the working directory or under `--allowed-paths`. Repeat the flag for more files. Terminal chat only. |
 | `--watch, -w` | path(s) | - | Refresh documents in these folders before each turn. |
-| `--chunk-size` | integer | 500 | Target estimated tokens per document passage. Adjacent passages overlap by about 20%. Terminal chat only. |
+| `--chunk-size` | integer | 500 | Target estimated tokens per document passage. Terminal chat only. |
+| `--chunk-overlap` | integer | 20% of `--chunk-size` | Estimated tokens repeated between adjacent passages. `0` turns overlap off; the value must be smaller than `--chunk-size`. Terminal chat only. |
 | `--max-chunks` | integer | automatic | Upper bound on passages returned by each document query, including literal matches. Terminal chat only. |
 | `--max-indexed-files` | integer | unset | Retain up to this many documents in terminal chat. At capacity, the least recently used file leaves the index first. |
 | `--max-total-chunks` | integer | unset | Cap passages across documents in terminal chat. The index evicts whole files and refuses a single file larger than the limit. |
@@ -2059,12 +2065,12 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `thinking_levels` | _(empty)_ | How hard a local model thinks before it answers, per model, set in the Agent UI under **Settings → Models → Agent** (`gaia config set` refuses it). Offered only for models that take a level; a model not listed thinks as it does by default |
 | `custom_models` | _(empty)_ | Local models you added from a Hugging Face link, managed with [`gaia model`](#model-command), the Agent UI or the TUI (`gaia config set` refuses it) |
 | `developer_mode` | `false` | Legacy setting for Python engineering tools. The native agent does not load them. |
-| `dynamic_tools` | `true` | Start each flagship session on its most-used tools in short form and add the few each request needs, which cuts the first reply and keeps the choice easy for small models. `GAIA_TOOL_LIST=jump` instead moves a session to every tool at most once. Applies to new sessions. `GAIA_DYNAMIC_TOOLS` overrides it |
+| `dynamic_tools` | `true` | Start each flagship session on its most-used tools in short form and add the few each request needs, which cuts the first reply and keeps the choice easy for small models. In Python SDK agents, `GAIA_TOOL_LIST=jump` instead moves a session to every tool at most once. Applies to new sessions. `GAIA_DYNAMIC_TOOLS` overrides it |
 | `history_compaction` | `true` | Summarize a chat's oldest turns once it outgrows the model's context window, instead of dropping them from the model's view, in every harness mode. Also **Summarize long chats** under Settings › Memory in the Agent UI. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it |
 | `profile` | `chat` | Last `gaia init` profile |
 | `vision_model` | _(unset)_ | Model that reads scans and images, when you chose one in setup. Unset uses the chat model if it reads images, otherwise Gemma 4 E4B; when that one isn't downloaded, a tested image-reading model that is |
 | `skipped_models` | _(empty)_ | Models you chose not to download; `gaia init` and first-run setup leave them out. Comma-separated with `gaia config set`; also set by `gaia init --skip-model` and the setup screens. See [Choosing models](#choosing-models) |
-| `full_access` | `false` | Launch `gaia-cli` with confirmation prompts off — see [Full access](#full-access) |
+| `full_access` | `false` | Launch `gaia-cli` with fewer confirmation prompts — see [Full access](#full-access) |
 | `device_pairing` | `false` | Let phones and tablets pair with this PC over the home network (in development). Read only from this file, never from an environment variable or `.env` — see [Phone App](/guides/mobile) and [Paired devices](/sdk/sdks/agent-ui#paired-devices) |
 | `ask_mode` | `false` | Start new Agent UI chats in Ask, where every action that changes something asks. Off, they start in Auto, where GAIA asks only before actions that could do lasting harm. `full_access` wins when both are set; the terminal UI ignores it. See [Auto mode](/guides/agent-ui/control#auto-mode) |
 | `llamacpp_backend` | _(unset = auto)_ | llama.cpp backend GAIA asks Lemonade for when it loads a local chat model: `vulkan`, the one GAIA has tested, or `auto` to let Lemonade choose. Any other runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`) is accepted only with `experimental_backends` on; one saved earlier still loads. Applies on the next load; the embedding model keeps its own. See [Which server and which GPU backend](/guides/agent-ui/settings#which-server-and-which-gpu-backend) |
@@ -2162,54 +2168,19 @@ GAIA versions released before this setting existed ignore the file.
 
 ### Full access
 
-By default the agent asks before it runs a shell command or writes a file.
-**Full access** stops the asking, and the refusing: every gated tool runs
-without a prompt, and the shell and Python tools run what the agent gives them.
+In the terminal app (`gaia-cli`), you can approve a file deletion in `ask`.
+When the native agent (`gaiacpp`) proposes a shell command (`bash_execute`)
+to delete a file in your working folder, check the file name. Press `y` to
+run the command once or `n` to deny it. If you choose `a` for a plain `rm`
+command, the same permission can cover other files for the rest of the
+session. Check the [scope of each choice](/guides/tui#when-the-agent-asks-first).
 
-- **Any program.** There is no command list. `pip`, `where`, `gaia`, `rm`,
-  `rmdir`, `del`, a program given by its full path and one GAIA has never heard
-  of all run. `git` is unrestricted, including push and history rewrites.
-- **Any shell syntax.** The line goes to the shell (`sh`, or `cmd.exe` on
-  Windows), so redirection, `$(…)`, `&`, loops, conditions and commands of
-  several lines work. On Windows, separate lines run one after another, and
-  `python -c "…"` with code of several lines is started directly.
-- **Any path.** A working folder, a `cd` or an argument outside the allowed
-  folders runs. So does a command that reads a credential file (`.env`, a
-  private key), makes a link, reaches a system folder or a cloud-metadata
-  address, or installs packages outside a virtual environment.
-- **Any Python.** `run_python` and `execute_python_file` run the code as
-  written. Its paths, links and credential reads are not checked.
-- **No refusals carried over.** GAIA makes no refusals of its own under full
-  access, so none blocks a later call.
+**Full access** lets GAIA edit and delete files and run commands without
+the usual prompts. A local `gaiacpp --stdio` session still asks before
+opening a folder outside the chat or running a command it cannot check, such as a
+script. Some actions, such as installing a skill, still need your approval.
 
-What can still fail is what can't work: a program that isn't installed fails
-with the shell's own error, and a line with nothing on it is an error.
-
-Outside full access these rules hold. A shell command or Python code that reads
-a file the file tools refuse (`.env`, a private key, `.npmrc`, `secrets.json`)
-is refused. Writing one, copying over one, or naming one as a search pattern
-still runs. Credential files never take part in a recursive search. A command
-that is just `grep -r`, `rg` or `git grep` runs with them left out, so
-`grep -rn TODO .` still searches everything else. Any other recursive search
-(piped or chained, inside a script, `findstr /s`, `Select-String` over
-`Get-ChildItem -Recurse`, `ag`, `find -exec`) is refused when the folder it
-searches holds one, and so is a `git grep` of a credential file's blob
-(`HEAD:.env`). On Windows, use `rg` or `git grep` for this: a recursive `grep`
-there is refused when the folder holds a credential file. And a cloud-metadata
-or link-local address (`169.254.169.254`, `fe80::/10`,
-`metadata.google.internal`) the web fetcher blocked stays blocked for the shell
-and Python for the rest of that turn. Private LAN addresses stay reachable from
-the shell.
-
-Five things hold in every mode, full access included. Tokens in shell and
-Python output, such as the one in a `git remote -v` URL, are masked before the
-model reads it. A call you declined stays declined: that exact call for the rest
-of the chat, another route to it for that request. A calendar change and an
-outgoing email still wait for a person. A folder
-you removed from a chat is not used as the shell's working folder. And the file
-tools open nothing in GAIA's chat data (`~/.gaia/chat`) except what is attached
-to the chat, so one chat can't read another's documents or attachments that
-way.
+For unattended commands, see the [defaults for `gaia -p` and `gaiapy -p`](/reference/harnesses#on-the-command-line).
 
 Full access is one of four permission modes. `Shift+Tab` in the TUI cycles
 them, and the status bar shows the one that is on:
@@ -2218,8 +2189,8 @@ them, and the status bar shows the one that is on:
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
 | `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, a project's `mcp_servers.json`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
-| `workspace` | Python, and shell commands that start outside that folder or name a path outside it, install into the system, push or reach the local network. Edits run unasked as under `accept edits`, and so do the other shell commands, inside an OS sandbox (bubblewrap, Linux) with no network that can write only the folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config, a project's `mcp_servers.json`). A command that needs the internet (`pip install`, `git fetch`) asks. Without bubblewrap, and on Windows and macOS, commands ask. Deletes are refused. See [Workspace mode](/guides/tui#workspace-mode) |
-| `full access` | Nothing, except that with the Fast and light agent (`gaiacpp`) a shell command GAIA can't check (a script, an interpreter) still asks, because its tools stay in the folder. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
+| `workspace` | Python, and shell commands that start outside that folder or name a path outside it, install into the system, push or reach the local network. Edits run unasked as under `accept edits`, and so do the other shell commands, inside an OS sandbox (bubblewrap, Linux) with no network that can write only the folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config, a project's `mcp_servers.json`). A command that needs the internet (`pip install`, `git fetch`) asks. Without bubblewrap, and on Windows and macOS, commands ask. See [Workspace mode](/guides/tui#workspace-mode) |
+| `full access` | Access outside the chat’s folders, commands GAIA cannot check and actions that require a person |
 
 Ways to turn full access on — each is deliberate:
 
@@ -3238,11 +3209,19 @@ Skills are discovered from these roots, highest precedence first:
     | `--allow-code` | Also add skills that ship code (`tools.py` or `scripts/`) |
     | `--force` | Replace a same-named skill that came from somewhere else |
     | `--yes` | Skip the confirmation prompt |
+    | `--pin VERSION` | Add only if the link still serves the version you reviewed: the `pin` value from `--list --json`. If it has changed, nothing is added and the command exits `4` |
     | `--json` | Machine-readable output |
 
     ```bash
     gaia skill add michael-denyer/pstack-claude --list
     gaia skill add https://github.com/michael-denyer/pstack-claude --skill deslop --skill babysit
+    ```
+
+    In a script, review once, then pin what you reviewed:
+
+    ```bash
+    gaia skill add michael-denyer/pstack-claude --list --json   # note the "pin" value
+    gaia skill add michael-denyer/pstack-claude --skill deslop --pin "<pin>" --yes
     ```
 
     <Warning>
@@ -4307,7 +4286,7 @@ Options accepted by every `gaia-cli` command:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--full-access` | off | Run every tool without asking, with the shell running any command — arbitrary code execution. Subprocess agents only (the flagship when the TUI launches it); refused over the background service. A banner stays on screen while it is on, and `/full-access off` ends it mid-session. See [Full access](#full-access). The retired `--bypass-permissions` fails naming this flag. |
+| `--full-access` | off | Skip most prompts. GAIA can run commands and delete files without asking. It still asks before opening a folder outside the chat or running a command it cannot check. Subprocess agents only (the flagship when the TUI launches it); refused over the background service. A banner stays on screen while it is on, and `/full-access off` ends it mid-session. See [Full access](#full-access). The retired `--bypass-permissions` fails naming this flag. |
 | `--use-claude` | off | Answer with Anthropic's Claude API instead of local Lemonade. **Your conversation is sent to Anthropic.** Needs `ANTHROPIC_API_KEY`; the local server is not started and first-run setup is skipped, so RAG, memory and the code index (which embed through Lemonade) need `gaia init --skip-chat-model` later |
 | `--claude-model <id>` | `claude-sonnet-5` | The Claude model `--use-claude` runs on. Only valid with `--use-claude`; an id the agent does not offer is refused before the TUI opens. `""` lets the agent pick |
 | `--dev` | off | Developer mode: turns on the loopback control API (same as `--control`) on an interactive launch, connection diagnostics in `~/.gaia/logs/gaia-tui.log` (under `$GAIA_HOME` when it is set), and DEBUG logging for agents the TUI launches. The screen is the same as a normal launch; detail is behind `Ctrl+O` and in `--trace`. `--debug` is an alias |

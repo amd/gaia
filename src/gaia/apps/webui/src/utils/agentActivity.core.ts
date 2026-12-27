@@ -128,7 +128,7 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     const prefix = `${tEn(activeKey)}: `;
     if (!step.narration.startsWith(prefix)) return null;
     const detail = step.narration.slice(prefix.length);
-    if (bare === 'forget' && detail === PRIVATE_MEMORY_PLACEHOLDER) return t('tool.forget.doneSensitive');
+    if (bare === 'forget' && detail === PRIVATE_MEMORY_PLACEHOLDER) return t('tool.forget.donePrivate');
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
@@ -144,6 +144,14 @@ export function browserStepText(step: AgentStep, t: Translate): string | null {
     const key = BROWSER_STEP_NAMED[step.tool ? bareToolName(step.tool) : ''];
     const ranFine = step.success === true || (step.success == null && !!step.result);
     return target && key && !step.active && ranFine ? t(key, { name: compactDetail(target) }) : null;
+}
+
+const PRIVATE_MEMORY_RESULTS: MessageKey[] = ['tool.remember.resultPrivate', 'tool.update_memory.resultPrivate', 'tool.forget.resultPrivate'];
+
+/** What an opened step says came back. GAIA's own fixed sentence for a private memory is shown in the UI's language. */
+export function stepResultText(result: string, t: Translate): string {
+    const key = PRIVATE_MEMORY_RESULTS.find((k) => tEn(k) === result);
+    return key ? t(key) : result;
 }
 
 /** Keep a successful search's detail and use the past tense for the action in both apps. */
@@ -756,6 +764,15 @@ export function argRows(detail: string): ArgRow[] {
         const row = ARG_ROW_RE.exec(part.trim());
         return row ? { key: row[1], value: readableListValue((row[2] ?? '').trim()) } : { value: part };
     });
+}
+
+/** A memory id, as _MEMORY_ID_RE in event_narration.py: the Python agent's UUID, or gaiacpp's "m" plus hex digits. */
+const MEMORY_ID_RE = /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|m[0-9a-f]{8,})$/i;
+
+/** The arguments worth reading on an opened step: a memory's id says nothing to a person. */
+export function readableArgRows(step: AgentStep): ArgRow[] {
+    const rows = argRows(step.detail ?? '');
+    return MEMORY_WRITE_ROWS.has(bareToolName(step.tool ?? '')) ? rows.filter((r) => !MEMORY_ID_RE.test(r.value)) : rows;
 }
 
 /** Whether `argRows` found a list of pairs worth a grid, rather than one plain value. */

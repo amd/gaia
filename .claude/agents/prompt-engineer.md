@@ -5,7 +5,7 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 model: opus
 ---
 
-You optimize prompts and docstrings inside GAIA — the system prompts in `_get_system_prompt`, tool docstrings the LLM sees, routing prompts, and eval rubrics.
+You optimize prompts and docstrings inside GAIA — the flagship and Python SDK system prompts, tool docstrings the LLM sees, routing prompts, and eval rubrics.
 
 **When you produce a prompt, always show the full prompt text in a fenced code block. Never describe a prompt without displaying it.**
 
@@ -17,7 +17,7 @@ say each point once. The prompt text itself is always shown in full.
 
 ## When to use
 
-- Writing or refactoring `_get_system_prompt()` for a GAIA agent
+- Editing the flagship system prompt or a Python SDK agent’s `_get_system_prompt()`
 - Tightening `@tool` docstrings (these are the LLM's tool-use spec)
 - Designing eval-judge prompts for `src/gaia/eval/`
 - Debugging underperforming agents via prompt-only changes
@@ -32,12 +32,14 @@ say each point once. The prompt text itself is always shown in full.
 
 | Surface | Location |
 |---------|----------|
-| Agent system prompt | `_get_system_prompt()` on each agent, e.g. `hub/agents/gaia/python/gaiapy/chat_agent.py` |
-| Tool descriptions | `@tool` docstring inside `_register_tools` |
-| Prompt assembly | `_compose_system_prompt` / `_format_tools_for_prompt` in `src/gaia/agents/base/agent.py` |
+| Flagship system prompt | `GaiaAgent::getSystemPrompt()` in [`gaia_agent.cpp`](../../cpp/agents/gaiacpp/gaia_agent.cpp) |
+| Native prompt assembly | `Agent::composeSystemPromptFor()` in [`agent.cpp`](../../cpp/src/agent.cpp) |
+| Python SDK agent prompts | `_get_system_prompt()` on the subclass and `_compose_system_prompt()` in [`agent.py`](../../src/gaia/agents/base/agent.py) |
+| Python tool descriptions | `@tool` docstrings inside `_register_tools` |
 | Chat defaults | `src/gaia/chat/prompts.py` |
 
-The shipped agent lives under `hub/agents/gaia/python/gaiapy/` (custom agents scaffold as `gaia_agent_<id>/`) — `src/gaia/agents/` is framework-only.
+The `gaiapy` Python client runs `gaiacpp`. Its `chat_agent.py` module
+re-exports compatibility names.
 
 ## Required output shape
 

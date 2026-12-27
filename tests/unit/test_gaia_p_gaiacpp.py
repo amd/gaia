@@ -551,6 +551,23 @@ def test_a_bad_max_turn_tokens_is_a_usage_error(
     assert started == []
 
 
+def test_disallowed_tools_help_example_matches_native_tool_names(home):
+    from fnmatch import fnmatchcase
+
+    parser = cli.build_parser()
+    option = next(
+        a for a in parser._actions if "--disallowed-tools" in a.option_strings
+    )
+    example = re.search(r"'([^']+)'", option.help)
+    assert example, option.help
+    args = parser.parse_args(["-p", "hi", "--disallowed-tools", example.group(1)])
+    catalog = Path(__file__).parents[1] / "fixtures" / "gaiacpp_tools.json"
+    tools = json.loads(catalog.read_text(encoding="utf-8"))["tools"]
+    assert args.print_disallowed_tools
+    for pattern in args.print_disallowed_tools:
+        assert any(fnmatchcase(name, pattern) for name in tools), pattern
+
+
 def test_disallowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
     flags = ["--disallowed-tools", "search_web browser_*", "--disallowed-tools", "a,b"]
     assert _main(monkeypatch, ["-p", "hi", *flags]) == 0

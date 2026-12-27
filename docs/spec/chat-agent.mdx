@@ -2,23 +2,27 @@
 title: "ChatAgent"
 ---
 
-<Info>
-  **Source Code:** [`hub/agents/gaia/python/gaiapy/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py)
-</Info>
+## Installed Python client
 
-<Note>
-**Component:** ChatAgent - Reference Conversational AI Implementation
-**Module:** `gaiapy.chat_agent`
-**Inherits:** Agent, RAGToolsMixin, FileToolsMixin, ShellToolsMixin, FileSearchToolsMixin, FileIOToolsMixin, VLMToolsMixin, ScreenshotToolsMixin, SDToolsMixin, MCPClientMixin
+`gaiapy.chat_agent.ChatAgent` and `ChatAgentConfig` are
+[compatibility names](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py)
+for `gaiapy.GaiaAgent` and `GaiaAgentConfig`. For new code, use the
+[stateful SDK](/reference/harnesses#stateful-sdk). Saved sessions with the
+older `chat`, `doc` and `file` IDs reopen with the `gaia` agent.
 
-> **Status:** ChatAgent is the base class [GaiaAgent](/guides/gaia) extends, not an agent you pick. It ships in the flagship package (`gaia-agent-gaia`). Its old `chat` / `doc` / `file` ids resolve to the flagship `gaia` agent, so stored sessions reopen on it. The `gaia_agent_chat` re-export shim was removed in v0.26.0; import from `gaiapy.chat_agent`. New work should target the flagship.
-</Note>
+`enable_sd_tools` defaults to `True`. The session's
+[model tier](/guides/starter-skills#image-gen) also determines whether
+image tools are available. Call `agent.get_tools_info()` between turns
+to check which tools are enabled.
 
----
+## Python reference implementation
 
-## Overview
-
-ChatAgent is GAIA's reference implementation for conversational AI with document Q&A (RAG), file operations, and shell command execution. It is the foundation the flagship GaiaAgent builds on — read this page to understand what the flagship inherits, not to choose an agent.
+The rest of this page describes the
+[Python reference implementation](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaia_reference/chat_agent.py)
+used in tests run from a source checkout. Only that implementation defines
+a separate `ChatAgent` base class with Python mixins. Its settings and examples
+apply to `gaia_reference.chat_agent`, which is excluded from the
+[installed package](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/pyproject.toml).
 
 **Key Features:**
 - Document Q&A using RAG (Retrieval-Augmented Generation)
@@ -84,6 +88,9 @@ ChatAgent is GAIA's reference implementation for conversational AI with document
 ## API Specification
 
 ### ChatAgentConfig
+
+These are the reference class's defaults. For the installed client's options,
+see [`GaiaAgentConfig`](https://github.com/amd/gaia/blob/main/src/gaia/gaiacpp_client/agent.py).
 
 ```python
 @dataclass
@@ -361,7 +368,7 @@ chat = [
 ### Example 1: Basic Chat with RAG
 
 ```python
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
 # Configure agent
 config = ChatAgentConfig(

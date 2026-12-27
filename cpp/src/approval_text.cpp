@@ -110,8 +110,14 @@ std::string outcomeOf(const std::string& tool, const json& r) {
         const std::string skill = argOf(r, "name");
         return verb->second + (skill.empty() ? " the skill" : " the " + clip(skill, 120) + " skill");
     }
+    // A private memory gets a fixed sentence. The Agent UI words it the same way (event_narration.py).
+    if (r.value("sensitive", json()) == true) {
+        if (tool == "remember") return "Saved a private memory";
+        if (tool == "update_memory") return "Updated a private memory";
+        if (tool == "forget") return "Forgot a private memory";
+    }
     if (tool == "remember" && argOf(r, "message").empty()) return "Saved to memory";
-    if (tool == "update_memory") return "Updated the memory";
+    if (tool == "update_memory" && argOf(r, "message").empty()) return "Updated the memory";
     if (tool == "forget") {
         const std::string text = argOf(r, "erased");
         return text.empty() ? "Forgot a memory" : "Forgot: " + clip(text, 180);

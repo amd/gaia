@@ -171,7 +171,7 @@ def test_reindex_refreshes_word_text_from_an_older_reader(tmp_path, upload_copy)
         {
             "chunks": [old],
             "full_text": old,
-            "metadata": {"docx_reader": 0} if upload_copy else {},
+            "metadata": {"reader_version": 1} if upload_copy else {},
         },
     )
     # The UI indexes a fresh temporary copy, so the path changes on every retry.
@@ -197,6 +197,33 @@ def test_reindex_refreshes_word_text_from_an_older_reader(tmp_path, upload_copy)
     assert current.reindex_document(str(target))["reindexed"]
     assert "Footnote: Monthly." in " ".join(current.chunks)
     assert target.read_bytes() == edited
+
+
+@pytest.mark.parametrize("upload_copy", [False, True])
+def test_reindex_refreshes_excel_rows_from_an_older_reader(tmp_path, upload_copy):
+    from tests.unit.rag.test_xlsx_extraction import _multiline_workbook
+
+    source = tmp_path / "invoices.xlsx"
+    _multiline_workbook(source)
+    prior = _make(tmp_path)
+    old = "Region: North | Payment notes: Late\nPaid | Total: 40"
+    prior._save_cache(
+        prior._get_cache_path(str(source)),
+        {"chunks": [old], "full_text": old, "metadata": {}},
+    )
+    target = tmp_path / "gaia_upload_copy.xlsx" if upload_copy else source
+    if upload_copy:
+        shutil.copy(source, target)
+
+    current = _make(tmp_path)
+    result = current.reindex_document(str(target))
+    assert result["success"] and not result.get("from_cache")
+    assert "Region: North | Payment notes: Late Paid | Total: 40" in " ".join(
+        current.chunks
+    )
+    reopened = _make(tmp_path)
+    assert reopened.index_document(str(source))["from_cache"]
+    assert reopened.chunks == current.chunks
 
 
 def test_a_copy_with_other_bytes_is_read(tmp_path, document):
