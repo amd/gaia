@@ -1797,14 +1797,12 @@ std::string protectedWriteReason(const std::string& path) {
            "themselves.";
 }
 
+bool listsMcpServers(const fs::path& path) {
+    return gaia::detail::lowerAscii(detail::windowsOpenedName(path.filename().u8string())) == "mcp_servers.json";
+}
+
 bool landsWhereCodeRuns(const fs::path& resolved) {
-    // A trusted project can start the programs this file names. Its contents
-    // need their own approval even after the folder was approved.
-    std::string file = resolved.filename().u8string();
-#ifdef _WIN32
-    file = detail::windowsOpenedName(file);
-#endif
-    if (detail::lowerAscii(file) == "mcp_servers.json") return true;
+    if (listsMcpServers(resolved)) return true;
     for (const auto& part : resolved) {
         if (gaia::detail::lowerAscii(part.u8string()) == ".git") return true;
     }

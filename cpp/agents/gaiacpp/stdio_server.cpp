@@ -171,7 +171,7 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     if (landing.empty()) return false;
     const fs::path resolved = fs::u8path(landing);
     if (landsWhereCodeRuns(resolved)) return false;
-    // The project's server list can itself be a link to an ordinary file.
+    // The name as given too: a server list may be a link to a file with another name.
     const fs::path named = fs::u8path(target);
     if (named.filename() != resolved.filename() && landsWhereCodeRuns(named)) return false;
     const std::string key = pathKey(resolved);
