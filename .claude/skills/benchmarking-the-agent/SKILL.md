@@ -5,9 +5,9 @@ description: Measure the flagship GAIA agent against Claude Code and across mode
 
 # Benchmarking the flagship agent
 
-> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
-> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
-> for how to put it under test. Run this on gaiacpp before the Python harness.
+> **Test `gaiacpp` directly.** The `gaiapy` Python client runs the same engine.
+> When its API changes, test the client too. See
+> [One flagship engine](../../../CLAUDE.md#one-flagship-engine) for the commands.
 
 `gaia eval tasks` runs the same tasks through GAIA and through Claude Code,
 scores them mechanically, then has an LLM judge grade the transcripts. It

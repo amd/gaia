@@ -139,7 +139,7 @@ const LINK_SECTIONS: { title: string; links: DocLink[] }[] = [
       { title: 'gaiacpp', path: 'cpp/gaia-agent', note: 'the native agent: headless runs, server and MCP modes, every flag' },
       { title: 'MCP', path: 'integrations/mcp', note: 'give an MCP client GAIA tools with gaiacpp --mcp' },
       { title: 'Claude Code plugins', path: 'integrations/claude-code', note: 'gaia runs gaiacpp as a subagent on a local or cloud model; gaia-embed tells Claude Code how to add GAIA to an app' },
-      { title: 'The two harnesses', path: 'reference/harnesses', note: 'gaiapy and gaiacpp, and how they differ' },
+      { title: 'The GAIA engine and its Python client', path: 'reference/harnesses', note: 'how gaiapy calls the native gaiacpp engine' },
     ],
   },
   {

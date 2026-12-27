@@ -35,7 +35,7 @@ var paletteCommands = []paletteCommand{
 	{"/help", "Show the keyboard shortcuts and commands panel"},
 	{"/clear", "Clear this conversation"},
 	{"/memory", "View this agent's memory"},
-	{"/full-access", "Run every tool without asking first — shows a warning before it turns on"},
+	{"/full-access", "Run commands and change files with fewer prompts — shows a warning first"},
 	{"/workspace", "Edit and run commands in this folder without asking, sandboxed — /workspace always trusts it"},
 	{"/trust", "Trust this project: save its files without asking and allow its skills"},
 	{"/setup", "Run first-time setup (gaia flagship agent only)"},
