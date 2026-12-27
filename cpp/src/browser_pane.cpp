@@ -1634,18 +1634,24 @@ json BrowserPaneSession::back() {
     return readAfterStep(reply, "GAIA went back a page.");
 }
 
-std::string BrowserPaneSession::unapprovedTab(const std::string& url) const {
-    const std::string at = detail::trimAllSpace(url);
-    if (at.empty() || detail::lowerAscii(at) == "about:blank") return "";
+std::string BrowserPaneSession::unapprovedTab(const json& tab, const json& listing) const {
+    const auto url = tab.find("url");
+    const std::string at = url != tab.end() && url->is_string() ? detail::trimAllSpace(url->get<std::string>()) : "";
+    if (at.empty() || detail::lowerAscii(at) == "about:blank") return "blank (new tab — no page loaded yet)";
     const std::string origin = browserOriginOf(at);
+    if (origin.empty()) return "a page whose site GAIA cannot identify";
+    // The bridge lists this chat's running dev servers afresh. Never turn one into a site grant.
+    const auto servers = listing.find("devServerOrigins");
+    if (servers != listing.end() && servers->is_array() && isLoopbackBrowserUrl(origin) &&
+        std::find(servers->begin(), servers->end(), origin) != servers->end()) return "";
     std::function<bool(const std::string&)> always;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        if (approvedOrigins_.count(origin)) return "";
         always = isOriginAlwaysAllowed_;
     }
-    if (!origin.empty() && (isOriginAllowed(origin) || (always && always(origin)))) return "";
-    return "a page on " + (origin.empty() ? std::string("a site") : origin) +
-           " that the user hasn't approved; browser_snapshot on it asks the user first";
+    if (always && always(origin)) return "";
+    return "a page on " + origin + " that the user hasn't approved. Call browser_snapshot to ask before reading it.";
 }
 
 json BrowserPaneSession::tabs(const std::string& switchTo) {
@@ -1657,7 +1663,7 @@ json BrowserPaneSession::tabs(const std::string& switchTo) {
     if (reply.contains("tabs") && reply["tabs"].is_array()) {
         for (const auto& t : reply["tabs"]) {
             if (!t.is_object()) continue;
-            const std::string page = unapprovedTab(t.contains("url") && t["url"].is_string() ? t["url"].get<std::string>() : "");
+            const std::string page = unapprovedTab(t, reply);
             if (page.empty()) {
                 tabs.push_back(t);
                 continue;
@@ -2085,14 +2091,8 @@ std::string BrowserPaneSession::activeTabSummary() const noexcept {
             const bool isActive = (!activeId.empty() && t.value("id", "") == activeId) ||
                                   (activeId.empty() && t.value("active", false));
             if (!isActive) continue;
-            if (!t.contains("url") || !t["url"].is_string()) {
-                return "blank (new tab — no page loaded yet)";
-            }
+            if (const std::string page = unapprovedTab(t, reply); !page.empty()) return page;
             const std::string url = detail::trimAllSpace(t["url"].get<std::string>());
-            if (url.empty() || detail::lowerAscii(url) == "about:blank") {
-                return "blank (new tab — no page loaded yet)";
-            }
-            if (const std::string page = unapprovedTab(url); !page.empty()) return page;
             const std::string title =
                 t.contains("title") && t["title"].is_string() ? detail::trimAllSpace(t["title"].get<std::string>()) : "";
             return title.empty() ? url : (title + " (" + url + ")");
