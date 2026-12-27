@@ -21,7 +21,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
@@ -1042,6 +1042,8 @@ class SSEOutputHandler(OutputHandler):
         self.delivered_answer: str = ""
         # What this turn's tools used, wrote and contacted, for the side rail.
         self.turn_ledger = TurnLedger()
+        # The relay finishes before library registration. Keep only this turn's callback.
+        self.report_unlisted_documents: Optional[Callable[[List[str]], None]] = None
         # The diff print_diff drew for the call in flight; its result carries it.
         self._pending_diff_card: Optional[Dict[str, Any]] = None
         # Live line for a draft answer a check is replacing; the draft is taken
