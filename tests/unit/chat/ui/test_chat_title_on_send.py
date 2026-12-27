@@ -98,6 +98,70 @@ def test_a_later_question_does_not_rename_the_chat():
     assert db.get_session(sid)["title"] == PROVISIONAL
 
 
+@pytest.mark.parametrize(
+    "opener", [" \t\n", "Remember my PIN is 4471, keep it private", "The blue bicycle"]
+)
+def test_an_untitled_opening_leaves_the_next_question_to_name_the_chat(opener):
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    with patch.object(
+        ch, "_private_title", side_effect=lambda title, _: title == "The blue bicycle"
+    ):
+        for message, title in [
+            (opener, "New Task"),
+            ("Chat?", "Chat"),
+            ("Thanks", "Chat"),
+        ]:
+            db.begin_turn(sid, message)
+            ch._set_provisional_title(db, sid, message)
+            db.add_message(sid, "assistant", "New Task", ends_turn=True)
+            assert db.get_session(sid)["title"] == title
+
+
+@pytest.mark.parametrize("title, pin", [("New Task", True), ("Travel", False)])
+def test_another_connection_can_pin_or_rename_during_provisional_naming(
+    tmp_path, title, pin
+):
+    path = str(tmp_path / "chat.db")
+    sender = ChatDatabase(path)
+    other = ChatDatabase(path)
+    try:
+        sid = sender.create_session(title="New Task")["id"]
+        sender.begin_turn(sid, "Plan a trip")
+
+        def rename_while_reading(message):
+            other.update_session(sid, title=title, title_is_custom=pin)
+            return message
+
+        assert not sender.set_provisional_title(
+            sid, "Plan a trip", opening_title=rename_while_reading
+        )
+        session = sender.get_session(sid)
+        assert session["title"] == title
+        assert bool(session["title_is_custom"]) is pin
+    finally:
+        other.close()
+        sender.close()
+
+
+def test_a_default_word_only_keeps_its_title_while_its_question_is_in_the_chat():
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+
+    def send(message, replace_from=None):
+        question = db.begin_turn(sid, message, replace_from=replace_from)
+        ch._set_provisional_title(db, sid, message)
+        db.add_message(sid, "assistant", "OK", ends_turn=True)
+        return question
+
+    first = send("Chat?")
+    second = send("What about tomorrow?")
+    send("Thanks", replace_from=second)
+    assert db.get_session(sid)["title"] == "Chat"
+    send("Plan a trip", replace_from=first)
+    assert db.get_session(sid)["title"] == "Plan a trip"
+
+
 def test_a_draft_that_never_sent_keeps_the_draft_title(client):
     """The UI drops untouched "New Task" drafts; one never sent must stay one."""
     sid = client.post("/api/sessions", json={"title": "New Task"}).json()["id"]
@@ -378,6 +442,11 @@ def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
         ("Hallo", "Wie topfe ich Basilikum um?", "Hallo"),
         ("مرحبا", "كيف أعتني بنبات الريحان؟", "مرحبا"),
         ("Weather", "Thanks", "Weather"),
+        ("Chat?", "Thanks", "Chat"),
+        ("New task!", "Thanks", "New task"),
+        ("New Chat", "Thanks", "New Chat"),
+        ("Untitled", "Thanks", "Untitled"),
+        ("Untitled session", "Thanks", "Untitled session"),
         ("Taxes", "Thanks", "Taxes"),
         ("Rechnung", "Thanks", "Rechnung"),
         ("Рецепты", "Thanks", "Рецепты"),

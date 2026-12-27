@@ -1223,9 +1223,19 @@ def _set_provisional_title(db: ChatDatabase, session_id: str, user_msg: str) -> 
     if not title or says_sensitive(user_msg):
         # A question that asks to keep something private is no name for its chat.
         return
+
+    def opening_title(message: str) -> Optional[str]:
+        if message == user_msg:
+            return title
+        if not message.strip() or says_sensitive(message):
+            return None
+        return _title_from_question(message)
+
     try:
         private = _private_title(title, None)
-        named = not private and db.set_provisional_title(session_id, title)
+        named = not private and db.set_provisional_title(
+            session_id, title, opening_title=opening_title
+        )
     except sqlite3.Error as exc:
         # The chat stays unnamed until its after-turn title; the send goes on.
         logger.warning(
