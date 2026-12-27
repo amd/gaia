@@ -11577,9 +11577,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 const bool generated = !ec && std::any_of(calls.begin(), calls.end(), [&](const auto& c) {
                     if (!c.succeeded || c.name != "bash_execute" || !c.args.is_object() ||
                         c.started == fs::file_time_type::min()) return false;
-                    // Linux can timestamp a write on the preceding clock tick.
+                    // A write can carry the preceding clock tick: up to 10 ms on Linux, 15.6 ms on Windows.
                     // Keep that tolerance local to this output check.
-                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(10))) return false;
+                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(20))) return false;
                     const auto cmd = c.args.value("command", "");
                     return !cmd.empty() && !isReadOnlyShellCommand(cmd);
                 });

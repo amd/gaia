@@ -1914,6 +1914,8 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
         auto cfg = cfgFor(mock);
         cfg.headless = true;
         cfg.maxSteps = 32;
+        // The smallest window GAIA gives a model. The default leaves no room, and the context reminder comes last.
+        cfg.contextSize = 32768;
         GaiaAgent agent(cfg, optionsFor(w));
         // A bare .env is only guarded if it exists. Refuse the exact first
         // command even in clean test directories and let the retry run.
@@ -2427,6 +2429,8 @@ TEST(GaiaAgentTest, CheckRequestedWeekStartEvenWhenOnlyAScriptNamedTheTable) {
     runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
     runner.callback = [&](const json&) {
         std::ofstream(report) << "week_start,total\n2024-01-02,4\n";
+        // Windows stamps a file with the last clock tick, up to 15.6 ms before the command started.
+        fs::last_write_time(report, fs::file_time_type::clock::now() - std::chrono::milliseconds(15));
         return json{{"status", "success"}, {"exit_code", 0}, {"stdout", "Created sales.csv"}, {"stderr", ""}};
     };
     agent.toolRegistry().registerTool(std::move(runner));
