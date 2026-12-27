@@ -59,6 +59,71 @@
         "title": "AgentVersion",
         "type": "object"
       },
+      "AutoContext": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "folders": {
+            "description": "Folders selected for this chat.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Folders",
+            "type": "array"
+          },
+          "user_messages": {
+            "description": "Only the messages the person typed, in order.",
+            "items": {
+              "type": "string"
+            },
+            "title": "User Messages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "user_messages",
+          "folders"
+        ],
+        "title": "AutoContext",
+        "type": "object"
+      },
+      "AutoRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "AutoRequest",
+        "type": "object"
+      },
+      "AutoResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "session_id"
+        ],
+        "title": "AutoResponse",
+        "type": "object"
+      },
       "BypassRequest": {
         "additionalProperties": false,
         "description": "Body of ``POST /v1/gaia/sessions/{session_id}/bypass``.",
@@ -96,6 +161,11 @@
       "Capabilities": {
         "additionalProperties": true,
         "properties": {
+          "auto_mode": {
+            "default": false,
+            "title": "Auto Mode",
+            "type": "boolean"
+          },
           "ctx_size": {
             "title": "Ctx Size",
             "type": "boolean"
@@ -634,6 +704,17 @@
             ],
             "description": "Only offer tools matching these globs for this one-shot request. Normal permission checks still apply.",
             "title": "Allowed Tools"
+          },
+          "auto": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Requires session_id and capabilities.auto_mode. Omit to turn Auto off for this turn."
           },
           "can_answer_questions": {
             "anyOf": [
@@ -1904,6 +1985,61 @@
           }
         ],
         "summary": "Delete Session"
+      }
+    },
+    "/v1/gaia/sessions/{session_id}/auto": {
+      "post": {
+        "description": "Change Auto for the session, including while the agent is answering.",
+        "operationId": "set_auto_v1_gaia_sessions__session_id__auto_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Set Auto"
       }
     },
     "/v1/gaia/sessions/{session_id}/bypass": {

@@ -188,6 +188,39 @@ def test_native_query_uses_local_provider_and_turn_controls(spec):
     assert "claude" not in str(props["model"]).lower()
 
 
+def test_auto_is_a_session_control_with_the_persons_messages(spec):
+    schemas = spec["components"]["schemas"]
+    route = spec["paths"]["/v1/gaia/sessions/{session_id}/auto"]["post"]
+    assert route["security"]
+    assert schemas["AutoRequest"]["required"] == ["enabled"]
+    assert set(schemas["AutoResponse"]["required"]) == {"session_id", "enabled"}
+    assert schemas["Capabilities"]["properties"]["auto_mode"]["default"] is False
+    assert "auto" in schemas["QueryRequest"]["properties"]
+    assert set(schemas["AutoContext"]["required"]) == {
+        "enabled",
+        "user_messages",
+        "folders",
+    }
+    request = dict(query="hello", run_id="r1", context=[])
+    auto = dict(enabled=True, user_messages=["hello"], folders=[])
+    model = export_openapi.QueryRequest
+    assert model(**request, auto=auto, session_id="chat").auto.user_messages == [
+        "hello"
+    ]
+    with pytest.raises(ValueError, match="auto needs session_id"):
+        model(**request, auto=auto)
+    with pytest.raises(ValueError):
+        export_openapi.AutoRequest(enabled="false")
+    for bad in (
+        {"enabled": True},
+        {**auto, "user_messages": [1]},
+        {**auto, "folders": "notes"},
+        {**auto, "enabled": 1},
+    ):
+        with pytest.raises(ValueError):
+            model(**request, session_id="chat", auto=bad)
+
+
 def test_native_reply_and_followup_bodies(spec):
     schemas = spec["components"]["schemas"]
     assert set(schemas["QueryRespondRequest"]["required"]) == {"request_id", "value"}
@@ -209,6 +242,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         vision_model=True,
         reasoning_effort=True,
         ctx_size=True,
+        auto_mode=True,
         workspace_folders=True,
         workspace_commands_ask=reason,
         turns_complete=True,
@@ -247,6 +281,10 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
             **fields,
         )
         assert model.model_validate(body).model_dump() == body
+        older = {k: v for k, v in capabilities.items() if k != "auto_mode"}
+        assert not model.model_validate(
+            {**body, "capabilities": older}
+        ).capabilities.auto_mode
         content = spec["paths"][path]["get"]["responses"]["200"]["content"]
         assert content["application/json"]["schema"]["$ref"].endswith(
             "/" + model.__name__

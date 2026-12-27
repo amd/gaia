@@ -255,6 +255,7 @@ The agent runs as a **sidecar** — a self-contained HTTP service the GAIA daemo
 | `POST /v1/gaia/query/{run_id}/respond` | Answer a mid-run `needs_input` question. |
 | `POST /v1/gaia/query/{run_id}/followup` | Add to a turn already running, without interrupting it. |
 | `POST /v1/gaia/query/{run_id}/tool_decision` | Answer a mid-run `needs_confirmation` prompt (contract >= 2.14). |
+| `POST /v1/gaia/sessions/{session_id}/auto` | Turn [Auto](/spec/gaiacpp-wire-protocol#auto) on or off during a chat when the agent advertises `capabilities.auto_mode`. |
 | `POST /v1/gaia/sessions/{session_id}/bypass` | Turn unattended tool approval on or off for a session. |
 | `POST /v1/gaia/sessions/{session_id}/internet` | Change the session's Internet filter from the next tool call, including during a turn (contract >= 2.23). |
 | `GET /v1/gaia/sessions/{session_id}/grants` | List the calls the user answered "always" to in a session (contract >= 2.26). |
