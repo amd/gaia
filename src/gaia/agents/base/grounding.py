@@ -944,7 +944,7 @@ def _table_unit(header: str) -> Optional[str]:
 
 def _table_rows(
     lines: List[str],
-) -> Iterable[Tuple[int, List[Tuple[str, Optional[str]]]]]:
+) -> Iterable[Tuple[int, List[Tuple[str, Optional[str], str]]]]:
     """Line index and data cells, without headers or assigned ordinals."""
     header: Optional[List[str]] = None
     for index, line in enumerate(lines):
@@ -964,8 +964,8 @@ def _table_rows(
         for col, cell in enumerate(cells):
             if col < len(header) and _ORDINAL_HEADER.match(header[col]):
                 continue
-            unit = _table_unit(header[col]) if col < len(header) else None
-            row.append((cell, unit))
+            label = header[col] if col < len(header) else ""
+            row.append((cell, _table_unit(label), label))
         yield index, row
 
 
@@ -1065,7 +1065,7 @@ def _tables_and_prose(answer: str) -> "tuple[List[_Value], str]":
     text = re.sub(r"`[^`\n]*`", " ", text)
     lines = text.splitlines()
     for _, row in _table_rows(lines):
-        for cell, unit in row:
+        for cell, unit, _ in row:
             value = _cell_value(cell, unit)
             if value is not None:
                 values.append(value)
@@ -1117,19 +1117,28 @@ def _source_numbers(text: str) -> Set[float]:
 
 
 _SHARE_EXCEPTION = r"(?:\s*,\s*except\s+per[- ]share(?:\s+(?:data|amounts|figures))?)?"
+_SCALE_WORD = r"(?:thousand|million|billion|trillion)"
+_SCALE_CURRENCY = rf"(?:{_CURRENCY}|(?:U\.?S\.?[ \t]+)?{_MONEY_SUFFIX})"
+_SCALE_OF = rf"[ \t]+(?:of[ \t]+)?{_SCALE_CURRENCY}"
+_FIGURES = (
+    r"(?:(?:all[ \t]+)?(?:figures?|amounts?|values?)[ \t]+"
+    r"(?:are[ \t]+)?(?:(?:shown|expressed|stated|reported)[ \t]+)?)?"
+)
 #: An explicit scale in "Revenue ($B)" or "Sales (millions)". A bare (B) is bytes.
 _SCALE_HEADER = re.compile(
-    r"[(\[]\s*(?:in\s+)?"
-    rf"(?:(?:(?:US|C|A)?[$€£¥]|{_MONEY_SUFFIX})\s*(?:in\s+)?([a-z]+?)s?|"
-    r"(thousand|million|billion|trillion|bn)s?)"
+    rf"[(\[]\s*{_FIGURES}(?:in\s+)?"
+    rf"(?:{_SCALE_CURRENCY}\s*(?:in\s+)?([a-z]+?)s?|"
+    rf"({_SCALE_WORD}|bn)s?(?:{_SCALE_OF})?)"
     rf"{_SHARE_EXCEPTION}\s*[)\]]",
     re.I,
 )
 # Without brackets, require a standalone caption. "Downloads in millions"
 # and amounts mentioned in running text must not scale a following table.
 _SCALE_CAPTION = re.compile(
-    rf"^[ \t#*_]*(?:(?:{_CURRENCY}|{_MONEY_SUFFIX}|amounts?)[ \t]+)?"
-    rf"in[ \t]+(thousand|million|billion|trillion)s?{_SHARE_EXCEPTION}[ \t*_:.]*\r?$",
+    rf"^[ \t#*_]*{_FIGURES}"
+    rf"(?:(?:{_SCALE_CURRENCY}[ \t]+)?in[ \t]+(?:{_SCALE_CURRENCY}[ \t]+)?"
+    rf"({_SCALE_WORD})s?(?:{_SCALE_OF})?|({_SCALE_WORD})s?{_SCALE_OF})"
+    rf"{_SHARE_EXCEPTION}[ \t*_:.]*\r?$",
     re.I | re.M,
 )
 
@@ -1155,6 +1164,9 @@ def _period_heading(cell: str) -> bool:
 _PER_SHARE = re.compile(
     r"\b(?:EPS|per[- ](?:(?:common|ordinary|preferred)[- ])?share)\b", re.I
 )
+_CALENDAR_COLUMN = re.compile(
+    r"^(?:(?:fiscal|calendar)\s+)?(?:year|fy|date|quarter|month|week|period)$", re.I
+)
 
 
 def _unscaled_label(cell: str) -> bool:
@@ -1162,6 +1174,7 @@ def _unscaled_label(cell: str) -> bool:
         "%" in cell
         or _HEADER_UNIT.search(cell)
         or _PER_SHARE.search(cell)
+        or _CALENDAR_COLUMN.match(cell.strip(" \t*_"))
         or _ORDINAL_HEADER.match(cell)
     )
 
@@ -1177,7 +1190,7 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
             continue
         standalone = _SCALE_CAPTION.fullmatch(line)
         if standalone:
-            caption = _MAGNITUDES[standalone[1].lower()]
+            caption = _MAGNITUDES[(standalone[1] or standalone[2]).lower()]
             separator = None
             continue
         heading = _SCALE_HEADER.search(line)
@@ -1220,11 +1233,7 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
                     scale = _MAGNITUDES.get((header[1] or header[2]).lower())
                     if scale:
                         columns[i] = scale
-                elif (
-                    caption
-                    and not _unscaled_label(cell)
-                    and cell.strip().lower() not in ("year", "date", "fy")
-                ):
+                elif caption and not _unscaled_label(cell):
                     columns[i] = caption
             # "Metric ($B) | FY2024 | FY2023" names columns, not amounts.
             periods = [i for i, cell in enumerate(cells) if _period_heading(cell)]
@@ -1359,36 +1368,44 @@ def _rounds_to(number: float, value: _Value) -> bool:
     return math.isfinite(number) and abs(number - value.number) <= half + 1e-9
 
 
+def _pair_supports(
+    value: _Value, a: float, b: float, *, mixed_price: bool = False
+) -> bool:
+    """Two amounts may be added or compared. A quantity can only scale a price."""
+    percent = value.unit == "%"
+    if not percent:
+        results = [a * b]
+        if not mixed_price:
+            results.extend((a + b, abs(a - b), (a + b) / 2))
+        if any(_rounds_to(n, value) for n in results):
+            return True
+    return any(
+        _rounds_to(100 * x / y if percent else x / y, value)
+        for x, y in ((a, b), (b, a))
+        if y
+    )
+
+
 def _derived(
     value: _Value,
     operands: Sequence[Set[float]],
     prices: Set[float],
-    *,
-    same_row: bool = False,
 ) -> bool:
     """*value* is one arithmetic step from two grounded values the answer shows.
 
     Each set is one shown value and the evidence numbers it rounds. Pairing
     a value with its own source would ground its double, its half, 1 and 100%.
-    Distinct cells in a row can explicitly repeat a count (e.g. 3 of 3).
     """
-    percent = value.unit == "%"
     for i, left in enumerate(operands):
         for right in operands[i + 1 :]:
             # A fee needs a price among the two operands. A ratio of counts
             # or the sum of two percentages cannot supply one.
             if value.unit == "money" and not (left & prices or right & prices):
                 continue
-            if not same_row and left & right:
+            if left & right:
                 continue
-            for a in left:
-                for b in right:
-                    results = [] if percent else [a + b, abs(a - b), a * b, (a + b) / 2]
-                    for x, y in ((a, b), (b, a)):
-                        if y:
-                            results.append(100 * x / y if percent else x / y)
-                    if any(_rounds_to(r, value) for r in results):
-                        return True
+            if any(_pair_supports(value, a, b) for a in left for b in right):
+                return True
     return False
 
 
@@ -1414,6 +1431,26 @@ class _MoneyColumn:
         )
 
 
+def _row_supports(value: _Value, operands: Sequence[Tuple[_Value, bool]]) -> bool:
+    """Small whole cells participate only in a pair that actually uses them."""
+    for i, (left, small) in enumerate(operands):
+        for right, other_small in operands[i + 1 :]:
+            if not (small or other_small):
+                continue
+            units = (left.unit, right.unit)
+            mixed = units.count("money") == 1
+            if mixed and (None not in units or value.unit not in (None, "money")):
+                continue
+            if value.unit == "money" and "money" not in units:
+                continue
+            if "money" in units and value.unit not in (None, "money", "%"):
+                continue
+            # Two separate cells may state the same count, e.g. 3 of 3.
+            if _pair_supports(value, left.number, right.number, mixed_price=mixed):
+                return True
+    return False
+
+
 def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
     """Keep small counts in their row and whole prices in their row or column."""
     if "|" not in answer:
@@ -1427,46 +1464,33 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Set[_Value]:
             columns.clear()
         previous = index
         operands, claims = [], []
-        money_operands = []
-        prices = set()
-        amounts = []
-        has_count = False
-        has_small_price = False
-        for col, (cell, unit) in enumerate(row):
+        for col, (cell, unit, label) in enumerate(row):
             match = _PURE_VALUE.match(cell)
             if not match:
                 continue
             value = _cell_number(match, unit)
-            small = not value.decimals and abs(value.number) < 100
-            if small and not value.unit:
-                # Counts must be exact. A price of 3.12 cannot supply a quantity of 3.
-                if value.number in corpus.numbers:
-                    operands.append({value.number})
-                    money_operands.append({value.number})
-                    has_count = True
-            elif corpus.holds(value):
-                operands.append({value.number})
-                if value.unit != "%":
-                    money_operands.append({value.number})
-                if value.unit == "money":
-                    prices.add(value.number)
-                    if not small or value.number in corpus.numbers:
-                        amounts.append({value.number})
-                        has_small_price |= small
-                        columns.setdefault(col, _MoneyColumn()).add(value, small)
-            elif col in columns and columns[col].supports(value):
-                results.add(value)
-            else:
-                claims.append(value)
+            small = (
+                value.unit in (None, "money")
+                and not value.decimals
+                and abs(value.number) < 100
+            )
+            if small:
+                # A price of 3.12 cannot supply a quantity or whole price of 3.
+                if value.number not in corpus.numbers:
+                    continue
+            elif not corpus.holds(value):
+                if col in columns and columns[col].supports(value):
+                    results.add(value)
+                else:
+                    claims.append(value)
+                continue
+            if _CALENDAR_COLUMN.match(label.strip(" \t*_")) or _PER_SHARE.search(label):
+                continue
+            operands.append((value, small))
+            if value.unit == "money":
+                columns.setdefault(col, _MoneyColumn()).add(value, small)
         for value in claims:
-            candidates = money_operands if value.unit == "money" else operands
-            if has_count and _derived(value, candidates[:20], prices, same_row=True):
-                results.add(value)
-            elif (
-                has_small_price
-                and value.unit in (None, "money")
-                and _derived(value, amounts[:20], prices, same_row=True)
-            ):
+            if _row_supports(value, operands[:20]):
                 results.add(value)
             else:
                 unsupported.add(value)
@@ -1539,6 +1563,19 @@ def _arithmetic_evidence(
     text = _SLASH_DATE.sub(" ", _DATE.sub(" ", answer))
     stated = []
     results: Dict[Optional[str], List[float]] = {None: [], "%": [], "money": []}
+    for line in text.splitlines():
+        _line_arithmetic(line, corpus, stated, results)
+    return stated, results
+
+
+def _line_arithmetic(
+    text: str,
+    corpus: _Corpus,
+    stated: List[_Value],
+    results: Dict[Optional[str], List[float]],
+) -> None:
+    # A whole $5 cell belongs to its row and column, just like 5 under Price.
+    table = text.lstrip().startswith("|")
     previous = None
     for match in _OPERAND.finditer(text):
         unit = _PROSE_UNIT.match(text, match.end())
@@ -1553,7 +1590,11 @@ def _arithmetic_evidence(
         if not corpus.holds(value):
             previous = None
             continue
-        if value.decimals or abs(value.number) >= 100 or value.unit:
+        if (
+            value.decimals
+            or abs(value.number) >= 100
+            or (value.unit and not (table and value.unit == "money"))
+        ):
             stated.append(value)
         elif value.number not in corpus.numbers:
             # A rounded price is not evidence of that many runs.
@@ -1574,7 +1615,6 @@ def _arithmetic_evidence(
                         or op["currency"]
                         or value.unit == "money"
                         or not left.start()
-                        or text[left.start() - 1] == "\n"
                     ):
                         result = a * b
                 elif symbol in ("/", "÷", "divided by", "out of", "of"):
@@ -1591,7 +1631,6 @@ def _arithmetic_evidence(
                     if "money" in units and "%" not in units:
                         results["money"].append(result)
         previous = match, value
-    return stated, results
 
 
 def content_findings(

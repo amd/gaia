@@ -1630,6 +1630,15 @@ def test_a_count_of_a_total_supports_only_the_stated_ratio():
         "(in millions, except per share data)\n| Revenue | 26,044 |",
         "In millions, except per share data\n| Revenue | 26,044 |",
         "Dollars in millions\n| Revenue | 26,044 |",
+        "(in millions of dollars)\n| Revenue | 26,044 |",
+        "All figures in millions\n| Revenue | 26,044 |",
+        "All amounts are in millions of USD\n| Revenue | 26,044 |",
+        "**All figures are in millions of US dollars:**\n\n| Revenue | 26,044 |",
+        "Figures in USD millions\n| Revenue | 26,044 |",
+        "Millions of dollars\n| Revenue | 26,044 |",
+        "Income statement (millions of dollars)\n| Revenue | 26,044 |",
+        "Revenue (in million dollars) | 26,044",
+        "In millions of dollars, except per share amounts\n| Revenue | 26,044 |",
         "**USD in millions:**\n\n| Revenue | 26,044 |",
         "In millions\n| Metric | FY24 |\n|---|---|\n| Revenue | 26,044 |",
         "Income statement ($ in millions, except per-share amounts)\n| Revenue | 26,044 |",
@@ -1680,6 +1689,12 @@ def test_row_scales_cover_all_years_but_never_the_year_labels(source):
         "Dollars in millions\n| Revenue | 5.5 |\n\n| Other | 26,044 |",
         "Downloads in millions\n| Count | 26,044 |",
         "Revenue was 42 dollars in millions\n| Other | 26,044 |",
+        "All figures in millions\n| EPS | 26,044 |",
+        "(in millions of dollars)\n| Cache (MB) | 26,044 |",
+        "All figures in millions\n| Rate (%) | Revenue |\n| 26,044 | 5.5 |",
+        "All figures in millions\n| Revenue | 5.5 |\n\n| Other | 26,044 |",
+        "Figures in millions of downloads\n| Count | 26,044 |",
+        "| Revenue (millions of dollars) | ID |\n| 5.5 | 26,044 |",
     ],
 )
 def test_a_financial_scale_stops_at_unrelated_labels_or_tables(source):
@@ -1721,6 +1736,66 @@ def test_small_whole_amounts_support_a_profit_in_their_own_row():
 
 
 @pytest.mark.parametrize(
+    "headers, first, second, expected, wrong",
+    [
+        ("Qty | Price | Total", "120", "5", "600", "601"),
+        ("Qty | Price | Total", "120", "$5", "$600", "$125"),
+        ("Units | Unit cost | Amount", "2,000", "5", "$10,000", "$10,005"),
+        ("Quantity | Cost | Unit price", "120", "90", "$0.75", "$0.85"),
+        ("Price | Quantity | Total", "5", "120", "600", "125"),
+    ],
+)
+def test_small_prices_support_products_and_unit_costs_in_their_row(
+    headers, first, second, expected, wrong
+):
+    quantity, price = (
+        (second, first) if headers.startswith("Price") else (first, second)
+    )
+    records = [_run_python(f"{quantity} widgets, cost {price}")]
+    header = f"| Item | {headers} |\n|---|---|---|---|\n"
+    row = f"| Widget | {first} | {second} | {expected} |"
+    assert content_findings(header + row, records) == []
+    assert content_findings(header + row.replace(expected, wrong), records)
+    assert content_findings(header + row, [_run_python(f"{quantity} widgets")])
+    split = f"| A | {first} | | |\n| B | | {second} | {expected} |"
+    assert content_findings(header + split, records)
+
+
+@pytest.mark.parametrize(
+    "revenue, cost, share",
+    [("240", "90", "37.5%"), ("80", "20", "25%"), ("400", "40", "10%")],
+)
+def test_small_costs_can_be_a_share_of_revenue(revenue, cost, share):
+    records = [_run_python(f"East revenue {revenue}, cost {cost}")]
+    header = "| Region | Revenue | Cost | Cost share |\n|---|---|---|---|\n"
+    row = f"| East | {revenue} | {cost} | {share} |"
+    assert content_findings(header + row, records) == []
+    assert content_findings(header + row.replace(share, "38.5%"), records)
+    assert content_findings(header + row, [_run_python(f"East revenue {revenue}")])
+    split = f"| West | | {cost} | |\n| East | {revenue} | | {share} |"
+    assert content_findings(header + split, records)
+
+
+@pytest.mark.parametrize(
+    "heading, other, total",
+    [
+        ("Qty", "120", "125"),
+        ("Qty", "120", "115"),
+        ("ID", "120", "600"),
+        ("Year", "2024", "10,120"),
+        ("EPS", "120", "600"),
+        ("Cost (ms)", "120", "600"),
+        ("Cost (%)", "120", "600"),
+        ("Rate", "120%", "600"),
+    ],
+)
+def test_small_prices_do_not_turn_unrelated_cells_into_revenue(heading, other, total):
+    records = [_run_python(f"{heading} {other}, price 5")]
+    answer = f"| {heading} | Price | Total |\n|---|---|---|\n| {other} | 5 | {total} |"
+    assert content_findings(answer, records)
+
+
+@pytest.mark.parametrize(
     "total", ["| Total | 205 |", "| Total | $205.00 |", "Total: $205.00."]
 )
 def test_small_whole_amounts_support_their_cost_column_total(total):
@@ -1741,9 +1816,10 @@ def test_a_small_cost_cannot_be_added_to_a_nonmonetary_column(heading):
     assert content_findings(table, records)
 
 
-def test_small_costs_do_not_turn_calendar_years_into_operands():
+@pytest.mark.parametrize("cost", ["85", "$85"])
+def test_small_costs_do_not_turn_calendar_years_into_operands(cost):
     records = [_run_python("In 2024, East cost 85")]
-    table = "| Year | Cost | Total |\n|---|---|---|\n| 2024 | 85 | 2109 |"
+    table = f"| Year | Cost | Total |\n|---|---|---|\n| 2024 | {cost} | 2109 |"
     assert content_findings(table, records)
 
 
@@ -1774,10 +1850,13 @@ def test_a_rate_and_a_cost_can_have_the_same_digits():
     assert content_findings(answer, records) == []
 
 
-def test_small_prices_cannot_complete_a_different_tables_cost_column():
+@pytest.mark.parametrize("cost", ["85", "$85"])
+def test_small_prices_cannot_complete_a_different_tables_cost_column(cost):
     records = [_run_python("East cost 120, West cost 85")]
     header = "| Region | Cost |\n|---|---|\n"
-    answer = header + "| East | 120 |\n\n" + header + "| West | 85 |\n| Total | 205 |"
+    answer = (
+        header + "| East | 120 |\n\n" + header + f"| West | {cost} |\n| Total | 205 |"
+    )
     assert content_findings(answer, records)
 
 
