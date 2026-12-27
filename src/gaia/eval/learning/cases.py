@@ -43,11 +43,12 @@ class CaseError(ValueError):
 
 @dataclass(frozen=True)
 class Change:
-    """One replaced piece of one section of a skill."""
+    """An edit to a snippet or to an entire section of a skill."""
 
     section: str
     replaces: str
     corrected_text: str
+    whole_section: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,12 +141,14 @@ def skill_title(skill: str) -> str:
     return match.group(0).strip()
 
 
-def section_text(skill: str, section: str) -> str:
-    """One ``##`` section of an eval skill, heading left out."""
+def section_text(skill: str, section: str, *, heading: bool = False) -> str:
+    """One level-two section. Native whole-section cards include its heading."""
     body = (SKILLS_DIR / skill / "SKILL.md").read_text(encoding="utf-8")
     for part in re.split(r"(?m)^## ", body)[1:]:
         title, _, text = part.partition("\n")
         if slug(title) == section:
+            if heading:
+                return "## " + part.rstrip("\n")
             return text.strip("\n")
     raise CaseError(f"skill {skill!r} has no section {section!r}")
 
@@ -159,6 +162,8 @@ def apply(text: str, change: Change) -> str:
 def corrected_section(skill: str, learned: Optional[Change], change: Change) -> str:
     """The section as it loads once *change* is approved over *learned*."""
     text = section_text(skill, change.section)
+    if change.whole_section:
+        return change.corrected_text
     if learned and learned.section == change.section and change.replaces not in text:
         text = apply(text, learned)
     return apply(text, change)

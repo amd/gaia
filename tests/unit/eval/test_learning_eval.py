@@ -697,7 +697,7 @@ def test_an_active_row_without_a_matching_card_is_not_proof_of_approval():
     assert not run._approve("chat", "row1", journey.ideal)
 
 
-def test_a_whole_section_delta_does_not_crash_the_run(tmp_path):
+def test_a_rewrite_of_an_unknown_section_is_identified(tmp_path):
     with sqlite3.connect(tmp_path / "memory.db") as db:
         db.execute(
             "create table skill_deltas (id, base_name, anchor_section, payload, "
@@ -710,7 +710,9 @@ def test_a_whole_section_delta_does_not_crash_the_run(tmp_path):
         )
     db.close()
     with pytest.raises(HarnessError, match="whole section"):
-        harness.LearningWorld.rows(SimpleNamespace(home=tmp_path), "staged")
+        harness.LearningWorld.rows(
+            SimpleNamespace(home=tmp_path, _installed={"team-digest"}), "staged"
+        )
 
 
 @pytest.mark.parametrize(
@@ -722,3 +724,88 @@ def test_incomplete_or_invalid_stream_counts_are_unknown(tail):
         seen = b'data: {"usage":{"prompt_tokens":11}}\n\n'
     counts = harness.response_usage(seen + tail, require_finished=True)
     assert "completion_tokens" not in counts
+
+
+def test_the_relay_does_not_charge_model_management_as_inference(monkeypatch):
+    relay = harness.Relay("http://unused.invalid")
+    try:
+        relay.chats_to = harness.Upstream("http://model.invalid")
+        sent = MagicMock()
+        monkeypatch.setattr(relay, "_forward", sent)
+        handler = SimpleNamespace(path="/api/v1/unload")
+        relay._post(handler, b'{"model_name":"example"}')
+        sent.assert_called_once()
+        assert not relay.requests
+        assert relay.model_usage() == {}
+    finally:
+        relay.close()
+
+
+def test_the_skill_evidence_is_the_decoded_load_result_alone():
+    world = MagicMock()
+    j = JOURNEYS["digest_dates"]
+    run = runner.JourneyRun(world, j, True, 1)
+    title = case_files.skill_title(j.skill)
+    instructions = title + '\n\nNotes with "quotes".'
+    loaded = {
+        "role": "tool",
+        "name": "load_skill",
+        "content": json.dumps({"instructions": instructions}),
+    }
+    messages = [
+        {"role": "system", "content": title + " from history"},
+        {**loaded, "name": "file_read"},
+        {**loaded, "content": title},
+        {**loaded, "content": json.dumps({"error": title})},
+        {**loaded, "content": json.dumps({"instructions": title + " Other"})},
+    ]
+    world.relay.requests = [{"review": False, "body": {"messages": messages}}]
+    assert run._skill_text(0) == ""
+    messages.append(loaded)
+    assert run._skill_text(0) == instructions
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_a_new_chat_cannot_take_credit_for_another_suggestion(stale):
+    j = JOURNEYS["digest_dates"]
+    world = MagicMock()
+    row = _row(j.skill, j.ideal)
+    world.rows.side_effect = [[row] if stale else [], [row]]
+    run = runner.JourneyRun(world, j, True, 1)
+    run.arm = MagicMock()
+    chat = harness.Turn("done", [], 0)
+    correction = harness.Turn(
+        "done",
+        ([{"type": "tool_call", "tool": "remember_skill_lesson"}] if stale else []),
+        0,
+    )
+    run._ask = MagicMock(
+        side_effect=[(chat, None), (correction, Review("nothing", ""))]
+    )
+    run.run()
+    assert [(c.key, c.passed) for c in run.checks] == [
+        ("digest_dates/correction_is_suggested", False)
+    ]
+
+
+def test_approval_must_match_the_section_and_both_sides_of_a_rewrite():
+    base = Change("format", "## Format\nOld.", "## Format\nNew.", whole_section=True)
+    card = (
+        "Replace the entire 'format' section of 'team-digest' from "
+        + json.dumps(base.replaces)
+        + " to "
+        + json.dumps(base.corrected_text)
+        + "?"
+    )
+    assert runner._shows_change(card, "team-digest", base)
+    for old in ("Old.", "New.", "format", "team-digest"):
+        assert not runner._shows_change(card.replace(old, "other"), "team-digest", base)
+
+
+@pytest.mark.parametrize("journey", list(JOURNEYS.values()), ids=list(JOURNEYS))
+def test_a_rewrite_with_only_the_new_rule_cannot_be_approved(journey):
+    ideal = journey.ideal
+    change = replace(ideal, whole_section=True, corrected_text=ideal.corrected_text)
+    body = case_files.corrected_section(journey.skill, None, change)
+    why = case_files.unmet(journey.expected, change, body)
+    assert any(message.startswith("lost ") for message in why)

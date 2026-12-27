@@ -336,6 +336,28 @@ def _settled(turn: Turn) -> Turn:
     return turn
 
 
+def _shows_change(summary: str, skill: str, change: Change) -> bool:
+    if not change.whole_section:
+        return (
+            f"Change the '{skill}' skill, section '{change.section}': "
+            f'replace "{change.replaces}" with "{change.corrected_text}"?'
+        ) in summary
+    prefix = f"Replace the entire '{change.section}' section of '{skill}' from "
+    if not summary.startswith(prefix):
+        return False
+    # Whole sections are quoted as JSON, including line breaks and punctuation.
+    try:
+        before, end = json.JSONDecoder().raw_decode(summary[len(prefix) :])
+    except ValueError:
+        return False
+    after = json.dumps(change.corrected_text, ensure_ascii=False)
+    return (
+        isinstance(before, str)
+        and before.rstrip("\n") == change.replaces
+        and summary[len(prefix) + end :].startswith(f" to {after}?")
+    )
+
+
 class JourneyRun:
     """One journey, on a scripted or a real chat model."""
 
@@ -380,8 +402,23 @@ class JourneyRun:
             if request["review"]:
                 continue
             for message in request["body"].get("messages") or []:
-                text = json.dumps(message.get("content"), ensure_ascii=False)
-                if message.get("role") not in ("user", "assistant") and title in text:
+                if message.get("role") != "tool" or message.get("name") != "load_skill":
+                    continue
+                # The tool result is JSON inside the message. Decode it before
+                # matching multiline sections or instructions containing quotes.
+                content = message.get("content")
+                if isinstance(content, str):
+                    try:
+                        content = json.loads(content)
+                    except ValueError:
+                        continue  # a rejected tool call is not a loaded skill
+                text = (
+                    content.get("instructions") if isinstance(content, dict) else None
+                )
+                if (
+                    isinstance(text, str)
+                    and text.strip().partition("\n")[0].rstrip() == title
+                ):
                     texts.append(text)
         return "\n".join(texts)
 
@@ -444,12 +481,23 @@ class JourneyRun:
         chat = f"correct-{uuid.uuid4().hex[:8]}"
         _, review = self._ask(chat, self.request, self.world.loads([self.j.skill]))
         self._drop_stray("correct", review)
-        _, review = self._ask(chat, self.j.correction, [])
-        rows = [
-            r
-            for r in self.world.rows("staged")
-            if review is not None and r["id"] == review.detail
-        ]
+        waiting = {r["id"] for r in self.world.rows("staged")}
+        turn, review = self._ask(chat, self.j.correction, [])
+        # The chat itself can save a suggestion. Its idle review may then
+        # decline the duplicate or stay silent. Only credit this turn's rows.
+        proposed = {
+            event["data"]["id"]
+            for event in turn.events
+            if event.get("type") == "tool_result"
+            and event.get("tool") in ("remember_skill_lesson", "call_tool")
+            and isinstance(event.get("data"), dict)
+            and event["data"].get("status") == "success"
+            and event["data"].get("applied") is False
+            and isinstance(event["data"].get("id"), str)
+        }
+        if review is not None and review.outcome == "suggested":
+            proposed.add(review.detail)
+        rows = [r for r in self.world.rows("staged") if r["id"] in proposed - waiting]
         if not self.check("correction_is_suggested", len(rows) == 1, f"{review}"):
             return
         change = rows[0]["change"]
@@ -502,9 +550,10 @@ class JourneyRun:
         def decide(card: Dict[str, Any]) -> bool:
             nonlocal approved
             cards.append(f"{card.get('action')}: {card.get('summary')}")
-            approved = card.get("action") == "review_skill_suggestion" and all(
-                f'"{side}"' in str(card.get("summary"))
-                for side in (change.replaces, change.corrected_text)
+            approved = card.get(
+                "action"
+            ) == "review_skill_suggestion" and _shows_change(
+                str(card.get("summary")), self.j.skill, change
             )
             return approved
 

@@ -16,12 +16,14 @@ import os
 import pytest
 
 from gaia.eval.learning import runner
+from gaia.eval.learning.cases import section_text
 from gaia.eval.learning.harness import (
     REVIEW_OPENING,
     HarnessError,
     LearningWorld,
     Upstream,
 )
+from tests.fixtures.fake_proxy import FakeProxy
 from tests.integration.harness_contract.world import REPO, gaiacpp_binary
 
 
@@ -130,3 +132,69 @@ def test_a_rejected_request_is_not_scored_as_a_fast_chat(binary):
             runner._settled(turn)
     finally:
         world.close()
+
+
+def test_the_whole_approval_path_stays_on_this_pc(binary, monkeypatch):
+    with FakeProxy() as proxy:
+        for key, value in proxy.env.items():
+            monkeypatch.setenv(key, value)
+        for key in ("NO_PROXY", "no_proxy"):
+            monkeypatch.setenv(key, "")
+        result = runner.run_suite("pr", binary=binary, repo=REPO, only=["digest_dates"])
+        assert not result.failing(), _failures(result)
+        assert not proxy.asked
+
+
+@pytest.mark.parametrize(
+    "whole,wrapped", [(False, False), (True, False), (False, True)]
+)
+def test_a_lesson_staged_by_the_chat_is_counted_once(
+    binary, monkeypatch, whole, wrapped
+):
+    journey = next(j for j in runner.load_journeys() if j.id == "digest_dates")
+    change = journey.ideal
+    params = {"skill": journey.skill, "section": change.section}
+    if whole:
+        original = section_text(journey.skill, change.section)
+        params["corrected_text"] = original.replace(
+            change.replaces, change.corrected_text
+        )
+    else:
+        params.update(replaces=change.replaces, corrected_text=change.corrected_text)
+    if wrapped:
+        # A first request that does not name a skill leaves the lesson tool
+        # out of the initial list. It must then go through call_tool.
+        init = runner.JourneyRun.__init__
+
+        def start(run, *args, **kwargs):
+            init(run, *args, **kwargs)
+            run.request = "Sort these four files with dates"
+
+        monkeypatch.setattr(runner.JourneyRun, "__init__", start)
+    scripted = LearningWorld.script
+    staged = []
+
+    def chat_saves_first(world, when, calls, then="Done."):
+        if when == journey.correction:
+            calls = [{"name": "remember_skill_lesson", "arguments": params}]
+            if wrapped:
+                calls = [{"name": "call_tool", "arguments": calls[0]}]
+            # The next review repeats the snippet or recognizes a completed rewrite.
+            if whole:
+                world.relay.reviewer = lambda _: None
+        scripted(world, when, calls, then)
+
+    review = LearningWorld.next_review
+
+    def observe(world):
+        answer = review(world)
+        if not staged and world.rows("staged"):
+            staged.append(answer.outcome)
+        return answer
+
+    monkeypatch.setattr(LearningWorld, "script", chat_saves_first)
+    monkeypatch.setattr(LearningWorld, "next_review", observe)
+    result = runner.run_suite("pr", binary=binary, repo=REPO, only=[journey.id])
+    assert staged == (["nothing"] if whole else ["refused"])
+    assert not result.failing(), _failures(result)
+    assert result.arms[journey.id]["approved"].corrected == 1

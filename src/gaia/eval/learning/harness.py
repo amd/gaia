@@ -32,7 +32,8 @@ import psutil
 import requests
 
 from gaia.eval.bench.gateway import response_usage
-from gaia.eval.learning.cases import SKILLS_DIR, Change
+from gaia.eval.learning.cases import SKILLS_DIR, CaseError, Change, section_text
+from gaia.this_pc import proxies_for
 
 #: How a review's user message opens (SkillLearner::userPrompt).
 REVIEW_OPENING = "USER MESSAGE:\n<<<\n"
@@ -194,6 +195,7 @@ class Relay:
                 headers=headers,
                 stream=True,
                 timeout=(10, 600),
+                proxies=proxies_for(url),
             ) as reply:
                 started = True
                 handler.send_response(reply.status_code)
@@ -446,7 +448,12 @@ class LearningWorld:
         events: List[Dict[str, Any]] = []
         cards: List[Dict[str, Any]] = []
         with requests.post(
-            base, json=body, headers=headers, stream=True, timeout=(10, timeout)
+            base,
+            json=body,
+            headers=headers,
+            stream=True,
+            timeout=(10, timeout),
+            proxies=proxies_for(base),
         ) as reply:
             if reply.status_code != 200:
                 raise HarnessError(
@@ -472,6 +479,7 @@ class LearningWorld:
                         "confirm_id": event.get("confirm_id", ""),
                     },
                     timeout=30,
+                    proxies=proxies_for(base),
                 ).raise_for_status()
         last = events[-1] if events else {}
         return Turn(
@@ -545,23 +553,31 @@ class LearningWorld:
                 words = json.loads(payload)
             except (TypeError, ValueError) as e:
                 raise HarnessError(f"unreadable change to {skill}/{section}") from e
-            if isinstance(words, dict) and "body" in words:
-                # A rewrite stores only a digest of the original. Do not invent
-                # a snippet or grade the wrong before/after pair.
-                raise HarnessError(
-                    f"{skill}/{section} rewrote a whole section. This eval compares snippets."
-                )
-            if not isinstance(words, dict) or not all(
+            if not isinstance(words, dict):
+                raise HarnessError(f"invalid change to {skill}/{section}")
+            if "body" in words:
+                # Each journey starts fresh. Check the card against the written
+                # section, never against an old value supplied by the model.
+                if (
+                    skill not in self._installed
+                    or not isinstance(words["body"], str)
+                    or not words["body"].strip()
+                ):
+                    raise HarnessError(f"invalid whole section for {skill}/{section}")
+                try:
+                    original = section_text(skill, section, heading=True)
+                except CaseError as e:
+                    raise HarnessError(
+                        f"unknown whole section for {skill}/{section}"
+                    ) from e
+                change = Change(section, original, words["body"], whole_section=True)
+            elif all(
                 isinstance(words.get(k), str) and words[k] for k in ("old", "new")
             ):
+                change = Change(section, words["old"], words["new"])
+            else:
                 raise HarnessError(f"incomplete change to {skill}/{section}")
-            out.append(
-                {
-                    "id": row_id,
-                    "skill": skill,
-                    "change": Change(section, words["old"], words["new"]),
-                }
-            )
+            out.append({"id": row_id, "skill": skill, "change": change})
         return out
 
     def forget_lessons(self) -> None:

@@ -709,6 +709,12 @@ paused a review.
 
 Selecting a case or journey with `--case` excludes the separate cost trial.
 To measure that overhead on its own, run `gaia eval learning --suite full --part cost`.
+A journey credits a suggestion created during the correction, whether the chat
+saved it or the background review proposed it. A repeated suggestion that is
+already waiting for approval counts once. The evaluator compares both sides
+of the approval card and reads the skill actually returned by the tool, including
+multiline section rewrites.
+
 A full readiness assessment needs all three parts, the ordinary messages, and
 evidence of skill loads both before approval and after restart.
 
