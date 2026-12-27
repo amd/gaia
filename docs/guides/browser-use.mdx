@@ -110,6 +110,10 @@ page that shows it. `browser_snapshot` is the read that asks; other tools leave
 such a frame out and say so. A frame with no site of its own (a sandboxed or
 `data:` frame) is never read or acted in.
 
+In Fast and light, GAIA reads up to 4,000 characters of a page's text at a time.
+On a longer page, scrolling reads on from there, also in an app where only a
+part of the page scrolls.
+
 A step that needs approval for more than one site (a click in a frame, on a
 page you allowed only once) names every site it hasn't been approved for, and
 asks once, with no **Always allow**. Going back, forward or reloading checks

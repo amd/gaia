@@ -264,7 +264,7 @@ constexpr const char* kSnapshotJs = R"JS(
     elements.push(rec);
   }
   const rawText = squash(((document.body && document.body.innerText) || '') + ' ' + shadowText(document));
-  return {
+  const page = {
     url: window.location.href,
     title: document.title || '',
     elements,
@@ -272,6 +272,60 @@ constexpr const char* kSnapshotJs = R"JS(
     text: rawText.slice(0, maxTextChars),
     text_truncated: rawText.length > maxTextChars,
   };
+  const scrolled = () => {
+    if (window.scrollY > 0) return true;
+    // Many apps scroll a box inside a page that itself never moves.
+    return Array.from(document.querySelectorAll('*')).some((el) => el.scrollTop > 0 && el.clientHeight > window.innerHeight / 2);
+  };
+  if (page.text_truncated && scrolled()) {
+    const range = document.createRange();
+    const isAbove = (node, at) => {
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      const r = range.getBoundingClientRect();
+      return r.height > 0 && r.bottom <= 0;
+    };
+    const below = { text: '', max: maxTextChars, last: null };
+    const pinned = { text: '', max: 1000, last: null };
+    const add = (into, node) => {
+      if (into.text.length > into.max || !node.data.trim()) return;
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      if ((r.width < 1 && r.height < 1) || r.bottom <= 0) return;
+      if (into === pinned && r.top >= window.innerHeight) return;
+      if (window.getComputedStyle(node.parentElement || node.getRootNode().host).visibility === 'hidden') return;
+      let from = 0;
+      if (r.top < 0) {
+        let end = node.length - 1;
+        while (from < end) {
+          const mid = (from + end) >> 1;
+          if (isAbove(node, mid)) from = mid + 1; else end = mid;
+        }
+      }
+      const last = into.last;
+      const joined = last && Math.abs(last.top - r.top) < last.height && Math.abs(r.left - last.right) < 1;
+      into.text += (joined ? '' : ' ') + node.data.slice(from, from + 2 * maxTextChars);
+      into.last = r;
+    };
+    const walk = (node, into) => {
+      if (below.text.length > below.max) return;
+      if (node.nodeType === Node.TEXT_NODE) { add(into, node); return; }
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const position = window.getComputedStyle(node).position;
+        if (position === 'fixed' || position === 'sticky') into = pinned;
+      }
+      const slotted = node.tagName === 'SLOT' ? node.assignedNodes() : [];
+      for (const child of slotted.length ? slotted : (node.shadowRoot || node).childNodes) walk(child, into);
+    };
+    walk(document.body, below);
+    page.page_start = page.text;
+    page.scrolled = true;
+    const text = squash(below.text);
+    page.text = text.slice(0, maxTextChars);
+    page.text_truncated = text.length > maxTextChars;
+    page.pinned_text = squash(pinned.text).slice(0, pinned.max);
+  }
+  return page;
 }
 )JS";
 
@@ -1220,7 +1274,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
             lastClickSlot_.clear();
             sameSlotClickStreak_ = 0;
         }
-        std::string shows = merged.value("text", "");
+        // Scrolling shows other text, but it isn't a new page.
+        std::string shows = merged.value("page_start", merged.value("text", ""));
         for (const auto& el : merged["elements"]) {
             shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
         }
@@ -1276,9 +1331,16 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
         body << "\n";
     }
     const std::string text = merged.value("text", "");
-    if (!text.empty()) {
+    if (merged.value("scrolled", false)) {
+        body << "Page text from where the page is scrolled to (scroll up for what comes before):\n"
+             << (text.empty() ? "(no text from here down)" : text);
+        if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
+        if (const std::string pinned = merged.value("pinned_text", ""); !pinned.empty()) {
+            body << "\n\nText that stays on screen:\n" << pinned;
+        }
+    } else if (!text.empty()) {
         body << "Page text:\n" << text;
-        if (merged.value("text_truncated", false)) body << "\n(text truncated)";
+        if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
     }
     const std::string page = fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
     if (!body.str().empty()) return page;
@@ -2505,7 +2567,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_scroll";
-        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot.";
+        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot, with the page's text from there on.";
         info.parameters = {
             {"direction", ToolParamType::STRING, false, "Scroll direction: \"down\" or \"up\" (default \"down\")."},
             {"pages", ToolParamType::NUMBER, false, "Viewport pages to scroll (default 0.8)."},

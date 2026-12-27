@@ -89,6 +89,17 @@ app.whenReady().then(async () => {
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
   });
+  // Far more text than one read holds: in the page, in a box that scrolls, and in one piece of text.
+  const longPort = await listen((req, res) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of the story goes on for a while.`);
+    const pinned = `<div style="position:fixed;top:0;height:20px">Saved just now</div><p style="display:none">hidden words</p>`;
+    const story = lines.map((line) => `<p>${line.replace("story", "st<b>ory</b>")}</p>`).join("");
+    const body = {
+      "/box": `<style>html, body { margin: 0; height: 100%; overflow: hidden }</style><div style="height:100%;overflow:auto">${story}</div>`,
+      "/one": `<pre>${lines.join("\n")}</pre>`,
+    }[req.url] || pinned + story;
+    res.setHeader("Content-Type", "text/html").end(`<!doctype html><title>Story</title>${body}`);
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -196,7 +207,15 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed })}`);
+  const long = {};
+  for (const name of ["page", "box", "one"]) {
+    const top = await turn(["browser_open", { url: `http://127.0.0.1:${longPort}/${name}` }]);
+    const down = await turn(["browser_scroll", { pages: 5 }]);
+    const end = await turn(...Array(8).fill(["browser_scroll", { pages: 7 }]));
+    const up = await turn(...Array(9).fill(["browser_scroll", { direction: "up", pages: 7 }]));
+    long[name] = { top: top.said.join(), down: down.said.join(), end: end.said.at(-1), up: up.said.at(-1) };
+  }
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

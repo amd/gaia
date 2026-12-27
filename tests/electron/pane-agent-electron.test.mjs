@@ -101,3 +101,17 @@ test("a page that is still filling in is waited for, and never read as empty", a
   assert.match(followed.Script.said.at(-1), /secret words for \/order-43/);
   assert.match(followed.Endless.said.at(-1), /The page is still loading and shows nothing yet, so it was not read/);
 });
+
+test("scrolling a long page reads on from there, to its last line and back", async () => {
+  const { long } = await ran();
+  for (const [name, { top, down, end, up }] of Object.entries(long)) {
+    assert.match(top, /Line 1 of the story/, name);
+    assert.doesNotMatch(top, /Line 200 /, name);
+    const first = Number(/Line (\d+) of the story/.exec(down)?.[1]);
+    assert.ok(first > 20 && first < 300, `${name}: after scrolling, the text starts at line ${first}. ${down}`);
+    assert.match(end, /Line 300 of the story/, name);
+    assert.match(up, /Page text:\W+n?(Saved just now )?Line 1 of the story/, name);
+  }
+  assert.match(long.page.down, /Text that stays on screen:\W+n?Saved just now/);
+  assert.doesNotMatch(long.page.down, /hidden words/);
+});

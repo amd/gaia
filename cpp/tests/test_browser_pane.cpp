@@ -3637,6 +3637,7 @@ struct RefusalRig {
     std::string tabUrl = "https://example.com/";
     std::string pageText = "x";
     bool blankPage = false;
+    gaia::json scrolledTo;                            // what the page script adds on a long page that is scrolled
     std::string button;                               // also on the page, as g1e4
     std::atomic<int> acts{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
@@ -3704,6 +3705,7 @@ struct RefusalRig {
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
             if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}});
+            if (scrolledTo.is_object()) value.update(scrolledTo);
             if (blankPage) value["elements"] = gaia::json::array();
             gaia::json body = {{"tabId", "t"}, {"url", tabUrl},
                                {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
@@ -3924,6 +3926,31 @@ TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndO
     rig.run("browser_click", {{"ref", "g1e3"}});
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 5);
+}
+
+TEST(BrowserPaneLongPageTest, AScrolledPageSaysWhereItsTextStarts) {
+    RefusalRig rig;
+    rig.scrolledTo = {{"scrolled", true}, {"page_start", "Paragraph 1"}, {"text", "Paragraph 40"},
+                      {"text_truncated", true}, {"pinned_text", "Added to cart"}};
+    const std::string page = rig.run("browser_scroll", gaia::json::object()).value("snapshot", "");
+    for (const char* says : {"Paragraph 40", "scroll up for what comes before", "scroll down for more", "Added to cart"}) {
+        EXPECT_NE(page.find(says), std::string::npos) << page;
+    }
+    rig.scrolledTo["text"] = "";
+    rig.scrolledTo["text_truncated"] = false;
+    EXPECT_NE(rig.run("browser_scroll", gaia::json::object()).value("snapshot", "").find("no text from here down"), std::string::npos);
+}
+
+TEST(BrowserPaneLongPageTest, ScrollingBetweenClicksDoesNotHideAToggleLoop) {
+    RefusalRig rig;
+    rig.button = "Show more";
+    std::string last;
+    for (int i = 1; i <= 3; ++i) {
+        rig.scrolledTo = {{"scrolled", true}, {"page_start", "Paragraph 1"}, {"text", "Paragraph " + std::to_string(i * 10)}};
+        rig.run("browser_scroll", gaia::json::object());
+        last = rig.run("browser_click", {{"ref", "g1e4"}}).value("status", "");
+    }
+    EXPECT_EQ(last, "error");
 }
 
 TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {
