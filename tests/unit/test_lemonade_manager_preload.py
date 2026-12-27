@@ -835,9 +835,7 @@ def test_first_discovery_of_ceiling_skips_restart_advice(mock_cls, capsys):
     ]
     mock_cls.return_value = client
 
-    # Count only what the user sees: a stray log handler can write to stderr too.
-    with patch.object(LemonadeManager, "_log"):
-        ok = LemonadeManager.ensure_ready(min_context_size=65536, quiet=False)
+    ok = LemonadeManager.ensure_ready(min_context_size=65536, quiet=False)
     captured = capsys.readouterr()
     output = captured.out + captured.err
 
