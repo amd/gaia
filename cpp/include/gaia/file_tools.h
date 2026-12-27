@@ -61,8 +61,12 @@ GAIA_API std::string programExtensions();
 GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::string& pathList,
                               const std::string& pathext);
 
-/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH,
-/// or on Windows a file that shadows a program on PATH. The one rule for "always" folder
+/// Whether `path` names a folder's own MCP server list, however Windows may spell the name: GAIA starts the
+/// programs it lists.
+GAIA_API bool listsMcpServers(const std::filesystem::path& path);
+
+/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH, an MCP
+/// server list, or on Windows a file that shadows a program on PATH. The one rule for "always" folder
 /// grants and for accept-edits.
 GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 
