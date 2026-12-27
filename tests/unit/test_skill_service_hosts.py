@@ -616,6 +616,34 @@ def test_a_server_that_stops_after_the_check_is_not_restarted_unasked(service):
     assert _start(service, app)["asks"] is True
 
 
+def test_a_server_that_exits_after_the_last_listing_is_not_relaunched(service):
+    app = _project(service.work / "app", port=5000)
+    _now_running(service, _start(service, app))
+    assert _start(service, app)["asks"] is False
+    bridge = service.bridge
+    server = bridge.servers[0]
+
+    def dev(body):
+        if body["op"] == "list":
+            listed = list(bridge.servers)
+            bridge.servers.clear()
+            return {"servers": listed}
+        # Desktop's ensure would start it again after that exit.
+        bridge.servers.append(server)
+        return {"server": server, "reused": False, "ms": 10}
+
+    def tabs(body):
+        if body["op"] == "open" and not bridge.servers:
+            return 409, {"error": {"code": "navigation_failed", "message": "stopped"}}
+        return fixture("tabs_user_page.json")
+
+    bridge.replies.update(devServers=dev, tabs=tabs)
+    reply = service.dispatch("run_skill_tool", {})
+    assert "ensure" not in _dev_ops(service), reply
+    assert reply["status"] == "error" and "did not load" in reply["error"]
+    assert _start(service, app)["asks"] is True
+
+
 def test_a_no_forgets_what_was_prepared(service, mailbox):
     service.dispatch(
         "prepare_skill_tool", _params(service, "send-email/send_now", MAIL)
