@@ -179,6 +179,14 @@ def _arg(tag: str, text: str) -> str:
     return f"<m:{tag}>{_run(text)}</m:{tag}>"
 
 
+def _accent(mark: str, text: str) -> str:
+    return f"<m:acc><m:accPr><m:chr m:val='{mark}'/></m:accPr>{_arg('e', text)}</m:acc>"
+
+
+def _bar(pos: str, text: str) -> str:
+    return f"<m:bar><m:barPr><m:pos m:val='{pos}'/></m:barPr>{_arg('e', text)}</m:bar>"
+
+
 def _tracked(tag: str, text: str) -> str:
     return f"<w:{tag} w:id='1' w:author='me'><m:oMath>{_run(text)}</m:oMath></w:{tag}>"
 
@@ -734,6 +742,18 @@ class TestDocxRichContent:
                 "[a",
             ),
             (f"<m:func>{_arg('fName', 'sin')}{_arg('e', 'x')}</m:func>", "sin(x)"),
+            (
+                "<m:d><m:e><m:f><m:fPr><m:type m:val='noBar'/></m:fPr>"
+                f"{_arg('num', 'n')}{_arg('den', 'k')}</m:f></m:e></m:d>",
+                "(n¦k)",
+            ),
+            (_accent("\u0305", "x"), "x\u0304"),
+            (_bar("top", "x"), "x\u0304"),
+            (_bar("top", "A+B"), "(A+B)\u0304"),
+            (_bar("top", "AB"), "(AB)\u0304"),
+            (f"<m:bar>{_arg('e', 'x')}</m:bar>", "x\u0332"),
+            (f"<m:acc>{_arg('e', 'θ')}</m:acc>", "θ\u0302"),
+            (_accent("\u20d7", "v"), "v\u20d7"),
             (
                 f"<m:m><m:mr>{_arg('e', '1')}{_arg('e', '2')}</m:mr>"
                 f"<m:mr>{_arg('e', '3')}{_arg('e', '4')}</m:mr></m:m>",

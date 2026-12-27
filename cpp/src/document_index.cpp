@@ -1412,6 +1412,15 @@ struct EquationPart {
 };
 
 // One finished element as text, with fractions, powers and roots on one line.
+// `text` with an accent on it, as people type it: x and a bar is x\u0304.
+std::string equationMarked(std::string text, const std::string& mark) {
+    if (text.empty() || mark.empty()) return text;
+    const auto letters = std::count_if(text.begin(), text.end(),
+                                       [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; });
+    if (letters > 1 && (text.front() != '(' || equationGroup(text) != text)) text = "(" + text + ")";
+    return text + (mark == "\xCC\x85" || mark == "\xC2\xAF" ? "\xCC\x84" : mark);
+}
+
 std::string equationPartText(const EquationPart& e) {
     const auto part = [&](const char* name) {
         for (const auto& [child, text] : e.parts) {
@@ -1446,7 +1455,13 @@ std::string equationPartText(const EquationPart& e) {
     };
     if (e.props.count("del")) return joined("", false);  // its bar or sign was deleted, what is left stays
     const std::string& n = e.name;
-    if (n == "f") return equationGroup(part("num")) + "/" + equationGroup(part("den"));
+    if (n == "f") {
+        // Without a bar it is no division: "n choose k" is Word's own "n\u00A6k".
+        const std::string line = prop("type", "bar") == "noBar" ? "\xC2\xA6" : "/";
+        return equationGroup(part("num")) + line + equationGroup(part("den"));
+    }
+    if (n == "acc") return equationMarked(part("e"), prop("chr", "\xCC\x82"));
+    if (n == "bar") return equationMarked(part("e"), prop("pos", "bot") == "top" ? "\xCC\x84" : "\xCC\xB2");
     if (n == "sSup" || n == "sSub" || n == "sSubSup") return equationGroup(part("e")) + scripts();
     if (n == "limLow" || n == "limUpp") return part("e") + (n == "limLow" ? "_" : "^") + equationGroup(part("lim"));
     if (n == "rad") {
@@ -1513,6 +1528,11 @@ public:
 // Namespace bindings can change in a nested content control. Restore them on close.
 enum class WordTag { Other, Word, Math, DeletedRow, Deletion };
 
+[[noreturn]] void damagedWordFile(const std::string& name) {
+    throw std::runtime_error("Can't read Word file " + name + ": it is damaged. Open it in Word, save it as a new "
+                             ".docx file and try again.");
+}
+
 class WordElements {
     struct Element {
         std::string_view name;
@@ -1524,6 +1544,7 @@ class WordElements {
     // Keep support for documents with undeclared conventional w and m prefixes.
     std::vector<std::pair<std::string_view, WordTag>> aliases_{{"w", WordTag::Word}, {"m", WordTag::Math}};
     std::string_view root_;
+    std::string name_;
     bool document_ = false;
 
     WordTag resolve(std::string_view name) const {
@@ -1571,23 +1592,23 @@ class WordElements {
     }
 
 public:
-    explicit WordElements(std::string_view root) : root_(root) {}
+    WordElements(std::string_view root, const std::string& name) : root_(root), name_(name) {}
 
     WordTag read(const XmlTag& tag, std::string* mathValue = nullptr, std::string* id = nullptr) {
         if (tag.closing) {
             if (open_.empty() || open_.back().name != tag.fullName)
-                throw std::runtime_error("Unmatched closing tag in Word document.");
+                damagedWordFile(name_);
             const auto last = open_.back();
             open_.pop_back();
             aliases_.resize(last.bindings);
             return last.kind;
         }
-        if (tag.local.empty() || open_.size() >= 256) throw std::runtime_error("Invalid Word document structure.");
+        if (tag.local.empty() || open_.size() >= 256) damagedWordFile(name_);
         const auto before = aliases_.size();
         const WordTag kind = wordTag(tag);
         const bool word = kind == WordTag::Word;
         if (open_.empty()) {
-            if (document_ || !word || tag.local != root_) throw std::runtime_error("Invalid Word document root.");
+            if (document_ || !word || tag.local != root_) damagedWordFile(name_);
             document_ = true;
         }
         const bool deletion = word && tag.local == "del" && !open_.empty() && !open_.back().hidden;
@@ -1640,7 +1661,7 @@ struct WordNotes {
 // The text of one part of a Word file. A footnotes or endnotes part fills `notes`; the document takes from it.
 std::string wordPartText(std::string_view xml, std::string_view root, WordNotes& notes, OfficeBudget& budget,
                          const std::string& name) {
-    const auto invalid = [&] { throw std::runtime_error("Can't read Word file " + name + ": invalid document XML."); };
+    const auto invalid = [&] { damagedWordFile(name); };
     struct Block {
         std::string_view kind;
         std::string text;
@@ -1663,7 +1684,7 @@ std::string wordPartText(std::string_view xml, std::string_view root, WordNotes&
     };
     std::vector<Block> blocks(1);
     OfficeEquation equation;
-    WordElements elements(root);
+    WordElements elements(root, name);
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(xml, pos, tag)) {

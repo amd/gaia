@@ -32,6 +32,15 @@ def _group(text: str) -> str:
     return f"({text})"
 
 
+def _marked(text: str, mark: str) -> str:
+    """*text* under (or over) an accent, as people type it: x and a bar is x̄."""
+    if not text or not mark:
+        return text
+    if len(text) > 1 and not _is_bracketed(text):
+        text = f"({text})"
+    return text + ("\u0304" if mark in "\u0305\u00af" else mark)
+
+
 def equation_text(elem) -> str:
     """The text of an OMML element, with fractions, powers and roots on one line."""
 
@@ -57,7 +66,13 @@ def equation_text(elem) -> str:
     if name == "t":
         return elem.text or ""
     if name == "f":
-        return f"{_group(part('num'))}/{_group(part('den'))}"
+        # Without a bar it is no division: "n choose k" is Word's own "n¦k".
+        line = "¦" if prop("type", "bar") == "noBar" else "/"
+        return f"{_group(part('num'))}{line}{_group(part('den'))}"
+    if name == "acc":
+        return _marked(part("e"), prop("chr", "\u0302"))
+    if name == "bar":
+        return _marked(part("e"), "\u0304" if prop("pos", "bot") == "top" else "\u0332")
     if name in ("sSup", "sSub", "sSubSup"):
         return _group(part("e")) + scripts()
     if name in ("limLow", "limUpp"):
