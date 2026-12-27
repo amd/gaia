@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG
@@ -38,7 +39,7 @@ from gaia.agents.base.tool_grants import (
     PROJECT_TRUST_PROMPT_TOOL,
 )
 from gaia.llm.reasoning import strip_reasoning
-from gaia.llm.retry import cancel_retries_when
+from gaia.llm.retry import cancel_retries_when, current_cancel_check
 from gaia.logger import get_logger
 from gaia.ui.sidecar.native_tools import WRITE_FILES_PROMPT
 
@@ -72,7 +73,7 @@ _USER_MESSAGES = 8
 _USER_MESSAGE_CHARS = 1500
 _ACTION_CHARS = 4000
 
-#: The check gives up after this long, and the call is asked about.
+#: The whole check, both questions, gives up after this long and asks the person.
 CHECK_TIMEOUT_SECONDS = 60
 
 _RULES = """\
@@ -239,7 +240,7 @@ class AutoReviewer:
                 on_check()
             # Make Stop visible inside a pass as well as between the two passes.
             with cancel_retries_when(stopped):
-                verdict = self._check(ask_model, tool, args, risk, stopped)
+                verdict = self._check_in_time(ask_model, tool, args, risk)
         except AutoCheckError as exc:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
@@ -285,6 +286,36 @@ class AutoReviewer:
             f"<chat-folders>\n{_fence(folders)}\n</chat-folders>\n\n"
             "<action>\n" + "\n".join(action) + "\n</action>"
         )
+
+    def _check_in_time(
+        self,
+        ask_model: AskModel,
+        tool: str,
+        args: Dict[str, Any],
+        risk: Optional[str],
+    ) -> Verdict:
+        """:meth:`_check`, ended by Stop or by one deadline for all of it.
+
+        A request's own timeout leaves out waiting for the lease, health reads
+        and starting the server, so the caller waits on the clock instead.
+        """
+        from gaia.ui.side_call import give_up_when
+
+        stopped = current_cancel_check()
+        deadline = monotonic() + CHECK_TIMEOUT_SECONDS
+
+        def still_wanted() -> None:
+            if stopped is not None and stopped():
+                raise AutoCheckError("the turn was stopped")
+            if monotonic() >= deadline:
+                raise AutoCheckError(f"no answer within {CHECK_TIMEOUT_SECONDS}s")
+
+        # Past the deadline, the abandoned check must not ask anything more.
+        with cancel_retries_when(lambda: monotonic() >= deadline):
+            over = current_cancel_check()
+            return give_up_when(
+                lambda: self._check(ask_model, tool, args, risk, over), still_wanted
+            )
 
     def _check(
         self,

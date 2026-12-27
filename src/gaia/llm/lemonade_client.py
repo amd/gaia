@@ -8269,6 +8269,7 @@ class LemonadeClient:
         tools: Optional[List[Dict[str, Any]]] = None,
         auto_download: bool = True,
         tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
+        reconnect_on_failure: bool = True,
         **kwargs,
     ) -> Union[Dict[str, Any], Generator[Dict[str, Any], None, None]]:
         """
@@ -8292,6 +8293,9 @@ class LemonadeClient:
             auto_download: Automatically download model if not available (default: True)
             tool_choice: OpenAI ``tool_choice`` ("none", "auto", "required", or
                 a named function), sent unchanged. Requires ``tools``.
+            reconnect_on_failure: Reconnect and send the request once more when
+                GAIA's server or a cloud provider went away under it. False
+                raises instead, for a caller that can't wait for that.
             **kwargs: Additional parameters to pass to the API
 
         Returns:
@@ -8343,19 +8347,22 @@ class LemonadeClient:
             ),
         )
         try:
-            try:
-                first = self._survive_gaia_lemonade_stop(_call, model)
-            except CloudModelUnavailableError as e:
-                if not self._reconnected_cloud_provider(e, model):
-                    raise
-                first = self._survive_gaia_lemonade_stop(_call, model)
+            if not reconnect_on_failure:
+                first = _call()
+            else:
+                try:
+                    first = self._survive_gaia_lemonade_stop(_call, model)
+                except CloudModelUnavailableError as e:
+                    if not self._reconnected_cloud_provider(e, model):
+                        raise
+                    first = self._survive_gaia_lemonade_stop(_call, model)
         except Exception as e:
             call_ledger.end(noted, error=e)
             raise
         if not stream:
             call_ledger.end(noted)
             return first
-        if self.follows_gaia_lemonade:
+        if reconnect_on_failure and self.follows_gaia_lemonade:
             first = self._stream_surviving_cloud_disconnect(
                 self._stream_surviving_gaia_lemonade_stop(first, _call, model),
                 lambda: self._stream_surviving_gaia_lemonade_stop(
