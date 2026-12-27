@@ -50,6 +50,23 @@ func TestToolNarration(t *testing.T) {
 	}
 }
 
+// Python's forget also takes the person's own words, which say what is going.
+func TestAForgottenMemoryIsNotNamedByItsID(t *testing.T) {
+	for args, want := range map[string]string{
+		`{"id":"5375f7af-dff7-437d-9c24-03f40a3a8490"}`:           "Deleting from memory",
+		`{"knowledge_id":"mc46ac16e8fd97649"}`:                    "Deleting from memory",
+		`{"knowledge_id":"5375F7AF-dff7-437d-9c24-03f40a3a8490"}`: "Deleting from memory",
+		`{"knowledge_id":"my shellfish allergy"}`:                 "Deleting from memory: my shellfish allergy",
+	} {
+		if got := toolNarration("forget", json.RawMessage(args), ""); got != want {
+			t.Errorf("%s: got %q, want %q", args, got, want)
+		}
+		if row := describeCall("forget", json.RawMessage(args), "").Derived; strings.Contains(want, ":") != strings.Contains(row, ":") {
+			t.Errorf("%s: the row reads %q", args, row)
+		}
+	}
+}
+
 func TestToolResultDetail(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -878,6 +878,9 @@ TEST(JsonEventStdio, AResultOfFieldsIsShownInWordsNeverAsItsFields) {
     EXPECT_EQ(toolResultPreview("search_skill_hub", {{"status", "success"}, {"results", json::array({{{"name", "s"}}})}}),
               "Found 1 skill");
     EXPECT_EQ(toolResultPreview("remember", {{"status", "success"}, {"id", "9f"}}), "Saved to memory");
+    EXPECT_EQ(toolResultPreview("update_memory", {{"status", "success"}}), "Updated the memory");
+    EXPECT_EQ(toolResultPreview("update_memory", {{"status", "success"}, {"message", "Replaced one entry."}}),
+              "Replaced one entry.");
     EXPECT_EQ(toolResultPreview("remember", {{"status", "skipped"}, {"message", "Not stored: tell them."}}),
               "Not saved to memory");
     EXPECT_EQ(toolResultPreview("recall", {{"status", "success"}, {"memories", json::array({{{"id", "9f"}}})}, {"count", 1}}),

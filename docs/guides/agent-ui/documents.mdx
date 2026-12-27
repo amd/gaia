@@ -652,10 +652,13 @@ mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS)
 <Accordion title="Chat icons">
 
 - When GAIA names a chat, it also gives it a small colored icon, such as a plane for
-  a trip or a bug for a code problem. No extra request is sent
-  for it: most models name it along with the title. If the model names no icon, or is too small to be
-  asked for one (Qwen3.5 2B), GAIA picks one from the words in the title. Older chats
-  get theirs that way too, and a chat with no clear topic keeps a plain speech bubble.
+  a trip or a bug for a code problem. Most models suggest an icon in the same
+  request as the title. If the model suggests none or is too small to be asked
+  (Qwen3.5 2B), GAIA picks one from the title's words. Older chats get theirs
+  that way too. A chat with no clear topic keeps a plain speech bubble.
+- When the [compact model server](/guides/features#compact-model-server) in **Light**
+  or **Balanced** has one slot, GAIA names the chat from your first message and picks
+  the icon from the title's words. A title you type stays as you wrote it.
 - While a chat works, waits for you or has failed, that status shows in the icon's place.
 - To change one, right-click the chat (on a phone, tap **⋯**) and choose **Change icon**,
   then pick an icon and a color. GAIA never replaces an icon you picked; **Let GAIA pick**

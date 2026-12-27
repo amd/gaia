@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -251,6 +252,9 @@ var verbForms = map[string]string{
 	"upload": "Uploading", "write": "Writing",
 }
 
+// memoryID matches a memory's id: a UUID, or "m" plus hex digits.
+var memoryID = regexp.MustCompile(`(?i)^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|m[0-9a-f]{8,})$`)
+
 // salientArgKeys ranks argument names by how much they tell a watching user.
 // A command beats a query beats a path beats a bare name.
 var salientArgKeys = []string{
@@ -297,6 +301,9 @@ func narrationFor(tool string, args json.RawMessage, narration string) string {
 	}
 	if arg == "" {
 		arg = salientArg(args)
+	}
+	if (tool == "forget" || tool == "update_memory") && memoryID.MatchString(arg) {
+		arg = "" // an id names nothing a person knows
 	}
 
 	line := phrase.Without
