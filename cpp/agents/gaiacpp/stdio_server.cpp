@@ -163,7 +163,8 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     const std::string landing = resolveWriteTarget(target);
     if (landing.empty()) return false;
     const fs::path resolved = fs::u8path(landing);
-    if (landsWhereCodeRuns(resolved)) return false;
+    // The name as given too: a server list may be a link to a file with another name.
+    if (landsWhereCodeRuns(resolved) || listsMcpServers(fs::u8path(target))) return false;
     const std::string key = pathKey(resolved);
     for (const auto& r : roots) {
         const fs::path root = fs::u8path(r);

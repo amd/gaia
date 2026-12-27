@@ -1770,6 +1770,10 @@ unknown or expired handle stops the call with an error naming the handle.
 
 ### Exhaustive document extraction
 
+This section covers custom agents built on the Python SDK's `Agent`. The
+[native client](/reference/harnesses#stateful-sdk) uses
+[GAIA's file tools](/guides/document-extraction) for this task.
+
 For explicit requests to list every item in a text document, the agent offers
 `extract_document_items(file_path, fields=None, terms=None)`. It reads a permission-checked
 snapshot and processes 4,000-character pages sequentially, each widened by up to
@@ -1828,11 +1832,13 @@ conversation search. Private mode suppresses persistence. A remembered summary
 never substitutes for reading and validating the current source; no separate
 memory database or cloud sync is introduced.
 
-The default `gaia-voice` skill supplies a short routing rule; the detailed
-`document-extract` procedure is loaded for the task. The implementation uses
-schema-constrained page responses and an omission check per page. Overlap keeps
-source text visible and aligns pages to whole lines, sentences, or (for unpunctuated
-captions) words. Quotes are matched ignoring case and spacing (captions use
+The SDK offers the extraction tools without a bundled skill. To add your
+own procedure, list `extract_document_items` under
+`metadata.gaia.tools_required` in your `SKILL.md`.
+
+The extractor requests a structured response and checks for omissions on
+each page. Overlap keeps source text visible and aligns pages to whole
+lines, sentences, or (for unpunctuated captions) words. Quotes are matched ignoring case and spacing (captions use
 non-breaking and doubled spaces), but only on whole words, and the stored quote is
 always the source's own text at its exact offsets.
 
