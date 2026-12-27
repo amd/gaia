@@ -15,6 +15,7 @@ seam, driven through the real loop with a stubbed chat client.
 from __future__ import annotations
 
 import json
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1402,6 +1403,186 @@ def test_a_value_is_not_derived_from_its_own_rounding_source():
 
     assert [f.gate for f in findings] == [CONTENT]
     assert "684" in findings[0].correction
+
+
+@pytest.mark.parametrize(
+    "intro, invented",
+    [
+        ("I benchmarked 2 variants.", 684),
+        ("I benchmarked 2 variants.", 171),
+        ("Median of 3 runs.", 345),
+        ("I ran 2 + 3 trials.", 684),
+        ("I benchmarked 2 algorithms at 342 us.", 684),
+    ],
+)
+def test_an_incidental_count_cannot_ground_a_measurement(intro, invented):
+    bench = _run_python("ran 2 variants, 3 runs each\nbilinear median 341.7 us")
+    answer = (
+        f"{intro}\n\n| variant | median (us) |\n|---|---|\n"
+        f"| bilinear | 342 |\n| lanczos | {invented} |"
+    )
+
+    findings = content_findings(answer, [bench])
+
+    assert [f.gate for f in findings] == [CONTENT]
+    assert str(invented) in findings[0].correction
+    assert "342" not in findings[0].correction
+
+
+@pytest.mark.parametrize(
+    "calculation, result",
+    [("342 × 2", 684), ("342 us / 2", 171), ("342 + 3", 345), ("2 * 342", 684)],
+)
+def test_a_count_used_in_an_explicit_calculation_is_grounded(calculation, result):
+    bench = _run_python("ran 2 variants, 3 runs each\nbilinear median 341.7 us")
+    answer = f"{calculation} = {result}.\n\n| metric | value |\n|---|---|\n| total | {result} |"
+
+    assert content_findings(answer, [bench]) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Cache size 293.5 MB",
+        "Price $293.5",
+        "Ratio 2.935",
+        "Revenue $293.5M",
+        "293.5",
+        "| Cache (MB) | Revenue ($B) |\n|---|---|\n| 293.5 | 4.2 |",
+        "|Revenue ($B)|Cache (MB)|\n|---|---|\n||293.5|",
+        "Year\tRevenue ($B)\tCache (MB)\n\t4.5\t293.5",
+        "Revenue ($B) 293.5 MB",
+        "Revenue USD 293.5M",
+    ],
+)
+def test_a_matching_mantissa_is_not_evidence_for_a_scaled_amount(source):
+    findings = content_findings("Revenue was $293.5B.", [_run_python(source)])
+
+    assert [f.gate for f in findings] == [CONTENT]
+    assert "$293.5B" in findings[0].correction
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Revenue was 293,510,000,000.",
+        "Revenue ($B) | 293.5",
+        "Revenue ($B) 293.5",
+        "Revenue USD 293.5B",
+        "|Year|Revenue ($B)|Cache (MB)|\n|---|---|---|\n||293.5|4.5|",
+        "Year\tRevenue ($B)\tCache (MB)\n\t293.5\t4.5",
+        "Sales (USD billions): 293.5",
+        "Year,Revenue ($B)\n2026,293.5",
+        "| Year | Revenue ($B) |\n|---|---|\n| 2026 | 293.5 |",
+    ],
+)
+def test_a_scaled_amount_keeps_its_precision_and_column_scale(source):
+    assert content_findings("Revenue was $293.5B.", [_run_python(source)]) == []
+
+
+def test_a_literal_measurement_still_matches_its_own_value():
+    answer = "| item | size (MB) |\n|---|---|\n| cache | 293.5 |"
+    assert content_findings(answer, [_run_python("Cache size 293.5 MB")]) == []
+
+
+def test_a_count_does_not_support_another_operation_or_supply_its_own_evidence():
+    answer = "342 + 2.\n\n| metric | value |\n|---|---|\n| total | 684 |"
+    assert content_findings(answer, [_run_python("2 samples of 342 us")])
+    assert content_findings(answer.replace("+", "×"), [_run_python("342 us")])
+
+
+@pytest.mark.parametrize(
+    "answer, source",
+    [
+        (
+            "The median fell from 15 us to 10 us.\n\n| speedup |\n|---|\n| 1.5 |",
+            "15 us 10 us",
+        ),
+        ("The share grew from 4% to 6%.\n\n| ratio |\n|---|\n| 1.5 |", "4% 6%"),
+        ("I bought 2 tickets at $342.00 apiece, for $684.00.", "2 units $342.00"),
+        ("2 samples at 342 us\n\n| total |\n|---|\n| 684 |", "2 samples, 342 us"),
+    ],
+)
+def test_small_measurements_and_explicit_prices_remain_operands(answer, source):
+    assert content_findings(answer, [_run_python(source)]) == []
+
+
+@pytest.mark.parametrize(
+    "price, total",
+    [
+        ("USD 342.00", "$684.00"),
+        ("342.00 USD", "$684.00"),
+        ("2,000.00 dollars", "$4,000.00"),
+        ("$2,000.00", "$4,000.00"),
+        ("USD 1,002.00", "$2,004.00"),
+        ("$1,500.00", "$3,000.00"),
+        ("EUR 1,500.00", "€3,000.00"),
+    ],
+)
+def test_a_stated_rate_keeps_its_currency_code_and_grouped_amount(price, total):
+    answer = f"I bought 2 tickets at {price} per ticket. The total is {total}."
+    source = _run_python(f"2 tickets at {price}")
+
+    assert content_findings(answer, [source]) == []
+    assert content_findings(answer.replace(total, "$699.00"), [source])
+    assert content_findings(answer, [_run_python(price)])
+
+
+@pytest.mark.parametrize(
+    "source, expected, wrong",
+    [
+        ("Revenue ($B) 1,293.5", "$1,293.5B", "$293.5B"),
+        ("Revenue ($B),293.5", "$293.5B", "$1,293.5B"),
+        ("Year,Revenue ($B)\n1,293.5", "$293.5B", "$1,293.5B"),
+    ],
+)
+def test_an_adjacent_scale_distinguishes_grouping_from_a_csv_comma(
+    source, expected, wrong
+):
+    records = [_run_python(source)]
+    assert content_findings(f"Revenue was {expected}.", records) == []
+    assert content_findings(f"Revenue was {wrong}.", records)
+
+
+@pytest.mark.parametrize("price", ["$2,000.00", "2,000.00 USD"])
+def test_a_grouped_price_does_not_supply_its_own_quantity(price):
+    answer = f"I bought 2 tickets at {price}. The total is $4,000.00."
+    source = _run_python(f"Ticket price {price}")
+
+    assert content_findings(answer, [source])
+    assert content_findings(answer, [source], context="2 tickets") == []
+    assert content_findings(f"Tickets cost {price} each.", [source]) == []
+
+
+@pytest.mark.parametrize(
+    "row", ["2,342.00", "2,$342.00", "2,342.00 USD", '2,"$342.00"']
+)
+def test_a_csv_quantity_remains_separate_from_the_price(row):
+    answer = "I bought 2 tickets at $342.00. The total is $684.00."
+    assert content_findings(answer, [_run_python(f"quantity,price\n{row}")]) == []
+
+
+def test_converted_measurement_can_be_used_in_a_calculation():
+    answer = "342 us × 2\n\n| metric | time (us) |\n|---|---|\n| single | 342 |\n| total | 684 |"
+
+    assert content_findings(answer, [_run_python("2 samples\n0.342 ms")]) == []
+    assert content_findings(answer, [_run_python("2 samples\n0.342 MB")])
+    assert content_findings(answer, [_run_python("0.342 ms")])
+
+
+def test_a_long_gap_before_prose_does_not_stall_the_calculation_check():
+    answer = "2 +" + " " * 40000 + "note 342\n\n| total |\n|---|\n| 344 |"
+    started = time.perf_counter()
+    assert content_findings(answer, [_run_python("2 samples, 342 us")])
+    assert time.perf_counter() - started < 1.0
+
+
+def test_a_column_scale_does_not_carry_over_to_another_tool_result():
+    report = _rec(
+        "fetch_page", {}, "| Year | Revenue ($B) |\n|---|---|\n| 2026 | 4.2 |"
+    )
+    cache = _rec("fetch_page", {}, "| Cache | 293.5 |")
+    assert content_findings("Revenue was $293.5B.", [report, cache])
 
 
 def test_a_total_of_two_shown_timings_is_still_derived():

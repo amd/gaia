@@ -871,9 +871,11 @@ _MAGNITUDES: Dict[str, float] = {
 }
 #: Scales that need no currency sign: "14.5 million". A bare "B" is bytes.
 _WORD_MAGNITUDES = frozenset({"thousand", "million", "billion", "trillion", "bn"})
+_CURRENCY_CODE = r"(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|CNY|INR)"
+_CURRENCY = rf"(?:(?:US|C|A)?\$|€|£|¥|\b{_CURRENCY_CODE})"
 #: "$14.5M", "$293.5B", "€2.1bn", "14.5 million": an amount and its scale.
 _SCALED = re.compile(
-    r"(?<![\w.,])(?P<cur>(?:US|C|A)?\$|€|£|¥)?\s?"
+    rf"(?<![\w.,])(?P<cur>{_CURRENCY})?\s?"
     r"(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?"
     r"(?P<mag>thousand|million|billion|trillion|mil|mn|mm|bn|tn|[kmbt])(?!\w)",
     re.I,
@@ -884,7 +886,7 @@ def _scaled_amounts(text: str) -> List["tuple[re.Match[str], _Value]"]:
     """Each scaled amount in *text*, valued in full to its written precision.
 
     "$14.5M" is 14,500,000 to the nearest 100,000. A lone letter is a scale
-    only after a currency sign, so "$293.5B" is billions and "8 B" stays bytes.
+    only after a currency marker, so "USD 293.5B" is billions and "8 B" stays bytes.
     """
     found = []
     for match in _SCALED.finditer(text):
@@ -984,10 +986,10 @@ def _prose_values(text: str) -> List[_Value]:
 
 
 #: Currency codes and words accepted after a prose amount as well as before it.
-_MONEY_SUFFIX = r"(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|CNY|INR|dollars?|euros?|pounds?)"
+_MONEY_SUFFIX = rf"(?:{_CURRENCY_CODE}|dollars?|euros?|pounds?)"
 #: "$2,708.95", "€1,379.87", "USD 1,375.25": an amount to the cent or the thousand.
 _PROSE_MONEY_PREFIX = re.compile(
-    r"(?:(?:US|C|A)?\$|€|£|¥|\b(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|CNY|INR)\s?)\s?"
+    rf"(?:(?:US|C|A)?\$|€|£|¥|\b{_CURRENCY_CODE}\s?)\s?"
     r"(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+)(?!\d|,\d)"
 )
 #: "2,708.95 USD" and "2,708.95 dollars" are money too.
@@ -1081,20 +1083,101 @@ def _source_numbers(text: str) -> Set[float]:
     return numbers
 
 
+#: An explicit scale in "Revenue ($B)" or "Sales (millions)". A bare (B) is bytes.
+_SCALE_HEADER = re.compile(
+    r"[(\[]\s*(?:in\s+)?"
+    rf"(?:(?:(?:US|C|A)?[$€£¥]|{_MONEY_SUFFIX})\s*([a-z]+?)s?|"
+    r"(thousand|million|billion|trillion|bn)s?)\s*[)\]]",
+    re.I,
+)
+
+
+def _scaled_column_amounts(text: str) -> Iterable[float]:
+    """Scale only the number beside a row label or under its own column heading."""
+    if not _SCALE_HEADER.search(text):
+        return
+    separator = None
+    columns = {}
+    for line in text.splitlines():
+        if _TABLE_RULE.match(line):
+            continue
+        heading = _SCALE_HEADER.search(line)
+        if heading:
+            separator = next((s for s in ("|", "\t", ":", ",") if s in line), None)
+            if separator == "," and _PURE_VALUE.match(line[heading.end() :].strip()):
+                # "Revenue ($B) 1,293.5" has a grouping comma, not a second column.
+                separator = None
+            columns = {}
+        if heading and not separator:
+            # The value can follow a label directly, e.g. "Revenue ($B) 293.5".
+            cells = [line[: heading.end()], line[heading.end() :].strip()]
+        elif separator and separator in line:
+            # Only the outer Markdown pipes frame the row. Further pipes
+            # and leading tabs are empty cells that keep columns aligned.
+            if separator == "|":
+                line = line.strip().removeprefix("|").removesuffix("|")
+            cells = line.split(separator)
+        else:
+            separator = None
+            continue
+        if heading:
+            for i, cell in enumerate(cells):
+                header = _SCALE_HEADER.search(cell)
+                if header:
+                    scale = _MAGNITUDES.get((header[1] or header[2]).lower())
+                    if scale:
+                        columns[i] = scale
+            if not any(_PURE_VALUE.match(cell) for cell in cells):
+                continue
+            # A row label such as "Revenue ($B) | 293.5" ends on this line.
+            columns = {i + 1: scale for i, scale in columns.items()}
+            separator = None
+        for i, scale in columns.items():
+            if i < len(cells):
+                amount = _PURE_VALUE.match(cells[i])
+                if amount and not amount[2]:
+                    yield _value(amount[1]).number * scale
+
+
+def _ungroup_prices(text: str) -> str:
+    """Keep a grouped price whole so its digits cannot supply a separate count."""
+    if "," not in text:
+        return text
+
+    def join(match: re.Match[str]) -> str:
+        return match[0].replace(",", "")
+
+    rows = []
+    header_commas = 0
+    for row in text.splitlines(keepends=True):
+        commas = row.count(",")
+        if not commas or not any(c.isdigit() for c in row):
+            header_commas = commas
+        else:
+            row = _PROSE_MONEY_PREFIX.sub(join, row)
+            # Under "quantity,price", "2,342.00 USD" can be two CSV fields.
+            if commas != header_commas or not row.lstrip()[:1].isdigit():
+                row = _PROSE_MONEY_SUFFIX.sub(join, row)
+        rows.append(row)
+    return "".join(rows)
+
+
 class _Corpus:
     """Every number and date the turn's evidence holds."""
 
     def __init__(self, text: str):
         self.dates = set(_DATE.findall(text))
         text = _DATE.sub(" ", text)
-        # "2,184.0" is a CSV row to one reader and 2184 to another: keep both.
-        self.numbers = _source_numbers(text) | {
+        # A bare "2,184.0" can be a CSV row or 2184. Keep both readings.
+        numeric_text = _ungroup_prices(text)
+        self.numbers = _source_numbers(numeric_text) | {
             float(match.group(0).replace(",", ""))
             for pattern in (_GROUPED, _PLAIN)
-            for match in pattern.finditer(text)
+            for match in pattern.finditer(numeric_text)
         }
         # "$293.5B" in a source also holds 293,500,000,000.
         self.numbers.update(value.number for _, value in _scaled_amounts(text))
+        self._scaled_columns = set(_scaled_column_amounts(text))
         # Each unit-tagged number in its dimension's base unit (seconds, bytes).
         self.quantities: Dict[str, Set[float]] = {}
         for match in _SOURCE_QUANTITY.finditer(text):
@@ -1108,10 +1191,12 @@ class _Corpus:
     def holds(self, value: _Value) -> bool:
         if value.number is None:
             return value.text in self.dates
-        if value.decimals < 0:
-            # Only to its precision: "0.45 shown as 45%" would let $30,000 source $3M.
-            return any(_rounds_to(n, value) for n in self.numbers) or (
-                value.mantissa is not None and self._holds_number(value.mantissa)
+        if value.mantissa is not None or value.decimals < 0:
+            # Compare full amounts. Neither 293.5 MB nor $293.5M backs $293.5B.
+            return any(
+                _rounds_to(n, value)
+                for numbers in (self.numbers, self._scaled_columns)
+                for n in numbers
             )
         return self._holds_number(value) or self._holds_converted(value)
 
@@ -1195,6 +1280,67 @@ def _computation_failed(records: Sequence[Dict[str, Any]]) -> bool:
     return bool(scripts) and not any(_ran(r) and not r.get("failed") for r in scripts)
 
 
+#: Match grouped amounts first so "1,500.00" is one operand.
+_OPERAND = re.compile(rf"{_GROUPED.pattern}|{_PLAIN.pattern}")
+#: Between two stated operands, e.g. "342 us × 2" or "2 tickets at $19.95".
+_CALCULATION = re.compile(
+    rf"[ \t]*(?:(?:{_UNIT})[ \t]*)?"
+    r"(?:(?:[^\W\d_]+[ \t]+){0,2}(?P<product>[*@×]|x|times|multiplied by|at)"
+    r"|(?P<op>[+/÷−-]|divided by|plus|minus))[ \t]*"
+    rf"(?:(?P<currency>{_CURRENCY})[ \t]*)?",
+    re.I,
+)
+
+
+def _arithmetic_evidence(
+    answer: str, corpus: _Corpus
+) -> Tuple[List[_Value], List[float]]:
+    """A bare small count contributes only to a calculation that uses it."""
+    text = _DATE.sub(" ", answer)
+    stated = []
+    results = []
+    previous = None
+    for match in _OPERAND.finditer(text):
+        unit = _PROSE_UNIT.match(text, match.end())
+        value = _value(match[0], _unit(unit[1]) if unit else None)
+        if not corpus.holds(value):
+            previous = None
+            continue
+        if (
+            value.decimals
+            or abs(value.number) >= 100
+            or text.startswith("%", match.end())
+            or unit
+            or (match.start() and text[match.start() - 1] in "$€£¥")
+        ):
+            stated.append(value)
+        if previous and len(results) < 20:
+            left, a = previous
+            op = _CALCULATION.fullmatch(text, left.end(), match.start())
+            b = value.number
+            if op:
+                symbol = (op["op"] or "").lower()
+                if op["product"]:
+                    # "at" states a rate in a price or standalone quantity line.
+                    if (
+                        op["product"].lower() != "at"
+                        or op["currency"]
+                        or _is_money_number(text, match.start(), match.end())
+                        or not left.start()
+                        or text[left.start() - 1] == "\n"
+                    ):
+                        results.append(a * b)
+                elif symbol in ("/", "÷", "divided by"):
+                    if b:
+                        results.append(a / b)
+                elif symbol in ("-", "−", "minus"):
+                    results.append(a - b)
+                else:
+                    results.append(a + b)
+        previous = match, value.number
+    return stated, results
+
+
 def content_findings(
     answer: str, records: Sequence[Dict[str, Any]], context: str = ""
 ) -> List[Finding]:
@@ -1215,15 +1361,12 @@ def content_findings(
     values = presented_values(answer, prose_figures=_computation_failed(records))
     if not values:
         return []
-    corpus = _Corpus("\n".join([context] + [evidence_text(r) for r in records]))
+    # A source table's headings must not carry over to a different tool.
+    corpus = _Corpus("\n\n".join([context] + [evidence_text(r) for r in records]))
     grounded = [v for v in values if corpus.holds(v)]
-    stated = grounded + [
-        v
-        for v in (_value(m.group(0)) for m in _PLAIN.finditer(_DATE.sub(" ", answer)))
-        if corpus.holds(v)
-    ]
+    stated, calculated = _arithmetic_evidence(answer, corpus)
     by_value: Dict[float, Set[float]] = {}
-    for v in stated:
+    for v in grounded + stated:
         if v.number is not None and len(by_value) < 20:
             by_value.setdefault(v.number, {v.number}).update(corpus.sources(v))
     operands = list(by_value.values())
@@ -1231,7 +1374,7 @@ def content_findings(
     written = _Corpus(
         ""
         if _tables_and_prose(answer)[0]
-        else "\n".join(
+        else "\n\n".join(
             observed_text(r.get("args") or {})
             for r in records
             if _name(r) in WRITE_TOOLS
@@ -1243,7 +1386,12 @@ def content_findings(
         if v not in grounded
         and not written.holds(v)
         and not (
-            v.number is not None and (_derived(v, operands) or _total_of(v, grounded))
+            v.number is not None
+            and (
+                _derived(v, operands)
+                or _total_of(v, grounded)
+                or any(_rounds_to(n, v) for n in calculated)
+            )
         )
     ]
     if not missing:
