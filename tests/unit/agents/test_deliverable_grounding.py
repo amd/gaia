@@ -1774,10 +1774,75 @@ def _dollar_to_yen(**kwargs):
     )
 
 
+def _invoice_with_quote(source, target, rate, quote):
+    path = f"invoices_{target.lower()}.csv"
+    script = _la3_code(json.dumps({source: rate})).replace("eur", target.lower())
+    invoices = f"invoice,currency,amount\nA,{source},1250\n"
+    output = (
+        f"invoice,currency,amount,amount_{target.lower()}\n"
+        f"A,{source},1250,{1250 * rate:.2f}\n"
+    )
+    records = [
+        _read("invoices.csv", invoices),
+        _run_python(script.replace("/ rates", "* rates")),
+        _read(path, output),
+    ]
+    return file_findings(
+        {path: text_blocks(output, ".csv")},
+        records,
+        query=f"Convert to {'dollars' if target == 'USD' else target}. {quote}",
+        built=[path],
+    )
+
+
+@pytest.mark.parametrize(
+    "source,target,rate,quote",
+    [
+        ("GBP", "USD", 1.27, "1 GBP is 1.27 dollars."),
+        ("GBP", "USD", 1.27, "1.27 dollars per pound"),
+        ("USD", "GBP", 0.79, "1 dollar equals 0.79 pounds"),
+        ("USD", "INR", 83, "1 USD = 83 rupees"),
+        ("USD", "JPY", 150, "1 USD = 150 (ECB rate)"),
+        ("USD", "JPY", 150, "1 USD = 150 [ECB rate]"),
+        ("USD", "JPY", 150, "1 USD = 150 (source: ECB)"),
+        ("USD", "JPY", 150, "1 USD = 150 for all invoices."),
+        ("USD", "JPY", 150, "1 USD = 150 FOR ALL INVOICES."),
+        ("USD", "JPY", 150, "1 USD = 150 today."),
+    ],
+)
+def test_invoice_rates_with_everyday_names_or_notes(source, target, rate, quote):
+    assert _invoice_with_quote(source, target, rate, quote) == []
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "1 GBP is 1.27 Canadian dollars.",
+        "1 GBP is 1.27 Australian dollars.",
+        "1 GBP is 1.27 New Zealand dollars.",
+        "1 GBP is 1.27 dollars (CAD).",
+        "1 GBP is 1.27 dollars (CAD rate).",
+        "1 GBP is 1.27 dollars (NZD rate).",
+        "1 GBP is 1.27 dollars (HKD rate).",
+        "1 GBP is 1.27 dollars (Canadian rate).",
+        "1 GBP is 1.27 dollars AUD.",
+        "1 GBP is 1.27 (Canadian dollars).",
+        "1 GBP is 1.27 (pesos).",
+        "1 GBP is 1.27 (ECB rate) pesos.",
+    ],
+)
+def test_a_foreign_dollar_quote_does_not_establish_us_dollars(quote):
+    assert "1587.50" in _invoice_with_quote("GBP", "USD", 1.27, quote)[0].note
+
+
 @pytest.mark.parametrize(
     "quote",
     [
         "1 US Dollar = 150.25 Japanese Yen",
+        "1 dollar = 150.25 yen",
+        "1 USD = 150.25 (JPY)",
+        "1 USD = ¥150.25 today",
+        "1 USD = 150.25 (official rate)",
         "1 U.S. dollar is 150.25 yen.",
         "1 USD = ¥150.25",
         "1 USD = ¥150.25 as of today",
@@ -1798,6 +1863,12 @@ def test_an_independent_unit_quote_supports_the_conversion(quote):
         "1 USD = 150.25 Chinese Yuan",
         "1 USD = 150.25 Canadian Dollars",
         "1 USD = 150.25 pesos",
+        "1 USD = 150.25 pesos for all invoices",
+        "1 USD = 150.25 (CAD)",
+        "1 USD = ¥150.25 (CNY)",
+        "1 USD = 150.25 JPY (CAD)",
+        "1 USD = 150.25 for 200 pesos",
+        "1 Canadian dollar = 150.25 yen",
         "1 US Dollar = 150.25",
         "$1 = 150.25",
         "1 CAD = ¥150.25",

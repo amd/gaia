@@ -1876,6 +1876,7 @@ _PAIR = re.compile(
 )
 # Interpret names and symbols only within a currency pair. A price such as
 # "¥150" alone says nothing about how much a dollar buys.
+_SHORT_RATE_NAMES = {"dollar": "USD", "pound": "GBP", "rupee": "INR"}
 _RATE_NAMES = {
     "us dollar": "USD",
     "u.s. dollar": "USD",
@@ -1889,6 +1890,7 @@ _RATE_NAMES = {
     "british pound": "GBP",
     "swiss franc": "CHF",
     "indian rupee": "INR",
+    **_SHORT_RATE_NAMES,
 }
 _RATE_SIGNS = {
     "US$": "USD",
@@ -1902,7 +1904,17 @@ _RATE_SIGNS = {
 _RATE_NAME = "|".join(map(re.escape, _RATE_NAMES))
 _RATE_CURRENCY = rf"(?:[A-Z]{{3}}|(?i:(?:{_RATE_NAME})s?))\b"
 _RATE_SIGN = "|".join(map(re.escape, _RATE_SIGNS))
-_RATE_BOUNDARY = re.compile(r"[ \t]*(?:[,.;!?\r\n)\]]|(?i:and|as[ \t]+of)\b|$)")
+# A source note such as "(ECB rate)" can follow the number. A unit such
+# as "(pesos)" or a different currency's rate must not pass as a note.
+_RATE_NOTE = (
+    r"(?i:(?:(?:ECB|IMF|bank|daily|exchange|market|official|spot)[ \t]+)?(?:rate|quote))"
+    r"|(?i:(?:as[ \t]+of[ \t]+)?today|source:[ \t]*[\w.-]+)"
+)
+_RATE_BOUNDARY = re.compile(
+    rf"[ \t]*(?:[([][ \t]*(?:{_RATE_NOTE})[ \t]*[)\]][ \t]*)?"
+    r"(?:[,.;!?\r\n)\]]|(?i:and|as[ \t]+of|today|"
+    r"for[ \t]+(?:(?:all|these|each|every|this|the)[ \t]+)?(?:invoices?|rows?|today))\b|$)"
+)
 # "150 JPY per USD" has the same direction as "USD/JPY 150".
 _PER_RATE = re.compile(
     rf"(?<![\w.,+−$€£¥-])(?:(?P<sign>{_RATE_SIGN})[ \t]*(?P<price>{_NUM})"
@@ -1920,7 +1932,8 @@ _UNIT_RATE = re.compile(
     rf"(?<![\w.,+−$€£¥-])(?:1[ \t]+(?P<base>{_RATE_CURRENCY})|(?P<unit>{_RATE_SIGN})[ \t]*1)"
     rf"(?:[ \t]*=[ \t]*|[ \t]+(?i:is|equals)[ \t]+)"
     rf"(?:(?P<sign>{_RATE_SIGN})[ \t]*)?(?P<value>{_NUM})(?!\w|\.\d| *[-/]\d)"
-    rf"(?:[ \t]+(?P<quote>{_RATE_CURRENCY}))?"
+    rf"(?:[ \t]+(?P<quote>(?!FOR\b|AND\b){_RATE_CURRENCY}))?"
+    rf"(?:[ \t]*[([][ \t]*(?P<label>{_RATE_CURRENCY})[ \t]*[)\]])?"
 )
 _BASE_RATES = re.compile(
     r"""\{[^{}]*["']rates["']\s*:\s*\{(?P<rates>[^{}]*)\}[^{}]*\}"""
@@ -2037,17 +2050,22 @@ def _rate_evidence(
 
     def equation(m: re.Match) -> str:
         base = currency(m["base"]) if m["base"] else _RATE_SIGNS[m["unit"]]
-        quote = currency(m["quote"] or "")
-        sign = _RATE_SIGNS.get(m["sign"], "")
-        if sign and quote and sign != quote:
+        # The name, symbol and any parenthesized unit must agree.
+        units = {currency(v) for v in (m["quote"], m["label"]) if v}
+        if m["sign"]:
+            units.add(_RATE_SIGNS[m["sign"]])
+        if len(units) > 1:
             return " "
-        # Do not mistake an unrecognized currency ("150 pesos") for a
-        # targetless "USD=150", or infer a pair from a lone price.
-        if not quote and not _RATE_BOUNDARY.match(m.string, m.end()):
+        # An unknown unit or a qualification such as "dollars CAD" must
+        # not turn into a targetless rate or a US dollar quote.
+        name = (m["quote"] or "").lower().removesuffix("s")
+        if (not name or name in _SHORT_RATE_NAMES) and not _RATE_BOUNDARY.match(
+            m.string, m.end()
+        ):
             return " "
-        if not (quote or sign) and m["base"] != base:
+        if not units and m["base"] != base:
             return " "
-        return add(base, quote or sign, m["value"])
+        return add(base, next(iter(units), ""), m["value"])
 
     # A truncated response must not borrow a base or a rates table from a
     # different lookup, the request, or a previous turn.
