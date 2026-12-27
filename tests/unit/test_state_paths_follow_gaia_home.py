@@ -96,6 +96,46 @@ def test_new_profile_writes_only_to_its_own_home(tmp_path, monkeypatch):
     assert not (user / ".gaia").exists()
 
 
+@pytest.mark.parametrize("explicit", [False, True], ids=["gaia-home", "overrides"])
+def test_stores_expand_only_a_tilde_in_the_original_path(
+    tmp_path, monkeypatch, explicit
+):
+    from gaia.code_index.sdk import CodeIndexConfig, CodeIndexSDK
+    from gaia.engineering.store import default_root
+    from gaia.filesystem.index import FileSystemIndexService
+    from gaia.scratchpad.service import ScratchpadService
+
+    user = tmp_path / "user"
+    user.mkdir()
+    monkeypatch.chdir(tmp_path)
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(user))
+    monkeypatch.setenv("GAIA_HOME", "$PROFILE_DIR")
+    monkeypatch.setenv("PROFILE_DIR", "~/.gaia")
+    monkeypatch.delenv("GAIA_ENGINEERING_HOME", raising=False)
+
+    # A tilde introduced by a variable is literal. An explicit override can
+    # still point at a folder under the user's home.
+    expected = tmp_path / "~" / ".gaia"
+    options = {}
+    if explicit:
+        expected = user / "custom"
+        monkeypatch.setenv("GAIA_ENGINEERING_HOME", "~/custom/engineering")
+        options["cache_dir"] = "~/custom/code_index"
+
+    sdk = CodeIndexSDK(CodeIndexConfig(repo_path=".", **options))
+    assert sdk._cache_dir.resolve().parent == expected.resolve() / "code_index"
+    assert default_root() == expected.resolve() / "engineering"
+    for service, name in (
+        (FileSystemIndexService, "file_index.db"),
+        (ScratchpadService, "scratchpad.db"),
+    ):
+        path = f"~/custom/{name}" if explicit else None
+        with closing(service(db_path=path)):
+            assert (expected / name).is_file()
+    assert not (user / ".gaia").exists()
+
+
 def test_embedded_client_follows_the_server_when_a_variable_contains_tilde(
     tmp_path, monkeypatch
 ):
