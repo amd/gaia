@@ -2660,29 +2660,33 @@ def _rows_for_model(
     focus_columns: List[str],
     budget: int,
     scope: str = "",
+    *,
+    partial: bool = False,
 ) -> tuple[List[Dict[str, Any]], str]:
     """Every row when they fit *budget*, else the first five; and a note saying which."""
     total = f"{_count(len(rows), 'row')}{scope}"
     if _rows_fit(rows, budget):
         return rows, f"sample_rows is complete: all {total}."
     if len(focus_columns) < len(all_columns):
-        focused = [{c: row.get(c) for c in focus_columns} for row in rows]
-        if _rows_fit(focused, budget):
+        # Stop projecting as soon as the selected columns no longer fit.
+        focused = []
+        for row in rows:
+            selected = {c: row.get(c) for c in focus_columns}
+            budget -= _json_bytes(selected) + len(", ")
+            if budget < 0:
+                break
+            focused.append(selected)
+        else:
+            which = "matched" if partial else "requested"
             return focused, (
-                f"sample_rows is complete for the requested columns: all {total}."
+                f"sample_rows is complete for the {which} columns: all {total}."
             )
-    shown = rows[:5]
-    if len(all_columns) > 20:
-        shown = [
-            {
-                **{k: row[k] for k in list(row)[:20]},
-                "_note": f"Showing 20 of {len(all_columns)} columns",
-            }
-            for row in shown
-        ]
+    shown = [{c: row.get(c) for c in focus_columns[:20]} for row in rows[:5]]
     held = f"the first {len(shown)} of" if len(shown) < len(rows) else "all"
-    if len(all_columns) > 20:
-        held = f"20 of {len(all_columns)} columns for {held}"
+    if len(focus_columns) > 20:
+        for row in shown:
+            row.setdefault("_note", f"Showing 20 of {len(focus_columns)} columns")
+        held = f"20 of {len(focus_columns)} columns for {held}"
     return shown, (
         f"The table is too long to show whole: sample_rows has {held} {total}. "
         "Totals and counts cover every row. Pass columns or date_range to narrow "
@@ -2832,11 +2836,17 @@ def analyze_tabular_file(
 
     # Filter columns if specified
     focus_columns = all_columns
+    unmatched = []
     if columns:
-        requested = [c.strip() for c in columns.split(",")]
-        focus_columns = [
-            m for m in (_match_column(c, all_columns) for c in requested) if m
-        ]
+        focus_columns = []
+        for requested in (c.strip() for c in columns.split(",")):
+            if not requested:
+                continue
+            matched = _match_column(requested, all_columns)
+            if matched is None:
+                unmatched.append(requested)
+            elif matched not in focus_columns:
+                focus_columns.append(matched)
         if not focus_columns:
             return {
                 "status": "error",
@@ -2857,6 +2867,8 @@ def analyze_tabular_file(
         "columns": all_columns,
         "column_count": len(all_columns),
     }
+    if unmatched:
+        result["unmatched_columns"] = unmatched
     if date_range:
         result["date_filter_applied"] = date_range
         result["date_filter_parsed"] = {"start": start_ym, "end": end_ym}
@@ -3379,6 +3391,7 @@ def analyze_tabular_file(
             focus_columns,
             budget,
             f" in {date_range}" if date_range else "",
+            partial=bool(unmatched),
         )
 
     return result

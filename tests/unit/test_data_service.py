@@ -146,8 +146,32 @@ def test_a_wide_table_is_whole_only_when_it_is_small(tmp_path):
     assert "complete for the requested columns" in narrowed["rows_shown"]
 
 
-def test_one_huge_cell_does_not_bring_the_other_rows_with_it(tmp_path):
-    rows = [["id", "note"], *[[i, "ok"] for i in range(1, 9)], [9, "x" * 50_000]]
+@pytest.mark.parametrize("padding", [1, 800])
+def test_a_partial_column_match_names_what_is_missing(tmp_path, padding):
+    rows = [["ID", "note"], *[[i, "x" * padding] for i in range(9)]]
+    result = _table(tmp_path, "csv", rows, columns="id, amount")
+
+    assert result["unmatched_columns"] == ["amount"]
+    assert "complete for the requested columns" not in result["rows_shown"]
+    assert [str(row["ID"]) for row in result["sample_rows"]] == list(map(str, range(9)))
+
+
+def test_a_long_sample_uses_the_requested_columns_even_after_column_20(tmp_path):
+    header = [f"c{i}" for i in range(24)]
+    rows = [header, *[[f"{i}-{j}-" + "x" * 80 for j in range(24)] for i in range(50)]]
+    result = _table(tmp_path, "csv", rows, columns="c23, c22")
+
+    assert result["sample_rows"] == [
+        {"c23": row[23], "c22": row[22]} for row in rows[1:6]
+    ]
+    assert "first 5 of 50 rows" in result["rows_shown"]
+    assert "20 of 24" not in result["rows_shown"]
+
+
+@pytest.mark.parametrize("huge_row", [1, 9])
+def test_one_huge_cell_does_not_bring_the_other_rows_with_it(tmp_path, huge_row):
+    rows = [["id", "note"], *[[i, "ok"] for i in range(1, 10)]]
+    rows[huge_row][1] = "x" * 50_000
     result = _table(tmp_path, "csv", rows)
     assert len(result["sample_rows"]) == 5
     assert "too long to show whole" in result["rows_shown"]
