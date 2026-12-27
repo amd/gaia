@@ -1865,12 +1865,24 @@ _RATE_LABEL = re.compile(
 _RATE_INTRO = re.compile(
     r"(?:\b(at|use|using|with)\b *(?:: *)?|(?:^|[.!?;]) *)\Z", re.I
 )
-_STATED_RATE = re.compile(rf"\b([A-Z]{{3}})(?: *: *| +)({_NUM})(?!\w|\.\d| *[-/]\d)")
+_STATED_RATE = re.compile(
+    rf"\b([A-Z]{{3}})(?: *: *| +(?:(?i:at) +)?)({_NUM})(?!\w|\.\d| *[-/]\d)"
+)
 _RATE_END = re.compile(r" *(?:[.!?;\n]|$)")
 _NEXT_RATE = re.compile(r"(?: *, *| +)(?:and +)?")
 _NEXT_RATE_LINE = re.compile(r"[ \t]*(?:,[ \t]*)?\r?\n[ \t]*(?:[-*•][ \t]+)?")
 _PAIR = re.compile(
-    rf"\b([A-Z]{{3}}) */ *([A-Z]{{3}}) *(?:[:=] *)?({_NUM})(?!\w|\.\d| *[-/]\d)"
+    rf"\b([A-Z]{{3}}) */ *([A-Z]{{3}})(?: *[:=] *| +(?i:at) +| *)({_NUM})(?!\w|\.\d| *[-/]\d)"
+)
+# "150 JPY per USD" has the same direction as "USD/JPY 150".
+_PER_RATE = re.compile(
+    rf"(?<![\w.,+−$€£¥-])({_NUM})[ \t]+([A-Z]{{3}}|(?i:yen))[ \t]+(?i:per)[ \t]+(?:1[ \t]+)?([A-Z]{{3}})\b"
+)
+# Without a quote currency the same wording can be a batch size, as in
+# "150 per USD invoice". Require the same context as a list of single rates.
+_BARE_PER_RATE = re.compile(
+    rf"(?<![\w.,+−$€£¥-])({_NUM})[ \t]+(?i:per)[ \t]+([A-Z]{{3}})\b"
+    r"(?=[ \t]*(?:[,.;!?\r\n)\]]|(?i:and)\b|$))"
 )
 _UNIT_RATE = re.compile(
     rf"(?<![\w.,])1 +([A-Z]{{3}}) *(?:= *|is +)({_NUM})(?!\w|\.\d| *[-/]\d)(?: +([A-Z]{{3}})\b)?"
@@ -1918,7 +1930,8 @@ def _rate_instruction(
 
 def _stated_rates(text: str, *, request: bool = False) -> Iterable[Tuple[str, float]]:
     """Read single rates without borrowing the quote currency of a pair."""
-    text = _PAIR.sub(" ", text)
+    text = _PER_RATE.sub(" ", _PAIR.sub(" ", text))
+    text = _BARE_PER_RATE.sub(r"\2 \1", text)
     matches = iter(_STATED_RATE.finditer(text))
     first = next(matches, None)
     previous_end = 0
@@ -1978,6 +1991,10 @@ def _rate_evidence(
         return " "
 
     text = _BASE_RATES.sub(reply, text)
+    text = _PER_RATE.sub(
+        lambda m: add(m[3], "JPY" if m[2].lower() == "yen" else m[2], m[1]),
+        text,
+    )
     text = _PAIR.sub(lambda m: add(m[1], m[2], m[3]), text)
     text = _UNIT_RATE.sub(lambda m: add(m[1], m[3] or "", m[2]), text)
     return _quoted_rates(text), targets
