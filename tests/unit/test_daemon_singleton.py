@@ -280,6 +280,30 @@ def test_a_server_whose_owner_exited_is_stopped(running_server):
     assert kills == [_SERVER_PID]
 
 
+@pytest.mark.parametrize("status,started", [("zombie", 500.0), ("dead", None)])
+def test_daemon_stop_can_finish_after_an_unreaped_owner_exits(
+    running_server, monkeypatch, status, started
+):
+    """On Linux an exited daemon can still have its pid and creation time."""
+    from types import SimpleNamespace
+
+    import psutil
+
+    from gaia.daemon import instance
+
+    owner = os.getpid() + 1
+    proc = SimpleNamespace(create_time=lambda: 500.0, status=lambda: status)
+    monkeypatch.setattr(instance, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: pid == owner)
+    monkeypatch.setattr(psutil, "Process", lambda pid: proc)
+    record, kills = running_server
+    record(owner, started)
+
+    assert daemon_client.wait_until_gone(SimpleNamespace(pid=owner), timeout=0)
+    _stop_left_running()
+    assert kills == [_SERVER_PID]
+
+
 @pytest.fixture
 def uncollected_owner():
     """An exited daemon its parent never collected: a zombie on Linux and macOS,
@@ -290,15 +314,18 @@ def uncollected_owner():
         [sys.executable, "-c", "import sys; sys.stdin.readline()"],
         stdin=subprocess.PIPE,
     )
-    started = psutil.Process(proc.pid).create_time()
-    proc.stdin.close()
-    # Not wait() or poll(): either would collect it.
-    deadline = time.monotonic() + 30
-    while singleton.pid_alive(proc.pid):
-        assert time.monotonic() < deadline, "the stand-in daemon did not exit"
-        time.sleep(0.05)
-    yield proc.pid, started
-    proc.wait(timeout=30)
+    try:
+        started = psutil.Process(proc.pid).create_time()
+        proc.stdin.close()
+        # Not wait() or poll(): either would collect it.
+        deadline = time.monotonic() + 30
+        while singleton.pid_alive(proc.pid):
+            assert time.monotonic() < deadline, "the stand-in daemon did not exit"
+            time.sleep(0.05)
+        yield proc.pid, started
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=30)
 
 
 @pytest.mark.parametrize("stop", _STOP_PATHS, ids=lambda f: f.__name__)
