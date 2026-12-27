@@ -56,6 +56,31 @@ class _HeaderSession(_Session):
         self.headers: dict = {}
 
 
+def test_unlisted_feedback_needs_the_session_capability():
+    session = _Session({})
+    proxy = SidecarProxy("http://localhost", agent_id="gaia", session=session)
+    proxy.report_unlisted_documents("chat", "run", ["instructions.tex"])
+    assert not session.posts
+    session._payload = {"capabilities": {"unlisted_documents": True}}
+    proxy.report_unlisted_documents("chat", "run", ["instructions.tex"])
+    assert session.posts == [
+        (
+            "http://localhost/v1/gaia/sessions/chat/unlisted-documents",
+            {"run_id": "run", "files": ["instructions.tex"]},
+        )
+    ]
+
+
+def test_unlisted_feedback_rejects_a_stale_run(monkeypatch):
+    session = _Session({}, resp=_Resp({"detail": "stale"}, 409))
+    proxy = SidecarProxy("http://localhost", agent_id="gaia", session=session)
+    monkeypatch.setattr(
+        proxy, "capabilities", lambda **kw: {"unlisted_documents": True}
+    )
+    with pytest.raises(SidecarHTTPError, match="stale"):
+        proxy.report_unlisted_documents("chat", "old-run", ["instructions.tex"])
+
+
 def test_proxy_sets_bearer_auth_header_when_token_given():
     # #1706: the proxy replays the per-session token as a bearer header on every
     # request so the token-gated sidecar accepts UI-originated calls.
