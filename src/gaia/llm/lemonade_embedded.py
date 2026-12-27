@@ -59,7 +59,11 @@ from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
 from gaia.this_pc import urlopen
 from gaia.utils.archive import ArchiveError, safe_extract
-from gaia.utils.file_lock import replace_retrying
+from gaia.utils.file_lock import (
+    read_bytes_retrying,
+    replace_retrying,
+    write_text_atomic,
+)
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
@@ -1351,7 +1355,7 @@ class EmbeddedLemonade:
         if not self.state_path.is_file():
             return None
         try:
-            return json.loads(self.state_path.read_text(encoding="utf-8"))
+            return json.loads(read_bytes_retrying(self.state_path))
         except (OSError, ValueError) as e:
             log.warning("Discarding unreadable %s: %s", self.state_path, e)
             return None
@@ -1361,9 +1365,7 @@ class EmbeddedLemonade:
 
         The file holds the API key that is the server's only protection, so on
         POSIX it is created 0600 rather than chmod-ed afterwards -- a chmod
-        leaves the key world-readable in between. The old file is removed first
-        because the mode argument only applies when ``open`` creates the file;
-        rewriting one left behind by an earlier build would keep its mode.
+        leaves the key world-readable in between.
 
         Windows ignores the mode bits; there the file is protected by the ACL
         it inherits from the user's profile directory.
@@ -1374,13 +1376,12 @@ class EmbeddedLemonade:
         self._write_private(self.state_path, json.dumps(state, indent=2))
 
     def _write_private(self, path: Path, text: str) -> None:
-        """Write *text* to a file created owner-only (0600 on POSIX)."""
+        """Write *text* to a file created owner-only (0600 on POSIX).
+
+        Swapped in whole: a client that finds no key here sends its request without one.
+        """
         self.root.mkdir(parents=True, exist_ok=True)
-        path.unlink(missing_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        descriptor = os.open(path, flags, stat.S_IRUSR | stat.S_IWUSR)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        write_text_atomic(path, text, mode=stat.S_IRUSR | stat.S_IWUSR)
 
     def _clear_state(self) -> None:
         """Remove the state and credentials files if present.
