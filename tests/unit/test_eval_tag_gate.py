@@ -295,6 +295,8 @@ def test_changes_to_the_app_timer_trigger_a_native_pr_run():
     assert {
         test,
         "src/gaia/harness_modes.py",
+        "src/gaia/harness_modes.json",
+        "src/gaia/run_modes.py",
         "util/compare_app_speed.py",
         "util/ux_gates.py",
         "eval/ux_gates.json",
