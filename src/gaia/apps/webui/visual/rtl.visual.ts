@@ -13998,7 +13998,7 @@ for (const locale of ['en', 'ar'] as const) {
         await expect(rows).toHaveCount(3);
         await expect(rows.nth(0)).toContainText('Allergic to shellfish');
         await expect(rows.nth(1)).toContainText('Coastal Path');
-        await expect(rows.nth(2)).toContainText(locale === 'en' ? 'Deleted a sensitive memory' : 'حذف ذكرى حساسة');
+        await expect(rows.nth(2)).toContainText(locale === 'en' ? 'Deleted a private memory' : 'حذف ذكرى خاصة');
         await expect(page.locator('.msg-assistant')).not.toContainText('[private]');
         if (locale === 'ar') {
             // The memory is its own left-to-right island, so a long one loses its end, not its start.

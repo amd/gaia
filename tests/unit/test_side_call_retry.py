@@ -411,3 +411,34 @@ def test_an_auto_check_never_resends(loads):
     assert _review().code == "check_failed"
     assert len(_chats()) == 1
     loads.assert_not_called()
+
+
+def test_an_auto_check_is_not_sent_again_when_all_of_lemonade_stops():
+    with (
+        responses.RequestsMock(assert_all_requests_are_fired=False) as mock,
+        patch.object(
+            LemonadeClient, "_recover_stopped_gaia_lemonade", return_value=True
+        ) as reconnect,
+    ):
+        _resident(mock, os.getpid())
+        chat = f"{BASE}/chat/completions"
+        lost = mock.post(chat, body=requests.exceptions.ReadTimeout("gone"))
+        again = mock.post(chat, json=ANSWER)
+        verdict = _review()
+        assert (lost.call_count, again.call_count) == (1, 0)
+    assert not verdict.allow
+    assert verdict.code == "check_failed"
+    reconnect.assert_not_called()
+
+
+def test_stop_beats_an_allow_that_arrives_with_it():
+    from gaia.ui.side_call import _while_engine_runs
+
+    stop = Event()
+
+    def answer():
+        stop.set()
+        return ANSWER
+
+    with pytest.raises(InterruptedError):
+        _while_engine_runs(answer, None, stop.is_set)

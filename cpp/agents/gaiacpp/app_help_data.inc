@@ -1138,10 +1138,15 @@ constexpr SectionEntry kSections[] = {
          "from there, and **Try again** asks the question afresh. The stopped answer goes away only\n"
          "once the new one is finished.\n"
          "\n"
-         "If the model server stops while GAIA is answering, the reply also keeps what it\n"
-         "wrote, with a line under it saying the model server stopped. Send your message\n"
-         "again, or press **Try again**. If the server is still down, press **Start the\n"
-         "model server** first.\n"
+         "If the model server on this PC reports a crash while the model is still\n"
+         "thinking, GAIA tries once more. You may see it start thinking again. Once\n"
+         "the model starts writing an answer or calling a tool, GAIA won't repeat\n"
+         "that request.\n"
+         "\n"
+         "If the server stops again or the answer breaks off, GAIA keeps any text it\n"
+         "already wrote and tells you the server stopped. Send your message again or\n"
+         "press **Try again**. If the server is still down, press **Start the model\n"
+         "server** first.\n"
          "\n"
          "If a cloud provider drops the connection before any of the answer has arrived,\n"
          "GAIA asks it again a few times. If that doesn't help, or part of the answer\n"
@@ -2073,15 +2078,20 @@ constexpr SectionEntry kSections[] = {
          "and names the folder. GAIA's own drafts are not saved unless you undo anyway. The\n"
          "copies stay for as long as the undo history is kept.\n"
          "\n"
-         "GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\n"
-         "the current file with the bytes the agent wrote. Even an edit you made before\n"
-         "the answer appeared can trigger a conflict. For shell commands, GAIA checks\n"
-         "the state of the recorded files at the end of the turn.",
+         "GAIA compares each file with the bytes it wrote. This covers direct writes,\n"
+         "edits, downloads, images, audio, 3D models and transcripts. Undo also covers\n"
+         "a separate copy you asked GAIA to save, a listening script and transcript\n"
+         "timings. Even an edit you made before the answer appeared can trigger a\n"
+         "conflict.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
-     "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
+     "If GAIA couldn't record a finished media file or transcript, it leaves the\n"
+         "file in place and warns that Undo may be incomplete. For shell commands,\n"
+         "GAIA checks the state of the recorded files at the end of the turn.\n"
+         "\n"
+         "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
          "permission, separate from the one the agent got for making the change. If macOS\n"
          "is asking, Undo says so: answer the dialog, then undo again. If access was\n"
          "denied, allow GAIA in **System Settings > Privacy & Security > Files and\n"
@@ -2879,18 +2889,17 @@ constexpr SectionEntry kSections[] = {
          "  skill, sharing with a coding app, erasing memory, anything GAIA's own checks\n"
          "  would otherwise refuse, and an action too long for the check to read whole.\n"
          "  Saving a file in the chat's own folder never asks because the file is long.\n"
-         "- **When it can't check.** If the model isn't loaded or stops, the check fails or the\n"
-         "  answer can't be read, GAIA asks you to decide. To see what went wrong,\n"
-         "  open **Details** or **Technical details** on the card. A failed check\n"
-         "  is never a yes.\n"
-         "  The reason is shown in the app's language, and the model writes its own in\n"
-         "  the language you wrote in.",
+         "- **When it can't check.** GAIA asks you if the model is unavailable, the\n"
+         "  check fails, the answer is unreadable or a minute passes without an answer.\n"
+         "  A failed check is never a yes. Open **Details** or **Technical details**\n"
+         "  on the card to see why.\n"
+         "  GAIA gives reasons in the app's language. The model writes in yours.\n"
+         "  A local chat is never checked by a cloud model.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode \342\200\272 How Auto decides, and what it always asks about",
-     "  A local chat is never checked by a cloud model.\n"
-         "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
+     "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
          "  ran without a question.\n"
          "\n"
          "Auto uses the model for each action it checks, so a turn with many commands\n"
@@ -4182,8 +4191,15 @@ constexpr SectionEntry kSections[] = {
      "**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),\n"
          "the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and\n"
          "every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo\n"
-         "and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. **Reading images** also lists downloaded models Lemonade labels `vision`, tagged **Untested**. Turning it off hides them again; a\n"
-         "backend or model you already chose keeps working. See\n"
+         "and Loom, and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged\n"
+         "**Untested backend**. **Reading images** also lists downloaded models Lemonade\n"
+         "labels `vision`, tagged **Untested**. Turning the setting off hides those choices.\n"
+         "A backend or model you already chose keeps working.\n"
+         "\n"
+         "Qwen4-35B-A3B-Loom needs no opt-in and is tagged **Experimental**. On your own\n"
+         "Lemonade 2026.52 or newer, install Loom on that server first. If\n"
+         "`lemonade backends` lists `loom:hrx` as compatible, run\n"
+         "`lemonade backends install loom:hrx`, then refresh the list. See\n"
          "Try backends GAIA hasn't tested.\n"
          "\n"
          "The same setting from a terminal:\n"
@@ -4796,10 +4812,12 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "**Verified** models passed GAIA's evaluations. **Untested** ones are used at your\n"
          "own risk: they may run, but tools, documents or images might not work well.\n"
-         "**Experimental** marks Qwen4-35B-A3B-Loom, offered where Lemonade runs Loom but never\n"
-         "picked for you, because it may crash mid-chat. Choose it and setup warns: switch to\n"
-         "Qwen4 35B A3B if chat stops. The model picker (`/model`) tags it the same way and lists\n"
-         "it under **All models**, not **Recommended**.\n"
+         "**Experimental** marks Qwen4-35B-A3B-Loom. Setup never picks it for you because\n"
+         "it may crash mid-chat. If chat stops, switch to Qwen4 35B A3B. The model picker\n"
+         "(`/model`) lists the Loom build under **All models** on compatible machines.\n"
+         "If you chose **Use mine** with Lemonade 2026.52 or newer, install Loom on your\n"
+         "server first. Check `lemonade backends` for a compatible backend, run\n"
+         "`lemonade backends install loom:hrx` if it lists that backend, then reopen `/model`.\n"
          "\n"
          "Picking a chat model updates the rest:\n"
          "\n"
@@ -4808,15 +4826,15 @@ constexpr SectionEntry kSections[] = {
          "  chat model, Gemma is picked for that job. **Choose a different vision model**\n"
          "  opens the others, and **Skip for now** leaves it off until you need it.\n"
          "- Gemma can't take image creation, so **Creating images** is unticked and stays\n"
-         "  off with the reason on screen. Choose a larger chat model to use it.\n"
-         "\n"
-         "Optional extras are off by default. Tick one and setup downloads and tests it\n"
-         "with the rest.",
+         "  off with the reason on screen. Choose a larger chat model to use it.",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 2. The readiness gate \342\200\272 Choose your models",
-     "| Key | What it does |\n"
+     "Optional extras are off by default. Tick one and setup downloads and tests it\n"
+         "with the rest.\n"
+         "\n"
+         "| Key | What it does |\n"
          "|---|---|\n"
          "| `space` | Choose the model under the cursor for its job, or tick a box. On a model already in Lemonade, make it the chat model |\n"
          "| `v` | List everything coming to this PC, with its size and where it comes from, before anything starts |\n"
@@ -5962,8 +5980,8 @@ constexpr SectionEntry kSections[] = {
          "Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI\n"
          "NPU, chosen by picking that model. It applies the next time the chat model\n"
          "loads. With `gaia config set experimental_backends true`, the model pickers also\n"
-         "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is\n"
-         "listed without it where Loom runs, tagged **Experimental**) and Qwen4 35B A3B NPU, tagged\n"
+         "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom\n"
+         "(Qwen4-35B-A3B-Loom needs no opt-in and is tagged **Experimental**) and Qwen4 35B A3B NPU, tagged\n"
          "**Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).",
      "",
      "settings.advanced"},

@@ -268,8 +268,17 @@ undo allow letters, digits, underscores, dots and hyphens and cannot end in
 a dot. One native recorder per turn keeps the first copy of each file.
 For `file_write`, `file_edit` and `download_file` the final hash describes
 the bytes GAIA wrote. If something else changes that file during the turn, GAIA must
-read it again before changing it, and undo then returns to that newer version. A failed snapshot prevents the write. The recorder
-also captures eligible shell operations and checks their results at turn end.
+read it again before changing it, and undo then returns to that newer version.
+A failed snapshot prevents these writes.
+
+Media and transcript tools record each new file after publishing it. This
+includes edited images, audio, 3D models, requested copies, listening scripts
+and transcript timing files. The recorder verifies the snapshot against the
+bytes written by the tool. If verification or recording fails, the tool leaves
+the output in place and returns `undo_warning`. The recorder also tries to add
+an `untracked` entry.
+
+The recorder captures eligible shell operations and checks their results at turn end.
 Actions with possible unrecorded effects appear in `untracked`. The sidecar
 finishes the manifest before the terminal event. The UI checks the recorded
 hash before restoring, including after a restart.
@@ -287,7 +296,7 @@ hash before restoring, including after a restart.
 | `needs_input` | `request_id`, `question`, `options`, `allow_free_text`, `sensitive` and `timeout_seconds`. Answer through `/respond`. A question cannot grant approval. |
 | `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `changes_scope`, `prompt_context`. For `write_files`, `args` is `{"folder", "files": [{"path", "content"}]}`; an `allow_path_access` for several files lists them in `args.paths`. For a starter skill's tool, `prompt_context.new_files` lists, as real paths, files the call would only add or that GAIA made in this chat; a host may answer it as it answers edits to those files. For a browser skill, `prompt_context.site` names the site checked by the skill host. `changes_scope` (`changes to files in <folder>`) is a second standing answer, given with the decision `always_changes`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no. `prompt_context.places` lists every place outside the chat's folders that a `bash_execute` reaches: `allow` opens them for that run only, and `always`, offered as `always_scope` `these places`, for the chat. `prompt_context.file_path` is where a `file_write` or `file_edit` lands, when it isn't the path in `args` (a relative path, or one through a link); judge the write by it. If the path leads somewhere else by the time it is allowed, nothing is written |
 | `followup_taken`, `followup_returned` | `text` / `texts`: whether a follow-up made it into the turn |
-| `final` | `answer`, `usage`, `performance`, `context` (the latest counted call) or else `context_error`, and when they apply `failed`, `provider_error`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off part-way and something still answers there, even with an error: `answer` is then the text already written plus a plain sentence, or only the sentence when a cloud provider dropped the connection, timed out or couldn't be reached before any text, naming the provider and the fault), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
+| `final` | `answer`, `usage`, `performance`, `context` (the latest counted call) or else `context_error`, and when they apply `failed`, `provider_error`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off and the endpoint still answers, even with an error. `answer` keeps any text already written and adds a plain sentence. That sentence can be the whole answer if the local model stops again while thinking or stops during a tool call before writing any text. If a cloud provider drops the connection, times out or can't be reached before any text, the sentence names the provider and the fault), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
 | `error` | `detail`, `status` (an HTTP-style code) |
 
 When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
