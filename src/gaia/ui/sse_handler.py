@@ -280,10 +280,14 @@ _ENVELOPE_MARKER_KEYS = frozenset({"thought", "tool_args", "answer", "__tool_cal
 _ENVELOPE_LEAD_RE = re.compile(r'\{\s*"(\w+)"\s*:')
 _AFTER_NEWLINE = re.compile(r"\n[^\S\n]*(?=\{)")
 _TOOL_FENCE_END = re.compile(r"`{3,}[ \t]*(?:\r?\n)?")
-# The parser looks inside arrays, nested objects and commented examples.
+# The parser looks inside arrays, comments and assignments such as call = {...}.
 _JSON_FENCE_START = re.compile(
-    r"^[ \t]*```[^\n]*(?:\n\s*(?:([\[/{])|\Z)|\Z)", re.MULTILINE
+    r"^[ \t]*```[^\n]*(?:\n\s*(?:([\[/{#]|\w{1,64}[ \t]*=[ \t]*[\[{])"
+    r"|(?:\w{1,64}(?:[ \t]*=)?[ \t]*)?\Z)|\Z)",
+    re.MULTILINE,
 )
+# A close can be split after the newline, up to three spaces and two backticks.
+_JSON_FENCE_CLOSE = re.compile(r"\n[ \t]{0,3}```")
 _AFTER_PROLOGUE = re.compile(r"(?:</think>|\n)[ \t]*(?=\{)")
 _ENVELOPE_LEAD_PARTIAL_RE = re.compile(r'\{\s*(?:"\w*(?:"\s*)?)?')
 _FENCE_OPEN_RE = re.compile(r"```[ \t]*(?:json|JSON)?[ \t]*\r?\n")
@@ -847,6 +851,7 @@ class SSEOutputHandler(OutputHandler):
         self._call_progress_next = 0.0
         # JSON after narration could be a tool call or part of an example.
         self._fenced_json: List[str] = []
+        self._fenced_json_tail: Optional[str] = None
         self._unfenced_tool_seen = False
         # Code-fence and line-start state of the text shown so far this reply.
         self._shown_fence: Optional[str] = None
@@ -1070,6 +1075,7 @@ class SSEOutputHandler(OutputHandler):
         self._reply_saw_think = False
         self._reply_chunks.clear()
         self._fenced_json.clear()
+        self._fenced_json_tail = None
         self._unfenced_tool_seen = False
         self._answer_start = None
         self._answer_end = None
@@ -2370,9 +2376,19 @@ class SSEOutputHandler(OutputHandler):
         if self._fenced_json:
             self._fenced_json.append(text)
             if not end_of_stream:
-                return ""
+                if self._fenced_json_tail is None:
+                    return ""  # A complete call still needs the parser's final choice.
+                probe = self._fenced_json_tail + text
+                if not _JSON_FENCE_CLOSE.search(probe):
+                    self._fenced_json_tail = probe[-6:]
+                    return ""
             text = "".join(self._fenced_json)
             self._fenced_json.clear()
+            self._fenced_json_tail = None
+            if not end_of_stream:
+                # Check the completed block once, including any later block
+                # that shared the closing token.
+                return self._hold_fenced_json(text, False)
         else:
             raw = self._markup_pending + text
             if (
@@ -2396,6 +2412,16 @@ class SSEOutputHandler(OutputHandler):
                     or not (self._reply_chunks or raw[:start].strip())
                 ):
                     continue
+                if marker[1] and not end_of_stream:
+                    close = _JSON_FENCE_CLOSE.search(raw, marker.end())
+                    if close:
+                        block = raw[start : close.end()]
+                        if '"tool"' not in block:
+                            continue
+                        from gaia.agents.base.agent import Agent
+
+                        if not Agent.embedded_tool_candidates(block).fenced:
+                            continue
                 self._markup_pending = ""
                 text = raw[start:]
                 if start:
@@ -2410,6 +2436,7 @@ class SSEOutputHandler(OutputHandler):
                 if not end_of_stream:
                     if marker[1]:
                         self._fenced_json.append(text)
+                        self._fenced_json_tail = None if close else text[-6:]
                     else:
                         self._markup_pending = text
                     return ""

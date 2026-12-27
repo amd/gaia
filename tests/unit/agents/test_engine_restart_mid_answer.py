@@ -197,7 +197,15 @@ def _assert_streamed_answer(pieces, expected):
 
 
 @pytest.mark.parametrize(
-    "prefix,suffix", [("", ""), ("[", "]"), ('{"action":', "}"), ("// invoke\n", "")]
+    "prefix,suffix",
+    [
+        ("", ""),
+        ("[", "]"),
+        ('{"action":', "}"),
+        ("// invoke\n", ""),
+        ("# invoke\n", ""),
+        ("call = ", ""),
+    ],
 )
 def test_fenced_tool_after_prose_runs_once_and_records_only_narration(
     monkeypatch, prefix, suffix

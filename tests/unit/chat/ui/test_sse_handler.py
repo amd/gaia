@@ -1628,6 +1628,8 @@ class TestResponseEnvelopeNeverStreamsRaw:
             '[{"tool":"search","tool_args":{}}]',
             '{"action":{"tool":"search","tool_args":{}}}',
             '// invoke\n{"tool":"search","tool_args":{}}',
+            '# invoke\n{"tool":"search","tool_args":{}}',
+            'call = {"tool":"search","tool_args":{}}',
             '{"thought":"private","tool":"search"}',
             '{"tool_args":{"query":"a } or \\"b\\""},"tool":"search",}',
         ],
@@ -1673,6 +1675,32 @@ class TestResponseEnvelopeNeverStreamsRaw:
                 assert (
                     _streamed_text(_stream(SSEOutputHandler(), chunks)).strip() == want
                 )
+
+    @pytest.mark.parametrize(
+        "code",
+        ["js\n// add numbers\nconst x = 1;", 'json\n{"port": 123}', "toml\n[settings]"],
+    )
+    def test_ordinary_block_and_following_prose_stream_before_the_end(self, code):
+        block = "Here is the code:\n```" + code + "\n```\n"
+        for parts in [[block[:i], block[i:]] for i in range(len(block) + 1)] + [
+            list(block)
+        ]:
+            handler = SSEOutputHandler()
+            assert _shown(_stream(handler, parts, end=False)) == block
+            handler.print_streaming_text("A long explanation follows.")
+            assert _shown(_drain(handler)) == "A long explanation follows."
+            handler.print_streaming_text("", end_of_stream=True)
+            assert not _shown(_drain(handler))
+
+    def test_releasing_an_example_keeps_a_later_executable_block_private(self):
+        example = 'Config:\n```json\n{"port": 42}\n```\nNext.\n'
+        call = '```json\n{"tool":"search","tool_args":{}}\n```'
+        for chunks in ([example + call], list(example + call)):
+            handler = SSEOutputHandler()
+            shown = _shown(_stream(handler, chunks, end=False))
+            # A standalone newline may wait for the next visible text.
+            assert shown.rstrip() == example.rstrip()
+            assert shown + _shown(_stream(handler, [])) == example
 
     def test_restart_discards_a_held_fenced_call(self, handler):
         handler.print_streaming_text(
