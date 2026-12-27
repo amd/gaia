@@ -1490,6 +1490,22 @@ def _derived(
 
 
 _TOTAL = re.compile(r"\b(?:(?:sub)?totals?|sums?)\b", re.I)
+# Counts of inputs (e.g. files) and counts of outcomes can share a row.
+# Keep passed, failed and skipped in one denominator once the breakdown is clear.
+_OUTCOME_COUNT = re.compile(
+    r"\b(?:pass(?:ed|es)?|succeed(?:ed)?|success(?:es)?|fail(?:ed|ures?)?|"
+    r"skip(?:ped|s)?|errors?|xfail(?:ed)?|xpass(?:ed)?|blocked|pending|"
+    r"ignored|cancel(?:l)?ed|timeouts?|timed out|unrun|not run|flaky)\b",
+    re.I,
+)
+_RELATIVE_CHANGE = re.compile(
+    r"\b(?:changes?|changed|margins?|growth|grew|grown|gains?|lost|loss|"
+    r"up|down|rose|rise[ns]?|rising|fell|fall(?:en|ing)?|drop(?:ped|s)?|"
+    r"(?:increas|decreas|declin)(?:e[ds]?|ing)|higher|lower|more|less|"
+    r"fewer|faster|slower|cheaper|expensive|difference|delta|yoy|mom|qoq)\b|[Δ↑↓]",
+    re.I,
+)
+_SUBTOTAL = re.compile(r"\bsub[ -]?totals?\b", re.I)
 _MEAN = re.compile(r"\b(?:averages?|avg|means?)\b", re.I)
 
 
@@ -1507,6 +1523,7 @@ class _TableAxis:
     small_prices: Set[float] = dataclass_field(default_factory=set)
     counts: List[float] = dataclass_field(default_factory=list)
     parts: List[float] = dataclass_field(default_factory=list)
+    outcomes: List[float] = dataclass_field(default_factory=list)
     measured: bool = False
 
     @property
@@ -1522,6 +1539,8 @@ class _TableAxis:
             # A stated total can be a denominator, never another part.
             if not _summary_label(label):
                 self.parts.append(value.number)
+                if _OUTCOME_COUNT.search(label):
+                    self.outcomes.append(value.number)
             return
         self.price_total += value.number
         self.price_count += 1
@@ -1532,44 +1551,53 @@ class _TableAxis:
 
     # Lookups begin only after the axis is complete. Include even the cells
     # beyond the pair limit, without rescanning the column for each rate.
+    @property
+    def count_parts(self) -> List[float]:
+        return self.outcomes if len(self.outcomes) >= 2 else self.parts
+
     @cached_property
     def count_total(self) -> float:
-        return sum(self.parts)
+        return sum(self.count_parts)
 
     @cached_property
     def shares(self) -> List[float]:
-        if len(self.parts) < 2 or not self.count_total or min(self.parts) < 0:
+        if (
+            len(self.count_parts) < 2
+            or not self.count_total
+            or min(self.count_parts) < 0
+        ):
             return []
-        return sorted(100 * n / self.count_total for n in set(self.parts))
+        return sorted(100 * n / self.count_total for n in set(self.count_parts))
 
-    def supports_rate(self, value: _Value, margin: bool) -> bool:
+    def supports_rate(self, value: _Value, label: str) -> bool:
         pos = bisect_left(self.shares, value.number)
         if any(_rounds_to(n, value) for n in self.shares[max(0, pos - 1) : pos + 1]):
             return True
-        # A ratio compares like quantities. A margin compares the difference
-        # between two prices to one of them, e.g. (revenue - cost) / revenue.
+        # A percentage compares like quantities. Either amount can be the
+        # starting point. A decline can be written as "down 20%" or "-20%".
+        compare_change = bool(_RELATIVE_CHANGE.search(label))
         for numbers in (self.counts, self.prices):
             for i, left in enumerate(numbers):
                 for right in numbers[i + 1 :]:
                     if _pair_supports(value, left, right):
                         return True
-                    if (
-                        margin
-                        and numbers is self.prices
-                        and any(
-                            a and _rounds_to(100 * (a - b) / a, value)
-                            for a, b in ((left, right), (right, left))
-                        )
-                    ):
-                        return True
+                    if not compare_change:
+                        continue  # A share of revenue is not its profit margin.
+                    for base, end in ((left, right), (right, left)):
+                        if base:
+                            change = 100 * (end - base) / base
+                            if _rounds_to(change, value) or _rounds_to(
+                                abs(change), value
+                            ):
+                                return True
         return False
 
     def supports(self, value: _Value, label: str) -> bool:
         if value.unit == "%":
-            return self.supports_rate(value, bool(_MARGIN.search(label)))
-        if value.unit is None and self.count_axis and len(self.parts) >= 2:
+            return self.supports_rate(value, label)
+        if value.unit is None and self.count_axis and len(self.count_parts) >= 2:
             if _MEAN.search(label):
-                return _rounds_to(self.count_total / len(self.parts), value)
+                return _rounds_to(self.count_total / len(self.count_parts), value)
             return self.count_total == value.number
         if value.unit != "money" or self.price_count < 2:
             return False
@@ -1615,7 +1643,6 @@ _COUNT_SUFFIX = re.compile(
     rf"[ \t]*(?:%|(?:{_MONEY_SUFFIX}|{_UNIT}|{_SCALE_WORD}s?)\b)", re.I
 )
 _YEAR_LEAD = re.compile(r"\b(?:in|during|since|year|fy)\s*$", re.I)
-_MARGIN = re.compile(r"\bmargins?\b", re.I)
 
 
 def _table_summary(
@@ -1677,6 +1704,18 @@ def _surrounding_prose(lines: List[str], start: int, end: int) -> Iterable[str]:
             i += step
 
 
+def _ends_with_sum(counts: Dict[int, float], col: int, value: _Value) -> bool:
+    """A row can start with a different measure, e.g. Files, Passed, Failed, Total."""
+    total = 0.0
+    for pos in range(col - 1, -1, -1):
+        if pos not in counts:
+            break
+        total += counts[pos]
+        if col - pos >= 2 and total == value.number:
+            return True
+    return False
+
+
 def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_Value]]:
     """Keep small counts and whole prices on their own row or column."""
     if "|" not in answer:
@@ -1686,6 +1725,7 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
     columns: Dict[int, _TableAxis] = {}
     rows: List[_TableAxis] = []
     pending: List[Tuple[int, _Value, str]] = []
+    group_starts: Dict[int, int] = {}
     start = 0
     previous = -1
     for index, row in _table_rows(lines):
@@ -1693,11 +1733,13 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
             columns.clear()
             rows.clear()
             pending.clear()
+            group_starts.clear()
             start = index
             while start and lines[start - 1].lstrip().startswith("|"):
                 start -= 1
         previous = index
         operands, claims = [], []
+        row_counts: Dict[int, float] = {}
         axis = _TableAxis()
         row_label = row[0][0] if row and not _PURE_VALUE.match(row[0][0]) else ""
         unscaled = _unscaled_label(row_label, False)
@@ -1740,20 +1782,38 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                 # neighboring columns in prose if the table identifies them.
                 if label.strip():
                     axis.add(value, small, label)
+                    if (
+                        value.unit is None
+                        and not value.decimals
+                        and not _summary_label(label)
+                    ):
+                        row_counts[col] = value.number
         if axis.price_count >= 2 or len(axis.counts) >= 2:
             rows.append(axis)
         for col, value, label in claims:
-            # A named count summary needs its own full axis, not an arbitrary
-            # pair of cells. A quantity times a unit price is still a bill.
+            # A subtotal ends a group here. A grand total may be above the
+            # data, so defer it until the entire column is available.
             if value.unit is None and _summary_label(row_label):
-                pending.append((col, value, row_label))
+                column = columns.get(col)
+                if _SUBTOTAL.search(row_label) and column and column.count_axis:
+                    group = column.parts[group_starts.get(col, 0) :]
+                    if group and sum(group) == value.number:
+                        results.add(value)
+                    else:
+                        wrong_counts.add(value)
+                else:
+                    pending.append((col, value, row_label))
             elif (
                 value.unit is None
                 and axis.count_axis
                 and not axis.price_count
                 and _summary_label(label)
             ):
-                if axis.supports(value, label):
+                if axis.supports(value, label) or (
+                    _TOTAL.search(label)
+                    and len(axis.outcomes) < 2
+                    and _ends_with_sum(row_counts, col, value)
+                ):
                     results.add(value)
                 else:
                     wrong_counts.add(value)
@@ -1771,6 +1831,10 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                     pending.append((col, value, heading))
             else:
                 unsupported.add(value)
+        # Sourced and calculated summary rows both delimit the next group.
+        if _summary_label(row_label):
+            for col, column in columns.items():
+                group_starts[col] = len(column.parts)
         if index + 1 == len(lines) or not lines[index + 1].lstrip().startswith("|"):
             # A summary may precede its operands in the same column.
             for col, value, heading in pending:

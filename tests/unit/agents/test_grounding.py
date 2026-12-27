@@ -1899,6 +1899,29 @@ def test_prose_can_average_a_column_but_cannot_multiply_two_prices():
     assert content_findings(table + "Average: $216.66.", records)
 
 
+@pytest.mark.parametrize("mark, noun", [("", "Open bugs"), ("$", "Price")])
+@pytest.mark.parametrize(
+    "first, second, wording, change",
+    [
+        ("40", "50", "rose", "25"),
+        ("50", "40", "fell", "20"),
+        ("50", "40", "changed by", "-20"),
+    ],
+)
+def test_a_change_percentage_uses_the_base_amount_in_its_table(
+    mark, noun, first, second, wording, change
+):
+    records = [_run_python(f"May {mark}{first}, June {mark}{second}")]
+    table = (
+        f"| Month | {noun} |\n|---|---|\n"
+        f"| May | {mark}{first} |\n| June | {mark}{second} |\n"
+    )
+    claim = f"\n{noun} {wording} {change}%."
+    assert content_findings(table + claim, records) == []
+    assert content_findings(table + claim.replace(change, "26"), records)
+    assert content_findings(table + f"\n| Unrelated | {change}% |", records)
+
+
 def test_a_table_of_only_small_prices_still_checks_its_prose_percentage():
     records = [_run_python("East cost 85, West cost 20")]
     table = "| Region | Cost |\n|---|---|\n| East | $85 |\n| West | $20 |\n\n"
@@ -2011,6 +2034,68 @@ def test_a_partial_sum_or_a_count_from_another_table_is_not_the_column_total():
         header + "| Passed | 120 |\n\n" + header + "| Failed | 150 |\n| Total | 270 |",
         records,
     )
+
+
+@pytest.mark.parametrize("counts", ["12", "1200", "0"])
+def test_a_row_total_may_follow_a_different_count(counts):
+    records = [_run_python(f"{counts} files, 120 passed, 150 failed")]
+    table = (
+        "| Suite | Files | Passed | Failed | Total |\n"
+        "|---|---|---|---|---|\n"
+        f"| unit | {counts} | 120 | 150 | 270 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("270", "271"), records)
+
+
+def test_outcome_counts_exclude_inputs_but_include_skipped_tests():
+    records = [_run_python("12 files, 120 passed, 150 failed, 30 skipped")]
+    table = (
+        "| Files | Passed | Failed | Skipped | Total | Pass rate |\n"
+        "|---|---|---|---|---|---|\n| 12 | 120 | 150 | 30 | 300 | 40% |"
+    )
+    assert content_findings(table, records) == []
+    for wrong in ("312", "270", "180"):
+        assert content_findings(table.replace("300", wrong), records)
+    assert content_findings(table.replace("40%", "41%"), records)
+
+
+def test_a_total_can_describe_the_adjacent_columns_after_an_identifier():
+    records = [_run_python("store 101, 120 bikes and 150 cars")]
+    table = (
+        "| Store | Bikes | Cars | Total |\n|---|---|---|---|\n"
+        "| 101 | 120 | 150 | 270 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("270", "221"), records)
+
+
+def test_totals_and_subtotals_keep_separate_groups_in_each_column():
+    records = [_run_python("120 unit, 150 api, 200 ui, 300 cli")]
+    first = "| Suite | Tests |\n|---|---|\n| Unit | 120 |\n| API | 150 |\n"
+    second = "| UI | 200 |\n| CLI | 300 |\n"
+    table = first + "| Subtotal | 270 |\n" + second
+    assert content_findings(table, records) == []
+    table += "| **Subtotal** | 500 |\n| Grand total | 770 |"
+    assert content_findings(table, records) == []
+    for wrong in ("271", "320", "500", "770"):
+        assert content_findings(table.replace("270", wrong), records)
+    assert content_findings(table.replace("500", "770"), records)
+    assert content_findings(table.replace("770", "500"), records)
+
+
+def test_a_sourced_subtotal_starts_a_new_group_in_each_column():
+    records = [_run_python("120 150 200 300 270 and 130 160 210 310")]
+    table = (
+        "| Suite | Old | New |\n|---|---|---|\n"
+        "| Unit | 120 | 130 |\n| API | 150 | 160 |\n"
+        "| Subtotal | 270 | 290 |\n"
+        "| UI | 200 | 210 |\n| CLI | 300 | 310 |\n"
+        "| Subtotal | 500 | 520 |\n| Total | 770 | 810 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("520", "500"), records)
+    assert content_findings(table.replace("500", "520"), records)
 
 
 def test_mixed_precision_measurements_are_not_whole_counts():
