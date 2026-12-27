@@ -1409,6 +1409,10 @@ class SSEOutputHandler(OutputHandler):
             event["narration"] = finished
         if masked := private_memory_detail(self._last_tool_name, data):
             event["detail"] = _format_tool_args(self._last_tool_name, masked)
+        # A relayed write needs the stored flag too. Masking an edit's
+        # arguments as a precaution doesn't make the stored entry private.
+        if success and private_summary and data.get("sensitive") is True:
+            event["sensitive"] = True
         # A relayed result is reduced to this event, and a "skipped" save
         # must not reach the chat's Outputs as made.
         if isinstance(data, dict) and isinstance(data.get("status"), str):
