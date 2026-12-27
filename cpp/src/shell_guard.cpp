@@ -2180,11 +2180,16 @@ private:
         std::string below;
         const std::string port = loopbackServerPort(words, &below);
         if (port.empty()) return false;
+        const auto inWorkspace = [&](const std::string& path) {
+            const auto where = ws_->locate(path, "");
+            // The shell may use shared scratch space without permission to serve it.
+            return where.allowed && !where.system;
+        };
         const bool known = ws_ && !st.folderUnknown && !steersPython(st) &&
                            std::all_of(st.folders.begin(), st.folders.end(), [&](const std::string& folder) {
                                // A folder below may be a link that leads out.
-                               return ws_->locate(folder, "").allowed && !holdsModules(folder) &&
-                                      (below.empty() || ws_->locate(joined(folder, below), "").allowed);
+                               return inWorkspace(folder) && !holdsModules(folder) &&
+                                      (below.empty() || inWorkspace(joined(folder, below)));
                            });
         if (known) out_.served.insert(port);
         else out_.servesOther = true;

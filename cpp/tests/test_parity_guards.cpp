@@ -32,6 +32,7 @@
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
+#include <gaia/workspace.h>
 #include "path_utils.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
@@ -1117,6 +1118,24 @@ TEST(ShellPrivateFetchTest, AGrantThatNamesThePortCoversTheNextRequest) {
         EXPECT_EQ(asked, before + 1) << other;
     }
     fs::remove_all(work);
+}
+
+TEST(CodeGrantTest, ATemporaryFolderMustBelongToTheChatBeforeItCanBeServed) {
+    const fs::path scratch = freshDir("shellservescratch");
+    const fs::path work = scratch / "work", other = scratch / "other";
+    fs::create_directories(work);
+    fs::create_directories(other);
+    Workspace ws({work.u8string()});
+    const auto judge = [&](const fs::path& cwd) {
+        return judgeShellCommand("python -m http.server 8123 --bind 127.0.0.1", cwd.u8string(), {}, &ws);
+    };
+    EXPECT_EQ(judge(work).served.count("8123"), 1u);
+    const auto outside = judge(other);
+    EXPECT_TRUE(outside.served.empty());
+    EXPECT_TRUE(outside.servesOther);
+    ws.addRoot(other.u8string());
+    EXPECT_EQ(judge(other).served.count("8123"), 1u);
+    fs::remove_all(scratch);
 }
 
 TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
