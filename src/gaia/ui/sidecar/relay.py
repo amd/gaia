@@ -523,18 +523,21 @@ def _dispatch_one(
                 tool == PATH_ACCESS_PROMPT_TOOL and is_chat_only_scope(offered)
             )
             # A re-run of a declined call is allowed once or not at all.
-            grantable_scope = (
-                offered
-                if not fresh_consent
-                and not is_chat_only_scope(offered)
+            grantable = (
+                bool(offered)
+                and not fresh_consent
                 and rerun_question is None
                 and event.get("needs_person") is not True
                 and not _has_risk_note(event)
-                else ""
             )
-            # Covered by an "always allow" the person kept for every chat.
-            if grantable_scope and saved_grants.allows(
-                grant_tool(tool), grantable_scope
+            asked_args = event.get("args")
+            command = asked_args.get("command") if isinstance(asked_args, dict) else ""
+            # Covered by an "always allow" the person kept for every chat: this
+            # scope, or this very command from before its programs had a name.
+            if grantable and any(
+                saved_grants.allows(grant_tool(tool), scope)
+                for scope in (offered, f"{tool}:exact:{str(command or '').strip()}")
+                if not is_chat_only_scope(scope)
             ):
                 if handler.allow_relay_without_asking(confirm_id):
                     return False
@@ -1150,8 +1153,8 @@ def _send_internet_switch(
             ) from exc
         handler.print_warning(
             f"Internet was turned on as this message started, but the "
-            f"{profile.display_name} agent couldn't be told ({exc}), so this "
-            "turn stays offline. It is on from the next message."
+            f"{profile.display_name} agent couldn't be told ({exc}), so "
+            "Internet stays off for this turn. It is on from the next message."
         )
 
 
