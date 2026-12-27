@@ -2234,17 +2234,21 @@ void GaiaAgent::registerTools() {
     // Hold back every tool outside the critical set: it costs no prompt room
     // until the run's first turn picks it in or the model reaches it through
     // call_tool. The sent list is then fixed for the run, so the prompt cache
-    // behind it survives every step.
+    // behind it survives every step. A small model rarely goes looking, so a tool
+    // that answers an ordinary question belongs in the critical set.
     if (!fastMode() && dynamicToolsEnabled()) {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
             "search_tools", "call_tool", "list_skills", "load_skill",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch", "analyze_image",
-            "query_documents", "index_codebase", "search_code", "env_inspect",
+            "index_document", "query_documents", "list_indexed_documents",
+            "index_codebase", "search_code", "get_index_status", "clear_code_index", "env_inspect",
+            "get_shell_state", "reset_shell_session", "wait_for_condition",
             "git_status", "git_diff", "git_log", "git_show",
             "recall", "remember", "search_past_conversations",
             "update_memory", "forget", "forget_everything",
+            "list_automations",
             // Only registered when a pane or a standalone browser is available.
             "browser_open", "browser_browse", "browser_snapshot",
         };
@@ -2262,6 +2266,7 @@ void GaiaAgent::registerTools() {
         for (const auto& [name, tool] : toolRegistry().allTools()) {
             if (!tool.enabled || !tool.listed || kCritical.count(name)) continue;
             if (clearBrowser_ && name == "browser_click") continue;
+            if (name == "list_inbox" && hasInboxReadGrant()) continue;
             if (options_.documentsOff && kDocumentsOff.count(name)) continue;
             if (toolRegistry().setListed(name, false)) heldBackTools_.push_back(name);
         }
@@ -3788,10 +3793,10 @@ void GaiaAgent::onTurnStart() {
         }
         // A document can be attached before the first question. In that case
         // "summarize it" should work without spending a turn discovering the
-        // document tools. Keep the same list for subsequent turns.
+        // tool. Keep the same list for subsequent turns.
         if (docs_ && !options_.documentsOff && !heldBackTools_.empty() &&
             (!docs_->files().empty() || mentionsDocument(turnRequest()))) {
-            offerListedTools({"index_document", "summarize_document", "list_indexed_documents"});
+            offerListedTools({"summarize_document"});
         } else if (!picked.empty()) {
             rebuildSystemPrompt();
         }
@@ -11576,9 +11581,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 const bool generated = !ec && std::any_of(calls.begin(), calls.end(), [&](const auto& c) {
                     if (!c.succeeded || c.name != "bash_execute" || !c.args.is_object() ||
                         c.started == fs::file_time_type::min()) return false;
-                    // Linux can timestamp a write on the preceding clock tick.
+                    // A write can carry the preceding clock tick: up to 10 ms on Linux, 15.6 ms on Windows.
                     // Keep that tolerance local to this output check.
-                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(10))) return false;
+                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(20))) return false;
                     const auto cmd = c.args.value("command", "");
                     return !cmd.empty() && !isReadOnlyShellCommand(cmd);
                 });

@@ -391,9 +391,15 @@ TEST(ShellLexer, APlaceIsFoundHoweverTheCommandWritesIt) {
         commands.push_back(command);
     }
 #endif
+    const auto named = [](const std::string& line) {
+        std::string all;
+        for (const NamedPath& p : pathsNamed(line, bashWords(line))) all += "[" + p.path.substr(0, 200) + "] ";
+        return all;
+    };
     for (const std::string& command : commands) {
         const ShellJudgement judged = judgeShellCommand(command, d.work, {}, &ws);
-        EXPECT_TRUE(!ws.judgeCommand(command, true, d.work).refusal.empty() || !judged.outsideWord.empty()) << shown(command).substr(0, 300);
+        EXPECT_TRUE(!ws.judgeCommand(command, true, d.work).refusal.empty() || !judged.outsideWord.empty())
+            << shown(command).substr(0, 300) << "\nnamed: " << named(command) << "\nopaque: " << judged.opaque;
         std::string inside = command;
         for (size_t at = 0; (at = inside.find(d.other, at)) != std::string::npos; at += d.work.size()) inside.replace(at, d.other.size(), d.work);
         // A mount names two folders in one word, which is a place of its own to the check.
@@ -402,8 +408,9 @@ TEST(ShellLexer, APlaceIsFoundHoweverTheCommandWritesIt) {
         // Longer than a file name may be here, so no folder can be told for it.
         if (command.find(std::string(1100, ' ')) != std::string::npos) continue;
 #endif
-        EXPECT_EQ(ws.judgeCommand(inside, true, d.work).refusal, "") << shown(inside).substr(0, 300);
-        EXPECT_EQ(judgeShellCommand(inside, d.work, {}, &ws).outsideWord, "") << shown(inside).substr(0, 300);
+        EXPECT_EQ(ws.judgeCommand(inside, true, d.work).refusal, "") << shown(inside).substr(0, 300) << "\nnamed: " << named(inside);
+        const ShellJudgement kept = judgeShellCommand(inside, d.work, {}, &ws);
+        EXPECT_EQ(kept.outsideWord, "") << shown(inside).substr(0, 300) << "\nleads to: " << kept.outsidePath << "\nnamed: " << named(inside);
     }
     for (const char* command : {"echo $[ $(cat ../other/x) ]", "echo $((1 + `cat ../other/x`))", "echo $(( $[ $(cat ../other/x) ] ))"}) {
         EXPECT_NE(judgeShellCommand(command, d.work, {}, &ws).outsideWord, "") << command;

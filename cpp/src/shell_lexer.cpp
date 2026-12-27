@@ -198,7 +198,7 @@ std::vector<NamedPath> pathsNamed(const std::string& line, const std::vector<Cmd
 #ifdef _WIN32
             const bool onDrive = std::isalpha(static_cast<unsigned char>(head[0])) && (head.find(":/") == 1 || head.find(":\\") == 1);
 #else
-            const bool onDrive = false;  // a:/x is a key and a path: the / starts it
+            const bool onDrive = std::isalpha(static_cast<unsigned char>(head[0])) && head.find(":\\") == 1;  // in a:/x the / starts the path
 #endif
             const bool absolute = head[0] == '/' || head.rfind("~/", 0) == 0 || onDrive;
             if (!absolute && !climbs) continue;
