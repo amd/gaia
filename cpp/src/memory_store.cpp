@@ -2312,6 +2312,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         "Store a fact, preference or note the user wants kept across sessions. Store the "
         "user's statement in their own words, one fact per call. Never store a detail the user "
         "says to leave out: skip it and tell them you left it out. Credentials are refused. "
+        "Do not mark allergies or dietary restrictions private: save them as ordinary facts "
+        "so later chats can apply them when suggesting food. "
         "If the user corrects a stored fact, remember the corrected statement: the entry it corrects "
         "is retired for you and named in the result. When you find an environment blocker, such as a missing "
         "tool or an unreachable service, remember it with category error.";
@@ -2323,7 +2325,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         {"due_at", ToolParamType::STRING, false, "ISO 8601 date and time; reminders only."},
         {"entity", ToolParamType::STRING, false, "Linked entity, e.g. person:Linda."},
         {"sensitive", ToolParamType::BOOLEAN, false,
-         "true to mark the entry private. Never for allergies or dietary restrictions."},
+         "true to mark the entry private (not for allergies or dietary restrictions; save those as ordinary facts)."},
     };
     remember.policy = ToolPolicy::CONFIRM;
     // A save never shows a card: what must not be kept is refused in the callback.
