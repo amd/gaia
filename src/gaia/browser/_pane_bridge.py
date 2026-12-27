@@ -15,6 +15,7 @@ cannot drift silently.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -29,6 +30,7 @@ from gaia.browser.errors import (
     PageDialogOpen,
     PageOffScope,
     PaneNavigationBlocked,
+    PaneNoReply,
     PaneProtocolMismatch,
     PaneStepFailed,
     PaneUnreachable,
@@ -267,8 +269,8 @@ class PaneBridge:
     ) -> Any:
         """POST /v1/<op> with the bearer token, and return the reply.
 
-        A refused connection, a reset or a timeout raises PaneUnreachable and
-        is never retried here. A bridge error reply raises its mapped error.
+        A refused connection raises PaneUnreachable, and a reset or a timeout
+        its subclass PaneNoReply. Neither is retried here. A bridge error reply raises its mapped error.
         """
         req = urllib.request.Request(
             f"http://127.0.0.1:{self._disc.port}/v1/{op}",
@@ -284,9 +286,11 @@ class PaneBridge:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             raise self._reply_error(e) from e
-        except (urllib.error.URLError, OSError) as e:
-            reason = getattr(e, "reason", e)
-            raise PaneUnreachable(f"{op} failed: {reason}") from e
+        except urllib.error.URLError as e:
+            raise PaneUnreachable(f"{op} failed: {e.reason}") from e
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            # urllib wraps a failure to connect or send; this came while waiting for the reply.
+            raise PaneNoReply(f"{op} failed: {e}") from e
 
     @staticmethod
     def _reply_error(e: urllib.error.HTTPError) -> BrowserError:
