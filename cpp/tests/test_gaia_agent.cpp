@@ -4018,8 +4018,13 @@ TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
         }
     } restore{prevHome};
 
-    // Characters, about four to a token. Both tiers are measured as the apps run them.
-    const std::map<std::string, size_t> budget = {{"full", 44500}, {"compact", 34000}};
+    // An app chat lists the skills GAIA ships, so they count too.
+    const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
+    ASSERT_TRUE(fs::is_directory(hub)) << hub.u8string();
+    fs::copy(hub, home.path / "skills", fs::copy_options::recursive);
+
+    // Characters, about four to a token: what v0.28.2 sent. A new chat must not start slower than the last release.
+    const std::map<std::string, size_t> budget = {{"full", 46700}, {"compact", 37600}};
     for (const auto& [tier, limit] : budget) {
         bench::MockLlmServer mock;
         mock.pushResponse(answer("Hi."));
@@ -4044,8 +4049,8 @@ TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
         std::cout << "[prompt budget] " << tier << ": system " << env << " + tools " << tools << " = " << sent
                   << " chars (budget " << limit << ")\n";
         EXPECT_LE(sent, limit) << "The " << tier << " prompt grew to " << sent << " characters, past its budget of "
-                               << limit << ". Make room by cutting text elsewhere, or raise the budget in this test "
-                               << "with a reason in the PR.";
+                               << limit << ", so every new chat would start slower than in the last release. "
+                               << "Shorten or hold back text elsewhere.";
     }
 }
 
