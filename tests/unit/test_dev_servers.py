@@ -787,6 +787,25 @@ def test_the_static_server_imports_nothing_from_the_folder_it_serves(tmp_path):
     assert not marker.exists(), marker.read_text()
 
 
+def test_the_packaged_app_can_run_the_static_servers_command(tmp_path, monkeypatch):
+    """There sys.executable is GAIA itself, which runs its own modules and no script."""
+    from gaia import frozen
+
+    ran = []
+    monkeypatch.setattr(frozen, "core_executable", sys.executable)
+    monkeypatch.setattr(sys, "argv", ["gaia"])
+    monkeypatch.setattr(
+        frozen.runpy, "run_module", lambda name, **_: ran.append((name, sys.argv[1:]))
+    )
+    argv = dev_servers.static_spec(tmp_path, 18123).argv
+    assert argv[0] == sys.executable
+    assert frozen.dispatch(argv[1:]) == 0
+    folder = str(tmp_path.resolve())
+    assert ran == [
+        ("gaia.browser.static_server", ["--port", "18123", "--directory", folder])
+    ]
+
+
 def _fetch_when_up(url: str) -> str:
     # A loaded CI runner can take well over 15 s to start a Python process.
     deadline = time.monotonic() + 60
