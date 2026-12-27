@@ -1874,8 +1874,8 @@ _NEXT_RATE_LINE = re.compile(r"[ \t]*(?:,[ \t]*)?\r?\n[ \t]*(?:[-*•][ \t]+)?")
 _PAIR = re.compile(
     rf"\b([A-Z]{{3}}) */ *([A-Z]{{3}})(?: *[:=] *| +(?i:at) +| *)({_NUM})(?!\w|\.\d| *[-/]\d)"
 )
-# ISO 4217 codes from CLDR 48, plus ICU's fund and metal units.
-# Keep this local. Provider names in brackets are not currency codes.
+# ISO 4217 codes from CLDR 48 and ICU's fund and metal units, followed by
+# common non-ISO labels. Provider names in brackets are not currency codes.
 _RATE_CODES = "|".join(
     "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND "
     "BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CLF CLP CNY COP COU "
@@ -1887,7 +1887,8 @@ _RATE_CODES = "|".join(
     "SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY "
     "TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES VND VUV WST XAF XAG "
     "XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XUA YER ZAR ZMW ZWG "
-    "ZWL".split()
+    "ZWL "
+    "BTC CNH ETH RMB".split()
 )
 # Interpret names and symbols only within a currency pair. A price such as
 # "¥150" alone says nothing about how much a dollar buys.
@@ -1902,6 +1903,7 @@ _RATE_NAMES = {
     "yen": "JPY",
     "chinese yuan": "CNY",
     "yuan": "CNY",
+    "renminbi": "CNY",
     "euro": "EUR",
     "british pound": "GBP",
     "swiss franc": "CHF",
@@ -2049,6 +2051,11 @@ def _stated_rates(text: str, *, request: bool = False) -> Iterable[Tuple[str, fl
 _RatePairs = Dict[Tuple[str, float, bool], Set[str]]
 
 
+def _rate_code(code: str) -> str:
+    """RMB names the yuan. Keep explicitly offshore CNH quotes distinct."""
+    return "CNY" if code == "RMB" else code
+
+
 def _rate_evidence(
     sources: Sequence[str],
 ) -> Tuple[Set[Tuple[str, float]], _RatePairs, _RatePairs]:
@@ -2065,6 +2072,7 @@ def _rate_evidence(
         return _RATE_NAMES.get(name.lower().removesuffix("s"), name.upper())
 
     def add(base: str, quote: str, value: str, *, uncertain: bool = False) -> str:
+        base, quote = _rate_code(base), _rate_code(quote)
         pairs = unclear if uncertain else targets
         pairs.setdefault((base, _number(value), False), set()).add(quote)
         if quote:
@@ -2085,7 +2093,9 @@ def _rate_evidence(
     def equation(m: re.Match) -> str:
         base = currency(m["base"]) if m["base"] else _RATE_SIGNS[m["unit"]]
         # The name, symbol and any parenthesized unit must agree.
-        units = {currency(v) for v in (m["prefix"], m["quote"], m["label"]) if v}
+        units = {
+            _rate_code(currency(v)) for v in (m["prefix"], m["quote"], m["label"]) if v
+        }
         if m["sign"]:
             units.add(_RATE_SIGNS[m["sign"]])
         if len(units) > 1:
@@ -2130,7 +2140,7 @@ def _conversion_target(blocks: Sequence[Block], claim: _Claim) -> str:
     target = re.fullmatch(
         rf"(?:(?:amount|total)[ _-])?({_RATE_CODES})", header[col].strip(), re.I
     )
-    return target[1].upper() if target else ""
+    return _rate_code(target[1].upper()) if target else ""
 
 
 def _quoted_rates(text: str) -> Set[Tuple[str, float]]:
@@ -2188,7 +2198,7 @@ def _conversion_rows(
         cells = {cell.strip() for cell in row}
         for currency, rate, divide in factors:
             if currency in cells:
-                yield currency, rate, divide, amounts
+                yield _rate_code(currency), rate, divide, amounts
 
 
 def _mark_conversions(
@@ -2230,6 +2240,7 @@ def _mark_conversions(
     quotes, pairs, unclear = _rate_evidence([*independent, context])
     quotes.update(_stated_rates(query, request=True))
     quotes.update(_stated_rates(context))
+    quotes = {(_rate_code(code), value) for code, value in quotes}
     amounts = _Corpus(_money_evidence("\n\n".join(independent))).numbers
     for currency, rate, divide, row in _conversion_rows(blocks, claims, factors):
         targets = pairs.get((currency, rate, divide), set())

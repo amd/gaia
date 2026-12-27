@@ -1804,6 +1804,20 @@ def _invoice_with_quote(source, target, rate, quote):
         ("USD", "INR", 83, "1 USD = 83 rupees"),
         ("USD", "INR", 83, "1 USD = 83 INR (RBI)"),
         ("USD", "INR", 83, "83 INR per USD [RBI]"),
+        ("USD", "RMB", 7.2, "1 USD = 7.2 RMB"),
+        ("USD", "RMB", 7.2, "7.2 RMB per USD"),
+        ("USD", "CNY", 7.2, "1 USD = RMB 7.2 (XYZ)"),
+        ("USD", "CNY", 7.2, "7.2 renminbi per USD"),
+        ("USD", "RMB", 7.2, "USD/CNY 7.2"),
+        ("USD", "CNY", 7.2, "USD/RMB 7.2"),
+        ("USD", "RMB", 7.2, "1 USD = 7.2 CNY (RMB)"),
+        ("RMB", "USD", 0.14, "1 CNY is 0.14 USD"),
+        ("CNY", "USD", 0.14, "1 RMB is 0.14 USD"),
+        ("CNY", "USD", 0.14, "Rates: RMB 0.14"),
+        ("USD", "CNH", 7.2, "1 USD = CNH 7.2"),
+        ("BTC", "USD", 97000, "1 BTC is 97000 USD"),
+        ("ETH", "USD", 2700, "2700 USD per ETH"),
+        ("USD", "ETH", 0.002, "1 USD = 0.002 ETH"),
         ("USD", "JPY", 150.25, "1 USD = JPY 150.25"),
         ("USD", "JPY", 150.25, "1 USD = JPY 150.25 (FED)"),
         ("USD", "JPY", 150, "1 USD = 150 [SNB rate]"),
@@ -1825,6 +1839,31 @@ def _invoice_with_quote(source, target, rate, quote):
 )
 def test_invoice_rates_with_everyday_names_or_notes(source, target, rate, quote):
     assert _invoice_with_quote(source, target, rate, quote) == []
+
+
+@pytest.mark.parametrize(
+    "target,quote",
+    [
+        ("CNY", "1 USD = 7.2 CNH"),
+        ("CNH", "7.2 CNY per USD"),
+        ("RMB", "1 USD = 7.2 CAD"),
+        ("RMB", "1 RMB = 7.2 USD"),
+        ("RMB", "1 USD = 7.2 BOX"),
+        ("RMB", "1 USD = 7.2 RMBx"),
+        ("RMB", "1 USD = 7.2 RBI"),
+        ("RMB", "Invoice total 7.2 RMB"),
+        ("RMB", "1 USD = 7.25 RMB"),
+        ("BTC", "1 USD = 7.2 ETH"),
+        ("ETH", "1 USD = 7.2 JPY"),
+        ("EUR", "1 USD = 7.2 (RMB)"),
+        ("EUR", "1 USD = 7.2 EUR (CNH)"),
+        ("EUR", "1 USD = 7.2 EUR [BTC]"),
+        ("EUR", "1 USD = 7.2 EUR (ETH rate)"),
+    ],
+)
+def test_invoice_rate_must_match_the_named_currency(target, quote):
+    findings = _invoice_with_quote("USD", target, 7.2, quote)
+    assert findings and "9000.00" in findings[0].note
 
 
 @pytest.mark.parametrize(
