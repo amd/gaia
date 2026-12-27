@@ -93,7 +93,6 @@ _UNSUPPORTED_OPERATORS = frozenset(
 )
 
 _state_lock = threading.Lock()
-_attached = True
 
 
 class UnsupportedQuery(ValueError):
@@ -105,16 +104,87 @@ def fixture_path() -> Optional[str]:
     return os.environ.get(EVAL_MAILBOX_ENV) or None
 
 
+def _state_path() -> Optional[Path]:
+    path = fixture_path()
+    if not path:
+        return None
+    # Keep the attach/detach state outside the source checkout during evals.
+    # The Agent UI backend and the native mail_service subprocess both inherit
+    # GAIA_HOME, so they see the same file.
+    home = os.environ.get("GAIA_HOME")
+    if home:
+        return Path(home) / "eval" / "mailbox_fixture.state"
+    # Fallback for manual runs without GAIA_HOME: keep the file out of the
+    # checkout and derive a stable per-mailbox name so both processes agree.
+    import hashlib
+    import tempfile
+
+    digest = hashlib.sha256(str(Path(path).expanduser()).encode("utf-8")).hexdigest()[
+        :16
+    ]
+    return Path(tempfile.gettempdir()) / f"gaia-eval-mailbox-{digest}.state"
+
+
+def _read_attached() -> bool:
+    state = _state_path()
+    if state is None:
+        return True
+    try:
+        value = state.read_text(encoding="utf-8").strip().lower()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        logger.warning(
+            "eval fixture mailbox state unreadable at %s; treating as attached", state
+        )
+        return True
+    if value in {"0", "false", "detached"}:
+        return False
+    if value in {"1", "true", "attached"}:
+        return True
+    logger.warning(
+        "eval fixture mailbox state invalid at %s; treating as attached", state
+    )
+    return True
+
+
+def _write_attached(attached: bool) -> None:
+    state = _state_path()
+    if state is None:
+        return
+    if attached:
+        # Attached is the default; removing the file avoids leaving eval state
+        # behind in a source checkout or temp home after the run.
+        try:
+            state.unlink()
+        except FileNotFoundError:
+            return
+        except OSError:
+            logger.warning(
+                "eval fixture mailbox state could not be cleared at %s", state
+            )
+        return
+    state.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state.with_suffix(state.suffix + ".tmp")
+    tmp.write_text("detached\n", encoding="utf-8")
+    tmp.replace(state)
+
+
+def reset_attached() -> None:
+    """Clear persisted detach state so a fresh process starts attached."""
+    with _state_lock:
+        _write_attached(True)
+
+
 def is_attached() -> bool:
     with _state_lock:
-        return _attached
+        return _read_attached()
 
 
 def set_attached(attached: bool) -> None:
     """Attach or detach the fixture for sessions whose mail tools start next."""
-    global _attached
     with _state_lock:
-        _attached = bool(attached)
+        _write_attached(bool(attached))
     logger.warning("eval fixture mailbox %s", "attached" if attached else "DETACHED")
 
 
