@@ -3635,6 +3635,7 @@ struct RefusalRig {
     std::string pageText = "x";
     bool blankPage = false;
     std::string button;                               // also on the page, as g1e4
+    std::string buttonContext;                        // the words around it
     std::atomic<int> acts{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     gaia::json readReply = gaia::json::object();      // added to the reply for reading the page
@@ -3700,7 +3701,7 @@ struct RefusalRig {
                 {"elements", gaia::json::array({link("g1e1", "Admin", "http://localhost:8765/"),
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
-            if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}});
+            if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}, {"context", buttonContext}});
             if (blankPage) value["elements"] = gaia::json::array();
             gaia::json body = {{"tabId", "t"}, {"url", tabUrl},
                                {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
@@ -3921,6 +3922,17 @@ TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndO
     rig.run("browser_click", {{"ref", "g1e3"}});
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 5);
+}
+
+TEST(BrowserPaneActOnceTest, DifferentProductsInTheSamePlaceAreNotARepeat) {
+    RefusalRig rig;
+    rig.button = "Add to cart";
+    for (int i = 1; i <= 4; ++i) {
+        rig.buttonContext = "Product " + std::to_string(i);
+        rig.run("browser_snapshot", gaia::json::object());
+        EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e4"}}).value("status", ""), "ok") << i;
+    }
+    EXPECT_EQ(rig.acts, 4);
 }
 
 TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {

@@ -241,6 +241,9 @@ constexpr const char* kSnapshotJs = R"JS(
   const rank = (item) => (item.seen ? 0 : item.repeat ? 2 : 1);
   const chosen = new Set([0, 1, 2].flatMap((r) => found.filter((item) => rank(item) === r)).slice(0, maxElements));
   if (chosen.size < found.length) truncated = true;
+  // What a page is known by must not change with where it is scrolled to.
+  const known = found.slice(0, maxElements).map(({ el, name }) =>
+    name + '\t' + (el.type === 'password' ? '' : clean(el.value)) + (el.checked || el.getAttribute('aria-checked') === 'true' ? 'x' : ''));
   // The words around one of several same-named controls, up to where the next one begins.
   const contextOf = (item) => {
     if (item.same.length < 2) return '';
@@ -282,6 +285,7 @@ constexpr const char* kSnapshotJs = R"JS(
     url: window.location.href,
     title: document.title || '',
     elements,
+    known,
     truncated,
     text: rawText.slice(0, maxTextChars),
     text_truncated: rawText.length > maxTextChars,
@@ -1232,7 +1236,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
             sameSlotClickStreak_ = 0;
         }
         std::string shows = merged.value("text", "");
-        for (const auto& el : merged["elements"]) {
+        for (const auto& label : merged.value("known", json::array())) shows += "\n" + label.get<std::string>();
+        for (const auto& el : merged.contains("known") ? json::array() : merged["elements"]) {
             shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
         }
         pageIsNew_ = pagesSeen_.insert(std::hash<std::string>{}(shows)).second;
@@ -1388,6 +1393,8 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
             wasDestructive = (targetMeta->role != "link") && isDestructiveBrowserLabel(targetMeta->label);
         }
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        // On a long page another control can take the same place in the list.
+        if (targetMeta) slot += "\n" + targetMeta->context;
 
         // Strip snapshot generation prefix (e.g. "g53e5" -> "e5") so repeated toggles of the
         // same control across snapshots are caught before burning the turn budget.
