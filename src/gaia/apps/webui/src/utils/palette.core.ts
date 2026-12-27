@@ -5,7 +5,7 @@ import type { Theme } from './theme';
 
 /** The default look (index.css), a palette from palettes.css, or the user's own colors. */
 export type PaletteId =
-    | 'default' | 'stone' | 'marble' | 'glacier' | 'forest' | 'sage' | 'basalt' | 'gold' | 'dusk' | 'custom';
+    | 'default' | 'brass' | 'stone' | 'marble' | 'glacier' | 'forest' | 'sage' | 'basalt' | 'gold' | 'dusk' | 'custom';
 
 export interface PaletteInfo {
     id: PaletteId;
@@ -15,7 +15,8 @@ export interface PaletteInfo {
 }
 
 export const PALETTES: PaletteInfo[] = [
-    { id: 'default', name: 'Slate', swatch: ['#F2F1EE', '#B08D57', '#D9B77C'] },
+    { id: 'default', name: 'Slate', swatch: ['#F2F1EE', '#0E7A75', '#7FD3CC'] },
+    { id: 'brass', name: 'Slate and brass', swatch: ['#F2F1EE', '#A58552', '#D9B77C'] },
     { id: 'stone', name: 'Stone and ink', swatch: ['#FAFAF9', '#2B2B29', '#E4E4E0'] },
     { id: 'marble', name: 'Blue marble', swatch: ['#F8FAFC', '#1F5FA8', '#5B9BE6'] },
     { id: 'glacier', name: 'Glacier', swatch: ['#F7FAFA', '#2C6E78', '#5FB4BF'] },

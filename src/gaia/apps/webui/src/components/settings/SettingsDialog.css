@@ -1215,6 +1215,7 @@
 .settings-setup-row-value {
     display: block;
 }
+[dir='rtl'] .settings-setup-row-value { text-align: right; }
 
 [dir='rtl'] .settings-setup-chevron {
     transform: scaleX(-1);

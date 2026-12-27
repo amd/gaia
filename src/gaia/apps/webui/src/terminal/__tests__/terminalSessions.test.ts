@@ -4,9 +4,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GaiaTerminalBridge } from '../../types/agent';
 
+const fonts = vi.hoisted(() => ({ set: [] as string[], load: vi.fn(async () => []) }));
+
 /** xterm's own parser isn't under test; this stands in with just the end-of-command marker. */
 vi.mock('@xterm/xterm', () => {
     class Terminal {
+        options: { fontFamily: string; fontSize: number };
+        constructor(options: { fontFamily: string; fontSize: number }) {
+            const seen = fonts.set;
+            this.options = { ...options, get fontFamily() { return seen[seen.length - 1] ?? options.fontFamily; }, set fontFamily(f) { seen.push(f); } };
+        }
         cols = 80;
         rows = 24;
         buffer = { active: { baseY: 0, cursorY: 0, getLine: () => undefined } };
@@ -71,13 +78,28 @@ const active = () => useTerminalStore.getState().tabs.find((t) => t.key === useT
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'Date'] });
     vi.resetModules();
+    fonts.set.length = 0;
+    fonts.load.mockClear();
     // jsdom has no font loader.
-    Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: Promise.resolve() } });
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { load: fonts.load } });
 });
 
 afterEach(() => {
     vi.useRealTimers();
     delete window.gaiaTerminal;
+});
+
+describe('a tab that opens before the code font has loaded', () => {
+    it('asks for the font, then measures its letters again', async () => {
+        document.documentElement.style.setProperty('--font-mono', 'Code Face');
+        const { sessions } = await load();
+        sessions.offerCommand('git status');
+        await show(sessions, active().key);
+        document.documentElement.style.removeProperty('--font-mono');
+        expect(fonts.load).toHaveBeenCalledWith('13px Code Face');
+        // xterm only measures again when the family really changes.
+        expect(fonts.set).toEqual(['monospace', 'Code Face']);
+    });
 });
 
 describe('a command GAIA offers', () => {

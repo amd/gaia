@@ -52,10 +52,10 @@ describe('table columns', () => {
 });
 
 describe('headings', () => {
-    it('step up from the 16 px body text', () => {
+    it('step up from the body text', () => {
         const body = Number(/--fs-prose: ([\d.]+)px/.exec(indexCss)?.[1]);
         const size = (cls: string) => body * Number(new RegExp(`\\.${cls} \\{[^}]*font-size: ([\\d.]+)em`).exec(flat)?.[1]);
-        expect(body).toBe(16);
+        expect(body).toBe(17.5);
         expect(size('md-h2')).toBeGreaterThanOrEqual(22);
         expect(size('md-h3')).toBeGreaterThanOrEqual(19);
         expect(size('md-h4')).toBeGreaterThanOrEqual(17);

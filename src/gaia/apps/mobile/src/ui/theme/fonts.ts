@@ -13,7 +13,8 @@ import { faces } from '../tokens/generated';
 export type Weight = 'regular' | 'medium' | 'semibold' | 'bold';
 
 const key = (face: string) => face.replace(/\s+/g, '');
-const SANS = key(faces.sans);
+// The phone ships Inter; the desktop's Source Sans 3 isn't bundled here yet.
+const SANS = 'Inter';
 const MONO = key(faces.mono);
 const GREETING = key(faces.greeting);
 
