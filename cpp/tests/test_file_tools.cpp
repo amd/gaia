@@ -2420,6 +2420,9 @@ TEST_F(FileToolsTest, Largest_AddsUpEveryFolderIgnoredOnesIncluded) {
     // node_modules is all "dep", so only "dep" is listed.
     EXPECT_EQ(rowNames(all["largest_folders"]), (std::vector<std::string>{"app", "dep", "src", "deep"})) << all.dump();
     EXPECT_EQ(all["largest_folders"][0]["size"], "3.72 MB") << "a folder counts what is below it";
+    EXPECT_EQ(all["largest_folders"][0]["files"], 3) << all.dump();
+    EXPECT_EQ(all["largest_folders"][1]["files"], 1) << all.dump();
+    EXPECT_FALSE(all["largest_files"][0].contains("files")) << all.dump();
     EXPECT_EQ(toolResultPreview("file_search", all).rfind("Added up 5 files: ", 0), 0u);
 
     const json videos = largestIn(tempDir_, "**/*.mp4");

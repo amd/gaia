@@ -118,7 +118,7 @@ struct Folder {
     size_t ready = 1;                         // folders in this branch, itself included, no reader has taken yet
     std::list<std::unique_ptr<Folder>> open;  // subfolders not counted yet, the next one to read last
     std::list<std::unique_ptr<Folder>>::iterator self;  // where `up` holds it
-    Size bytes = 0, largest = 0;  // `largest` is its largest subfolder
+    Size bytes = 0, largest = 0, files = 0;  // `largest` is its largest subfolder
     bool partial = false;
 
     fs::path under(const fs::path& root) const {
@@ -137,14 +137,14 @@ std::string sizeText(Size bytes) {
     return text;
 }
 
-// The largest few: size, path, and whether part of it was not read.
-struct Largest : std::set<std::tuple<Size, std::string, bool>> {
+// The largest few: size, path, whether part of it was not read, and how many files a folder holds.
+struct Largest : std::set<std::tuple<Size, std::string, bool, Size>> {
     bool wants(size_t most, Size bytes) const {
         return bytes > 0 && (size() < most || bytes > std::get<0>(*begin()));
     }
-    void offer(size_t most, Size bytes, const fs::path& dir, const Name& name, bool partial) {
+    void offer(size_t most, Size bytes, const fs::path& dir, const Name& name, bool partial, Size files = 0) {
         if (!wants(most, bytes)) return;
-        emplace(bytes, shown(name.empty() ? dir : dir / name), partial);
+        emplace(bytes, shown(name.empty() ? dir : dir / name), partial, files);
         if (size() > most) erase(begin());
     }
     void merge(size_t most, const Largest& other) {
@@ -155,6 +155,7 @@ struct Largest : std::set<std::tuple<Size, std::string, bool>> {
         json rows = json::array();
         for (auto row = rbegin(); row != rend(); ++row) {
             rows.push_back({{"path", std::get<1>(*row)}, {"size", sizeText(std::get<0>(*row))}});
+            if (std::get<3>(*row) > 0) rows.back()["files"] = std::get<3>(*row);
             if (std::get<2>(*row)) rows.back()["at_least"] = true;
         }
         return rows;
@@ -225,9 +226,10 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
             if (!up) break;
             // Nearly all one subfolder: that row says it already.
             if (folder->largest / 9 <= folder->bytes / 10 && folders.wants(rows, folder->bytes)) {
-                folders.offer(rows, folder->bytes, folder->under(root), {}, folder->partial);
+                folders.offer(rows, folder->bytes, folder->under(root), {}, folder->partial, folder->files);
             }
             up->bytes += folder->bytes;
+            up->files += folder->files;
             up->largest = (std::max)(up->largest, folder->bytes);
             if (folder->partial && !up->up) cut.push_back({folder->bytes, shown(folder->under(root))});
             up->partial = up->partial || folder->partial;
@@ -286,6 +288,7 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
             seen += entries;
             fileCount += count;
             folder->bytes += bytes;
+            folder->files += count;
             folder->listed = true;
             files.merge(rows, big);
             drives.insert(drives.end(), mounted.begin(), mounted.end());
@@ -333,7 +336,7 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
         for (const auto& name : names) text += (text.empty() ? "" : ", ") + name;
         return text;
     };
-    std::string note = "A folder's size includes its subfolders. Links, other drives and cloud files not stored here are not counted, and a file with several names is counted once.";
+    std::string note = "A folder's size and files include its subfolders. Links, other drives and cloud files not stored here are not counted, and a file with several names is counted once.";
     json result = {{"folder", shown(root)}, {"size", sizeText(total)}, {"files", fileCount}};
     std::error_code ec;
     const fs::space_info drive = root == root.root_path() ? fs::space(root, ec) : fs::space_info{};

@@ -2407,7 +2407,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
          "Return files modified in the last 1-36500 days, newest first, with size and age. "
          "Use pattern '*' for all files. Cannot combine with content_pattern. Limit 200 results."},
         {"largest", ToolParamType::BOOLEAN, /*required=*/false,
-         "List the biggest folders and files under path by size, in one call of at most 20 s "
+         "List the biggest folders and files under path by size, with how many files each folder holds, in one "
+         "call of at most 20 s. Give path the outermost folder, not each folder in it: all are covered "
          "(pattern '*' for all files; path 'C:\\' or '/' for the whole PC)"},
     };
     info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
