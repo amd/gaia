@@ -117,7 +117,9 @@ Dependabot can't see these pins because they are string literals in Python, so r
 3. **Compare tool names against what GAIA references.** Grep `docs/connectors/`, `hub/skills/`, and `src/` for the old names and update every hit in the same PR.
 4. **Bump the pin** in `mcp_servers.py` and run `python -m pytest tests/unit/connectors/ -q`.
 
-Existing users get a new pin without reconnecting: when GAIA loads `~/.gaia/mcp_servers.json`, each catalog connector's command, args and env names come from the current catalog, and the user's own settings in the file (the on/off toggle, a `timeout`, a plain env value they added) are kept. A hand edit to a catalog connector's command or args is replaced; to run a different command, add the server under its own name. A renamed env var still reads the secret saved under the old name, as long as exactly one key changed. Tool renames still reach every user at once, so call them out in the release notes.
+The Python SDK's `MCPConfig` picks up the current catalog command, arguments and environment names when it loads the global `mcp_servers.json`. It keeps the on/off toggle, timeout and extra plain environment values. If exactly one environment key changed, the SDK can still read the secret from its old keyring slot.
+
+Native chat uses the saved launch settings. After a pin changes, [Check](/connectors#check-your-setup) can ask users to configure the connector again before testing it. Call out pin changes and tool renames in the release notes.
 
 ## See also
 
