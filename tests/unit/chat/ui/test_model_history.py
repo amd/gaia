@@ -213,12 +213,17 @@ def test_autonomous_execution_restores_and_persists_real_database(monkeypatch, f
     from gaia.ui.agent_loop import AgentLoop
 
     db = ChatDatabase(":memory:")
-    session = db.create_session()
+    name = "Google annual report.pdf"
+    doc = db.add_document(name, "/private/report.pdf", "hash", 6_000_000, 0)
+    db.update_document_status(doc["id"], "cancelled")
+    session = db.create_session(document_ids=[doc["id"]])
     db.add_message(session["id"], "user", "read fact")
     db.add_message(session["id"], "assistant", "answer", model_messages=_trace())
     captured = []
+    prompts = []
 
     def dispatch(handler, request, **kwargs):
+        prompts.append((request.message, kwargs.get("document_status")))
         captured.extend(kwargs["turns"])
         if fails:
             raise RuntimeError("injected tick error")
@@ -236,6 +241,8 @@ def test_autonomous_execution_restores_and_persists_real_database(monkeypatch, f
     assert captured == [_trace()]
     rows = db.get_context_messages(session["id"])
     assert rows[-1]["role"] == "autonomous"
+    assert prompts == [(rows[-1]["content"], [{"name": name, "state": "cancelled"}])]
+    assert name not in str(rows)
     if fails:
         assert rows[-1]["model_messages"] is None
     else:

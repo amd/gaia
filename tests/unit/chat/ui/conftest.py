@@ -1,6 +1,7 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 import logging
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -35,6 +36,25 @@ def register_in_process_agent(monkeypatch):
         monkeypatch.setitem(get_agent_registry()._agents, agent_id, registration)
 
     return register
+
+
+@pytest.fixture
+def settled_document():
+    """The row of an added document once it is no longer being read."""
+
+    def settled(client, response, timeout_s=60.0):
+        assert response.status_code == 200, response.text
+        doc_id = response.json()["id"]
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            rows = client.get("/api/documents").json()["documents"]
+            row = next(d for d in rows if d["id"] == doc_id)
+            if row["indexing_status"] not in ("pending", "indexing"):
+                return row
+            time.sleep(0.05)
+        raise AssertionError(f"still being read: {row}")
+
+    return settled
 
 
 @pytest.fixture(autouse=True)

@@ -48,6 +48,27 @@ beforeEach(() => {
     });
 });
 
+it('shows the first indexing drop in chat while the next file is uploading', async () => {
+    const active: Document = {
+        ...BROKEN, id: 'doc-big', filename: 'book.pdf', file_size: 6_000_000,
+        indexing_status: 'indexing', error_kind: null, last_error: null,
+    };
+    let duringSecond: Document[] = [];
+    mockedApi.uploadDocumentBlob.mockResolvedValueOnce(active).mockImplementationOnce(async () => {
+        duringSecond = useChatStore.getState().documents;
+        return BROKEN;
+    });
+    mockedApi.listDocuments.mockResolvedValueOnce({
+        documents: [active, BROKEN], total: 2, total_size_bytes: active.file_size + BROKEN.file_size, total_chunks: 0,
+    });
+
+    await addDroppedFiles('sess-1', [new File(['a'], active.filename), new File(['b'], BROKEN.filename)]);
+
+    expect(duringSecond).toEqual([active]);
+    expect(useChatStore.getState().sessions[0].document_ids).toEqual([active.id]);
+    expect(mockedApi.attachDocument).toHaveBeenCalledTimes(1);
+});
+
 describe('a dropped file GAIA could not read', () => {
     it('is reported and not attached to the chat', async () => {
         const failures = await addDroppedFiles('sess-1', [new File(['%PDF'], 'broken.pdf')]);
