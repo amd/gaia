@@ -8103,30 +8103,86 @@ TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) 
     auto options = optionsFor(w);
     options.shell = std::make_shared<ShellSession>(w.path.string());
     GaiaAgent agent(cfg, options);
-    agent.applyLaunchConfig({"reset_shell_session"});
+    agent.applyLaunchConfig({"list_tables"});
     agent.processQuery("Hello.");
     const auto first = json::parse(mock.receivedBodies().back());
     const auto tools = toolNamesIn(first);
-    for (const auto* name : {"search_tools", "call_tool", "query_documents", "file_read", "bash_execute"}) {
+    for (const auto* name : {"search_tools", "call_tool", "query_documents", "file_read", "bash_execute",
+                             "index_document", "list_indexed_documents", "list_automations", "wait_for_condition",
+                             "get_shell_state", "reset_shell_session", "get_index_status", "clear_code_index"}) {
         EXPECT_TRUE(has(tools, name)) << name;
     }
-    for (const auto* name : {"get_shell_state", "reset_shell_session", "list_indexed_documents", "index_document"}) {
+    for (const auto* name : {"get_system_info", "list_tables", "generate_image"}) {
         EXPECT_FALSE(has(tools, name)) << name;
     }
     EXPECT_NE(first["messages"][0]["content"].get<std::string>().find("call_tool"), std::string::npos);
     auto call = [&](const std::string& name) {
         return agent.toolRegistry().executeTool("call_tool", {{"name", name}, {"arguments", json::object()}});
     };
-    EXPECT_EQ(call("get_shell_state").value("status", ""), "success");
-    EXPECT_TRUE(call("reset_shell_session").contains("error"));
+    EXPECT_FALSE(call("get_system_info").contains("error"));
+    EXPECT_TRUE(call("list_tables").contains("error"));
     agent.processQuery("List indexed documents.");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["tools"], first["tools"]);
 }
 
-TEST(GaiaAgentTest, DynamicToolsOfferDocumentToolsForAttachedOrNamedDocuments) {
+// A tool that only reads and needs no arguments is what answers a plain question ("what reminders do I
+// have?"). Left out of the first request, a small model says it can't help instead of searching for it.
+TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
+    // Held back anyway, and the sent tool that covers the question.
+    const std::map<std::string, std::string> coveredBy = {
+        {"list_files", "file_search"},
+        {"get_system_info", "bash_execute"},
+        {"skill_status", "list_skills"},
+        // Only of use in data, picture or sound work, which starts with a skill.
+        {"list_tables", "load_skill"},
+        {"list_sd_models", "load_skill"},
+        {"get_generation_history", "load_skill"},
+        {"list_audio_generation_models", "load_skill"},
+        // Desktop only, and named in the request that needs them.
+        {"list_windows", "search_tools"},
+        {"read_clipboard", "search_tools"},
+        {"take_screenshot", "search_tools"},
+    };
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    for (const char* tier : {"full", "compact"}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.featureTier = tier;
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        o.webTools = true;
+        o.screenshots = true;
+        o.desktop = true;
+        o.shell = std::make_shared<ShellSession>(w.path.string());
+        GaiaAgent agent(cfg, o);
+        agent.processQuery("Hello.");
+        const auto sent = toolNamesIn(json::parse(mock.receivedBodies().back()));
+        size_t checked = 0;
+        for (const auto& [name, tool] : agent.toolRegistry().allTools()) {
+            const bool needsArguments = std::any_of(tool.parameters.begin(), tool.parameters.end(),
+                                                    [](const ToolParameter& p) { return p.required; });
+            if (!tool.enabled || needsArguments || !readsOnly(name)) continue;
+            ++checked;
+            const auto other = coveredBy.find(name);
+            if (other == coveredBy.end()) {
+                EXPECT_TRUE(has(sent, name)) << tier << ": " << name << " answers a plain question but is held back. Add it "
+                                             << "to kCritical in gaia_agent.cpp, or name the sent tool that covers it here.";
+            } else {
+                EXPECT_TRUE(has(sent, other->second)) << tier << ": " << name << " relies on " << other->second;
+            }
+        }
+        EXPECT_GT(checked, 5u) << tier;
+    }
+}
+
+TEST(GaiaAgentTest, DynamicToolsOfferTheSummaryToolForAttachedOrNamedDocuments) {
     Workdir w;
     bench::MockLlmServer mock;
-    mock.pushResponses(answer("It is about bicycles."), 3);
+    mock.pushResponses(answer("It is about bicycles."), 5);
     std::ofstream(w.path / "unrelated.csv") << "quarter,revenue";
     EXPECT_EQ(GaiaAgent::namedFiles("Check book.epub."), (std::vector<std::string>{"book.epub"}));
     testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
@@ -8144,10 +8200,13 @@ TEST(GaiaAgentTest, DynamicToolsOfferDocumentToolsForAttachedOrNamedDocuments) {
         agent.applyLaunchConfig({"summarize_document"});
         agent.processQuery(request);
         const auto tools = toolNamesIn(json::parse(mock.receivedBodies().back()));
-        EXPECT_TRUE(has(tools, "index_document"));
         EXPECT_TRUE(has(tools, "query_documents"));
-        EXPECT_TRUE(has(tools, "list_indexed_documents"));
-        EXPECT_FALSE(has(tools, "summarize_document"));
+        EXPECT_FALSE(has(tools, "summarize_document")) << "switched off at launch";
+    }
+    for (const auto& [request, offered] : std::map<std::string, bool>{{"What is book.epub about?", true}, {"Hello.", false}}) {
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery(request);
+        EXPECT_EQ(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "summarize_document"), offered) << request;
     }
 }
 
