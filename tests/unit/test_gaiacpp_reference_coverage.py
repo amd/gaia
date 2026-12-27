@@ -66,4 +66,12 @@ def test_image_generation_availability_and_approvals():
         policy, when = matches[0]
         assert policy.startswith("Ask" if name in gated else "Free"), name
         if name == "generate_image":
-            assert re.search(r"\bfull[ -]tier\b", when, re.I), when
+            args = _section(MAIN, "Cli parseArgs(", "\n}\n")
+            off = set(
+                re.findall(
+                    r'a == "(--[^"]+)"\) cli\.no(?:ImageGeneration|Media) = true', args
+                )
+            )
+            assert len(off) == 3, "parseArgs no longer turns pictures off this way"
+            small_model = {"--image-model", "imageModel", "--all-features"}
+            assert not _missing(off | small_model, when)

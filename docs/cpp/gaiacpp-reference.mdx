@@ -114,8 +114,6 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ### Turning features off and on
 
-If a script still passes `--feature-tier`, remove it. The model now determines the defaults. Use `--all-features` to keep every feature available, or turn individual features off with the flags below.
-
 | Flag | Modes | What it does |
 |---|---|---|
 | `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch` and `open_url`, and refuses shell commands that go online |
@@ -131,6 +129,7 @@ If a script still passes `--feature-tier`, remove it. The model now determines t
 | `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled. Env `GAIA_MEMORY_DISABLED=1` |
 | `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
 | `--all-features` | All, daemon | Leaves nothing out because of the chat model. Without it, pictures, email and helpers are off on a small model, and the 2B also goes without memory and skills. The other `--no-*` flags still apply |
+| `--feature-tier` | All | Removed: passing it stops the launch with an error. The model now decides the defaults. Use `--all-features` to keep every feature, or turn single features off with the other flags here |
 | `--no-pictures` | All, daemon | Alias for `--no-image-generation`. An explicit image model does not override this setting. |
 | `--no-audio-tools` | All, daemon | Disable speech, music, sound effects and transcription without affecting picture creation. |
 | `--no-email` | All, daemon | Leave out the built-in read-only mailbox tools. They also require web access and a mailbox grant. |
@@ -322,6 +321,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_DYNAMIC_TOOLS` | gaiacpp | on | Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable. |
 | `GAIA_ENGINEERING_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA engineering service for developer mode |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_EVAL_MAILBOX` | gaiacpp | - | Evaluation only. Path to an offline mailbox fixture for read access checks and email tools |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
 | `GAIA_EVICT_THRESHOLD` | library | Half the window | Prompt tokens past which old tool results are evicted |

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from gaia.canonical_path import UncheckablePathError, canonical_path
-from gaia.home import chat_data_dirs, default_gaia_home
+from gaia.home import chat_data_dirs, default_gaia_home, env_path
 from gaia.utils.sizes import format_size
 from gaia.utils.terminal import stdin_is_interactive
 
@@ -229,7 +229,7 @@ def _secret_directories() -> Set[str]:
         home / ".config" / "gcloud",
         home / "AppData" / "Roaming" / "gcloud",
         # The paired-device listener's private key and the device table.
-        devices_dir(),
+        devices_dir().absolute(),
         devices_dir(default_gaia_home()),
     ]
     return _with_resolved_forms(candidates)
@@ -323,9 +323,11 @@ def _gaia_state_dirs() -> Set[str]:
     """
     candidates = [default_gaia_home()]
     for env_var in ("GAIA_CONFIG_DIR", "GAIA_HOME"):
-        override = os.environ.get(env_var)
-        if override:
-            candidates.append(Path(os.path.expandvars(os.path.expanduser(override))))
+        override = env_path(os.environ.get(env_var))
+        if override is not None:
+            # The profile resolver already expanded user input. Keep its
+            # directory stable when these roots are canonicalized later.
+            candidates.append(override.absolute())
     return {os.path.normpath(str(c)) for c in candidates}
 
 
@@ -1181,7 +1183,7 @@ def read_block(path: str) -> Tuple[bool, str]:
 def _chat_data_root(real_path: Path) -> Optional[Path]:
     """The chat data folder an already-resolved *real_path* is in, or None."""
     for folder in chat_data_dirs():
-        root = Path(_scope_root(folder))
+        root = Path(_scope_root(folder.absolute()))
         if _path_is_within(real_path, root):
             return root
     return None
@@ -1248,7 +1250,9 @@ class PathValidator:
         # transcripts are here unless the environment confines this session.
         self.read_only_paths: Set[Path] = set()
         if self._env_scope is None:
-            self.read_only_paths.add(Path(_scope_root(gaia_home() / "transcripts")))
+            self.read_only_paths.add(
+                Path(_scope_root(gaia_home().absolute() / "transcripts"))
+            )
         # Readable folders whose scripts may also be run, e.g. a loaded skill's
         # ``scripts/``. Never writable.
         self.runnable_paths: Set[Path] = set()
@@ -1656,7 +1660,7 @@ class PathValidator:
             real = Path(_real_path(path))
             if real.suffix.lower() not in GENERATED_IMAGE_SUFFIXES:
                 return False
-            base = Path(_real_path(_config.GAIA_CONFIG_DIR))
+            base = Path(_real_path(Path(_config.GAIA_CONFIG_DIR).absolute()))
             folder = base.joinpath(*_config.GENERATED_IMAGES_SUBDIR.parts)
             # cache/sd/images re-pointed by a link is no longer GAIA's folder.
             if os.path.normcase(_real_path(folder)) != os.path.normcase(str(folder)):

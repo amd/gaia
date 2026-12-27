@@ -52,7 +52,7 @@ class Server:
             json.dumps({"pid": pid, "port": port, "api_key": key, "version": "v"})
         )
 
-    def post(self, url, json=None, headers=None, timeout=None):
+    def post(self, url, json=None, headers=None, timeout=None, proxies=None):
         self.requests.append((url, (headers or {}).get("Authorization")))
         return _Response()
 

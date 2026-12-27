@@ -1086,7 +1086,8 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     // server may stay silent; the total limit holds however often it reports.
     const auto idle = std::chrono::seconds(timeout_);
     const auto started = std::chrono::steady_clock::now();
-    const auto totalDeadline = started + totalCallLimit(timeout_);
+    const auto totalLimit = totalCallLimit(timeout_);
+    const auto totalDeadline = started + totalLimit;
     auto deadline = started + idle;
     bool sawProgress = false;
     std::string& pending = impl_->pending;
@@ -1109,16 +1110,16 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
         const auto now = std::chrono::steady_clock::now();
         if (now >= totalDeadline) {
             abandon();
-            throw std::runtime_error(
+            throw detail::StdioTimeout(totalLimit,
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
-                ") within the " + secondsText(totalCallLimit(timeout_)) +
+                ") within the " + secondsText(totalLimit) +
                 "s limit on one call, though it kept reporting progress. The server was stopped; "
                 "reconnect to use it again. The limit is 10x its \"timeout\" in mcp_servers.json, "
                 "at most an hour.");
         }
         if (now >= deadline) {
             abandon();
-            throw std::runtime_error(
+            throw detail::StdioTimeout(idle,
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
                 ") within " + std::to_string(timeout_) + "s" +
                 (sawProgress ? " of its last progress report" : "") +
