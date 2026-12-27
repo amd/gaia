@@ -216,13 +216,13 @@ def parse_status(stdout: str) -> Dict[str, Any]:
             status = json.loads(line)
         except ValueError as e:
             raise SetupError(
-                f"`gaia init --check --json` printed unreadable JSON: {e}"
+                f"The setup check returned unreadable JSON ({e}). Try again."
             ) from e
         if not status.get("ready") and not status.get("stage"):
             status["stage"] = "setup"
         return status
     raise SetupError(
-        f"`gaia init --check --json` printed no result: {_last_line(stdout)}"
+        f"The setup check returned no result. Try again. Details: {_last_line(stdout)}"
     )
 
 

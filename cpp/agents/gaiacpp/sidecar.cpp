@@ -40,6 +40,7 @@
 #include <gaia/local_only.h>
 #include <gaia/memory_store.h>
 #include <gaia/model_registry.h>
+#include <gaia/process.h>
 #include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/shell_audit.h>
@@ -613,6 +614,14 @@ Surface surfaceOf(const std::string& name) { return name == "agent_ui" ? Surface
 // One file's failure as the person reads it: its name and a short reason, never a path or parser output.
 std::string plainIndexFailure(const std::string& name, const std::string& path, std::string err) {
     const std::string prefix = "Can't index " + name + ": ";
+    const std::string pdfPrefix = "Can't read PDF " + name + ": ";
+    if (err.rfind(pdfPrefix, 0) == 0) {
+        const std::string why = err.substr(pdfPrefix.size());
+        if (why.rfind("it is password-protected", 0) == 0) {
+            return prefix + "it is password-protected. Save an unlocked copy and add it again.";
+        }
+        return prefix + why.substr(0, why.find('\n'));
+    }
     auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
     std::string reason;
     if (has("is not installed")) {
@@ -974,11 +983,13 @@ private:
                 return {{"status", "error"}, {"error", "Cannot ask another question now"}};
             run->frames.push_back(frame(card));
             run->questionId = id;
+            const auto asked = std::chrono::steady_clock::now();
             run->cv.notify_all();
             lock.unlock();
             session->agent->releaseNpu();
             lock.lock();
             run->cv.wait_for(lock, wait, [&] { return run->cancelled || !run->answer.empty(); });
+            session->agent->recordQuestionWait(asked);
             run->questionId.clear();
             std::string answer;
             answer.swap(run->answer);
@@ -991,7 +1002,8 @@ private:
         }));
     }
 
-    void ensureAgent(Session& s, const ModelServer& server, bool questions, int turnWindow) {
+    void ensureAgent(Session& s, const ModelServer& server, const Run& request, int turnWindow) {
+        const bool questions = request.canAsk;
         const std::set<std::string> roots = s.effectiveRoots();
         const int requestedWindow = turnWindow > 0 ? turnWindow : opts_.ctxSize;
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
@@ -999,6 +1011,7 @@ private:
             (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
             (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
+            s.agent->setAppSurface(request.surface);
             AgentConfig cfg = s.agent->config();
             server.configure(cfg, requestedWindow);
             s.agent->setConfig(cfg);
@@ -1087,6 +1100,8 @@ private:
         o.sessionId = s.temporary ? "" : s.id;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        // applyLaunchConfig loads the configured skill set before the first turn.
+        agent->setAppSurface(request.surface);
         agent->setSkillFullAccess([raw] { return raw->bypass.load(); });
         if (s.agent) agent->inheritSkillUnloads(*s.agent);
         agent->setMemorySessionId(s.temporary ? "" : s.id);
@@ -1376,16 +1391,9 @@ private:
         const bool pathAccess = tool == kPathAccessPrompt;
         // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
-        // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
-        // the line as written would read as covering less than it does. `chained` is a line kept exact.
-        const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
-        const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
-                             judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
-        // A note's grant could not cover what a later call carries, so "always" isn't offered.
-        const std::string key = pathAccess                                 ? readGrant
-                                : !card.grant.empty() || card.outside      ? card.grant
-                                : info && !chained && riskNote.empty()     ? grantKeyOf(*info, args)
-                                                                           : "";
+        const std::string key = pathAccess                              ? readGrant
+                                : !card.grant.empty() || card.outside ? card.grant
+                                                                      : alwaysOffer(info, args, riskNote);
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
@@ -2485,7 +2493,11 @@ private:
                 try {
                     server = modelServer(true);
                 } catch (const GaiaServerStartFailed& e) {
-                    throw ServerDown(e.what(), true);  // the app offers its own Start
+                    if (surfaceOf(run->surface) == Surface::App) {
+                        std::cerr << "[gaiacpp] " << e.what() << std::endl;
+                        throw ServerDown(e.appMessage, true);
+                    }
+                    throw ServerDown(e.what(), true);
                 }
                 {
                     LemonadeClient probe(server.baseUrl);
@@ -2510,7 +2522,7 @@ private:
                         const std::string folder = chatFolder(*s, workdir);
                         if (!folder.empty()) fs::current_path(folder, moveEc);
                     }
-                    ensureAgent(*s, server, run->canAsk, ctxSize);
+                    ensureAgent(*s, server, *run, ctxSize);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
                         if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file", "search_documentation"});
@@ -2576,9 +2588,18 @@ private:
                     }
                 }
                 std::set<std::string> lostDocuments, refreshedDocuments;
-                const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history,
-                                                              lostDocuments, refreshedDocuments);
-                if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
+                {
+                    // Attachments are read before the agent installs its command cancellation scope.
+                    const CommandCancelScope stopReaders([run] { return run->cancelled.load(); });
+                    const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history,
+                                                                  lostDocuments, refreshedDocuments);
+                    if (run->cancelled) {
+                        // Files read again before the stop are current next turn, so record their stale results now.
+                        s->agent->prepareAttachedDocuments(history, {}, lostDocuments, refreshedDocuments, s->documentReplay);
+                        throw std::runtime_error("cancelled");
+                    }
+                    if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
+                }
                 AgentConfig cfg = s->agent->config();
                 const bool requestedHybrid =
                     isHybridModel(model) || (model.empty() && isHybridModel(opts_.defaultModel));
@@ -2639,7 +2660,6 @@ private:
                 }
                 s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->setVisionReader(visionModel, visionUnavailable);
-                s->agent->setAppSurface(run->surface);
                 s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 compactBrowserSnapshots(history);
@@ -3122,12 +3142,17 @@ private:
         std::string unreadable;
         json names = json::array();
         for (const auto& d : pending) names.push_back(nameOf(d));
-        s.console->emit({{"type", "tool_call"}, {"tool", "index_documents"}, {"args", {{"documents", names}}}});
+        bool announced = false;
         json indexed = json::array();
         json failed = json::array();
         size_t totalChunks = 0;
         DocumentIndex* docs = s.agent->documents();
         for (const auto& d : pending) {
+            if (CommandCancelScope::requested()) break;
+            if (!announced) {
+                s.console->emit({{"type", "tool_call"}, {"tool", "index_documents"}, {"args", {{"documents", names}}}});
+                announced = true;
+            }
             const std::string name = nameOf(d);
             const std::string file = fs::absolute(fs::u8path(d)).lexically_normal().u8string();
             std::error_code ec;
@@ -3188,14 +3213,18 @@ private:
                     err = plainIndexFailure(name, d, err);
                 }
             }
-            // A restored chat may contain only file_read results and no previous index.
-            if (docs && (read != s.readAt.end() || !seen.empty())) docs->removeFile(d);
-            s.indexed.erase(d);
-            s.readAt[d] = FileStamp{};
-            lost.insert(file);
-            add(gone, err.rfind("Can't index ", 0) == 0 ? err.substr(12) : name + ": " + err);
+            // A read stopped by the user says nothing about the file; the next turn reads it again.
+            if (!now[d].exists || !CommandCancelScope::requested()) {
+                // A restored chat may contain only file_read results and no previous index.
+                if (docs && (read != s.readAt.end() || !seen.empty())) docs->removeFile(d);
+                s.indexed.erase(d);
+                s.readAt[d] = FileStamp{};
+                lost.insert(file);
+                add(gone, err.rfind("Can't index ", 0) == 0 ? err.substr(12) : name + ": " + err);
+            }
             failed.push_back({{"document", name}, {"file", d}, {"error", err}});
         }
+        if (indexed.empty() && failed.empty()) return "";
         noteDocuments();
         const std::string status = failed.empty() ? "ok" : (indexed.empty() ? "error" : "partial");
         auto passageLabel = [](size_t n) { return std::to_string(n) + (n == 1 ? " passage" : " passages"); };
