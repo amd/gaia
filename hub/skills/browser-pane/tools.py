@@ -109,10 +109,10 @@ class _PanePreflight:
         """Marks a call only a person may approve, so pre-approval does not answer it."""
         if self._tool_name not in _NEEDS_PERSON_WHAT:
             return {}
-        if self._tool_name == "dev_server" and args.get("action") != "start":
-            return {}
         agent = _browser()
         if not preapproved(getattr(agent, "console", None)):
+            return {}
+        if not agent.pane_call_needs_person(self._tool_name, args):
             return {}
         return {NEEDS_PERSON_ARG: True}
 

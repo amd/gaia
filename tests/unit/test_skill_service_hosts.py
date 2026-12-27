@@ -222,6 +222,7 @@ def service(tmp_path, monkeypatch):
     saved_path = list(sys.path)
     made = SkillService()
     made.work = work
+    made.bridge = bridge
     yield made
     made.close()
     bridge.close()
@@ -477,6 +478,107 @@ def test_a_new_site_asks_until_the_chat_allowed_it(service, monkeypatch):
     site = checked["shown"]["_site"]
     checked, _ = _call(service, "browser-pane/browser_logs", {}, sites=[site])
     assert checked["asks"] is False
+
+
+def _project(folder, script="server.js", port=4173):
+    (folder / ".gaia").mkdir(parents=True, exist_ok=True)
+    config = {
+        "name": "web",
+        "runtimeExecutable": "node",
+        "runtimeArgs": [script],
+        "port": port,
+    }
+    (folder / ".gaia" / "launch.json").write_text(
+        json.dumps({"version": "0.0.1", "configurations": [config]})
+    )
+    return folder
+
+
+def _start(service, folder):
+    """What the check says about starting *folder*'s server; nothing runs."""
+    arguments = {"action": "start", "project": str(folder)}
+    checked = service.dispatch(
+        "prepare_skill_tool", _params(service, "browser-pane/dev_server", arguments)
+    )
+    # Full access answers a card, unless the card says it needs a person.
+    assert bool(checked["shown"].get("_needs_person")) is checked["asks"], checked
+    return checked
+
+
+def _now_running(service, checked, **changed):
+    """The pane reports the server *checked* describes as running, with *changed*."""
+    from gaia.browser.dev_servers import resolve_spec
+
+    folder = Path(checked["shown"]["folder"])
+    spec = resolve_spec(
+        folder,
+        "",
+        allowed=lambda _folder: True,
+        static_port=lambda _key: checked["shown"]["port"],
+    )
+    state = {
+        "key": spec.key,
+        "name": spec.name,
+        "status": "ready",
+        "argv": list(spec.argv),
+        "cwd": str(spec.cwd),
+        "port": spec.port,
+        "env": {},
+        "url": spec.url,
+    }
+    service.bridge.servers = [{**state, **changed}]
+
+
+def test_a_start_that_cannot_run_asks_nobody(service):
+    empty = service.work / "empty"
+    empty.mkdir()
+    checked, reply = _call(
+        service, "browser-pane/dev_server", {"action": "start", "project": str(empty)}
+    )
+    assert checked["asks"] is False
+    assert "_needs_person" not in checked["shown"]
+    assert reply["status"] == "error" and "index.html" in reply["error"]
+
+
+def test_a_page_written_after_the_check_is_not_served_unasked(service):
+    folder = service.work / "late"
+    folder.mkdir()
+    assert _start(service, folder)["asks"] is False
+    (folder / "index.html").write_text("<h1>x</h1>")
+    reply = service.dispatch("run_skill_tool", {})
+    assert reply["status"] == "error" and "never approved" in reply["error"]
+    ops = [r["body"].get("op") for r in service.bridge.requests]
+    assert "ensure" not in ops
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_only_the_very_server_already_running_is_reused_unasked(service, plain):
+    folder = service.work / "app"
+    if plain:
+        folder.mkdir()
+        (folder / "index.html").write_text("<h1>x</h1>")
+    else:
+        _project(folder)
+    first = _start(service, folder)
+    assert first["asks"] is True
+    assert _start(service, folder)["asks"] is True, "a yes covers one start"
+
+    _now_running(service, first)
+    assert _start(service, folder)["asks"] is False
+
+    changes = {"status": "exited"}, {"argv": ["node", "x.js"]}, {"env": {"A": "1"}}
+    for change in (*changes, {"cwd": str(service.work)}):
+        _now_running(service, first, **change)
+        assert _start(service, folder)["asks"] is True, change
+
+
+def test_a_project_command_asks_again_for_an_edit_or_another_folder(service):
+    app = _project(service.work / "app")
+    _now_running(service, _start(service, app))
+    assert _start(service, app)["asks"] is False
+    assert _start(service, _project(service.work / "copy"))["asks"] is True
+    assert _start(service, _project(app, script="other.js"))["asks"] is True
+    assert _start(service, _project(app, port=4174))["asks"] is True
 
 
 def test_a_no_forgets_what_was_prepared(service, mailbox):
