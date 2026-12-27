@@ -150,10 +150,11 @@ raises at startup rather than falling back to the real store — a harness that 
 it is isolated but is not is the whole failure mode. If the agent will not start,
 read the error; do not unset the variable.
 
-`GAIA_HOME` selects `$GAIA_HOME/memory.db` when `GAIA_MEMORY_DB` is unset. It
-does not isolate the whole `~/.gaia` tree: config uses `GAIA_CONFIG_DIR`, and logs
-and other state may still use the real home directory. Use a separate OS user or
-container when the harness needs complete isolation.
+Without `GAIA_MEMORY_DB`, memory defaults to `$GAIA_HOME/memory.db`.
+`GAIA_HOME` also moves skills, the daemon's state and the record of GAIA's
+own model server. Config follows it unless `GAIA_CONFIG_DIR` is set. The TUI
+also honors `GAIA_CONFIG_FILE`. Use a separate OS user or container for
+complete isolation.
 
 ## Which surface you are testing
 
@@ -207,9 +208,26 @@ Load it before asking the agent to use `gh`.
 
 ### 2. Launcher (adapt paths, keep the structure)
 
-Create `launch-tui.ps1`. Every line matters:
+Use a private `GAIA_HOME` with no `config.json`. It has no saved model or
+server connection. In the launching shell, set `LEMONADE_BASE_URL` to the
+running test server's URL (including `/api/v1`) and `LEMONADE_API_KEY` to
+its matching key if required. For GAIA's own server, load its current
+`lemonade\env.ps1` in PowerShell before switching homes. Keep the key out
+of scripts and logs. The launcher clears `GAIA_LEMONADE_EMBEDDED` so the TUI
+and engine use that URL and key instead of looking in the private home.
+
+Create `launch-tui.ps1`. The TUI rejects `run gaia --model` for a subprocess
+agent. Its readiness check and `gaiacpp` launch both use the model from
+the private config.
 
 ```powershell
+param([Parameter(Mandatory=$true)][string]$Model)
+$ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($env:LEMONADE_BASE_URL)) { throw 'Set LEMONADE_BASE_URL' }
+$env:GAIA_LEMONADE_EMBEDDED = $null
+$env:GAIA_CONFIG_FILE = $null
+$env:GAIA_CONFIG_DIR = $null
+$env:GAIA_DAEMON_HOME = $null
 $root = '<ABSOLUTE PATH TO YOUR WORKTREE>'
 $env:GAIA_GAIACPP_PATH = '<ABSOLUTE PATH TO THE GAIACPP.EXE UNDER TEST>'
 $env:GAIA_HOME = '<A PRIVATE TEMP DIR FOR THE TEST AGENT AND ITS SKILLS>'
@@ -217,19 +235,26 @@ $env:GAIA_TUI_HOME = '<A PRIVATE TEMP DIR — NOT ~/.gaia/tui>'
 $env:GAIA_MEMORY_DB = '<A PRIVATE TEMP FILE — NOT ~/.gaia/memory.db>'
 & $env:GAIA_GAIACPP_PATH --version
 if ($LASTEXITCODE -ne 0) { throw 'Check GAIA_GAIACPP_PATH' }
+New-Item -ItemType Directory -Force -Path $env:GAIA_HOME | Out-Null
+$config = Join-Path $env:GAIA_HOME 'config.json'
+if (Test-Path -LiteralPath $config) { throw 'Choose a fresh GAIA_HOME for this run' }
+$settings = @{ default_model = $Model } | ConvertTo-Json
+[IO.File]::WriteAllText($config, $settings)
 Write-Host "Test memory database: $env:GAIA_MEMORY_DB"
-$env:PYTHONIOENCODING = 'utf-8'
+Write-Host "Test model: $Model"
 $inner = "cd /d `"$root`" && tui\bin\gaia-drive.exe run gaia --control-port 8817"
 Start-Process -FilePath 'cmd.exe' -ArgumentList '/k', $inner -WindowStyle Normal
 ```
 
-Launch with:
+Launch from the PowerShell session with the test server's environment.
 
-```bash
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File <path>\launch-tui.ps1
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\path\launch-tui.ps1 -Model Qwen4-35B-A3B-GGUF
 ```
 
-Check the engine version and memory path printed by the launcher.
+Check the printed engine version, model and memory path, then confirm the
+model in the TUI. The port 13305 examples below apply only to an unkeyed
+standalone server on that port.
 
 **`GAIA_TUI_HOME` is mandatory when other agents may be running** — see machine rule 1
 above. It gives you a private `control.json` (`tui/internal/control/paths.go`) instead
