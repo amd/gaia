@@ -982,16 +982,20 @@ def _title_calls(http):
     ]
 
 
-def test_a_failed_health_check_after_a_failed_title_allows_a_retry(local_lemonade):
+@pytest.mark.parametrize(
+    "after",
+    [{"status": 500}, {"json": {"status": "ok", "all_models_loaded": []}}],
+    ids=["server-down", "model-not-loaded-again"],
+)
+def test_a_title_lost_to_a_server_crash_allows_a_retry(local_lemonade, after):
     db, sid = _provisional_chat()
     health_url = f"{LEMONADE}/health"
     # The model has three slots, but the server goes down during the title request.
     local_lemonade.add(responses.GET, health_url, json=_health(3))
-    local_lemonade.add(responses.GET, health_url, status=500)
+    local_lemonade.add(responses.GET, health_url, **after)
 
     _retitle(db, sid, LOCAL_MODEL, reply=None).assert_awaited_once()
 
-    assert local_lemonade.calls[-1].response.status_code == 500
     assert ch._AUTO_TITLE_FAILURES[sid] == 1
     assert db.get_session(sid)["title"] == PROVISIONAL
     local_lemonade.reset()

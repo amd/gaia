@@ -1474,6 +1474,7 @@ def _resident_title_client(model_id, reply, recipe=None, slots=2):
         loaded["recipe"] = recipe
     client.health_check.return_value = {"all_models_loaded": [loaded]}
     client.slot_count.return_value = slots
+    client.loaded_slot_count.return_value = slots
     client.chat_completions.return_value = {
         "choices": [{"message": {"content": reply}}]
     }
