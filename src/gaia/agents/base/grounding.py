@@ -926,6 +926,22 @@ def _cell_value(cell: str, column_unit: Optional[str] = None) -> Optional[_Value
     return None  # counts, week numbers, ordinals: too common to judge
 
 
+# Monetary totals often carry the only currency sign in the answer. Prefer
+# explicit units over cost labels, e.g. "Cost (ms)" still measures time.
+_MONEY_COLUMN = re.compile(
+    rf"[$€£¥]|\b(?:{_CURRENCY_CODE}|dollars?|euros?|pounds?|costs?|prices?|"
+    r"expenses?|charges?|fees?|amounts?|payments?|revenue|spend(?:ing)?)\b",
+    re.I,
+)
+
+
+def _table_unit(header: str) -> Optional[str]:
+    unit = _HEADER_UNIT.search(header)
+    if unit:
+        return _unit(unit.group(1))
+    return "money" if _MONEY_COLUMN.search(header) else None
+
+
 def _table_rows(lines: List[str]) -> Iterable[List[Tuple[str, Optional[str]]]]:
     """Data cells and their column units, without headers or assigned ordinals."""
     header: Optional[List[str]] = None
@@ -946,8 +962,8 @@ def _table_rows(lines: List[str]) -> Iterable[List[Tuple[str, Optional[str]]]]:
         for col, cell in enumerate(cells):
             if col < len(header) and _ORDINAL_HEADER.match(header[col]):
                 continue
-            unit = _HEADER_UNIT.search(header[col]) if col < len(header) else None
-            row.append((cell, _unit(unit.group(1)) if unit else None))
+            unit = _table_unit(header[col]) if col < len(header) else None
+            row.append((cell, unit))
         yield row
 
 
@@ -1108,10 +1124,24 @@ _SCALE_HEADER = re.compile(
 )
 
 
-_FISCAL_YEAR = r"(?:FY\s*)?(?:19|20)\d{2}"
+# A period heading can include prose, e.g. "Six months ended June 2024".
+# Keep the scale on the matching columns, away from adjacent rates or sizes.
 _PERIOD_HEADER = re.compile(
-    rf"(?:{_FISCAL_YEAR}(?:\s*Q[1-4])?|Q[1-4](?:\s*{_FISCAL_YEAR})?)", re.I
+    r"\b(?:FY\s*['’]?(?:\d{2}|\d{4})|(?:19|20)\d{2}|Q[1-4]|H[12])\b", re.I
 )
+
+
+def _period_heading(cell: str) -> bool:
+    label = cell.strip(" \t*_")
+    if _PURE_VALUE.match(label):
+        return bool(re.fullmatch(r"(?:19|20)\d{2}", label))
+    return bool(
+        _PERIOD_HEADER.search(label)
+        and not _HEADER_UNIT.search(label)
+        and not _PER_SHARE.search(label)
+    )
+
+
 _PER_SHARE = re.compile(
     r"\b(?:EPS|per[- ](?:(?:common|ordinary|preferred)[- ])?share)\b", re.I
 )
@@ -1131,7 +1161,7 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
         # still belongs only to its own column.
         if (
             heading
-            and not line[heading.end() :].strip()
+            and not line[heading.end() :].strip(" \t*_:.")
             and not re.search(r"[|,\t]", line[: heading.start()])
         ):
             caption = _MAGNITUDES.get((heading[1] or heading[2]).lower())
@@ -1174,11 +1204,7 @@ def _scaled_column_amounts(text: str) -> Iterable[float]:
                 ):
                     columns[i] = caption
             # "Metric ($B) | FY2024 | FY2023" names columns, not amounts.
-            periods = [
-                i
-                for i, cell in enumerate(cells)
-                if _PERIOD_HEADER.fullmatch(cell.strip())
-            ]
+            periods = [i for i, cell in enumerate(cells) if _period_heading(cell)]
             label_scale = caption or columns.get(0)
             caption = None
             if 0 in periods:
@@ -1388,14 +1414,17 @@ def _total_of(value: _Value, grounded: Sequence[_Value]) -> bool:
                     for n in (left + right, abs(left - right), (left + right) / 2)
                 ):
                     return True
+    # An itemized bill may put the currency only on its total. Add same-
+    # precision decimals in that case, never percentages or bare counts.
+    bill = value.unit == "money" and value.decimals > 0
     parts = [
         v.number
         for v in grounded
         if v.number is not None
         and v.decimals == value.decimals
-        and v.unit == value.unit
+        and (v.unit == value.unit or (bill and v.unit is None))
     ]
-    return len(parts) > 2 and _rounds_to(sum(parts), value)
+    return len(parts) >= (2 if bill else 3) and _rounds_to(sum(parts), value)
 
 
 #: Tools that run a computation the model would otherwise do in its head.
@@ -1516,9 +1545,10 @@ def content_findings(
             by_value.setdefault(v.number, {v.number}).update(corpus.sources(v))
     operands = list(by_value.values())
     # Prose summing up a file the turn wrote is the deliverable check's to note.
+    has_table = bool(_tables_and_prose(answer)[0])
     written = (
         _Corpus()
-        if _tables_and_prose(answer)[0]
+        if has_table
         else _Corpus(
             *(
                 observed_text(r.get("args") or {})
@@ -1538,6 +1568,7 @@ def content_findings(
             and (
                 _derived(v, operands, prices)
                 or _total_of(v, grounded)
+                or (not has_table and v.unit == "money" and _total_of(v, stated))
                 or any(
                     _rounds_to(n, v) for n in calculated.get(v.unit, calculated[None])
                 )

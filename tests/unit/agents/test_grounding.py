@@ -1682,6 +1682,119 @@ def test_a_caption_cannot_reach_across_evidence_sources():
     assert content_findings("Revenue was $26,044 million.", [other], "(In millions)")
 
 
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Amount ($)",
+        "Cost",
+        "Amount (USD)",
+        "Charges [EUR]",
+        "Price £",
+        "**Cost (CAD)**",
+        "USD",
+        "Monthly cost",
+        "Expense",
+        "Revenue",
+        "Payment",
+        "Price per unit",
+    ],
+)
+def test_money_totals_can_take_their_unit_from_the_header(heading):
+    records = [_run_python("Rent 1200.00, Power 350.50, Gas 25.75")]
+    table = (
+        f"| Bill | {heading} |\n|---|---|\n" "| Rent | 1,200.00 |\n| Power | 350.50 |\n"
+    )
+    assert content_findings(table + "Total: $1,550.50", records) == []
+    assert content_findings(table + "Total: $1,500.50", records)
+    table += "| Gas | 25.75 |\n"
+    assert content_findings(table + "Total: $1,576.25", records) == []
+    assert content_findings(table + "Total: $1,575.25", records)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "| Rent | 1,200.00 |\n| Power | 350.50 |\n",
+        "| Bill | Value |\n|---|---|\n| Rent | 1,200.00 |\n| Power | 350.50 |\n",
+        "Rent 1200.00 and Power 350.50. ",
+    ],
+)
+def test_currency_can_be_given_on_the_total_alone(lines):
+    records = [_run_python("Rent 1200.00, Power 350.50, Gas 25.75")]
+    assert content_findings(lines + "Total: $1,550.50.", records) == []
+    assert content_findings(lines + "Total: $1,550.51.", records)
+    gas = "| Gas | 25.75 |\n" if "|" in lines else "Gas 25.75. "
+    assert content_findings(lines + gas + "Total: $1,576.25.", records) == []
+
+
+@pytest.mark.parametrize("unit", ["(%)", "(ms)", "(MB)"])
+def test_a_labelled_measurement_column_cannot_supply_a_bill(unit):
+    rows = f"| Metric {unit} |\n|---|\n| 35.00 |\n| 12.50 |\n"
+    records = [_run_python("35.00 and 12.50")]
+    assert content_findings(rows + "Total: $47.50.", records)
+
+
+def test_explicit_and_implicit_currency_cells_share_a_total():
+    records = [_run_python("12 widgets at 5.25 plus 2.50 shipping")]
+    table = "| Count | Unit cost | Total |\n|---|---|---|\n| 12 | 5.25 | $63.00 |"
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("63.00", "65.00"), records)
+
+
+@pytest.mark.parametrize("heading", ["Cost (ms)", "Count", "Rate (%)", "Units (MB)"])
+def test_a_measurement_heading_does_not_supply_a_fee(heading):
+    records = [_run_python("35 and 40")]
+    table = f"| {heading} |\n|---|\n| 35 |\n| 40 |\n"
+    assert content_findings(table + "Unit fee: $0.88.", records)
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "**Income statement (in millions)**",
+        "(in millions):",
+        "## Amounts (in millions):",
+        "_Sales (in millions)_",
+        "Income statement (in millions).",
+        "### **Statements (USD in millions):**",
+    ],
+)
+def test_markdown_does_not_disconnect_a_scale_caption(caption):
+    records = [_run_python(f"{caption}\n\n| Revenue | 26,044 |")]
+    assert content_findings("Revenue was $26,044 million.", records) == []
+    assert content_findings("Revenue was $26,044 billion.", records)
+
+
+@pytest.mark.parametrize(
+    "period",
+    [
+        "FY24",
+        "Fiscal 2024",
+        "FY 24",
+        "Q4 FY24",
+        "Fiscal year 2024",
+        "Dec 2024",
+        "December 31, 2024",
+        "2024-12-31",
+        "Feb. 2024",
+        "**FY24**",
+        "Six months ended June 2024",
+        "Q4 2024",
+        "2024 Q1",
+        "H1 2024",
+    ],
+)
+def test_a_period_heading_carries_the_scale_only_to_its_column(period):
+    source = (
+        f"| Metric ($B) | {period} | Cache (MB) | Margin (%) |\n"
+        "|---|---|---|---|\n| Revenue | 293.5 | 42.5 | 7.5 |"
+    )
+    records = [_run_python(source)]
+    assert content_findings("Revenue was $293.5B.", records) == []
+    for wrong in ("$42.5B", "$7.5B", "$2,024B", "$293.5M"):
+        assert content_findings(f"Revenue was {wrong}.", records)
+
+
 @pytest.mark.parametrize("op", ["/", " ÷ ", " divided by ", " out of ", " of "])
 def test_an_explicit_fraction_supports_its_own_percentage(op):
     records = [_run_python("35 passed, 40 total")]
