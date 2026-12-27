@@ -279,6 +279,14 @@ def test_a_file_outside_the_chat_folders_is_private(monkeypatch, tmp_path):
     )
 
 
+@pytest.mark.parametrize("name", ["mcp_servers.json", "sub/mcp_servers.json"])
+def test_a_project_mcp_server_list_is_private_and_named(monkeypatch, tmp_path, name):
+    monkeypatch.setattr(Agent, "_python_call_folders", lambda self: [str(tmp_path)])
+    host = _host()
+    source = Agent._private_source(host, "read_file", {"file_path": name})
+    assert source == "an MCP server list"
+
+
 def test_mcp_results_are_private_and_mcp_calls_are_checked():
     host = _host()
     Agent._note_private_read(host, "mcp_crm_get_contact", {}, MAIL)
