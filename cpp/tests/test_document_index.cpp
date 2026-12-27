@@ -16,6 +16,7 @@
 #include <limits>
 #include <random>
 
+#include "document_preparation.h"
 #include "support/env.h"
 #include "support/pdf_with_blank_pages.h"
 
@@ -75,6 +76,9 @@ struct PathPrefix {
 
 const fs::path kNorthwind =
     fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf";
+
+using Preparation = gaia::detail::DocumentPreparation;
+const auto allowDocument = [](const std::string&) { return std::string(); };
 
 }  // namespace
 
@@ -401,6 +405,222 @@ TEST(DocumentIndexTest, ABadEmbeddingLeavesThePreviousIndexIntact) {
     auto hits = idx.query("alpha", 5);
     ASSERT_FALSE(hits.empty());
     EXPECT_NE(hits[0].chunk.text.find("alpha"), std::string::npos);
+}
+
+TEST(DocumentIndexTest, AnOverflowingNormalizationCannotReplaceOrEvictAFile) {
+    TempDir d;
+    const auto a = d.write("a.txt", "alpha original");
+    const auto b = d.write("b.txt", "bravo original");
+    const auto c = d.write("c.txt", "charlie new");
+    std::vector<float> vector{1.f, 0.f};
+    DocumentIndex idx([&](const auto& texts) {
+        return std::vector<std::vector<float>>(texts.size(), vector);
+    }, "test", {}, true);
+    idx.setCapacity(2, 0);
+    idx.indexFile(a);
+    idx.indexFile(b);
+    const auto files = idx.files();
+    const auto first = idx.exportRevision(a), second = idx.exportRevision(b);
+
+    // The reciprocal of this nonzero length overflows a float. Storing it
+    // used to break the next rebuild, even when removing a different file.
+    vector[0] = std::numeric_limits<float>::denorm_min();
+    d.write("a.txt", "alpha replacement");
+    ASSERT_THROW(idx.indexFile(a), std::runtime_error);
+    ASSERT_THROW(idx.indexFile(c), std::runtime_error);
+    EXPECT_THROW(Preparation::prepare(idx, c, allowDocument), std::runtime_error);
+    EXPECT_EQ(idx.files(), files);
+    EXPECT_EQ(idx.exportText(a, first), "alpha original");
+    EXPECT_EQ(idx.exportText(b, second), "bravo original");
+
+    vector[0] = 1.f;
+    idx.removeFile(b);
+    EXPECT_EQ(idx.files().size(), 1u);
+    EXPECT_EQ(idx.exportRevision(a), first);
+    EXPECT_THROW(idx.exportText(b, second), std::invalid_argument);
+    const auto hits = idx.query("alpha");
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits.front().chunk.text, "alpha original");
+
+    // Rebuilding down to zero rows must still retain the model's dimension.
+    idx.removeFile(a);
+    vector.push_back(0.f);
+    EXPECT_THROW(idx.indexFile(c), std::runtime_error);
+    EXPECT_TRUE(idx.files().empty());
+}
+
+TEST(DocumentIndexTest, OnePreparationMatchesColdSearchInIndependentChats) {
+    TempDir d;
+    std::string table = "Year Amber Juniper\n";
+    for (int year = 1980; year < 2025; ++year) table += std::to_string(year) + " 541 368\n";
+    const auto file = d.write("inventory.txt", table + "2025 173 8610\n");
+    const auto other = d.write("other.txt", "juniper outside the table");
+    const auto old = d.write("old.txt", "unrelated words whose IDs can be reused");
+    const ChunkingConfig config{32, 2};
+    for (bool hybrid : {false, true}) {
+        size_t calls = 0;
+        const auto count = [&calls](const auto& texts) {
+            ++calls;
+            return letterEmbed(texts);
+        };
+        const EmbedFunction embed = hybrid ? EmbedFunction(count) : EmbedFunction{};
+        const std::string model = hybrid ? "letters" : "";
+        Preparation::File prepared;
+        {
+            DocumentIndex reader(embed, model, config, true);
+            prepared = Preparation::prepare(reader, file, allowDocument);
+            EXPECT_TRUE(reader.files().empty());
+            EXPECT_EQ(calls, hybrid ? 1u : 0u);
+        }
+        DocumentIndex cold(embed, model, config, true), first(embed, model, config, true),
+            second(embed, model, config, true);
+        first.indexFile(old);
+        first.removeFile(old);
+        cold.indexFile(other);
+        first.indexFile(other);
+        const auto chunks = cold.indexFile(file);
+        ASSERT_GT(chunks, 1u);
+        const auto before = calls;
+        std::vector<std::string> evicted;
+        EXPECT_EQ(Preparation::install(first, file, prepared, allowDocument, evicted), chunks);
+        EXPECT_EQ(Preparation::install(second, file, prepared, allowDocument, evicted), chunks);
+        EXPECT_EQ(calls, before);
+        EXPECT_TRUE(evicted.empty());
+        prepared.reset();
+        EXPECT_EQ(cold.passages(file), first.passages(file));
+        ASSERT_EQ(first.passages(file), second.passages(file));
+        const auto passages = second.passages(file);
+        ASSERT_EQ(passages.size(), chunks);
+        EXPECT_EQ(passages.back().find("Year Amber Juniper"), 0u);
+        EXPECT_NE(passages.back().find("2025 173 8610"), std::string::npos);
+        const auto a = cold.query("Juniper 8610", 12), b = first.query("Juniper 8610", 12);
+        ASSERT_FALSE(a.empty());
+        ASSERT_EQ(a.size(), b.size());
+        for (size_t i = 0; i < a.size(); ++i) {
+            EXPECT_EQ(a[i].chunk.file, b[i].chunk.file);
+            EXPECT_EQ(a[i].chunk.page, b[i].chunk.page);
+            EXPECT_EQ(a[i].chunk.text, b[i].chunk.text);
+            EXPECT_DOUBLE_EQ(a[i].score, b[i].score);
+        }
+        const auto revision = first.exportRevision(file);
+        EXPECT_NE(revision, second.exportRevision(file));
+        first.removeFile(file);
+        EXPECT_THROW(first.exportText(file, revision), std::invalid_argument);
+        EXPECT_EQ(second.exportText(file, second.exportRevision(file)),
+                  cold.exportText(file, cold.exportRevision(file)));
+        EXPECT_EQ(first.files().count(other), 1u);
+    }
+}
+
+TEST(DocumentIndexTest, PreparedPdfPreservesExportAndPageCoverage) {
+    TempDir d;
+    const auto file = (d.path / "mixed.pdf").string();
+    std::ofstream(file, std::ios::binary) << test::pdfWithBlankPages();
+    DocumentIndex cold({}, "", {}, true), target({}, "", {}, true);
+    cold.indexFile(file);
+    std::vector<std::string> evicted;
+    Preparation::install(target, file, Preparation::prepare(cold, file, allowDocument), allowDocument, evicted);
+    const auto a = cold.exportRevision(file), b = target.exportRevision(file);
+    const auto text = cold.exportText(file, a);
+    ASSERT_EQ(target.exportText(file, b), text);
+    EXPECT_EQ(target.pagesWithoutText(file), (std::vector<int>{2, 3, 5}));
+    const auto split = text.find("dollars");
+    ASSERT_NE(split, std::string::npos);
+    for (size_t bytes : {size_t{0}, split, split + 7, text.size()}) {
+        const auto expected = cold.pageCoverage(file, a, bytes);
+        const auto actual = target.pageCoverage(file, b, bytes);
+        EXPECT_EQ(actual.covered, expected.covered);
+        EXPECT_EQ(actual.partial, expected.partial);
+        EXPECT_EQ(actual.missing, expected.missing);
+        EXPECT_EQ(actual.withoutText, "2-3, 5");
+    }
+}
+
+TEST(DocumentIndexTest, PreparedContentCarriesNeitherAccessNorARevisionGrant) {
+    TempDir d;
+    const auto file = d.write("report.txt", "earlier 7842");
+    const auto other = d.write("other.txt", "unrelated");
+    DocumentIndex target({}, "", {}, true);
+    target.indexFile(file);
+    const auto revision = target.exportRevision(file);
+    d.write("report.txt", "updated 6531");
+    const auto denied = [](const std::string&) { return "No longer attached"; };
+    EXPECT_THROW(Preparation::prepare(target, file, {}), std::invalid_argument);
+    EXPECT_THROW(Preparation::prepare(target, file, denied), std::runtime_error);
+    EXPECT_THROW(Preparation::prepare(target, d.write(".env", "private"), allowDocument), std::runtime_error);
+    const auto size = fs::file_size(fs::u8path(file));
+    auto prepared = Preparation::prepare(target, file, allowDocument);
+    std::vector<std::string> evicted;
+    EXPECT_THROW(Preparation::install(target, file, {}, allowDocument, evicted), std::invalid_argument);
+    EXPECT_THROW(Preparation::install(target, file, prepared, {}, evicted), std::invalid_argument);
+    EXPECT_THROW(Preparation::install(target, file, prepared, denied, evicted), std::runtime_error);
+    EXPECT_THROW(Preparation::install(target, other, prepared, allowDocument, evicted), std::invalid_argument);
+    d.write("report.txt", "newer revision 4107");
+    const auto invalidated = [&](const std::string& path) {
+        EXPECT_EQ(path, file);
+        EXPECT_EQ(target.exportRevision(file), revision);  // Authorization must run outside the index lock.
+        prepared.reset();
+        return fs::file_size(fs::u8path(path)) == size ? "" : "File changed during preparation";
+    };
+    EXPECT_THROW(Preparation::install(target, file, prepared, invalidated, evicted), std::runtime_error);
+    EXPECT_FALSE(prepared);
+    EXPECT_TRUE(evicted.empty());
+    EXPECT_EQ(target.exportText(file, revision), "earlier 7842");
+    EXPECT_TRUE(target.query("6531").empty());
+}
+
+TEST(DocumentIndexTest, IncompatiblePreparationNeverReplacesOrEvicts) {
+    TempDir d;
+    const auto file = d.write("record.txt", "original 4861");
+    DocumentIndex target(letterEmbed, "letters", {20, 0}, true);
+    target.setCapacity(1, 1);
+    target.indexFile(file);
+    const auto revision = target.exportRevision(file);
+    std::vector<std::string> evicted;
+    const auto install = [&](const DocumentIndex& reader, const std::string& path) {
+        const auto prepared = Preparation::prepare(reader, path, allowDocument);
+        return Preparation::install(target, path, prepared, allowDocument, evicted);
+    };
+    const auto other = d.write("other.txt", "new file");
+    EXPECT_THROW(Preparation::prepare(DocumentIndex(letterEmbed), other, allowDocument), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex({}, "", {20, 0}, true), other), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "different", {20, 0}, true), other), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "letters", {21, 0}, true), other), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "letters", {20, 1}, true), other), std::invalid_argument);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "letters", {20, 0}, false), other), std::invalid_argument);
+    const auto narrower = [](const auto& texts) {
+        return std::vector<std::vector<float>>(texts.size(), {1.f, 0.f});
+    };
+    EXPECT_THROW(install(DocumentIndex(narrower, "letters", {20, 0}, true), other), std::runtime_error);
+    const std::string paragraph(100, 'x');
+    d.write("record.txt", paragraph + "\n\n" + paragraph);
+    EXPECT_THROW(install(DocumentIndex(letterEmbed, "letters", {20, 0}, true), file), std::runtime_error);
+    EXPECT_TRUE(evicted.empty());
+    EXPECT_EQ(target.exportText(file, revision), "original 4861");
+    EXPECT_EQ(target.files().count(other), 0u);
+}
+
+TEST(DocumentIndexTest, PreparedInstallUsesDestinationRecencyAndRevokesReplacedExports) {
+    TempDir d;
+    const auto first = d.write("one.txt", "first");
+    const auto second = d.write("two.txt", "second");
+    const auto third = d.write("three.txt", "third");
+    DocumentIndex target({}, "", {}, true), reader({}, "", {}, true);
+    target.setCapacity(2, 2);
+    target.indexFile(first);
+    target.indexFile(second);
+    const auto old = target.exportRevision(second);
+    ASSERT_FALSE(target.query("first").empty());
+    std::vector<std::string> evicted;
+    const auto prepared = Preparation::prepare(reader, third, allowDocument);
+    Preparation::install(target, third, prepared, allowDocument, evicted);
+    ASSERT_EQ(evicted, (std::vector<std::string>{second}));
+    EXPECT_THROW(target.exportText(second, old), std::invalid_argument);
+    const auto previous = target.exportRevision(third);
+    Preparation::install(target, third, prepared, allowDocument, evicted);
+    EXPECT_THROW(target.exportText(third, previous), std::invalid_argument);
+    EXPECT_EQ(evicted.size(), 1u);
+    EXPECT_EQ(target.files().count(first), 1u);
 }
 
 TEST(DocumentIndexTest, EvaluationUsesOnlyReturnedPassagesAndCountsCharacters) {

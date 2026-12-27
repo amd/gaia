@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <random>
@@ -2186,7 +2187,7 @@ struct PassageCoverage {
         if (!inserted && score > it->second.first) it->second = {score, index};
     }
 
-    void append(std::vector<DocumentHit>& hits, const std::vector<DocumentChunk>& chunks,
+    void append(std::vector<DocumentHit>& hits, const std::vector<std::shared_ptr<const DocumentChunk>>& chunks,
                 size_t limit, size_t depth, double rankOffset) {
         if (hits.empty() || leaders.size() < 2) return;
         for (const auto& hit : hits) leaders.erase(hit.chunk.file);
@@ -2199,7 +2200,7 @@ struct PassageCoverage {
                           });
         for (size_t i = 0; i < extra; ++i) {
             const double score = std::min(hits.back().score, 1.0 / (rankOffset + depth + i + 1));
-            hits.push_back({chunks[candidates[i].second], score});
+            hits.push_back({*chunks[candidates[i].second], score});
         }
     }
 };
@@ -2398,43 +2399,36 @@ void DocumentIndex::clear() {
     if (vectors_) vectors_->clear();
 }
 
-std::vector<DocumentIndex::TermCount> DocumentIndex::countTermsLocked(const std::vector<std::string>& toks) {
-    std::unordered_map<std::string_view, uint32_t> counts;
-    for (const auto& t : toks) ++counts[t];
-    std::vector<TermCount> out;
-    out.reserve(counts.size());
-    for (const auto& [text, count] : counts) {
-        const auto [it, added] = terms_.try_emplace(std::string(text));
-        if (added) {
-            if (freeTerms_.empty()) {
-                it->second.id = static_cast<uint32_t>(termText_.size());
-                termText_.push_back(&it->first);
-            } else {
-                it->second.id = freeTerms_.back();
-                freeTerms_.pop_back();
-                termText_[it->second.id] = &it->first;
-            }
-        }
-        ++it->second.chunks;
-        out.push_back({it->second.id, count});
-    }
-    std::sort(out.begin(), out.end(), [](const TermCount& a, const TermCount& b) { return a.term < b.term; });
-    return out;
-}
-
-void DocumentIndex::removeFileLocked(const std::string& path) {
+void DocumentIndex::removeFileLocked(const std::string& path, std::vector<std::string>* evicted) {
     // A file not yet indexed has nothing to move; scanning would make a fresh index quadratic.
     const auto found = lastUsed_.find(path);
     if (found == lastUsed_.end()) return;
-    const std::string file = found->first;
-    lastUsed_.erase(found);
-    extracts_.erase(file);
-    pagesWithoutText_.erase(file);
-    std::vector<DocumentChunk> chunks;
-    std::vector<std::vector<TermCount>> tf;
-    std::vector<size_t> lens;
+    const auto& file = found->first;
+    const auto extract = extracts_.find(file);
+    const auto pages = pagesWithoutText_.find(file);
+
+    // IDs are chunk positions. Rebuild before touching any live rows or revisions:
+    // copying, validating or allocating a survivor can fail.
+    std::unique_ptr<VectorIndex> kept;
+    if (vectors_) {
+        kept = std::make_unique<VectorIndex>(VectorIndexOptions{
+            vectors_->metric(), vectors_->normalizeOnAdd(), vectors_->embeddingModel(), vectors_->dimension()});
+    }
+    size_t freeLimit = freeTerms_.size();
     for (size_t i = 0; i < chunks_.size(); ++i) {
-        if (chunks_[i].file == file) {
+        if (chunks_[i]->file == file) {
+            freeLimit += std::min(termText_.size() - freeLimit, termFreq_[i].size());
+        } else if (kept) {
+            kept->add(std::to_string(kept->size()), vectors_->get(std::to_string(i)));
+        }
+    }
+    freeTerms_.reserve(freeLimit);
+    if (evicted) evicted->push_back(file);
+
+    // Compact in place. All remaining moves and erases are allocation-free.
+    size_t out = 0;
+    for (size_t i = 0; i < chunks_.size(); ++i) {
+        if (chunks_[i]->file == file) {
             for (const auto& [id, _] : termFreq_[i]) {
                 const auto term = terms_.find(*termText_[id]);
                 if (--term->second.chunks > 0) continue;
@@ -2442,25 +2436,22 @@ void DocumentIndex::removeFileLocked(const std::string& path) {
                 freeTerms_.push_back(id);
                 terms_.erase(term);
             }
-            if (vectors_) vectors_->remove(std::to_string(i));
             continue;
         }
-        chunks.push_back(std::move(chunks_[i]));
-        tf.push_back(std::move(termFreq_[i]));
-        lens.push_back(lengths_[i]);
-    }
-    if (vectors_ && chunks.size() != chunks_.size()) {
-        // Ids are positions; rebuild them after removal.
-        std::vector<std::vector<float>> keep;
-        for (size_t i = 0; i < chunks_.size(); ++i) {
-            if (vectors_->contains(std::to_string(i))) keep.push_back(vectors_->get(std::to_string(i)));
+        if (out != i) {
+            chunks_[out] = std::move(chunks_[i]);
+            termFreq_[out] = std::move(termFreq_[i]);
+            lengths_[out] = lengths_[i];
         }
-        vectors_->clear();
-        for (size_t i = 0; i < keep.size(); ++i) vectors_->add(std::to_string(i), keep[i]);
+        ++out;
     }
-    chunks_ = std::move(chunks);
-    termFreq_ = std::move(tf);
-    lengths_ = std::move(lens);
+    chunks_.resize(out);
+    termFreq_.resize(out);
+    lengths_.resize(out);
+    vectors_.swap(kept);
+    if (extract != extracts_.end()) extracts_.erase(extract);
+    if (pages != pagesWithoutText_.end()) pagesWithoutText_.erase(pages);
+    lastUsed_.erase(found);
 }
 
 void DocumentIndex::setCapacity(size_t maxFiles, size_t maxTotalChunks) {
@@ -2475,22 +2466,75 @@ size_t DocumentIndex::indexFile(const std::string& path) {
     return indexFile(path, evicted);
 }
 
+// An installed file keeps the text alive, without retaining raw embeddings or scratch term IDs.
+struct DocumentIndex::Content {
+    std::vector<DocumentChunk> chunks;
+    std::string text;
+    std::vector<std::pair<int, size_t>> pageEnds;
+    std::vector<int> withoutText;
+};
+
+struct DocumentIndex::PreparedFile {
+    std::string file;
+    std::string embeddingModel;
+    ChunkingConfig chunking;
+    bool retainText;
+    bool embedded;
+
+    std::shared_ptr<const Content> content;
+    std::vector<std::vector<float>> vectors;
+    std::unordered_map<std::string, Term> terms;
+    std::vector<std::vector<TermCount>> frequencies;
+
+    static void checkCapacity(size_t count, size_t limit) {
+        if (limit && count > limit) {
+            throw std::runtime_error("Document exceeds --max-total-chunks " + std::to_string(limit) +
+                                     ". Raise the limit or index a smaller document.");
+        }
+    }
+
+    void countTerms(std::vector<std::string> words) {
+        std::unordered_map<uint32_t, uint32_t> counts;
+        for (auto& word : words) {
+            auto& term = terms.try_emplace(std::move(word), Term{static_cast<uint32_t>(terms.size()), 0}).first->second;
+            if (++counts[term.id] == 1) ++term.chunks;
+        }
+        auto& frequency = frequencies.emplace_back();
+        frequency.reserve(counts.size());
+        for (const auto& [id, count] : counts) frequency.push_back({id, count});
+    }
+};
+
 size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string>& evicted) {
     const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     if (isUndoStore(file)) throw std::runtime_error("GAIA's undo copies are never indexed.");
-    std::vector<DocumentChunk> fresh;
-    Extract extracted{};
+    return installPrepared(file, *prepareFile(file), evicted);
+}
+
+std::shared_ptr<const DocumentIndex::PreparedFile> DocumentIndex::prepareFile(const std::string& file) const {
+    size_t capacity;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        capacity = maxTotalChunks_;
+    }
+    auto prepared = std::make_shared<PreparedFile>();
+    prepared->file = file;
+    prepared->embeddingModel = embeddingModel_;
+    prepared->chunking = chunking_;
+    prepared->retainText = retainText_;
+    prepared->embedded = usesEmbeddings();
+    auto content = std::make_shared<Content>();
+    auto& fresh = content->chunks;
     // Other readers number chapters or slides, which are not PDF page numbers.
     const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
-    std::vector<int> withoutText;
-    for (const auto& [page, text] : extractPages(file, &withoutText)) {
+    for (const auto& [page, text] : extractPages(file, &content->withoutText)) {
         if (retainText_) {
-            if (!extracted.text.empty()) extracted.text += "\n\n";
-            extracted.text += text;
+            if (!content->text.empty()) content->text += "\n\n";
+            content->text += text;
             if (trackPages && page > 0) {
                 const auto last = text.find_last_not_of(" \t\r\n\f\v");
                 if (last != std::string::npos)
-                    extracted.pageEnds.emplace_back(page, extracted.text.size() - text.size() + last + 1);
+                    content->pageEnds.emplace_back(page, content->text.size() - text.size() + last + 1);
             }
         }
         auto pieces = splitTextIntoChunks(text, chunking_);
@@ -2498,16 +2542,15 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
         const std::string heading = pieces.size() > 1 ? tableHeading(text) : "";
         for (size_t j = 0; j < pieces.size(); ++j) {
             std::string c = j == 0 || heading.empty() ? std::move(pieces[j]) : heading + "\n" + pieces[j];
-            if (maxTotalChunks_ && fresh.size() >= maxTotalChunks_) {
-                throw std::runtime_error("Document exceeds --max-total-chunks " + std::to_string(maxTotalChunks_) +
-                                         ". Raise the limit or index a smaller document.");
-            }
+            PreparedFile::checkCapacity(fresh.size() + 1, capacity);
+            c.shrink_to_fit();
             fresh.push_back({file, page, std::move(c)});
         }
     }
-    std::vector<std::vector<float>> vecs;
+    auto& vecs = prepared->vectors;
     if (embed_ && !fresh.empty()) {
         std::vector<std::string> texts;
+        texts.reserve(fresh.size());
         for (const auto& c : fresh) texts.push_back(searchForm(c.text));
         vecs = embed_(texts);
         if (vecs.size() != fresh.size()) {
@@ -2515,26 +2558,48 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
                                      " vectors for " + std::to_string(fresh.size()) + " chunks");
         }
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    // Refuse a bad embedding while the file's previous chunks are still indexed.
-    const size_t dimension =
-        vectors_ && vectors_->dimension() != 0 ? vectors_->dimension()
-                                               : (vecs.empty() ? 0 : vecs[0].size());
+    const size_t dimension = vecs.empty() ? 0 : vecs.front().size();
     for (size_t j = 0; j < vecs.size(); ++j) {
         const auto& v = vecs[j];
-        const bool finite = std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x); });
-        const bool zero = std::all_of(v.begin(), v.end(), [](float x) { return x == 0.0f; });
-        if (v.empty() || v.size() != dimension || !finite || zero) {
+        // VectorIndex normalizes with a float reciprocal. Even a finite nonzero
+        // vector can overflow it, leaving invalid rows for a later rebuild.
+        double sumSq = 0;
+        for (double x : v) sumSq += x * x;
+        const double inverse = sumSq > 0 ? 1.0 / std::sqrt(sumSq) : 0;
+        if (v.size() != dimension || !(inverse > 0 && inverse <= std::numeric_limits<float>::max())) {
             throw std::runtime_error(
                 "Embedder returned an unusable vector for chunk " + std::to_string(j + 1) + " of " +
                 file + " (" + std::to_string(v.size()) + " values, expected " +
                 std::to_string(dimension) +
-                " finite values that are not all zero); the file was not re-indexed. Check that "
+                " finite values that can be normalized); the file was not re-indexed. Check that "
                 "the embedding model" +
                 (embeddingModel_.empty() ? std::string() : " " + embeddingModel_) +
                 " is loaded and is the one this index was built with.");
         }
     }
+    prepared->frequencies.reserve(fresh.size());
+    for (const auto& chunk : fresh) prepared->countTerms(tokens(chunk.text));
+    prepared->content = std::move(content);
+    return prepared;
+}
+
+size_t DocumentIndex::installPrepared(const std::string& file, const PreparedFile& prepared,
+                                      std::vector<std::string>& evicted) {
+    if (file != prepared.file || prepared.chunking.chunkSize != chunking_.chunkSize ||
+        prepared.chunking.chunkOverlap != chunking_.chunkOverlap || prepared.retainText != retainText_ ||
+        prepared.embedded != usesEmbeddings() || prepared.embeddingModel != embeddingModel_) {
+        throw std::invalid_argument("Prepare this file again with the destination index's document settings.");
+    }
+    const auto& fresh = prepared.content->chunks;
+    const auto& vecs = prepared.vectors;
+    std::lock_guard<std::mutex> lock(mutex_);
+    PreparedFile::checkCapacity(fresh.size(), maxTotalChunks_);
+    if (!vecs.empty() && vectors_->dimension() && vectors_->dimension() != vecs.front().size()) {
+        throw std::runtime_error("Embedder returned " + std::to_string(vecs.front().size()) + " values for " + file +
+                                 ", expected " + std::to_string(vectors_->dimension()) +
+                                 ". Prepare it with the embedding model this index was built with.");
+    }
+    std::vector<uint32_t> ids(prepared.terms.size());
     removeFileLocked(file);
     // Only evict after extraction and embedding validation succeed. Replacing a
     // file frees its own space before competing with other documents.
@@ -2542,25 +2607,41 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
                               (maxTotalChunks_ && chunks_.size() > maxTotalChunks_ - fresh.size()))) {
         const auto oldest = std::min_element(lastUsed_.begin(), lastUsed_.end(),
                                              [](const auto& a, const auto& b) { return a.second < b.second; });
-        evicted.push_back(oldest->first);
-        removeFileLocked(evicted.back());
+        removeFileLocked(oldest->first, &evicted);
+    }
+    // A target may already know some words or have recycled IDs after eviction.
+    for (const auto& [text, local] : prepared.terms) {
+        const auto [it, added] = terms_.try_emplace(text);
+        if (added) {
+            if (freeTerms_.empty()) {
+                it->second.id = static_cast<uint32_t>(termText_.size());
+                termText_.push_back(&it->first);
+            } else {
+                it->second.id = freeTerms_.back();
+                freeTerms_.pop_back();
+                termText_[it->second.id] = &it->first;
+            }
+        }
+        it->second.chunks += local.chunks;
+        ids[local.id] = it->second.id;
     }
     for (size_t j = 0; j < fresh.size(); ++j) {
-        const auto toks = tokens(fresh[j].text);
-        auto tf = countTermsLocked(toks);
+        auto tf = prepared.frequencies[j];
+        size_t length = 0;
+        for (auto& term : tf) {
+            term.term = ids[term.term];
+            length += term.count;
+        }
+        std::sort(tf.begin(), tf.end(), [](const TermCount& a, const TermCount& b) { return a.term < b.term; });
         if (vectors_) vectors_->add(std::to_string(chunks_.size()), vecs[j]);
         termFreq_.push_back(std::move(tf));
-        lengths_.push_back(toks.size());
-        fresh[j].text.shrink_to_fit();
-        chunks_.push_back(std::move(fresh[j]));
+        lengths_.push_back(length);
+        chunks_.emplace_back(prepared.content, &fresh[j]);
     }
     if (!fresh.empty()) {
         lastUsed_[file] = ++accessOrder_;
-        if (!withoutText.empty()) pagesWithoutText_[file] = std::move(withoutText);
-        if (retainText_) {
-            extracted.revision = ++nextRevision_;
-            extracts_[file] = std::move(extracted);
-        }
+        if (!prepared.content->withoutText.empty()) pagesWithoutText_[file] = prepared.content;
+        if (retainText_) extracts_[file] = {++nextRevision_, prepared.content};
     }
     return fresh.size();
 }
@@ -2576,7 +2657,7 @@ std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const 
     const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = pagesWithoutText_.find(file);
-    return it == pagesWithoutText_.end() ? std::vector<int>{} : it->second;
+    return it == pagesWithoutText_.end() ? std::vector<int>{} : it->second->withoutText;
 }
 
 std::string DocumentIndex::exportText(const std::string& file, uint64_t revision) const {
@@ -2586,7 +2667,7 @@ std::string DocumentIndex::exportText(const std::string& file, uint64_t revision
         throw std::invalid_argument("The indexed document changed or was detached. Request a new export.");
     }
     lastUsed_.at(file) = ++accessOrder_;
-    return it->second.text;
+    return it->second.content->text;
 }
 
 DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file, uint64_t revision,
@@ -2598,7 +2679,7 @@ DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file,
     }
     std::vector<int> covered, partial, missing;
     size_t previous = 0;
-    for (const auto& [page, end] : it->second.pageEnds) {
+    for (const auto& [page, end] : it->second.content->pageEnds) {
         if (end <= bytes) covered.push_back(page);
         else if (previous < bytes) partial.push_back(page);
         else missing.push_back(page);
@@ -2606,7 +2687,7 @@ DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file,
     }
     const auto blank = pagesWithoutText_.find(file);
     return {pageRanges(covered), pageRanges(partial), pageRanges(missing),
-            blank == pagesWithoutText_.end() ? "" : pageRanges(blank->second)};
+            blank == pagesWithoutText_.end() ? "" : pageRanges(blank->second->withoutText)};
 }
 
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
@@ -2681,7 +2762,7 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
     std::lock_guard<std::mutex> lock(mutex_);
     if (chunks_.empty()) return {};
     auto allowed = [&](size_t i) {
-        return matchesDocument(chunks_[i].file, fileFilter, exactFile);
+        return matchesDocument(chunks_[i]->file, fileFilter, exactFile);
     };
 
     // BM25 ranking.
@@ -2704,7 +2785,7 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
             ++eligible;
             // Once past the largest budget, stop scanning the text.
             if (characters <= maxCharacters) {
-                for (unsigned char c : chunks_[i].text) {
+                for (unsigned char c : chunks_[i]->text) {
                     if ((c & 0xc0) != 0x80 && ++characters > maxCharacters) break;
                 }
             }
@@ -2744,7 +2825,7 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
     const bool balance = automatic && !compact && !exactFile && eligible > k;
     PassageCoverage coverage;
     if (balance && !vectors_) {
-        for (const auto& [score, i] : bm25) coverage.consider(chunks_[i], i, score);
+        for (const auto& [score, i] : bm25) coverage.consider(*chunks_[i], i, score);
     }
     const size_t depth = compact ? eligible : std::max<size_t>(k * 4, 20);
     for (size_t r = 0; r < bm25.size() && r < depth; ++r) {
@@ -2762,7 +2843,7 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
         if (balance) {
             visit = [&](const auto& id, float score) {
                 const size_t i = std::stoul(id);
-                coverage.consider(chunks_[i], i, score);
+                coverage.consider(*chunks_[i], i, score);
             };
         }
         for (const auto& query : queries) {
@@ -2793,7 +2874,7 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
     });
     std::vector<DocumentHit> hits;
     hits.reserve(take);
-    for (size_t r = 0; r < take; ++r) hits.push_back({chunks_[ranked[r].first], ranked[r].second.score});
+    for (size_t r = 0; r < take; ++r) hits.push_back({*chunks_[ranked[r].first], ranked[r].second.score});
     if (balance) coverage.append(hits, chunks_, k, depth, rankOffset);
     // Only the passages the caller receives count as access. Prefer the best match.
     if (maxChunks && hits.size() > maxChunks) hits.resize(maxChunks);
@@ -2806,7 +2887,7 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
 std::map<std::string, size_t> DocumentIndex::files() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::map<std::string, size_t> out;
-    for (const auto& c : chunks_) ++out[c.file];
+    for (const auto& c : chunks_) ++out[c->file];
     return out;
 }
 
@@ -2950,7 +3031,7 @@ std::vector<std::string> DocumentIndex::passages(const std::string& path) const 
     const auto found = lastUsed_.find(file);
     if (found == lastUsed_.end()) return out;
     for (const auto& c : chunks_) {
-        if (c.file == found->first) out.push_back(c.text);
+        if (c->file == found->first) out.push_back(c->text);
     }
     return out;
 }
@@ -3100,7 +3181,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 json results = json::array();
                 size_t count = 0;
                 std::lock_guard<std::mutex> lock(mutex_);
-                for (const auto& chunk : chunks_) {
+                for (const auto& entry : chunks_) {
+                    const auto& chunk = *entry;
                     if (!matchesDocument(chunk.file, filter, exact) ||
                         searchLower(chunk.text).find(pattern) == std::string::npos) continue;
                     if (++count > k) continue;
