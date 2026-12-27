@@ -346,6 +346,25 @@ TEST(AgentResilience, NothingIsResentLongerOnceTheReplyHasBegun) {
     }
 }
 
+TEST(AgentResilience, AHeadlessRunRetriesADroppedToolCallWithoutExecutingTheFragment) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    const json half = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                    {"function", {{"name", "add"}, {"arguments", R"({"a":1,)"}}}}})}};
+    mock.pushDroppedSseStream(streamedDelta(half));
+    mock.pushSseStream(streamedAnswer("Recovered."));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("hi");
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["result"], "Recovered.");
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(lastSent(mock, 1), lastSent(mock, 0) + kExtraLine);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_TRUE(agent.executed.empty());
+}
+
 TEST(AgentResilience, AnEngineThatDiedWhileOnlyThinkingIsAskedOnceMore) {
     for (const std::string& thought : {streamedDelta({{"reasoning_content", "Hmm"}}), streamedDelta({{"content", "<think>Hmm"}})}) {
         for (const bool recovers : {true, false}) {

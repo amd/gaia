@@ -2639,8 +2639,9 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                                               : std::string();
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
             const bool died = refusal == WindowRefusal::None && !partial && localEngineDied(e, cfg);
-            // A dropped socket is transient too. Don't replay a tool that began before it dropped.
-            if (died && cfg.streaming && replyBegan_) throw;
+            // A chat must not replay a visible reply. In an unattended run a partial call
+            // has neither been shown nor executed, so it can follow the normal retry limit.
+            if (died && cfg.streaming && replyBegan_ && !cfg.headless) throw;
             const bool transient = refusal == WindowRefusal::SharedPool || died || isTransientLlmFailure(e) ||
                                    (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
