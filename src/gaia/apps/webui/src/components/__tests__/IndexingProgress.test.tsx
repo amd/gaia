@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IndexingProgress } from '../IndexingProgress';
 import { DocumentLibrary } from '../DocumentLibrary';
@@ -78,6 +78,24 @@ describe('DocumentLibrary indexing progress', () => {
             progress: { phase: 'reading', done: 37, total: 229 },
         });
         useChatStore.setState({ currentSessionId: null, sessions: [], showDocLibrary: true, draftDocumentIds: [] });
+    });
+
+    it('recovers progress and Cancel for a drop after closing and reopening Documents', async () => {
+        mockedApi.listDocuments.mockResolvedValueOnce({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
+        mockedApi.uploadDocumentBlob.mockResolvedValueOnce(INDEXING_DOC);
+        const first = render(<DocumentLibrary />);
+        const file = new File(['pdf'], INDEXING_DOC.filename);
+        fireEvent.drop(first.container.querySelector('.drop-zone')!, { dataTransfer: { files: [file] } });
+        expect(await screen.findByRole('button', { name: 'Cancel indexing annual-report.pdf' })).toBeInTheDocument();
+        expect(mockedApi.uploadDocumentBlob).toHaveBeenCalledWith(file);
+
+        first.unmount();
+        useChatStore.setState({ documents: [] });
+        render(<DocumentLibrary />);
+        expect(await screen.findByText('Reading page 37 of 229', undefined, { timeout: 3000 })).toBeInTheDocument();
+        expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '16');
+        expect(screen.getByRole('button', { name: 'Cancel indexing annual-report.pdf' })).toBeInTheDocument();
+        expect(mockedApi.uploadDocumentBlob).toHaveBeenCalledTimes(1);
     });
 
     it('shows the polled progress on the indexing row', async () => {

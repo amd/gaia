@@ -274,6 +274,39 @@ def check_ledger(file_path: str):
     assert "acted" not in reply and "draft_created" not in reply
 
 
+def test_helper_preserves_skill_dates_and_call_state(installed_tool):
+    from gaia.skills.drift import relock
+    from tests.unit.test_native_service import ask
+
+    directory = Path(installed_tool["directory"])
+    (directory / "tools.py").write_text(
+        """from datetime import date
+from decimal import Decimal
+from gaia.agents.base.tools import tool
+
+@tool
+def check_ledger(file_path: str):
+    return {"posted": date(2026, 12, 1), "total": Decimal("12.50")}
+""",
+        encoding="utf8",
+    )
+    relock(directory.parent)
+    checked, ran, duplicate = ask(
+        ["-m", "gaia.skill_service"],
+        ("prepare_skill_tool", installed_tool),
+        ("run_skill_tool", {}),
+        ("run_skill_tool", {}),
+    )
+    assert checked["result"] == {"asks": True}
+    assert ran.get("result") == {
+        "status": "success",
+        "skill_tool": "test-ledger/check_ledger",
+        "result": {"posted": "2026-12-01", "total": "12.50"},
+        "uncertain": [],
+    }, ran
+    assert "not checked" in duplicate["error"]["message"]
+
+
 @pytest.fixture
 def helper_tool(installed_tool):
     """The ledger skill, reading through a package it ships beside tools.py."""
