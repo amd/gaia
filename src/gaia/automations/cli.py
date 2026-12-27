@@ -185,6 +185,14 @@ def run_add(
     return 0
 
 
+def _require_repeat(field: str, repeats: bool) -> None:
+    if not repeats:
+        raise store.AutomationError(
+            f"Leave out --{field} for a one-time reminder, or create a repeating "
+            "automation with --every and --prompt."
+        )
+
+
 def _build(name, prompt, say, every, at, check, alert, quiet, now) -> store.Automation:
     name = (name or "").strip()
     prompt, say, check = (
@@ -200,6 +208,7 @@ def _build(name, prompt, say, every, at, check, alert, quiet, now) -> store.Auto
             "or both for a repeat that starts at a set time (--every 1d --at 8am)."
         )
     if quiet:
+        _require_repeat("quiet", bool(every))
         parse_quiet(quiet)
     if at and not every:
         if check or alert:
@@ -322,11 +331,11 @@ def run_edit(
             )
         if quiet is not None:
             if quiet.strip():
+                _require_repeat("quiet", item.repeats)
                 parse_quiet(quiet)
             changes["quiet"] = quiet.strip()
         if days is not None:
-            if not item.repeats:
-                raise store.AutomationError("--days is for a repeating automation.")
+            _require_repeat("days", item.repeats)
             changes["days"] = parse_days(days) if days.strip() else ""
         if not changes:
             raise store.AutomationError("Nothing to change; pass what should change.")

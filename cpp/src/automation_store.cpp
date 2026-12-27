@@ -461,6 +461,13 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
     return msg + deliveryNote(item, paired, app);
 }
 
+void requireRepeat(const std::string& field, bool repeats) {
+    if (!repeats) {
+        throw std::invalid_argument("Leave out '" + field + "' for a one-time reminder, or create a repeating "
+                                    "automation with 'every' and 'prompt'.");
+    }
+}
+
 }  // namespace
 
 AutomationStore::AutomationStore(std::string path) : path_(std::move(path)) {}
@@ -1514,7 +1521,10 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
             "Say when: pass 'at' for once (10m, 17:30, 5pm, tomorrow 9am), 'every' to repeat, "
             "or both for a repeat that starts at a set time (every='1d', at='8am').");
     }
-    if (!quiet.empty()) parseQuiet(quiet);
+    if (!quiet.empty()) {
+        requireRepeat("quiet", !every.empty());
+        parseQuiet(quiet);
+    }
 
     Automation item;
     item.name = name;
@@ -1682,14 +1692,15 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
     }
     if (req.quiet.has_value()) {
         const std::string q = gaia::detail::trim(*req.quiet);
-        if (!q.empty()) parseQuiet(q);
+        if (!q.empty()) {
+            requireRepeat("quiet", updated.repeats());
+            parseQuiet(q);
+        }
         updated.quiet = q;
         changed = true;
     }
     if (req.days.has_value()) {
-        if (!updated.repeats()) {
-            throw std::invalid_argument("'days' is for a repeating automation.");
-        }
+        requireRepeat("days", updated.repeats());
         const std::string d = gaia::detail::trim(*req.days);
         updated.days = d.empty() ? "" : parseDays(d);
         changed = true;
@@ -1778,13 +1789,36 @@ json AutomationStore::describe(const Automation& item) {
     return out;
 }
 
+namespace {
+
+// Reject unknown fields before approval. An edit must not apply only the parts we recognize.
+json checkedAutomationArgs(const std::vector<ToolParameter>& params, const json& args) {
+    const auto declares = [&params](const std::string& key) {
+        return std::any_of(params.begin(), params.end(), [&key](const auto& p) { return p.name == key; });
+    };
+    if (args.is_object()) {
+        for (const auto& [key, value] : args.items()) {
+            if (!declares(key)) {
+                const char* hint = declares("say") ? "The message the user will read goes in 'say', and instructions for "
+                                                     "GAIA go in 'prompt'."
+                                                   : "Pass only 'ref'.";
+                throw std::invalid_argument("there is no '" + key + "'. " + hint);
+            }
+        }
+    }
+    json checked = ToolRegistry::coerceArgsToSchema(params, args);
+    const std::string invalid = ToolRegistry::validateArgsAgainstSchema(params, checked);
+    if (!invalid.empty()) throw std::invalid_argument(invalid);
+    return checked;
+}
+
+}  // namespace
+
 void AutomationStore::registerTools(ToolRegistry& registry) {
     // A ref that names no automation fails before the user is asked to approve it.
     const auto knownRef = [this](const std::vector<ToolParameter>& params) -> ToolValidateCallback {
         return [this, params](const std::string&, const json& args) -> json {
-            json checked = ToolRegistry::coerceArgsToSchema(params, args);
-            const std::string invalid = ToolRegistry::validateArgsAgainstSchema(params, checked);
-            if (!invalid.empty()) throw std::invalid_argument(invalid);
+            json checked = checkedAutomationArgs(params, args);
             const std::string ref = checked.value("ref", std::string());
             std::vector<Automation> items;
             try {
@@ -1830,23 +1864,11 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
         {"alert", ToolParamType::BOOLEAN, false, "With every: true to stay silent unless something needs attention."},
         {"check", ToolParamType::STRING, false,
          "With every: a read-only GitHub/CI command; GAIA acts only when its output changes."},
-        {"quiet", ToolParamType::STRING, false, "Hours to stay silent, e.g. '22:00-07:00'."},
+        {"quiet", ToolParamType::STRING, false, "With every: stay silent '22:00-07:00'."},
         {"days", ToolParamType::STRING, false, "Days a repeat runs, e.g. 'mon-fri' or 'mon,wed'."},
     };
-    // Wrong arguments are sent back before anyone is asked to approve them.
     createTool.validateArgs = [params = createTool.parameters](const std::string&, const json& args) -> json {
-        if (args.is_object()) {
-            for (const auto& [key, value] : args.items()) {
-                if (std::none_of(params.begin(), params.end(), [&key = key](const auto& p) { return p.name == key; })) {
-                    throw std::invalid_argument("there is no '" + key + "'. The message the user will read goes in 'say', "
-                                                "and instructions for GAIA go in 'prompt'.");
-                }
-            }
-        }
-        json checked = ToolRegistry::coerceArgsToSchema(params, args);
-        const std::string invalid = ToolRegistry::validateArgsAgainstSchema(params, checked);
-        if (!invalid.empty()) throw std::invalid_argument(invalid);
-        return checked;
+        return checkedAutomationArgs(params, args);
     };
     createTool.policy = ToolPolicy::CONFIRM;
     createTool.allowAlways = false;
@@ -1893,7 +1915,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
         {"say", ToolParamType::STRING, false, "New exact reminder text (one-time reminders only)."},
         {"prompt", ToolParamType::STRING, false, "New self-contained prompt."},
         {"check", ToolParamType::STRING, false, "New read-only check command (triggers only)."},
-        {"quiet", ToolParamType::STRING, false, "New quiet hours like '22:00-07:00', or '' to clear."},
+        {"quiet", ToolParamType::STRING, false, "Repeats: '22:00-07:00', or '' to clear."},
         {"days", ToolParamType::STRING, false, "New days like 'mon-fri', or '' to clear (repeating only)."},
     };
     editTool.policy = ToolPolicy::CONFIRM;
