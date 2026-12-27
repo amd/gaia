@@ -3129,6 +3129,8 @@ const messages: Messages = {
     'modelNeeded.notNow': 'Ahora no',
     'modelNeeded.download': 'Descargar y continuar',
     'setup.server.ownFailed': 'GAIA no pudo descargar ni iniciar su motor de IA. Revisa tu conexión a internet e inténtalo de nuevo.',
+    'setup.server.fedoraOpenSSL': 'GAIA necesita las bibliotecas de OpenSSL 3 en Fedora 45. Ejecuta este comando en una terminal y vuelve a intentarlo.',
+    'setup.server.fedoraOpenSSLOstree': 'GAIA necesita OpenSSL 3 en Fedora 45. Ejecuta este comando en una terminal, reinicia tu PC y vuelve a abrir GAIA.',
     'setup.goBack.title': 'Volver a una versión que funcionaba',
     'setup.goBack.lead': 'GAIA {version} terminó la configuración en esta PC el {date}.',
     'setup.goBack.fixes': 'GAIA {version} no tiene las correcciones publicadas desde entonces, incluidas las de seguridad. Vuelve a actualizar cuando salga una versión corregida.',

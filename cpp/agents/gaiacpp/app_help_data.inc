@@ -333,6 +333,14 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Getting started \342\200\272 Setup in detail \342\200\272 Check this PC \342\200\272 Check this PC and Your setup, in full",
+     "**Fedora 45** ships OpenSSL 4. If **Check this PC** asks for OpenSSL 3,\n"
+         "install `openssl3-libs` using the command shown. Both versions can stay installed.\n"
+         "If the command uses `rpm-ostree` (as on Silverblue or Kinoite), restart your PC\n"
+         "and reopen GAIA. If it uses `dnf`, select **Try again**.",
+     "",
+     ""},
+    {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Connect a cloud model",
      "The cloud and gateway cards each open their own connect screen. Nothing downloads until you press **Continue** there.",
      "",
@@ -1627,7 +1635,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "If the PDF reader times out, split the file into smaller PDFs and try again.\n"
          "If it stops with an exit code, open the PDF in a viewer, save a new copy\n"
-         "and attach that copy.",
+         "and attach that copy. If GAIA says the reader crashed, update or remove the\n"
+         "program it names; without it GAIA reads PDFs itself.",
      "",
      ""},
     {"agent_ui",

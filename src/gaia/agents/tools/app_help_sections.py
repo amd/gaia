@@ -192,6 +192,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Getting started › Setup in detail › Check this PC › Check this PC and Your setup, in full",
+        "**Fedora 45** ships OpenSSL 4. If **Check this PC** asks for OpenSSL 3,\ninstall `openssl3-libs` using the command shown. Both versions can stay installed.\nIf the command uses `rpm-ostree` (as on Silverblue or Kinoite), restart your PC\nand reopen GAIA. If it uses `dnf`, select **Try again**.",
+    ),
+    (
+        "agent_ui",
         "Getting started › Setup in detail › Connect a cloud model",
         "The cloud and gateway cards each open their own connect screen. Nothing downloads until you press **Continue** there.",
     ),
@@ -763,7 +768,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Ask about a document › Editing a document after you attach it",
-        "A document you added by its path or from the file browser is read from where it\nis on your PC. Edit and save it, and GAIA reads it again before it answers your\nnext message, so you don't have to add it again.\n\nA file you dropped, attached in the message box, or picked with your PC's own\nfile window is a copy that GAIA keeps. Changes to your original don't reach the\ncopy: add the file again and remove the old one.\n\nIf a document was moved, renamed or deleted, or another program has it locked,\nGAIA says it can't read it instead of answering from its old text.\n\nIf the PDF reader times out, split the file into smaller PDFs and try again.\nIf it stops with an exit code, open the PDF in a viewer, save a new copy\nand attach that copy.",
+        "A document you added by its path or from the file browser is read from where it\nis on your PC. Edit and save it, and GAIA reads it again before it answers your\nnext message, so you don't have to add it again.\n\nA file you dropped, attached in the message box, or picked with your PC's own\nfile window is a copy that GAIA keeps. Changes to your original don't reach the\ncopy: add the file again and remove the old one.\n\nIf a document was moved, renamed or deleted, or another program has it locked,\nGAIA says it can't read it instead of answering from its old text.\n\nIf the PDF reader times out, split the file into smaller PDFs and try again.\nIf it stops with an exit code, open the PDF in a viewer, save a new copy\nand attach that copy. If GAIA says the reader crashed, update or remove the\nprogram it names; without it GAIA reads PDFs itself.",
     ),
     (
         "agent_ui",
