@@ -211,6 +211,10 @@ void CleanConsole::printPrompt(const std::string& prompt, const std::string& tit
 
 void CleanConsole::printInfo(const std::string& /*message*/) {}
 
+void CleanConsole::printToolProgress(const std::string& /*phase*/, const std::string& message) {
+    std::cout << color::GRAY << "      " << sanitizeTerminalText(message) << color::RESET << std::endl;
+}
+
 void CleanConsole::startProgress(const std::string& /*message*/) {}
 
 void CleanConsole::stopProgress() {}
