@@ -57,7 +57,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1435
           },
           {
             "app": "GAIA terminal app",
@@ -90,10 +90,12 @@
             "text_bytes": 752
           },
           {
-            "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
-            "where": [],
-            "text_bytes": 1386
+            "app": "GAIA desktop app",
+            "title": "Settings and troubleshooting › Settings › General",
+            "where": [
+              "Settings › General"
+            ],
+            "text_bytes": 1465
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -223,7 +225,7 @@
             "where": [
               "Settings › Connectors"
             ],
-            "text_bytes": 1158
+            "text_bytes": 1439
           },
           {
             "app": "GAIA desktop app",
@@ -291,7 +293,7 @@
             "where": [
               "Settings › Connectors"
             ],
-            "text_bytes": 1158
+            "text_bytes": 1439
           },
           {
             "app": "GAIA desktop app",
@@ -661,7 +663,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1435
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

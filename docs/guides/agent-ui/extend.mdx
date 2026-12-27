@@ -31,7 +31,9 @@ See [Starter Skills](/guides/starter-skills) and [Add skills from a link](/guide
 
 ## Connectors
 
-A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.
+A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.
+
+For mail and calendar, the chat card offers **Connect Google** and **Connect Microsoft Personal**. You can manage **Microsoft Work or School** in **Settings → Connectors**, but chat can’t use that account’s mail or calendar. A work or school account alone won’t show **Triage my inbox** in a new chat.
 
 What you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.
 
@@ -119,7 +121,7 @@ Each schedule runs in its own chat session, so the full history of runs (prompt 
 <Accordion title="How scheduled runs behave: approvals, errors, queue and timeout">
 
 - Scheduled runs use the GAIA agent and the model you picked; with a local model nothing leaves your machine.
-- Nobody is there to approve a tool call during a scheduled run, so a run that reaches a step needing approval (a shell command, a file write) stops there and fails, naming the step. Do that work in a chat, where you can approve it.
+- Nobody is there to approve a tool call during a scheduled run, so a run that reaches a step needing approval (a shell command, a file write) stops there and fails, naming the step and any file it did not save. Do that work in a chat, where you can approve it. One kind of file is saved without anyone there: a new one a built-in skill makes in the chat's folder, such as a slide deck. Replacing a file GAIA didn't make in that chat still stops the run.
 - A run that fails shows its error on the schedule card and raises a notification in the notification center's **Errors** tab. A run that finishes cleanly raises an unread notification with the start of its answer; runs that finished before the app opened don't.
 - Runs are **suspended while mobile access (tunnel) is active**, matching the autonomous agent loop's security posture. Set `GAIA_AUTONOMOUS_ALLOW_TUNNEL=1` to override.
 - One run executes at a time; overlapping schedules queue.
