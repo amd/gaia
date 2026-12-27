@@ -623,8 +623,9 @@ error. To run the chat model in the cloud instead, see
     ```bash
     lemonade load <model> --llamacpp-args "<your args>" --save-options
     ```
-    With one slot (`-np 1`), side work evicts the conversation's cache, so the turn after a
-    title or memory update can be slower in a long chat.
+    With one slot (`-np 1`), side work evicts the conversation's cache, so the step after an
+    Auto mode check or a memory update can be slower in a long chat. GAIA doesn't ask the
+    model for a title there; the chat is named from your first message.
 
     GAIA retries the failed start 3 times, because the AMD Vulkan driver sometimes fails a
     start and then recovers. If it still fails, GAIA won't send that same load again for 2
