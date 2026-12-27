@@ -80,6 +80,19 @@ describe('a model retry', () => {
     });
 });
 
+describe('a call Auto checks before it runs', () => {
+    const call = event({ type: 'tool_start', tool: 'run_shell_command', narration: 'Checking folder sizes' });
+    const check = event({ type: 'status', status: 'working', phase: 'auto_check', message: 'Checking whether this needs your OK…' });
+    const decided = event({ type: 'status', status: 'working', phase: 'auto_checked', message: 'Checking folder sizes' });
+    const line = (events: StreamEvent[]) => liveStatusLine(events, { waitingOnPerson: false, answering: false }, t);
+
+    it('says so only until Auto has decided, and adds no step', () => {
+        expect(line([call, check])).toBe('Checking whether this needs your OK…');
+        expect(line([call, check, decided])).toBe('Checking folder sizes');
+        expect(stepsFromEvents([call, check, decided], t)).toHaveLength(1);
+    });
+});
+
 describe('the steps filter', () => {
     const rows = consolidateSteps(
         stepsFromEvents(
