@@ -55,9 +55,11 @@ text.
 wheel and the agent binary with no packaging rule. `src/gaia/agents/tools/app_help.py` holds the two short lists a
 guide can't state: the **places** a button can open and the **controls** the
 chat may show. The same script writes that catalog and both lists as C++ data
-for gaiacpp (`cpp/agents/gaiacpp/app_help_data.inc`), with the Python tool's
-answers to a set of topics (`tests/fixtures/app_help_cases.json`) that gaiacpp's
-`app_help` is tested to match.
+for gaiacpp (`cpp/agents/gaiacpp/app_help_data.inc`). In CI it also writes the
+Python tool's answers for the desktop app, terminal app and CLI from that
+same checkout. The native tests compare every field, including the complete
+instructions. Run `python util/build_app_help.py --cases answers.json` and set
+`GAIA_APP_HELP_CASES` to its absolute path to run the comparison locally.
 
 Three tests keep it honest:
 
