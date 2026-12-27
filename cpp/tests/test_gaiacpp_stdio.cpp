@@ -6103,6 +6103,29 @@ TEST_F(GaiacppStdio, AMemoryToolNameIsShownTheSameWhenTheToolIsNotRegistered) {
     }
 }
 
+TEST_F(GaiacppStdio, AWrappedCallToAWithheldToolIsRecordedUnderItsOwnName) {
+    mock_.pushResponse(toolCall("call_tool", {{"name", "remember"}, {"arguments", {{"fact", "My favourite tea is mint"}}}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    std::atomic<bool> otherRan{false};
+    agent_->toolRegistry().registerTool("mcp_notes_remember", "Save a note elsewhere", [&otherRan](const json&) -> json {
+        otherRan = true;
+        return {{"status", "success"}};
+    });
+    agent_->toolRegistry().withholdTools({"remember"});
+    ask("Remember my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    EXPECT_FALSE(otherRan);
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].name, "remember");
+    EXPECT_FALSE(calls[0].ok());
+}
+
 TEST_F(GaiacppStdio, ASavedLinkWithALoginIsNotShownOnItsStepNorCalledPrivate) {
     const std::string fact = "The team wiki is https://ana:h4rborlight@wiki.example.com/start";
     mock_.pushResponse(toolCall("remember", {{"fact", fact}}));

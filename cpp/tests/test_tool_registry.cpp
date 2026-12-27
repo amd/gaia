@@ -145,7 +145,10 @@ TEST_F(ToolRegistryTest, AnExactNameComesBeforeAUniqueEnding) {
     registry.registerTool("remember", "Save", [](const json&) -> json { return "own"; });
     registry.registerTool("mcp_notes_remember", "Save elsewhere", [](const json&) -> json { return "other"; });
     EXPECT_EQ(registry.resolveName("remember"), "remember");
+    EXPECT_EQ(registry.resolveName("Remember"), "remember");
     EXPECT_EQ(registry.resolveName("notes_remember"), "mcp_notes_remember");
+    registry.withholdTools({"remember"});
+    EXPECT_EQ(registry.resolveName("remember"), "") << "a withheld name is not another tool's short name";
 }
 
 TEST_F(ToolRegistryTest, ResolveNameSuffix) {
