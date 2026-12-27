@@ -167,6 +167,12 @@ describe('BrowserToolbar', () => {
         expect(api.clearBrowsingData).toHaveBeenCalled();
     });
 
+    it("a page file can't be opened in the system browser, where its address means nothing", async () => {
+        renderToolbar(pane([tab({ url: 'gaia-page://0123/todo.html' })]));
+        await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+        expect(screen.getByRole('button', { name: /Open in system browser/ })).toBeDisabled();
+    });
+
     it('the menu renders Import from browser above Clear browsing data when onOpenChromeImport is provided', async () => {
         const onOpenChromeImport = vi.fn();
         renderToolbar(pane([tab()]), fakeApi(), { onOpenChromeImport, importSupported: true });

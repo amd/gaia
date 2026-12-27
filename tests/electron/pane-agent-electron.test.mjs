@@ -50,6 +50,16 @@ const UNCONFIRMED = "This step was sent but not confirmed, so it may have been d
 let result;
 const ran = () => (result ||= run());
 
+test("a page GAIA built opens from its file, with no question and no server", async () => {
+  const got = await ran();
+  assert.deepEqual(got.local.asked, []);
+  assert.deepEqual(got.local.page, {
+    lib: 1, planets: 8, work: 5, red: 255, css: "rgb(1, 2, 3)", h1: "S\u00f8lar", data: '{"moons":1}',
+    env: "404", pem: "404", beyond: "404", climb: "404", site: "blocked", framed: "blocked",
+    title: "second", askedAgain: [], appWindow: "none",
+  }, got.local.said.join());
+});
+
 test("a step the page got is reported as done, whatever the page does next", async () => {
   const { acted, strangerPort, shopPort } = await ran();
   for (const [name, { orders, said, url }] of Object.entries(acted)) {

@@ -12,7 +12,9 @@
 const dns = require("dns");
 const net = require("net");
 
-const PANE_SCHEMES = new Set(["http:", "https:"]);
+/** Page files on this PC; see page-files.cjs. */
+const PAGE_PROTOCOL = "gaia-page:";
+const PANE_SCHEMES = new Set(["http:", "https:", PAGE_PROTOCOL]);
 
 /** Permissions a pane page gets; everything else (camera, mic, location, notifications, ...) is denied. */
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write"]);
@@ -252,6 +254,18 @@ function installSessionPolicy(ses, { blockedPorts, onPermissionDenied, savePathF
 }
 
 const POPUP_BLOCKED = "Blocked a pop-up the page opened without a click. Click the link to open it.";
+const LEAVE_BLOCKED = "This page tried to open another address by itself. Click a link in it, or type the address.";
+
+/** The site a page belongs to, or null when it isn't one the pane opens. URL.origin is "null" for page files. */
+function siteOrigin(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol === PAGE_PROTOCOL) return `${PAGE_PROTOCOL}//${url.host}`;
+    return PANE_SCHEMES.has(url.protocol) ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
 
 function originOf(rawUrl) {
   try {
@@ -273,6 +287,7 @@ function originOf(rawUrl) {
  *   onBlocked: (url: string, message: string, source?: "navigation") => void,
  *   stopsAgent?: (url: string) => boolean,
  *   allowPopup?: () => boolean,
+ *   mayLeave?: (url: string) => boolean,
  * }} deps
  */
 function attachTabPolicy(
@@ -283,6 +298,7 @@ function attachTabPolicy(
     onBlocked,
     stopsAgent = () => false,
     allowPopup = () => false,
+    mayLeave = () => true,
     allowAuthPopup = () => false,
     authPopupOptions = null,
   }
@@ -315,12 +331,18 @@ function attachTabPolicy(
       event.preventDefault();
     }
   };
-  webContents.on("will-navigate", (event) => guard(event, event.url));
+  webContents.on("will-navigate", (event) => {
+    guard(event, event.url);
+    if (event.defaultPrevented || mayLeave(event.url)) return;
+    event.preventDefault();
+    onBlocked(event.url, LEAVE_BLOCKED);
+  });
   webContents.on("will-redirect", (event) => guard(event, event.url));
 }
 
 module.exports = {
   ALLOWED_PERMISSIONS,
+  PAGE_PROTOCOL,
   appServiceMessage,
   attachTabPolicy,
   chromeUserAgent,
@@ -335,4 +357,5 @@ module.exports = {
   reachesAppService,
   isLoopbackHost,
   isPermissionAllowed,
+  siteOrigin,
 };

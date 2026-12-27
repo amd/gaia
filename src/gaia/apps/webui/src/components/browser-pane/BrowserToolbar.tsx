@@ -355,7 +355,8 @@ function PaneMenu({ api, tab, onOpenChromeImport }: { api: GaiaBrowserPaneAPI; t
                 <button
                     type="button"
                     className="popover-item"
-                    disabled={tab.url === null}
+                    // A page file's address works only in this pane.
+                    disabled={tab.url === null || tab.url.startsWith('gaia-page:')}
                     onClick={() => {
                         close();
                         run('open in system browser', api.openExternal(tab.id));

@@ -5,6 +5,7 @@
     "hello",
     "attach",
     "checkUrl",
+    "pageFile",
     "tabs",
     "navigate",
     "evaluate",
