@@ -2265,6 +2265,125 @@ def test_a_total_can_describe_the_adjacent_columns_after_an_identifier():
     assert content_findings(table.replace("270", "221"), records)
 
 
+@pytest.mark.parametrize("evidence", ["", ", 2700 subtotal"])
+def test_a_row_subtotal_and_grand_total_use_their_own_parts(evidence):
+    records = [
+        _run_python("1200 domestic, 1500 international, 140 wholesale" + evidence)
+    ]
+    table = (
+        "| Region | Domestic | International | Subtotal | Wholesale | Total |\n"
+        "|---|---|---|---|---|---|\n| East | 1200 | 1500 | 2700 | 140 | 2840 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("2840", "2841"), records)
+    assert content_findings(table.replace("2700", "2701"), records)
+    if not evidence:
+        assert content_findings(table.replace("2840", "2700"), records)
+
+
+@pytest.mark.parametrize("evidence", ["", ", 270 first half", ", 270 and 500 halves"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_half_year_totals_do_not_choose_the_annual_mean_or_share(evidence, reverse):
+    records = [_run_python("120 Q1, 150 Q2, 200 Q3, 300 Q4" + evidence)]
+    headings = "Q1|Q2|H1 Total|Q3|Q4|H2 Total|Year Total|Mean|Share"
+    values = "120|150|270|200|300|500|770|192.5|15.58%"
+    if reverse:
+        headings = "|".join(reversed(headings.split("|")))
+        values = "|".join(reversed(values.split("|")))
+    table = f"|{headings}|\n|" + "---|" * 9 + f"\n|{values}|"
+    assert content_findings(table, records) == []
+    for correct, wrong in (
+        ("270", "271"),
+        ("500", "501"),
+        ("770", "771"),
+        ("192.5", "135"),
+        ("15.58%", "15.59%"),
+    ):
+        assert content_findings(table.replace(correct, wrong), records)
+    if not evidence:
+        assert content_findings(table.replace("770", "500"), records)
+        assert content_findings(table.replace("270", "500"), records)
+
+
+def test_a_subtotal_separates_groups_without_splitting_their_peers():
+    records = [
+        _run_python(
+            "12 files, 120 passed, 150 failed, 30 skipped, 200 open, 310 pending"
+        )
+    ]
+    table = (
+        "| Files | Passed | Failed | Skipped | Subtotal | Open | Pending | Subtotal | Grand total |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        "| 12 | 120 | 150 | 30 | 300 | 200 | 310 | 510 | 810 |"
+    )
+    assert content_findings(table, records) == []
+    for wrong in ("510", "822", "811"):
+        assert content_findings(table.replace("810", wrong), records)
+    assert content_findings(table.replace("300", "180"), records)
+
+
+@pytest.mark.parametrize("label", ["Subtotal", "H1 Total"])
+@pytest.mark.parametrize("year", ["Total", "Annual Total", "Year Total", "Grand Total"])
+def test_a_year_total_cannot_use_just_the_last_two_quarters(label, year):
+    records = [_run_python("120 Q1, 150 Q2, 200 Q3, 300 Q4")]
+    table = (
+        f"| Q1 | Q2 | {label} | Q3 | Q4 | {year} |\n"
+        "|---|---|---|---|---|---|\n| 120 | 150 | 270 | 200 | 300 | 770 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("770", "500"), records)
+    assert content_findings(table.replace("270", "770"), records)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_equal_subtotals_can_have_different_numbers_of_parts(reverse):
+    records = [_run_python("120 items, 150 items, 125 items, 135 items, 10 items")]
+    cells = [
+        ("Day 1", 120),
+        ("Day 2", 150),
+        ("Subtotal", 270),
+        ("Day 3", 125),
+        ("Day 4", 135),
+        ("Day 5", 10),
+        ("Subtotal", 270),
+    ]
+    for row in (cells, cells + [("Grand total", 540)]):
+        labels, values = zip(*(reversed(row) if reverse else row))
+        table = (
+            "|"
+            + "|".join(labels)
+            + "|\n|"
+            + "---|" * len(row)
+            + "\n|"
+            + "|".join(map(str, values))
+            + "|"
+        )
+        assert content_findings(table, records) == []
+        assert content_findings(table.replace("270", "271", 1), records)
+
+
+def test_a_grand_total_cannot_be_just_the_remaining_group():
+    records = [_run_python("120 shipped, 110 pending, 150 delivered, 200 open")]
+    table = (
+        "| Shipped | Pending | Subtotal | Delivered | Open | Grand total |\n"
+        "|---|---|---|---|---|---|\n| 120 | 110 | 230 | 150 | 200 | 580 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("580", "350"), records)
+    assert content_findings(table.replace("230", "580"), records)
+
+
+@pytest.mark.parametrize("placeholder", ["", "-", "25%"])
+def test_a_missing_count_subtotal_does_not_split_peers(placeholder):
+    records = [_run_python("120 shipped, 110 pending, 150 delivered, 25%")]
+    table = (
+        "| Shipped | Subtotal | Pending | Delivered | Total |\n"
+        f"|---|---|---|---|---|\n| 120 | {placeholder} | 110 | 150 | 380 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("380", "260"), records)
+
+
 def test_totals_and_subtotals_keep_separate_groups_in_each_column():
     records = [_run_python("120 unit, 150 api, 200 ui, 300 cli")]
     first = "| Suite | Tests |\n|---|---|\n| Unit | 120 |\n| API | 150 |\n"

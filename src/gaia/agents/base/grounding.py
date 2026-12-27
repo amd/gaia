@@ -1511,6 +1511,7 @@ _RELATIVE_CHANGE = re.compile(
     re.I,
 )
 _SUBTOTAL = re.compile(r"\bsub[ -]?totals?\b", re.I)
+_GRAND_TOTAL = re.compile(r"\b(?:grand|overall|annual|year)[ -]+totals?\b", re.I)
 _MEAN = re.compile(r"\b(?:averages?|avg|means?)\b", re.I)
 
 
@@ -1627,25 +1628,29 @@ def _adjacent_count_groups(
             yield min(first, last), max(first, last) + 1, total
 
 
-def _row_count_parts(
-    cells: List[Tuple[int, str, float, bool]],
-    row: Sequence[Tuple[str, Optional[str], str]],
-) -> List[float]:
-    """Prefer the whole row, or one adjacent breakdown for all its summaries."""
-    parts = [cell[2] for cell in cells]
-    if len(cells) < 3:
-        return parts
-
-    # Never cut between peers, even if an unfamiliar heading separates them.
+def _row_peer_cuts(
+    cells: List[Tuple[int, str, float, bool]], boundaries: Set[int]
+) -> Set[int]:
+    """Forbid splitting recognizable peers unless a total separates groups."""
     cuts: Set[int] = set()
     for peer in _COUNT_PEERS:
         group = [i for i, cell in enumerate(cells) if peer.fullmatch(cell[1])]
-        if group:
-            cuts.update(range(group[0] + 1, group[-1] + 1))
+        for left, right in zip(group, group[1:]):
+            gap = range(cells[left][0] + 1, cells[right][0])
+            if not any(col in boundaries for col in gap):
+                cuts.update(range(left + 1, right + 1))
+    return cuts
 
-    axis = _TableAxis(parts=parts)
-    positions = {cell[0]: i for i, cell in enumerate(cells)}
+
+def _row_count_parts(
+    cells: List[Tuple[int, str, float, bool]],
+    row: Sequence[Tuple[str, Optional[str], str]],
+) -> Tuple[List[float], Set[int]]:
+    """Return the parts for means and shares, and independently proven total columns."""
+    parts = [cell[2] for cell in cells]
     trailing = cells[-1][0] + 1
+    summaries = {}
+    boundaries = set()
     for col, (cell, unit, heading) in enumerate(row):
         if not _summary_label(heading) and col != trailing:
             continue
@@ -1653,33 +1658,84 @@ def _row_count_parts(
         if not match:
             continue
         claim = _cell_number(match, unit)
-        if claim.unit == "%" and col == trailing:
+        if claim.unit is None and _summary_label(heading):
+            summaries[col] = claim
+            if not _MEAN.search(heading):
+                boundaries.add(col)
+        elif claim.unit == "%" and col == trailing:
+            summaries[col] = claim
+
+    # A lone total cannot separate peer groups unless labelled as a subtotal.
+    if len(boundaries) == 1:
+        boundaries = {col for col in boundaries if _SUBTOTAL.search(row[col][2])}
+    # A named half or a subtotal can summarize a group. The only plain
+    # Total beside named groups, or an explicit year or grand total, cannot.
+    whole = set()
+    if len(boundaries) > 1:
+        whole = {col for col in boundaries if _GRAND_TOTAL.search(row[col][2])}
+        if not whole:
+            plain = {
+                col
+                for col in boundaries
+                if row[col][2].strip(" \t*_").casefold() in ("total", "totals", "sum")
+            }
+            if len(plain) == 1:
+                whole = plain
+    cuts = _row_peer_cuts(cells, boundaries)
+    axis = _TableAxis(parts=parts)
+    positions = {cell[0]: i for i, cell in enumerate(cells)}
+    totals: Set[int] = set()
+    used: Set[Tuple[int, int]] = set()
+    best = (0, 0)
+    selected = slice(None)
+    for col, claim in summaries.items():
+        heading = row[col][2]
+        if claim.unit == "%":
             # A share alone can omit only one small leading input.
             if (
-                cells[0][3]
+                not best[0]
+                and cells[0][3]
                 and 1 not in cuts
                 and col - cells[1][0] == len(parts) - 1
                 and not axis.supports_rate(claim, heading)
                 and _TableAxis(parts=parts[1:]).supports_rate(claim, heading)
             ):
-                return parts[1:]
+                selected = slice(1, None)
             continue
-        if claim.unit is not None or not _summary_label(heading):
-            continue
-        if axis.supports(claim, heading):
-            return parts
-        # Keep the longest match. A zero changes a mean even when it leaves
-        # the total unchanged.
         mean = _MEAN.search(heading)
         start = stop = 0
-        for lo, hi, total in _adjacent_count_groups(col, positions, parts):
-            if lo in cuts or hi in cuts or hi - lo <= stop - start:
-                continue
-            if _rounds_to(total / (hi - lo) if mean else total, claim):
-                start, stop = lo, hi
-        if stop:
-            return parts[start:stop]
-    return parts
+        # A subtotal between groups can cover either neighbor, but not both.
+        subtotal = (whole and col in boundaries and col not in whole) or (
+            cells[0][0] < col < cells[-1][0] and _SUBTOTAL.search(heading)
+        )
+        if not subtotal and axis.supports(claim, heading):
+            stop = len(parts)
+        elif col not in whole:
+            for lo, hi, total in _adjacent_count_groups(col, positions, parts):
+                # Equal sums on both sides belong to the unused left group
+                # first. The next subtotal can only reach the right group.
+                if stop and not mean and cells[start][0] < col < cells[lo][0]:
+                    break
+                if lo in cuts or hi in cuts or hi - lo <= stop - start:
+                    continue
+                # Repeating a subtotal on the other side of the same group
+                # does not prove another subtotal or the grand total.
+                if not mean and (lo, hi) in used:
+                    continue
+                if _rounds_to(total / (hi - lo) if mean else total, claim):
+                    start, stop = lo, hi
+        if not stop:
+            continue
+        if not mean:
+            totals.add(col)
+            used.add((start, stop))
+        # Prefer an explicit total to a mean, and the widest matching total
+        # to a subtotal. A zero still contributes to the size of the group.
+        score = (1 if mean else 2, stop - start)
+        if score > best:
+            best = score
+            selected = slice(start, stop)
+    return parts[selected], totals
 
 
 def _row_supports(value: _Value, operands: Sequence[Tuple[_Value, bool]]) -> bool:
@@ -1854,8 +1910,11 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                             (col, label.strip(" \t*_").casefold(), value.number, small)
                         )
         # With only two counts (e.g. Files and Folders) both still contribute.
-        if len(row_parts) >= 2:
-            axis.parts = _row_count_parts(row_parts, row)
+        totals = None
+        if len(row_parts) == 2:
+            axis.parts = [part[2] for part in row_parts]
+        elif len(row_parts) > 2:
+            axis.parts, totals = _row_count_parts(row_parts, row)
         if axis.price_count >= 2 or len(axis.counts) >= 2:
             rows.append(axis)
         for col, value, label in claims:
@@ -1877,7 +1936,12 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                 and not axis.price_count
                 and _summary_label(label)
             ):
-                if axis.supports(value, label):
+                supported = (
+                    axis.supports(value, label)
+                    if totals is None or _MEAN.search(label)
+                    else col in totals
+                )
+                if supported:
                     results.add(value)
                 else:
                     wrong_counts.add(value)
