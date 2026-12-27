@@ -130,8 +130,8 @@ constexpr const char* kAnyRequest = " (any request)";
 constexpr const char* kLoopbackServer = "python -m http.server on 127.0.0.1";
 
 /// Where `python -m http.server` listens when only this PC can reach it and it serves the folder it
-/// runs in, or one below: its port. "" for any other command.
-GAIA_API std::string loopbackServerPort(const std::vector<std::string>& words);
+/// runs in, or one below: its port. "" for any other command. `below` is set to the folder it was given.
+GAIA_API std::string loopbackServerPort(const std::vector<std::string>& words, std::string* below = nullptr);
 
 /// The one port on this PC a plain curl reaches, by one of this PC's own names. "" for any other
 /// address or command, a second port, and a usual port of GAIA's own services.

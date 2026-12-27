@@ -2177,11 +2177,25 @@ private:
     // folder it starts in, so one holding modules could run them in place of the server.
     bool servesFolder(const std::vector<Field>& fields, size_t from, const State& st, const Call& call) {
         const std::vector<std::string> words = knownWords(fields, from, call);
-        const std::string port = loopbackServerPort(words);
+        std::string below;
+        const std::string port = loopbackServerPort(words, &below);
         if (port.empty()) return false;
+        const auto inWorkspace = [&](const std::string& path) {
+            const auto where = ws_->locate(path, "");
+            // The shell may use shared scratch space without permission to serve it.
+            return where.allowed && !where.system;
+        };
+        // The server follows links, and one may lead to a chat folder that links out in turn.
+        const auto linksStay = [&](const std::string& path) {
+            const std::string real = ws_->locate(path, "").real;
+            const auto stays = [&](const std::string& dir) { return ws_->linksStayInside(dir); };
+            const auto roots = ws_->roots();
+            return stays(real) && (!Workspace::holdsLinks(real) || std::all_of(roots.begin(), roots.end(), stays));
+        };
         const bool known = ws_ && !st.folderUnknown && !steersPython(st) &&
                            std::all_of(st.folders.begin(), st.folders.end(), [&](const std::string& folder) {
-                               return ws_->locate(folder, "").allowed && !holdsModules(folder);
+                               const std::string shown = below.empty() ? folder : joined(folder, below);
+                               return inWorkspace(folder) && !holdsModules(folder) && inWorkspace(shown) && linksStay(shown);
                            });
         if (known) out_.served.insert(port);
         else out_.servesOther = true;
@@ -3370,7 +3384,7 @@ std::optional<PlainRequest> plainRequest(const std::vector<std::string>& words) 
     return out.urls.empty() ? std::nullopt : std::optional<PlainRequest>(out);
 }
 
-std::string loopbackServerPort(const std::vector<std::string>& words) {
+std::string loopbackServerPort(const std::vector<std::string>& words, std::string* below) {
     if (words.size() < 4 || interpreterLanguage(words[0]) != "python") return "";
     const size_t module = words[1] == "-u" ? 2 : 1;
     if (words[module] != "-m" || words[module + 1] != "http.server") return "";
@@ -3390,6 +3404,8 @@ std::string loopbackServerPort(const std::vector<std::string>& words) {
             } else if (value.empty() || value[0] == '/' || value[0] == '~' || value.find("..") != std::string::npos ||
                        value.find_first_of(":\\$") != std::string::npos) {
                 return "";
+            } else if (below) {
+                *below = value;
             }
         } else if (port.empty() && !w.empty() && w.size() <= 5 && w[0] != '0' && w.find_first_not_of("0123456789") == std::string::npos) {
             port = w;

@@ -32,6 +32,7 @@
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
+#include <gaia/workspace.h>
 #include "path_utils.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
@@ -1132,6 +1133,24 @@ TEST(ShellPrivateFetchTest, AGrantThatNamesThePortCoversTheNextRequest) {
     fs::remove_all(work);
 }
 
+TEST(CodeGrantTest, ATemporaryFolderMustBelongToTheChatBeforeItCanBeServed) {
+    const fs::path scratch = freshDir("shellservescratch");
+    const fs::path work = scratch / "work", other = scratch / "other";
+    fs::create_directories(work);
+    fs::create_directories(other);
+    Workspace ws({work.u8string()});
+    const auto judge = [&](const fs::path& cwd) {
+        return judgeShellCommand("python -m http.server 8123 --bind 127.0.0.1", cwd.u8string(), {}, &ws);
+    };
+    EXPECT_EQ(judge(work).served.count("8123"), 1u);
+    const auto outside = judge(other);
+    EXPECT_TRUE(outside.served.empty());
+    EXPECT_TRUE(outside.servesOther);
+    ws.addRoot(other.u8string());
+    EXPECT_EQ(judge(other).served.count("8123"), 1u);
+    fs::remove_all(scratch);
+}
+
 TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "without bash GAIA reads no command line";
     TempHome home;
@@ -1147,6 +1166,30 @@ TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
     EXPECT_EQ(scope("bash_execute", {{"command", serve}}), narrow);
     EXPECT_EQ(scope("bash_execute", {{"command", inTools}}), wide);
     EXPECT_EQ(scope("bash_execute", {{"command", "(" + serve + ") ; " + inTools}}), wide) << "one server passes and one doesn't";
+    // The folder it is told to serve is held to the chat's folders too, wherever a link leads.
+    const fs::path outside = freshDir("shellservegrantout");
+    fs::create_directories(work / "site");
+    std::error_code noLink;
+    fs::create_directory_symlink(outside, work / "out", noLink);
+    for (const std::string flag : {" -d ", " --directory ", " --directory="}) {
+        EXPECT_EQ(scope("bash_execute", {{"command", serve + flag + "site"}}), narrow) << flag;
+        if (noLink) continue;
+        EXPECT_EQ(scope("bash_execute", {{"command", serve + flag + "out"}}), wide) << flag;
+        EXPECT_EQ(scope("bash_execute", {{"command", serve + flag + "site" + flag + "out"}}), wide) << flag;
+    }
+    if (!noLink) {
+        // Links in the served folder are followed; the chat's folder itself now holds one that leads out.
+        const std::string site = serve + " -d site";
+        EXPECT_EQ(scope("bash_execute", {{"command", serve}}), wide);
+        fs::create_directories(work / "shared");
+        fs::create_directory_symlink(work / "shared", work / "site" / "in");
+        EXPECT_EQ(scope("bash_execute", {{"command", site}}), wide) << "through a chat folder that links out";
+        fs::remove(work / "out");
+        EXPECT_EQ(scope("bash_execute", {{"command", site}}), narrow) << "every link stays in the chat";
+        fs::create_directory_symlink(outside, work / "site" / "deep");
+        EXPECT_EQ(scope("bash_execute", {{"command", site}}), wide);
+        fs::remove(work / "site" / "deep");
+    }
     // A wait may run its command in another folder than the shell's.
     EXPECT_EQ(scope("wait_for_condition", {{"command", serve}}), narrow);
     EXPECT_EQ(scope("wait_for_condition", {{"command", serve}, {"working_directory", (work / "tools").generic_u8string()}}), wide);
@@ -1163,6 +1206,7 @@ TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
     run(serve);
     EXPECT_EQ(asked, 2) << "the folder changed after the answer";
     fs::remove_all(work);
+    fs::remove_all(outside);
 }
 
 TEST(ShellPrivateFetchTest, OnlyAnExplicitHostCanBeCheckedAsAPlainRequest) {
