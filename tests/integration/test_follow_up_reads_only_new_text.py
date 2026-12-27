@@ -96,6 +96,9 @@ def world(request, tmp_path_factory):
             last_model=model,
             flagship_agent="gaiacpp",
             harness_mode=mode,
+            # Fill the shared window with a single message even on large hosts.
+            # The UI accepts at most 100,000 characters per message.
+            max_context_tokens=65_536 if request.param in ("compact", "full") else None,
         )
         made.mark_agent_installed()
         made.start_model_server(
