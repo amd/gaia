@@ -823,8 +823,11 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
     _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
-#: An absolute path to a file; a title too long keeps only the file's name.
-_LONG_PATH_RE = _re.compile(r"(?<!\S)(?:[A-Za-z]:|~)?[\\/]\S*[\\/]([^\s\\/]+)")
+#: A path with spaces ends at its own closing quote. A double-quoted
+#: Windows path can include apostrophes in both folders and filenames.
+_LONG_PATH_RE = _re.compile(
+    r"""(["'`])((?:[A-Za-z]:|~)?[\\/].*?)\1|(?<!\S)((?:[A-Za-z]:|~)?[\\/]\S+)"""
+)
 #: A first message at most this long can merely have opened the chat, so a
 #: topicless judgment on it may hand titling to the next turn. Longer first
 #: messages are pastes or real requests and keep their own title material.
@@ -1101,7 +1104,18 @@ def _is_short_opener(user_msg: str) -> bool:
 def _is_one_word_opener(user_msg: str) -> bool:
     """True for "Hallo" or "مرحبا": the next message names the chat better."""
     text = user_msg.strip()
-    return len(text) <= 12 and len(text.split()) == 1
+    if len(text) > 12:
+        return False
+    # A short question, path or filename can be the whole request. Keep
+    # unspaced phrases intact, including half-width Japanese characters.
+    word = unicodedata.normalize("NFKC", text).rstrip("!.,")
+    return word.isalpha() and not _scripts(word) & {
+        "CJK",
+        "HIRAGANA",
+        "KATAKANA",
+        "THAI",
+        "HANGUL",
+    }
 
 
 def _is_question_like(line: str) -> bool:
@@ -1122,6 +1136,21 @@ def _title_excerpt(text: str, limit: int = 400) -> str:
         return text
     head = limit // 2
     return f"{text[:head]}\n[...]\n{text[-head:]}"
+
+
+def _title_file_name(match: _re.Match) -> str:
+    """Shorten a path without turning a route such as /api/v1/chat into chat."""
+    quote, quoted, bare = match.groups()
+    path = quoted or bare
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    if not name or not (
+        "." in name.rstrip(".!?;:,")
+        or "\\" in path
+        or " " in path
+        or path.startswith("~/")
+    ):
+        return match[0]
+    return f"{quote}{name}{quote}" if quote else name
 
 
 def _title_from_question(user_msg: str) -> Optional[str]:
@@ -1154,7 +1183,7 @@ def _title_from_question(user_msg: str) -> Optional[str]:
             text = candidate
     text = _mask_title_secrets(text, text)
     if len(text) > _QUESTION_TITLE_MAX_CHARS:
-        text = _LONG_PATH_RE.sub(r"\1", text)
+        text = _LONG_PATH_RE.sub(_title_file_name, text)
     if len(text) > _QUESTION_TITLE_MAX_CHARS:
         cut = text[:_QUESTION_TITLE_MAX_CHARS]
         text = (cut.rsplit(" ", 1)[0] or cut) + "…"
@@ -1448,19 +1477,26 @@ async def _title_when_model_free(
 
 def _first_exchange(
     db: ChatDatabase, session_id: str, user_msg: str, assistant_msg: str
-) -> tuple[str, str]:
-    """The session's first user question and the reply that followed it."""
+) -> tuple[str, str, str]:
+    """The opening message, its reply and the user's next nonempty message."""
     messages = db.get_messages(session_id, limit=20)
     for i, msg in enumerate(messages):
         if msg.get("role") != "user" or not (msg.get("content") or "").strip():
             continue
-        if msg["content"] == user_msg:
-            return user_msg, assistant_msg
-        reply = messages[i + 1] if i + 1 < len(messages) else {}
-        return msg["content"], (
-            reply.get("content") or "" if reply.get("role") == "assistant" else ""
+        second = next(
+            (
+                later["content"]
+                for later in messages[i + 1 :]
+                if later.get("role") == "user" and (later.get("content") or "").strip()
+            ),
+            "",
         )
-    return user_msg, assistant_msg
+        if msg["content"] == user_msg:
+            return user_msg, assistant_msg, second
+        reply = messages[i + 1] if i + 1 < len(messages) else {}
+        answer = reply.get("content") or "" if reply.get("role") == "assistant" else ""
+        return msg["content"], answer, second
+    return user_msg, assistant_msg, ""
 
 
 async def _cancel_pending_title(session_id: str) -> None:
@@ -1548,7 +1584,9 @@ async def _maybe_update_session_title(
     title_is_custom = bool(session.get("title_is_custom"))
     latest_msg = said = user_msg
     # Name the chat after its first question, even when that turn was stopped.
-    user_msg, assistant_msg = _first_exchange(db, session_id, user_msg, assistant_msg)
+    user_msg, assistant_msg, second_msg = _first_exchange(
+        db, session_id, user_msg, assistant_msg
+    )
     # A later turn is title material only when the model already found no
     # topic in the first exchange and that exchange was a short opener, like
     # "hi, can you help me?". Otherwise the first exchange alone names the
@@ -1588,8 +1626,14 @@ async def _maybe_update_session_title(
             "made from the user's message",
             title_model,
         )
-        if _is_one_word_opener(user_msg) and not says_sensitive(said):
-            named = _title_from_question(said)
+        # A third message can cancel the second turn's pending title. Use
+        # that stored second message even when a later turn finishes the job.
+        if (
+            second_msg
+            and _is_one_word_opener(user_msg)
+            and not says_sensitive(second_msg)
+        ):
+            named = _title_from_question(second_msg)
             if (
                 named
                 and named != current_title

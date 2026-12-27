@@ -2174,10 +2174,14 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Chat icons",
      "- When GAIA names a chat, it also gives it a small colored icon, such as a plane for\n"
-         "  a trip or a bug for a code problem. No extra request is sent\n"
-         "  for it: most models name it along with the title. If the model names no icon, or is too small to be\n"
-         "  asked for one (Qwen3.5 2B), GAIA picks one from the words in the title. Older chats\n"
-         "  get theirs that way too, and a chat with no clear topic keeps a plain speech bubble.\n"
+         "  a trip or a bug for a code problem. Most models suggest an icon in the same\n"
+         "  request as the title. If the model suggests none or is too small to be asked\n"
+         "  (Qwen3.5 2B), GAIA picks one from the title's words. Older chats get theirs\n"
+         "  that way too. A chat with no clear topic keeps a plain speech bubble.\n"
+         "- When the compact model server in **Light**\n"
+         "  or **Balanced** has one slot, GAIA names the chat from your first message and picks\n"
+         "  the icon from the title's words. If you start with one short word like \"Hi\",\n"
+         "  your second message can name the chat. A title you type stays as you wrote it.\n"
          "- While a chat works, waits for you or has failed, that status shows in the icon's place.\n"
          "- To change one, right-click the chat (on a phone, tap **\342\213\257**) and choose **Change icon**,\n"
          "  then pick an icon and a color. GAIA never replaces an icon you picked; **Let GAIA pick**\n"

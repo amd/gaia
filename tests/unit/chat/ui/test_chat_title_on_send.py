@@ -120,6 +120,18 @@ def test_a_draft_that_never_sent_keeps_the_draft_title(client):
             "/home/maria/projects/shop/src/checkout/payment_handler.py has a bug",
             "payment_handler.py has a bug",
         ),
+        (
+            r'Summarise "C:\Users\Maria\Documents\House Projects\2026\June costs.pdf" please',
+            'Summarise "June costs.pdf" please',
+        ),
+        (
+            "Explain /api/v1/chat/completions and how a chat client handles streamed responses",
+            "Explain /api/v1/chat/completions and how a chat client…",
+        ),
+        (
+            r"""Read "C:\Users\O'Brien\Documents\House Projects\2026\Sam's report.pdf" please""",
+            """Read "Sam's report.pdf" please""",
+        ),
         ("Fix /etc/hosts and either/or both", "Fix /etc/hosts and either/or both"),
         ("![photo.jpg](/api/files/uploads/ab12_photo.jpg)", "photo.jpg"),
     ],
@@ -336,6 +348,8 @@ def test_a_title_that_keeps_failing_stops_being_requested():
         ("llamacpp", "", 1),
         ("loom", "", 1),
         ("flm", "", 1),
+        ("flm", "--parallel 1", 1),
+        ("loom", "-np 1", 1),
     ],
 )
 def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
@@ -353,6 +367,14 @@ def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
 @pytest.mark.parametrize(
     "first, second, title",
     [
+        ("今天天气怎么样？", "谢谢", "今天天气怎么样？"),
+        ("どうしたの", "ありがとう", "どうしたの"),
+        ("อากาศดีไหม", "ขอบคุณ", "อากาศดีไหม"),
+        ("Weather?", "Thanks", "Weather"),
+        ("/api/users", "Thanks", "/api/users"),
+        ("report.pdf", "Thanks", "report.pdf"),
+        ("ﾃﾝｷﾊﾄﾞｳ", "Thanks", "ﾃﾝｷﾊﾄﾞｳ"),
+        ("날씨어때", "Thanks", "날씨어때"),
         ("Hallo", "Wie topfe ich Basilikum um?", "Wie topfe ich Basilikum um"),
         ("مرحبا", "كيف أعتني بنبات الريحان؟", "كيف أعتني بنبات الريحان؟"),
         ("Wie topfe ich Basilikum um?", "Danke", "Wie topfe ich Basilikum um"),
@@ -380,6 +402,39 @@ def test_with_one_slot_the_users_own_words_name_the_chat(first, second, title):
         asked.assert_not_awaited()
 
     assert db.get_session(sid)["title"] == title
+
+
+@pytest.mark.parametrize(
+    "second, expected",
+    [
+        ("Book a flight?", "Book a flight"),
+        ("Remember my PIN is 4471, keep it private", "Hi"),
+    ],
+)
+def test_one_slot_uses_the_second_message_even_if_its_title_was_cancelled(
+    second, expected
+):
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    for message in ("Hi", second, "Thanks"):
+        db.begin_turn(sid, message)
+        ch._set_provisional_title(db, sid, message)
+        db.add_message(sid, "assistant", "OK", ends_turn=True)
+
+    # The second turn's pending title never wrote. Only the third gets to finish.
+    with (
+        _loaded("llamacpp", "--parallel 1"),
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.get_base_url",
+            return_value=LEMONADE,
+        ),
+        patch.object(ch, "_generate_session_title", AsyncMock()) as asked,
+    ):
+        asyncio.run(
+            ch._maybe_update_session_title(db, sid, "Thanks", "OK", LOCAL_MODEL)
+        )
+    asked.assert_not_awaited()
+    assert db.get_session(sid)["title"] == expected
 
 
 def test_with_one_slot_a_typed_title_stays():
