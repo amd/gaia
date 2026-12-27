@@ -33,6 +33,10 @@ on:
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
       # gaiacpp's app_help is held to what these answer.
+      - 'docs/guides/agent-ui.mdx'
+      - 'docs/guides/agent-ui/*.mdx'
+      - 'docs/guides/tui.mdx'
+      - 'src/gaia/agents/tools/__init__.py'
       - 'src/gaia/agents/tools/app_help*.py'
       - 'util/build_app_help.py'
       - 'tests/fixtures/offline_commands.json'
@@ -80,6 +84,10 @@ on:
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
       # gaiacpp's app_help is held to what these answer.
+      - 'docs/guides/agent-ui.mdx'
+      - 'docs/guides/agent-ui/*.mdx'
+      - 'docs/guides/tui.mdx'
+      - 'src/gaia/agents/tools/__init__.py'
       - 'src/gaia/agents/tools/app_help*.py'
       - 'util/build_app_help.py'
       - 'tests/fixtures/offline_commands.json'
