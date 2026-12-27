@@ -55,6 +55,8 @@ FIXTURE_TAGS = [
     r["tag_name"] for r in json.loads(FIXTURE.read_text(encoding="utf-8"))["releases"]
 ]
 FIXTURE_PREVIOUS = next(tag for tag in FIXTURE_TAGS[1:] if "-rc" not in tag)
+# Only candidates attach these; a final takes the published agent from the hub.
+SIDECARS = {"sidecar-linux-x64", "sidecar-darwin-arm64", "sidecar-darwin-x64"}
 
 
 def _journey(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -726,7 +728,7 @@ class TestResolveReleaseFixture:
         assert info["tag"] == FIXTURE_TAGS[0]
         assert info["prev_tag"] == FIXTURE_PREVIOUS
         assert info["requires_native"] is True
-        assert info["missing"] == {}
+        assert set(info["missing"]) == (set() if info["prerelease"] else SIDECARS)
         assert info["urls"]
         for name, url in info["urls"].items():
             assert url == (
@@ -790,7 +792,7 @@ class TestResolveReleaseFixture:
 class TestRefreshReleaseFixture:
     def _release(self, tag, complete=True):
         names = resolve.expected_assets(tag)
-        have = [names[i] for i in resolve.required(tag)]
+        have = [names[i] for i in [*resolve.required(tag), "wheel"]]
         return {
             "tag_name": tag,
             "draft": False,
@@ -859,6 +861,24 @@ class TestRefreshReleaseFixture:
         assert "uploader" not in data["releases"][0]["assets"][0]
         monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(out))
         assert resolve.pick_default(resolve.list_releases()) == "v0.28.2-rc10"
+
+    def test_right_after_a_final_only_the_sidecars_are_missing(
+        self, monkeypatch, tmp_path
+    ):
+        releases = [
+            self._release("v0.28.3"),
+            self._release("v0.28.3-rc3"),
+            self._release("v0.28.2"),
+        ]
+        fixture = tmp_path / "releases.json"
+        repo = {"stargazers_count": 5, "forks_count": 6}
+        fixture.write_text(json.dumps(refresh.build(repo, releases)), encoding="utf-8")
+        monkeypatch.setenv("GAIA_GITHUB_FIXTURE", str(fixture))
+        out = tmp_path / "release.json"
+        assert resolve.main(["--out", str(out)]) == 0
+        info = json.loads(out.read_text(encoding="utf-8"))
+        assert (info["tag"], info["prev_tag"]) == ("v0.28.3", "v0.28.2")
+        assert set(info["missing"]) == SIDECARS
 
     def test_a_failed_read_leaves_the_fixture_alone(self, monkeypatch, tmp_path):
         out = tmp_path / "releases.json"

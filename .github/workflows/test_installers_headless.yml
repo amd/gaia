@@ -57,7 +57,8 @@
 # installer/headless/known_failures.json (issue + output signature). It shows as
 # "known #N" in the table instead of failing the run, and fails it again as soon
 # as it stops reproducing, so the entry goes away with the fix. Its issue must
-# carry a release milestone that has not shipped yet, or the summary fails.
+# carry a release milestone that has not shipped yet, or the summary fails (not
+# checked on a PR).
 #
 # Triggers:
 #   workflow_dispatch  any release; the default (also used by PRs) is the newest
