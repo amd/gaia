@@ -256,7 +256,7 @@ The agent runs as a **sidecar** — a self-contained HTTP service the GAIA daemo
 | `POST /v1/gaia/query/{run_id}/followup` | Add to a turn already running, without interrupting it. |
 | `POST /v1/gaia/query/{run_id}/tool_decision` | Answer a mid-run `needs_confirmation` prompt (contract >= 2.14). |
 | `POST /v1/gaia/sessions/{session_id}/bypass` | Turn unattended tool approval on or off for a session. |
-| `POST /v1/gaia/sessions/{session_id}/internet` | Turn a session's internet on or off from its next tool call, mid-turn included (contract >= 2.23). |
+| `POST /v1/gaia/sessions/{session_id}/internet` | Change the session's Internet filter from the next tool call, including during a turn (contract >= 2.23). |
 | `GET /v1/gaia/sessions/{session_id}/grants` | List the calls the user answered "always" to in a session (contract >= 2.26). |
 | `DELETE /v1/gaia/sessions/{session_id}/grants` | Revoke one "always" answer (`?key=`) or all of them, from the next gated call; an unknown key is a 404 (contract >= 2.26). |
 | `GET /v1/gaia/sessions/{session_id}/tools` | The tools a session's agent can call now: name, description and category each; an unknown session is a 404 (contract >= 2.27). |
@@ -264,7 +264,7 @@ The agent runs as a **sidecar** — a self-contained HTTP service the GAIA daemo
 | `POST /v1/gaia/sessions/{session_id}/workspace` | Toggle [workspace access](/reference/harnesses#workspace-edits). Command approval depends on sandbox availability. |
 | `DELETE /v1/gaia/sessions/{session_id}` | End a session and close its agent, stopping its MCP servers. An unknown session is a 404, and a session running a turn is a 409, so the client can retry after the turn ends. Check `capabilities.end_session` before use. |
 
-The [native wire protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse) lists supported routes, request fields and events. The committed [OpenAPI artifact](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/openapi.gaia.json) describes the reference implementation used for compatibility tests.
+The [native wire protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse) lists supported routes, request fields and events. The committed [OpenAPI artifact](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/openapi.gaia.json) describes the native sidecar's HTTP fields, including the Internet filter on queries and sessions.
 
 ### The `/query` body
 
@@ -279,6 +279,8 @@ The [native wire protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-s
 ```
 
 Supply a fresh UUID for `run_id` and keep it to cancel a turn or answer a prompt. Send `context: []` for a first message. Supply a stable `session_id` for multi-turn state, and set `can_answer_questions` to true only if your host can respond during the stream.
+
+Send `internet_off: true` to filter web searches, remote pages, connectors and other tool calls GAIA recognises as going online. Scripts and commands run by skills can still use the network. The filter leaves the model provider unchanged. Send `false` to remove the filter. A retained session keeps its last value if you omit the field.
 
 A `needs_confirmation` event asks for approval. Send the decision to `/v1/gaia/query/{run_id}/tool_decision` with the matching `confirm_id`. A `needs_input` event asks for non-sensitive text. Answer at `/v1/gaia/query/{run_id}/respond` with the matching `request_id`.
 
