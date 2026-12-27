@@ -29,9 +29,9 @@ per skill, alongside `hub/agents/` and `hub/components/`.
 takes precedence over one in `~/.gaia/skills/`. The native engine (`gaiacpp`)
 also uses the `gaia-voice` instructions.
 
-Only the standalone Python agent (`gaiapy`) bundles `gaia-harness-engineering`
-and `document-extract`. For a [document inventory](/guides/document-extraction)
-on `gaiacpp`, ask for every item directly.
+For a [document inventory](/guides/document-extraction), ask GAIA to read
+the whole file and list every occurrence with a short quote. The Python
+client (`gaiapy`) uses the same engine and starter skills as the apps.
 
 ## Find and install skills from the hub
 
@@ -144,16 +144,10 @@ The native agent looks up an installed skill and updates the session prompt.
 A disabled or unknown skill raises an error. Unloading a skill removes it from
 the prompt. Skills required by the current role stay loaded.
 
-On most agents a loaded body then renders in the prompt on every turn. The
-flagship `gaia` agent is the exception: it selects per turn which loaded
-bodies are relevant, and collapses the rest to a one-line menu entry — see
-[the skill spec](/spec/agent-skills) for the mechanics.
-
-`GaiaAgent` is the agent to target for this pack: its default config turns on
-the web, RAG, scratchpad, memory, file, and shell tools these skills consume. A
-skill loaded into a narrower agent, or into a `ChatAgent` with `enable_browser`
-and `enable_scratchpad` left at their default of off, still loads, but any tool
-it names that the agent lacks is logged as unavailable.
+To see which tools the session has enabled, call `agent.get_tools_info()` between
+turns. Loading a skill doesn't override the settings in
+`GaiaAgentConfig`. The older `gaiapy.chat_agent.ChatAgent` name refers to
+the same `GaiaAgent` class.
 
 ## The skills
 
@@ -542,9 +536,8 @@ generation is slow enough that you only get a couple of attempts.
   session history rather than regenerating from scratch.
 - **Consumes** — `generate_image`, `list_sd_models`, `get_generation_history`.
 - **Configure** — a house style clause, if you always want the same look.
-- **Note** — these tools are only registered on the flagship `gaia` agent, which
-  turns `enable_sd_tools` on. Generating evicts the chat model to make room for
-  the SD model, so the next reply reloads it; `ChatAgent` keeps the flag off.
+- **Note** — In Python, `enable_sd_tools` defaults to `True`. To disable all
+  three tools, use `GaiaAgentConfig(enable_sd_tools=False)`.
 
 ### coding
 
