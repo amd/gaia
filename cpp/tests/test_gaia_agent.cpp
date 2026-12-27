@@ -13120,8 +13120,10 @@ TEST(GaiaAgentTest, AMultiStepAskShowsItsStepListBeforeTheFirstReply) {
 TEST(GaiaAgentTest, SetLoopStateRegistersSchemaAndHandlesTransitionsAndErrors) {
     Workdir w;
     bench::MockLlmServer mock;
+    mock.pushResponse(answer("Working on it."));
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     agent.setGoalRunCheck([] { return true; });
+    agent.processQuery("[Autonomous tick] Compute 14 * 12.");  // a goal run is what adds the tool
 
     const ToolInfo* info = agent.tools().findTool("set_loop_state");
     ASSERT_NE(info, nullptr);
