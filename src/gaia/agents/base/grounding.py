@@ -1490,13 +1490,12 @@ def _derived(
 
 
 _TOTAL = re.compile(r"\b(?:(?:sub)?totals?|sums?)\b", re.I)
-# Counts of inputs (e.g. files) and counts of outcomes can share a row.
-# Keep passed, failed and skipped in one denominator once the breakdown is clear.
-_OUTCOME_COUNT = re.compile(
-    r"\b(?:pass(?:ed|es)?|succeed(?:ed)?|success(?:es)?|fail(?:ed|ures?)?|"
-    r"skip(?:ped|s)?|errors?|xfail(?:ed)?|xpass(?:ed)?|blocked|pending|"
-    r"ignored|cancel(?:l)?ed|timeouts?|timed out|unrun|not run|flaky)\b",
-    re.I,
+# A row can include the number of inputs or a numeric identifier alongside
+# the counts it summarizes. Row labels never filter a column's parts.
+_ROW_ID = re.compile(r"(?:store|\w+\s+id)", re.I)
+_RUN_INPUT = re.compile(r"(?:files?|suites?)", re.I)
+_RUN_RESULT = re.compile(
+    r"\b(?:passed|failed|skipped|failures?|xfail|xpass|pass rate)\b", re.I
 )
 _RELATIVE_CHANGE = re.compile(
     r"\b(?:changes?|changed|margins?|growth|grew|grown|gains?|lost|loss|"
@@ -1523,7 +1522,6 @@ class _TableAxis:
     small_prices: Set[float] = dataclass_field(default_factory=set)
     counts: List[float] = dataclass_field(default_factory=list)
     parts: List[float] = dataclass_field(default_factory=list)
-    outcomes: List[float] = dataclass_field(default_factory=list)
     measured: bool = False
 
     @property
@@ -1539,8 +1537,6 @@ class _TableAxis:
             # A stated total can be a denominator, never another part.
             if not _summary_label(label):
                 self.parts.append(value.number)
-                if _OUTCOME_COUNT.search(label):
-                    self.outcomes.append(value.number)
             return
         self.price_total += value.number
         self.price_count += 1
@@ -1551,23 +1547,15 @@ class _TableAxis:
 
     # Lookups begin only after the axis is complete. Include even the cells
     # beyond the pair limit, without rescanning the column for each rate.
-    @property
-    def count_parts(self) -> List[float]:
-        return self.outcomes if len(self.outcomes) >= 2 else self.parts
-
     @cached_property
     def count_total(self) -> float:
-        return sum(self.count_parts)
+        return sum(self.parts)
 
     @cached_property
     def shares(self) -> List[float]:
-        if (
-            len(self.count_parts) < 2
-            or not self.count_total
-            or min(self.count_parts) < 0
-        ):
+        if len(self.parts) < 2 or not self.count_total or min(self.parts) < 0:
             return []
-        return sorted(100 * n / self.count_total for n in set(self.count_parts))
+        return sorted(100 * n / self.count_total for n in set(self.parts))
 
     def supports_rate(self, value: _Value, label: str) -> bool:
         pos = bisect_left(self.shares, value.number)
@@ -1595,9 +1583,9 @@ class _TableAxis:
     def supports(self, value: _Value, label: str) -> bool:
         if value.unit == "%":
             return self.supports_rate(value, label)
-        if value.unit is None and self.count_axis and len(self.count_parts) >= 2:
+        if value.unit is None and self.count_axis and len(self.parts) >= 2:
             if _MEAN.search(label):
-                return _rounds_to(self.count_total / len(self.count_parts), value)
+                return _rounds_to(self.count_total / len(self.parts), value)
             return self.count_total == value.number
         if value.unit != "money" or self.price_count < 2:
             return False
@@ -1704,18 +1692,6 @@ def _surrounding_prose(lines: List[str], start: int, end: int) -> Iterable[str]:
             i += step
 
 
-def _ends_with_sum(counts: Dict[int, float], col: int, value: _Value) -> bool:
-    """A row can start with a different measure, e.g. Files, Passed, Failed, Total."""
-    total = 0.0
-    for pos in range(col - 1, -1, -1):
-        if pos not in counts:
-            break
-        total += counts[pos]
-        if col - pos >= 2 and total == value.number:
-            return True
-    return False
-
-
 def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_Value]]:
     """Keep small counts and whole prices on their own row or column."""
     if "|" not in answer:
@@ -1739,7 +1715,11 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                 start -= 1
         previous = index
         operands, claims = [], []
-        row_counts: Dict[int, float] = {}
+        row_parts: List[float] = []
+        # Files are inputs in a test report, but summands in a directory listing.
+        # A result heading only identifies the report. It never selects which
+        # statuses to count.
+        test_report = any(_RUN_RESULT.search(heading) for _, _, heading in row)
         axis = _TableAxis()
         row_label = row[0][0] if row and not _PURE_VALUE.match(row[0][0]) else ""
         unscaled = _unscaled_label(row_label, False)
@@ -1786,8 +1766,15 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                         value.unit is None
                         and not value.decimals
                         and not _summary_label(label)
+                        and not _ROW_ID.fullmatch(label.strip(" \t*_"))
+                        and not (
+                            test_report and _RUN_INPUT.fullmatch(label.strip(" \t*_"))
+                        )
                     ):
-                        row_counts[col] = value.number
+                        row_parts.append(value.number)
+        # With only two counts (e.g. Files and Folders) both still contribute.
+        if len(row_parts) >= 2:
+            axis.parts = row_parts
         if axis.price_count >= 2 or len(axis.counts) >= 2:
             rows.append(axis)
         for col, value, label in claims:
@@ -1809,11 +1796,7 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                 and not axis.price_count
                 and _summary_label(label)
             ):
-                if axis.supports(value, label) or (
-                    _TOTAL.search(label)
-                    and len(axis.outcomes) < 2
-                    and _ends_with_sum(row_counts, col, value)
-                ):
+                if axis.supports(value, label):
                     results.add(value)
                 else:
                     wrong_counts.add(value)

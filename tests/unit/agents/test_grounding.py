@@ -2048,6 +2048,54 @@ def test_a_row_total_may_follow_a_different_count(counts):
     assert content_findings(table.replace("270", "271"), records)
 
 
+@pytest.mark.parametrize(
+    "status", ["Delivered", "Completed", "Done", "Open", "On hold"]
+)
+def test_status_columns_include_every_count_in_totals_and_shares(status):
+    records = [_run_python(f"{status} 200, pending 120, cancelled 110")]
+    table = (
+        "| Status | Orders |\n|---|---|\n"
+        f"| {status} | 200 |\n| Pending | 120 |\n| Cancelled | 110 |\n"
+    )
+    assert content_findings(table + "| Total | 430 |", records) == []
+    assert content_findings(table + f"\n{status}: 46.5%.", records) == []
+    assert content_findings(table + "| Total | 230 |", records)
+    assert content_findings(table + f"\n{status}: 46.6%.", records)
+
+
+@pytest.mark.parametrize("inputs", [[], ["Files"], ["Suites"], ["Files", "Suites"]])
+def test_status_rows_include_unfamiliar_headings_and_exclude_inputs(inputs):
+    records = [
+        _run_python("12 files, 12 suites, completed 120, failed 135, skipped 110")
+    ]
+    headers = inputs + ["Completed", "Failed", "Skipped", "Total"]
+    counts = ["12"] * len(inputs) + ["120", "135", "110", "365"]
+    table = (
+        "| "
+        + " | ".join(headers)
+        + " |\n"
+        + "|"
+        + "---|" * len(headers)
+        + "\n"
+        + "| "
+        + " | ".join(counts)
+        + " |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("365", "245"), records)
+    assert content_findings(table.replace("365", "377"), records)
+
+
+def test_an_inventory_total_includes_files_alongside_other_items():
+    records = [_run_python("200 files, 120 folders, 110 links")]
+    table = (
+        "| Files | Folders | Links | Total |\n"
+        "|---|---|---|---|\n| 200 | 120 | 110 | 430 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("430", "230"), records)
+
+
 def test_outcome_counts_exclude_inputs_but_include_skipped_tests():
     records = [_run_python("12 files, 120 passed, 150 failed, 30 skipped")]
     table = (
