@@ -1605,7 +1605,7 @@ class TestResponseEnvelopeNeverStreamsRaw:
         [
             '{"answer":"example"}',
             '{"thought":"sample","answer":"example"}',
-            '{"tool":"sample","tool_args":{}}',
+            '{"tool_name":"sample","tool_args":{}}',
             '{"chunks":["sample"]}',
         ],
     )
@@ -1620,6 +1620,83 @@ class TestResponseEnvelopeNeverStreamsRaw:
             handler.print_final_answer(expected)
             assert _drain(handler)[-1]["content"] == expected, cut
             assert sse_module.clean_reply_text(expected) == expected
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '{"tool":"search","tool_args":{}}',
+            '[{"tool":"search","tool_args":{}}]',
+            '{"action":{"tool":"search","tool_args":{}}}',
+            '// invoke\n{"tool":"search","tool_args":{}}',
+            '{"thought":"private","tool":"search"}',
+            '{"tool_args":{"query":"a } or \\"b\\""},"tool":"search",}',
+        ],
+    )
+    def test_one_fenced_tool_after_prose_stays_out_of_commentary(self, body):
+        text = "I'll search.\n```json\n" + body + "\n```\n\n  Visible."
+        expected = "I'll search.\n\n  Visible."
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            events = _stream(handler, [text[:cut], text[cut:]])
+            assert _streamed_text(events) == expected, cut
+            handler.print_tool_usage("search")
+            notes = [e["content"] for e in _drain(handler) if e["type"] == "commentary"]
+            assert notes == [expected], cut
+
+    def test_narrated_call_after_hidden_thought_at_every_split(self):
+        call = '```json\n{"tool":"search","tool_args":{}}\n```'
+        for intro in ("<think>hidden</think>\nIntro.", 'Intro.\n{"thought":"hidden"}'):
+            raw = intro + "\n" + call + "\nDone."
+            cuts = [[raw[:i], raw[i:]] for i in range(len(raw) + 1)] + [list(raw)]
+            for parts in cuts:
+                assert (
+                    _streamed_text(_stream(SSEOutputHandler(), parts))
+                    == "Intro.\nDone."
+                )
+
+    def test_two_fenced_calls_with_prose_are_documentation(self):
+        example = '```json\n{"tool":"sample","tool_args":{}}\n```'
+        wrapped = '```json\n// invoke\n[{"tool":"sample","tool_args":{}}]\n```'
+        text = f"Examples:\n{wrapped}\nAnother:\n{example}\nDone."
+        for chunks in ([text], list(text)):
+            assert _streamed_text(_stream(SSEOutputHandler(), chunks)) == text
+        assert sse_module.clean_reply_text(text) == text
+
+    def test_unfenced_call_wins_over_a_fenced_example(self):
+        example = 'Example:\n```json\n{"tool":"sample","tool_args":{}}\n```\nNow:'
+        call = '{"tool":"search","tool_args":{}}'
+        for text, want in [
+            (example + "\n" + call, example),
+            ("Intro.\n" + call + "\n" + example, "Intro.\n" + example),
+        ]:
+            for chunks in ([text], list(text)):
+                assert (
+                    _streamed_text(_stream(SSEOutputHandler(), chunks)).strip() == want
+                )
+
+    def test_restart_discards_a_held_fenced_call(self, handler):
+        handler.print_streaming_text(
+            'Looking.\n```json\n{"tool":"search","tool_args":{'
+        )
+        assert _shown(_drain(handler)).strip() == "Looking."
+        handler.restart_answer("Retry")
+        assert _streamed_text(_stream(handler, ["Fresh."])) == "Fresh."
+
+    def test_many_brace_lines_do_not_rescan_the_markdown_prefix(
+        self, handler, monkeypatch
+    ):
+        text = "Example:\n```json\n" + '{"x":1}\n' * 512 + "```\nDone."
+        scanned = 0
+        original = sse_module._fence_after
+
+        def measure(part, fence, line_start):
+            nonlocal scanned
+            scanned += len(part)
+            return original(part, fence, line_start)
+
+        monkeypatch.setattr(sse_module, "_fence_after", measure)
+        assert _streamed_text(_stream(handler, [text])) == text
+        assert scanned < 12 * len(text)
 
     def test_leading_fenced_thought_stays_hidden_in_saved_text(self, handler):
         text = '```json\n{"thought":"private"}\n```'

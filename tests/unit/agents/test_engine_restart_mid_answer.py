@@ -196,6 +196,56 @@ def _assert_streamed_answer(pieces, expected):
     assert not any(e["type"] == "chunk" for e in events[events.index(final) + 1 :])
 
 
+@pytest.mark.parametrize(
+    "prefix,suffix", [("", ""), ("[", "]"), ('{"action":', "}"), ("// invoke\n", "")]
+)
+def test_fenced_tool_after_prose_runs_once_and_records_only_narration(
+    monkeypatch, prefix, suffix
+):
+    from gaia.agents.base.tools import tool
+
+    reads = []
+
+    def register(_agent):
+        @tool
+        def read_doc(name: str) -> str:
+            """Read one document."""
+            reads.append(name)
+            return "OK"
+
+    def reply(pieces):
+        def stream(_provider):
+            for piece in pieces:
+                yield SimpleNamespace(text=piece, is_complete=False, stats=None)
+            yield SimpleNamespace(text="", is_complete=True, stats={})
+
+        return stream
+
+    monkeypatch.setattr(_PlainAgent, "_register_tools", register)
+    parts = [
+        "I'll search.\n",
+        "```",
+        "json\n",
+        prefix + '{"tool":"read_doc","tool_args":{"name":"fixture"}}' + suffix,
+        "\n```",
+    ]
+    for pieces in (parts, ["".join(parts)], list("".join(parts))):
+        reads.clear()
+        result, events = _turn(
+            False, reply(pieces), reply(['{"answer":"Ready."}\nOutput.'])
+        )
+        assert reads == ["fixture"]
+        assert [e["content"] for e in events if e["type"] == "commentary"] == [
+            "I'll search."
+        ]
+        assert (
+            "".join(e["content"] for e in events if e["type"] == "chunk")
+            == "I'll search.\nReady.\nOutput."
+        )
+        assert _final(events)["content"] == result["result"] == "Ready.\nOutput."
+        assert result["model_messages"][-1]["content"] == result["result"]
+
+
 def test_a_stopped_server_takes_the_partial_back_and_says_it_is_restarting():
     result, events = _turn(True, _cut_after_partial, _answer_after_restart)
 
