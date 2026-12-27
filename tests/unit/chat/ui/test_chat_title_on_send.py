@@ -293,19 +293,36 @@ def test_a_title_that_keeps_failing_stops_being_requested():
     assert db.get_session(sid)["title"] == PROVISIONAL
 
 
+def _loaded_title_model(recipe, args):
+    return {
+        "all_models_loaded": [
+            {
+                "model_name": LOOM_MODEL,
+                "recipe": recipe,
+                "recipe_options": {"llamacpp_args": args},
+            }
+        ]
+    }
+
+
 @pytest.mark.parametrize(
-    "side_slot, awaits",
-    [(False, [1, 0, 0, 0]), (True, [1, 1, 1, 0])],
-    ids=["one-slot", "side-slot"],
+    "recipe, args, awaits",
+    [
+        ("loom", "", [1, 0, 0, 0]),
+        ("llamacpp", "-np 1", [0, 0, 0, 0]),
+        ("llamacpp", "--parallel 3", [1, 1, 1, 0]),
+    ],
 )
-def test_a_failed_title_is_not_retried_on_a_local_model_with_one_slot(
-    side_slot, awaits
+def test_failed_local_title_attempts_follow_the_reported_slots(
+    local_lemonade, recipe, args, awaits
 ):
     """Qwen4 on Loom was asked for a title around every message (#11257)."""
     db, sid = _provisional_chat()
 
-    with patch.object(ch, "_has_side_slot", AsyncMock(return_value=side_slot)):
-        tries = [_retitle(db, sid, LOOM_MODEL, reply=None) for _ in range(4)]
+    local_lemonade.add(
+        responses.GET, f"{LEMONADE}/health", json=_loaded_title_model(recipe, args)
+    )
+    tries = [_retitle(db, sid, LOOM_MODEL, reply=None) for _ in range(4)]
 
     assert [t.await_count for t in tries] == awaits
     assert db.get_session(sid)["title"] == PROVISIONAL
@@ -324,15 +341,7 @@ def test_a_failed_title_is_not_retried_on_a_local_model_with_one_slot(
 def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
     """There the request would make the next message re-read the whole chat."""
     db, sid = _provisional_chat()
-    health = {
-        "all_models_loaded": [
-            {
-                "model_name": LOOM_MODEL,
-                "recipe": recipe,
-                "recipe_options": {"llamacpp_args": args},
-            }
-        ]
-    }
+    health = _loaded_title_model(recipe, args)
 
     with patch(
         "gaia.llm.lemonade_client.LemonadeClient.health_check", return_value=health
@@ -971,6 +980,24 @@ def _title_calls(http):
         for c in http.calls
         if c.request.url.endswith("/chat/completions")
     ]
+
+
+def test_a_failed_health_check_after_a_failed_title_allows_a_retry(local_lemonade):
+    db, sid = _provisional_chat()
+    health_url = f"{LEMONADE}/health"
+    # The model has three slots, but the server goes down during the title request.
+    local_lemonade.add(responses.GET, health_url, json=_health(3))
+    local_lemonade.add(responses.GET, health_url, status=500)
+
+    _retitle(db, sid, LOCAL_MODEL, reply=None).assert_awaited_once()
+
+    assert local_lemonade.calls[-1].response.status_code == 500
+    assert ch._AUTO_TITLE_FAILURES[sid] == 1
+    assert db.get_session(sid)["title"] == PROVISIONAL
+    local_lemonade.reset()
+    local_lemonade.add(responses.GET, health_url, json=_health(3))
+    _retitle(db, sid, LOCAL_MODEL).assert_awaited_once()
+    assert db.get_session(sid)["title"] == "History of Tea Essay"
 
 
 def test_a_local_title_request_turns_thinking_off(local_lemonade):

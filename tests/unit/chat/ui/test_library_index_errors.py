@@ -371,7 +371,7 @@ class TestFailureReason:
             "The file appears to be corrupted, truncated, or not a valid PDF."
         )
 
-        async def corrupt(_path, display_name=None):
+        async def corrupt(_path, display_name=None, progress_key=None):
             raise UnreadableDocumentError(reason, "corrupted")
 
         with patch("gaia.ui.server._index_document", corrupt):
@@ -390,7 +390,7 @@ class TestFailureReason:
         doc_file = home / "notes.md"
         doc_file.write_text("# Notes")
 
-        async def boom(_path, display_name=None):
+        async def boom(_path, display_name=None, progress_key=None):
             raise RuntimeError("embedder not loaded")
 
         with patch("gaia.ui.server._index_document", boom):

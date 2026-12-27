@@ -48,6 +48,7 @@ on:
       - 'installer/headless/fake_model_server.py'
       - 'util/fetch_ci_gaiacpp.py'
       - 'hub/agents/gaia/python/gaiapy/**'
+      - 'hub/agents/gaia/python/pyproject.toml'
       - 'src/gaia/print_mode.py'
       - 'src/gaia/llm/lemonade_*.py'
       - 'src/gaia/llm/hybrid.py'
@@ -98,6 +99,7 @@ on:
       - 'installer/headless/fake_model_server.py'
       - 'util/fetch_ci_gaiacpp.py'
       - 'hub/agents/gaia/python/gaiapy/**'
+      - 'hub/agents/gaia/python/pyproject.toml'
       - 'src/gaia/print_mode.py'
       - 'src/gaia/llm/lemonade_*.py'
       - 'src/gaia/llm/hybrid.py'
@@ -212,7 +214,7 @@ jobs:
           GAIA_TEST_GAIACPP: ${{ steps.gaiacpp.outputs.binary }}
           GAIA_TEST_HARNESSES: ${{ steps.gaiacpp.outputs.harnesses }}
         run: |
-          uv pip install --system --quiet -e ".[ui]"
+          uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
           python -m pytest tests/integration/test_harness_surface_contract.py \
             tests/integration/test_gaiacpp_memory_contract.py \
             tests/integration/test_follow_up_reads_only_new_text.py -q --timeout=300
