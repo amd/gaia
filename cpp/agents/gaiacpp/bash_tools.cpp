@@ -162,7 +162,7 @@ public:
         ranIn_.insert(session.cwd());
         if (!posix) {
             complete_ = false;
-            noteUntrackedWork("shell", command);
+            watchOutputs();
             return;
         }
         std::vector<ShellScriptInvocation> scripts;
@@ -207,12 +207,8 @@ public:
         FileChangeScope::current()->captureShellFiles(files_, "bash_execute", priorWrites_, true);
         for (const auto& folder : folders_) watch(folder);
         if (complete_) return;
-        noteUntrackedWork("shell", command);
         for (const auto& folder : foldersNamedIn(source)) watch(folder);
-        // GAIA's own folder is small, and finish() decides which of its files the person sees.
-        const std::string own = FileChangeScope::current()->ownFolder();
-        std::error_code ec;
-        if (!own.empty() && fs::is_directory(fs::u8path(own), ec)) watch(own);
+        watchOutputs();
     }
 
     // Records what the command made. Returns what to tell the model when that failed.
@@ -252,11 +248,7 @@ public:
             if (!complete_) {
                 noteUntrackedWork("shell", command_);
                 ranIn_.insert(session_.cwd());
-                std::vector<std::string> folders;
-                for (const auto& cwd : ranIn_) {
-                    if (auto folder = hostPath(cwd); !folder.empty()) folders.push_back(std::move(folder));
-                }
-                FileChangeScope::current()->noteUntrackedOutputs("shell", command_, folders, start_);
+                FileChangeScope::current()->noteUntrackedOutputs("shell", command_, before_, outputs());
             }
             return "";
         } catch (const std::exception& e) {
@@ -359,6 +351,49 @@ private:
         }
     }
 
+    // With a leading literal cd, cmd.exe only reports the destination when the
+    // command has finished. Take its baseline now, but only list where it ran.
+    std::string firstDestination() {
+        const auto first = detail::trim(command_);
+        if (first.size() < 4 || detail::lowerAscii(first.substr(0, 2)) != "cd" ||
+            (first[2] != ' ' && first[2] != '\t')) return "";
+        auto path = detail::trim(first.substr(3));
+        if (path.rfind("-- ", 0) == 0 || detail::lowerAscii(path.substr(0, 3)) == "/d ")
+            path = detail::trim(path.substr(3));
+        if (!path.empty() && (path.front() == '"' || path.front() == '\'')) {
+            const auto end = path.find(path.front(), 1);
+            if (end == std::string::npos) return "";
+            path = path.substr(1, end - 1);
+        } else {
+            path = detail::trim(path.substr(0, path.find_first_of(";&|\r\n")));
+        }
+        if (path.empty()) return "";
+        const auto dest = fs::u8path(hostPath(path));
+        if (dest.empty() || dest.is_absolute()) return dest.u8string();
+        const auto base = hostPath(session_.cwd());
+        return base.empty() ? "" : (fs::u8path(base) / dest).u8string();
+    }
+
+    TurnRecorder::OutputStamps outputs(const std::string& extra = "") {
+        std::vector<std::string> folders;
+        for (const auto& cwd : ranIn_) {
+            if (auto folder = hostPath(cwd); !folder.empty()) folders.push_back(std::move(folder));
+        }
+        if (!extra.empty() && std::find(folders.begin(), folders.end(), extra) == folders.end())
+            folders.push_back(extra);
+        return TurnRecorder::recentOutputs(folders, start_);
+    }
+
+    void watchOutputs() {
+        noteUntrackedWork("shell", command_);
+        // Both cmd.exe and Bash can leave the only chart here. Only GAIA's private
+        // folder gets a snapshot. Other working folders contribute metadata alone.
+        const std::string own = FileChangeScope::current()->ownFolder();
+        std::error_code ec;
+        if (!own.empty() && fs::is_directory(fs::u8path(own), ec)) watch(own);
+        before_ = outputs(firstDestination());
+    }
+
     void watch(const std::string& folder) {
         bool partial = false;
         auto watched = isFileLink(folder) ? std::nullopt : watchFolder(folder, "bash_execute", left_, &partial);
@@ -377,6 +412,7 @@ private:
     std::vector<std::string> files_, folders_;
     std::set<std::string> priorWrites_, candidates_, formatters_;
     TurnRecorder::ShellReviews reviews_;
+    TurnRecorder::OutputStamps before_;
     std::vector<FolderWatch> watches_;
     std::vector<std::pair<std::string, std::vector<std::string>>> absent_;
 };

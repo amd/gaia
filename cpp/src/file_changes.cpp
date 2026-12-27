@@ -917,8 +917,35 @@ void TurnRecorder::noteUntracked(const std::string& kind, const std::string& det
     saveNote();
 }
 
+TurnRecorder::OutputStamps TurnRecorder::recentOutputs(const std::vector<std::string>& folders,
+                                                        fs::file_time_type start) {
+    // Bound all entries visited, including unrelated logs. Walk outside the recorder lock.
+    constexpr std::size_t kMaxEntries = 4096;
+    std::size_t left = kMaxEntries;
+    OutputStamps outputs;
+    for (const auto& folder : folders) {
+        if (!left) break;
+        std::error_code ec;
+        const fs::path real = realPath(fs::u8path(folder));
+        for (fs::directory_iterator it(real, ec), end; !ec && it != end && left; it.increment(ec)) {
+            --left;
+            const fs::path& path = it->path();
+            std::error_code gone;
+            if (!isResultFile(path) || !fs::is_regular_file(it->symlink_status(gone)) || gone) continue;
+            // A file only moved here keeps its older time.
+            const auto written = it->last_write_time(gone);
+            if (gone || written < start) continue;
+            const auto size = it->file_size(gone);
+            if (gone) continue;
+            const auto name = path.u8string();
+            if (cleanUtf8(name) == name) outputs.emplace(name, std::make_pair(written, size));
+        }
+    }
+    return outputs;
+}
+
 void TurnRecorder::noteUntrackedOutputs(const std::string& kind, const std::string& detail,
-                                        const std::vector<std::string>& folders, fs::file_time_type start) {
+                                         const OutputStamps& before, const OutputStamps& after) {
     constexpr std::size_t kMaxListed = 50;
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) return;
@@ -929,21 +956,14 @@ void TurnRecorder::noteUntrackedOutputs(const std::string& kind, const std::stri
     if (note == all.rend()) return;
     json& paths = (*note)["paths"];
     const std::size_t had = paths.size();
-    for (const auto& folder : folders) {
-        std::error_code ec;
-        const fs::path real = realPath(fs::u8path(folder));
-        for (fs::directory_iterator it(real, ec), end; !ec && it != end && paths.size() < kMaxListed; it.increment(ec)) {
-            const fs::path path = it->path();
-            std::error_code gone;
-            if (!isResultFile(path) || !fs::is_regular_file(it->symlink_status(gone)) || gone) continue;
-            // A file only moved here keeps its older time.
-            const auto written = it->last_write_time(gone);
-            if (gone || written < start) continue;
-            const std::string name = path.u8string(), key = keyOf(path);
-            if (cleanUtf8(name) != name || known_.count(key)) continue;
-            if (!ownFolder_.empty() && key.rfind(ownFolder_, 0) == 0) continue;
-            if (std::find(paths.begin(), paths.end(), json(name)) == paths.end()) paths.push_back(name);
-        }
+    for (const auto& [name, stamp] : after) {
+        if (paths.size() >= kMaxListed) break;
+        // The time tolerance also includes inputs touched just before the command.
+        const auto old = before.find(name);
+        if (old != before.end() && old->second == stamp) continue;
+        const auto key = keyOf(fs::u8path(name));
+        if (known_.count(key) || (!ownFolder_.empty() && key.rfind(ownFolder_, 0) == 0)) continue;
+        if (std::find(paths.begin(), paths.end(), json(name)) == paths.end()) paths.push_back(name);
     }
     if (paths.size() != had) saveNote();
 }
@@ -1026,19 +1046,52 @@ void TurnRecorder::markTemporary(const std::string& answer) {
     for (const auto& entry : manifest_["files"])
         if (!own(entry) && changed(entry)) elsewhere.insert(nameOf(entry));
 
+    // Unlike a tracked delivery, an untracked result is only a hint. Suppress its
+    // scratch twin only if both name and bytes match. Leave an uncertain copy visible.
+    std::multimap<std::string, fs::path> outside;
+    for (const auto& note : manifest_["untracked"]) {
+        for (const auto& path : note["paths"]) {
+            const auto file = fs::u8path(path.get<std::string>());
+            outside.emplace(plain(file.filename().u8string()), file);
+        }
+    }
+    std::uintmax_t left = kMaxAfterCopyBytes;
+    const auto duplicate = [&](const json& entry, const std::string& name) {
+        const auto range = outside.equal_range(name);
+        for (auto it = range.first; it != range.second; ++it) {
+            std::error_code ec;
+            const auto& file = it->second;
+            if (!fs::is_regular_file(fs::symlink_status(file, ec)) || ec) continue;
+            const auto size = fs::file_size(file, ec);
+            if (ec || size > left || size != entry["after_size"]) continue;
+            left -= size;
+            std::ifstream in(file, std::ios::binary);
+            std::string bytes(static_cast<std::size_t>(size), '\0');
+            if (!in.read(bytes.data(), static_cast<std::streamsize>(size)) || in.peek() != EOF || in.bad()) continue;
+            Digest digest;
+            digest.update(bytes.data(), bytes.size());
+            if (digest.hex() == entry["after_sha256"]) return true;
+        }
+        return false;
+    };
     const auto result = [&](const json& entry) { return isResultFile(fs::u8path(nameOf(entry))); };
     // Explicitly published media and transcripts are outputs even when the
     // answer just says "Done". A script may likewise leave its only result
     // here. Keep that result visible without listing the script beside it.
-    bool delivered = !elsewhere.empty();
+    // An outside helper script is not a delivery that replaces the only chart.
+    bool delivered = std::any_of(elsewhere.begin(), elsewhere.end(), [](const auto& name) {
+        return isResultFile(fs::u8path(name));
+    });
     std::vector<json*> unnamed;
     for (auto& entry : manifest_["files"]) {
         if (!own(entry)) continue;
         const auto name = nameOf(entry);
         const auto path = entry["path"].get<std::string>();
         const bool published = published_.count(keyOf(fs::u8path(path))) != 0;
-        if (published || mentions(plain(path)) ||
-            (!elsewhere.count(name) && mentions(name))) {
+        const bool named = published || mentions(plain(path));
+        if (!named && changed(entry) && duplicate(entry, name)) {
+            entry["temporary"] = true;
+        } else if (named || (!elsewhere.count(name) && mentions(name))) {
             if (changed(entry) && (published || result(entry))) delivered = true;
         } else {
             unnamed.push_back(&entry);
