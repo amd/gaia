@@ -184,6 +184,13 @@ constexpr const char* kStoppedNote = "The model server stopped before it finishe
 constexpr const char* kStoppedAnswer = "The model server stopped before it finished this answer. Send your message again.";
 constexpr const char* kWatchdog = "llama-server was unresponsive and has been reset by the backend watchdog. "
                                   "The model will be reloaded automatically on retry.";
+// Lemonade 2026.51.5 when the router couldn't restart a dead engine before streaming.
+json unavailableBackend(const char* code = "backend_unavailable") {
+    return {{"type", "backend_error"},
+            {"message", std::string("Backend for model '") + kModel + "' is unavailable"},
+            {"details", {{"code", code}, {"retryable", true}}}};
+}
+
 std::string lastSent(const bench::MockLlmServer& mock, size_t request) {
     return json::parse(mock.receivedBodies().at(request))["messages"].back()["content"].get<std::string>();
 }
@@ -298,6 +305,50 @@ TEST(AgentResilience, AnEngineReportedDeadWithAnHttpErrorAlsoGetsOneResend) {
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("hi")["status"], "error");
     EXPECT_EQ(mock.requestCount(), 2);
+}
+
+TEST(AgentResilience, AStructuredWatchdogFailureOverHttpGetsOnlyTheOneCrashRetry) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 3;
+    const std::string body = json{{"error", unavailableBackend("backend_watchdog_reset")}}.dump();
+    mock.pushResponse(body, 500);
+    mock.pushResponse(body, 500);
+    mock.pushResponse(answer("A third try must not run."));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("hi");
+    EXPECT_EQ(r["status"], "error");
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(lastSent(mock, 1), lastSent(mock, 0) + kExtraLine);
+    EXPECT_EQ(r["llm_retries"], 1);
+}
+
+TEST(AgentResilience, AnUnavailableMessageAloneNeverMeansTheBackendCanRestart) {
+    std::vector<json> errors;
+    for (const json& flag : {json(false), json("true"), json(1), json(nullptr)}) {
+        auto error = unavailableBackend();
+        error["details"]["retryable"] = flag;
+        errors.push_back(error);
+    }
+    errors.push_back(unavailableBackend());
+    errors.back()["details"].erase("retryable");
+    errors.push_back(unavailableBackend("model_missing"));
+    errors.push_back(unavailableBackend());
+    errors.back()["type"] = "invalid_request_error";
+    errors.push_back(unavailableBackend());
+    errors.back()["status_code"] = 403;
+    for (const auto& error : errors) {
+        SCOPED_TRACE(error.dump());
+        bench::MockLlmServer mock;
+        const AgentConfig cfg = streamingCfgFor(mock);
+        mock.pushSseStream(streamedError(error));
+        mock.pushSseStream(streamedAnswer("Unexpected retry."));
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("hi")["status"], "error");
+        EXPECT_EQ(mock.requestCount(), 1);
+    }
 }
 
 TEST(AgentResilience, OnlyADeadEngineGetsTheLongerRequest) {
@@ -3411,6 +3462,73 @@ TEST(AgentResilience, AReloadAfterACrashIsSaidOnceAndPlainly) {
                                              "then sent once more; this can take a few minutes."});
 }
 
+TEST(AgentResilience, AnUnavailableBackendGetsItsMissingModelBackBeforeTheResend) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.contextSize = 131072;
+    mock.setHealth(kLargeWindow);
+    mock.pushSseStream(streamedError(unavailableBackend()));
+    mock.pushSseStream(streamedAnswer("Recovered."));
+    mock.setLoadResponder([&mock](const std::string&) {
+        if (mock.requestCount() != 1) return 400;
+        mock.setHealth(kLargeWindow);
+        return 200;
+    });
+    std::vector<std::string> said;
+    ResilienceAgent agent(cfg);
+    agent.setOutputHandler(std::make_unique<WarningsConsole>(&said, [&mock] {
+        mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+    }));
+    agent.initForTest();
+    const json r = agent.processQuery("hi");
+    EXPECT_EQ(r["result"], "Recovered.") << r.dump();
+    EXPECT_EQ(r["llm_retries"], 1);
+    ASSERT_EQ(said.size(), 1u);
+    EXPECT_NE(said.front().find("being loaded again"), std::string::npos);
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(lastSent(mock, 1), lastSent(mock, 0) + kExtraLine);
+    const auto loads = mock.receivedLoadBodies();
+    ASSERT_EQ(loads.size(), 1u);
+    EXPECT_EQ(json::parse(loads.front())["model_name"], kModel);
+    EXPECT_EQ(mock.unloadRequestCount(), 0);
+}
+
+TEST(AgentResilience, StopAfterAnUnavailableBackendPreventsTheReload) {
+    bench::MockLlmServer mock;
+    const AgentConfig cfg = streamingCfgFor(mock);
+    mock.setHealth(kLargeWindow);
+    mock.pushSseStream(streamedError(unavailableBackend()));
+    std::vector<std::string> said;
+    ResilienceAgent agent(cfg);
+    agent.setOutputHandler(std::make_unique<WarningsConsole>(&said, [&] {
+        mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+        agent.requestCancel();
+    }));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["status"], "cancelled");
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(mock.loadRequestCount(), 0);
+}
+
+TEST(AgentResilience, ABackendSignalCannotReplayAVisibleAnswerOrACloudCall) {
+    for (const bool cloud : {false, true}) {
+        SCOPED_TRACE(cloud ? "cloud" : "partial answer");
+        bench::MockLlmServer mock;
+        AgentConfig cfg = streamingCfgFor(mock);
+        if (cloud) cfg.modelId = "fireworks.some-model";
+        const std::string begun = cloud ? "" : streamedDelta({{"content", "Once"}});
+        mock.pushSseStream(begun + streamedError(unavailableBackend()));
+        mock.pushSseStream(streamedAnswer("Unexpected retry."));
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hi");
+        EXPECT_EQ(r["status"], "error") << r.dump();
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_EQ(r["llm_retries"], 0);
+        if (!cloud) EXPECT_EQ(r["reply_cut"]["text"], "Once");
+    }
+}
+
 namespace {
 
 std::string addCallSse() {
@@ -3422,16 +3540,19 @@ std::string addCallSse() {
 }  // namespace
 
 TEST(AgentResilience, AClosingAnswerIsAskedOnceFromAServerThatKeepsDying) {
-    for (const std::string closing : {"watchdog", "load failure", "answer"}) {
+    for (const std::string closing : {"watchdog", "unavailable", "load failure", "answer"}) {
         SCOPED_TRACE(closing);
         bench::MockLlmServer mock;
         const AgentConfig cfg = streamingCfgFor(mock);
         mock.pushSseStream(addCallSse());
-        const std::string lost = streamedDelta({{"reasoning_content", "Hmm"}}) + streamedError({{"message", kWatchdog}});
+        const bool unavailable = closing == "unavailable";
+        const std::string lost = unavailable ? streamedError(unavailableBackend())
+                                             : streamedDelta({{"reasoning_content", "Hmm"}}) + streamedError({{"message", kWatchdog}});
         mock.pushSseStream(lost);
         mock.pushSseStream(lost);
         if (closing == "load failure") mock.pushSseError(R"({"error":{"message":"Failed to load model"}})", 500);
         else mock.pushSseStream(closing == "answer" ? streamedAnswer("The sum is 3.") : lost);
+        if (unavailable) mock.pushSseStream(streamedAnswer("Unexpected extra retry."));
         ResilienceAgent agent(cfg);
         std::vector<std::string> errors;
         agent.setOutputHandler(std::make_unique<ErrorConsole>(&errors));
@@ -3454,7 +3575,8 @@ TEST(AgentResilience, AClosingAnswerIsAskedOnceFromAServerThatKeepsDying) {
             EXPECT_EQ(r.value("result", "").rfind(kStoppedAnswer, 0), 0u) << r.dump();
             ASSERT_TRUE(r.contains("reply_cut")) << r.dump();
             EXPECT_EQ(r["reply_cut"]["text"], "");
-            EXPECT_NE(r["reply_cut"].value("detail", "").find("backend watchdog"), std::string::npos);
+            const char* reason = unavailable ? "is unavailable" : "backend watchdog";
+            EXPECT_NE(r["reply_cut"].value("detail", "").find(reason), std::string::npos);
         }
         for (const auto& error : errors) {
             EXPECT_EQ(error.find("backend watchdog"), std::string::npos) << error;
