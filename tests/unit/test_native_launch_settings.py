@@ -423,6 +423,31 @@ def test_launch_expands_the_same_home_as_gaiacpp():
         assert native_launch._child_path("GAIA_HOME", env) == expected, item["name"]
 
 
+_CONFIG_FILE_CASES = json.loads(
+    (
+        Path(__file__).parents[1] / "fixtures" / "gaiacpp_config_file_cases.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("case", _CONFIG_FILE_CASES["cases"], ids=lambda c: c["name"])
+def test_the_settings_file_is_the_one_gaiacpp_reads(case, tmp_path):
+    for name in case["files"]:
+        path = tmp_path / _CONFIG_FILE_CASES["files"][name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"picked": name}), encoding="utf-8")
+    env = {
+        **dict.fromkeys(("USERPROFILE", "HOME"), str(tmp_path / "user")),
+        **dict.fromkeys(
+            ("APPDATA", "XDG_CONFIG_HOME"), str(tmp_path / "user" / "settings")
+        ),
+        **{k: v.replace("{root}", str(tmp_path)) for k, v in case["env"].items()},
+    }
+    settings = native_launch._native_settings({}, env)
+    reads = "refused" if settings is None else settings.get("picked", "none")
+    assert reads == case["reads"]
+
+
 @pytest.mark.parametrize("mode", ["default", "explicit", "broken"])
 def test_unavailable_native_settings_never_lift_saved_restrictions(
     mode, tmp_path, saved

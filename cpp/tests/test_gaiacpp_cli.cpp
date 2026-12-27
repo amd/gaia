@@ -4166,6 +4166,52 @@ TEST_F(GaiacppCli, IsolatedReadsSettingsAndSkillsFromGaiaHomeOnly) {
     refused("neither on nor off", " --no-skills --output-format json");
 }
 
+// The Python launcher picks the same file, or the wrong one decides which saved settings and key it passes on.
+TEST_F(GaiacppCli, TheSettingsFileIsTheOneThePythonLauncherExpects) {
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_config_file_cases.json");
+    const json table = json::parse(in);
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::map<std::string, double> temperatures = {{"user", 1.25}, {"app", 0.5}, {"named", 0.75}};
+    int index = 0;
+    for (const auto& item : table.at("cases")) {
+        SCOPED_TRACE(item.at("name").get<std::string>());
+        const fs::path root = dir_ / ("case" + std::to_string(index++));
+        fs::create_directories(root / "user");
+        for (const auto& name : item.at("files")) {
+            const fs::path file = root / table.at("files").at(name.get<std::string>()).get<std::string>();
+            fs::create_directories(file.parent_path());
+            std::ofstream(file) << json{{"temperature", temperatures.at(name.get<std::string>())}}.dump();
+        }
+        auto env = isolated();
+        env["GAIACPP_CONFIG"] = "";
+        for (const char* var : {"USERPROFILE", "HOME"}) env[var] = (root / "user").string();
+        for (const char* var : {"APPDATA", "XDG_CONFIG_HOME"}) env[var] = (root / "user" / "settings").string();
+        for (const auto& [name, value] : item.at("env").items()) {
+            std::string text = value.get<std::string>();
+            const size_t at = text.find("{root}");
+            if (at != std::string::npos) text.replace(at, 6, root.string());
+            env[name] = text;
+        }
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 10, 0, 2));
+        const auto r = gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+                                                    " --native-tools always --no-memory --no-skills --no-web",
+                                                60000, (dir_ / "work").string(), env);
+        std::string reads = "none";
+        if (r.exitCode != 0) {
+            reads = "refused";
+        } else {
+            ASSERT_FALSE(mock.receivedBodies().empty()) << r.stderr_output;
+            const double sent = json::parse(mock.receivedBodies().front()).value("temperature", -1.0);
+            for (const auto& [name, temperature] : temperatures) {
+                if (sent == temperature) reads = name;
+            }
+        }
+        EXPECT_EQ(reads, item.at("reads")) << r.stderr_output;
+    }
+}
+
 // A user:password@ part in the model-server address authenticates requests and never reaches output.
 TEST_F(GaiacppCli, TheModelServerAddressIsShownWithoutItsSignInPart) {
     std::string bin = GAIACPP_BIN;
