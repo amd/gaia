@@ -32,6 +32,7 @@ from typing import (
 from gaia.agents.base.errors import require_host_attr
 from gaia.agents.base.file_snapshots import before_change
 from gaia.agents.base.planted_instructions import find_planted_instructions
+from gaia.agents.base.self_check import stated_word_limit
 from gaia.agents.base.surfaces import agent_surface, in_app
 from gaia.agents.install_hints import missing_extra_hint
 from gaia.agents.tools.path_access import (
@@ -42,6 +43,7 @@ from gaia.agents.tools.path_access import (
 )
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
 from gaia.llm.lemonade_client import no_thinking_kwargs
+from gaia.llm.retry import classify_exception
 from gaia.logger import get_logger
 from gaia.rag.keyword_search import _MIN_SCORE as _KEYWORD_MIN_SCORE
 from gaia.rag.keyword_search import keyword_index
@@ -274,6 +276,125 @@ def _partial_summary(
     }
 
 
+class _SummaryCutOff(RuntimeError):
+    """A summary response reached its output limit."""
+
+
+_SYNTHESIS_ERRORS = {
+    "length": "The final summary was cut off at the output limit. Only section notes are available.",
+    "timeout": "The model timed out while combining the section notes.",
+    "connection": "The model connection failed while combining the section notes.",
+    "other": "The section notes could not be combined into a final summary.",
+}
+
+
+def _synthesis_error(error: Exception) -> str:
+    """Use a known cause without disclosing any provider response or document text."""
+    if isinstance(error, _SummaryCutOff):
+        return _SYNTHESIS_ERRORS["length"]
+    reason = classify_exception(error)
+    if reason in ("connect timeout", "read timeout", "stream stalled"):
+        return _SYNTHESIS_ERRORS["timeout"]
+    if reason in ("connection error", "connection dropped"):
+        return _SYNTHESIS_ERRORS["connection"]
+    return _SYNTHESIS_ERRORS["other"]
+
+
+_SUMMARY_FORMAT = r"(?:json|xml|csv|yaml)"
+_REPLY_VERB = r"(?:answer|reply|respond|return|say|output|print|give(?: me)?)"
+_SUMMARY_SIZE = (
+    r"(?:\d{1,4}|single|one|two|three|four|five|six|seven|eight|nine|ten)"
+    r"[ -]+(?:words?|lines?|sentences?|bullets?|bullet[ -]points?)"
+)
+
+
+def _summary_needs_verbatim_reply(request: str, answer: str) -> bool:
+    """Keep a format constraint distinct from 'only from this document'."""
+    body = answer.strip()
+    if (
+        body[:1] + body[-1:] in ("{}", "[]", "<>")
+        or stated_word_limit(request) is not None
+    ):
+        return True
+    if body.startswith(("```", "~~~")) and body.endswith(body[:3]):
+        return True
+    request = re.sub(
+        r"\b(?:only|just)\s+(?=(?:from|based on|according to|using|"
+        r"in [a-z]+(?=[,.!?;:]|$))\b)",
+        "",
+        request,
+        flags=re.I,
+    )
+    return bool(
+        re.search(
+            # Qualify the count so "summarize the first three bullets" stays prose.
+            rf"\b(?:in|with|as|using|exactly|{_REPLY_VERB})\s+"
+            r"(?:(?:an?|raw|valid|only|exactly|at most|up to)\s+){0,2}"
+            rf"(?:{_SUMMARY_FORMAT}(?!\s+files?\b)|{_SUMMARY_SIZE}|yes or no|pass[/ ]fail)\b"
+            rf"|\b{_SUMMARY_SIZE}\s+(?:answer|reply|summary|response)\b"
+            rf"|\b{_REPLY_VERB}\s+(?:only|just|exactly)\b"
+            rf"|\b(?:{_SUMMARY_FORMAT}|{_SUMMARY_SIZE}|yes or no|pass[/ ]fail|count|number|title|value|answer)[ -]only\b"
+            r"|\b(?:no (?:extra )?(?:details|explanation|prose)|do not name)\b",
+            request,
+            re.I,
+        )
+    )
+
+
+def _summary_warning(result: dict, answer: str) -> str:
+    """Add only missing coverage facts. Never relay error or source text."""
+    shown = answer.lower().replace("*", "").replace("–", "-")
+    shown = re.sub(r"\b(pages|sections|text):[ \t]*", r"\1 ", shown)
+    notes = []
+    if not re.search(
+        r"(?:^|[.!?\n—])[ \t#]*(?:note:[ \t]*)?(?:(?:this is a )?partial summary|"
+        r"(?:this |the )?summary is partial)\b",
+        shown,
+    ):
+        notes.append("Partial summary.")
+    done, total = result["sections_processed"], result["sections_total"]
+    if done == total:
+        reason = result.get("error")
+        if reason not in _SYNTHESIS_ERRORS.values():
+            reason = _SYNTHESIS_ERRORS["other"]
+        if reason.lower() not in shown:
+            notes.append(reason)
+    elif not result.get("pages_covered") and not result.get("pages_partial"):
+        progress = f"Covered {done} of {total} sections."
+        if progress.lower() not in shown:
+            notes.append(progress)
+    for key, prefix, label in (
+        ("pages_covered", "", "Covered pages"),
+        ("pages_partial", "", "Partly covered pages"),
+        ("pages_missing", "", "Skipped pages"),
+        ("pages_missing", "section ", "Skipped sections"),
+        ("pages_without_text", "", "Pages with no readable text"),
+    ):
+        values = result.get(key)
+        if not isinstance(values, list) or not values:
+            continue
+        # A sparse scan may contain thousands of separate ranges.
+        ranges = []
+        # Missing sections follow any missing page ranges in the tool result.
+        sample = values[-SUMMARY_MAX_SECTIONS:] if prefix else values[:7]
+        for value in sample:
+            if isinstance(value, str) and re.fullmatch(
+                prefix + r"[1-9][0-9]{0,9}(?:-[1-9][0-9]{0,9})?", value
+            ):
+                ranges.append(value[len(prefix) :])
+        if not ranges:
+            continue
+        line = label + " " + ", ".join(ranges[:6])
+        if len(ranges) > 6:
+            line += " and more"
+        if not re.search(
+            r"(?:^|[.!?:;\n—])[ \t]*" + re.escape(line.lower()) + r"(?=[.!?;\n]|$)",
+            shown,
+        ):
+            notes.append(line + ".")
+    return " ".join(notes)
+
+
 def _summary_text(chat: Any, prompt: str) -> str:
     """One summary reply, never one the output limit cut short."""
     response = chat.send(
@@ -283,7 +404,7 @@ def _summary_text(chat: Any, prompt: str) -> str:
         **no_thinking_kwargs(getattr(chat, "effective_model", None)),
     )
     if response.finish_reason == "length":
-        raise RuntimeError(
+        raise _SummaryCutOff(
             f"the summary was cut off at its {SUMMARY_MAX_TOKENS}-token output "
             "limit before it covered the whole document"
         )
@@ -1527,6 +1648,112 @@ class RAGToolsMixin:
     Note: File system search tools (search_file, search_directory, search_file_content)
     are provided by FileSearchToolsMixin from gaia.agents.tools.file_tools
     """
+
+    def _summary_coverage_note(self, answer: str) -> str:
+        """Report partial summaries from the turn log, clearing only a complete retry."""
+        if not self._turn_summary_sources:
+            return ""
+        summaries = {}
+        # Dispatch keeps the spelling the model used. Only the registered
+        # summarizer can bind a source to the actual call's log position.
+        for index, call in enumerate(self._turn_tool_calls):
+            if index not in self._turn_summary_sources or not call["ran"]:
+                continue
+            result = call["result"]
+            if not isinstance(result, dict):
+                continue
+            partial = result.get("status") == "partial"
+            if not partial and (call["failed"] or result.get("status") != "success"):
+                continue
+            if partial:
+                done = result.get("sections_processed")
+                total = result.get("sections_total")
+                if not (
+                    isinstance(done, int)
+                    and not isinstance(done, bool)
+                    and isinstance(total, int)
+                    and not isinstance(total, bool)
+                    and 0 < done <= total <= SUMMARY_MAX_SECTIONS
+                ):
+                    continue
+            key, name = self._turn_summary_sources[index]
+            # Never restore a name altered by the normal result redaction.
+            if name != result.get("document"):
+                name = ""
+            summaries[key] = (result if partial else None, name)
+
+        notes = []
+        for n, (result, name) in enumerate(summaries.values(), 1):
+            if not result:
+                continue
+            # One file's page ranges cannot account for another file's warning.
+            warning = _summary_warning(result, answer if len(summaries) == 1 else "")
+            if not warning:
+                continue
+            if len(notes) == 3:
+                notes.append("Additional document summaries were partial.")
+                break
+            label = f"Document {n}"
+            if isinstance(name, str) and re.fullmatch(r"[\w .()-]{1,64}", name):
+                label = f'{label} ("{name}")' if len(summaries) > 1 else f'"{name}"'
+            notes.append(f"{label} — {warning}")
+        return "\n".join(notes)
+
+    def _strip_summary_echo(self, request: str, answer: str) -> str:
+        """Keep one exact host footer for at most one intervening clean reply."""
+        turn, footer = getattr(self, "_summary_footer", (-1, ""))
+        age = self._turn_seq - turn
+        if not footer or age <= 0:
+            return answer
+        prior = self.last_result or {}
+        last = prior.get("result") or ""
+        paragraph = "\n\n" + footer
+        if age > 2 or (age == 1 and paragraph not in last):
+            self._summary_footer = (-1, "")
+            return answer
+        if (
+            footer not in answer
+            or _summary_needs_verbatim_reply(request, answer)
+            or re.search(
+                r"\b(?:quote|repeat|verbatim|coverage|skipped|covered|partial)\b",
+                request,
+                re.I,
+            )
+        ):
+            return answer
+        body, sep, tail = answer.rpartition(paragraph)
+        if age == 1:
+            # Other host notes may have followed ours.
+            if answer == footer:
+                return ""
+            if sep and (not tail or tail.startswith("\n\n")) and sep + tail in last:
+                return body + tail
+        elif (
+            body.strip()
+            and sep
+            and not tail
+            and not self._turn_tool_calls
+            and prior.get("status") == "success"
+            and not prior.get("tool_calls")
+            and not prior.get("caveats")
+        ):
+            return body
+        return answer
+
+    def _with_summary_coverage(
+        self, answer: str, *, conversation: bool
+    ) -> Tuple[str, str]:
+        """Keep the warning beside a verbatim reply, inside a workspace answer."""
+        request = self._request_text(self._current_query)
+        if not conversation:
+            answer = self._strip_summary_echo(request, answer)
+        note = self._summary_coverage_note(answer)
+        if not note or note in answer:
+            return answer, ""
+        if conversation or _summary_needs_verbatim_reply(request, answer):
+            return answer, note
+        self._summary_footer = (self._turn_seq, note)
+        return f"{answer.rstrip()}\n\n{note}", ""
 
     def _generate_search_keys(self, query: str) -> List[str]:
         """Keep the Python retrieval benchmark comparable to the original ChatAgent."""
@@ -3057,6 +3284,10 @@ class RAGToolsMixin:
                 summary_type: Only 'brief', 'detailed', or 'bullets'
                 max_words_per_section: Maximum words per section (default: 20000)
             """
+            # Capture this dispatch's slot before any blocking work. A timed
+            # out worker must not annotate another turn's tool log.
+            sources = getattr(self, "_turn_summary_sources", None)
+            slot = len(self._turn_tool_calls) if sources is not None else None
             try:
                 if not self.rag:
                     return {
@@ -3152,6 +3383,13 @@ class RAGToolsMixin:
                         "error": f"Failed to extract text from document: {e}",
                     }
 
+                # Only a retry on the same resolved path and text can replace
+                # its warning. Keep this process-local key out of the result.
+                if sources is not None:
+                    sources[slot] = (
+                        hash((target_file, full_text)),
+                        Path(target_file).name,
+                    )
                 planted = _planted_in_document(full_text)
 
                 page_count = (metadata or {}).get("num_pages")
@@ -3358,11 +3596,19 @@ references from the section summaries.
                         **complete_coverage,
                         "instruction": draft,
                     }
+                except ToolCancelled:
+                    raise
                 except Exception as e:
-                    logger.error(f"Error synthesizing final summary: {e}")
+                    reason = _synthesis_error(e)
+                    logger.error(
+                        "Error synthesizing final summary (%s): %s",
+                        type(e).__name__,
+                        reason,
+                    )
                     # Return segment summaries as fallback
                     return {
                         "status": "partial",
+                        "error": reason,
                         "message": "Could not synthesize final summary, returning segment summaries",
                         "summary_style": summary_type,
                         "document": str(Path(target_file).name),
@@ -3376,7 +3622,7 @@ references from the section summaries.
                         ),
                         **planted,
                         "instruction": (
-                            "Present these as section notes, not a final summary. "
+                            "Present these as section notes and explain why the final summary failed. "
                             "Say which pages, if any, had no readable text."
                         ),
                     }

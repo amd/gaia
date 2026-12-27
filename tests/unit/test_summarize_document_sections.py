@@ -475,10 +475,33 @@ def test_failed_synthesis_keeps_all_finished_sections_and_their_page_coverage(
 
     assert result["status"] == "partial"
     assert result["sections_processed"] == result["sections_total"] == 2
+    assert "cut off" in result["error"]
     assert result["iterations"] == len(result["segment_summaries"]) == 2
     assert result["pages_covered"] == ["1-2"]
     assert result["pages_missing"] == result["pages_partial"] == []
     assert "section notes" in result["instruction"]
+
+
+@pytest.mark.parametrize(
+    "failure, reason",
+    [
+        (ConnectionError, "connection"),
+        (TimeoutError, "timed out"),
+        (ValueError, "combine"),
+    ],
+)
+def test_synthesis_failure_reports_a_safe_cause(summarize, failure, reason):
+    def fail_synthesis():
+        if len(chat.calls) == 3:
+            raise failure("private response including document text")
+
+    chat = _Chat(on_send=fail_synthesis)
+    result = summarize(chat, pages=2)(file_path=DOC, max_words_per_section=60)
+
+    assert result["status"] == "partial"
+    assert reason in result["error"]
+    assert "private response" not in str(result)
+    assert len(result["segment_summaries"]) == 2
 
 
 def test_a_first_section_cut_off_is_still_an_error(summarize):
@@ -491,21 +514,23 @@ def test_a_first_section_cut_off_is_still_an_error(summarize):
     assert "cut off" in result["error"]
 
 
-def test_a_stop_mid_section_is_not_reported_as_a_partial_summary(summarize):
+@pytest.mark.parametrize("stop_after", [2, 3])
+def test_a_stop_during_a_summary_is_not_reported_as_partial(summarize, stop_after):
     from gaia.tool_cancellation import ToolCancelled
 
     sent = []
 
-    def stop_on_second():
+    def stop():
         sent.append(1)
-        if len(sent) == 2:
+        if len(sent) == stop_after:
             raise ToolCancelled()
 
-    tool = summarize(_Chat(on_send=stop_on_second), pages=6)
+    tool = summarize(_Chat(on_send=stop), pages=2)
 
-    result = tool(file_path=DOC, summary_type="brief", max_words_per_section=120)
+    result = tool(file_path=DOC, summary_type="brief", max_words_per_section=60)
 
     assert result["status"] == "error"
+    assert len(sent) == stop_after
 
 
 # A page of 50 words with a 60-word cap: every page after the first opens a section.

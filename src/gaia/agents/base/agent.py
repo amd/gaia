@@ -4592,6 +4592,8 @@ Do NOT wrap conversational replies in JSON.
         self._turn_tool_executions: List[Dict[str, Any]] = []
         # The same calls with their results, for the result's tool_calls.
         self._turn_tool_calls: List[Dict[str, Any]] = []
+        # Summary tool slots bind a private document revision and its basename.
+        self._turn_summary_sources: Dict[int, Tuple[int, str]] = {}
         # Each corrective message a check sent the model this turn.
         self._turn_reprompts: List[Dict[str, Any]] = []
         # Notes kept beside a conversation host's answer, never inside it.
@@ -14471,7 +14473,14 @@ Do NOT wrap conversational replies in JSON.
         """
         if not answer or not answer.strip():
             return answer
-        if self._conversation_host():
+        conversation = self._conversation_host()
+        # The RAG mixin knows the tool's coverage fields and document aliases.
+        coverage = getattr(self, "_with_summary_coverage", None)
+        if coverage:
+            answer, caveat = coverage(answer, conversation=conversation)
+            if caveat and caveat not in self._turn_caveats:
+                self._turn_caveats.append(caveat)
+        if conversation:
             removals = getattr(self, "_turn_unasked_removals", None) or []
             for note in (
                 self._planted_instructions_note(answer),
@@ -15932,6 +15941,7 @@ Do NOT wrap conversational replies in JSON.
         self._turn_tool_executions: List[Dict[str, Any]] = []
         # The same calls with their results, for the result's tool_calls.
         self._turn_tool_calls: List[Dict[str, Any]] = []
+        self._turn_summary_sources = {}
         # Each corrective message a check sent the model this turn.
         self._turn_reprompts: List[Dict[str, Any]] = []
         # Notes kept beside a conversation host's answer, never inside it.
