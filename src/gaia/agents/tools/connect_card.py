@@ -202,6 +202,8 @@ def chat_connect_card(result: Any, success: bool) -> Optional[Dict[str, Any]]:
     if card is None:
         return None
     fault = str((tool_result_dict(result) or {}).get("error") or "")
+    # Keep the tool's directions to the model out of the saved activity row.
+    fault = fault.removesuffix(CONNECT_BUTTON_NOTE).strip()
     return {
         **card,
         "success": success,

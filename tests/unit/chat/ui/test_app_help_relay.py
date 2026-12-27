@@ -17,6 +17,7 @@ from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KEY,
     CONNECT_CARD_KIND,
     connect_card,
+    with_connect_remedy,
 )
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
@@ -130,21 +131,64 @@ def test_a_relayed_card_is_streamed_and_saved_with_its_step(
     assert cards == [(app_help.APP_HELP_CARD_KIND, result["data"])]
 
 
+@pytest.mark.parametrize("answer", ["No mailbox is connected.", ""])
 def test_the_connect_button_is_still_there_when_the_chat_is_reopened(
-    tmp_path, monkeypatch
+    answer, tmp_path, monkeypatch
 ):
     card = connect_card(["google", "microsoft"], agent_id="installed:gaia")
     data = {"error": "No mailbox.", "success": False, CONNECT_CARD_KEY: card}
     wire = [
         {"type": "tool_call", "tool": "call_tool", "args": {"name": "list_inbox"}},
         {"type": "tool_result", "tool": "call_tool", "data": data},
-        {"type": "final", "answer": "No mailbox is connected."},
+        {"type": "final", "answer": answer},
     ]
     result, reopened = _stream_and_reopen(wire, tmp_path, monkeypatch)
     assert result["render"] == CONNECT_CARD_KIND
     cards = [(s.render, s.data) for s in reopened.agent_steps if s.render]
     assert cards == [(CONNECT_CARD_KIND, result["data"])]
     assert result["data"]["providers"] == ["google", "microsoft"]
+    # The phone omits this desktop control. It still needs a readable answer.
+    assert reopened.content.strip()
+    assert reopened.failed is (not answer)
+
+
+@pytest.mark.parametrize(
+    "skill,tool",
+    [("calendar", "list_calendar_events"), ("send-email", "list_drafts")],
+)
+def test_a_native_skill_connect_button_reaches_the_saved_step(
+    skill, tool, tmp_path, monkeypatch
+):
+    payload = {"error": "No account.", "success": False, "action": tool}
+    if skill == "calendar":
+        payload["status"] = "error"
+    with_connect_remedy(
+        payload, ["google"], agent_id="installed:gaia", surface="agent_ui"
+    )
+    # skill_service._reply after gaiacpp takes out its own bookkeeping.
+    data = {
+        "status": "error",
+        "skill_tool": f"{skill}/{tool}",
+        "result": payload,
+        "error": payload["error"],
+    }
+    args = {"skill": skill, "tool": tool, "arguments": {}}
+    wire = [
+        {"type": "tool_call", "tool": "run_skill_tool", "args": args},
+        {"type": "tool_result", "tool": "run_skill_tool", "data": data},
+        {"type": "final", "answer": "Connect your account."},
+    ]
+    result, reopened = _stream_and_reopen(wire, tmp_path, monkeypatch)
+    assert result["success"] is False
+    assert result["summary"] == "No account."
+    assert result["render"] == CONNECT_CARD_KIND
+    assert result["data"]["providers"] == ["google"]
+    (step,) = [s for s in reopened.agent_steps if s.render]
+    assert (step.render, step.data, step.result) == (
+        CONNECT_CARD_KIND,
+        result["data"],
+        result["summary"],
+    )
 
 
 def test_a_gaiacpp_result_from_another_tool_never_becomes_the_card():

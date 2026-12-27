@@ -296,6 +296,20 @@ def test_a_gaiacpp_result_draws_the_same_card_as_the_python_agent():
     assert event["summary"] == direct["summary"]
 
 
+@pytest.mark.parametrize("fault", ["Expired.", ""])
+def test_connect_instructions_are_only_for_the_model(fault):
+    result = with_connect_remedy(
+        {"error": fault, "success": False},
+        ["google"],
+        agent_id=AGENT,
+        surface="agent_ui",
+    )
+    for event in (_relayed(result), _tool_result_event(json.dumps(result))):
+        assert event["summary"] == (fault or CONNECT_CARD_SUMMARY)
+        assert event["data"]["display_message"] == event["summary"]
+    assert CONNECT_BUTTON_NOTE in result["error"]
+
+
 def test_a_skill_tools_card_is_found_inside_its_wrapper():
     """Calendar, drafts and sending reach the app through ``run_skill_tool``."""
     inner = json.loads(_failed_result())
