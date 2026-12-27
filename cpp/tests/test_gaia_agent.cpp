@@ -1852,6 +1852,8 @@ static void useTestRunner(GaiaAgent& agent, bool refused = false, std::function<
         if (onRun) onRun();
         if (!failingCommand.empty() && command == failingCommand)
             return json{{"exit_code", 1}, {"stdout", "1 failed in 0.03s"}, {"stderr", ""}};
+        if (command == "pytest -q && npm test")
+            return json{{"exit_code", 130}, {"cancelled", true}, {"stdout", "1 passed in 0.03s"}, {"stderr", ""}};
         if (command.find("missing/bin/pytest") != std::string::npos)
             return json{{"exit_code", 127}, {"stderr", "command not found"},
                         {"stdout", command.find("echo") == 0 ? "1 passed in 0.03s" : ""}};
@@ -1888,6 +1890,8 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
              {"source .env && python -m pytest", true, false, "python -m pytest"},
              {"source .env && cmake --build build", true, false, "cmake --build build"},
              {"source .env && python -m pytest", true, true, "pytest --version"},
+             // A passing summary before cancellation does not verify a complete retry.
+             {"source .env && python -m pytest", true, true, "pytest -q && npm test"},
              {"source .env && python -m pytest", true, true, "missing/bin/pytest"},
              {"source .env && python -m pytest", true, true, "echo '1 passed in 0.03s' && missing/bin/pytest"},
              {"source .env && cmake --build build", true, true, "python -m pytest"},
@@ -1922,7 +1926,9 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
         if (again) {
             const auto& retry = result["telemetry"]["tool_calls"][2];
             EXPECT_EQ(retry["refused"], false);
-            EXPECT_EQ(retry["ok"], example.nextCommand.find("missing/bin/pytest") == std::string::npos);
+            const bool completed = example.nextCommand.find("missing/bin/pytest") == std::string::npos &&
+                                   example.nextCommand != "pytest -q && npm test";
+            EXPECT_EQ(retry["ok"], completed);
         }
         if (unsupportedClaim) {
             const std::string correction = json::parse(bodies[3])["messages"].back()["content"];
@@ -5393,6 +5399,43 @@ TEST(GaiaAgentTest, AnOptionalSuiteTimeoutLeavesFocusedChecksAvailableButDoesNot
     ASSERT_EQ(runs.size(), 5u) << next.dump();
     EXPECT_EQ(runs.back()["timeout_ms"], 600000);
     EXPECT_EQ(next["result"], "The suite passed.");
+}
+
+TEST(GaiaAgentTest, SkippingASlowSuiteDoesNotForbidFocusedTestsAfterAnotherEdit) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto edit = [&](const std::string& id, const std::string& content) {
+        mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "amount.py").u8string()},
+                                                         {"content", content}}, id));
+    };
+    edit("first", "amount = 1\n");
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest tests/test_amount.py"}}, "focus"));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q"}, {"timeout_ms", 120000}}, "wide"));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q tests"}}, "retry"));
+    edit("second", "amount = 2\n");
+    const std::string report = "I changed amount.py. The full suite timed out.";
+    mock.pushResponse(answer(report));
+    mock.pushResponse(answer(report));
+    auto cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = true;
+    cfg.maxSteps = 14;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    options.shell = BashTools::newSession(w.path.u8string());
+    std::vector<json> runs;
+    GaiaAgent agent(cfg, options);
+    captureTestRuns(agent, w, runs, true);
+    const auto result = agent.processQuery("Fix the amount calculation in amount.py.");
+    ASSERT_EQ(runs.size(), 2u) << result.dump();
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 7u) << result.dump();
+    EXPECT_NE(bodies[4].find("already timed out"), std::string::npos);
+    EXPECT_EQ(result.at("telemetry").at("tool_calls").at(4).at("ok"), true);
+    const std::string note = json::parse(bodies.back())["messages"].back()["content"];
+    EXPECT_EQ(note.find("cannot run here"), std::string::npos) << note;
+    EXPECT_NE(note.find("If an optional broad run uses the full timeout, do not repeat it"), std::string::npos) << note;
+    EXPECT_EQ(result["result"], report);
 }
 
 TEST(GaiaAgentTest, AShortOptionalTimeoutAllowsANormalRetryAndAPassClearsTheWarning) {

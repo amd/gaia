@@ -1642,7 +1642,7 @@ void GaiaAgent::registerTools() {
             if (tool.name == "bash_execute" && !timedOutSuiteFolders_.empty()) {
                 const auto suite = optionalSuiteFolder(asRun, folder);
                 if (suite && timedOutSuiteFolders_.count(*suite)) {
-                    return json{{"status", "error"}, {"executed", false},
+                    return json{{"status", "error"}, {"executed", false}, {"suite_timed_out", true},
                                 {"error", "Not run. The broad test run already timed out. Check only the tests "
                                           "that cover the change. If the answer format permits, report that the "
                                           "full suite did not finish."}};
@@ -10676,6 +10676,12 @@ bool GaiaAgent::verificationRefused() const {
     bool testsBlocked = false, buildBlocked = false;
     for (const auto& c : turnToolCalls()) {
         if (c.name != "bash_execute" || (c.executed && !testsBlocked && !buildBlocked)) continue;
+        if (!c.executed) {
+            // Skipping a repeat of a slow suite still leaves focused checks available.
+            // Leave any earlier, genuine refusal in force.
+            const auto result = parseBoundedJsonOrDiscarded(c.output);
+            if (result.contains("suite_timed_out") && result["suite_timed_out"] == true) continue;
+        }
         const auto command = strArg(c.args, "command");
         // Installing dependencies and running tests can share a call.
         // The install alone neither blocks nor clears a verification.
@@ -10688,7 +10694,7 @@ bool GaiaAgent::verificationRefused() const {
                     // A failed assertion proves the runner is available.
                     // A missing executable or empty suite does not.
                     const auto run = readShellRun(c.output);
-                    if (run.ran && !run.timedOut && readRunnerSummary(run.text, command).ran)
+                    if (run.ran && !run.interrupted() && readRunnerSummary(run.text, command).ran)
                         testsBlocked = false;
                 }
             } else if (runsBuild(part) && (!c.executed || c.ok())) {
