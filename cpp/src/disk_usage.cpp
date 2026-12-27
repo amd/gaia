@@ -336,11 +336,14 @@ json diskUsage(const fs::path& root, const std::string& pattern, std::chrono::mi
         for (const auto& name : names) text += (text.empty() ? "" : ", ") + name;
         return text;
     };
-    std::string note = "A folder's size and files include its subfolders. Links, other drives and cloud files not stored here are not counted, and a file with several names is counted once.";
+    std::string note = "Largest first. A folder's size and files include its subfolders. Links, other drives and cloud files not stored here are not counted, and a file with several names is counted once.";
     json result = {{"folder", shown(root)}, {"size", sizeText(total)}, {"files", fileCount}};
     std::error_code ec;
-    const fs::space_info drive = root == root.root_path() ? fs::space(root, ec) : fs::space_info{};
-    if (!ec && drive.capacity > drive.free) result["drive_used"] = sizeText(drive.capacity - drive.free);
+    const fs::space_info drive = fs::space(root, ec);
+    if (!ec && drive.capacity > drive.free) {
+        result["drive"] = sizeText(drive.capacity - drive.free) + " used, " + sizeText(drive.available) + " free of " +
+                          sizeText(drive.capacity);
+    }
     if (!cut.empty()) {
         result["incomplete"] = true;
         std::sort(cut.rbegin(), cut.rend());
