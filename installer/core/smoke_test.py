@@ -658,6 +658,8 @@ def sample_value():
         site, port = self.home / "site", free_port()
         site.mkdir()
         (site / "index.html").write_text("<h1>served</h1>", encoding="utf-8")
+        # What Windows PowerShell's `>` writes: not UTF-8.
+        (site / ".env").write_text("NAME=value\n", encoding="utf-16")
         marker = self.home / "imported.txt"
         for name in ("argparse", "socketserver", "gaia"):
             (site / f"{name}.py").write_text(
@@ -703,6 +705,21 @@ def sample_value():
         )
         self.check(
             "static server imports nothing from that folder", not marker.exists()
+        )
+
+    def discord_agent_gaia(self) -> None:
+        """The ``gaia`` GAIA in Discord gives its agent starts; no account needed."""
+        code = (
+            "import shutil, subprocess, sys; "
+            "from gaia.messaging.discord.adapter import agent_env; env = agent_env(); "
+            "gaia = shutil.which('gaia', path=env['PATH']); print(gaia, flush=True); "
+            "sys.exit(subprocess.run([gaia, '--version'], env=env, timeout=90).returncode)"
+        )
+        result = self.run("-c", code)
+        self.check(
+            "the gaia command for Discord's agent starts",
+            result.returncode == 0,
+            (result.stdout + result.stderr)[-800:],
         )
 
     def init_check(self) -> None:
@@ -895,6 +912,7 @@ def main(argv=None) -> int:
         smoke.imports()
         smoke.relaunch_forms()
         smoke.static_server()
+        smoke.discord_agent_gaia()
         smoke.native_services()
         smoke.mcp_servers()
         smoke.talk_audio()

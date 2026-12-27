@@ -43,7 +43,7 @@ REVIEWED = {
     "env.py::expose_shipped_gaia": NOT_STARTED,
     "gaiacpp_client/agent.py::session": SOURCE_ONLY,
     "harness_cli.py::_is_this_program": NOT_STARTED,
-    "hub/installer.py::_pip_frontends": NEEDS_PYTHON,
+    "hub/installer.py::_pip_frontends": SOURCE_ONLY,
     "hub/packager.py::pack": NEEDS_PYTHON,
     "hub/publisher.py::_publish_pypi": NEEDS_PYTHON,
     "installer/uninstall_command.py::_is_running_from_venv": NOT_STARTED,
