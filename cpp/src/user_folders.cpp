@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <map>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -50,18 +51,32 @@ bool sameOrAbove(const std::string& folder, const std::string& path) {
 constexpr std::array<const char*, 9> kLibraries = {"Desktop", "Documents", "Downloads", "Movies", "Music",
                                                    "Pictures", "Videos",   "Public",    "Templates"};
 
+#ifdef _WIN32
+fs::path knownFolder(const KNOWNFOLDERID& id) {
+    PWSTR path = nullptr;
+    fs::path at;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &path)) && path) at = path;
+    CoTaskMemFree(path);
+    return at;
+}
+#endif
+
 // Where the system says the person's libraries are, when they were moved or carry a translated name.
-std::vector<fs::path> movedLibraries(const fs::path& home) {
-    std::vector<fs::path> found;
+std::vector<std::pair<std::string, fs::path>> movedLibraries(const fs::path& home) {
+    std::vector<std::pair<std::string, fs::path>> found;
 #ifdef _WIN32
     (void)home;
-    for (const KNOWNFOLDERID* id : {&FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads, &FOLDERID_Music,
-                                    &FOLDERID_Pictures, &FOLDERID_Videos, &FOLDERID_Public}) {
-        PWSTR path = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(*id, KF_FLAG_DONT_VERIFY, nullptr, &path)) && path) found.emplace_back(path);
-        CoTaskMemFree(path);
+    const std::pair<const char*, const KNOWNFOLDERID*> libraries[] = {
+        {"Desktop", &FOLDERID_Desktop}, {"Documents", &FOLDERID_Documents}, {"Downloads", &FOLDERID_Downloads},
+        {"Music", &FOLDERID_Music},     {"Pictures", &FOLDERID_Pictures},   {"Videos", &FOLDERID_Videos},
+        {"Public", &FOLDERID_Public}};
+    for (const auto& [name, id] : libraries) {
+        if (fs::path at = knownFolder(*id); !at.empty()) found.emplace_back(name, std::move(at));
     }
 #else
+    const std::map<std::string, std::string> names = {
+        {"XDG_DESKTOP_DIR", "Desktop"}, {"XDG_DOCUMENTS_DIR", "Documents"}, {"XDG_DOWNLOAD_DIR", "Downloads"},
+        {"XDG_PICTURES_DIR", "Pictures"}};
     std::ifstream dirs(home / ".config" / "user-dirs.dirs");
     for (std::string line; std::getline(dirs, line);) {
         const size_t open = line.find("=\"");
@@ -69,7 +84,10 @@ std::vector<fs::path> movedLibraries(const fs::path& home) {
         if (line.rfind("XDG_", 0) != 0 || open == std::string::npos || close <= open + 1) continue;
         std::string value = line.substr(open + 2, close - open - 2);
         if (value.rfind("$HOME", 0) == 0) value = home.string() + value.substr(5);
-        if (!value.empty() && value[0] == '/') found.push_back(fs::u8path(value));
+        const auto name = names.find(line.substr(0, open));
+        if (!value.empty() && value[0] == '/') {
+            found.emplace_back(name == names.end() ? "" : name->second, fs::u8path(value));
+        }
     }
 #endif
     return found;
@@ -118,10 +136,35 @@ bool isBroadFolder(const fs::path& folder) {
             if (keyOf(holder / name) == key) return true;
         }
     }
-    for (const auto& library : movedLibraries(home)) {
+    for (const auto& [name, library] : movedLibraries(home)) {
         if (sameOrAbove(key, keyOf(library))) return true;
     }
     return false;
+}
+
+std::vector<std::pair<std::string, fs::path>> namedUserFolders(const fs::path& home) {
+    auto moved = movedLibraries(home);
+#ifdef _WIN32
+    // Windows answers for the account's own profile, not for another home GAIA was started with.
+    if (keyOf(knownFolder(FOLDERID_Profile)) != keyOf(home)) moved.clear();
+#endif
+    std::vector<std::pair<std::string, fs::path>> folders;
+    for (const char* name : {"Documents", "Desktop", "Downloads", "Pictures"}) {
+        fs::path at = home / name;
+        for (const auto& [library, path] : moved) {
+            if (library == name) at = path;
+        }
+        std::error_code ec;
+        // Linux points a folder the person turned off at the home folder itself.
+        const bool there = fs::is_directory(at, ec) && keyOf(at) != keyOf(home);
+        folders.emplace_back(name, there ? at : fs::path());
+    }
+    return folders;
+}
+
+bool pathSaysMore(const std::string& name, const fs::path& folder, const fs::path& home) {
+    const auto same = [&](const fs::path& p) { return lowerAscii(p.generic_u8string()) == lowerAscii(folder.generic_u8string()); };
+    return !folder.empty() && !same(home / name) && !same(home / "OneDrive" / name);
 }
 
 }  // namespace gaia::detail

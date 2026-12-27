@@ -943,6 +943,40 @@ def test_a_server_that_will_not_start_fetches_no_agent_either():
     agent.assert_not_called()
 
 
+@pytest.mark.parametrize("ostree", [False, True])
+def test_fedora_setup_reports_the_package_without_reinstall(
+    monkeypatch, tmp_path, ostree
+):
+    from gaia.llm import lemonade_embedded as embedded
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    cmd = InitCommand(profile="gaia", yes=True, server_only=True, gaia_lemonade=True)
+    cmd.events = _Events()
+    with (
+        patch.object(cmd, "_choose_lemonade", return_value=True),
+        patch.object(cmd, "_replace_outdated_daemon", return_value=True),
+        patch.object(embedded, "EmbeddedLemonade") as engine,
+    ):
+        engine.return_value.status.return_value = embedded.EmbeddedStatus(
+            installed=True, running=False, version=embedded.LEMONADE_VERSION
+        )
+        engine.return_value.start.side_effect = embedded.FedoraOpenSSL3Missing(
+            "libcrypto.so.3 missing", ostree=ostree
+        )
+        assert cmd.run() == 1
+    engine.return_value.install.assert_not_called()
+    runner = setup_runner.SetupRunner()
+    runner._run = setup_runner.SetupRun(skip_chat_model=False)
+    for event in cmd.events.seen:
+        runner._on_event(event)
+    view = runner._run.view()
+    assert view["components"]["server"] == "failed"
+    expected = "fedora_openssl3_ostree" if ostree else "fedora_openssl3"
+    assert view["component_kinds"]["server"] == expected
+    assert "openssl3-libs" in view["error"]
+    assert "libcrypto.so.3 missing" in view["error"]
+
+
 def test_the_summary_names_what_setup_found_across_the_stack(monkeypatch, tmp_path):
     from gaia.daemon.sidecars import gaiacpp_fetch
 

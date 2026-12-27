@@ -140,6 +140,9 @@ class SkillCall:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _in_flight: bool = field(default=False, repr=False)
     _released: bool = field(default=False, repr=False)
+    #: Set while a call allowed only to save these files runs (gaia.skills.saves).
+    _only_files: Optional[List[str]] = field(default=None, repr=False)
+    _created: List[str] = field(default_factory=list, repr=False)
 
     @property
     def skill_name(self) -> str:
@@ -162,6 +165,35 @@ class SkillCall:
                 "SKILL.md, then reload the skill."
             )
 
+    def check_save(self, path: Path) -> None:
+        """Refuse a file the call was not cleared for, or one that has appeared."""
+        from gaia.skills.saves import file_key, replaces_nothing
+
+        key = file_key(path)
+        if key in self._created:
+            return
+        new = replaces_nothing(self.agent, key)
+        if self._only_files is not None and (key not in self._only_files or not new):
+            raise SkillPermissionError(
+                f"Not saved: {path} "
+                + (
+                    "was created or changed by something else since GAIA checked it"
+                    if key in self._only_files
+                    else "is not the file this call was allowed to save"
+                )
+                + ". Call the tool again."
+            )
+        if new:
+            self._created.append(key)
+
+    def _note_created(self) -> None:
+        from gaia.skills.saves import file_hash, made_by_gaia
+
+        for key in self._created:
+            digest = file_hash(key)
+            if digest is not None:
+                made_by_gaia(self.agent)[key] = digest
+
     def wrap(self, tool: Callable[..., Any]) -> Callable[..., Any]:
         """*tool*, deleting the temporary folder itself if :func:`bind` gave up.
 
@@ -173,9 +205,13 @@ class SkillCall:
 
         @functools.wraps(tool)
         def run(*args: Any, **kwargs: Any) -> Any:
+            from gaia.skills.saves import take_checked_files
+
+            self._only_files = take_checked_files(self.agent, tool.__name__)
             try:
                 return tool(*args, **kwargs)
             finally:
+                self._note_created()
                 with self._lock:
                     self._in_flight = False
                     abandoned = self._released
@@ -311,6 +347,7 @@ def check_write(path: str | os.PathLike, *, content_size: int = 0) -> Path:
     refusal = write_access_error(call.agent, str(resolved), content_size=content_size)
     if refusal is not None:
         raise SkillPermissionError(refusal["error"])
+    call.check_save(resolved)
     # So the turn's completion check counts the file this tool saves.
     evidence = getattr(call.agent, "_completion_evidence", None)
     if evidence is not None:
