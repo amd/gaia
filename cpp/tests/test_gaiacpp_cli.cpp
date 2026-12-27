@@ -1494,7 +1494,7 @@ TEST_F(GaiacppCli, AStreamJsonRunThatThrowsStillEndsWithTheRecord) {
 TEST_F(GaiacppCli, PromptSizeIsRefusedWhereThereIsNoCliPrompt) {
     bench::MockLlmServer mock;
     std::string bin = GAIACPP_BIN;
-    if (bin.find(' ') != std::string::npos) bin = "\\\"" + bin + "\\\"";
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
     auto env = isolated();
     const std::string args = " --prompt-size short --base-url " + mock.baseUrl();
     const auto mcp = gaia::ProcessRunner::run(bin + " --mcp" + args, 30000, (dir_ / "work").string(), env);
