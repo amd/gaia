@@ -71,7 +71,7 @@ def _mock_upstream_models(monkeypatch, payload, status_code=200):
         def json(self):
             return payload
 
-    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True, proxies=None):
         calls.append(
             {
                 "url": url,

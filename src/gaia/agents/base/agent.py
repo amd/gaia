@@ -54,6 +54,7 @@ from gaia.agents.base import egress, prefix_log, turn_metrics
 from gaia.agents.base.call_risk import (
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    NEW_FILES_ARG,
     RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
@@ -188,6 +189,7 @@ from gaia.agents.base.text_task import (
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PATH_TOOLS,
+    PLACES_ARG,
     RESOLVED_PATH_ARG,
     SCRATCH_ARG,
     SITE_ARG,
@@ -294,6 +296,7 @@ from gaia.llm.retry import (
 )
 from gaia.llm.surface_hints import TUI_SERVER_RESTART_HINT as SERVER_RESTART_HINT
 from gaia.logger import get_logger
+from gaia.this_pc import follows_proxy
 from gaia.utils import awake_clock
 from gaia.utils.json_string import extract_json_string_field
 from gaia.utils.power import stay_awake
@@ -10242,6 +10245,10 @@ Do NOT wrap conversational replies in JSON.
             return True
         entry = self._tools_registry.get(tool_name) or {}
         flag = entry.get("requires_confirmation")
+        if flag and entry.get("skill"):
+            from gaia.skills.saves import saves_unasked
+
+            return not saves_unasked(self, entry, tool_args)
         if flag is not None:
             return bool(flag)
         return tool_name.startswith("mcp_")
@@ -10797,11 +10804,13 @@ Do NOT wrap conversational replies in JSON.
                 RISK_NOTE_ARG,
                 SCRATCH_ARG,
                 NEEDS_PERSON_ARG,
+                NEW_FILES_ARG,
                 RERUN_QUESTION_ARG,
                 EXACT_TEXT_ARG,
                 RESOLVED_PATH_ARG,
                 SCRIPT_ARG,
                 SITE_ARG,
+                PLACES_ARG,
             )
         )
         if reserved:
@@ -12436,6 +12445,7 @@ Do NOT wrap conversational replies in JSON.
                 headers=lemonade_auth_headers(
                     resolve_lemonade_api_key(base_url=base_url)
                 ),
+                trust_env=follows_proxy(health_url),
             )
             if resp.status_code != 200:
                 logger.warning(

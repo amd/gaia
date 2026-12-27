@@ -368,11 +368,9 @@ ToolConfirmResult GaiaAgent::putCommandCard(const json& args, const ToolConfirmC
         if (!why.empty()) shown["_risk_note"] = why;
         const ToolConfirmResult answer = ask("bash_execute", shown);
         if (answer != ToolConfirmResult::ALLOW_ONCE && answer != ToolConfirmResult::ALWAYS_ALLOW) {
-            if (answer == ToolConfirmResult::DENY) {
-                std::lock_guard<std::mutex> lock(turnListingMu_);
-                for (const auto& place : listed.places) turnRefusedPaths_.insert(refusedPathKey(place));
-            }
             outsideCommand_ = {};
+            std::lock_guard<std::mutex> lock(turnListingMu_);
+            for (const auto& place : listed.places) turnRefusedPaths_.insert(refusedPathKey(place));
             return answer;
         }
         // A link can be pointed elsewhere while the card waits: the yes covers only what it listed.
@@ -477,16 +475,19 @@ ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args,
     if (answer == ToolConfirmResult::ALLOW_ONCE || answer == ToolConfirmResult::ALWAYS_ALLOW) {
         listedYes_.insert(listedYes_.end(), others.begin(), others.end());
         if (outside) outsideFile_->answered = true;
-    } else if (answer == ToolConfirmResult::DENY) {
-        for (const auto& call : othersAsked) toolRegistry().declineToo("file_write", call);
+    } else {
+        if (answer == ToolConfirmResult::DENY) {
+            for (const auto& call : othersAsked) toolRegistry().declineToo("file_write", call);
+        } else {
+            // Nobody is there: the rest of the list doesn't wait on a card each.
+            listedUnanswered_.insert(listedUnanswered_.end(), others.begin(), others.end());
+        }
+        // A timeout also ends questions about these paths for this turn, without recording a user denial.
         if (outside) {
             std::lock_guard<std::mutex> lock(turnListingMu_);
             turnRefusedPaths_.insert(refusedPathKey(target));
             for (const auto& other : others) turnRefusedPaths_.insert(refusedPathKey(other["path"].get<std::string>()));
         }
-    } else {
-        // Nobody is there: the rest of the list doesn't wait on a card each.
-        listedUnanswered_.insert(listedUnanswered_.end(), others.begin(), others.end());
     }
     return answer;
 }

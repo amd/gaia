@@ -298,6 +298,9 @@ RESOLVED_PATH_ARG = "_resolved_file_path"
 #: prompt asks about.
 SITE_ARG = "_site"
 
+#: The outside places the host identified for a command's approval card.
+PLACES_ARG = "_places"
+
 #: Arguments that name one file, folder, address or id: on an approval card,
 #: every character that doesn't show or joins letters reads as its code.
 NAME_ARGS = frozenset(
@@ -1083,6 +1086,7 @@ __all__ = [
     "NAME_ARGS",
     "PATH_ACCESS_PROMPT_TOOL",
     "PATH_TOOLS",
+    "PLACES_ARG",
     "PROJECT_TRUST_PROMPT_TOOL",
     "RISK_NOTE_ARG",
     "SCRATCH_ARG",

@@ -42,10 +42,11 @@ import time
 import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional, TypeGuard
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
+    PLACES_ARG,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
     is_mcp_tool_name,
@@ -70,7 +71,6 @@ from gaia.ui.event_narration import (
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
-    PLACES_ARG,
     as_flagship_call,
     grant_tool,
     is_chat_only_scope,
@@ -635,6 +635,9 @@ def _dispatch_one(
             # After the rename, so the model's own spelling can't replace it.
             if isinstance(context, dict) and context.get("file_path"):
                 args["file_path"] = str(context["file_path"])
+            # Only the agent's own finding counts, never one among the arguments.
+            args.pop(NEW_FILES_ARG, None)
+            new_files = context.get("new_files") if isinstance(context, dict) else None
             if args:
                 request["args"] = args
                 if event.get("args_truncated"):
@@ -644,7 +647,7 @@ def _dispatch_one(
             if auto_verdict is not None and "needs_person" not in request:
                 verdict = auto_verdict(
                     shown_tool,
-                    args,
+                    {**args, NEW_FILES_ARG: new_files} if new_files else args,
                     request.get("risk"),
                     truncated=bool(event.get("args_truncated")),
                 )
