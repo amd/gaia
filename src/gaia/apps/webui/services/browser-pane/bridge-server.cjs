@@ -429,7 +429,7 @@ function createHandlers({ getHost, devServers, appVersion, getTerminals = () => 
     act: async (req) => host(req.sessionId).agentAct(req.sessionId, req.tabId, req.action, req.target, scope(req)),
     dialog: async (req) => {
       const h = host(req.sessionId);
-      if (req.op === "release") return h.releaseDialogs(req.sessionId);
+      if (req.op === "release") return h.endTurn(req.sessionId);
       if (req.op === "get") return h.agentDialog(req.sessionId, req.tabId);
       return h.agentAnswerDialog(req.sessionId, req.tabId, req.accept, req.text, scope(req));
     },

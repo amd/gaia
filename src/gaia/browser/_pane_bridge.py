@@ -191,6 +191,11 @@ _STEP_SUMMARIES = {
         "hidden, disabled, or not the right kind of element). Call browser_snapshot() "
         "and try again, or ask the user to do this step."
     ),
+    "already_sent": (
+        "Not pressed again: the same press already sent something this turn, and "
+        "another could do it twice. Read the page or its new tab. If you can't tell "
+        "whether it worked, say so and ask the user."
+    ),
     "window_hidden": (
         "Nothing was clicked or typed: the GAIA window is hidden or still in the tray, "
         "so the page never gets the input. Stop here, tell the user this step is not "
@@ -232,6 +237,7 @@ ERROR_CODES = frozenset(
         "user_active",
         "private_tab",
         "not_actionable",
+        "already_sent",
         "window_hidden",
         "dialog_open",
         "dev_server_failed",

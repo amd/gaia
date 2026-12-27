@@ -147,6 +147,12 @@ public:
     /// snapshot named it, quoted and capped, on the site the desktop app says is open.
     std::string actSummary(const std::string& tool, const json& args);
 
+    /// What this turn's presses sent from the page's site, in words, as the pane last told it.
+    json pressed() const { std::lock_guard<std::mutex> lock(mu_); return pressed_; }
+
+    /// Whether the last snapshot showed something its address had not shown before.
+    bool pageIsNew() const { std::lock_guard<std::mutex> lock(mu_); return pageIsNew_; }
+
     /// Why a click or typing can't work until the user opens the GAIA window, or "" when it can.
     std::string windowRefusal() const;
 
@@ -207,6 +213,9 @@ private:
     std::string lastClickUrl_;
     std::string lastClickSlot_;
     int sameSlotClickStreak_ = 0;
+    std::set<size_t> pagesSeen_;  // what lastSnapshotUrl_ has shown, so "+" isn't taken for a toggle
+    bool pageIsNew_ = false;
+    json pressed_ = json::array();
     std::set<std::string> approvedOrigins_;
     bool touched_ = false;
 };

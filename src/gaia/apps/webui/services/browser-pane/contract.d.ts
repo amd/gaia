@@ -458,7 +458,7 @@ export interface BridgeOps {
   navigate: {
     req: { sessionId: string; tabId: TabRef; to: string | "back" | "forward" | "reload"; allowedOrigins: AllowedOrigins };
     /** A back step can change the page before its load or follow-up read fails. */
-    res: { tabId: TabId; url: string; title: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
+    res: { tabId: TabId; url: string; title: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; openedUnapproved?: boolean; pressed?: string[]; dialog?: PageDialog };
   };
   /** The script is Python's own (the snapshot or find script), never model text. */
   evaluate: {
@@ -498,7 +498,7 @@ export interface BridgeOps {
    */
   act: {
     req: { sessionId: string; tabId: TabRef; action: ActAction; target: ActTarget | null; allowedOrigins: AllowedOrigins };
-    res: { tabId: TabId; url: string; title: string; did?: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
+    res: { tabId: TabId; url: string; title: string; did?: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; openedUnapproved?: boolean; pressed?: string[]; dialog?: PageDialog };
   };
   /**
    * The page's box. get reads it for the site gate; answer is refused with
@@ -609,6 +609,7 @@ export type BridgeErrorCode =
   | "user_active"
   | "private_tab"
   | "not_actionable"
+  | "already_sent"
   | "window_hidden"
   | "dialog_open"
   | "dev_server_failed"
