@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -47,6 +48,12 @@ class ProjectIndex;
 
 class GaiaAgent : public Agent {
 public:
+    struct ShellRefusal {
+        std::string command;
+        std::string reason;
+        bool privateFetch = false;
+    };
+
     struct Options {
         bool browser = true;
         bool fileTools = true;
@@ -127,6 +134,8 @@ public:
         std::string answerSchema;
         std::string sessionId;           // desktop chat session id for GAIA Browser pane
         bool enableImageEditing = false;
+        // A private fetch or an unchecked command can be refused before ordinary confirmation.
+        std::function<void(const std::string& tool, const ShellRefusal&)> onShellApprovalRefused;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
@@ -153,6 +162,11 @@ public:
     };
     /// Never set, each file outside the folders is asked about on its own, place first.
     void setFileCards(FileCards cards);
+
+    /// Called on the turn thread when a question is answered or its wait ends.
+    void recordQuestionWait(std::chrono::steady_clock::time_point asked) {
+        addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+    }
 
     /// What the host is being asked about while its confirm callback runs for a file write.
     struct FileCard {
@@ -389,6 +403,9 @@ protected:
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
+    bool optionalSuite(const std::string& command) const override;
+    std::optional<std::string> optionalSuiteFolder(const std::string& command, const std::string& cwd) const;
+    void recordPytestRun(const json& args, json& result);
     bool turnMayHaveChangedFiles() const override;
     bool wantsCodeEdit() const override;
     bool isStandaloneTestRun(const json& args, const json& result) const override;
@@ -781,6 +798,7 @@ private:
 
     void enforceMcpToolLimit();
     Options options_;
+    std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/gaiahome"
 	"github.com/amd/gaia/tui/internal/gaiainit"
 )
 
@@ -473,8 +474,8 @@ func findInstalledButUnresolvable() installEvidence {
 			}
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		configPath := filepath.Join(home, ".gaia", "config.json")
+	if home := gaiahome.Dir(); home != "" {
+		configPath := filepath.Join(home, "config.json")
 		if _, err := os.Stat(configPath); err == nil {
 			return installEvidence{
 				description: fmt.Sprintf("found %s from a previous `gaia init`/`gaia config`", configPath),

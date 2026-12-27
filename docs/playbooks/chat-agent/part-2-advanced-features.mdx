@@ -30,28 +30,29 @@ Use GAIA's built-in mixins instead of implementing tools from scratch.
 ```python step4_with_mixins.py
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.console import AgentConsole
-from gaia.agents.tools import RAGToolsMixin, FileToolsMixin
+from gaia.agents.tools import RAGToolsMixin
 from gaia.agents.tools import FileSearchToolsMixin
 from gaia.rag.sdk import RAGSDK, RAGConfig
+from gaia.security import PathValidator
 from pathlib import Path
 
 class FullFeaturedAgent(
     Agent,
     RAGToolsMixin,      # Document Q&A tools
     FileSearchToolsMixin,  # File discovery tools
-    FileToolsMixin      # Directory monitoring
 ):
     """Chat agent with all tool mixins."""
 
     def __init__(self, documents=None, **kwargs):
-        # Initialize RAG
-        rag_config = RAGConfig()
+        # Limit file changes and indexing to the working folder.
+        folders = [str(Path.cwd())]
+        self.path_validator = PathValidator(allowed_paths=folders)
+        self.max_chunks = 5
+        self.current_session = None
+        self.session_manager = None
+        rag_config = RAGConfig(allowed_paths=folders)
         self.rag = RAGSDK(rag_config)
         self.indexed_files = set()
-
-        # For FileToolsMixin (directory monitoring)
-        self.watch_directories = []
-        self.observers = []
 
         super().__init__(**kwargs)
 
@@ -69,10 +70,9 @@ Indexed: {len(self.indexed_files)} document(s)
 {indexed}
 
 You can:
-- Search files across drives (search_file)
+- Search files in the working folder (search_file)
 - Index documents (index_document)
-- Query documents (query_documents)
-- Monitor directories (add_watch_directory)"""
+- Query documents (query_documents)"""
 
     def _create_console(self):
         return AgentConsole()
@@ -81,13 +81,12 @@ You can:
         # Register tools from mixins
         self.register_rag_tools()         # query_documents, index_document, etc.
         self.register_file_search_tools() # search_file, search_directory
-        self.register_file_tools()        # add_watch_directory
 
 # Use it
 agent = FullFeaturedAgent()
 
 # The agent now has all mixin tools registered
-agent.process_query("Find research papers in my Documents folder, index them, and summarize key findings")
+agent.process_query("Find research papers in this folder, index them, and summarize key findings")
 ```
 </CodeGroup>
 
@@ -115,7 +114,7 @@ agent.process_query("Find research papers in my Documents folder, index them, an
   </Tab>
 
   <Tab title="FileToolsMixin">
-    **Directory monitoring:**
+    **Optional directory monitoring** requires the host hooks described in Step 5.
     - `add_watch_directory(directory)` - Monitor and auto-index changes
 
     **Import:** `from gaia.agents.tools import FileToolsMixin`
@@ -126,7 +125,6 @@ agent.process_query("Find research papers in my Documents folder, index them, an
     def _register_tools(self):
         self.register_rag_tools()
         self.register_file_search_tools()
-        self.register_file_tools()
         # All mixin tools now available to LLM
     ```
   </Tab>
@@ -159,7 +157,7 @@ with GaiaAgent(
 </CodeGroup>
 
 <Accordion title="Watching from your own agent">
-An agent you build on `Agent` gets the same feature from `FileToolsMixin`, added in Step 4: call `register_file_tools()` and the `add_watch_directory` tool watches a folder with the `watchdog` library.
+The agent in Step 4 indexes documents on request. To add `FileToolsMixin` to a custom agent, provide `watch_directories`, a path validator and the host methods `_watch_directory` and `_auto_save_session` before registering its tools. The Python reference chat agent implements these hooks.
 </Accordion>
 
 <Check>

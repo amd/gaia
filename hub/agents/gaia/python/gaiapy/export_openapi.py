@@ -297,7 +297,7 @@ async def set_workspace(session_id: str, body: models.WorkspaceRequest):
 
 @router.post("/sessions/{session_id}/internet", response_model=models.InternetResponse)
 async def set_internet(session_id: str, body: models.InternetRequest):
-    """Turn a session's internet on or off from its agent's next tool call."""
+    """Change the session's Internet filter from the next tool call."""
     raise RuntimeError("Schema only")
 
 
