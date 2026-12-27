@@ -1715,6 +1715,12 @@ class TestResponseEnvelopeNeverStreamsRaw:
             "sh\n#!/bin/sh\necho ready\n",
             "cpp\n#include <cstdio>\nint main() {\n  return 0;\n",
             "js\n// load data\nconst x = 42;\n",
+            'python\nimport requests\nheaders = {"Accept": "text/html"}\nprint("one")\n',
+            'python\nheaders = {\n  "nested": {"value": "a } or \\"b\\""}\n}\nprint(1)\n',
+            'python\npost(json={"model": "tool"})\nprint("done")\n',
+            'sh\ncurl -d \'{"a": 1}\' "$url"\necho ready\n',
+            'go\nnames := []string{"a", "b"}\nprint(len(names))\n',
+            'cpp\nconst char *names[] = {"a", "b"};\nreturn 0;\n',
         ],
     )
     def test_complete_script_lines_stream_before_the_fence_closes(self, script):
@@ -1740,6 +1746,22 @@ class TestResponseEnvelopeNeverStreamsRaw:
         assert _shown(_stream(handler, list(prefix), end=False)) == prefix
         call = '{"tool":"search","tool_args":{"query":"private"}}\n```\n'
         assert _shown(_stream(handler, list(assignment + call))) == "```\n"
+
+    @pytest.mark.parametrize("separator", ["; ", "\n"])
+    def test_a_dictionary_does_not_release_a_later_tool_call(self, separator):
+        prefix = "Script:\n```python\nimport requests\n"
+        ordinary = 'headers = {"Accept": "text/html"}'
+        call = (
+            'call = {\n  "tool_args": {"query": "private"},\n  "tool"\n: "search"\n}\n'
+        )
+        body = ordinary + separator + call
+        splits = [[body[:i], body[i:]] for i in range(len(body) + 1)]
+        for chunks in splits + [list(body)]:
+            handler = SSEOutputHandler()
+            assert _shown(_stream(handler, [prefix], end=False)) == prefix
+            expected = ordinary + "\n" if separator == "\n" else ""
+            assert _shown(_stream(handler, chunks, end=False)) == expected
+            assert _shown(_stream(handler, ["```\n"])) == "```\n"
 
     @pytest.mark.parametrize("indent", ["    ", "\t"])
     def test_indented_script_close_and_next_call_at_every_split(self, indent):

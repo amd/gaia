@@ -282,6 +282,8 @@ _AFTER_NEWLINE = re.compile(r"\n[^\S\n]*(?=\{)")
 _TOOL_FENCE_END = re.compile(r"`{3,}[ \t]*(?:\r?\n)?")
 # Agent.embedded_tool_candidates pairs literal triples, regardless of indentation.
 _BACKTICKS = re.compile(r"```")
+_OBJECT_START = re.compile(r'\{\s*"')
+_TOOL_KEY = re.compile(r'"tool"\s*:')
 _AFTER_PROLOGUE = re.compile(r"(?:</think>|\n)[ \t]*(?=\{)")
 _ENVELOPE_LEAD_PARTIAL_RE = re.compile(r'\{\s*(?:"\w*(?:"\s*)?)?')
 _FENCE_OPEN_RE = re.compile(r"```[ \t]*(?:json|JSON)?[ \t]*\r?\n")
@@ -512,6 +514,7 @@ class _FencedReply:
         self._line: List[str] = []
         self._pending: List[str] = []
         self._brace = False
+        self._depth = 0
         self._hold = False
 
     @staticmethod
@@ -531,6 +534,28 @@ class _FencedReply:
         calls = Agent.embedded_tool_candidates(block)
         return bool(calls.fenced or calls.cut_off)
 
+    def _scan_objects(self, line: str) -> bool:
+        """Return whether an object is still open after this complete line."""
+        # A lone brace can also start a function. Only a quoted key on
+        # the next nonblank line makes it a possible JSON object.
+        if not self._depth and self._brace and line.startswith('"'):
+            self._depth = 1
+        self._brace = line.endswith("{")
+        pos = 0
+        while True:
+            if not self._depth:
+                lead = _OBJECT_START.search(line, pos)
+                if not lead:
+                    return self._brace
+                pos = lead.start()
+            # A JSON string cannot span raw newlines. Only the depth
+            # carries over. Check for more objects after each closing brace.
+            end, scan = _json_object_end(line, pos, depth=self._depth)
+            self._depth = scan[1]
+            if end is None:
+                return True
+            pos = end
+
     def progress(self, text: str) -> str:
         """Scan each complete line once, including lines split between tokens."""
         if self._hold:
@@ -543,23 +568,20 @@ class _FencedReply:
             self._line.clear()
             self._pending.append(line + "\n")
             body = line.strip()
-            if not body:
+            if not body or self._scan_objects(body):
                 continue
-            # A JSON object must start with a quoted key. A lone opening
-            # brace can also belong to a function, so inspect the next line.
-            if (self._brace and body.startswith('"')) or re.search(r'\{\s*"', line):
-                self._hold = True
-                self._pending.clear()
-                return "".join(ready)
-            self._brace = body.endswith("{")
-            if self._brace or body.endswith(("=", "(", "[", ":", ",", "\\")):
+            if body.endswith(("=", "(", "[", ":", ",", "\\")):
                 continue
             # Do not show the opening fence, comments or a wrapper alone.
             if not self.shown and body.startswith(("```", "#", "//", "/*", "*")):
                 continue
-            self.shown += sum(map(len, self._pending))
-            ready.extend(self._pending)
+            pending = "".join(self._pending)
             self._pending.clear()
+            if "{" in pending and _TOOL_KEY.search(pending):
+                self._hold = True
+                return "".join(ready)
+            self.shown += len(pending)
+            ready.append(pending)
         if last:
             self._line.append(last)
         return "".join(ready)
