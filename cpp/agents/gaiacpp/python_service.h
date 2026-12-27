@@ -9,6 +9,12 @@
 
 namespace gaia {
 
+// The service was sent a request and gave no answer, so what it asked for may have been done.
+class ServiceUnansweredError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // A private tool service, launched only when needed. The module and executable
 // come from the host. Data from the model travels on the JSON-RPC pipe.
 class PythonService {
@@ -24,7 +30,14 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (!transport_.isConnected() && !transport_.connect())
             throw std::runtime_error("Cannot start GAIA tool service");
-        const auto reply = transport_.sendRequest(method, params);
+        json reply;
+        try {
+            reply = transport_.sendRequest(method, params);
+        } catch (const MCPCancelledError&) {
+            throw;
+        } catch (const std::exception& e) {
+            throw ServiceUnansweredError(e.what());
+        }
         if (reply.contains("error")) throw std::runtime_error(reply.at("error").at("message").get<std::string>());
         return reply.at("result");
     }

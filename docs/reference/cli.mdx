@@ -103,6 +103,15 @@ answer, so it can be piped or captured; progress, warnings and logs go to
 stderr. GAIA starts Lemonade Server through the daemon if it is not running, so
 there is nothing to launch first.
 
+While working on the prompt, GAIA has no way to get a reply. It is told to
+state safe assumptions for minor preferences and report missing facts or
+permissions. You can include a folder on a later run with `--allow-dir`,
+within the limits of `GAIA_ALLOWED_PATHS`. If a shell command needs approval
+under `--deny-gated` or `--accept-edits`, the run stops with exit code 1.
+This includes scripts whose actions GAIA cannot check and requests to
+fetch a local or private address that needs separate approval. Full access
+alone does not approve such a fetch.
+
 **Another model server.** On `gaiacpp`, a run that names a model server other
 than GAIA's own starts nothing of GAIA's: no background service, and no check
 of the address. That is a `--base-url` that isn't GAIA's own server,
@@ -382,7 +391,7 @@ $env:GAIA_ALLOWED_PATHS = "C:\evals\task-17"; gaia-cli
   scope instead, skipping any too broad to grant (a drive root, your home
   folder, a protected system folder).
 - **Every file tool honours it:** reading, writing, listing, `tree`, name and
-  content searches (including the Documents/Downloads sweep and deep search),
+  content searches in the selected folder,
   indexing a document, code search and its index, the project map, saving
   downloads, capturing a skill from a local folder, and the path checks on shell
   commands outside full access (under it the shell and Python tools run in any
@@ -553,7 +562,10 @@ has `id`, `roles` (`chat`, `vision`, `embedding`), `purpose`, `if_skipped`,
 `downloaded`, `recommended` (for this PC), `selected` (setup will download it),
 `skipped`, `chat_choice`, and `fits` (`null` when unknown) with `need_gb`,
 `capacity_gb` and `fit_reason` (decimal GB, converted from the GiB Lemonade reports, as
-the GPU memory API does). `setup_offer` says whether the setup screen lists it as a chat
+the GPU memory API does). Each entry's `capacity_gb` describes its device's memory
+pool. The plan's `capacity_gb` accounts for the RAM reserved for other apps.
+A model marked `tight` fits in the pool but exceeds that budget. An NPU model uses
+a separate pool. `setup_offer` says whether the setup screen lists it as a chat
 choice: not when it doesn't fit, never for Qwen3.8 Flash Next, always for your current
 chat model.
 `disk` is the model drive's `path` and `free_gb` (decimal GB, like every size);
@@ -644,10 +656,18 @@ discrete GPU is judged on its own memory.
 | A GPU with about 42 GB for models to spare: a 64 GB+ Strix Halo or a 48 GB GPU | `Qwen4-35B-A3B-GGUF` | ~42 GB |
 | 24–32 GB of RAM, or a 10–24 GB GPU | `Gemma-4-E4B-it-GGUF` | ~8.5 GB |
 | An 8 GB GPU | `Qwen3.5-4B-GGUF` | ~7 GB |
-| 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB |
+| 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB in Light |
 
-Each needs its weights, vision projector and a 64K context cache. A model's context
-window also grows only into memory other apps can spare. The Qwen3.5 models run with
+On shared-memory PCs with 8 or 12 GB of RAM, the reserve leaves 0 or 2 GB for
+models. GAIA still offers the 2B and warns that it could slow down the PC.
+To skip local downloads, run `gaia init --skip-models`. You can choose **Use a
+cloud model** in the Agent UI.
+
+[Features](/guides/features) affect the estimate. On an AMD integrated GPU,
+the full 2B vision server reached 5.5 GB in a long chat. A separate
+measurement put document search at 0.8 GB. Light uses a smaller server and
+turns off document search.
+A model's context window grows only into memory other apps can spare. The Qwen3.5 models run with
 thinking off (the 2B thinks on the first reply of each turn) and read images themselves, so on those PCs `gaia init` downloads them
 alone, without Gemma. Any model can still be chosen on a PC it fits, with
 `gaia config set default_model <id>` or in the model pickers; the pickers mark a model
@@ -1094,7 +1114,7 @@ gaia agent import PATH [--yes]
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `--output <path>` | string | Destination `.zip` file (default: `~/.gaia/export.zip`) |
+| `--output <path>` | string | Destination `.zip` file (default: `~/.gaia/export.zip`, or `$GAIA_HOME/export.zip`) |
 
 **Import options:**
 
@@ -1710,7 +1730,7 @@ gaia mcp test --query "Hello from GAIA MCP!"
 | `--auth-token` | `$GAIA_MCP_AUTH_TOKEN` | Require `Authorization: Bearer <token>` on every request except `/health` |
 | `--allow-remote` | off | Allow a non-loopback `--host`; requires an auth token |
 | `--no-streaming` | off | Disable SSE streaming; reply synchronously |
-| `--background` | off | Detach; use `gaia mcp stop` to terminate |
+| `--background` | off | Detach; `gaia mcp stop` terminates it, from any folder |
 | `--log-file` | `gaia.mcp.log` | Log file path for `--background` mode |
 | `--verbose` | off | Verbose logging |
 | `--ctx-size` | `32768` | Context window hint passed to Lemonade for loaded models |
@@ -2114,9 +2134,9 @@ wasn't checked. `gaia config show` lists the policy file and the current level.
 What it does not cover:
 
 - Web search, page fetch, file download, connectors and MCP servers: they keep
-  working and keep their own permissions. Local only is about which models answer,
-  not about using the web. To keep a chat off the internet, turn off its Internet
-  setting instead.
+  working and keep their own permissions. **Local only** controls which models
+  answer. Turning off **Internet** in a chat also filters recognised web tools
+  and commands. Scripts can still go online.
 - A Lemonade Server you run on another machine: GAIA treats the models it lists as
   local, so prompts go to that machine.
 - An agent sidecar built before this setting existed: it runs its
@@ -4289,7 +4309,7 @@ Options accepted by every `gaia-cli` command:
 | `--full-access` | off | Run every tool without asking, with the shell running any command — arbitrary code execution. Subprocess agents only (the flagship when the TUI launches it); refused over the background service. A banner stays on screen while it is on, and `/full-access off` ends it mid-session. See [Full access](#full-access). The retired `--bypass-permissions` fails naming this flag. |
 | `--use-claude` | off | Answer with Anthropic's Claude API instead of local Lemonade. **Your conversation is sent to Anthropic.** Needs `ANTHROPIC_API_KEY`; the local server is not started and first-run setup is skipped, so RAG, memory and the code index (which embed through Lemonade) need `gaia init --skip-chat-model` later |
 | `--claude-model <id>` | `claude-sonnet-5` | The Claude model `--use-claude` runs on. Only valid with `--use-claude`; an id the agent does not offer is refused before the TUI opens. `""` lets the agent pick |
-| `--dev` | off | Developer mode: turns on the loopback control API (same as `--control`) on an interactive launch, connection diagnostics in `~/.gaia/logs/gaia-tui.log`, and DEBUG logging for agents the TUI launches. The screen is the same as a normal launch; detail is behind `Ctrl+O` and in `--trace`. `--debug` is an alias |
+| `--dev` | off | Developer mode: turns on the loopback control API (same as `--control`) on an interactive launch, connection diagnostics in `~/.gaia/logs/gaia-tui.log` (under `$GAIA_HOME` when it is set), and DEBUG logging for agents the TUI launches. The screen is the same as a normal launch; detail is behind `Ctrl+O` and in `--trace`. `--debug` is an alias |
 | `--control`, `--control-port <n>` | off | The loopback control API — see [TUI Control API](#tui-control-api) |
 | `--trace[=<path>]` | off | Record every agent event to a JSONL file — see [TUI Event Trace](#tui-event-trace) |
 
@@ -4477,7 +4497,7 @@ like an agent that did nothing.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--trace` | string | off | Record every agent event to a JSONL file. Bare `--trace` picks `~/.gaia/traces/<timestamp>-<agent>.jsonl`. |
+| `--trace` | string | off | Record every agent event to a JSONL file. Bare `--trace` picks `~/.gaia/traces/<timestamp>-<agent>.jsonl` (under `$GAIA_HOME` when it is set). |
 
 <Note>
   The path must be **attached** — `--trace=run.jsonl`, not `--trace run.jsonl`.
@@ -4688,7 +4708,7 @@ The bundle includes:
 - System info snapshot: OS version (`uname -a` and distro on Linux, `sw_vers` on macOS, `ver` on Windows), relevant env vars with secrets redacted, the pid and port of the GAIA daemon, GAIA's Lemonade and the Agent UI backend with what listens on them, and all TCP listeners (`ss -tlnp` on Linux, `lsof -iTCP -sTCP:LISTEN` on macOS, `netstat -ano` on Windows)
 - `~/.gaia/electron-install-state.json` (no chat content)
 - The last 10 model-failure reports (`~/.gaia/failures/GF-*.json`), each saved with secrets redacted when a model call failed, omitted with `--no-logs` since each holds a Lemonade log tail
-- Log files, omitted with `--no-logs`: `~/.gaia/gaia.log`, the Electron logs (`electron-install.log`, `electron-main.log`, `electron-updater.log`), `~/.gaia/logs/*.log`, the daemon log (`~/.gaia/host/daemon.log`), GAIA's Lemonade log (`~/.gaia/lemonade/lemond.log`) and agent sidecar logs (`~/.gaia/agents/*/logs/*.log`), each with its rotated copies (`gaia.log.1`, ...). A log over 50 MB is bundled as its last 50 MB, named `<file>.tail`.
+- Log files, omitted with `--no-logs`: `~/.gaia/gaia.log`, the Electron logs (`electron-install.log`, `electron-main.log`, `electron-updater.log`), `~/.gaia/logs/*.log` (with `GAIA_HOME` set, `$GAIA_HOME/logs/*.log`, and what `~/.gaia/logs` still holds under `older-logs/`), the daemon log (`~/.gaia/host/daemon.log`), GAIA's Lemonade log (`~/.gaia/lemonade/lemond.log`) and agent sidecar logs (`~/.gaia/agents/*/logs/*.log`), each with its rotated copies (`gaia.log.1`, ...). A log over 50 MB is bundled as its last 50 MB, named `<file>.tail`.
 
 API keys and tokens in GAIA's state files (`lemonade/state.json`, `host/instance.json`) are never bundled.
 
