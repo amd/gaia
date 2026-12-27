@@ -2664,7 +2664,7 @@ async function withConnectCard(page: Page): Promise<void> {
                     {
                         id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
                         // No marker and no command: the button comes from the tool result alone.
-                        content: "I can't check yet because no mail account is connected. Use the Connect button above, then ask me again.",
+                        content: "I can't check yet because no mail account is connected. Use the Connect button below, then ask me again.",
                         agent_steps: [
                             { id: 1, type: 'tool', tool: 'list_inbox', active: false, success: false, render: 'connect_account', data: CONNECT_CARD },
                         ],

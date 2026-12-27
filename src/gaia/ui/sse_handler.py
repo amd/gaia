@@ -37,7 +37,7 @@ from gaia.agents.base.console import (
 )
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
-from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
+from gaia.agents.base.tool_outcome import FAILED_STATUSES
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
 from gaia.agents.base.tools import (
     REASONING_LINE,
@@ -55,8 +55,7 @@ from gaia.agents.tools.app_help import (
 )
 from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
-    CONNECT_CARD_SUMMARY,
-    connect_card_in,
+    chat_connect_card,
 )
 from gaia.agents.tools.plan_tools import PLAN_TOOL, check_stages
 from gaia.llm.providers.lemonade import (
@@ -1550,18 +1549,10 @@ class SSEOutputHandler(OutputHandler):
                     "chunks": structured_chunks,
                 }
 
-        connect = connect_card_in(data)
+        connect = chat_connect_card(data, success)
         if connect is not None:
-            fault = str((tool_result_dict(data) or {}).get("error") or "")
-            said = fault.splitlines()[0][:200] if fault else CONNECT_CARD_SUMMARY
-            event["summary"] = said
             # A relaying host reads the outcome and the summary off this payload.
-            connect = {
-                **connect,
-                "success": success,
-                "status": "ok" if success else "error",
-                "display_message": said,
-            }
+            event["summary"] = connect["display_message"]
             event["result_data"] = connect
             event["render"] = CONNECT_CARD_KIND
             event["data"] = connect

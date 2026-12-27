@@ -2235,10 +2235,13 @@ Used to reach the UI from a phone.
 ### Paired devices
 
 A phone or tablet can pair with the PC once and then reach GAIA's API on the
-home network, over TLS with GAIA's own certificate, which the device pins. It
-is off on a fresh install: every route here except `/api/devices/feature`
-answers **403** while `device_pairing` is off in `~/.gaia/config.json`, and
-nothing listens until the PC turns the listener on. No response is cached (`Cache-Control: no-store`). The invitation
+home network, over TLS with GAIA's own certificate, which the device pins; the PC
+can also turn on Tailscale so paired devices reach it away from home. It is off
+on a fresh install: every route here except `/api/devices/feature` answers
+**403** while `device_pairing` is off in `~/.gaia/config.json` (Settings ›
+Connectors › Phones and tablets writes it, as **Use the GAIA app on phones and
+tablets**), and nothing listens until the PC turns the listener on. No response
+is cached (`Cache-Control: no-store`). The invitation
 appears only in the response that opens a pairing window, and a token only in
 the response that pairs a device; neither the device list nor the status ever
 carries one.
