@@ -70,6 +70,23 @@ private:
 
 class MemoryTracker {
 public:
+    static long readRollupRssKb(std::istream& rollup) {
+        if (!rollup) {
+            throw std::runtime_error(
+                "Cannot open /proc/self/smaps_rollup. Check procfs permissions and kernel support.");
+        }
+        std::string line;
+        while (std::getline(rollup, line)) {
+            if (line.rfind("Rss:", 0) != 0) continue;
+            std::istringstream row(line.substr(4));
+            long kb = 0;
+            std::string unit;
+            if ((row >> kb >> unit) && kb > 0 && unit == "kB") return kb;
+            break;
+        }
+        throw std::runtime_error("Cannot read a positive Rss in kB from /proc/self/smaps_rollup");
+    }
+
     static long getCurrentRssKb() {
 #if defined(_WIN32)
         PROCESS_MEMORY_COUNTERS pmc;
@@ -86,19 +103,9 @@ public:
         }
         return 0;
 #else
-        // Linux: parse /proc/self/status for VmRSS
-        std::ifstream f("/proc/self/status");
-        std::string line;
-        while (std::getline(f, line)) {
-            if (line.rfind("VmRSS:", 0) == 0) {
-                std::istringstream iss(line);
-                std::string key;
-                long val = 0;
-                iss >> key >> val;
-                return val; // already in KB
-            }
-        }
-        return 0;
+        // Batched VmRSS updates can dwarf the growth of a short conversation.
+        std::ifstream rollup("/proc/self/smaps_rollup");
+        return readRollupRssKb(rollup);
 #endif
     }
 };
