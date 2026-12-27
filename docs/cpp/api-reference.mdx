@@ -555,7 +555,8 @@ void setHistoryCutCallback(HistoryCutCallback cb);
 // End the running turn with your own last word instead of "[Cancelled after N step(s)]".
 void requestCancel(const std::string& finalMessage);
 
-// The synchronous callback returns std::nullopt when nobody answers.
+// The synchronous callback receives the question, a list of choices and a
+// timeout in std::chrono::milliseconds. Return std::nullopt for no answer.
 // The host must bound its wait and respond to cancellation. Late replies are discarded.
 void setUserInputCallback(UserInputCallback ask);
 
@@ -573,6 +574,8 @@ agent.processQuery("Summarize its second section");  // still knows the report
 ```
 
 Use the returned `saveId` to reopen the saved conversation. Importing a legacy Python chat creates a fresh native ID and copies only user and assistant text. The original file stays intact. A native chat retains its folder label without granting access to that folder. Change the active history between turns.
+
+A saved conversation keeps the public messages from earlier turns even after the model window drops them. When resuming a long chat, `maxHistoryMessages` limits the history sent to the model. An explicit `clearHistory()` or `setHistory()` also replaces the transcript for the next save. Call `stopSessionHistory()` to release the saved transcript while keeping the current prompt history.
 
 An unanswered question returns `status: "unanswered"`. A suggested answer stays separate in `unconfirmed_suggestion`. The callback cannot grant permission to use a tool.
 

@@ -369,7 +369,7 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_MODEL_BROKER_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_BROKER_TOKEN_FILE": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_ID": EnvVar(
-        "gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF`", "Model, as `-m`"
+        "gaiacpp the model GAIA set up, library `Gemma-4-E4B-it-GGUF`", "Model, as `-m`"
     ),
     "GAIA_NO_LEARNED_SKILLS": EnvVar(
         "-", "`1`, `true`, `yes` or `on` keeps learned skills out of the prompt"

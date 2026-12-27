@@ -460,7 +460,7 @@ The agent uses a single HTTP endpoint: `POST {baseUrl}/chat/completions`. It sen
 }
 ```
 
-That is the entire API surface. No embeddings endpoint, no streaming (unless `cfg.streaming = true`), no fine-tuning API. Any server that handles this request/response format works — local or remote, open-source or commercial. For an authenticated endpoint, set `cfg.apiKeyEnv` to the name of an environment variable containing its key; GAIA sends the value as a bearer token and fails at startup if that variable is missing.
+That is the entire API surface. No embeddings endpoint, no streaming (unless `cfg.streaming = true`), no fine-tuning API. Any server that handles this request/response format works — local or remote, open-source or commercial. For an authenticated endpoint, set `cfg.apiKeyEnv` to the name of an environment variable containing its key. The default header is `Authorization` with a bearer token. If the named variable is missing, the first model call fails before GAIA sends the request.
 
 ### Local Inference Servers
 
@@ -558,20 +558,20 @@ If OpenSSL isn't found, the build still succeeds but falls back to HTTP only. An
     ```
 
     <Note>
-    A named variable that is unset stops the agent at construction; it never sends an anonymous request. GAIA tests its agent against Lemonade and Fireworks, not against OpenAI's hosted API.
+    If the named variable is unset, the first model call fails before sending a request. GAIA tests its agent against Lemonade and Fireworks, not against OpenAI's hosted API.
     </Note>
   </Tab>
 
   <Tab title="Azure OpenAI">
     ```cpp
     gaia::AgentConfig cfg;
-    cfg.baseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/deployments/YOUR_DEPLOYMENT";
-    cfg.modelId = "gpt-4o";
+    cfg.baseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/v1";
+    cfg.modelId = "YOUR_DEPLOYMENT";
+    cfg.apiKeyEnv = "AZURE_OPENAI_API_KEY";
+    cfg.apiKeyHeader = "api-key";
     ```
 
-    <Warning>
-    Azure OpenAI requires an `api-key` header. The C++ framework sends a key only as `Authorization: Bearer`, so this configuration is rejected by Azure.
-    </Warning>
+    Use the [Azure OpenAI v1 base URL](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle) for your deployment. Setting `apiKeyHeader` sends the key in the named header. This example has not been tested against a live Azure deployment.
   </Tab>
 
   <Tab title="Any OpenAI-compatible API">

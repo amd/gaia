@@ -35,6 +35,6 @@ GAIA_API ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool
 GAIA_API std::string waitCommandAsRun(const json& args);
 
 /// Why this wait can't be polled: its command is approved one run at a time. "" when it can.
-std::string onceOnlyWaitRefusal(const json& args);
+GAIA_API std::string onceOnlyWaitRefusal(const json& args);
 
 }  // namespace gaia

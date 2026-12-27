@@ -252,6 +252,7 @@ public:
         std::scoped_lock lock(configMutex_, toolOutputsMutex_);
         if (inFlight_.load()) throw std::runtime_error("Cannot clear history while processQuery() is running");
         conversationHistory_.clear();
+        sessionTranscript_.clear();
         priorReasoning_.clear();
         toolOutputs_.clear();
         toolOutputSources_.clear();
@@ -576,6 +577,8 @@ public:
 
     /// Keep this agent's conversation in `store` under `sessionId`: an
     /// existing session is loaded now, and every finished turn is saved.
+    /// The saved transcript keeps turns that no longer fit the prompt.
+    /// clearHistory() and setHistory() also replace the transcript to save.
     /// A turn that cannot be saved throws from processQuery(). Call it between
     /// turns. Throws std::invalid_argument for an invalid id.
     /// Returns the id used for saves. When importing a Python session this
@@ -593,10 +596,12 @@ public:
 
     /// Asks the user `question` (with optional `choices`) and waits. Returns
     /// their answer, or std::nullopt when nobody answered. The callback is synchronous.
-    /// The host owns the wait and must bound it and check for cancellation.
+    /// The host must stop waiting within the supplied timeout and check for cancellation.
     /// The tool cannot interrupt a synchronous callback. Late replies are discarded.
     using UserInputCallback =
-        std::function<std::optional<std::string>(const std::string& question, const std::vector<std::string>& choices)>;
+        std::function<std::optional<std::string>(const std::string& question,
+                                                 const std::vector<std::string>& choices,
+                                                 std::chrono::milliseconds timeout)>;
 
     /// Give the model a `request_user_input` tool answered by `ask`. Silence
     /// is reported to the model as no answer, never as a choice. Call once,
@@ -1168,6 +1173,11 @@ private:
     std::vector<Message> conversationHistory_;
     // Set by startSessionHistory(): every finished turn is saved here.
     std::shared_ptr<SessionStore> sessionStore_;
+    // Public, completed turns for an opt-in session. The prompt window can
+    // shed older turns without dropping them from this transcript.
+    std::vector<Message> sessionTranscript_;
+    // Caller holds configMutex_ and has validated the route.
+    void setModelLocked(const std::string& modelId);
     std::string sessionId_;
     std::string sessionDirectory_;  // Display metadata only. Never changes access or the process folder.
     HistoryCutCallback historyCutCallback_;

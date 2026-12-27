@@ -454,6 +454,10 @@ void Agent::setModel(const std::string& modelId) {
         if (config_.modelId == modelId) return;
         throw std::runtime_error("Cannot switch model while processQuery() is running");
     }
+    setModelLocked(modelId);
+}
+
+void Agent::setModelLocked(const std::string& modelId) {
     if (config_.modelId != modelId) {
         priorReasoning_.clear();
         tokensPerByte_ = 0;
@@ -545,8 +549,8 @@ std::string Agent::startSessionHistory(std::shared_ptr<SessionStore> store, cons
     std::string folder;
     if (store->exists(sessionId)) restored = store->loadForResume(sessionId, saveId, folder);
     clearHistory();
-    setHistory(std::move(restored));
     sessionStore_ = std::move(store);
+    setHistory(std::move(restored));
     sessionId_ = std::move(saveId);
     sessionDirectory_ = std::move(folder);
     historyCutCallback_ = std::move(onCut);
@@ -558,6 +562,7 @@ void Agent::stopSessionHistory() {
         throw std::runtime_error("Cannot stop a session history while processQuery() is running");
     }
     sessionStore_.reset();
+    sessionTranscript_.clear();
     sessionId_.clear();
     sessionDirectory_.clear();
     historyCutCallback_ = {};
@@ -571,7 +576,7 @@ void Agent::setUserInputCallback(UserInputCallback ask) {
             const auto deadline = std::chrono::steady_clock::now() + wait;
             if (!cancelRequested()) {
                 const auto choices = args.value("choices", std::vector<std::string>{});
-                const auto reply = ask(args.at("message").get_ref<const std::string&>(), choices);
+                const auto reply = ask(args.at("message").get_ref<const std::string&>(), choices, wait);
                 if (reply && !cancelRequested() && std::chrono::steady_clock::now() < deadline) {
                     if (validQuestionAnswer(*reply)) return json(*reply);
                     if (!args.value("continue_if_no_response", true)) requestCancel();
@@ -4455,6 +4460,20 @@ Message stripImageParts(Message msg) {
     return msg;
 }
 
+// The prompt can carry images and prompt-format tool replies. Retained
+// history keeps readable text, including when a host replaces the history.
+void keepPublicContent(Message& msg) {
+    if (msg.role == MessageRole::TOOL && !msg.toolCallId.has_value()) {
+        std::string toolName = msg.name.value_or("tool");
+        msg.role = MessageRole::USER;
+        msg.content = "[Result from " + toolName + "]: " + msg.content;
+        msg.name = std::nullopt;
+    }
+    if (msg.parts.has_value()) {
+        msg = stripImageParts(std::move(msg));
+    }
+}
+
 // Build a summary string describing the user's input for printProcessingStart.
 std::string summarizeUserInput(const std::vector<Message>& userMessages) {
     if (userMessages.empty()) return "";
@@ -4809,6 +4828,16 @@ void Agent::setHistory(std::vector<Message> history) {
     }
     std::lock_guard<std::mutex> lock(configMutex_);
     priorReasoning_.clear();
+    if (sessionStore_) {
+        sessionTranscript_ = history;
+        for (auto& message : sessionTranscript_) keepPublicContent(message);
+        // A long saved chat must respect the cap on its first resumed turn.
+        if (config_.maxHistoryMessages > 0 && history.size() > static_cast<size_t>(config_.maxHistoryMessages)) {
+            eraseOldest(history, history.size() - static_cast<size_t>(config_.maxHistoryMessages));
+            repairToolCallPairing(history);
+            noteHiddenTurns(history);
+        }
+    }
     conversationHistory_ = std::move(history);
 }
 
@@ -5156,9 +5185,26 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (isHostedModel(cfg.modelId, cfg.baseUrl)) {
             throw std::runtime_error("The configured Lemonade provider needs a local model and endpoint.");
         }
-        const auto entry = catalogEntry(lemonade_, cfg.modelId, "[agent]");
-        if (!entry || !entry->is_object() || detail::catalogCloud(*entry)) {
+        auto entry = catalogEntry(lemonade_, cfg.modelId, "[agent]");
+        // A successful catalog read can list user.X as X (or vice versa).
+        // Only try the alias when the exact name was absent, never after a
+        // failed lookup or a cloud entry for the exact name.
+        if (entry && entry->is_null()) {
+            const std::string alias = detail::startsWith(cfg.modelId, "user.")
+                                          ? cfg.modelId.substr(5) : "user." + cfg.modelId;
+            if (!alias.empty()) entry = catalogEntry(lemonade_, alias, "[agent]");
+        }
+        if (!entry || !entry->is_object() || detail::catalogCloud(*entry) ||
+            isHostedModel(entry->at("id").get_ref<const std::string&>(), cfg.baseUrl)) {
             throw std::runtime_error("Lemonade did not confirm a local model. Check the model id and the server.");
+        }
+        const auto& resolved = entry->at("id").get_ref<const std::string&>();
+        if (cfg.modelId != resolved) {
+            // Bind this turn, internal calls and future reasoning replay to
+            // the same catalog id. A route change clears the previous cache.
+            std::lock_guard<std::mutex> lock(configMutex_);
+            setModelLocked(resolved);
+            cfg.modelId = resolved;
         }
     }
 
@@ -5349,6 +5395,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     }
     frameTurnContext(messages, turnStart, turnContext());
+    // If all earlier turns are cut, the prompt may prefix the first new
+    // question with a summary or warning. Preserve its actual text instead
+    // of stripping a pattern that the user could have typed themselves.
+    std::optional<Message> sessionOpening;
+    if (sessionStore_ && turnStart > 0 && turnStart < messages.size() &&
+        messages[turnStart].role == MessageRole::USER) {
+        sessionOpening = stripImageParts(messages[turnStart]);
+        sessionOpening->reasoning.reset();
+    }
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // A hosted model has its provider's window, not a local one.
@@ -7436,6 +7491,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (failed && llmError.find("no longer fits the model's context window") != std::string::npos &&
         turnStart <= messages.size()) {
         messages.resize(turnStart);
+        sessionOpening.reset();  // The oversized input is deliberately left out.
         Message dropped;
         dropped.role = MessageRole::USER;
         dropped.content = "[A request of " + std::to_string(userInput.size()) +
@@ -7451,16 +7507,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A budget notice is this turn's guidance; saved, the next turn opens with a stale "5 steps left".
     // So is a stopped think handed on, and the ask after a stopped think: never saved for later turns.
     retireNote();  // before anything moves
-    messages.erase(std::remove_if(messages.begin(), messages.end(),
-                                  [&budgetNotices](const Message& m) {
-                                      return (m.role == MessageRole::USER &&
-                                              (std::find(budgetNotices.begin(), budgetNotices.end(),
-                                                         m.content) != budgetNotices.end() ||
-                                               m.content.rfind("[Your reasoning ran past ", 0) == 0)) ||
-                                             (m.role == MessageRole::ASSISTANT && m.content == kNoteRetired &&
-                                              m.toolCalls.empty());
-                                  }),
-                   messages.end());
+    const auto transient = [&budgetNotices](const Message& m) {
+        return (m.role == MessageRole::USER &&
+                (std::find(budgetNotices.begin(), budgetNotices.end(), m.content) != budgetNotices.end() ||
+                 m.content.rfind("[Your reasoning ran past ", 0) == 0)) ||
+               (m.role == MessageRole::ASSISTANT && m.content == kNoteRetired && m.toolCalls.empty());
+    };
+    if (sessionStore_) {
+        // Removing a transient entry from the previous history also shifts
+        // the offset of this turn's first message.
+        turnStart -= static_cast<size_t>(std::count_if(messages.begin(), messages.begin() + turnStart, transient));
+    }
+    messages.erase(std::remove_if(messages.begin(), messages.end(), transient), messages.end());
 
     if (!evictedOriginals.empty()) {
         for (auto& m : messages) {
@@ -7489,15 +7547,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // When opted in, count the fields against the next turn's window and prune them
         // with the rest of the history. Separate them before publishing the retained messages.
         if (!retain) msg.reasoning.reset();
-        if (msg.role == MessageRole::TOOL && !msg.toolCallId.has_value()) {
-            std::string toolName = msg.name.value_or("tool");
-            msg.role = MessageRole::USER;
-            msg.content = "[Result from " + toolName + "]: " + msg.content;
-            msg.name = std::nullopt;
+        keepPublicContent(msg);
+    }
+
+    // Take just this turn before either prompt limit can cut it. Never
+    // append a replayed prefix, a summary of older turns or private reasoning.
+    std::vector<Message> sessionTurn;
+    if (sessionStore_) {
+        sessionTurn.assign(messages.begin() + turnStart, messages.end());
+        if (sessionOpening && turnStart == 0 && !sessionTurn.empty() &&
+            sessionTurn.front().role == MessageRole::USER) {
+            sessionTurn.front() = std::move(*sessionOpening);
         }
-        if (msg.parts.has_value()) {
-            msg = stripImageParts(std::move(msg));
-        }
+        for (auto& message : sessionTurn) message.reasoning.reset();
+        repairToolCallPairing(sessionTurn);
     }
 
     // Prune to maxHistoryMessages
@@ -7581,18 +7644,22 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      "may deny what they said."
                   << std::endl;
     }
-    if (stopped || budgetStopped) {
-        appendReplyNote(messages, stopped ? kStoppedReplyNote : kBudgetStoppedReplyNote);
-    } else if (failed && !llmError.empty() && !messages.empty() && messages.back().role != MessageRole::ASSISTANT) {
-        const std::string shown = replyCut.is_object() ? replyCut.value("text", "") : "";
-        if (!shown.empty()) {
-            Message kept;
-            kept.role = MessageRole::ASSISTANT;
-            kept.content = shown;
-            messages.push_back(std::move(kept));
+    auto finishReply = [&](std::vector<Message>& history) {
+        if (stopped || budgetStopped) {
+            appendReplyNote(history, stopped ? kStoppedReplyNote : kBudgetStoppedReplyNote);
+        } else if (failed && !llmError.empty() && !history.empty() && history.back().role != MessageRole::ASSISTANT) {
+            const std::string shown = replyCut.is_object() ? replyCut.value("text", "") : "";
+            if (!shown.empty()) {
+                Message kept;
+                kept.role = MessageRole::ASSISTANT;
+                kept.content = shown;
+                history.push_back(std::move(kept));
+            }
+            appendReplyNote(history, shown.empty() ? kFailedReplyNote : kCutReplyNote);
         }
-        appendReplyNote(messages, shown.empty() ? kFailedReplyNote : kCutReplyNote);
-    }
+    };
+    finishReply(messages);
+    if (sessionStore_) finishReply(sessionTurn);
     {
         std::lock_guard<std::mutex> lock(configMutex_);
         const bool keep = retain && config_.resendReasoningAcrossRequests && config_.resendReasoning &&
@@ -7612,7 +7679,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (sessionStore_) {
         // Serialize only the public history. Never hold the config lock across disk I/O.
         try {
-            sessionStore_->save(sessionId_, this->history(), sessionDirectory_);
+            // Retain this turn even on a failed write so that the next
+            // successful save can still include it.
+            sessionTranscript_.insert(sessionTranscript_.end(),
+                                      std::make_move_iterator(sessionTurn.begin()),
+                                      std::make_move_iterator(sessionTurn.end()));
+            sessionStore_->save(sessionId_, sessionTranscript_, sessionDirectory_);
         } catch (const std::exception& e) {
             throw std::runtime_error("The turn finished but could not be saved to session '" + sessionId_ +
                                      "': " + e.what());

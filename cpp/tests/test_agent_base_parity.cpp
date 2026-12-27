@@ -159,6 +159,65 @@ TEST(AgentProvider, ALocalPinChecksTheCatalogBeforeTheFirstTurn) {
     }
 }
 
+TEST(AgentProvider, LocalPinUsesTheServersOwnSpellingForARegisteredModel) {
+    for (bool prefix : {false, true}) {
+        bench::MockLlmServer mock;
+        const std::string listed = prefix ? "user.finetune" : "finetune";
+        const json model = {{"id", listed}, {"recipe", "llamacpp"}, {"downloaded", true}};
+        mock.setModelsList(json{{"data", json::array({model})}}.dump());
+        auto cfg = cfgFor(mock);
+        cfg.modelId = prefix ? "finetune" : "user.finetune";
+        cfg.provider = "lemonade";
+        PlainAgent agent(cfg);
+        mock.pushResponse(answer("Local."));
+        EXPECT_EQ(agent.processQuery("Where?").at("result"), "Local.");
+        ASSERT_FALSE(mock.receivedBodies().empty());
+        EXPECT_EQ(json::parse(mock.receivedBodies().back()).at("model"), listed);
+    }
+}
+
+TEST(AgentResendReasoning, LocalPinsReusePrivateFieldsOnlyForTheSameResolvedModel) {
+    for (bool changed : {false, true}) {
+        TempDir dir("gaia_alias_replay");
+        auto store = std::make_shared<SessionStore>(dir.path.u8string());
+        bench::MockLlmServer mock;
+        mock.setModelsList(kCatalog);
+        auto cfg = cfgFor(mock);
+        cfg.provider = "lemonade";
+        cfg.modelId = "user.finetune";
+        cfg.resendReasoning = cfg.resendReasoningAcrossRequests = true;
+        PlainAgent agent(cfg);
+        agent.startSessionHistory(store, "chat");
+        auto first = json::parse(answer("First."));
+        first["choices"][0]["message"]["reasoning_content"] = "private replay field";
+        mock.pushResponse(first.dump());
+        agent.processQuery("question 1");
+        EXPECT_EQ(agent.config().modelId, "finetune");
+        if (changed) {
+            mock.setModelsList(R"({"data":[{"id":"user.finetune","recipe":"llamacpp","downloaded":true}]})");
+        }
+        mock.pushResponse(answer("Second."));
+        agent.processQuery("question 2");
+        const auto sent = mock.receivedBodies();
+        ASSERT_GE(sent.size(), 2u);
+        EXPECT_EQ(sent.back().find("private replay field") == std::string::npos, changed);
+        EXPECT_EQ(agent.config().modelId, changed ? "user.finetune" : "finetune");
+        for (const auto& m : agent.history()) EXPECT_FALSE(m.reasoning.has_value());
+        for (const auto& m : store->load("chat")) EXPECT_FALSE(m.reasoning.has_value());
+    }
+}
+
+TEST(AgentProvider, ALocalAliasCannotOverrideAnExactCloudEntry) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"user.mock-model","recipe":"llamacpp"},
+                                   {"id":"mock-model","recipe":"cloud"}]})");
+    auto cfg = cfgFor(mock);
+    cfg.provider = "lemonade";
+    PlainAgent agent(cfg);
+    EXPECT_THROW(agent.processQuery("stay local"), std::runtime_error);
+    EXPECT_TRUE(mock.receivedBodies().empty());
+}
+
 TEST(AgentSwitchModel, ACloudLabelAloneCannotSwitchALocalAgent) {
     bench::MockLlmServer mock;
     mock.setModelsList(R"({"data":[{"id":"mock-model","labels":["chat"],"downloaded":true},
@@ -409,6 +468,76 @@ TEST(AgentSessionHistory, ABadSessionIdIsRefusedBeforeAnythingChanges) {
     EXPECT_THROW(agent.startSessionHistory(nullptr, "chat-1"), std::invalid_argument);
 }
 
+TEST(AgentSessionHistory, TheSavedTranscriptOutlivesThePromptAndResumeCaps) {
+    TempDir dir("gaia_session_cap");
+    auto store = std::make_shared<SessionStore>(dir.path.u8string());
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.maxHistoryMessages = 2;
+    {
+        PlainAgent agent(cfg);
+        agent.startSessionHistory(store, "chat");
+        for (int i = 0; i < 3; ++i) {
+            mock.pushResponse(answer("answer " + std::to_string(i)));
+            agent.processQuery("question " + std::to_string(i));
+            EXPECT_LE(agent.history().size(), 2u);
+        }
+    }
+    const auto saved = store->load("chat");
+    ASSERT_EQ(saved.size(), 6u);
+    for (size_t i = 0; i < 3; ++i) {
+        EXPECT_EQ(saved[2 * i].content, "question " + std::to_string(i));
+        EXPECT_EQ(saved[2 * i + 1].content, "answer " + std::to_string(i));
+    }
+
+    PlainAgent resumed(cfg);
+    resumed.startSessionHistory(store, "chat");
+    EXPECT_LE(resumed.history().size(), 2u);
+    mock.pushResponse(answer("answer 3"));
+    resumed.processQuery("question 3");
+    const std::string sent = mock.receivedBodies().back();
+    EXPECT_EQ(sent.find("question 0"), std::string::npos);
+    EXPECT_NE(sent.find("question 2"), std::string::npos);
+    const auto after = store->load("chat");
+    ASSERT_EQ(after.size(), 8u);
+    EXPECT_EQ(after.front().content, "question 0");
+    EXPECT_EQ(after.back().content, "answer 3");
+}
+
+TEST(AgentSessionHistory, ExplicitHistoryReplacementAndClearingAlsoReplaceTheSavedTranscript) {
+    TempDir dir("gaia_session_replace");
+    auto store = std::make_shared<SessionStore>(dir.path.u8string());
+    bench::MockLlmServer mock;
+    PlainAgent agent(cfgFor(mock));
+    agent.startSessionHistory(store, "chat");
+    mock.pushResponse(answer("answer 0"));
+    agent.processQuery("question 0");
+
+    Message earlier;
+    earlier.role = MessageRole::USER;
+    earlier.parts = std::vector<ContentPart>{ContentPart::makeText("replacement"),
+                                             ContentPart::makeImageUrl("data:image/png;base64,YWJj")};
+    earlier.reasoning = "private";
+    agent.setHistory({earlier});
+    mock.pushResponse(answer("answer 1"));
+    agent.processQuery("question 1");
+    const auto replaced = store->load("chat");
+    ASSERT_EQ(replaced.size(), 3u);
+    EXPECT_EQ(replaced.front().content, "replacement");
+    EXPECT_FALSE(replaced.front().reasoning.has_value());
+    EXPECT_FALSE(replaced.front().parts.has_value());
+    agent.startSessionHistory(store, "chat");
+    ASSERT_FALSE(agent.history().empty());
+    EXPECT_FALSE(agent.history().front().parts.has_value());
+
+    agent.clearHistory();
+    mock.pushResponse(answer("answer 2"));
+    agent.processQuery("question 2");
+    const auto cleared = store->load("chat");
+    ASSERT_EQ(cleared.size(), 2u);
+    EXPECT_EQ(cleared.front().content, "question 2");
+}
+
 TEST(AgentSessionHistory, ACutIsReportedToTheCallback) {
     bench::MockLlmServer mock;
     AgentConfig cfg = cfgFor(mock);
@@ -493,14 +622,17 @@ TEST(AgentUserInput, TheModelsQuestionReachesTheCallbackAndTheAnswerComesBack) {
     PlainAgent agent(cfgFor(mock));
     std::string asked;
     std::vector<std::string> offered;
-    agent.setUserInputCallback([&](const std::string& q, const std::vector<std::string>& c) {
+    agent.setUserInputCallback([&](const std::string& q, const std::vector<std::string>& c,
+                                   std::chrono::milliseconds timeout) {
+        EXPECT_EQ(timeout, std::chrono::seconds(42));
         asked = q;
         offered = c;
         return std::optional<std::string>("green");
     });
 
     const json result = agent.tools().executeTool(
-        "request_user_input", json{{"message", "Blue or green?"}, {"choices", json::array({"blue", "green"})}});
+        "request_user_input", json{{"message", "Blue or green?"}, {"choices", json::array({"blue", "green"})},
+                                   {"timeout_seconds", 42}});
 
     EXPECT_EQ(result, json("green"));
     EXPECT_EQ(asked, "Blue or green?");
@@ -512,7 +644,10 @@ TEST(AgentUserInput, SilenceIsNeverReturnedAsAnAnswer) {
     bench::MockLlmServer mock;
     PlainAgent agent(cfgFor(mock));
     agent.setUserInputCallback(
-        [](const std::string&, const std::vector<std::string>&) { return std::optional<std::string>(); });
+        [](const std::string&, const std::vector<std::string>&, std::chrono::milliseconds timeout) {
+            EXPECT_EQ(timeout, std::chrono::minutes(5));
+            return std::optional<std::string>();
+        });
 
     const json result = agent.tools().executeTool(
         "request_user_input", json{{"message", "Delete them?"}, {"default_if_no_response", "keep"}});
@@ -526,7 +661,7 @@ TEST(AgentUserInput, InvalidChoicesDoNotReachTheUserAndInvalidAnswersStayOutOfHi
     bench::MockLlmServer mock;
     PlainAgent agent(cfgFor(mock));
     int asked = 0;
-    agent.setUserInputCallback([&](const auto&, const auto&) -> std::optional<std::string> {
+    agent.setUserInputCallback([&](const auto&, const auto&, std::chrono::milliseconds) -> std::optional<std::string> {
         ++asked;
         return std::string(8193, 'a');
     });
@@ -542,7 +677,7 @@ TEST(AgentUserInput, InvalidChoicesDoNotReachTheUserAndInvalidAnswersStayOutOfHi
 TEST(AgentUserInput, AStopDuringTheQuestionKeepsTheCallersLastWord) {
     bench::MockLlmServer mock;
     PlainAgent agent(cfgFor(mock));
-    agent.setUserInputCallback([&](const auto&, const auto&) -> std::optional<std::string> {
+    agent.setUserInputCallback([&](const auto&, const auto&, std::chrono::milliseconds) -> std::optional<std::string> {
         agent.requestCancel("The window closed.");
         return "late answer";
     });
@@ -554,7 +689,7 @@ TEST(AgentUserInput, AStopDuringTheQuestionKeepsTheCallersLastWord) {
 TEST(AgentUserInput, AnInvalidResponseAlsoRespectsTheStopOption) {
     bench::MockLlmServer mock;
     PlainAgent agent(cfgFor(mock));
-    agent.setUserInputCallback([](const auto&, const auto&) { return std::optional<std::string>("  "); });
+    agent.setUserInputCallback([](const auto&, const auto&, std::chrono::milliseconds) { return std::optional<std::string>("  "); });
     mock.pushResponse(toolCall("request_user_input", {{"message", "Color?"}, {"continue_if_no_response", false}}));
     const auto reply = agent.processQuery("ask").at("result").get<std::string>();
     EXPECT_EQ(reply.rfind("[Cancelled after", 0), 0u);
@@ -595,7 +730,7 @@ TEST(AgentToolScope, NewToolsCannotBroadenThisOrAnEmptyScope) {
         EXPECT_EQ(agent.tools().executeTool("later", json::object()).value("status", ""), "error");
         EXPECT_EQ(runs, 0);
         EXPECT_EQ(agent.tools().hasTool("echo"), !empty);
-        EXPECT_THROW(agent.setUserInputCallback([](const auto&, const auto&) { return std::nullopt; }),
+        EXPECT_THROW(agent.setUserInputCallback([](const auto&, const auto&, std::chrono::milliseconds) { return std::nullopt; }),
                      std::runtime_error);
     }
 }

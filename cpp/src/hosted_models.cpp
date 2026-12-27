@@ -16,8 +16,6 @@ namespace {
 
 constexpr const char* kDefaultLocalUrl = "http://localhost:13305/api/v1";
 
-bool startsWith(const std::string& text, const std::string& prefix) { return text.rfind(prefix, 0) == 0; }
-
 std::string displayName(const std::string& provider) {
     if (provider == "fireworks") return "Fireworks AI";
     if (provider == "amd") return "AMD LLM Gateway";
@@ -46,7 +44,7 @@ std::string cloudProviderOf(const std::string& modelId) {
 
 bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
     for (const char* prefix : {"fireworks.", "amd.", "accounts/fireworks/"}) {
-        if (startsWith(modelId, prefix)) return true;
+        if (detail::startsWith(modelId, prefix)) return true;
     }
     return !cloudServerName(baseUrl).empty();
 }
@@ -108,7 +106,7 @@ void applyProvider(AgentConfig& cfg) {
     if (isHostedModel(cfg.modelId, cfg.baseUrl) && provider == "lemonade") {
         throw std::invalid_argument("provider 'lemonade' needs a local model and endpoint.");
     }
-    if (provider == "amd" && (!server.empty() || startsWith(cfg.modelId, "accounts/fireworks/"))) {
+    if (provider == "amd" && (!server.empty() || detail::startsWith(cfg.modelId, "accounts/fireworks/"))) {
         throw std::invalid_argument("provider 'amd' needs a Lemonade endpoint and an AMD model.");
     }
 

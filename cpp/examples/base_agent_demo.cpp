@@ -154,7 +154,8 @@ int main(int argc, char** argv) {
         {
             DemoAgent agent(cfg);
             std::string asked;
-            agent.setUserInputCallback([&](const std::string& question, const std::vector<std::string>&) {
+            agent.setUserInputCallback([&](const std::string& question, const std::vector<std::string>&,
+                                          std::chrono::milliseconds) {
                 asked = question;
                 return std::optional<std::string>("green");
             });

@@ -21,12 +21,12 @@ namespace gaia {
 inline constexpr int kMaxToolSearches = 3;
 inline constexpr size_t kMaxToolSearchChars = 500;
 
-/// The result of one search over `registry` and the not-yet-loaded `skills` (name -> description).
-/// Same shape as the Python tool: {status, tools, skills, docs, next_step}, or a "Nothing matches"
-/// message, or {status: "error", executed: false} for an empty query.
 /// One tool's name, description and parameters as a `[Tool docs: name]` block.
 GAIA_API std::string formatToolDocs(const ToolInfo& tool);
 
+/// The result of one search over `registry` and the not-yet-loaded `skills` (name -> description).
+/// Same shape as the Python tool: {status, tools, skills, docs, next_step}, or a "Nothing matches"
+/// message, or {status: "error", executed: false} for an empty query.
 GAIA_API json searchTools(const ToolRegistry& registry, const std::map<std::string, std::string>& skills,
                  const std::string& query);
 
@@ -45,6 +45,6 @@ GAIA_API ToolInfo callToolTool(ToolRegistry& registry);
 /// once, before the first call, and never changed mid-run on its own, so the
 /// sent list (and the prompt cache behind it) stays stable. Returns the names
 /// newly listed (the critical set is assumed already listed).
-std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest);
+GAIA_API std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest);
 
 }  // namespace gaia
