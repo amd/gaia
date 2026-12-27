@@ -516,13 +516,28 @@ def test_failed_attempt_leaves_no_draft(folder, monkeypatch, private_temp):
 
 
 def test_a_partly_failed_run_logs_why_the_attempt_failed(
-    folder, monkeypatch, private_temp, caplog
+    folder, monkeypatch, private_temp, caplog, capsys
 ):
     _fake_runs(monkeypatch, ["fail", "ok"])
     with caplog.at_level("WARNING", logger=attempts.log.name):
         _, _, scratch = attempts.run_attempts("t", 2, [], root=folder)
     attempts.remove_tree(scratch)
     assert "attempt 1 failed: boom 0" in caplog.text
+    out, err = capsys.readouterr()
+    assert not out and "attempt 1 failed: boom 0" in err
+
+
+def test_linked_folder_notice_is_printed_once(
+    folder, monkeypatch, private_temp, capsys
+):
+    (folder / "link").mkdir()
+    monkeypatch.setattr(attempts, "_is_link", lambda path: path.name == "link")
+    _fake_runs(monkeypatch, ["ok"] * 3)
+    _, _, scratch = attempts.run_attempts("t", 3, [], root=folder)
+    attempts.remove_tree(scratch)
+    out, err = capsys.readouterr()
+    assert not out
+    assert err.count("linked folders not copied: link") == 1
 
 
 def test_every_attempt_failing_raises_and_leaves_nothing(

@@ -58,13 +58,13 @@ def _client():
 
 
 def _no_answer(error: Exception) -> _ServerError:
-    import requests
+    from gaia.llm.lemonade_choice import connection_refused
 
-    log.info("The local model server did not answer: %s", error)
-    refused = isinstance(error.__cause__, requests.exceptions.ConnectionError)
-    detail = "" if refused else f" ({error})"
+    log.info("Model server request failed: %s", error)
+    if not connection_refused(error):
+        return _ServerError(f"Model server request failed: {error}")
     return _ServerError(
-        f"The local model server did not answer{detail}. Start it with "
+        "The local model server did not answer. Start it with "
         "`gaia daemon start`, then try again."
     )
 
@@ -168,7 +168,10 @@ def handle(args) -> int:
         _emit(as_json, {"ok": False, "error": str(e)}, f"❌ {e}")
         return 1
     except (_ServerError, GaiaConfigError) as e:
-        _emit(as_json, {"ok": False, "error": str(e)}, f"❌ {e}")
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(e)}, indent=2))
+        else:
+            print(f"❌ {e}", file=sys.stderr)
         return 2
     print("Use: gaia model check|add|remove|list", file=sys.stderr)
     return 2

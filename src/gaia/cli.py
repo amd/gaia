@@ -588,7 +588,12 @@ async def async_main(action, **kwargs):
         from gaia.logger import configure
 
         log_manager = configure()
-        log_manager.configure_agent_console(debug=kwargs.get("debug", False))
+        debug = kwargs.get("debug", False)
+        if debug:
+            log_manager.set_level("gaia", logging.DEBUG)
+        log_manager.configure_agent_console(
+            debug=debug, level=kwargs.get("logging_level")
+        )
 
     if action == "chat" and _is_flagship(kwargs.get("agent")):
         return _run_flagship_chat(kwargs)
@@ -712,23 +717,24 @@ async def async_main(action, **kwargs):
         log.info("Voice chat session ended.")
         return
     elif action == "stats":
+        from gaia.llm.lemonade_choice import connection_refused
         from gaia.llm.lemonade_client import LemonadeClientError
 
         try:
             stats = client.get_stats()
         except (LemonadeClientError, ConnectionError) as e:
-            down = isinstance(e, ConnectionError) or _probe_error_is_unreachable(e)
+            refused = connection_refused(e)
+            down = refused or (
+                not (e.__cause__ or e.__context__)
+                and str(e).lower().startswith("request failed: connection refused")
+            )
             hint = (
                 " It isn't running; stats cover its last request, so start a chat first."
                 if down
                 else ""
             )
-            import requests
-
             log.info("Couldn't read stats: %s", e)
-            # A refused connection's text is a raw dump; the hint already says it.
-            dump = isinstance(e.__cause__, requests.exceptions.ConnectionError)
-            details = "" if dump else f"\n   Details: {_cli_wording(e)}"
+            details = "" if refused else f"\n   Details: {_cli_wording(e)}"
             print(
                 f"❌ Error: Couldn't read stats from the LLM server.{hint}{details}",
                 file=sys.stderr,
@@ -1489,8 +1495,8 @@ def build_parser(argv=None):
         "--logging-level",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         default=None,
-        help="Show log lines from this level up. Without it, commands other than "
-        "servers and evals print only their own messages; the log file gets INFO and up",
+        help="Show log lines from this level up on stderr. One-shot commands "
+        "normally keep the details in the log file.",
     )
     base_flags_parser.add_argument(
         "--no-lemonade-check",
@@ -5238,7 +5244,7 @@ def _init_use_model(args):
 
 #: Commands that serve or run for long, whose log lines are their output.
 _LOGGING_COMMANDS = frozenset(
-    {"api", "daemon", "discord", "eval", "mcp", "schedule", "slack", "telegram"}
+    {"api", "daemon", "discord", "eval", "mcp", "schedule", "slack", "talk", "telegram"}
 )
 
 
@@ -5289,10 +5295,10 @@ def main(argv=None):
         parser.error(str(e))
     args = parser.parse_args(argv)
     args.print_passthrough = print_passthrough
-    if not _shows_log_lines(args):
-        log_manager.quiet_console()
-    if hasattr(args, "logging_level"):
-        args.logging_level = args.logging_level or "INFO"
+    # Skill recovery steps and skipped agents can be reported only by a warning.
+    log_manager.configure_cli_console(
+        show_logs=_shows_log_lines(args), warnings=args.action in {"agent", "skill"}
+    )
     if print_passthrough and args.print_prompt is None:
         used = ", ".join(passed_switch_names(args))
         parser.error(
@@ -5447,7 +5453,7 @@ def main(argv=None):
 
     # Set logging level using the GaiaLogger manager (if provided)
     if hasattr(args, "logging_level"):
-        log_manager.set_level("gaia", getattr(logging, args.logging_level))
+        log_manager.set_level("gaia", getattr(logging, args.logging_level or "INFO"))
 
     # ── Model-slot broker (#2248) ────────────────────────────────────────
     # A CLI run is host-side and not daemon-spawned, so it inherits no broker

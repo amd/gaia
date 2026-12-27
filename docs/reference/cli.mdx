@@ -4723,7 +4723,7 @@ despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `--logging-level` | string | - | Show log lines from this level up on stderr [DEBUG, INFO, WARNING, ERROR, CRITICAL]. Without it, a command prints only its own messages and the detail goes to `~/.gaia/gaia.log`; servers and evals keep showing theirs. With `-p`, use `--debug` instead |
+| `--logging-level` | string | - | Show log lines from this level up on stderr [DEBUG, INFO, WARNING, ERROR, CRITICAL]. One-shot commands normally keep details in `~/.gaia/gaia.log`. `skill` and `agent` still show warnings. Servers, voice chat and evals keep showing log lines. With `-p`, use `--debug` instead |
 | `-v, --version` | flag | - | Show program's version and exit |
 | `--no-lemonade-check` | flag | - | Skip the Lemonade server reachability check (CI/testing without Lemonade) |
 
