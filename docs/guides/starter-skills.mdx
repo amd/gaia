@@ -536,8 +536,11 @@ generation is slow enough that you only get a couple of attempts.
   session history rather than regenerating from scratch.
 - **Consumes** — `generate_image`, `list_sd_models`, `get_generation_history`.
 - **Configure** — a house style clause, if you always want the same look.
-- **Note** — In Python, `enable_sd_tools` defaults to `True`. To disable all
-  three tools, use `GaiaAgentConfig(enable_sd_tools=False)`.
+- **Note** — Generating an image can unload the chat model. The next reply
+  may have to wait for it to reload. In Python, `enable_sd_tools` defaults to
+  `True`, but [compact models](/guides/gaia#smaller-models) withhold all three
+  tools unless you set `image_model` for the session. To disable them, use
+  `GaiaAgentConfig(enable_sd_tools=False)`.
 
 ### coding
 
