@@ -294,6 +294,7 @@ from gaia.llm.retry import (
 )
 from gaia.llm.surface_hints import TUI_SERVER_RESTART_HINT as SERVER_RESTART_HINT
 from gaia.logger import get_logger
+from gaia.this_pc import follows_proxy
 from gaia.utils import awake_clock
 from gaia.utils.json_string import extract_json_string_field
 from gaia.utils.power import stay_awake
@@ -12436,6 +12437,7 @@ Do NOT wrap conversational replies in JSON.
                 headers=lemonade_auth_headers(
                     resolve_lemonade_api_key(base_url=base_url)
                 ),
+                trust_env=follows_proxy(health_url),
             )
             if resp.status_code != 200:
                 logger.warning(
