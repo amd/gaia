@@ -11,7 +11,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { requestErrorParam } from '../utils/requestErrors';
-import { attachDocuments, attachFailureText } from '../utils/chatDocuments';
+import { attachDocuments, attachFailureText, trackDocumentRemoval, uploadAfterRemovals, watchIndexingDocuments } from '../utils/chatDocuments';
 import { formatSize } from '../utils/format';
 import { examplePath } from '../utils/platform';
 import { cleanPastedPath } from '../utils/pastedPath';
@@ -79,7 +79,12 @@ function describeFolderResult(t: Translate, folderName: string, result: IndexFol
 /** A library longer than this gets a filter box. */
 const FILTER_AFTER = 5;
 
-interface PendingRemoval { id: string; name: string }
+interface PendingRemoval {
+    id: string;
+    name: string;
+    uploads: Promise<Document>[];
+    expired?: boolean;
+}
 
 /** The progress map with `id` set to `progress`, or dropped once there is none. */
 function withProgress(map: Record<string, api.IndexProgress>, id: string, progress: api.IndexProgress | null | undefined) {
@@ -257,43 +262,12 @@ export function DocumentLibrary() {
             }
         }
 
-        let isPolling = false;
-        const stop = setVisibleInterval(async () => {
-            // Tick to update elapsed time display
-            setTick((n) => n + 1);
-
-            if (isPolling) return; // Skip if previous poll still in-flight
-            isPolling = true;
-
-            try {
-                // Read fresh state inside callback to avoid stale closure
-                const freshDocs = useChatStore.getState().documents;
-                const indexingDocs = freshDocs.filter(
-                    (d) => isIndexing(d.indexing_status) && !folderJobFileAt(jobFilesRef.current, d.filepath)
-                );
-
-                for (const doc of indexingDocs) {
-                    try {
-                        const status = await api.getDocumentStatus(doc.id);
-                        setProgressById((m) => withProgress(m, doc.id, status.progress));
-                        if (status.indexing_status !== 'indexing' && status.indexing_status !== 'pending') {
-                            indexingStartTimes.current.delete(doc.id);
-                            const data = await api.listDocuments();
-                            setDocuments(data.documents || []);
-                            break;
-                        }
-                    } catch (err) {
-                        // The next tick asks again; the row keeps its last known progress meanwhile.
-                        log.doc.warn(`Indexing status for ${doc.filename} unavailable`, err);
-                    }
-                }
-            } finally {
-                isPolling = false;
-            }
-        }, INDEX_POLL_MS);
-
-        return stop;
-    }, [hasIndexingDocs, setDocuments]);
+        return watchIndexingDocuments({
+            include: (doc) => isIndexing(doc.indexing_status) && !folderJobFileAt(jobFilesRef.current, doc.filepath),
+            onTick: () => setTick((n) => n + 1),
+            onProgress: (id, progress) => setProgressById((m) => withProgress(m, id, progress)),
+        });
+    }, [hasIndexingDocs]);
 
     // Clean up start times for docs that are no longer indexing
     useEffect(() => {
@@ -391,6 +365,13 @@ export function DocumentLibrary() {
         log.doc.info(`Attached "${label}" to session ${targetSessionId}`);
     }, [targetSessionId, targetChatName, addDraftDocuments, t]);
 
+    const undoRemoval = useCallback(() => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        pendingRemovalRef.current = null;
+        setPendingRemoval(null);
+    }, []);
+
     // Shared upload state-machine: preflight extension check, set UI state,
     // run the caller-provided uploader, attach the result where the user
     // chose, and refresh the document list. Used by both path-based and
@@ -419,7 +400,12 @@ export function DocumentLibrary() {
         setFolderNotice(null);
         setNotice('');
         try {
-            const doc = await uploader();
+            // Only the returned ID can tell whether the server reused a hidden row.
+            const pending = pendingRemovalRef.current;
+            const upload = uploadAfterRemovals(uploader);
+            pending?.uploads.push(upload);
+            const doc = await upload;
+            if (pending && pendingRemovalRef.current === pending && doc?.id === pending.id) undoRemoval();
             log.doc.timed(`Indexed "${filename}": ${doc?.chunk_count || '?'} chunks`, timer);
             const failed = doc?.indexing_status === 'failed';
             if (failed) {
@@ -470,7 +456,7 @@ export function DocumentLibrary() {
         } finally {
             setIsUploading(false);
         }
-    }, [attachToTarget, targetChatName, setDocuments, t]);
+    }, [attachToTarget, targetChatName, setDocuments, undoRemoval, t]);
 
     /** Each report of a running folder job: show it, and list the files it has added so far. */
     const showFolderJob = useCallback(() => {
@@ -677,13 +663,22 @@ export function DocumentLibrary() {
         }
     }, [uploadFileBlob]);
 
-    const commitRemoval = useCallback(async ({ id, name }: PendingRemoval) => {
+    const commitRemoval = useCallback(async (pending: PendingRemoval) => {
+        const { id, name } = pending;
+        // The timer or closing the library can beat a slow upload's response.
+        if (pending.uploads.length) {
+            const results = await Promise.allSettled(pending.uploads);
+            if (results.some((r) => r.status === 'fulfilled' && r.value?.id === id)) {
+                setPendingRemoval((p) => p === pending ? null : p);
+                return;
+            }
+        }
         log.doc.info(`Deleting document: ${name}`);
         try {
             await api.deleteDocument(id);
         } catch (err) {
             log.doc.error(`Failed to delete document: ${name}`, err);
-            setPendingRemoval((p) => (p?.id === id ? null : p));
+            setPendingRemoval((p) => p === pending ? null : p);
             setActionError(t('docs.deleteFailed', { name: visibleName(name), error: requestErrorParam(err) }));
             return;
         }
@@ -692,7 +687,7 @@ export function DocumentLibrary() {
         if (noticeDocId.current === id) setNotice('');
         // The list now, not when the click happened: a poll may have refreshed it meanwhile.
         setDocuments(useChatStore.getState().documents.filter((d) => d.id !== id));
-        setPendingRemoval((p) => (p?.id === id ? null : p));
+        setPendingRemoval((p) => p === pending ? null : p);
         log.doc.info(`Deleted document: ${name}`);
     }, [setDocuments, removeDraftDocument, t]);
 
@@ -702,7 +697,11 @@ export function DocumentLibrary() {
         removalTimer.current = null;
         const pending = pendingRemovalRef.current;
         pendingRemovalRef.current = null;
-        if (pending) void commitRemoval(pending);
+        if (pending) {
+            const expired = { ...pending, expired: true };
+            setPendingRemoval(expired);
+            void trackDocumentRemoval(commitRemoval(expired));
+        }
     }, [commitRemoval]);
 
     const handleDeleteDoc = useCallback((id: string) => {
@@ -712,18 +711,11 @@ export function DocumentLibrary() {
         setFolderNotice(null);
         setNotice('');
         flushRemoval();
-        const pending = { id, name };
+        const pending: PendingRemoval = { id, name, uploads: [] };
         pendingRemovalRef.current = pending;
         setPendingRemoval(pending);
         removalTimer.current = window.setTimeout(flushRemoval, REMOVE_UNDO_MS);
     }, [documents, flushRemoval]);
-
-    const undoRemoval = useCallback(() => {
-        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
-        removalTimer.current = null;
-        pendingRemovalRef.current = null;
-        setPendingRemoval(null);
-    }, []);
 
     // Closing the library doesn't cancel a removal; only Undo does.
     const flushOnClose = useRef(flushRemoval);
@@ -1124,7 +1116,7 @@ export function DocumentLibrary() {
                         </div>
                     )}
 
-                    {pendingRemoval && (
+                    {pendingRemoval && !pendingRemoval.expired && (
                         <div key={pendingRemoval.id} className="doc-folder-notice doc-removed-notice" role="status">
                             <Trash2 size={14} />
                             <span>{t('docs.removed', { name: pendingRemoval.name })}</span>

@@ -2,7 +2,7 @@
 name: report-from-sources
 description: "Work from a folder of the user's own documents and spreadsheets: find the newest copy of each dataset, pull named time series with cell citations, and check the finished report, deck or workbook against the sources. Use when a deliverable must be built from several source files. Pairs with office-docs and slide-decks, which write the file."
 license: MIT
-version: 1.1.1
+version: 1.1.2
 metadata:
   gaia:
     security_tier: community

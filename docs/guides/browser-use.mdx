@@ -132,6 +132,18 @@ tab opens, the page closes, crashes or stops answering. The result says what
 happened and not to repeat the step, so an order isn't placed twice. It names a
 site you haven't approved but shows nothing from it.
 
+In the browser pane, a press that sent something, such as an order, can't be
+repeated in the same turn while the site hasn't answered or the page looks as it
+did before. That covers a click, Enter in the form, and opening the page again.
+GAIA waits up to 10 seconds for the answer, and later results from that site say
+what it pressed, how often and whether the site answered. A clear error can be
+tried again, a **+** that changes the page works as often as needed, and your
+next message lifts the block, so "one more, please" works.
+
+Two limits: on a page that changes by itself, such as one with a clock, a press
+can be repeated once after the site has answered. And a button outside a form
+that sends its order to another site isn't noticed.
+
 Elements are addressed by **ref** (`e1`, `e7`) from the last snapshot, never by
 screen coordinates:
 
