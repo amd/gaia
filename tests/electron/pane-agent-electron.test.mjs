@@ -68,3 +68,18 @@ test("GAIA never asks to open an address the pane refuses, and still asks for on
   assert.equal(got.opened.asked.length, 1);
   assert.match(got.opened.said.join(), /hello/);
 });
+
+test("the page's choices show what is chosen, and a long list is cut", async () => {
+  const said = (await ran()).chosen.said.join();
+  assert.match(said, /select \W+Drink\W+value=\W+Flat white\W+\(options: Espresso, Flat white(, Tea){6} and 294 more\)/);
+  assert.match(said, /option \W+Oat milk\W+\(selected\)/);
+  assert.doesNotMatch(said, /No milk\W+\(selected\)/);
+  assert.match(said, /radio \W+Large\W+\(checked\)/);
+});
+
+test("the result says how to read the tab a click opened, and that works", async () => {
+  const { acted, followed, strangerPort } = await ran();
+  assert.doesNotMatch(acted.Popup.said, /order-41|secret/, "only the site is named");
+  assert.deepEqual(followed.asked, [`Read http://127.0.0.1:${strangerPort} in GAIA Browser`]);
+  assert.match(followed.said.at(-1), /secret words for \/order-41/);
+});

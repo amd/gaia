@@ -11301,7 +11301,7 @@ constexpr const char* kBrowserBrowseSystemPrompt = R"(You are a focused autonomo
 Reply with ONLY a single JSON object choosing one action:
 - {"action":"open","url":"<https-url>","note":"<fact>"}
 - {"action":"click","ref":"g1e3","note":"<fact>"}
-- {"action":"type","ref":"g1e5","text":"<input>","press_enter":true,"note":"<fact>"}
+- {"action":"type","ref":"g1e5","text":"<input>","press_enter":true,"note":"<fact>"} (on a select, text is the option to choose; never click a select)
 - {"action":"scroll","direction":"down","pages":0.8,"note":"<fact>"}
 - {"action":"back","note":"<fact>"}
 - {"action":"find","text":"<query>","note":"<fact>"}
@@ -12054,7 +12054,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 {"done", false},
                 {"approval_needed", true},
                 {"browsing_stopped", true},
-                {"note", "The page navigated to a new site/subdomain that needs approval. Call browser_open or browser_browse with the new origin/URL directly so the user can approve it once, or ask the user how to proceed."},
+                {"note", "This went to a site the user hasn't approved. The steps already taken are done; don't repeat them. To read a new tab, call browser_tabs with its id in switch_to, then browser_snapshot, which asks the user first. For a blocked address, call browser_open with that full address. A site's bare address is a different page and says nothing about what was done."},
                 {"steps_taken", stepsTaken},
                 {"summary", lastFeedback},
                 {"urls", collectedUrls},

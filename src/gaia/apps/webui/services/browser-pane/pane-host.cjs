@@ -2004,7 +2004,7 @@ class PaneHost {
       const stranger = [now, url].find((u) => !inScope(u, allowed));
       after.push(
         stranger
-          ? `It opened a new tab (${id}) on ${site(stranger)}, which the user hasn't approved, so nothing on it was read. GAIA is still on the tab it was using.`
+          ? `It opened a new tab (${id}) on ${site(stranger)}, which the user hasn't approved, so nothing on it was read. GAIA is still on the tab it was using. To read the new one, call browser_tabs with switch_to="${id}", then browser_snapshot, which asks the user first. Don't open the site's address instead: that is a different page.`
           : `It opened a new tab (${id}) on ${site(now)}. GAIA is still on the tab it was using; switch to the new one to read it.`
       );
     }
@@ -2016,7 +2016,7 @@ class PaneHost {
     const readable = inScope(url, allowed);
     if (gone) after.push("The tab closed.");
     else if (crashed) after.push("The page stopped working; it needs a reload.");
-    else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read.`);
+    else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read. To read it, call browser_snapshot, which asks the user first.`);
     else if (trouble && trouble.code === "timeout") after.push("The page was still busy when GAIA stopped waiting for it.");
     else if (trouble instanceof BridgeError && !["blocked_navigation", "dialog_open"].includes(trouble.code)) after.push(trouble.message);
     else if (trouble) after.push("GAIA could not check the page afterwards.");

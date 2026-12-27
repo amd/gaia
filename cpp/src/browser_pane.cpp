@@ -249,11 +249,17 @@ constexpr const char* kSnapshotJs = R"JS(
     const rec = { ref, role, name };
     if (href) rec.href = href;
     if (isDisabled(el)) rec.disabled = true;
-    if (el.checked) rec.checked = true;
+    if (el.checked || el.getAttribute('aria-checked') === 'true') rec.checked = true;
+    if (el.getAttribute('aria-selected') === 'true') rec.selected = true;
     if (tag === 'input' || tag === 'textarea') {
       const v = clean(el.value);
       const noisy = rec.role === 'password' || rec.role === 'checkbox' || rec.role === 'radio';
       if (v && !noisy) rec.value = v;
+    }
+    if (tag === 'select') {
+      rec.options = Array.from(el.options).slice(0, 8).map((o) => clean(o.label || o.value));
+      rec.more_options = el.options.length - rec.options.length;
+      rec.value = Array.from(el.selectedOptions).slice(0, 8).map((o) => clean(o.label || o.value)).join(', ');
     }
     elements.push(rec);
   }
@@ -1230,7 +1236,19 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
             if (!val.empty()) body << " value=\"" << val << "\"";
+            if (el.contains("options") && el["options"].is_array() && !el["options"].empty()) {
+                body << " (options:";
+                const char* sep = " ";
+                for (const auto& option : el["options"]) {
+                    if (!option.is_string()) continue;
+                    body << sep << option.get<std::string>();
+                    sep = ", ";
+                }
+                if (const int more = el.value("more_options", 0); more > 0) body << " and " << more << " more";
+                body << ")";
+            }
             if (el.value("checked", false)) body << " (checked)";
+            if (el.value("selected", false)) body << " (selected)";
             if (el.value("disabled", false)) body << " (disabled)";
             body << "\n";
         }
@@ -2364,10 +2382,10 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_type";
-        info.description = "Type text into an input element in GAIA's side browser pane by its ref and return the updated snapshot.";
+        info.description = "Type text into an input element, or choose a dropdown (select) option by its text, in GAIA's side browser pane by its ref. Returns the updated snapshot.";
         info.parameters = {
             {"ref", ToolParamType::STRING, true, "Element ref from browser_snapshot (e.g. g1e5) or a picked element (e.g. p1)."},
-            {"text", ToolParamType::STRING, true, "Text to enter into the element."},
+            {"text", ToolParamType::STRING, true, "Text to enter into the element, or the option to choose."},
             {"press_enter", ToolParamType::BOOLEAN, false, "Whether to press Enter after typing (default false)."},
         };
         info.policy = ToolPolicy::CONFIRM;

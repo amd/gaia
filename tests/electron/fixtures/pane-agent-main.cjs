@@ -57,14 +57,17 @@ app.whenReady().then(async () => {
   const gaiaPort = await listen((_req, res) => res.end("GAIA's own service"));
   const sitePort = await listen((_req, res) =>
     res.setHeader("Content-Type", "text/html").end(
-      `<title>Site</title><p>hello</p><a href="http://127.0.0.1:${gaiaPort}/">Admin</a>`
+      `<title>Site</title><p>hello</p><a href="http://127.0.0.1:${gaiaPort}/">Admin</a>
+       <select aria-label="Drink"><option>Espresso<option>Flat white${"<option>Tea".repeat(300)}</select>
+       <div role="option" aria-selected="true">Oat milk</div><div role="option" aria-selected="false">No milk</div>
+       <div role="radio" aria-checked="true">Large</div>`
     )
   );
-  const strangerPort = await listen((_req, res) => res.setHeader("Content-Type", "text/html").end("<title>secret</title>secret words"));
+  const strangerPort = await listen((req, res) => res.setHeader("Content-Type", "text/html").end(`<title>secret</title>secret words for ${req.url}`));
   // Each button orders once, then the page does something GAIA wasn't approved for or can't read.
   const stranger = `http://127.0.0.1:${strangerPort}/`;
   const then = {
-    Popup: `window.open('${stranger}')`,
+    Popup: `window.open('${stranger}order-41')`,
     Leave: `location.href = '${stranger}'`,
     Late: `setTimeout(() => { location.href = '${stranger}'; }, 450)`,
     Close: "window.close()",
@@ -127,10 +130,11 @@ app.whenReady().then(async () => {
   }
 
   /** Run `queued` in one turn, allowing each approval. Returns what was asked and what the tools said. */
+  let chat = SESSION;
   async function turn(...queued) {
     calls.push(...queued);
     const res = await post("/v1/gaia/query", {
-      run_id: randomUUID(), query: "Go on.", context: [], session_id: SESSION, working_directory: process.env.FOLDER,
+      run_id: randomUUID(), query: "Go on.", context: [], session_id: chat, working_directory: process.env.FOLDER,
       allowed_paths: [process.env.FOLDER], model: "test",
     });
     if (!res.ok) throw new Error(`gaiacpp answered ${res.status}: ${await res.text()}`);
@@ -160,6 +164,8 @@ app.whenReady().then(async () => {
   const opened = await turn(["browser_open", { url: `http://127.0.0.1:${sitePort}/` }]);
   const ref = (opened.said.join().match(/g\d+e\d+/) || [])[0];
   refused.click = await turn(["browser_click", { ref }]);
+  const [, drink] = /(g\d+e\d+)\W+select/.exec((await turn(["browser_snapshot", {}])).said.join()) || [];
+  const chosen = await turn(["browser_type", { ref: drink, text: "Flat white" }]);
   const acted = {};
   for (const name of Object.keys(then)) {
     orders = 0;
@@ -171,7 +177,14 @@ app.whenReady().then(async () => {
     const { url, active } = pane.getHost().listTabs(SESSION).tabs.map((t) => ({ url: t.url, active: t.active })).find((t) => t.active) || {};
     acted[name] = { orders, said: said.join(), url, active };
   }
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, acted })}`);
+  // What the result says to do reads the tab the click opened, once the user allows it.
+  chat = "chat-pane-follow";
+  pane.getHost().setView(chat, true);
+  const shop = await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?follow` }]);
+  const [, popup] = /(g\d+e\d+)\W+button\W+Popup/.exec(shop.said.join());
+  const [, tab] = /switch_to=\W*(tab-\d+)/.exec((await turn(["browser_click", { ref: popup }])).said.join()) || [];
+  const followed = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

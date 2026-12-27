@@ -182,7 +182,11 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
                      {"value", {
                          {"url", "https://example.com"},
                          {"title", "Example Domain"},
-                         {"elements", gaia::json::array({{{"ref", "g1e1"}, {"role", "link"}, {"name", "More information"}}})},
+                         {"elements", gaia::json::array({
+                             {{"ref", "g1e1"}, {"role", "link"}, {"name", "More information"}},
+                             {{"ref", "g1e2"}, {"role", "select"}, {"name", "Drink"}, {"value", "Latte"}, {"options", {"Espresso", "Latte"}}, {"more_options", 293}},
+                             {{"ref", "g1e3"}, {"role", "option"}, {"name", "Oat milk"}, {"selected", true}},
+                         })},
                          {"truncated", false},
                          {"text", "Example Domain body text"},
                          {"text_truncated", false},
@@ -241,6 +245,9 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
     EXPECT_EQ(confirmCalls, 1);
     EXPECT_NE(openRes.value("snapshot", "").find("UNTRUSTED PAGE CONTENT"), std::string::npos);
     EXPECT_NE(openRes.value("snapshot", "").find("[g1e1] link \"More information\""), std::string::npos);
+    EXPECT_NE(openRes.value("snapshot", "").find("[g1e2] select \"Drink\" value=\"Latte\" (options: Espresso, Latte and 293 more)"), std::string::npos)
+        << openRes.value("snapshot", "");
+    EXPECT_NE(openRes.value("snapshot", "").find("[g1e3] option \"Oat milk\" (selected)"), std::string::npos) << openRes.value("snapshot", "");
 
     // Click and find work through the bridge.
     auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});
@@ -281,6 +288,9 @@ TEST(BrowserPanePhase1Test, ScriptsIncludeHrefShadowDomAndNoiseTrimming) {
 
     // Repetitive identical-label button cap.
     EXPECT_NE(snapJs.find("buttonLabelCounts"), std::string::npos);
+
+    // A dropdown says what is chosen, so a choice that worked doesn't read as one that didn't.
+    EXPECT_NE(snapJs.find("el.selectedOptions"), std::string::npos);
 
     // ARIA-disabled and fieldset-disabled detection matches input.cjs actionability checks.
     EXPECT_NE(snapJs.find("aria-disabled"), std::string::npos);
@@ -1895,6 +1905,9 @@ TEST(BrowserPanePhase3Test, BrowserBrowseExitsImmediatelyOnUnapprovedOrigin) {
     EXPECT_EQ(res.value("steps_taken", 0), 1);
     EXPECT_TRUE(res.value("approval_needed", false));
     EXPECT_TRUE(res.value("browsing_stopped", false));
+    // Opening the site's bare address shows another page, which reads as if the steps had failed.
+    EXPECT_NE(res.value("note", "").find("don't repeat them"), std::string::npos) << res.dump();
+    EXPECT_NE(res.value("note", "").find("browser_tabs with its id in switch_to"), std::string::npos) << res.dump();
 
     std::error_code ec;
     fs::remove(discFile, ec);
