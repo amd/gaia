@@ -239,8 +239,68 @@ def test_atomic_write_json_concurrent_threads_do_not_collide(daemon_home, tmp_pa
     assert target.exists()
     with open(target, encoding="utf-8") as f:
         data = json.load(f)
-    assert set(data) == {"tid", "i"}
+    assert data in [{"tid": tid, "i": 39} for tid in range(4)]
     assert not list(tmp_path.glob(".state.json.*.tmp"))
+
+
+@pytest.mark.parametrize("pause_at", ["replace", "chmod"])
+def test_atomic_write_json_windows_serializes_only_publication_to_the_same_file(
+    daemon_home, tmp_path, monkeypatch, pause_at
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gaia.daemon import paths
+
+    target = tmp_path / "state.json"
+    other = tmp_path / "different" / target.name
+    paused = threading.Event()
+    release = threading.Event()
+    staged = threading.Event()
+    overlap = threading.Event()
+    replace, chmod, fsync = os.replace, os.chmod, os.fsync
+
+    def hold():
+        paused.set()
+        assert release.wait(5)
+
+    def publishing(src, dst):
+        if dst == str(target):
+            if paused.is_set() and not release.is_set():
+                overlap.set()
+            elif pause_at == "replace" and not paused.is_set():
+                hold()
+        replace(src, dst)
+
+    def setting_mode(dst, mode):
+        if dst == str(target) and pause_at == "chmod" and not paused.is_set():
+            hold()
+        chmod(dst, mode)
+
+    def synced(fd):
+        fsync(fd)
+        if paused.is_set():
+            staged.set()
+
+    monkeypatch.setattr(paths, "_is_windows", lambda: True)
+    monkeypatch.setattr(paths.os, "replace", publishing)
+    monkeypatch.setattr(paths.os, "chmod", setting_mode)
+    monkeypatch.setattr(paths.os, "fsync", synced)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(paths.atomic_write_json, target, {"writer": 1})
+        try:
+            assert paused.wait(5)
+            second = pool.submit(paths.atomic_write_json, target, {"writer": 2})
+            assert staged.wait(5)
+            independent = pool.submit(paths.atomic_write_json, other, {"writer": 3})
+            independent.result(timeout=5)
+            assert not overlap.wait(0.1)
+        finally:
+            release.set()
+        first.result(timeout=5)
+        second.result(timeout=5)
+    assert json.loads(target.read_text()) == {"writer": 2}
+    assert json.loads(other.read_text()) == {"writer": 3}
+    assert not list(tmp_path.rglob("*.tmp"))
 
 
 def test_atomic_write_json_fails_at_once_on_permission_error_creating_temp(

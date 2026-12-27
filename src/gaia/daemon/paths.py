@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
+import weakref
+from contextlib import nullcontext
 from pathlib import Path
 
 from gaia.home import default_gaia_home, env_path
@@ -109,10 +112,23 @@ def scheduler_db_path() -> Path:
 
 _WINDOWS_REPLACE_ATTEMPTS = 5
 _WINDOWS_REPLACE_INITIAL_DELAY = 0.05
+_publish_guard = threading.Lock()
+_publish_locks = weakref.WeakValueDictionary()
 
 
 def _is_windows() -> bool:
     return os.name == "nt"
+
+
+def _publication_lock(path: Path):
+    """Windows can deny simultaneous renames even from distinct temp files."""
+    if not _is_windows():
+        return nullcontext()
+    key = os.path.normcase(os.path.abspath(path))
+    # Only concurrent writers keep a destination's lock alive. Never wait
+    # for another writer while holding the lock on the table itself.
+    with _publish_guard:
+        return _publish_locks.setdefault(key, threading.Lock())
 
 
 def _replace_file(source: Path, target: Path) -> None:
@@ -139,8 +155,9 @@ def atomic_write_json(path: Path, payload, mode: int = 0o600) -> None:
     temp file in the same directory (so ``os.replace`` is a same-filesystem
     atomic rename), fsyncs it, then renames it over the target. The temp file
     is created ``O_EXCL`` at *mode* so it is never briefly world-readable.
-    On Windows the rename is retried briefly on ``PermissionError`` (a reader
-    or scanner holding the target open); persistent failures still raise.
+    On Windows, threads take turns publishing to the same path. A reader or
+    another process can still hold it open, so the rename retries briefly
+    on ``PermissionError``. Persistent failures still raise.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,23 +170,17 @@ def atomic_write_json(path: Path, payload, mode: int = 0o600) -> None:
             f.write(json.dumps(payload, indent=2))
             f.flush()
             os.fsync(f.fileno())
+        with _publication_lock(path):
+            _replace_file(tmp, path)
+            # The temp already has this mode. Reassert it before another
+            # writer can replace the file with one requesting a different mode.
+            try:
+                os.chmod(str(path), mode)
+            except OSError:
+                pass
     except Exception:
         try:
             tmp.unlink()
         except OSError:
             pass
         raise
-    try:
-        _replace_file(tmp, path)
-    except Exception:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-    # os.replace preserves the temp's mode; re-assert defensively for platforms
-    # where the source mode is not carried across the rename.
-    try:
-        os.chmod(str(path), mode)
-    except OSError:
-        pass
