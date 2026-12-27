@@ -7778,7 +7778,7 @@ TEST(GaiaAgentTest, EveryToolThePromptNamesIsSentOrIntroducedAsOneToFind) {
     fs::create_directories(skill);
     std::ofstream(skill / "SKILL.md") << "---\nname: table-review\ndescription: Review a table.\n---\n\nCheck the rows.\n";
     size_t checked = 0;
-    for (const char* model : {"Qwen3-8B-GGUF", "Gemma-4-E4B-it-GGUF"}) {
+    for (const char* model : {"Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"}) {
         for (const char* surface : {"", "tui", "agent_ui"}) {
             for (const bool everything : {false, true}) {
                 SCOPED_TRACE(std::string(model) + " " + surface + (everything ? " with every option" : ""));
@@ -7802,6 +7802,9 @@ TEST(GaiaAgentTest, EveryToolThePromptNamesIsSentOrIntroducedAsOneToFind) {
                 const auto sent = toolNamesIn(body);
                 // What the model reads about tools: the prompt, and the descriptions of the tools it was sent.
                 const std::string read = body["messages"][0]["content"].get<std::string>() + "\n" + body["tools"].dump();
+                // Or a request for a reminder ends in shell commands.
+                EXPECT_TRUE(has(sent, "create_automation") ||
+                            read.find("create_automation (find it with search_tools first)") != std::string::npos);
                 for (const auto& [name, tool] : agent.toolRegistry().allTools()) {
                     if (has(sent, name) || name.find('_') == std::string::npos) continue;  // "sleep" is a word too
                     ++checked;
