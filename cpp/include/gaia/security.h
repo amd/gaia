@@ -207,6 +207,9 @@ GAIA_API ToolConfirmCallback makeStdinConfirmCallback();
 ///
 /// The store is global to all GAIA instances on the machine. An Agent creates
 /// one instance and passes it to ToolRegistry via setAllowedToolsStore().
+/// A connector tool's grant (`mcp:<server>:<tool>`) is never written to that
+/// file: its tool can do something different on the next call, so it lasts
+/// this chat only, even when the store is otherwise persistent.
 class GAIA_API AllowedToolsStore {
 public:
     /// Construct with the default config directory (~/.gaia/security/).
@@ -219,6 +222,9 @@ public:
     /// Check whether toolName has been permanently allowed.
     bool isAlwaysAllowed(const std::string& toolName) const;
 
+    /// Check whether toolName is a connector grant made in this chat. Such a
+    /// grant is honoured and listed, but never written to file.
+    bool isChatGrant(const std::string& toolName) const;
     /// Whether the answers kept cover `key`: the key itself, or every program a shell key names.
     bool covers(const std::string& key) const;
 
@@ -237,6 +243,8 @@ public:
 private:
     std::string filePath_;
     std::set<std::string> allowed_;
+    /// Connector grants (`mcp:<server>:<tool>`): this chat's only, never saved or loaded.
+    std::set<std::string> chatOnly_;
     mutable std::mutex mu_;
 
     void load();

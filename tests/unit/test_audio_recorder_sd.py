@@ -362,4 +362,6 @@ class TestPauseAndCaptureFailure:
             assert recorder.capture_failed
         finally:
             recorder.stop_recording()  # also ends the non-daemon process thread
-        assert not recorder.capture_failed
+        # Cleanup must leave the original error visible to the supervisor.
+        assert recorder.capture_failed
+        assert "device unplugged" in recorder.mic_error

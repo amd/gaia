@@ -234,6 +234,9 @@ public:
     /// turn's context; "" for nothing. Not in the system prompt, which must stay the same.
     void setDocumentNote(std::string note);
 
+    /// Display-only attachment metadata, never part of the request or recorded turn.
+    void setHeldDocumentNote(std::string note);
+
     /// Whether the background goal loop may be running this turn. Unset = never, so
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
     void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
@@ -258,7 +261,10 @@ public:
 
     /// The app this agent answers in, set between turns: "agent_ui", "tui", or "" for neither.
     /// app_help searches that app's guide, and only the Agent UI gets controls in the chat.
-    void setAppSurface(std::string surface) { appSurface_ = std::move(surface); }
+    void setAppSurface(std::string surface) {
+        appSurface_ = std::move(surface);
+        if (skills_) skills_->setAppGuidance(useAppGuidance());
+    }
     const std::string& appSurface() const { return appSurface_; }
 
     /// What the approval card for a shell command must say besides the command: that GAIA can't
@@ -403,6 +409,8 @@ protected:
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
+    bool canSuggestFileWrites() override;
+    std::vector<std::string> pendingOutputFiles() override;
     std::optional<std::string> reviewCorrection(const std::string& answer, size_t firstNewCall) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
@@ -411,6 +419,10 @@ protected:
     std::optional<std::string> optionalSuiteFolder(const std::string& command, const std::string& cwd) const;
     void recordPytestRun(const json& args, json& result);
     bool turnMayHaveChangedFiles() const override;
+    bool changedFilesSince(size_t firstCall) const override;
+    bool verificationRefused() const override;
+    bool wantsCodeEdit() const override;
+    bool isStandaloneTestRun(const json& args, const json& result) const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -750,6 +762,7 @@ private:
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
+    bool canReachTool(const std::string& name) const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
@@ -799,9 +812,27 @@ private:
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     void enforceMcpToolLimit();
+    void snapshotShellTargets(const std::string& command, const std::string& folder);
+    std::optional<std::string> shellFolderState(const std::string& folder) const;
+    std::vector<std::string> namedTaskFiles() const;
     Options options_;
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
+    struct PartialSummary {
+        std::string label;
+        std::vector<std::string> pages;
+    };
+    std::map<std::string, PartialSummary> turnPartialSummaries_;  // latest coverage by indexed path
     mutable std::mutex turnListingMu_;
+    struct ShellCheck {
+        std::vector<std::string> files;
+        std::string before;
+        std::string folder;
+        std::optional<std::string> folderBefore;
+        bool editCommand = false;  // a patch or directory copy can change files outside the bounded scan
+        bool editBeforeLast = false;  // a later command can fail after an earlier edit succeeded
+    };
+    std::optional<ShellCheck> pendingShellCheck_;
+    size_t lastShellChange_ = 0;  // one-based tool call number, including changes during review
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
@@ -878,6 +909,7 @@ private:
     mutable std::mutex workingFolderMu_;
     std::string workingFolder_;          // see setWorkingFolder
     std::string appSurface_;             // see setAppSurface
+    bool useAppGuidance() const { return appSurface_ == "agent_ui" || appSurface_ == "tui"; }
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.
@@ -982,6 +1014,7 @@ private:
     void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     std::string documentNote_;                   // see setDocumentNote; guarded by turnListingMu_
+    std::string heldDocumentNote_;               // transient model context, guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {
