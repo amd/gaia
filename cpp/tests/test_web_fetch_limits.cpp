@@ -593,6 +593,84 @@ TEST(WebSearchRateLimit, ASearchWaitsOutABlockAndSaysSo) {
     EXPECT_TRUE(has(said[0], "DuckDuckGo is limiting searches. Trying again in ")) << said[0];
 }
 
+// The waits a person really gets, checked without spending them.
+TEST(WebSearchRateLimit, ABlockThatStaysIsAskedAgainAfterOneThreeSixAndTenMinutes) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    LocalServer s;
+    std::mutex mu;
+    std::vector<long long> askedAt;
+    s.srv.Post("/s", [&](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lock(mu);
+        askedAt.push_back(std::chrono::duration_cast<std::chrono::seconds>(WebTools::searchWaitSkippedForTests()).count());
+        res.status = 202;
+        res.set_content("", "text/html");
+    });
+    s.start();
+    AllowPrivateFetch allow;
+    std::vector<std::string> said;
+    const auto patience = std::make_shared<SearchPatience>(SearchPatience::kDefault,
+                                                           [&said](const std::string& m) { said.push_back(m); });
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"), patience);
+    EXPECT_LT(secondsSince(started), 30.0) << "the waits were spent for real";
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+
+    std::lock_guard<std::mutex> lock(mu);
+    const std::vector<long long> planned{0, 60, 180, 360, 600};
+    ASSERT_EQ(askedAt.size(), planned.size()) << r.dump();
+    for (size_t i = 0; i < planned.size(); ++i) {
+        EXPECT_LE(askedAt[i], planned[i]) << "try " << i;
+        EXPECT_GE(askedAt[i], planned[i] - 10) << "try " << i;  // real time spent on the requests counts too
+    }
+    // Every 15 seconds of the ten minutes, so the wait never goes quiet.
+    EXPECT_GE(said.size(), 36u);
+    for (const std::string& m : said) EXPECT_TRUE(has(m, "DuckDuckGo is limiting searches. Trying again in ")) << m;
+}
+
+// A person who is watching can ask again, so they get an answer after about a minute, not eleven.
+TEST(WebSearchRateLimit, AWatchedSearchStopsAtTheSecondRefusalAndNamesTheKeyOnce) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    RateLimitedSearch s(1000, "");
+    AllowPrivateFetch allow;
+    const auto patience = std::make_shared<SearchPatience>(SearchPatience::kWatched);
+    const std::string endpoint = "http" + s.at("/s");
+    const std::string first = search(endpoint, patience).value("error", "");
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_LE(WebTools::searchWaitSkippedForTests().count(), 60 * 1000);
+    EXPECT_TRUE(has(first, "the web search was refused, so nothing in it was looked up just now")) << first;
+    EXPECT_TRUE(has(first, "asking again later can work")) << first;
+    EXPECT_TRUE(has(first, "TAVILY_API_KEY")) << first;
+
+    // Another search in the same turn ends at once, without asking DuckDuckGo again.
+    const std::string second = search(endpoint, patience).value("error", "");
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_TRUE(has(second, "the web search was refused, so nothing in it was looked up just now")) << second;
+    EXPECT_FALSE(has(second, "TAVILY_API_KEY")) << second;
+
+    // A fresh turn gets another 90 seconds, but the second refusal still asks for two minutes.
+    const auto waited = WebTools::searchWaitSkippedForTests();
+    patience->refill();
+    const json next = search(endpoint, patience);
+    EXPECT_TRUE(next.value("search_unavailable", false)) << next.dump();
+    EXPECT_GT(next.value("retry_after_seconds", 0), 90);
+    EXPECT_EQ(WebTools::searchWaitSkippedForTests(), waited);
+    EXPECT_EQ(s.served.load(), 2);
+}
+
 // DuckDuckGo refused gaiacpp's second search when it came within 12 seconds, from a new process too.
 TEST(WebSearchRateLimit, ManySearchesAreSpacedOutAcrossProcesses) {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();

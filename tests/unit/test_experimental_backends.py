@@ -476,6 +476,92 @@ def with_qwen4(monkeypatch, lemonade):
     return lemonade
 
 
+@pytest.mark.parametrize("tier", ["experimental", "guest"])
+def test_installable_hidden_loom_build_is_offered_by_name(lemonade, monkeypatch, tier):
+    """Lemonade 2026.52 hides these models until their engine is installed."""
+    info = lemonade.get_system_info()
+    info["recipes"] = {
+        **info["recipes"],
+        "loom": {"backends": {"hrx": {"state": "installable", "tier": tier}}},
+    }
+    monkeypatch.setattr(lemonade, "get_system_info", lambda timeout=None: info)
+    monkeypatch.setattr(lemonade, "health_check", lambda: {"version": "2026.52.0"})
+    monkeypatch.setattr(providers, "_uses_users_server", lambda: False)
+    rows = providers._list_models(
+        "local", hardware=lambda: info, health=lemonade.health_check
+    )
+    offered = [m for m in rows if m["id"] == QWEN4_LOOM]
+    assert len(offered) == 1
+    row = offered[0]
+    assert row["experimental"] and not row["backend_untested"]
+    assert row["recipe"] == "loom" and not row["downloaded"]
+    assert row["size_gb"] > 0
+    planned = _setup_rows()[QWEN4_LOOM]
+    assert planned["recipe"] == "loom" and planned["experimental"]
+    assert planned["chat_choice"] and not planned["in_lemonade"]
+    assert not planned["recommended"]
+
+
+@pytest.mark.parametrize(
+    "state,tier,unavailable",
+    [
+        ("unsupported", "experimental", False),
+        ("installed", "experimental", False),
+        ("installable", "core", False),
+        ("installable", None, False),
+        ("installable", "experimental", True),
+    ],
+)
+def test_no_hidden_loom_model_without_an_installable_backend(
+    lemonade, state, tier, unavailable
+):
+    info = lemonade.get_system_info()
+    info["recipes"] = {"loom": {"backends": {"hrx": {"state": state, "tier": tier}}}}
+    if unavailable:
+        info["unavailable_recipes"] = ["loom"]
+    rows = providers._list_models(
+        "local", hardware=lambda: info, health=lambda: {"version": "2026.52.0"}
+    )
+    assert not any(m["id"].casefold() == QWEN4_LOOM.casefold() for m in rows)
+
+
+def test_own_server_does_not_offer_an_install_gaia_cannot_make(lemonade, monkeypatch):
+    info = lemonade.get_system_info()
+    info["recipes"] = {
+        "loom": {"backends": {"hrx": {"state": "installable", "tier": "experimental"}}}
+    }
+    monkeypatch.setattr(providers, "_uses_users_server", lambda: True)
+    monkeypatch.setattr(lemonade, "get_system_info", lambda timeout=None: info)
+    monkeypatch.setattr(lemonade, "health_check", lambda: {"version": "2026.52.0"})
+    monkeypatch.setattr(
+        sp,
+        "_lemonade",
+        lambda: {"mode": "external", "url": "http://127.0.0.1:9/api/v1"},
+    )
+    rows = providers._list_models(
+        "local", hardware=lambda: info, health=lemonade.health_check
+    )
+    assert all(m["id"] != QWEN4_LOOM for m in rows)
+    assert not _setup_rows()[QWEN4_LOOM]["setup_offer"]
+
+
+@pytest.mark.parametrize("version", [None, "unknown", "2026.50.2", "2026.51.5"])
+def test_older_loom_server_can_have_the_engine_but_lack_the_model(
+    lemonade, version, monkeypatch
+):
+    info = lemonade.get_system_info()
+    info["recipes"] = {
+        "loom": {"backends": {"hrx": {"state": "installable", "tier": "experimental"}}}
+    }
+    rows = providers._list_models(
+        "local", hardware=lambda: info, health=lambda: {"version": version}
+    )
+    assert all(m["id"] != QWEN4_LOOM for m in rows)
+    monkeypatch.setattr(lemonade, "get_system_info", lambda timeout=None: info)
+    monkeypatch.setattr(lemonade, "health_check", lambda: {"version": version})
+    assert not _setup_rows()[QWEN4_LOOM]["setup_offer"]
+
+
 def test_only_qwen4_on_loom_is_experimental():
     from gaia.llm.backend_support import model_experimental
 

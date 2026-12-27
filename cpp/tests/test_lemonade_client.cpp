@@ -39,6 +39,16 @@ TEST(LemonadeClientTest, ConstantsValues) {
     EXPECT_EQ(LEMONADE_MODEL_LOAD_TIMEOUT, 12000);
 }
 
+TEST(LemonadeClientTest, ModelCapacityKeepsItsPositionalFields) {
+    const ModelCapacity cap{2, 32768, true, "llamacpp", ""};
+    EXPECT_EQ(cap.slots, 2);
+    EXPECT_EQ(cap.contextSize, 32768);
+    EXPECT_TRUE(cap.sharedWindow);
+    EXPECT_EQ(cap.recipe, "llamacpp");
+    EXPECT_TRUE(cap.unknown.empty());
+    EXPECT_FALSE(cap.slotsStated);
+}
+
 TEST(LemonadeClientTest, ModelIdsMatchToleratesUserPrefixCaseAndSpaces) {
     EXPECT_TRUE(modelIdsMatch("Gemma-4-E4B-it-GGUF", "gemma-4-e4b-it-gguf"));
     EXPECT_TRUE(modelIdsMatch("user.Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"));

@@ -73,11 +73,11 @@ struct GAIA_API LemonadeHealth {
 /// How many requests a loaded model serves at once.
 struct GAIA_API ModelCapacity {
     int slots = 0;        // llama.cpp slots; 0 when the server did not say
-    bool slotsStated = false;  // its launch flags name the count
     int contextSize = 0;  // the window the model was loaded with; 0 when not reported
     bool sharedWindow = false;  // --kv-unified: every slot draws on the one window
     std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
     std::string unknown;  // why slots is 0 (empty when it is known)
+    bool slotsStated = false;  // its launch flags name the count
 };
 
 // ---- Composite status ----

@@ -336,6 +336,8 @@ def test_failed_local_title_attempts_follow_the_reported_slots(
         ("llamacpp", "--parallel 2", 1),
         ("loom", "", 1),
         ("flm", "", 1),
+        ("flm", "--parallel 1", 1),
+        ("loom", "-np 1", 1),
     ],
 )
 def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
