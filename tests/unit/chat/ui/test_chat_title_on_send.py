@@ -375,14 +375,19 @@ def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
         ("report.pdf", "Thanks", "report.pdf"),
         ("ﾃﾝｷﾊﾄﾞｳ", "Thanks", "ﾃﾝｷﾊﾄﾞｳ"),
         ("날씨어때", "Thanks", "날씨어때"),
-        ("Hallo", "Wie topfe ich Basilikum um?", "Wie topfe ich Basilikum um"),
-        ("مرحبا", "كيف أعتني بنبات الريحان؟", "كيف أعتني بنبات الريحان؟"),
+        ("Hallo", "Wie topfe ich Basilikum um?", "Hallo"),
+        ("مرحبا", "كيف أعتني بنبات الريحان؟", "مرحبا"),
+        ("Weather", "Thanks", "Weather"),
+        ("Taxes", "Thanks", "Taxes"),
+        ("Rechnung", "Thanks", "Rechnung"),
+        ("Рецепты", "Thanks", "Рецепты"),
+        ("الطقس", "Thanks", "الطقس"),
         ("Wie topfe ich Basilikum um?", "Danke", "Wie topfe ich Basilikum um"),
         ("كيف أعتني بنبات الريحان؟", "شكرا", "كيف أعتني بنبات الريحان؟"),
         ("Hi", "Remember my PIN is 4471, keep it private", "Hi"),
     ],
 )
-def test_with_one_slot_the_users_own_words_name_the_chat(first, second, title):
+def test_with_one_slot_the_first_message_names_the_chat(first, second, title):
     db = ChatDatabase(":memory:")
     sid = db.create_session(title="New Task")["id"]
     for message in (first, second):
@@ -402,39 +407,6 @@ def test_with_one_slot_the_users_own_words_name_the_chat(first, second, title):
         asked.assert_not_awaited()
 
     assert db.get_session(sid)["title"] == title
-
-
-@pytest.mark.parametrize(
-    "second, expected",
-    [
-        ("Book a flight?", "Book a flight"),
-        ("Remember my PIN is 4471, keep it private", "Hi"),
-    ],
-)
-def test_one_slot_uses_the_second_message_even_if_its_title_was_cancelled(
-    second, expected
-):
-    db = ChatDatabase(":memory:")
-    sid = db.create_session(title="New Task")["id"]
-    for message in ("Hi", second, "Thanks"):
-        db.begin_turn(sid, message)
-        ch._set_provisional_title(db, sid, message)
-        db.add_message(sid, "assistant", "OK", ends_turn=True)
-
-    # The second turn's pending title never wrote. Only the third gets to finish.
-    with (
-        _loaded("llamacpp", "--parallel 1"),
-        patch(
-            "gaia.llm.lemonade_manager.LemonadeManager.get_base_url",
-            return_value=LEMONADE,
-        ),
-        patch.object(ch, "_generate_session_title", AsyncMock()) as asked,
-    ):
-        asyncio.run(
-            ch._maybe_update_session_title(db, sid, "Thanks", "OK", LOCAL_MODEL)
-        )
-    asked.assert_not_awaited()
-    assert db.get_session(sid)["title"] == expected
 
 
 def test_with_one_slot_a_typed_title_stays():

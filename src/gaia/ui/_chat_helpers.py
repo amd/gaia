@@ -1101,23 +1101,6 @@ def _is_short_opener(user_msg: str) -> bool:
     return bool(text) and len(text) <= _SHORT_OPENER_MAX_CHARS
 
 
-def _is_one_word_opener(user_msg: str) -> bool:
-    """True for "Hallo" or "مرحبا": the next message names the chat better."""
-    text = user_msg.strip()
-    if len(text) > 12:
-        return False
-    # A short question, path or filename can be the whole request. Keep
-    # unspaced phrases intact, including half-width Japanese characters.
-    word = unicodedata.normalize("NFKC", text).rstrip("!.,")
-    return word.isalpha() and not _scripts(word) & {
-        "CJK",
-        "HIRAGANA",
-        "KATAKANA",
-        "THAI",
-        "HANGUL",
-    }
-
-
 def _is_question_like(line: str) -> bool:
     """True when a line ends in a real question mark and has words to name."""
     words = _re.findall(r"[^\W\d_]+", line.lower())
@@ -1477,26 +1460,19 @@ async def _title_when_model_free(
 
 def _first_exchange(
     db: ChatDatabase, session_id: str, user_msg: str, assistant_msg: str
-) -> tuple[str, str, str]:
-    """The opening message, its reply and the user's next nonempty message."""
+) -> tuple[str, str]:
+    """The session's first user question and the reply that followed it."""
     messages = db.get_messages(session_id, limit=20)
     for i, msg in enumerate(messages):
         if msg.get("role") != "user" or not (msg.get("content") or "").strip():
             continue
-        second = next(
-            (
-                later["content"]
-                for later in messages[i + 1 :]
-                if later.get("role") == "user" and (later.get("content") or "").strip()
-            ),
-            "",
-        )
         if msg["content"] == user_msg:
-            return user_msg, assistant_msg, second
+            return user_msg, assistant_msg
         reply = messages[i + 1] if i + 1 < len(messages) else {}
-        answer = reply.get("content") or "" if reply.get("role") == "assistant" else ""
-        return msg["content"], answer, second
-    return user_msg, assistant_msg, ""
+        return msg["content"], (
+            reply.get("content") or "" if reply.get("role") == "assistant" else ""
+        )
+    return user_msg, assistant_msg
 
 
 async def _cancel_pending_title(session_id: str) -> None:
@@ -1584,9 +1560,7 @@ async def _maybe_update_session_title(
     title_is_custom = bool(session.get("title_is_custom"))
     latest_msg = said = user_msg
     # Name the chat after its first question, even when that turn was stopped.
-    user_msg, assistant_msg, second_msg = _first_exchange(
-        db, session_id, user_msg, assistant_msg
-    )
+    user_msg, assistant_msg = _first_exchange(db, session_id, user_msg, assistant_msg)
     # A later turn is title material only when the model already found no
     # topic in the first exchange and that exchange was a short opener, like
     # "hi, can you help me?". Otherwise the first exchange alone names the
@@ -1623,23 +1597,9 @@ async def _maybe_update_session_title(
     if not _ui_cloud_provider(title_model) and await _one_slot(base_url, title_model):
         logger.info(
             "Auto-title: %s has one slot, which holds the chat; keeping the title "
-            "made from the user's message",
+            "made from the user's first message",
             title_model,
         )
-        # A third message can cancel the second turn's pending title. Use
-        # that stored second message even when a later turn finishes the job.
-        if (
-            second_msg
-            and _is_one_word_opener(user_msg)
-            and not says_sensitive(second_msg)
-        ):
-            named = _title_from_question(second_msg)
-            if (
-                named
-                and named != current_title
-                and not _private_title(named, session.get("created_at"))
-            ):
-                db.replace_auto_title(session_id, current_title, named)
         return
 
     with _AUTO_TITLE_LOCK:
