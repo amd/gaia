@@ -3636,6 +3636,7 @@ struct RefusalRig {
     std::unique_ptr<TestAgent> agent;
     std::string tabUrl = "https://example.com/";
     std::string pageText = "x";
+    bool blankPage = false;
     std::atomic<int> acts{0};
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     std::string actError;                             // a bridge error code: the step never reached the page
@@ -3695,11 +3696,12 @@ struct RefusalRig {
             const auto link = [](const char* ref, const char* name, const char* href) {
                 return gaia::json{{"ref", ref}, {"role", "link"}, {"name", name}, {"href", href}};
             };
-            const gaia::json value = {
+            gaia::json value = {
                 {"url", tabUrl}, {"title", ""}, {"text", pageText}, {"truncated", false}, {"text_truncated", false},
                 {"elements", gaia::json::array({link("g1e1", "Admin", "http://localhost:8765/"),
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
+            if (blankPage) value["elements"] = gaia::json::array();
             reply(res, {{"tabId", "t"}, {"url", tabUrl},
                         {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
                                                        {"value", value}}})}});
@@ -3971,6 +3973,16 @@ TEST(BrowserPaneActOnceTest, AStepThatNeverReachedThePageIsStillAFailure) {
     rig.actError = "not_actionable";
     EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
     EXPECT_EQ(rig.acts, 0);
+}
+
+TEST(BrowserPaneActOnceTest, APageWithNothingToReadIsNotReportedAsEmpty) {
+    RefusalRig rig;
+    const std::string nothing = "The page shows nothing GAIA can read yet.";
+    EXPECT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "").find(nothing), std::string::npos);
+    rig.blankPage = true;
+    rig.pageText.clear();
+    const auto res = rig.run("browser_snapshot", gaia::json::object());
+    EXPECT_NE(res.value("snapshot", "").find(nothing), std::string::npos) << res.dump();
 }
 
 TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly) {

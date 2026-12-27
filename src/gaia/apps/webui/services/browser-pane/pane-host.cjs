@@ -100,6 +100,17 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
 const LOAD_TIMEOUT_MS = 30000;
 /** How long a read waits for a page that is still arriving, before it reads what is there. */
 const READY_TIMEOUT_MS = 10000;
+/** How long a read waits for a loaded page's own scripts to put something on it. */
+const BLANK_WAIT_MS = 3000;
+const PAGE_SHOWS_SCRIPT = `(() => {
+  const body = document.body;
+  const shows = Boolean(body) && (
+    (body.innerText || "").trim() !== "" ||
+    body.querySelector("a[href],button,input,select,textarea,img,svg,canvas,video,iframe,frame,object,embed") !== null ||
+    [...body.querySelectorAll("*")].some((el) => el.shadowRoot)
+  );
+  return { state: document.readyState, shows };
+})()`;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
 const SHOT_TIMEOUT_MS = 20000;
@@ -1639,21 +1650,24 @@ class PaneHost {
     });
   }
 
-  /** Wait until a page that is still loading has its text: a tab read too early looks like an empty page. */
+  /** Wait until the page has something to read: one read too early looks like an empty page. */
   async pageReady(wc) {
-    const until = Date.now() + READY_TIMEOUT_MS;
-    while (typeof wc.isLoadingMainFrame === "function" && !wc.isDestroyed() && wc.isLoadingMainFrame()) {
+    if (typeof wc.isLoadingMainFrame !== "function") return;
+    const start = Date.now();
+    while (!wc.isDestroyed()) {
+      const loading = wc.isLoadingMainFrame();
+      const left = start + (loading ? READY_TIMEOUT_MS : BLANK_WAIT_MS) - Date.now();
       const main = wc.mainFrame;
       const arrived = Boolean(main.url) && main.url !== "about:blank";
-      const left = until - Date.now();
+      if (!loading && !arrived) return;
+      // A page that has only begun to arrive answers with nothing at all.
+      const page = arrived
+        ? await withTimeout(main.executeJavaScript(PAGE_SHOWS_SCRIPT, false), Math.max(left, 500), "Loading the page").catch(() => null)
+        : null;
+      if (page && page.shows && page.state !== "loading") return;
       if (left <= 0) {
-        if (arrived) return;
-        throw new BridgeError("timeout", "The page is still loading, so nothing on it was read yet. Call browser_snapshot again in a moment.");
-      }
-      if (arrived) {
-        const state = await withTimeout(main.executeJavaScript("document.readyState", false), left, "Loading the page").catch(() => null);
-        // A page that has only begun to arrive answers with nothing at all.
-        if (state === "interactive" || state === "complete") return;
+        if (!loading || (page && page.shows)) return;
+        throw new BridgeError("timeout", "The page is still loading and shows nothing yet, so it was not read. That doesn't mean an earlier step failed. Call browser_snapshot again in a moment.");
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }

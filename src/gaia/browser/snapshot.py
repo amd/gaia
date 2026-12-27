@@ -457,6 +457,12 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
             "browser_type."
         )
 
+    if not (snap.get("elements") or snap.get("text") or snap.get("tables")):
+        notes.append(
+            "The page shows nothing GAIA can read yet. It may still be filling in, "
+            "so read it again before deciding that an earlier step failed."
+        )
+
     if snap.get("dialog"):
         lines.insert(
             2,

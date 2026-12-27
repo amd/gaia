@@ -1265,7 +1265,10 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
         body << "Page text:\n" << text;
         if (merged.value("text_truncated", false)) body << "\n(text truncated)";
     }
-    return fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
+    const std::string page = fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
+    if (!body.str().empty()) return page;
+    return page + "\nThe page shows nothing GAIA can read yet. It may still be filling in, so read it again before "
+                  "deciding that an earlier step failed.";
 }
 
 std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLocked(const std::string& ref) const {

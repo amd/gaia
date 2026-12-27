@@ -63,11 +63,13 @@ app.whenReady().then(async () => {
        <div role="radio" aria-checked="true">Large</div>`
     )
   );
-  // Its order page is slow, so GAIA gets there before the text does.
+  // GAIA gets to its order pages before their text does: one is slow, one never finishes, one is filled in by script.
   const strangerPort = await listen((req, res) => {
     res.setHeader("Content-Type", "text/html").write("<!doctype html>");
-    const words = () => res.end(`<title>secret</title>secret words for ${req.url}`);
-    setTimeout(words, req.url === "/order-41" ? 4000 : 0);
+    const words = `secret words for ${req.url}`;
+    if (req.url === "/order-42") return;
+    if (req.url === "/order-43") res.end(`<div id="app"></div><script>setTimeout(() => { app.textContent = "${words}"; }, 2000)</script>`);
+    else setTimeout(() => res.end(`<title>secret</title>${words}`), req.url === "/order-41" ? 4000 : 0);
   });
   // Each button orders once, then the page does something GAIA wasn't approved for or can't read.
   const stranger = `http://127.0.0.1:${strangerPort}/`;
@@ -78,10 +80,11 @@ app.whenReady().then(async () => {
     Close: "window.close()",
     Ask: "confirm('Really?')",
   };
+  const more = { Endless: `window.open('${stranger}order-42')`, Script: `window.open('${stranger}order-43')` };
   let orders = 0;
   const shopPort = await listen((req, res) => {
     if (req.url === "/order") orders += 1;
-    const buttons = Object.entries(then).map(([name, js]) => `<button onclick="order(); ${js}">${name}</button>`);
+    const buttons = Object.entries({ ...then, ...more }).map(([name, js]) => `<button onclick="order(); ${js}">${name}</button>`);
     res.setHeader("Content-Type", "text/html").end(
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
@@ -185,10 +188,14 @@ app.whenReady().then(async () => {
   // What the result says to do reads the tab the click opened, once the user allows it.
   chat = "chat-pane-follow";
   pane.getHost().setView(chat, true);
-  const shop = await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?follow` }]);
-  const [, popup] = /(g\d+e\d+)\W+button\W+Popup/.exec(shop.said.join());
-  const [, tab] = /switch_to=\W*(tab-\d+)/.exec((await turn(["browser_click", { ref: popup }])).said.join()) || [];
-  const followed = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
+  const followed = {};
+  for (const name of ["Popup", "Endless", "Script"]) {
+    const shop = await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?follow=${name}` }]);
+    const [, button] = new RegExp(`(g\\d+e\\d+)\\W+button\\W+${name}`).exec(shop.said.join()) || [];
+    const { said } = await turn(["browser_click", { ref: button }]);
+    const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
+    followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
+  }
   console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);

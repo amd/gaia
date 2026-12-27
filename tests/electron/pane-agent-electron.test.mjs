@@ -81,8 +81,15 @@ test("the page's choices show what is chosen, and a long list is cut", async () 
 test("the result says how to read the tab a click opened, and that works", async () => {
   const { acted, followed, strangerPort } = await ran();
   assert.doesNotMatch(acted.Popup.said, /order-41|secret/, "only the site is named");
-  assert.deepEqual(followed.asked, [`Read http://127.0.0.1:${strangerPort} in GAIA Browser`]);
-  assert.match(followed.said[0], new RegExp(`a page on http://127\\.0\\.0\\.1:${strangerPort} that the user hasn't approved`));
-  assert.doesNotMatch(followed.said[0], /order-41|secret/, "listing the tabs names only the site");
-  assert.match(followed.said.at(-1), /secret words for \/order-41/);
+  const { asked, said } = followed.Popup;
+  assert.deepEqual(asked, [`Read http://127.0.0.1:${strangerPort} in GAIA Browser`]);
+  assert.match(said[0], new RegExp(`a page on http://127\\.0\\.0\\.1:${strangerPort} that the user hasn't approved`));
+  assert.doesNotMatch(said[0], /order-41|secret/, "listing the tabs names only the site");
+  assert.match(said.at(-1), /secret words for \/order-41/);
+});
+
+test("a page that is still filling in is waited for, and never read as empty", async () => {
+  const { followed } = await ran();
+  assert.match(followed.Script.said.at(-1), /secret words for \/order-43/);
+  assert.match(followed.Endless.said.at(-1), /The page is still loading and shows nothing yet, so it was not read/);
 });
