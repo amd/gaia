@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-7289DA?logo=discord&logoColor=white)](https://discord.com/invite/5xXzkMu8Zk)
 
-**GAIA** is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, for building, running and embedding local AI agents. Its native agent, **gaiacpp**, is one 11 to 19 MB binary that typically uses under 30 MB of memory. It runs models **on your own PC by default**, on Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use cloud models when you opt in.
+**GAIA** is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, for building, running and embedding local AI agents. Its native agent, **gaiacpp**, is one 18 to 28 MB binary that typically uses under 30 MB of memory. It runs models **on your own PC by default**, on Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use cloud models when you opt in.
 
 GAIA is also an agent factory: it uses coding-agent skills, evals and an auto-fix loop to build and improve agent harnesses. Local inference keeps your data private, avoids cloud usage fees, and supports air-gapped deployment with hardware-accelerated performance.
 
@@ -100,15 +100,15 @@ print(result)
 
 ---
 
-## gaiacpp: the GAIA agent in 11 to 19 MB
+## gaiacpp: the GAIA agent in 18 to 28 MB
 
 `gaiacpp` is the GAIA agent as one native program, with no Python runtime. It reads and writes files, runs shell commands, edits code, searches documents and the web, and remembers, while the model runs separately on the model server.
 
 | | `gaiacpp` | Previous Python agent (historical baseline) |
 |---|---|---|
-| Download | 11 MB (Windows), 14 MB (macOS), 19 MB (Linux); 5 to 7 MB compressed | 156 to 169 MB |
+| Download | 18 MB (Windows), 22 MB (macOS), 28 MB (Linux); 8 to 10 MB compressed | 156 to 169 MB |
 | Peak memory over 388 coding tasks | 17 MB at the median, 47 MB at most | About 190 MB after one turn |
-| Start-up | Under 50 ms to start and list its 40 tools | About 5 seconds |
+| Start-up | Under 50 ms to start and list its 38 tools | About 5 seconds |
 | One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
 
 Memory is the agent's own `peak_rss_mb`, measured on Linux over tasks of up to 297 steps; CI fails a build where a scripted run passes 128 MB or the median passes 30 MB. Start-up was timed on Windows. See [How these were measured](docs/guides/embed.mdx#why-gaiacpp).

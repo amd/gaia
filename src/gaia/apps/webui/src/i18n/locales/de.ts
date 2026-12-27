@@ -525,6 +525,8 @@ const messages: Messages = {
     'live.acceptEditsAuto': '„Änderungen annehmen“ ist aktiv, daher hat GAIA nicht vorher gefragt. {action}',
     'live.workspaceAuto': 'Workspace-Zugriff ist aktiv, daher hat GAIA nicht vorher gefragt. {action}',
     'live.toolAction': '{action}: {detail}',
+    'live.searchLimited': 'DuckDuckGo begrenzt Suchanfragen. Neuer Versuch in {seconds} s.',
+    'live.searchSpaced': 'DuckDuckGo lehnt schnelle Suchen ab. Suche startet in {seconds} s.',
     'live.readingPage': 'Liest Seite {page} von {total}…',
     'live.queued': 'Wartet auf die GPU – Platz {place} in der Warteschlange',
     'live.replyReady': 'GAIA hat geantwortet.',
