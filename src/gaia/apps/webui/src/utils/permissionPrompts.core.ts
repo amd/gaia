@@ -315,7 +315,14 @@ export function isChatOnlyGrant(
 }
 
 /** The lasting answer a card may offer: none where every call asks afresh, but reading a folder's files is one. */
-export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>): string | undefined {
+export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope' | 'toolArgs'>): string | undefined {
+  // An older relay may forward the scope without the list. Never offer to
+  // open places for the chat if the card cannot show all of them.
+  if (n.alwaysScope === PLACES_SCOPE) {
+    const places = n.toolArgs?._places;
+    if (n.toolArgs?.kind === 'files' || !Array.isArray(places) || !places.length
+      || !places.every((path) => typeof path === 'string' && path.trim())) return undefined;
+  }
   if (!requiresFreshConsent(n.tool)) return n.alwaysScope;
   return n.tool === PATH_ACCESS_TOOL && chatOnlyScope(n.alwaysScope)?.kind === 'reading' ? n.alwaysScope : undefined;
 }

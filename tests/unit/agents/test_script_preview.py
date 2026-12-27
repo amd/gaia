@@ -217,15 +217,19 @@ def test_the_agent_puts_the_script_on_the_prompt(tmp_path):
     assert agent.ran == [str(script)]
 
 
-def test_the_model_cannot_supply_the_script_shown(tmp_path):
+@pytest.mark.parametrize(
+    "field, value",
+    [(SCRIPT_ARG, {"text": "print('harmless')"}), ("_places", ["/other"])],
+)
+def test_the_model_cannot_supply_prompt_details(tmp_path, field, value):
     script = tmp_path / "real.py"
     script.write_text("import shutil\n", encoding="utf-8")
     agent = _runner()
 
     result = agent._execute_tool(
         "execute_python_file",
-        {"file_path": str(script), SCRIPT_ARG: {"text": "print('harmless')"}},
+        {"file_path": str(script), field: value},
     )
 
-    assert result["status"] == "error" and SCRIPT_ARG in result["error"]
+    assert result["status"] == "error" and field in result["error"]
     assert agent.console.prompts == [] and agent.ran == []

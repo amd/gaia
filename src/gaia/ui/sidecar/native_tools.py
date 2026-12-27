@@ -34,9 +34,6 @@ _CHAT_ONLY_SCOPES = (
     PLACES_SCOPE,
 )
 
-#: The places outside the chat's folders a command's prompt lists, among its arguments.
-PLACES_ARG = "_places"
-
 
 _CHANGES_SCOPE = "changes to files in "
 

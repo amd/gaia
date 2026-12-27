@@ -83,6 +83,24 @@ def test_openapi_and_human_contract_document_emitted_final_fields():
         assert field in contract, field
 
 
+def test_command_places_are_an_array_of_paths_in_the_published_prompt_context():
+    contract = CONTRACT.read_text(encoding="utf-8")
+    section = contract.split("// needs_confirmation\n", 1)[1]
+    block = section.split("// needs_input", 1)[0]
+    schema = json.loads(
+        "\n".join(line.partition("//")[0] for line in block.splitlines())
+    )
+    context = schema["properties"]["prompt_context"]
+    assert context["properties"]["places"] == {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+    description = json.loads(OPENAPI.read_text(encoding="utf-8"))["paths"][
+        "/v1/gaia/query"
+    ]["post"]["responses"]["200"]["description"]
+    assert "places?" in description
+
+
 def test_contract_declares_twelve_canonical_types():
     contract = CONTRACT.read_text(encoding="utf-8")
     assert "The twelve canonical event types" in contract

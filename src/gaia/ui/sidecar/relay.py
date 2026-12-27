@@ -46,6 +46,7 @@ from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
+    PLACES_ARG,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
     is_mcp_tool_name,
@@ -70,7 +71,6 @@ from gaia.ui.event_narration import (
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
-    PLACES_ARG,
     as_flagship_call,
     grant_tool,
     is_chat_only_scope,

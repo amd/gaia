@@ -646,8 +646,10 @@ _QUERY_SSE_RESPONSES = {
             "the arguments the model sent for the gated call, each value capped "
             "at 64,000 characters (`args_truncated: true` when one was cut); "
             "what the agent adds to its prompt is in `prompt_context` "
-            "{working_directory?, risk_note?, file_path?, script?}, never in "
-            '`args`. A warning status (`level: "warning"`) may carry '
+            "{working_directory?, risk_note?, file_path?, places?, script?}, never in "
+            "`args`. A command's `places` lists the paths outside the chat's folders. "
+            '`always_scope: "these places"` offers access to all of them for this chat. '
+            'A warning status (`level: "warning"`) may carry '
             "`key` (a locale message key) and string-valued `params` so a "
             "client renders it in its own language, falling back to "
             "`message` for an unknown key. The "

@@ -14849,6 +14849,69 @@ TEST(GaiaAgentTest, RefusedFolderIsRememberedForRestOfTurnAcrossFileAndShellTool
     EXPECT_EQ(asks.size(), 3u);
 }
 
+TEST(GaiaAgentTest, AnUnansweredCommandCardCoversEachListedPlaceForThisTurnOnly) {
+    Workdir w, first, second, unrelated;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setPathAccessPrompt([](const std::string&) {
+        ADD_FAILURE() << "the command should ask on its own card";
+        return false;
+    });
+    GaiaAgent::FileCards cards;
+    cards.shown = [] { return true; };
+    agent.setFileCards(std::move(cards));
+    int asks = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        EXPECT_EQ(tool, "bash_execute");
+        EXPECT_EQ(agent.fileCard().places.size(), asks == 0 ? 2u : 1u);
+        ++asks;
+        return ToolConfirmResult::UNATTENDED;
+    });
+    const auto list = [&](const std::string& paths) {
+        return agent.toolRegistry().executeTool("bash_execute", {{"command", "ls " + paths}});
+    };
+    const auto quoted = [](const Workdir& dir) { return "\"" + dir.path.generic_u8string() + "\""; };
+    const auto unanswered = list(quoted(first) + " " + quoted(second));
+    ASSERT_TRUE(unanswered.value("not_executed", false)) << unanswered.dump();
+    ASSERT_EQ(asks, 1);
+    for (const auto& path : {quoted(first), quoted(second)}) {
+        const auto retry = list(path);
+        EXPECT_NE(retry.value("error", "").find("already refused this turn"), std::string::npos) << retry.dump();
+    }
+    EXPECT_EQ(asks, 1);
+    EXPECT_TRUE(list(quoted(unrelated)).value("not_executed", false));
+    EXPECT_EQ(asks, 2);
+}
+
+TEST(GaiaAgentTest, AnUnansweredOutsideWriteSuppressesThePathWithoutRecordingADenial) {
+    Workdir w, outside;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setPathAccessPrompt([](const std::string&) {
+        ADD_FAILURE() << "the write should ask on its own card";
+        return false;
+    });
+    GaiaAgent::FileCards cards;
+    cards.shown = [] { return true; };
+    agent.setFileCards(std::move(cards));
+    int asks = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        EXPECT_EQ(tool, "file_write");
+        EXPECT_TRUE(agent.fileCard().outside);
+        ++asks;
+        return ToolConfirmResult::UNATTENDED;
+    });
+    const fs::path target = outside.path / "report.txt";
+    const json args = {{"path", target.u8string()}, {"content", "first"}};
+    EXPECT_TRUE(agent.toolRegistry().executeTool("file_write", args).value("not_executed", false));
+    ASSERT_EQ(asks, 1);
+    EXPECT_FALSE(agent.toolRegistry().wasDeclined("file_write", args));
+    const auto retry = agent.toolRegistry().executeTool("file_write", {{"path", target.u8string()}, {"content", "revised"}});
+    EXPECT_NE(retry.value("error", "").find("already refused this turn"), std::string::npos) << retry.dump();
+    EXPECT_EQ(asks, 1);
+    EXPECT_FALSE(fs::exists(target));
+}
+
 TEST(GaiaAgentTest, RefusedFolderMemoryClearsOnNewTurn) {
     Workdir w;
     Workdir refused;

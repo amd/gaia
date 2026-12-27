@@ -188,6 +188,7 @@ from gaia.agents.base.text_task import (
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PATH_TOOLS,
+    PLACES_ARG,
     RESOLVED_PATH_ARG,
     SCRATCH_ARG,
     SITE_ARG,
@@ -10802,6 +10803,7 @@ Do NOT wrap conversational replies in JSON.
                 RESOLVED_PATH_ARG,
                 SCRIPT_ARG,
                 SITE_ARG,
+                PLACES_ARG,
             )
         )
         if reserved:

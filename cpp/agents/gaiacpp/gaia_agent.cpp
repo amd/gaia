@@ -1612,6 +1612,7 @@ void GaiaAgent::registerTools() {
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
         outsideCommand_ = {};
+        approvedTarget_.clear();
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.
