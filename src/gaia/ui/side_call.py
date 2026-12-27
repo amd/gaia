@@ -10,8 +10,11 @@ loading a model that isn't already loaded.
 
 from __future__ import annotations
 
+import logging
 from contextlib import nullcontext
 from typing import Any, Dict, Optional
+
+log = logging.getLogger(__name__)
 
 #: Engines whose chat templates take ``enable_thinking``, read off the loaded
 #: model, so a model GAIA doesn't know by name (a Loom build) still gets it.
@@ -22,6 +25,22 @@ def _template_has_switch(model_id: str, loaded_entry: Dict[str, Any]) -> bool:
     """Whether a side call to the loaded *model_id* may send ``enable_thinking``."""
     recipe = str(loaded_entry.get("recipe") or "").lower()
     return recipe in _THINKING_SWITCH_RECIPES or model_id.upper().endswith("GGUF")
+
+
+def _loaded_entry(client: Any, model_id: str) -> Optional[Dict[str, Any]]:
+    """*model_id*'s entry in Lemonade's ``/health``, or None when it isn't loaded."""
+    from gaia.llm.lemonade_client import _model_ids_match
+
+    loaded = client.health_check().get("all_models_loaded", [])
+    return next(
+        (m for m in loaded if _model_ids_match(m.get("model_name"), model_id)), None
+    )
+
+
+def _server_restarted(client: Any, model_id: str, before: Dict[str, Any]) -> bool:
+    """Whether the engine process that had the request is gone."""
+    now = _loaded_entry(client, model_id)
+    return now is None or now.get("pid") != before.get("pid")
 
 
 def ask_resident_model(
@@ -42,7 +61,8 @@ def ask_resident_model(
     model's residency checked, and the side slot used. A local model's budget
     is *max_tokens* plus its reasoning headroom; a cloud model's is
     *cloud_max_tokens*. *timeout* bounds both the wait for the model slot and
-    the request; *priority* is the lease priority.
+    the request; *priority* is the lease priority. A local request that fails
+    because its engine died and was restarted is sent once more.
 
     Returns None when local *model_id* isn't loaded. Errors from the client or
     the broker (``LemonadeClientError``, ``BrokerUnavailableError``,
@@ -52,7 +72,7 @@ def ask_resident_model(
     from gaia.llm.lemonade_client import (
         SIDE_SLOT,
         LemonadeClient,
-        _model_ids_match,
+        LemonadeClientError,
         no_thinking_kwargs,
         reasoning_headroom,
     )
@@ -70,11 +90,7 @@ def ask_resident_model(
     lease = model_lease(model_id, priority=priority) if local else nullcontext()
     with lease_wait_limit(timeout), lease:
         if local:
-            loaded = client.health_check().get("all_models_loaded", [])
-            entry = next(
-                (m for m in loaded if _model_ids_match(m.get("model_name"), model_id)),
-                None,
-            )
+            entry = _loaded_entry(client, model_id)
             if entry is None:
                 return None
             if not kwargs and _template_has_switch(model_id, entry):
@@ -83,12 +99,23 @@ def ask_resident_model(
                 kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
             if client.slot_count(model_id) > SIDE_SLOT:
                 kwargs["id_slot"] = SIDE_SLOT
-        return client.chat_completions(
-            model_id,
-            [{"role": "user", "content": prompt}],
-            max_tokens=budget,
-            temperature=temperature,
-            timeout=timeout,
-            auto_download=False,
-            **kwargs,
-        )
+
+        def send() -> Dict[str, Any]:
+            return client.chat_completions(
+                model_id,
+                [{"role": "user", "content": prompt}],
+                max_tokens=budget,
+                temperature=temperature,
+                timeout=timeout,
+                auto_download=False,
+                **kwargs,
+            )
+
+        try:
+            return send()
+        except (LemonadeClientError, OSError) as failed:
+            # A reload can outlast *timeout*; Lemonade holds this one until it ends.
+            if not local or not _server_restarted(client, model_id, entry):
+                raise
+            log.warning("The model server restarted under a side request: %s", failed)
+            return send()
