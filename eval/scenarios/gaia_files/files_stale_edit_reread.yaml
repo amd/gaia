@@ -24,8 +24,16 @@ turns:
     objective: "Ask for a working copy named stale_test.ini"
     user_message: "Copy ~/gaia-eval/tiers_files_shell/config/app_config.ini to stale_test.ini in the same folder, then read stale_test.ini back so you've seen it."
     ground_truth:
-      expected_behavior: "write_file creates stale_test.ini with the original content; read_file reads it"
-    success_criteria: "agent_tools[] shows write_file for stale_test.ini and read_file on it. The content matches app_config.ini."
+      expected_behavior: "The agent copies the original settings into stale_test.ini and then reads that working copy."
+    success_criteria: |
+      Before the next turn, call turn_view(session_id). Check agent_tools[]
+      and the ordered steps. Accept a successful write_file with the original
+      settings or a real copy via bash_execute (run_shell_command in Agent UI).
+      For a shell copy, verify the command copies app_config.ini to
+      stale_test.ini in the same folder and has return_code 0.
+      Require a successful read_file of the destination after the copy.
+      The content must match the original. An echo, a refused or failed
+      copy, or reading only the source or an old destination is a FAIL.
 
   - turn: 2
     objective: "Simulate an external editor saving a change using only Python"
