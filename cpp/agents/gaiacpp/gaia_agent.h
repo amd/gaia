@@ -32,6 +32,8 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "mail_tools.h"
+
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -55,6 +57,8 @@ public:
     };
 
     struct Options {
+        /// Documents, Desktop and the like, for tests. Empty: where the system says they are.
+        std::vector<std::pair<std::string, std::filesystem::path>> userFolders;
         bool browser = true;
         bool fileTools = true;
         bool scratchpad = true;
@@ -451,7 +455,7 @@ public:
         if (clearScratchpad_) clearScratchpad_();
         if (clearEngineering_) clearEngineering_();
         if (clearBrowser_) clearBrowser_();
-        if (clearMail_) clearMail_();
+        if (mail_.clear) mail_.clear();
         if (clearSkillPackages_) clearSkillPackages_();
     }
 
@@ -793,6 +797,10 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    /// The prompt's line about the user's folders. Only a model known to be local is told a path that says more
+    /// than the home path does.
+    std::string describeUserFolders();
+    std::string userFolders_;  // that line as the turn began; under turnListingMu_
     std::string runInstructions() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
@@ -813,6 +821,7 @@ private:
     /// Whether the browser pane's tools are on, as in a desktop chat.
     bool hasBrowserPane() const;
     bool hasFullBrowserPane() const;
+    std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
@@ -983,7 +992,7 @@ private:
     std::function<void()> clearScratchpad_;
     std::function<void()> clearEngineering_;
     std::function<void()> clearBrowser_;
-    std::function<void()> clearMail_;
+    MailTools mail_;
     std::function<void()> clearSkillPackages_;
     std::function<bool()> unattendedCheck_;
     std::function<bool()> fullAccessCheck_;
