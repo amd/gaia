@@ -50,8 +50,8 @@ inline size_t utf8SequenceLength(const std::string& s, size_t i) {
     return len;
 }
 
-/// @p s in lower case, byte for byte as long: Latin, Greek and Cyrillic, whatever the system's language is.
-inline std::string utf8Lower(std::string s) {
+/// Fold common Latin, Greek and Cyrillic case pairs for search, preserving UTF-8 byte offsets.
+inline std::string utf8CaseFold(std::string s) {
     for (size_t i = 0; i < s.size();) {
         const size_t length = utf8SequenceLength(s, i);
         if (length <= 1) {
@@ -69,6 +69,7 @@ inline std::string utf8Lower(std::string s) {
             else if (in(c, 0x388, 0x38A)) c += 37;
             else if (c == 0x38C) c = 0x3CC;
             else if (in(c, 0x38E, 0x38F)) c += 63;
+            else if (c == 0x3C2) c = 0x3C3;  // Final sigma and ordinary sigma share the same capital.
             else if (in(c, 0x400, 0x40F)) c += 80;
             else if (in(c, 0x139, 0x148) || in(c, 0x179, 0x17E) || in(c, 0x4C1, 0x4CE)) c += c & 1;
             else if ((in(c, 0x100, 0x177) && !in(c, 0x130, 0x131) && c != 0x138) || in(c, 0x460, 0x481) ||

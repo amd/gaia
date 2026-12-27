@@ -2368,8 +2368,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
         "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
         "containing '/' is matched against the path relative to the search "
         "root, otherwise against the file name. Files excluded by .gitignore, "
-        ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
-        "content_pattern (substring match within file contents) or use recent_days for the latest files.";
+        ".git/info/exclude, and the .git directory are skipped. Use recent_days for the latest files "
+        "or content_pattern for a literal substring. The search ignores case only if it finds no exact match.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
@@ -2494,7 +2494,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         // Lines that differ from content_pattern only in upper and lower case: the answer when none is exact.
         json otherCase = json::array();
         int otherCaseTotal = 0;
-        const std::string lowerPattern = utf8Lower(contentPattern);
+        const std::string foldedPattern = utf8CaseFold(contentPattern);
         int ignoredSkipped = 0;
         int unreadableFolders = 0;
         int unreadableFiles = 0;
@@ -2565,12 +2565,11 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 ++lineNum;
                 if (lineNum % 4096 == 0 && ended()) break;
                 const bool exact = line.find(contentPattern) != std::string::npos;
-                if (!exact && (total > 0 || utf8Lower(line).find(lowerPattern) == std::string::npos)) continue;
+                if (!exact && (total > 0 || utf8CaseFold(line).find(foldedPattern) == std::string::npos)) continue;
                 json& found = exact ? matches : otherCase;
                 ++(exact ? total : otherCaseTotal);
                 if (static_cast<int>(found.size()) < maxResults) {
-                    std::string context = line;
-                    if (context.size() > 200) context = context.substr(0, 200) + "...";
+                    const std::string context = line.size() > 200 ? utf8Clip(line, 200) + "..." : line;
                     found.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
                 }
             }
@@ -2590,7 +2589,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 {"total", looser ? otherCaseTotal : total},
                 {"ignored_skipped", ignoredSkipped},
             };
-            if (looser) result["other_case"] = "No line has these exact letters; these differ in upper and lower case.";
+            if (looser) result["other_case"] = "No exact match in the lines searched. These matches differ only in case.";
             if (statSkipped > 0) result["metadata_unavailable"] = statSkipped;
             if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
             if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;

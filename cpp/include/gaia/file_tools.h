@@ -259,7 +259,9 @@ public:
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
     ///           "searched": string, "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
     ///           "incomplete"?: true, "unreadable_folders"?: int, "unreadable_files"?: int,
-    ///           "metadata_unavailable"?: int, "note"?: string}
+    ///           "metadata_unavailable"?: int, "note"?: string, "other_case"?: string}
+    /// A content search returns only exact matches if it finds any. Otherwise, "other_case" marks
+    /// lines that match when case is ignored.
     /// ignored_skipped counts entries excluded by ignore rules. The walk also skips .git itself.
     /// Stop (a CommandCancelScope on the calling thread) or `timeLimit` ends the walk; the
     /// matches found so far come back with "incomplete" and a note saying which ended it.

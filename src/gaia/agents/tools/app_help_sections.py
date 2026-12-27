@@ -788,7 +788,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Find anything on your PC",
-        'Ask GAIA to find files by name, type, content or date. Name the folder to\nsearch, or use the chat\'s working folder. Use **Add a folder** in the **+**\nmenu to give the chat access to another folder.\n\n> *"Find all Python files in my Downloads folder"*\n>\n> *"Show me the largest files on my Desktop"*\n>\n> *"Search my project for files that import pandas"*\n\nCapital letters don\'t matter when you search by content: "passport" finds\n"Passport" too, unless a file has the exact letters.\n\nIf nothing matches, the search stops at that folder. In **Ask** mode, GAIA\nasks about each additional folder before searching it. Choosing **Deny**\nkeeps that folder out of the search. You can ask again in a later message.',
+        'Ask GAIA to find files by name, type, content or date. Name the folder to\nsearch, or use the chat\'s working folder. Use **Add a folder** in the **+**\nmenu to give the chat access to another folder.\n\n> *"Find all Python files in my Downloads folder"*\n>\n> *"Show me the largest files on my Desktop"*\n>\n> *"Search my project for files that import pandas"*\n\nWhen you search file contents for "passport", GAIA shows only lines with\n"passport" if it finds any. Otherwise it also looks for spellings such as\n"Passport" and "PASSPORT".\n\nIf nothing matches, the search stops at that folder. In **Ask** mode, GAIA\nasks about each additional folder before searching it. Choosing **Deny**\nkeeps that folder out of the search. You can ask again in a later message.',
     ),
     (
         "agent_ui",
