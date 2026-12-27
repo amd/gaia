@@ -2049,6 +2049,97 @@ def test_a_row_total_may_follow_a_different_count(counts):
 
 
 @pytest.mark.parametrize(
+    "inputs,first,second",
+    [
+        ("Modules", "Passed", "Failed"),
+        ("Files", "Errors", "Warnings"),
+        ("Stores", "Online", "In person"),
+        ("Test files", "Warnings", "Errors"),
+        ("Store count", "In person", "Online"),
+        ("Department", "Widgets", "Parts"),
+        ("Teams", "Wins", "Losses"),
+        ("Stores", "Pickups", "Deliveries"),
+        ("Projects", "Resolved", "Awaiting review"),
+    ],
+)
+def test_row_summaries_follow_the_breakdown_after_an_input_count(inputs, first, second):
+    records = [_run_python(f"12 {inputs}, 120 {first}, 150 {second}")]
+    table = (
+        f"| Suite | **{inputs}** | {first} | {second} | Total | Mean | Share |\n"
+        "|---|---|---|---|---|---|---|\n| unit | 12 | 120 | 150 | 270 | 135 | 44.44% |"
+    )
+    assert content_findings(table, records) == []
+    for value, wrong in (
+        ("270", "271"),
+        ("135", "136"),
+        ("135", "94.00"),
+        ("44.44%", "44.45%"),
+        ("44.44%", "42.55%"),
+    ):
+        assert content_findings(table.replace(value, wrong), records)
+
+
+@pytest.mark.parametrize(
+    "summary,number", [("Total", "270"), ("Mean", "135"), ("Share", "44.44%")]
+)
+def test_an_immediate_row_summary_can_identify_a_count_breakdown(summary, number):
+    records = [_run_python("12 modules, 120 passed, 150 failed")]
+    table = (
+        f"| Suite | Modules | Passed | Failed | {summary} |\n"
+        f"|---|---|---|---|---|\n| unit | 12 | 120 | 150 | {number} |"
+    )
+    assert content_findings(table, records) == []
+
+
+def test_a_row_summary_cannot_skip_an_unfamiliar_outcome_in_the_breakdown():
+    records = [_run_python("12 packages, 120 shipped, 135 in transit, 110 returned")]
+    table = (
+        "| Packages | Shipped | In transit | Returned | Total |\n"
+        "|---|---|---|---|---|\n| 12 | 120 | 135 | 110 | 365 |"
+    )
+    assert content_findings(table + "\nShipped: 32.88%.", records) == []
+    for wrong in ("245", "255", "230", "366"):
+        assert content_findings(table.replace("365", wrong), records)
+
+
+def test_a_partial_row_sum_must_be_adjacent_to_its_total():
+    records = [_run_python("12 modules, 120 passed, 150 failed, 30 skipped")]
+    header = "| Modules | Passed | Failed | Skipped | Total |\n|---|---|---|---|---|\n"
+    for row in ("12 | 120 | 150 | 30 | 270", "12 | 120 | 150 | - | 270"):
+        assert content_findings(header + f"| {row} |", records)
+
+
+def test_several_input_counts_can_precede_a_row_summary():
+    records = [_run_python("10 teams, 12 projects, 120 resolved, 150 pending")]
+    table = (
+        "| Teams | Projects | Resolved | Pending | Total |\n"
+        "|---|---|---|---|---|\n| 10 | 12 | 120 | 150 | 270 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("270", "162"), records)
+
+
+@pytest.mark.parametrize(
+    "headings",
+    [
+        "Delivered | Pending | Cancelled",
+        "Open | Blocked | Pending",
+        "Files | Folders | Links",
+    ],
+)
+@pytest.mark.parametrize("first", [12, 200])
+def test_a_row_summary_keeps_all_peer_counts(headings, first):
+    records = [_run_python(f"{first}, 120, 110")]
+    table = (
+        f"| {headings} | Total |\n|---|---|---|---|\n"
+        f"| {first} | 120 | 110 | {first + 230} |"
+    )
+    assert content_findings(table, records) == []
+    for wrong in (230, first + 110, first + 120):
+        assert content_findings(table.replace(str(first + 230), str(wrong)), records)
+
+
+@pytest.mark.parametrize(
     "status", ["Delivered", "Completed", "Done", "Open", "On hold"]
 )
 def test_status_columns_include_every_count_in_totals_and_shares(status):

@@ -1497,6 +1497,12 @@ _RUN_INPUT = re.compile(r"(?:files?|suites?)", re.I)
 _RUN_RESULT = re.compile(
     r"\b(?:passed|failed|skipped|failures?|xfail|xpass|pass rate)\b", re.I
 )
+# Recognizable peers cannot be split to make a partial sum fit. These only
+# protect a group. They never choose the contributors to a row or column.
+_COUNT_PEERS = (
+    re.compile(r"(?:.*(?:ed|ing)|open|done|on hold)"),
+    re.compile(r"(?:files?|folders?|links?|director(?:y|ies))"),
+)
 _RELATIVE_CHANGE = re.compile(
     r"\b(?:changes?|changed|margins?|growth|grew|grown|gains?|lost|loss|"
     r"up|down|rose|rise[ns]?|rising|fell|fall(?:en|ing)?|drop(?:ped|s)?|"
@@ -1601,6 +1607,52 @@ class _TableAxis:
             for b in self.prices[i + 1 :]
             if a in self.small_prices or b in self.small_prices
         )
+
+
+def _row_count_parts(
+    cells: List[Tuple[int, str, float, bool]],
+    row: Sequence[Tuple[str, Optional[str], str]],
+) -> List[float]:
+    """A row summary can identify a contiguous breakdown after small inputs.
+
+    Prefer the whole row. Only the extra small operands, which are not
+    standalone claims, can be left out. Keep one denominator for the row.
+    """
+    parts = [cell[2] for cell in cells]
+    end = cells[-1][0] + 1
+    if len(cells) < 3 or not cells[0][3] or end >= len(row):
+        return parts
+    cell, unit, heading = row[end]
+    match = _PURE_VALUE.match(cell)
+    if not match:
+        return parts
+    claim = _cell_number(match, unit)
+    if claim.unit != "%" and (claim.unit is not None or not _summary_label(heading)):
+        return parts
+    if _TableAxis(parts=parts).supports(claim, heading):
+        return parts
+    leading = next((i for i, cell in enumerate(cells) if not cell[3]), len(cells))
+    total = cells[-1][2]
+    for i in range(len(cells) - 2, 0, -1):
+        col, label, number, _ = cells[i]
+        if col + 1 != cells[i + 1][0]:
+            break
+        total += number
+        if i > leading:
+            continue
+        if claim.unit == "%":
+            # No stated total. Try just one alternative denominator.
+            if i != 1 or not _TableAxis(parts=parts[i:]).supports_rate(claim, heading):
+                continue
+        else:
+            amount = total / (len(cells) - i) if _MEAN.search(heading) else total
+            if not _rounds_to(amount, claim):
+                continue
+        previous = cells[i - 1][1]
+        if any(p.fullmatch(previous) and p.fullmatch(label) for p in _COUNT_PEERS):
+            continue
+        return parts[i:]
+    return parts
 
 
 def _row_supports(value: _Value, operands: Sequence[Tuple[_Value, bool]]) -> bool:
@@ -1715,7 +1767,7 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                 start -= 1
         previous = index
         operands, claims = [], []
-        row_parts: List[float] = []
+        row_parts: List[Tuple[int, str, float, bool]] = []
         # Files are inputs in a test report, but summands in a directory listing.
         # A result heading only identifies the report. It never selects which
         # statuses to count.
@@ -1771,10 +1823,12 @@ def _row_calculations(answer: str, corpus: _Corpus) -> Tuple[Set[_Value], Set[_V
                             test_report and _RUN_INPUT.fullmatch(label.strip(" \t*_"))
                         )
                     ):
-                        row_parts.append(value.number)
+                        row_parts.append(
+                            (col, label.strip(" \t*_").casefold(), value.number, small)
+                        )
         # With only two counts (e.g. Files and Folders) both still contribute.
         if len(row_parts) >= 2:
-            axis.parts = row_parts
+            axis.parts = _row_count_parts(row_parts, row)
         if axis.price_count >= 2 or len(axis.counts) >= 2:
             rows.append(axis)
         for col, value, label in claims:
