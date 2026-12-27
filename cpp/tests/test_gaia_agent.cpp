@@ -8133,6 +8133,10 @@ TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
         {"list_files", "file_search"},
         {"get_system_info", "bash_execute"},
         {"skill_status", "list_skills"},
+        {"list_connected_mailboxes", "list_inbox"},
+        {"check_mailbox_access", "list_inbox"},
+        {"list_mail_folders", "list_inbox"},
+        {"list_waiting_on_you", "list_inbox"},
         // Only of use in data, picture or sound work, which starts with a skill.
         {"list_tables", "load_skill"},
         {"list_sd_models", "load_skill"},
@@ -8145,6 +8149,17 @@ TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
     };
     testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
     mode.set("1");
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set(home.path.u8string());
+    fs::create_directories(home.path / "skills" / "sample");
+    std::ofstream(home.path / "skills" / "sample" / "SKILL.md")
+        << "---\nname: sample\ndescription: A sample skill.\n---\n\nSample steps.\n";
+    fs::create_directories(home.path / "connectors");
+    std::ofstream(home.path / "connectors" / "grants.json")
+        << R"({"google": {"installed:gaia": ["https://www.googleapis.com/auth/gmail.readonly"]}})";
+    testsupport::EnvGuard mail("GAIA_MAIL_PYTHON");
+    mail.set((home.path / "unused-interpreter").u8string());
     for (const char* tier : {"full", "compact"}) {
         Workdir w;
         bench::MockLlmServer mock;
@@ -8176,6 +8191,35 @@ TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
             }
         }
         EXPECT_GT(checked, 5u) << tier;
+    }
+}
+
+TEST(GaiaAgentTest, TheInboxIsSentOnlyWhileAMailboxIsConnected) {
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set(home.path.u8string());
+    testsupport::EnvGuard mail("GAIA_MAIL_PYTHON");
+    mail.set((home.path / "unused-interpreter").u8string());
+    fs::create_directories(home.path / "connectors");
+    const auto inboxSent = [&](const std::string& grants) {
+        std::ofstream(home.path / "connectors" / "grants.json") << grants;
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("Hello.");
+        EXPECT_TRUE(agent.toolRegistry().hasTool("list_inbox"));
+        return has(toolNamesIn(json::parse(mock.receivedBodies().back())), "list_inbox");
+    };
+    EXPECT_TRUE(inboxSent(R"({"microsoft": {"installed:gaia": ["https://graph.microsoft.com/Mail.Read"]}})"));
+    for (const char* none : {"{}", "not json", R"({"google": {"installed:gaia": []}})",
+                             R"({"google": {"installed:gaia": ["https://www.googleapis.com/auth/calendar.readonly"]}})",
+                             R"({"google": {"custom:0123:other": ["https://www.googleapis.com/auth/gmail.readonly"]}})"}) {
+        EXPECT_FALSE(inboxSent(none)) << none;
     }
 }
 

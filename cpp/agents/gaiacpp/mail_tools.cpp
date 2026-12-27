@@ -4,9 +4,40 @@
 #include "mail_tools.h"
 #include "python_service.h"
 
+#include <gaia/security.h>
+
 #include <filesystem>
+#include <fstream>
+#include <iostream>
 
 namespace gaia {
+
+bool mailboxConnected() {
+    const std::string home = gaiaHome();
+    if (home.empty()) return false;
+    const auto path = std::filesystem::u8path(home) / "connectors" / "grants.json";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return false;
+    std::ifstream in(path, std::ios::binary);
+    const json grants = json::parse(in, nullptr, false);
+    if (!grants.is_object()) {
+        // The mail tools stay reachable through search_tools.
+        std::cerr << "gaiacpp: could not read which mailboxes are connected from " << path.u8string() << std::endl;
+        return false;
+    }
+    for (const char* provider : {"google", "microsoft"}) {
+        const json agents = grants.value(provider, json::object());
+        const json scopes = agents.is_object() ? agents.value("installed:gaia", json::array()) : json::array();
+        for (const auto& scope : scopes) {
+            if (!scope.is_string()) continue;
+            const auto& name = scope.get_ref<const std::string&>();
+            for (const char* reads : {"gmail.readonly", "gmail.modify", "Mail.Read"}) {
+                if (name.find(reads) != std::string::npos) return true;
+            }
+        }
+    }
+    return false;
+}
 
 std::function<void()> registerMailTools(ToolRegistry& registry, std::function<json()> context) {
     const auto python = getEnvVar("GAIA_MAIL_PYTHON");

@@ -2265,6 +2265,7 @@ void GaiaAgent::registerTools() {
         for (const auto& [name, tool] : toolRegistry().allTools()) {
             if (!tool.enabled || !tool.listed || kCritical.count(name)) continue;
             if (clearBrowser_ && name == "browser_click") continue;
+            if (name == "list_inbox" && mailboxConnected()) continue;
             if (options_.documentsOff && kDocumentsOff.count(name)) continue;
             if (toolRegistry().setListed(name, false)) heldBackTools_.push_back(name);
         }
