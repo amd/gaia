@@ -529,7 +529,7 @@ class _Claim:
     #: Another reading of the same text: "14.5mm" may be millimetres or
     #: millions in a finance memo.
     alt: Optional[_Value] = None
-    #: None unless this row matches a conversion, then whether it has a source.
+    #: Leave unrecognized or ambiguous conversions to the ordinary figure checks.
     conversion_sourced: Optional[bool] = None
 
 
@@ -1874,6 +1874,21 @@ _NEXT_RATE_LINE = re.compile(r"[ \t]*(?:,[ \t]*)?\r?\n[ \t]*(?:[-*•][ \t]+)?")
 _PAIR = re.compile(
     rf"\b([A-Z]{{3}}) */ *([A-Z]{{3}})(?: *[:=] *| +(?i:at) +| *)({_NUM})(?!\w|\.\d| *[-/]\d)"
 )
+# ISO 4217 codes from CLDR 48, plus ICU's fund and metal units.
+# Keep this local. Provider names in brackets are not currency codes.
+_RATE_CODES = "|".join(
+    "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND "
+    "BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CLF CLP CNY COP COU "
+    "CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS "
+    "GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD "
+    "JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL "
+    "MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK NPR "
+    "NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG "
+    "SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY "
+    "TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES VND VUV WST XAF XAG "
+    "XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XUA YER ZAR ZMW ZWG "
+    "ZWL".split()
+)
 # Interpret names and symbols only within a currency pair. A price such as
 # "¥150" alone says nothing about how much a dollar buys.
 _SHORT_RATE_NAMES = {"dollar": "USD", "pound": "GBP", "rupee": "INR"}
@@ -1882,6 +1897,7 @@ _RATE_NAMES = {
     "u.s. dollar": "USD",
     "canadian dollar": "CAD",
     "australian dollar": "AUD",
+    "singapore dollar": "SGD",
     "japanese yen": "JPY",
     "yen": "JPY",
     "chinese yuan": "CNY",
@@ -1902,18 +1918,19 @@ _RATE_SIGNS = {
     "£": "GBP",
 }
 _RATE_NAME = "|".join(map(re.escape, _RATE_NAMES))
-_RATE_CURRENCY = rf"(?:[A-Z]{{3}}|(?i:(?:{_RATE_NAME})s?))\b"
+_RATE_CURRENCY = rf"(?=[A-Za-z])(?:{_RATE_CODES}|(?i:(?:{_RATE_NAME})s?))\b"
 _RATE_SIGN = "|".join(map(re.escape, _RATE_SIGNS))
 # A source note such as "(ECB rate)" can follow the number. A unit such
 # as "(pesos)" or a different currency's rate must not pass as a note.
-_RATE_SOURCE = r"(?i:ECB|IMF|BOJ)\b"
+_RATE_SOURCE = rf"(?i:(?!{_RATE_CURRENCY})[A-Z]{{3}})\b"
 _RATE_NOTE = (
     rf"{_RATE_SOURCE}|"
     rf"(?i:(?:(?:{_RATE_SOURCE}|bank|daily|exchange|market|official|spot)[ \t]+)?(?:rate|quote))"
     r"|(?i:(?:as[ \t]+of[ \t]+)?today|source:[ \t]*[\w.-]+)"
 )
+_BRACKETED_NOTE = rf"[([][ \t]*(?:{_RATE_NOTE})[ \t]*[)\]]"
 _RATE_BOUNDARY = re.compile(
-    rf"[ \t]*(?:[([][ \t]*(?:{_RATE_NOTE})[ \t]*[)\]][ \t]*)?"
+    rf"[ \t]*(?:{_BRACKETED_NOTE}[ \t]*)?"
     r"(?:[,.;!?\r\n)\]]|(?i:and|as[ \t]+of|today|"
     r"for[ \t]+(?:(?:all|these|each|every|this|the)[ \t]+)?(?:invoices?|rows?|today))\b|$)"
 )
@@ -1932,10 +1949,20 @@ _BARE_PER_RATE = re.compile(
 )
 _UNIT_RATE = re.compile(
     rf"(?<![\w.,+−$€£¥-])(?:1[ \t]+(?P<base>{_RATE_CURRENCY})|(?P<unit>{_RATE_SIGN})[ \t]*1)"
-    rf"(?:[ \t]*=[ \t]*|[ \t]+(?i:is|equals)[ \t]+)"
-    rf"(?:(?P<sign>{_RATE_SIGN})[ \t]*)?(?P<value>{_NUM})(?!\w|\.\d| *[-/]\d)"
-    rf"(?:[ \t]+(?P<quote>(?!FOR\b|AND\b){_RATE_CURRENCY}))?"
-    rf"(?:[ \t]*[([][ \t]*(?P<label>(?!{_RATE_SOURCE}){_RATE_CURRENCY})[ \t]*[)\]])?"
+    rf"(?:[ \t]*(?:=|(?P<approx>[≈~→]))[ \t]*|[ \t]+(?i:is|equals)[ \t]+)"
+    rf"(?:(?P<qualifier>(?i:about|around|approx\.|[a-z]{{1,20}}ly))[ \t]+)?"
+    rf"(?:(?P<sign>{_RATE_SIGN})[ \t]*|(?P<prefix>{_RATE_CURRENCY})[ \t]+)?"
+    rf"(?P<value>{_NUM})(?!\w|\.\d| *[-/]\d)"
+    rf"(?:[ \t]+(?P<quote>{_RATE_CURRENCY}))?"
+    rf"(?:[ \t]*(?:{_BRACKETED_NOTE}[ \t]*)?[([][ \t]*(?P<label>(?i:{_RATE_CURRENCY}))"
+    rf"(?:[ \t]+(?i:rate|quote))?[ \t]*[)\]])?"
+)
+# A qualified pair may describe the same exchange. Never borrow a number
+# after unrelated text such as "USD/JPY unavailable. Invoice total 150".
+_UNCLEAR_PAIR = re.compile(
+    rf"\b([A-Z]{{3}})[ \t]*/[ \t]*([A-Z]{{3}})[ \t]*"
+    rf"(?:[≈~→]|(?i:(?:[a-z]+-)?market|rate|quote|indicative)\b)[ \t]*"
+    rf"({_NUM})(?!\w|\.\d| *[-/]\d)(?={_RATE_BOUNDARY.pattern})"
 )
 _BASE_RATES = re.compile(
     r"""\{[^{}]*["']rates["']\s*:\s*\{(?P<rates>[^{}]*)\}[^{}]*\}"""
@@ -2019,24 +2046,29 @@ def _stated_rates(text: str, *, request: bool = False) -> Iterable[Tuple[str, fl
         first = following
 
 
+_RatePairs = Dict[Tuple[str, float, bool], Set[str]]
+
+
 def _rate_evidence(
     sources: Sequence[str],
-) -> Tuple[Set[Tuple[str, float]], Dict[Tuple[str, float, bool], Set[str]]]:
+) -> Tuple[Set[Tuple[str, float]], _RatePairs, _RatePairs]:
     """Keep both currencies and direction when the source names a pair.
 
     A/B 150 means multiply A by 150 or divide B by 150. Remove the pair
     before reading single rates so its number cannot support A/C as well.
     """
-    targets: Dict[Tuple[str, float, bool], Set[str]] = {}
+    targets: _RatePairs = {}
+    unclear: _RatePairs = {}
     quotes: Set[Tuple[str, float]] = set()
 
     def currency(name: str) -> str:
-        return _RATE_NAMES.get(name.lower().removesuffix("s"), name)
+        return _RATE_NAMES.get(name.lower().removesuffix("s"), name.upper())
 
-    def add(base: str, quote: str, value: str) -> str:
-        targets.setdefault((base, _number(value), False), set()).add(quote)
+    def add(base: str, quote: str, value: str, *, uncertain: bool = False) -> str:
+        pairs = unclear if uncertain else targets
+        pairs.setdefault((base, _number(value), False), set()).add(quote)
         if quote:
-            targets.setdefault((quote, _number(value), True), set()).add(base)
+            pairs.setdefault((quote, _number(value), True), set()).add(base)
         return " "
 
     def reply(response: re.Match) -> str:
@@ -2053,21 +2085,22 @@ def _rate_evidence(
     def equation(m: re.Match) -> str:
         base = currency(m["base"]) if m["base"] else _RATE_SIGNS[m["unit"]]
         # The name, symbol and any parenthesized unit must agree.
-        units = {currency(v) for v in (m["quote"], m["label"]) if v}
+        units = {currency(v) for v in (m["prefix"], m["quote"], m["label"]) if v}
         if m["sign"]:
             units.add(_RATE_SIGNS[m["sign"]])
         if len(units) > 1:
             return " "
         # An unknown unit or a qualification such as "dollars CAD" must
         # not turn into a targetless rate or a US dollar quote.
-        name = (m["quote"] or "").lower().removesuffix("s")
+        name = (m["quote"] or m["prefix"] or "").lower().removesuffix("s")
         if (not name or name in _SHORT_RATE_NAMES) and not _RATE_BOUNDARY.match(
             m.string, m.end()
         ):
             return " "
-        if not units and m["base"] != base:
+        uncertain = bool(m["approx"] or m["qualifier"])
+        if not units and (uncertain or m["base"] != base):
             return " "
-        return add(base, next(iter(units), ""), m["value"])
+        return add(base, next(iter(units), ""), m["value"], uncertain=uncertain)
 
     # A truncated response must not borrow a base or a rates table from a
     # different lookup, the request, or a previous turn.
@@ -2083,8 +2116,9 @@ def _rate_evidence(
         )
         text = _PAIR.sub(lambda m: add(m[1], m[2], m[3]), text)
         text = _UNIT_RATE.sub(equation, text)
+        text = _UNCLEAR_PAIR.sub(lambda m: add(m[1], m[2], m[3], uncertain=True), text)
         quotes.update(_quoted_rates(text))
-    return quotes, targets
+    return quotes, targets, unclear
 
 
 def _conversion_target(blocks: Sequence[Block], claim: _Claim) -> str:
@@ -2094,7 +2128,7 @@ def _conversion_target(blocks: Sequence[Block], claim: _Claim) -> str:
     if not 0 <= col < len(header):
         return ""
     target = re.fullmatch(
-        rf"(?:(?:amount|total)[ _-])?({_CODES})", header[col].strip(), re.I
+        rf"(?:(?:amount|total)[ _-])?({_RATE_CODES})", header[col].strip(), re.I
     )
     return target[1].upper() if target else ""
 
@@ -2193,12 +2227,13 @@ def _mark_conversions(
     ]
     # Earlier messages can provide a rate without making a prior result
     # independent evidence for the new file or a copied script literal.
-    quotes, pairs = _rate_evidence([*independent, context])
+    quotes, pairs, unclear = _rate_evidence([*independent, context])
     quotes.update(_stated_rates(query, request=True))
     quotes.update(_stated_rates(context))
     amounts = _Corpus(_money_evidence("\n\n".join(independent))).numbers
     for currency, rate, divide, row in _conversion_rows(blocks, claims, factors):
         targets = pairs.get((currency, rate, divide), set())
+        possible = unclear.get((currency, rate, divide), set())
         quoted = (currency, rate) in quotes or ("", rate) in quotes or "" in targets
         for original in row:
             number = original.value.number
@@ -2206,14 +2241,21 @@ def _mark_conversions(
                 continue
             result = number / rate if divide else number * rate
             for claim in row:
-                if number != claim.value.number and _rounds_to(result, claim.value):
-                    target = _conversion_target(blocks, claim) if targets else ""
-                    claim.conversion_sourced = (
-                        claim.conversion_sourced
-                        or quoted
-                        or (bool(targets) and (not target or target in targets))
-                        or claim.value.number in amounts
-                    )
+                if claim.conversion_sourced or number == claim.value.number:
+                    continue
+                if not _rounds_to(result, claim.value):
+                    continue
+                target = (
+                    _conversion_target(blocks, claim) if targets or possible else ""
+                )
+                if (
+                    quoted
+                    or (targets and (not target or target in targets))
+                    or claim.value.number in amounts
+                ):
+                    claim.conversion_sourced = True
+                elif not possible or (target and target not in possible):
+                    claim.conversion_sourced = False
 
 
 def _unsupported(

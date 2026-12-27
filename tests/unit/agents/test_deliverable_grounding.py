@@ -1802,6 +1802,13 @@ def _invoice_with_quote(source, target, rate, quote):
         ("GBP", "USD", 1.27, "1.27 dollars per pound"),
         ("USD", "GBP", 0.79, "1 dollar equals 0.79 pounds"),
         ("USD", "INR", 83, "1 USD = 83 rupees"),
+        ("USD", "INR", 83, "1 USD = 83 INR (RBI)"),
+        ("USD", "INR", 83, "83 INR per USD [RBI]"),
+        ("USD", "JPY", 150.25, "1 USD = JPY 150.25"),
+        ("USD", "JPY", 150.25, "1 USD = JPY 150.25 (FED)"),
+        ("USD", "JPY", 150, "1 USD = 150 [SNB rate]"),
+        ("USD", "SGD", 1.34, "1 USD = 1.34 Singapore dollars (MAS)"),
+        ("GBP", "USD", 1.27, "1 pound = 1.27 dollars (BOE)"),
         ("USD", "JPY", 150, "1 USD = 150 JPY (ECB)"),
         ("USD", "JPY", 150, "1 USD = 150 (ECB)"),
         ("USD", "JPY", 150, "1 USD = 150 [IMF]"),
@@ -1818,6 +1825,69 @@ def _invoice_with_quote(source, target, rate, quote):
 )
 def test_invoice_rates_with_everyday_names_or_notes(source, target, rate, quote):
     assert _invoice_with_quote(source, target, rate, quote) == []
+
+
+@pytest.mark.parametrize(
+    "quote,expected",
+    [
+        ("1 USD = JPY 150.25", True),
+        ("1 USD = 150.25 JPY (XYZ)", True),
+        ("1 USD = 150.25 (JPY)", True),
+        ("1 USD = around JPY 150.25", None),
+        ("1 USD is around 150.25 JPY", None),
+        ("1 USD ≈ 150.25 JPY", None),
+        ("1 USD ≈ 150.25 (JPY)", None),
+        ("1 USD ≈ ¥150.25", None),
+        ("USD/JPY mid-market 150.25", None),
+        ("USD/JPY mid-market 150.26", False),
+        ("JPY/USD mid-market 150.25", False),
+        ("USD/CAD mid-market 150.25", False),
+        ("USD/JPY invoice 150.25", False),
+        ("USD/JPY unavailable 150.25", False),
+        ("1 USD ≈ 150.25 CAD", False),
+        ("1 USD ≈ 150.25 JPY (CAD)", False),
+        ("1 USD = not 150.25 JPY", False),
+        ("1 USD = JPY 150.25 (NZD)", False),
+        ("1 USD = 150.25 JPY [XCG]", False),
+        ("1 USD = 150.25 JPY (ZWG)", False),
+        ("1 USD = JPY 150.25 CAD", False),
+        ("1 USD = CAD 150.25 (RBI)", False),
+        ("1 USD = 150.25 JPY (HKD rate)", False),
+        ("1 USD = 150.25 JPY (cad)", False),
+        ("1 USD = 150.25 JPY [BOJ] (CAD)", False),
+        ("1 USD = -150.25 JPY", False),
+        ("JPY 150.25 on an invoice paid in USD", False),
+        ("USD/JPY unavailable. Invoice total 150.25", False),
+    ],
+)
+def test_only_an_unreadable_quote_for_the_same_rate_is_undecided(quote, expected):
+    path = "invoices_jpy.csv"
+    script = JPY_CODE.replace('"USD":150', '"USD":150.25')
+    output = "invoice,currency,amount,amount_jpy\nA,USD,1250,187812.50\n"
+    blocks = text_blocks(output, ".csv")
+    claims, _, _ = deliverables._scan(blocks)
+    deliverables._mark_conversions(
+        path, blocks, claims, [_run_python(script)], [], [LA3_INVOICES, quote], "", ""
+    )
+    result = next(c for c in claims if c.value.number == 187812.50)
+    assert result.conversion_sourced is expected
+    assert bool(_dollar_to_yen(shown=quote)) is (expected is False)
+
+
+def test_an_unclear_rate_applies_only_to_its_own_row_and_source():
+    quote = "1 USD ≈ 150 JPY"
+    for origin in ("shown", "context", "request"):
+        note = _yen_findings(**{origin: quote})[0].note
+        assert "187500.00" not in note
+        assert "214200.00" in note
+    writer = _run_python(JPY_CODE + f"print({quote!r})", quote)
+    assert "187500.00" in _yen_findings(before=[writer])[0].note
+
+
+def test_an_unclear_rate_used_for_division_still_needs_the_right_direction():
+    rest = "\nGBP=0.8615, SEK=11.42, CHF=0.941"
+    assert _la3_findings(shown="1 EUR ≈ 1.084 USD" + rest) == []
+    assert _la3_findings(shown="1 USD ≈ 1.084 EUR" + rest)
 
 
 @pytest.mark.parametrize(
