@@ -313,7 +313,11 @@ TEST(AgentResilience, OnlyADeadEngineGetsTheLongerRequest) {
 }
 
 TEST(AgentResilience, NothingIsResentLongerOnceTheReplyHasBegun) {
-    for (const std::string& begun : {streamedDelta({{"content", "Once"}}), streamedDelta({{"reasoning_content", "Hmm"}})}) {
+    const json half = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                    {"function", {{"name", "add"}, {"arguments", R"({"a":1,)"}}}}})}};
+    for (const std::string& begun : {streamedDelta({{"content", "Once"}}), streamedDelta({{"content", "<think>Hmm</think>Once"}}),
+                                     streamedDelta(half)}) {
+        SCOPED_TRACE(begun);
         bench::MockLlmServer mock;
         const AgentConfig cfg = streamingCfgFor(mock);
         mock.pushSseStream(begun + streamedError({{"message", kWatchdog}}));
@@ -321,6 +325,51 @@ TEST(AgentResilience, NothingIsResentLongerOnceTheReplyHasBegun) {
         agent.initForTest();
         EXPECT_EQ(agent.processQuery("hi")["status"], "error");
         EXPECT_EQ(mock.requestCount(), 1);
+    }
+}
+
+TEST(AgentResilience, AnEngineThatDiedWhileOnlyThinkingIsAskedOnceMore) {
+    for (const std::string& thought : {streamedDelta({{"reasoning_content", "Hmm"}}), streamedDelta({{"content", "<think>Hmm"}})}) {
+        for (const bool recovers : {true, false}) {
+            SCOPED_TRACE(thought + (recovers ? "recovers" : "dies again"));
+            bench::MockLlmServer mock;
+            const AgentConfig cfg = streamingCfgFor(mock);
+            mock.pushSseStream(thought + streamedError({{"message", kWatchdog}}));
+            mock.pushSseStream(recovers ? streamedAnswer("Hello!") : thought + streamedError({{"message", kWatchdog}}));
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const json r = agent.processQuery("hi");
+            EXPECT_EQ(r["result"], recovers ? "Hello!"
+                                            : "The model server stopped before it finished this answer. Send your message again.");
+            EXPECT_EQ(r["status"], recovers ? "success" : "error");
+            ASSERT_EQ(mock.requestCount(), 2);
+            EXPECT_EQ(lastSent(mock, 1), lastSent(mock, 0) + kExtraLine);
+        }
+    }
+}
+
+TEST(AgentResilience, AStoppedModelServerIsNeverReportedInItsOwnWords) {
+    struct ErrorConsole : SilentConsole {
+        std::vector<std::string>* said;
+        explicit ErrorConsole(std::vector<std::string>* s) : said(s) {}
+        void printError(const std::string& m) override { said->push_back(m); }
+    };
+    const json half = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                    {"function", {{"name", "add"}, {"arguments", R"({"a":1,)"}}}}})}};
+    const std::string plain = "The model server stopped before it finished this answer. Send your message again.";
+    for (const std::string& begun : {std::string(), streamedDelta({{"reasoning_content", "Hmm"}}), streamedDelta(half)}) {
+        SCOPED_TRACE(begun);
+        bench::MockLlmServer mock;
+        const AgentConfig cfg = streamingCfgFor(mock);
+        for (int i = 0; i < 2; ++i) mock.pushSseStream(begun + streamedError({{"message", kWatchdog}}));
+        ResilienceAgent agent(cfg);
+        std::vector<std::string> said;
+        agent.setOutputHandler(std::make_unique<ErrorConsole>(&said));
+        agent.initForTest();
+        const json r = agent.processQuery("hi");
+        EXPECT_EQ(r["result"], plain);
+        EXPECT_EQ(said, std::vector<std::string>{plain});
+        EXPECT_TRUE(agent.executed.empty());
     }
 }
 

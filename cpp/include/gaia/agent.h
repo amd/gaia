@@ -926,6 +926,8 @@ private:
 
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
+    /// The model's engine on this PC died, so GAIA may ask again: no other machine is billed or left running.
+    bool localEngineDied(const std::exception& e, const AgentConfig& cfg);
 
     /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or for a
     /// hosted model whose window nobody chose, its provider's (hostedContextWindow).
@@ -1105,6 +1107,8 @@ private:
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
+    // Whether the latest streamed request, which failed, had begun its answer or a tool call: thinking doesn't count.
+    bool replyBegan_ = false;
     std::vector<Message> conversationHistory_;
     // Indexed only against the retained history. Keep the text out of history(), transcripts,
     // saved chats and exports. Cleared on any replacement of that history or model switch.

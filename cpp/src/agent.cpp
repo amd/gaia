@@ -1434,6 +1434,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     requestSentAt_.reset();
     firstPieceAt_.reset();
+    replyBegan_ = false;
 
     // Build OpenAI-compatible request.
     // NOTE: n_ctx is intentionally omitted — context size is set at model load
@@ -1676,6 +1677,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 silenceSec
             );
         } catch (const std::exception& e) {
+            replyBegan_ = acted || !stripReasoning(accumulated).empty();
             if (pastCallCutoff() && !cancelRequested()) {
                 if (!accumulated.empty()) console_->printStreamEnd();
                 throw TimeLimitReached("the model was still replying when the time limit came", accumulated);
@@ -1695,7 +1697,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             console_->printStreamEnd();
             const std::string dropped = providerDropCause(e, cfg);
             // Only thinking had arrived: no answer text would repeat, so it can be sent again.
-            if (!dropped.empty() && stripReasoning(accumulated).empty()) throw;
+            if (!dropped.empty() ? stripReasoning(accumulated).empty() : !replyBegan_ && localEngineDied(e, cfg)) throw;
             throw PartialStreamError(
                 // Unattended, nobody saw the text, and the request is sent again.
                 cfg.headless ? std::string("The model's reply was cut off before it was finished (") + e.what() + ")"
@@ -2592,9 +2594,9 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                         : partial->byProvider ? partial->cause
                                                               : std::string();
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
-            // Only a model on this PC, before anything of the reply arrived.
-            const bool died = refusal == WindowRefusal::None && !partial && !(cfg.streaming && firstPieceAt_) &&
-                              engineDied(e) && isLoopbackUrl(cfg.baseUrl) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
+            // Only before the answer began: thinking can come twice, an answer can't.
+            const bool died = refusal == WindowRefusal::None && !partial && !(cfg.streaming && replyBegan_) &&
+                              localEngineDied(e, cfg);
             const bool transient = refusal == WindowRefusal::SharedPool || died || isTransientLlmFailure(e) ||
                                    (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
@@ -3434,6 +3436,10 @@ bool Agent::changedFilesSince(size_t firstCall) const {
         if (c.executed && c.succeeded && (c.name == "file_write" || c.name == "file_edit")) return true;
     }
     return false;
+}
+
+bool Agent::localEngineDied(const std::exception& e, const AgentConfig& cfg) {
+    return engineDied(e) && isLoopbackUrl(cfg.baseUrl) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
 }
 
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
@@ -5698,10 +5704,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                       dynamic_cast<const WindowLoadFailed*>(&e);
     };
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
+    bool serverStopped = false;   // localEngineDied of that failure
     bool connectionLost = false;  // no reply arrived: the connection to the model broke
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
         if (!droppedBy.empty()) return droppedBy + " " + kReplyTryAgain;
+        if (serverStopped) return std::string(kReplyServerStopped) + " " + kReplySendAgain;
         return atReplyLimit || saidPlainly ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
     // A reply that broke off with someone watching: the text they saw stands, and the turn says why it ends there.
@@ -5726,6 +5734,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto replyBrokeOff = [&](const std::exception& e) {
         const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
         droppedBy = !partial ? providerDropCause(e, cfg) : partial->byProvider ? partial->cause : std::string();
+        serverStopped = localEngineDied(e, cfg);
         return !cfg.headless && (partial || !droppedBy.empty());
     };
     int malformedStreak = 0;
@@ -6334,7 +6343,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  raiseLimit(cfg) + " or ask for a shorter answer."
                            : std::string(e.what());
             const bool cut = replyBrokeOff(e);
-            if (!droppedBy.empty() && cfg.debug) std::cerr << "[LLM] " << llmError << std::endl;
+            if ((serverStopped || !droppedBy.empty()) && cfg.debug) std::cerr << "[LLM] " << llmError << std::endl;
             classifyLlmFailure(e);
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"},
@@ -6353,7 +6362,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  (droppedBy.empty() || relayedConnectionDrop(e)) &&
                                  llmError.find("no longer fits the model's context window") == std::string::npos;
             if (cut && !closing) cutReply(e);
-            console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
+            console_->printError(cut && !closing                       ? finalAnswer
+                                 : droppedBy.empty() && !serverStopped ? "LLM error: " + llmError
+                                                                       : llmFailure());
             if (closing) {
                 connectionLost = relayedFault(e) != nullptr || engineDied(e);
                 emptyStream = dynamic_cast<const EmptyLlmReply*>(&e) != nullptr;
@@ -7172,7 +7183,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         stopReason = "error";
                     }
                     console_->printError(cut ? finalAnswer
-                                             : "Closing answer failed: " + (droppedBy.empty() ? std::string(e.what()) : droppedBy));
+                                             : "Closing answer failed: " + (serverStopped       ? std::string(kReplyServerStopped)
+                                                                              : droppedBy.empty() ? std::string(e.what())
+                                                                                                  : droppedBy));
                 }
             }
         }
