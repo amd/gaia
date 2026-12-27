@@ -26,6 +26,13 @@ RUN_SCOPED_FIELDS = frozenset(
 )
 
 
+_INTERNET_OFF = (
+    "True filters out web searches, remote pages, connectors and other tool "
+    "calls GAIA recognises as going online. Scripts can still use the network. "
+    "False removes this filter."
+)
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -174,12 +181,8 @@ class QueryRequest(_Strict):
     internet_off: Optional[bool] = Field(
         default=None,
         description=(
-            "Whether this turn may reach the internet (contract >= 2.23). True "
-            "refuses web search, page fetches, the browser, connector, mailbox "
-            "and third-party tools and commands that contact another host, with a "
-            "plain message the model relays; false allows them. Send it every "
-            "turn: a retained session keeps the last value. Omit it to leave the "
-            "agent as it is."
+            f"{_INTERNET_OFF} Send it every turn (contract >= 2.23). "
+            "Omitting it leaves a retained session's last value in effect."
         ),
     )
 
@@ -575,12 +578,12 @@ class WorkspaceResponse(_Strict):
 class InternetRequest(_Strict):
     """Body of ``POST /v1/gaia/sessions/{session_id}/internet``."""
 
-    internet_off: bool
+    internet_off: bool = Field(description=_INTERNET_OFF)
 
 
 class InternetResponse(_Strict):
     session_id: str
-    internet_off: bool
+    internet_off: bool = Field(description=_INTERNET_OFF)
 
 
 class GrantView(_Strict):

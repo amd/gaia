@@ -392,6 +392,7 @@
         "description": "Body of ``POST /v1/gaia/sessions/{session_id}/internet``.",
         "properties": {
           "internet_off": {
+            "description": "True filters out web searches, remote pages, connectors and other tool calls GAIA recognises as going online. Scripts can still use the network. False removes this filter.",
             "title": "Internet Off",
             "type": "boolean"
           }
@@ -406,6 +407,7 @@
         "additionalProperties": false,
         "properties": {
           "internet_off": {
+            "description": "True filters out web searches, remote pages, connectors and other tool calls GAIA recognises as going online. Scripts can still use the network. False removes this filter.",
             "title": "Internet Off",
             "type": "boolean"
           },
@@ -725,7 +727,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether this turn may reach the internet (contract >= 2.23). True refuses web search, page fetches, the browser, connector, mailbox and third-party tools and commands that contact another host, with a plain message the model relays; false allows them. Send it every turn: a retained session keeps the last value. Omit it to leave the agent as it is.",
+            "description": "True filters out web searches, remote pages, connectors and other tool calls GAIA recognises as going online. Scripts can still use the network. False removes this filter. Send it every turn (contract >= 2.23). Omitting it leaves a retained session's last value in effect.",
             "title": "Internet Off"
           },
           "max_steps": {
@@ -2065,7 +2067,7 @@
     },
     "/v1/gaia/sessions/{session_id}/internet": {
       "post": {
-        "description": "Turn a session's internet on or off from its agent's next tool call.",
+        "description": "Change the session's Internet filter from the next tool call.",
         "operationId": "set_internet_v1_gaia_sessions__session_id__internet_post",
         "parameters": [
           {

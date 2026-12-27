@@ -244,7 +244,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `POST /v1/gaia/query/{run_id}/respond` | `request_id`, `value` answer the matching `needs_input` question with up to 8192 bytes of non-sensitive text. Returns 404 for an unknown run, 409 for a stale question and 422 for an invalid answer |
 | `POST /v1/gaia/sessions/{id}/workspace` | Set `enabled` and `folders` for this chat. Enabling requires existing absolute project directories. Disabling revokes the grant |
 | `POST /v1/gaia/sessions/{id}/bypass` | `enabled`: full access for that chat |
-| `POST /v1/gaia/sessions/{id}/internet` | `internet_off`: the chat's internet switch |
+| `POST /v1/gaia/sessions/{id}/internet` | Set `internet_off` to `true` to filter recognised online tools and commands from the next call, or `false` to remove the filter. Scripts can still use the network. |
 | `GET`, `DELETE /v1/gaia/sessions/{id}/grants` | The chat's "always" answers; `DELETE ?key=` removes one |
 | `GET /v1/gaia/sessions/{id}/tools` | The chat's tools |
 | `DELETE /v1/gaia/sessions/{id}` | Forgets the chat, freeing its memory and stopping its MCP servers. 404 unknown, 409 while it is answering |

@@ -6,7 +6,7 @@
 import sys
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from gaia.browser.picked import MAX_ELEMENTS as _MAX_PAGE_ELEMENTS
 from gaia.browser.picked import PageElement
@@ -442,11 +442,33 @@ class SettingsUpdateRequest(BaseModel):
         description=(
             "HuggingFace model ID to use instead of the default model. "
             "Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. "
-            "Set to empty string or null to clear the override."
+            "Set to an empty string to clear the override. Null leaves it unchanged."
         ),
     )
+    expected_custom_model: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=256,
+        description="Only clear the override if this exact custom model ID is still set.",
+    )
 
-    @field_validator("custom_model")
+    @model_validator(mode="before")
+    @classmethod
+    def _guarded_clear_only(cls, data: Any) -> Any:
+        # A stale-card action must not make a partial update if another setting
+        # would fail validation or require local access later in the handler.
+        if isinstance(data, dict) and data.get("expected_custom_model") is not None:
+            if data.get("custom_model") != "" or any(
+                key not in {"custom_model", "expected_custom_model"}
+                and value is not None
+                for key, value in data.items()
+            ):
+                raise ValueError(
+                    "expected_custom_model requires an empty custom_model and no other changes."
+                )
+        return data
+
+    @field_validator("custom_model", "expected_custom_model")
     @classmethod
     def _one_line_model_id(cls, value: Optional[str]) -> Optional[str]:
         # It is sent to the model server and logged on every turn.
