@@ -100,7 +100,7 @@ from gaia.utils.vector_index import METRIC_L2, FlatIndex
 _SETTINGS_MASK = 2
 
 #: Raise a format's number when its reader's text changes: older indexes are rebuilt.
-_READER_VERSIONS = {".docx": 2, ".pptx": 1}
+_READER_VERSIONS = {".docx": 2, ".pptx": 1, ".xlsx": 1}
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -274,9 +274,6 @@ class PresentationReadError(ValueError):
 
 # Legacy .xls and password-protected .xlsx are both OLE2 compound files.
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-
-#: Bump when Excel extraction changes. Older indexes split rows at breaks inside cells.
-_XLSX_READER = 1
 
 # Bounds on what one .xlsx may unpack to: openpyxl holds every cell in memory,
 # and a few KB of zip can declare gigabytes of sheet XML.
@@ -3755,7 +3752,6 @@ These positions indicate where to split the text."""
 
         # Excel files
         elif file_type == ".xlsx":
-            metadata["xlsx_reader"] = _XLSX_READER
             return self._extract_text_from_xlsx(file_path), metadata
 
         # Word files
@@ -4968,11 +4964,6 @@ These positions indicate where to split the text."""
                     "html_text"
                 ):
                     raise ValueError("cached HTML was indexed as raw markup")
-                if (
-                    file_type == ".xlsx"
-                    and cached_metadata.get("xlsx_reader") != _XLSX_READER
-                ):
-                    raise ValueError("cached Excel text predates the current reader")
                 if (
                     file_type in SETTINGS_EXTENSIONS
                     and cached_metadata.get("secrets_masked") != _SETTINGS_MASK

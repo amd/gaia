@@ -36,24 +36,8 @@
       "limits": {
         "*": 300
       },
-      "why": "A one-line follow-up adds 55 to 90 tokens (question, reply and chat markup) at every size. 300 leaves room for a memory or a date line, and a lost cache costs over 8,000.",
+      "why": "The short follow-up adds 50 to 90 tokens for the question, reply and chat markup. A limit of 300 leaves room for a memory or date line. A lost cache costs over 8,000 tokens.",
       "expected_failures": [
-        {
-          "case": "ui/llamacpp/light/message-2",
-          "issue": 11257
-        },
-        {
-          "case": "ui/llamacpp/light/message-3",
-          "issue": 11257
-        },
-        {
-          "case": "ui/llamacpp/balanced/message-2",
-          "issue": 11257
-        },
-        {
-          "case": "ui/llamacpp/balanced/message-3",
-          "issue": 11257
-        },
         {
           "case": "ui/loom/full/message-2",
           "issue": 11257
@@ -74,17 +58,7 @@
         "ui/llamacpp/balanced/message-2": 0,
         "*": 1
       },
-      "why": "GAIA asks once whether a message needs a plan, which takes about half a second. At Light and Balanced llama.cpp has one slot, so that request empties the chat's cache: only the first message may have it.",
-      "expected_failures": [
-        {
-          "case": "ui/llamacpp/light/message-2",
-          "issue": 11257
-        },
-        {
-          "case": "ui/llamacpp/balanced/message-2",
-          "issue": 11257
-        }
-      ]
+      "why": "Light and Balanced have one slot on llama.cpp. GAIA can ask whether a task needs a plan before the first reply. Asking again would evict the chat from that slot (#11900)."
     },
     {
       "id": "requests_after_answer",
@@ -92,10 +66,12 @@
       "check": "pr-app",
       "unit": "requests",
       "limits": {
+        "ui/llamacpp/light/message-1": 0,
+        "ui/llamacpp/balanced/message-1": 0,
         "*/message-1": 1,
         "*": 0
       },
-      "why": "The first message gives the chat its title. Later messages need nothing; on Loom an empty title was asked for again after every message.",
+      "why": "On a single slot the opening words name the chat, so even the first reply needs no title request (#11900). Other engines can ask once. Loom still asks again when a title comes back empty.",
       "expected_failures": [
         {
           "case": "ui/loom/full/message-2",
@@ -578,14 +554,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "balanced",
       "hardware": "no GPU: fake model server",
-      "value": 1.0,
+      "value": 0.0,
       "spread": [
-        1,
-        1
+        0,
+        0
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_after_answer",
@@ -599,8 +575,8 @@
         0
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_after_answer",
@@ -638,14 +614,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "light",
       "hardware": "no GPU: fake model server",
-      "value": 1.0,
+      "value": 0.0,
       "spread": [
-        1,
-        1
+        0,
+        0
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_after_answer",
@@ -659,8 +635,8 @@
         0
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_after_answer",
@@ -734,8 +710,8 @@
         1
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_before_answer",
@@ -743,14 +719,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "balanced",
       "hardware": "no GPU: fake model server",
-      "value": 1.0,
+      "value": 0.0,
       "spread": [
-        1,
-        1
+        0,
+        0
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_before_answer",
@@ -794,8 +770,8 @@
         1
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_before_answer",
@@ -803,14 +779,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "light",
       "hardware": "no GPU: fake model server",
-      "value": 1.0,
+      "value": 0.0,
       "spread": [
-        1,
-        1
+        0,
+        0
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "requests_before_answer",
@@ -923,14 +899,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "balanced",
       "hardware": "no GPU: fake model server",
-      "value": 12456.0,
+      "value": 50.0,
       "spread": [
-        12456,
-        12456
+        50,
+        50
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "reread_tokens",
@@ -938,14 +914,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "balanced",
       "hardware": "no GPU: fake model server",
-      "value": 12546.0,
+      "value": 50.0,
       "spread": [
-        12546,
-        12546
+        50,
+        50
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "reread_tokens",
@@ -983,14 +959,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "light",
       "hardware": "no GPU: fake model server",
-      "value": 8281.0,
+      "value": 50.0,
       "spread": [
-        8281,
-        8281
+        50,
+        50
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "reread_tokens",
@@ -998,14 +974,14 @@
       "model": "Qwen4-35B-A3B-GGUF",
       "size": "light",
       "hardware": "no GPU: fake model server",
-      "value": 8371.0,
+      "value": 50.0,
       "spread": [
-        8371,
-        8371
+        50,
+        50
       ],
       "runs": 20,
-      "build": "838f770d94",
-      "date": "2026-12-22"
+      "build": "a70dfc2a4a",
+      "date": "2026-12-27"
     },
     {
       "metric": "reread_tokens",
