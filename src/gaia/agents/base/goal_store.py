@@ -812,7 +812,8 @@ class GoalStore:
             if tries >= max_tries:
                 conn.execute(
                     "UPDATE goals SET status='failed', attempts=?, check_backs=0, "
-                    "retry_at=NULL, progress_notes=?, updated_at=? WHERE id=?",
+                    "retry_at=NULL, progress_notes=?, updated_at=? WHERE id=? "
+                    "AND status IN ('queued', 'in_progress')",
                     (
                         tries,
                         f"Stopped after {tries} tries without finishing. The "
@@ -825,7 +826,8 @@ class GoalStore:
                 wait = first_wait_s * 2 ** (tries - 1)
                 conn.execute(
                     "UPDATE goals SET attempts=?, check_backs=0, retry_at=?, "
-                    "progress_notes=?, updated_at=? WHERE id=?",
+                    "progress_notes=?, updated_at=? WHERE id=? "
+                    "AND status IN ('queued', 'in_progress')",
                     (
                         tries,
                         time.time() + wait,
@@ -867,7 +869,8 @@ class GoalStore:
             if max_check_backs is not None and check_backs >= max_check_backs:
                 conn.execute(
                     "UPDATE goals SET status='failed', check_backs=?, retry_at=NULL, "
-                    "progress_notes=?, updated_at=? WHERE id=?",
+                    "progress_notes=?, updated_at=? WHERE id=? "
+                    "AND status IN ('queued', 'in_progress')",
                     (
                         check_backs,
                         f"Stalled: checked back {check_backs} times in a row "
@@ -879,11 +882,66 @@ class GoalStore:
             else:
                 conn.execute(
                     "UPDATE goals SET check_backs=?, retry_at=?, progress_notes=?, "
-                    "updated_at=? WHERE id=?",
+                    "updated_at=? WHERE id=? AND status IN ('queued', 'in_progress')",
                     (check_backs, time.time() + max(0, wait_s), note, now, goal_id),
                 )
             conn.commit()
         return self.get_goal(goal_id)
+
+    def note_goal(self, goal: Goal, note: str) -> None:
+        """Record a run's note only if the goal is still active and its notes unchanged.
+
+        Never write the status back from the run's snapshot. A cancellation
+        can commit after the worker stops, while the turn is being saved.
+        """
+        if goal.progress_notes == note:
+            return
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                "UPDATE goals SET progress_notes=?, updated_at=? "
+                "WHERE id=? AND status IN ('queued', 'in_progress') AND progress_notes=?",
+                (note, _now_iso(), goal.id, goal.progress_notes),
+            )
+            conn.commit()
+
+    def record_run_error(self, goal: Goal, error: str, *, server_down: bool) -> None:
+        """Keep prior progress, replacing a temporary outage note on each run."""
+        waiting = "Waiting for the model server: "
+
+        def append(progress: str, note: str) -> str:
+            earlier, _, last = progress.rpartition("\n")
+            if last.startswith(waiting):
+                progress = earlier
+            return f"{progress}\n{note}" if progress else note
+
+        if server_down:
+            # Keep a single line even when each retry adds a new report ID.
+            detail = " ".join(error.splitlines())
+            self.note_goal(goal, append(goal.progress_notes, waiting + detail))
+            return
+
+        # The goals API has a separate connection. Keep its latest progress
+        # and the decision to end the goal in the same write transaction.
+        with self._lock:
+            conn = self._get_conn()
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT progress_notes FROM goals WHERE id=? "
+                    "AND status IN ('queued', 'in_progress')",
+                    (goal.id,),
+                ).fetchone()
+                if row is None:
+                    return
+                note = append(
+                    row["progress_notes"], f"The background run failed: {error}"
+                )
+                conn.execute(
+                    "UPDATE goals SET status='failed', retry_at=NULL, progress_notes=?, "
+                    "updated_at=? WHERE id=?",
+                    (note, _now_iso(), goal.id),
+                )
 
     def end_goal(self, goal_id: str, status: GoalStatus, note: str) -> Optional[Goal]:
         """Mark a queued or in-progress goal ``completed`` or ``failed`` with *note*.
