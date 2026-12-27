@@ -134,6 +134,9 @@ func TestRestoredModelIsSwitchedToAndNamedInTheHeader(t *testing.T) {
 	if !strings.HasPrefix(last.Content, "Restored your last model: ") || strings.Contains(last.Content, "Switched to") {
 		t.Fatalf("the restore was not stated: %q", last.Content)
 	}
+	if updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30}); !strings.Contains(ansi.Strip(updated.View()), "Welcome to GAIA") {
+		t.Error("the restore line took the welcome screen away")
+	}
 	if len(*saves) != 1 || (*saves)[0] != (savedCall{"fireworks", flashID}) {
 		t.Fatalf("a confirmed restore must be saved as provider+model, got %+v", *saves)
 	}
