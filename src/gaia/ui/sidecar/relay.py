@@ -59,8 +59,10 @@ from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
-    forget_result_narration,
     is_private_memory_write,
+    memory_result_narration,
+    private_memory_detail,
+    private_memory_summary,
     sanitize_memory_args,
     sanitize_memory_result,
     step_reason,
@@ -871,22 +873,26 @@ def _dispatch_one(
             preview = ""
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
+        private_summary = private_memory_summary(tool, data, was_sensitive)
+        data = sanitize_memory_result(tool, data, was_sensitive)
         if was_sensitive:
-            data = sanitize_memory_result(tool, data)
             preview = ""  # it can quote the memory
         success = _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(ran_tool, data)
+            "summary": private_summary
+            or native_result_summary(ran_tool, data)
             or _derive_summary(tool, data, profile, preview),
             "success": success,
             "data": data if data is not None else {},
         }
-        finished = forget_result_narration(tool, data)
+        finished = memory_result_narration(tool, data)
         if finished:
             out["narration"] = finished
+        if masked := private_memory_detail(tool, data):
+            out["detail"] = _format_tool_args(tool, masked)
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
             out["latency_ms"] = latency_ms

@@ -522,6 +522,19 @@ class EmailToolsMixin:
 
     def _email(self):
         """The mailbox backend for this agent, built on first use."""
+        from gaia.agents.tools._email import fixture
+
+        eval_mailbox = fixture.fixture_path()
+        if (
+            eval_mailbox
+            and self._email_backend is not None
+            and not fixture.is_attached()
+        ):
+            # The eval admin endpoint can detach the fixture after this agent or
+            # mail helper already opened it. Drop the cached backend so reads go
+            # through the normal detached error path.
+            self._email_backend = None
+            self._email_backend_is_owned = False
         if self._email_backend is None:
             self._email_backend = self._build_email_backend()
             self._email_backend_is_owned = True

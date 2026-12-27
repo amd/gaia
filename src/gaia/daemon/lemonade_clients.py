@@ -14,7 +14,9 @@ The policy, in four rules:
 1. **An app closes, the models go.** When an app (``kind="app"``: Agent UI or
    TUI) leaves and no other GAIA client remains, every model is unloaded from
    GAIA's server. The server keeps running, so the next launch skips the
-   server start but reloads the model. A CLI command (``kind="cli"``) keeps the
+   server start but reloads the model. The server can't unload a model that is
+   still loading, so then the server is stopped too, unless another program is
+   waiting for that load. A CLI command (``kind="cli"``) keeps the
    models resident while it runs but never unloads on its own exit, so a run of
    ``gaia llm`` calls does not reload the model every time.
 2. **Nobody here, the server goes.** Once no lease has been held *and* the
@@ -251,6 +253,8 @@ class LemonadeClients:
         self._unload_pending = False
         # That unload was put off because the server was serving someone.
         self._unload_deferred = False
+        # The generation that should check for an unfinished load after app close.
+        self._load_left_behind: Optional[int] = None
         # The server's activity marker at the last look, and when it was last
         # seen working.
         self._marker: Optional[tuple] = None
@@ -258,9 +262,9 @@ class LemonadeClients:
         self._looked = False
         self._last_sweep = clock()
         self._empty_since: Optional[float] = clock()
-        # An app has registered with this daemon at some point, so it exits
-        # once the last one has gone (gaia.daemon.lifetime).
-        self._app_seen = False
+        # Zero until the first app registers. Only another app supersedes
+        # a check for a load left behind by the last one.
+        self._last_app_generation = 0
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._timeout_error: Optional[str] = None
@@ -341,7 +345,12 @@ class LemonadeClients:
                 self._generation += 1
                 self._empty_since = None
                 if kind == "app":
-                    self._app_seen = True
+                    self._last_app_generation = self._generation
+                    self._load_left_behind = None
+                elif self._load_left_behind is not None:
+                    # A command vetoes the current stop, but unlike an app
+                    # it won't trigger a fresh unload when it leaves.
+                    self._load_left_behind = self._generation
             count = len(self._users())
         logger.info(
             "lemonade clients: %s registered (%s%s, pids %s); %d connected",
@@ -421,6 +430,7 @@ class LemonadeClients:
                 client.name,
             )
         self._after_departure()
+        self._recheck_load_left_behind()
         self._check_media_idle()
         self._check_idle()
         self._check_hidden_idle()
@@ -431,7 +441,7 @@ class LemonadeClients:
             clients = [c.to_dict() for c in self._clients.values()]
             empty_since = self._empty_since
             active_at = self._active_at
-            app_seen = self._app_seen
+            app_seen = self._last_app_generation != 0
         now = self._clock()
         idle = None if empty_since is None else now - empty_since
         return {
@@ -453,6 +463,13 @@ class LemonadeClients:
         if unused is None or limit is None or unused < limit:
             return unused
         self._observe()
+        # The lifetime watch can reach its limit between sweeps or while an
+        # unload is deferred. A caller waiting on a load is absent from /health.
+        with self._lock:
+            checking = self._unload_pending or self._load_left_behind is not None
+            generation = self._generation
+        if checking:
+            self._load_in_use(generation)
         return self._unused()
 
     def _unused(self) -> Optional[float]:
@@ -572,38 +589,97 @@ class LemonadeClients:
                 quiet_for = self._clock() - (self._active_at or 0.0)
             if quiet_for < UNLOAD_QUIET_SECONDS:
                 return result
-        with self._lock:
-            self._unload_pending = False
-            self._unload_deferred = False
         # First, so an agent left running cannot load a model straight back.
         self._stop_idle_agents(generation)
-        called_off_by_traffic = []
+        vetoed = traffic = False
 
         def _still_wanted() -> bool:
-            if not self._unchanged_since(generation):
-                return False
-            if seen is not None and not self._still_quiet(seen.marker):
-                called_off_by_traffic.append(True)
-                return False
-            return True
+            nonlocal vetoed, traffic
+            if self._unchanged_since(generation):
+                traffic = seen is not None and not self._still_quiet(seen.marker)
+            # A command may arrive during the last health check itself.
+            vetoed = traffic or self._busy() or not self._unchanged_since(generation)
+            return not vetoed
 
         try:
             result["unloaded"] = self._owner.unload_models(still_wanted=_still_wanted)
         except EmbeddedLemonadeError as e:
             logger.error("lemonade clients: could not unload models: %s", e)
             result["unload_error"] = str(e)
-            return result
-        if called_off_by_traffic:
-            # A request landed mid-decision: it wins, and the unload waits.
-            with self._lock:
-                self._unload_pending = True
-                self._unload_deferred = True
+            vetoed = False
         if result["unloaded"]:
             logger.info(
                 "lemonade clients: last GAIA app closed; unloaded every model "
                 "from GAIA's Lemonade Server"
             )
+            self._stop_unfinished_load(generation)
+        # Departures are serialized. Keep a vetoed unload for the next one,
+        # but never retry an absent or failed server or undo a newer app close.
+        with self._lock:
+            if self._last_app_generation <= generation:
+                self._unload_pending = vetoed
+                self._unload_deferred = vetoed and traffic
         return result
+
+    def _load_in_use(self, generation: int) -> bool:
+        """A waiting program or open turn keeps the server and its daemon."""
+        waiting = self._owner.awaited() or self._busy()
+        with self._lock:
+            # Either probe may have taken long enough for the app to reopen.
+            if self._generation != generation or self._users():
+                return True
+            if waiting:
+                self._active_at = self._clock()
+                self._idle_unloaded = False
+            return waiting
+
+    def _stop_unfinished_load(self, generation: int) -> None:
+        """Stop the server if a model was still loading when the last app closed.
+
+        Not while a program waits for that load: a headless run holds no lease.
+        The sweep asks again, as the closing app may still be hanging up.
+        """
+        from gaia.llm.lemonade_embedded import EmbeddedLemonadeError
+
+        try:
+            if self._owner.still_loading():
+                with self._lock:
+                    # A command can arrive during the unload or backend probe.
+                    if self._last_app_generation > generation:
+                        return
+                    self._load_left_behind = self._generation
+                    if self._generation != generation:
+                        return
+                if self._load_in_use(generation):
+                    return
+                if not self._owner.stop(
+                    reason="a model was still loading when the last GAIA app closed",
+                    still_wanted=lambda: not self._load_in_use(generation),
+                ):
+                    return  # A late arrival can still leave before the next sweep.
+        except EmbeddedLemonadeError as e:
+            logger.error("lemonade clients: could not stop an unfinished load: %s", e)
+        with self._lock:
+            if self._load_left_behind == generation:
+                self._load_left_behind = None
+
+    def _recheck_load_left_behind(self) -> None:
+        """Ask again about a load some program was waiting for."""
+        with self._lock:
+            generation = self._load_left_behind
+            if generation is None or self._users():
+                return
+        seen = self._observe()
+        if seen is not None and seen.models:
+            # Loaded, for a program that may be between two requests: unload
+            # once it has been quiet, like any model still in use at closing.
+            with self._lock:
+                if self._load_left_behind == generation:
+                    self._load_left_behind = None
+                    self._unload_pending = self._unload_deferred = True
+                    self._active_at = self._clock()
+            return
+        self._stop_unfinished_load(generation)
 
     def _check_idle(self) -> None:
         from gaia.config import GaiaConfigError

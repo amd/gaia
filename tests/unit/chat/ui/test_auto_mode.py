@@ -17,8 +17,9 @@ from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, NEW_FILES_ARG, RISK_NOTE_ARG
+from gaia.daemon import broker_client
 from gaia.ui import _chat_helpers as helpers
-from gaia.ui import permissions
+from gaia.ui import auto_mode, permissions
 from gaia.ui.auto_mode import (
     _RULES,
     ALWAYS_ASKED_TOOLS,
@@ -354,6 +355,105 @@ class TestCheck:
         assert verdict.allow is False
         assert "the turn was stopped" in verdict.reason
         assert len(model.prompts) == 1
+
+    def test_stop_beats_an_allow_that_arrives_with_it(self, tmp_path):
+        stop = threading.Event()
+
+        def model(_prompt, _max_tokens):
+            stop.set()
+            return "ALLOW"
+
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "x"}, stopped=stop.is_set
+        )
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert "the turn was stopped" in verdict.reason
+
+    def test_both_questions_share_one_deadline(self, tmp_path, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr(auto_mode, "monotonic", lambda: clock[0])
+        replies = ["CHECK", '{"decision": "allow", "reason": ""}']
+
+        def model(_prompt, _max_tokens):
+            clock[0] += 40
+            return replies.pop(0)
+
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "x"}
+        )
+        assert replies == []
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert verdict.detail == "no answer within 60s"
+
+    def test_a_check_that_hangs_asks_at_the_deadline(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(auto_mode, "CHECK_TIMEOUT_SECONDS", 0.2)
+        release = threading.Event()
+        asked = []
+
+        def model(prompt, _max_tokens):
+            asked.append(prompt)
+            assert release.wait(timeout=20)
+            return "CHECK"
+
+        try:
+            verdict = reviewer(tmp_path, model).review(
+                "run_shell_command", {"command": "x"}
+            )
+            assert not release.is_set()
+        finally:
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name == "gaia-side-call":
+                    thread.join(timeout=10)
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+        assert verdict.detail == "no answer within 0.2s"
+        assert len(asked) == 1  # The late CHECK led to no second question.
+
+    def test_no_queue_update_arrives_after_the_deadline(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(auto_mode, "CHECK_TIMEOUT_SECONDS", 0.2)
+        release, updates, sent = threading.Event(), [], []
+
+        def model(prompt, _max_tokens):
+            # What a check queued for the model does each time the queue reports.
+            while not release.wait(timeout=0.02):
+                broker_client.check_cancelled("the model")
+                broker_client.notify_wait({"event": "queued"})
+            sent.append(prompt)
+            return "ALLOW"
+
+        try:
+            with broker_client.lease_wait_listener(updates.append):
+                verdict = reviewer(tmp_path, model).review(
+                    "run_shell_command", {"command": "x"}
+                )
+            seen = len(updates)
+            threading.Event().wait(0.3)
+            assert len(updates) == seen > 0
+        finally:
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name == "gaia-side-call":
+                    thread.join(timeout=10)
+        assert verdict.detail == "no answer within 0.2s"
+        assert sent == []
+
+    def test_the_turns_own_cancel_still_ends_a_queued_check(self, tmp_path):
+        turn = threading.Event()
+        turn.set()
+
+        def model(_prompt, _max_tokens):
+            broker_client.check_cancelled("the model")
+            return "ALLOW"
+
+        with broker_client.lease_cancel_scope(turn):
+            verdict = reviewer(tmp_path, model).review(
+                "run_shell_command", {"command": "x"}
+            )
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
 
     def test_a_flag_with_no_reason_is_marked_blank(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": ""}')

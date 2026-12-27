@@ -716,7 +716,7 @@ class AgentLoop:
                 else:
                     reason = "tick timed out"
                     timed_out = (
-                        f"The run timed out after {_TICK_TIMEOUT // 60} min "
+                        f"The run timed out after {_TICK_TIMEOUT} seconds "
                         "without finishing."
                     )
                     logger.warning("AgentLoop: tick timed out after %ds", _TICK_TIMEOUT)
