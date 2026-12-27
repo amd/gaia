@@ -17,6 +17,7 @@ import time
 from typing import Any, Dict, List
 
 import pytest
+import requests
 
 from gaia.ui.auto_mode import _FIRST_PASS, _RULES
 from tests.integration.harness_contract.surfaces import (
@@ -196,6 +197,39 @@ def test_a_permission_check_leaves_the_chat_in_memory(world):
     assert max(r["words_read"] for r in chat[1:]) < NEW_WORDS, story
 
 
+def test_a_reused_connection_only_reports_tokens_for_chat(tmp_path):
+    """A health check or load after a reply must not count as another chat."""
+    server = World(tmp_path, src=SRC, source_agent=False)
+    model = ENGINES["compact"][0]
+    try:
+        port = server.start_model_server(
+            models=[model],
+            FAKE_LEMONADE_PROMPT_CACHE="1",
+            FAKE_LEMONADE_SLOTS="2",
+            FAKE_LEMONADE_SHARED_WINDOW="1",
+        )
+        url = f"http://127.0.0.1:{port}/api/v1"
+        chat = {"model": model, "messages": [{"role": "user", "content": "Hello"}]}
+        since = len(server.requests())
+        with requests.Session() as client:
+            client.headers["Authorization"] = f"Bearer {server.api_key}"
+            for method, path, body in [
+                ("POST", "/chat/completions", chat),
+                ("GET", "/health", None),
+                ("POST", "/chat/completions", chat),
+                ("POST", "/load", {"model": model}),
+            ]:
+                client.request(
+                    method, url + path, json=body, timeout=5
+                ).raise_for_status()
+        first, health, second, load = server.requests()[since:]
+        assert all(r["tokens"] and r["window"] for r in (first, second))
+        for other in (health, load):
+            assert "tokens" not in other and "window" not in other, other
+    finally:
+        server.stop_model_server()
+
+
 @pytest.mark.parametrize("world", ["compact", "full"], indirect=True)
 def test_a_side_request_never_makes_a_full_chat_fail(world):
     """The title is still being written when a message that nearly fills the
@@ -219,9 +253,10 @@ def test_a_side_request_never_makes_a_full_chat_fail(world):
 
     asked = [r for r in world.requests()[since:] if r.get("tokens")]
     story = [(r["opening"][:30], r["tokens"], r["window"], r["status"]) for r in asked]
+    # An overflow is recorded before the prompt cache supplies the tools flag.
+    assert {r["status"] for r in asked} == {200}, story
     titles = [r for r in asked if r["opening"].startswith(_TITLE_PROMPT)]
     assert titles and titles[0]["t"] > began, f"no title was in the way: {story}"
     full = max(r["tokens"] for r in asked if r["tools"])
     assert full <= first["window"] < full + titles[0]["tokens"], story
     assert turn.answer.strip() == "walrus", f"{turn}\n{story}\n{world.describe()}"
-    assert {r["status"] for r in asked} == {200}, story

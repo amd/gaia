@@ -1011,7 +1011,7 @@ class Handler(BaseHTTPRequestHandler):
     # ── GET ──
     def do_GET(self) -> None:  # noqa: N802 - stdlib name
         self._request_body, self._unrecorded = None, True
-        self._prompt_words = None
+        self._prompt_words = self._prompt_tokens = None
         path = self._path()
         if self._refused_for_key():
             return
@@ -1083,7 +1083,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self._path()
         body = self._body()
         self._request_body, self._unrecorded = body, True
-        self._prompt_words = None
+        self._prompt_words = self._prompt_tokens = None
         if self._refused_for_key():
             return
         model = body.get("model") or body.get("model_name")
