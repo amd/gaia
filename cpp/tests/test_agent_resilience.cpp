@@ -2575,13 +2575,18 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     ResilienceAgent agent(cfgFor(mock));
     agent.initForTest();
     std::vector<std::string> kinds;
-    json toolLine;
+    json toolLine, errorLine;
     agent.setStepLogger([&](const json& step) {
         kinds.push_back(step.value("kind", ""));
         if (step.value("kind", "") == "tool") toolLine = step;
+        if (step.value("kind", "") == "llm_error") errorLine = step;
     });
     json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(errorLine["failure"], "the server answered with an error (HTTP 400)") << errorLine.dump();
+    EXPECT_NE(errorLine.value("error", "").find("bad request"), std::string::npos) << errorLine.dump();
+    EXPECT_EQ(r["failure_log"],
+              "Unable to complete task due to LLM error: the server answered with an error (HTTP 400)");
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
     EXPECT_EQ(toolLine["args"], R"({"a":1,"b":2})") << "the log shows what the tool was asked";
     EXPECT_EQ(toolLine["arg_names"], json::array({"a", "b"}));
@@ -3372,7 +3377,7 @@ TEST(AgentStreaming, ARefusedClosingCallIsNotLoggedAsMalformedCalls) {
     ASSERT_EQ(mock.requestCount(), 5) << r.dump();
     EXPECT_EQ(r["status"], "error") << r.dump();
     EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI doesn't offer gpt-oss-120b", 0), 0u) << r.dump();
-    EXPECT_FALSE(r.contains("failure_log")) << r.dump();
+    EXPECT_EQ(r["failure_log"], r["result"]) << r.dump();
 }
 
 TEST(AgentStreaming, AProviderDropBeforeAnyTextIsRetriedAndTheTurnFinishes) {

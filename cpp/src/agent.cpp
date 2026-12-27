@@ -881,6 +881,14 @@ struct WindowLoadFailed : ContextWindowFull {
                                             "Check the model's settings and try again.") {}
 };
 
+struct ContentFilterRefusal : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct EffortNotSupported : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 // A cloud provider as it reads mid-sentence (gaia.llm.inference_location.provider_phrase).
 std::string cloudProviderPhrase(const std::string& provider) {
     if (provider == "amd") return "the AMD LLM Gateway";
@@ -1277,6 +1285,41 @@ std::string errorKindOf(const std::exception& e) {
         if (http->status() == 402 || http->status() == 412 || http->status() == 429) return "limit";
     }
     return "";
+}
+
+std::string failureForLog(const std::exception& e) {
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    if (http && http->status() > 0) {
+        const char* what = engineDied(e)     ? "the model's engine stopped or the connection dropped"
+                           : relayedFault(e) ? "the cloud provider's connection failed"
+                                             : "the server answered with an error";
+        return std::string(what) + " (HTTP " + std::to_string(http->status()) + ")";
+    }
+    if (http) {
+        if (http->certificateRejected()) return "the server's certificate was rejected";
+        switch (http->transport()) {
+            case TransportFailure::BadAddress: return "the server's address could not be used";
+            case TransportFailure::Timeout: return "the server did not answer in time";
+            case TransportFailure::Dropped: return "the connection dropped";
+            case TransportFailure::EndedEarly: return "the reply ended early";
+            default: return "the server could not be reached";
+        }
+    }
+    if (dynamic_cast<const PartialStreamError*>(&e)) return "the reply broke off part-way";
+    if (dynamic_cast<const ToolCallFlood*>(&e)) return "the reply had too many tool calls";
+    if (dynamic_cast<const EmptyLlmReply*>(&e)) return "the reply was empty";
+    if (dynamic_cast<const UnreadableLlmReply*>(&e)) return "the reply could not be read";
+    if (dynamic_cast<const ReplyLimitReached*>(&e)) return "the reply reached its token limit";
+    if (dynamic_cast<const TimeLimitReached*>(&e)) return "the time limit was reached";
+    if (dynamic_cast<const WindowLoadFailed*>(&e)) return "the context window could not be restored";
+    if (dynamic_cast<const ContextWindowFull*>(&e)) return "the conversation did not fit the context window";
+    if (dynamic_cast<const ModelNotListed*>(&e)) return "the server does not list the model";
+    if (dynamic_cast<const CloudDisabledError*>(&e)) return "cloud models are turned off";
+    if (dynamic_cast<const ContentFilterRefusal*>(&e)) return "a content filter refused the request";
+    if (dynamic_cast<const EffortNotSupported*>(&e)) return "the model does not take the reasoning effort";
+    return engineDied(e)     ? "the model's engine stopped or the connection dropped"
+           : relayedFault(e) ? "the cloud provider's connection failed"
+                             : "the model call failed";
 }
 
 std::optional<std::string> shellCommandFailure(const std::string& tool, const json& result) {
@@ -2500,7 +2543,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
                 if (std::string refusal = contentFilterRefusal(*http, [&] { return resolveCloudProvider(cfg); });
                     !refusal.empty()) {
-                    throw std::runtime_error(refusal);
+                    throw ContentFilterRefusal(refusal);
                 }
             }
             // Lemonade's cloud relay answers 500 with this text when the provider's reply has no
@@ -2584,7 +2627,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (http && http->status() == 429) ++turnRateLimited_;
             if (const std::string remedy = http ? unsupportedEffortRemedy(*http, cfg.reasoningEffort) : "";
                 !remedy.empty()) {
-                throw std::runtime_error("The model " + cfg.modelId + " does not take reasoning effort \"" +
+                throw EffortNotSupported("The model " + cfg.modelId + " does not take reasoning effort \"" +
                                          cfg.reasoningEffort + "\". " + remedy);
             }
             const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
@@ -3005,7 +3048,7 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         if (cancelRequested()) return true;  // the turn is stopping; the next one summarizes
         summaryBackoff_ = true;
         const std::string reason = utf8Clip(e.what(), 300);
-        std::cerr << "gaia: could not summarize " << foldedTurns << " earlier turn(s): " << reason << std::endl;
+        std::cerr << "gaia: could not summarize " << foldedTurns << " earlier turn(s): " << failureForLog(e) << std::endl;
         FailedPrefix failed{rawOffset + keep, prefixHash(raw, rawOffset + keep), 0,
                             hs::blockOf(openingText(messages.front()))};
         if (used <= budget) {  // they still fit: nothing is dropped, and the next overflow tries again
@@ -3120,6 +3163,7 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     // results stay in the revocable in-memory page store instead.
     if (tier == trs::Tier::Verbatim || (tier == trs::Tier::Spill && !files.empty())) return clip();
     std::string reason;
+    std::string logged;  // the reason as the log gives it, when it differs
     if (window <= 0) {
         reason = "the model's context window is unknown";
     } else if (tier == trs::Tier::Spill) {
@@ -3148,11 +3192,12 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
             // Stopped: the turn is ending, so the clipped result goes in without a failure notice.
             if (cancelRequested()) return clip();
             reason = "the summary call failed: " + utf8Clip(e.what(), 300);
+            logged = "the summary call failed: " + failureForLog(e);
         }
     }
     const std::string action = tier == trs::Tier::Summarize ? "summarized" : "saved to a file";
-    std::cerr << "gaia: large " << name << " result (" << full.size() << " chars) not " << action << ": " << reason
-              << "; sending it clipped" << std::endl;
+    std::cerr << "gaia: large " << name << " result (" << full.size() << " chars) not " << action << ": "
+              << (logged.empty() ? reason : logged) << "; sending it clipped" << std::endl;
     console_->printWarning("Large " + name + " result (" + std::to_string(full.size()) +
                            " chars) sent clipped: " + reason);
     return trs::fallbackNotice(tier, reason) + clip();
@@ -3638,7 +3683,7 @@ json argNames(const json& args) {
 std::string failureKind(bool ok, bool executed, const std::string& commandFailure) {
     if (ok) return "";
     if (!executed) return "the tool was not run";
-    return commandFailure.empty() ? "the tool reported an error" : commandFailure;
+    return commandFailure.empty() ? "the call returned an error" : commandFailure;
 }
 
 // The step log's line for one tool call; `output` is its masked result, `failure` its failureKind().
@@ -5703,7 +5748,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         } catch (const std::exception& e) {
             autoStages.clear();
-            if (stepLogger_) stepLogger_({{"kind", "stage_gate_error"}, {"error", e.what()}});
+            if (stepLogger_) stepLogger_({{"kind", "stage_gate_error"}, {"failure", failureForLog(e)}, {"error", e.what()}});
             if (cfg.debug) std::cerr << "[stage-gate] skipped: " << e.what() << std::endl;
         }
     }
@@ -5711,12 +5756,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int lastBudget = cfg.reasoningBudget;  // the reasoning budget of the last request
     std::string llmError;       // the model call failure that ended the loop
     std::string llmErrorKind;   // its errorKindOf, "" when none applies
+    std::string llmErrorLogged; // its failureForLog, for a host's log
     int providerStatus = 0;
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
     // The failure is already a sentence for the user: no such model, or the provider refused it.
     bool saidPlainly = false;
     const auto classifyLlmFailure = [&](const std::exception& e) {
         llmErrorKind = errorKindOf(e);
+        llmErrorLogged = failureForLog(e);
         const auto* refusal = dynamic_cast<const StreamedProviderRefusal*>(&e);
         providerStatus = refusal ? refusal->status() : 0;
         atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
@@ -5757,7 +5804,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int malformedStreak = 0;
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
     std::string malformedReport;  // why the turn gave up, when a closing answer is asked for instead
-    std::string failureLog;  // the same reason without the call it quotes, for a host's log
+    std::string failureLog;  // why the turn failed, without quoting a call, a result or the server, for a host's log
     // With a result in hand, the closing answer uses it rather than discarding the turn.
     auto giveUpOnMalformed = [&](const std::string& report) {
         failureLog = report.substr(0, report.find(" ("));
@@ -6332,6 +6379,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (stepLogger_) {
                     stepLogger_({{"kind", "llm_error"},
                                  {"step", stepsTaken},
+                                 {"failure", failureForLog(e)},
                                  {"error", std::string(e.what()).substr(0, 600)},
                                  {"llm_retries", turnLlmRetries_ - retriesBefore},
                                  {"rate_limited", turnRateLimited_ - rateLimitedBefore}});
@@ -6367,6 +6415,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"},
                              {"step", stepsTaken},
+                             {"failure", failureForLog(e)},
                              {"error", llmError.substr(0, 600)},
                              {"llm_retries", turnLlmRetries_ - retriesBefore},
                              {"rate_limited", turnRateLimited_ - rateLimitedBefore}});
@@ -7193,6 +7242,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     } else if (dynamic_cast<const ContextWindowFull*>(&e)) {
                         // Drop oversized history even if the overflow happened during the closing answer.
                         llmError = e.what();
+                        llmErrorLogged = failureForLog(e);
                     } else if (answerBeforeCheck.empty() && dynamic_cast<const StreamedProviderRefusal*>(&e)) {
                         // No answer to keep: the provider refused the closing request itself.
                         llmError = e.what();
@@ -7259,6 +7309,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     if (finalAnswer.empty() && cancelRequested()) halt(false);
 
+    // The log's reason is taken before the work done is added, and never quotes the server.
+    if (failed && (failureLog.empty() || finalAnswer.rfind(failureLog, 0) != 0)) {
+        const bool plain = !droppedBy.empty() || atReplyLimit || saidPlainly;  // already GAIA's own words
+        failureLog = !plain && !llmError.empty() && finalAnswer == llmFailure()
+                         ? "Unable to complete task due to LLM error: " + llmErrorLogged
+                         : finalAnswer;
+        const std::string quoted = " (" + cutOffReport + ")";
+        const size_t at = cutOffReport.empty() ? std::string::npos : failureLog.find(quoted);
+        if (at != std::string::npos) failureLog.erase(at, quoted.size());
+    }
     // A failed turn still says what it changed: those edits are on disk.
     std::string outcome;
     if (failed && !cancelRequested()) {
@@ -7477,10 +7537,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (!stopped && !stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (!stopped && failed && atReplyLimit) result["stop_reason"] = "reply_limit";
     if (failed && !llmErrorKind.empty()) result["error_kind"] = llmErrorKind;
-    // Only when that is the reason the user is given: the closing request can fail for one of its own.
-    if (failed && !failureLog.empty() && finalAnswer.find(failureLog) != std::string::npos) {
-        result["failure_log"] = failureLog;
-    }
+    // A cut reply has its own fields.
+    if (failed && !failureLog.empty() && !replyCut.is_object()) result["failure_log"] = failureLog;
     if (failed && providerStatus) result["provider_error"] = {{"status_code", providerStatus}, {"model", cfg.modelId}};
     if (failed && replyCut.is_object()) result["reply_cut"] = replyCut;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
