@@ -5472,38 +5472,6 @@ class LemonadeServerDownError(LemonadeClientError):
         super().__init__(message)
 
 
-#: Lemonade's words for a llama-server that died under a request, sent after its
-#: own reload and resend failed too.
-_ENGINE_DIED_RE = re.compile(
-    r"backend_watchdog_reset|backend connection failed during request", re.IGNORECASE
-)
-
-
-def model_server_stopped(failure: Union[BaseException, str]) -> bool:
-    """Whether *failure*, an error or its text, says the model server stopped.
-
-    True for a dead engine Lemonade reports, and for an error raised by a
-    connection that was dropped or refused. A timeout is not a stop.
-    """
-    if isinstance(failure, str):
-        return bool(_ENGINE_DIED_RE.search(failure))
-    error: Optional[BaseException] = failure
-    while error is not None:
-        if isinstance(error, requests.exceptions.Timeout):
-            return False
-        if isinstance(
-            error,
-            (
-                LemonadeServerDownError,
-                requests.exceptions.ConnectionError,
-                requests.exceptions.ChunkedEncodingError,
-            ),
-        ) or _ENGINE_DIED_RE.search(str(error)):
-            return True
-        error = error.__cause__
-    return False
-
-
 class GaiaLemonadeNotAnsweringError(LemonadeClientError):
     """GAIA's own server is up but not answering yet; the daemon left it be."""
 
@@ -8299,6 +8267,7 @@ class LemonadeClient:
         tools: Optional[List[Dict[str, Any]]] = None,
         auto_download: bool = True,
         tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
+        reconnect_on_failure: bool = True,
         **kwargs,
     ) -> Union[Dict[str, Any], Generator[Dict[str, Any], None, None]]:
         """
@@ -8322,6 +8291,9 @@ class LemonadeClient:
             auto_download: Automatically download model if not available (default: True)
             tool_choice: OpenAI ``tool_choice`` ("none", "auto", "required", or
                 a named function), sent unchanged. Requires ``tools``.
+            reconnect_on_failure: Reconnect and resend when the managed server
+                or provider disappears. Disable when the caller must confirm
+                the resident model and budget every resend itself.
             **kwargs: Additional parameters to pass to the API
 
         Returns:
@@ -8373,19 +8345,22 @@ class LemonadeClient:
             ),
         )
         try:
-            try:
-                first = self._survive_gaia_lemonade_stop(_call, model)
-            except CloudModelUnavailableError as e:
-                if not self._reconnected_cloud_provider(e, model):
-                    raise
-                first = self._survive_gaia_lemonade_stop(_call, model)
+            if not reconnect_on_failure:
+                first = _call()
+            else:
+                try:
+                    first = self._survive_gaia_lemonade_stop(_call, model)
+                except CloudModelUnavailableError as e:
+                    if not self._reconnected_cloud_provider(e, model):
+                        raise
+                    first = self._survive_gaia_lemonade_stop(_call, model)
         except Exception as e:
             call_ledger.end(noted, error=e)
             raise
         if not stream:
             call_ledger.end(noted)
             return first
-        if self.follows_gaia_lemonade:
+        if reconnect_on_failure and self.follows_gaia_lemonade:
             first = self._stream_surviving_cloud_disconnect(
                 self._stream_surviving_gaia_lemonade_stop(first, _call, model),
                 lambda: self._stream_surviving_gaia_lemonade_stop(

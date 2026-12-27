@@ -503,6 +503,38 @@ class TestKnowledgeCRUD:
         resp = api_client.delete("/api/memory/knowledge/nonexistent-id")
         assert resp.status_code == 404
 
+    def test_forget_review_only_erases_confirmed_rewordings(self, api_client, tmp_path):
+        """A fresh reader can still find a declined offer, never an accepted one."""
+        url = "/api/memory/knowledge"
+        rows = [
+            ("fact", "My cat is named Pickle"),
+            ("note", "I have a cat called Pickle"),
+            ("fact", "I live in Calgary"),
+            ("note", "I'm based in Calgary, Alberta"),
+            ("note", "Flew to Calgary"),
+        ]
+        cat, name, home, city, trip = [
+            api_client.post(url, json={"category": kind, "content": text}).json()[
+                "knowledge_id"
+            ]
+            for kind, text in rows
+        ]
+        (pet_offer,) = api_client.delete(f"{url}/{cat}").json()["suggestions"]
+        (home_offer,) = api_client.delete(f"{url}/{home}").json()["suggestions"]
+        assert pet_offer["id"] == name and home_offer["id"] == city
+
+        resp = api_client.delete(
+            f"{url}/{name}/suggestion", params={"revision": pet_offer["revision"]}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["copies"][0]["content"] == rows[1][1]
+        fresh = MemoryStore(db_path=tmp_path / "test_memory_api.db")
+        try:
+            assert not fresh.search("Pickle")
+            assert {r["id"] for r in fresh.search("Calgary")} == {city, trip}
+        finally:
+            fresh.close()
+
 
 # ===========================================================================
 # 3. Entity Endpoints

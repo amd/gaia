@@ -15,22 +15,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from gaia.llm.lemonade_client import (
-    LemonadeClientError,
-    LemonadeServerDownError,
-    model_server_stopped,
-)
 from gaia.ui import auto_mode
-from gaia.ui.auto_mode import AutoReviewer, model_asker, model_reloader
+from gaia.ui.auto_mode import AutoReviewer, model_asker
 
 pytestmark = pytest.mark.allow_network
 
 MODEL = "Fake-Model-GGUF"
-#: What Lemonade sent when llama-server died twice under one check.
+#: Only an explicit, retryable watchdog reset permits a reload.
 WATCHDOG = json.dumps(
     {
         "error": {
-            "code": "backend_watchdog_reset",
+            "details": {"code": "backend_watchdog_reset", "retryable": True},
             "message": "llama-server backend connection failed during request",
             "type": "backend_error",
         }
@@ -39,13 +34,14 @@ WATCHDOG = json.dumps(
 
 
 class CrashingLemonade:
-    """Lemonade with one model, whose next answers are *script*: ``"drop"``
-    (the connection dies), ``"watchdog"`` (its 500) or a reply's text."""
+    """A local model with a scripted restart, unload, watchdog reset or answer."""
 
     def __init__(self, *script, comes_back=True):
         self.script = list(script)
         self.comes_back = comes_back
         self.loaded = True
+        self.pid = 100
+        self.on_event = lambda _step: None
         self.asked = 0
         self.loads = 0
         self.loading = threading.Event()
@@ -65,6 +61,7 @@ class CrashingLemonade:
 
             def do_GET(self):
                 entry = {"model_name": MODEL, "id": MODEL, "recipe": "llamacpp"}
+                entry["pid"] = server.pid
                 entry["recipe_options"] = {"ctx_size": 1 << 20}
                 if "/health" in self.path:
                     loaded = [entry] if server.loaded else []
@@ -80,6 +77,7 @@ class CrashingLemonade:
                 if "/load" in self.path:
                     server.loads += 1
                     server.loading.set()
+                    server.on_event("reload")
                     if not server.comes_back:
                         server.release.wait(30)
                         return
@@ -88,10 +86,16 @@ class CrashingLemonade:
                     return
                 server.asked += 1
                 step = server.script.pop(0)
-                if step in ("drop", "watchdog"):
-                    server.loaded = False
+                server.on_event(step)
+                if step == "restart":
+                    server.pid += 1
+                    return
+                if step in ("drop", "unloaded", "watchdog", "unconfirmed"):
+                    server.loaded = step == "drop"
                     if step == "watchdog":
                         self._send(500, WATCHDOG)
+                    elif step == "unconfirmed":
+                        self._send(500, b'{"error":{"code":"backend_watchdog_reset"}}')
                     return
                 message = {"role": "assistant", "content": step}
                 reply = {"choices": [{"index": 0, "message": message}]}
@@ -132,7 +136,6 @@ def check(tmp_path, **kw):
         folders=[str(tmp_path)],
         user_messages=["run the tests"],
         ask_model=model_asker(MODEL),
-        reload_model=model_reloader(MODEL),
     )
     return reviewer.review("run_shell_command", {"command": "pytest"}, **kw)
 
@@ -144,35 +147,35 @@ def assert_asked_plainly(verdict):
     assert verdict.detail
 
 
-@pytest.mark.parametrize("crash", ["drop", "watchdog"])
-def test_one_crash_loads_the_model_again_and_the_check_goes_on(
-    lemonade, tmp_path, crash
-):
+@pytest.mark.parametrize("crash, loads", [("restart", 0), ("watchdog", 1)])
+def test_one_confirmed_crash_retries_the_check(lemonade, tmp_path, crash, loads):
     server = lemonade(crash, "ALLOW")
     phases = []
 
     verdict = check(tmp_path, on_check=lambda: phases.append("auto_check"))
 
     assert verdict.allow is True and verdict.checked is True
-    assert (server.asked, server.loads) == (2, 1)
+    assert (server.asked, server.loads) == (2, loads)
     assert phases == ["auto_check"]
 
 
-@pytest.mark.parametrize("crash", ["drop", "watchdog"])
+@pytest.mark.parametrize("crash, loads", [("restart", 0), ("watchdog", 1)])
 def test_a_crash_every_time_asks_the_person_after_one_more_attempt(
-    lemonade, tmp_path, crash
+    lemonade, tmp_path, crash, loads
 ):
     server = lemonade(*[crash] * 10)
 
     assert_asked_plainly(check(tmp_path))
-    assert (server.asked, server.loads) == (2, 1)
+    assert (server.asked, server.loads) == (2, loads)
 
 
 def test_both_questions_of_a_check_share_one_more_attempt(lemonade, tmp_path):
-    server = lemonade("drop", "CHECK", "drop", '{"decision": "allow", "reason": ""}')
+    server = lemonade(
+        "restart", "CHECK", "watchdog", '{"decision": "allow", "reason": ""}'
+    )
 
     assert_asked_plainly(check(tmp_path))
-    assert server.asked == 3
+    assert (server.asked, server.loads) == (3, 0)
 
 
 def test_a_crash_after_the_first_question_flagged_the_call_never_runs_it(
@@ -189,7 +192,7 @@ def test_a_model_that_does_not_come_back_asks_within_the_limit(
     lemonade, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(auto_mode, "CRASHED_CHECK_SECONDS", 6)
-    server = lemonade("drop", "ALLOW", comes_back=False)
+    server = lemonade("watchdog", "ALLOW", comes_back=False)
 
     start = time.monotonic()
     assert_asked_plainly(check(tmp_path))
@@ -202,7 +205,7 @@ def test_a_model_that_does_not_come_back_asks_within_the_limit(
 
 
 def test_stop_while_the_model_loads_again_ends_the_check_at_once(lemonade, tmp_path):
-    server = lemonade("drop", "ALLOW", comes_back=False)
+    server = lemonade("watchdog", "ALLOW", comes_back=False)
     pressed = []
 
     def stopped():
@@ -231,6 +234,48 @@ def test_an_answer_after_the_limit_is_never_a_yes(tmp_path, monkeypatch):
     assert_asked_plainly(verdict)
 
 
+@pytest.mark.parametrize(
+    "steps, elapsed, allowed",
+    [
+        (["ALLOW"], [61], False),
+        (["CHECK", "second"], [6, 67], False),
+        (["restart", "ALLOW"], [10, 62], False),
+        (["CHECK", "restart", "second"], [45, 55, 90], False),
+        (["CHECK", "second"], [59, 118], True),
+    ],
+)
+def test_each_pass_includes_its_retry_and_both_share_the_crash_limit(
+    lemonade, tmp_path, monkeypatch, steps, elapsed, allowed
+):
+    now = 0
+    monkeypatch.setattr(auto_mode, "time", SimpleNamespace(monotonic=lambda: now))
+    second = '{"decision": "allow", "reason": ""}'
+    server = lemonade(*(second if step == "second" else step for step in steps))
+
+    def at_reply(_step):
+        nonlocal now
+        now = elapsed[server.asked - 1]
+
+    server.on_event = at_reply
+    verdict = check(tmp_path)
+    assert server.asked == len(steps)
+    if allowed:
+        assert verdict.allow
+    else:
+        assert_asked_plainly(verdict)
+
+
+def test_stop_from_the_parent_turn_wins_over_an_approval(lemonade, tmp_path):
+    from gaia.llm.retry import model_retry_notices
+
+    stopped = threading.Event()
+    server = lemonade("ALLOW")
+    server.on_event = lambda _step: stopped.set()
+    with model_retry_notices([].append, stopped.is_set):
+        assert_asked_plainly(check(tmp_path))
+    assert server.asked == 1
+
+
 def test_stop_before_the_check_sends_no_question(tmp_path):
     asked = []
 
@@ -254,62 +299,46 @@ def test_stop_before_the_check_sends_no_question(tmp_path):
 
 @pytest.mark.parametrize("end", ["stop", "deadline"])
 @pytest.mark.parametrize(
-    "phase, expected",
+    "phase, script, expected",
     [
-        ("first", ["ask"]),
-        ("second", ["ask", "ask"]),
-        ("drop", ["ask"]),
-        ("reload", ["ask", "reload"]),
-        ("retry", ["ask", "reload", "ask"]),
+        ("ALLOW", ["ALLOW"], (1, 0)),
+        ("second", ["CHECK", "second"], (2, 0)),
+        ("watchdog", ["watchdog", "ALLOW"], (1, 0)),
+        ("reload", ["watchdog", "ALLOW"], (1, 1)),
+        ("ALLOW", ["watchdog", "ALLOW"], (2, 1)),
     ],
 )
-def test_check_ends_as_the_worker_returns(tmp_path, monkeypatch, end, phase, expected):
-    """Completion can wake the waiter before it has polled for Stop or timeout."""
+def test_check_ends_as_the_worker_returns(
+    lemonade, tmp_path, monkeypatch, end, phase, script, expected
+):
+    """The worker may finish before the waiter next polls for Stop or timeout."""
     now = 0.0
     monkeypatch.setattr(auto_mode, "time", SimpleNamespace(monotonic=lambda: now))
     stopped = threading.Event()
-    calls = []
+    second = '{"decision": "allow", "reason": ""}'
+    server = lemonade(*(second if step == "second" else step for step in script))
 
-    def finish():
+    def finish(step):
         nonlocal now
+        if step != (second if phase == "second" else phase):
+            return
         if end == "stop":
             stopped.set()
-        elif phase in ("reload", "retry"):
+        elif expected[1]:
             now = auto_mode.CRASHED_CHECK_SECONDS
         else:
             now = auto_mode.CHECK_TOTAL_SECONDS
 
-    def ask(_prompt, _max_tokens):
-        calls.append("ask")
-        if len(calls) == 1:
-            if phase == "second":
-                return "CHECK"
-            if phase in ("drop", "reload", "retry"):
-                if phase == "drop":
-                    finish()
-                raise auto_mode.ModelStoppedError("connection dropped")
-        finish()
-        if phase == "second":
-            return '{"decision": "allow", "reason": ""}'
-        return "ALLOW"
+    server.on_event = finish
+    assert_asked_plainly(check(tmp_path, stopped=stopped.is_set))
+    assert (server.asked, server.loads) == expected
 
-    def reload():
-        calls.append("reload")
-        if phase == "reload":
-            finish()
 
-    reviewer = AutoReviewer(
-        folders=[str(tmp_path)],
-        user_messages=["run"],
-        ask_model=ask,
-        reload_model=reload,
-    )
-    verdict = reviewer.review(
-        "run_shell_command", {"command": "pytest"}, stopped=stopped.is_set
-    )
-
-    assert_asked_plainly(verdict)
-    assert calls == expected
+@pytest.mark.parametrize("failure", ["drop", "unloaded", "unconfirmed"])
+def test_a_lost_connection_is_not_permission_to_reload(lemonade, tmp_path, failure):
+    server = lemonade(failure, "ALLOW")
+    assert_asked_plainly(check(tmp_path))
+    assert (server.asked, server.loads) == (1, 0)
 
 
 @pytest.mark.parametrize(
@@ -320,25 +349,10 @@ def test_another_failure_is_not_tried_again(tmp_path, error):
 
     def ask(_prompt, _max_tokens):
         asked.append(1)
-        raise auto_mode._asking_failed(LemonadeClientError(error))
+        raise auto_mode.AutoCheckError(error)
 
     reviewer = AutoReviewer(
-        folders=[str(tmp_path)],
-        user_messages=["run"],
-        ask_model=ask,
-        reload_model=lambda: pytest.fail("reloaded for a failure that isn't a stop"),
+        folders=[str(tmp_path)], user_messages=["run"], ask_model=ask
     )
     assert_asked_plainly(reviewer.review("run_shell_command", {"command": "pytest"}))
     assert len(asked) == 1
-
-
-def test_what_counts_as_the_model_server_stopping():
-    import requests
-
-    assert model_server_stopped(WATCHDOG.decode())
-    assert model_server_stopped(LemonadeClientError(WATCHDOG.decode()))
-    assert model_server_stopped(LemonadeServerDownError("localhost:13305"))
-    assert model_server_stopped(requests.exceptions.ConnectionError("dropped"))
-    assert not model_server_stopped(requests.exceptions.ConnectTimeout("slow"))
-    assert not model_server_stopped(requests.exceptions.ReadTimeout("slow"))
-    assert not model_server_stopped(LemonadeClientError("status 500: out of memory"))

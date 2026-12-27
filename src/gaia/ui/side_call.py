@@ -3,15 +3,23 @@
 
 """One short side question to a chat's model, beside its conversation.
 
-Shared by the chat title and Auto mode's check: thinking off, one attempt,
-under the model lease, on the model's side slot when it has one, and never
-loading a model that isn't already loaded.
+Chat titles and Auto checks share a model lease and use the side slot when
+available. Only a confirmed local engine crash warrants a second request.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 from contextlib import nullcontext
-from typing import Any, Dict, Optional
+from time import monotonic
+from typing import Any, Callable, Dict, List, Optional
+
+log = logging.getLogger(__name__)
+
+#: Added to a resend, as ``lengthened()`` in ``cpp/src/agent.cpp`` does: a graphics
+#: driver can crash the server on a prompt of one exact length.
+_LONGER = "\n\u200b"
 
 #: Engines whose chat templates take ``enable_thinking``, read off the loaded
 #: model, so a model GAIA doesn't know by name (a Loom build) still gets it.
@@ -22,6 +30,36 @@ def _template_has_switch(model_id: str, loaded_entry: Dict[str, Any]) -> bool:
     """Whether a side call to the loaded *model_id* may send ``enable_thinking``."""
     recipe = str(loaded_entry.get("recipe") or "").lower()
     return recipe in _THINKING_SWITCH_RECIPES or model_id.upper().endswith("GGUF")
+
+
+def _entry(loaded: List[Dict[str, Any]], model_id: str) -> Optional[Dict[str, Any]]:
+    from gaia.llm.lemonade_client import _model_ids_match
+
+    return next(
+        (m for m in loaded if _model_ids_match(m.get("model_name"), model_id)), None
+    )
+
+
+def _restarted(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+    """Absent, invalid or differently formatted PIDs do not prove a restart."""
+    old, new = before.get("pid"), after.get("pid")
+    return old != new and all(
+        isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+        for pid in (old, new)
+    )
+
+
+def _watchdog_reset(failed: Exception) -> bool:
+    """Only Lemonade's structured crash report permits restoring a missing model."""
+    text = str(failed)
+    try:
+        body = json.loads(text[text.index("{") :])
+        details = body["error"]["details"]
+        return (
+            details["code"] == "backend_watchdog_reset" and details["retryable"] is True
+        )
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def ask_resident_model(
@@ -35,14 +73,18 @@ def ask_resident_model(
     temperature: float,
     timeout: float,
     priority: Optional[str] = None,
+    before_retry: Optional[Callable[[], None]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Send *prompt* to *model_id* and return the ``chat_completions`` reply.
 
     *local* says the model runs on this PC: only then is the lease taken, the
     model's residency checked, and the side slot used. A local model's budget
     is *max_tokens* plus its reasoning headroom; a cloud model's is
-    *cloud_max_tokens*. *timeout* bounds both the wait for the model slot and
-    the request; *priority* is the lease priority.
+    *cloud_max_tokens*. Both requests share *timeout*; time spent waiting for
+    the lease or restoring the model reduces the time left to send. The
+    loader has its own timeout. *priority* is the lease priority. Only an
+    explicit watchdog reset can restore a missing model. A caller can raise
+    in *before_retry* to stop recovery before either the reload or the resend.
 
     Returns None when local *model_id* isn't loaded. Errors from the client or
     the broker (``LemonadeClientError``, ``BrokerUnavailableError``,
@@ -50,18 +92,54 @@ def ask_resident_model(
     """
     from gaia.daemon.broker_client import lease_wait_limit, model_lease
     from gaia.llm.lemonade_client import (
+        PROBE_TIMEOUT,
         SIDE_SLOT,
         LemonadeClient,
-        _model_ids_match,
+        LemonadeClientError,
         no_thinking_kwargs,
         reasoning_headroom,
     )
-    from gaia.llm.retry import RetryPolicy
+    from gaia.llm.retry import RetryPolicy, classify_exception, current_cancel_check
 
     client = LemonadeClient(
         base_url=base_url, verbose=False, model_lease_priority=priority
     )
     client.retry_policy = RetryPolicy(max_attempts=1)
+    deadline = monotonic() + timeout
+    stopped = current_cancel_check()
+
+    def remaining() -> float:
+        if stopped and stopped():
+            raise InterruptedError("The turn was stopped.")
+        left = deadline - monotonic()
+        if left <= 0:
+            raise TimeoutError("The side request timed out.")
+        return left
+
+    def resident_models() -> List[Dict[str, Any]]:
+        left = remaining()
+        health = client.health_check(timeout=tuple(min(t, left) for t in PROBE_TIMEOUT))
+        models = health.get("all_models_loaded") if isinstance(health, dict) else None
+        if not isinstance(models, list) or not all(
+            isinstance(m, dict) and isinstance(m.get("model_name"), str) for m in models
+        ):
+            raise LemonadeClientError("The server did not report its loaded models.")
+        return models
+
+    def probe_after(failed: Exception) -> List[Dict[str, Any]]:
+        try:
+            return resident_models()
+        except (LemonadeClientError, OSError) as probe:
+            if stopped and stopped():
+                raise InterruptedError("The turn was stopped.") from probe
+            # A reload can outlast a health probe. Keep the request's error
+            # and never copy either response body into a warning.
+            log.warning(
+                "Could not confirm recovery of the side request (%s).",
+                type(probe).__name__,
+            )
+            raise failed from probe
+
     # A thinking model would spend a short budget reasoning and answer nothing.
     kwargs: Dict[str, Any] = dict(no_thinking_kwargs(model_id))
     budget = max_tokens + reasoning_headroom(model_id) if local else cloud_max_tokens
@@ -70,40 +148,63 @@ def ask_resident_model(
     lease = model_lease(model_id, priority=priority) if local else nullcontext()
     with lease_wait_limit(timeout), lease:
         if local:
-            loaded = client.health_check().get("all_models_loaded", [])
-            entry = next(
-                (m for m in loaded if _model_ids_match(m.get("model_name"), model_id)),
-                None,
-            )
+            # slot_count reads health too. Check residency and record the PID
+            # last, in case the user switched models during that first read.
+            remaining()
+            slots = client.slot_count(model_id)
+            loaded = resident_models()
+            entry = _entry(loaded, model_id)
             if entry is None:
                 return None
             if not kwargs and _template_has_switch(model_id, entry):
                 # Gemma 4 registers no switch, yet reasons on a short prompt;
                 # these engines ignore the field in a template without one.
                 kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
-            if client.slot_count(model_id) > SIDE_SLOT:
+            if slots > SIDE_SLOT:
                 kwargs["id_slot"] = SIDE_SLOT
-        return client.chat_completions(
-            model_id,
-            [{"role": "user", "content": prompt}],
-            max_tokens=budget,
-            temperature=temperature,
-            timeout=timeout,
-            auto_download=False,
-            **kwargs,
-        )
 
+        def send(text: str, left: float) -> Dict[str, Any]:
+            return client.chat_completions(
+                model_id,
+                [{"role": "user", "content": text}],
+                max_tokens=budget,
+                temperature=temperature,
+                timeout=left,
+                auto_download=False,
+                # The client's reconnect path can otherwise resend without
+                # checking Stop, the resident model or our retry allowance.
+                reconnect_on_failure=False,
+                **kwargs,
+            )
 
-def reload_model(model_id: str, *, base_url: Optional[str], timeout: float) -> None:
-    """Load local *model_id* again after its server stopped under a side call.
-
-    No-op when Lemonade already has it back. *timeout* bounds only the wait for
-    the model slot; the load itself takes as long as Lemonade needs. Errors
-    propagate as in :func:`ask_resident_model`.
-    """
-    from gaia.daemon.broker_client import lease_wait_limit
-    from gaia.llm.lemonade_client import LemonadeClient
-
-    client = LemonadeClient(base_url=base_url, verbose=False)
-    with lease_wait_limit(timeout):
-        client._ensure_model_loaded(model_id)  # pylint: disable=protected-access
+        left = remaining()
+        try:
+            return send(prompt, left)
+        except (LemonadeClientError, OSError) as failed:
+            if not local:
+                raise
+            reason = classify_exception(failed)
+            if not reason or reason.startswith("HTTP 4"):
+                raise  # A refusal stays final even if the engine also changed.
+            now = probe_after(failed)
+            current = _entry(now, model_id)
+            if current is None:
+                # Other apps can change models without taking GAIA's lease.
+                names = {m["model_name"] for m in loaded}
+                if not _watchdog_reset(failed) or any(
+                    m["model_name"] not in names for m in now
+                ):
+                    raise
+            elif not _restarted(entry, current):
+                raise
+            if before_retry is not None:
+                before_retry()
+            if current is None:
+                remaining()
+                # pylint: disable-next=protected-access
+                client._ensure_model_loaded(model_id)
+                if _entry(probe_after(failed), model_id) is None:
+                    raise
+            left = remaining()
+            log.warning("The model server restarted. Retrying the side request once.")
+            return send(prompt + _LONGER, left)

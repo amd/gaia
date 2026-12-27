@@ -69,10 +69,11 @@ If the model isn't loaded, the request fails or times out, the answer can't be r
 the check raises anything unexpected, the call is asked about, and the prompt says the
 check couldn't run and why. Auto never turns a failed check into a yes.
 
-One failure gets a second attempt: the model server stopping under the check. GAIA
-loads the model again and asks once more, once per check, giving up 90 seconds after
-the check began. Lemonade reloads and resends once by itself first, so the limit is on
-time, not only on attempts.
+The two questions share one retry. The same local model must have restarted,
+or Lemonade must report a retryable watchdog reset with no replacement model.
+Only that reset can cause a reload. A dropped connection alone leaves the model
+alone. Each question has 60 seconds. Once recovery begins, the entire check
+has 90 seconds from its original start. Stop or timeout discards late answers.
 
 ## Surfaces
 

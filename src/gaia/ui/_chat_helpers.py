@@ -879,12 +879,7 @@ def _auto_reviewer(
     cloud model standing in for a local one.
     """
     from gaia.ui import session_environment
-    from gaia.ui.auto_mode import (
-        AutoReviewer,
-        model_asker,
-        model_reloader,
-        user_messages_of,
-    )
+    from gaia.ui.auto_mode import AutoReviewer, model_asker, user_messages_of
 
     folders = session_environment.load(db, session_id)["folders"] or [
         _session_working_directory()
@@ -896,7 +891,6 @@ def _auto_reviewer(
             db.get_messages(session_id, limit=-1), latest_msg
         ),
         ask_model=model_asker(check_model) if check_model else None,
-        reload_model=model_reloader(check_model) if check_model else None,
         no_model_reason=(
             "Auto mode has no model it may use for this chat's checks: its model "
             "is a safety classifier, and a local chat is never sent to a cloud "
@@ -1233,8 +1227,9 @@ async def _generate_session_title(
     Runs like any other model request in this process: through the model
     client, so it takes the broker lease (at background priority, behind any
     turn) and the per-model request lock, and on the model's side slot when it
-    has one, so the conversation's cache stays put. A title never loads a
-    model: when *model_id* is not loaded, the first question is the title.
+    has one, so the conversation's cache stays put. When the model is absent at
+    the start, use the first question. Only a confirmed watchdog reset
+    during the request can cause a reload.
 
     Returns the cleaned title (≤ 64 chars, no quotes, no trailing
     punctuation), the first question when the model is not loaded, or None
@@ -1242,7 +1237,8 @@ async def _generate_session_title(
     verdict like "safe", or the prompt's instruction echoed back). Raises
     :class:`_TitleModelBusy` when the model slot stays taken through the 30 s
     wait, and :class:`_NoTopicYet` when the user
-    has asked for nothing yet. The request itself times out at 30 s.
+    has asked for nothing yet. The request and any crash retry share 30 s.
+    The loader has its own timeout.
     """
     from gaia.llm.lemonade_client import (
         OWN_KEY_REFUSED,
@@ -1250,6 +1246,7 @@ async def _generate_session_title(
         LemonadeClientError,
         find_model_requirement,
     )
+    from gaia.llm.retry import cancel_retries_when
     from gaia.ui.side_call import ask_resident_model
 
     def _fenced(text: str) -> str:
@@ -1282,8 +1279,9 @@ async def _generate_session_title(
         f"{cue}"
     )
 
+    stopped = threading.Event()
+
     def _ask() -> Optional[dict]:
-        # A failed title just keeps the current one: one attempt, never loads.
         return ask_resident_model(
             model_id,
             prompt,
@@ -1299,15 +1297,23 @@ async def _generate_session_title(
         )
 
     try:
-        try:
-            data = await asyncio.to_thread(_ask)
-        except LemonadeAuthError as exc:
-            if str(exc) != OWN_KEY_REFUSED:
-                raise
-            # GAIA's server just restarted with a new key; a new client reads it.
-            logger.info("Auto-title: %s refused the old key; retrying once", model_id)
-            await asyncio.sleep(_TITLE_KEY_RETRY_SECONDS)
-            data = await asyncio.to_thread(_ask)
+        # Cancelling to_thread leaves its worker running. Prevent that
+        # worker from loading or resending after the next turn starts.
+        with cancel_retries_when(stopped.is_set):
+            try:
+                data = await asyncio.to_thread(_ask)
+            except LemonadeAuthError as exc:
+                if str(exc) != OWN_KEY_REFUSED:
+                    raise
+                # GAIA's server just restarted with a new key; a new client reads it.
+                logger.info(
+                    "Auto-title: %s refused the old key; retrying once", model_id
+                )
+                await asyncio.sleep(_TITLE_KEY_RETRY_SECONDS)
+                data = await asyncio.to_thread(_ask)
+    except asyncio.CancelledError:
+        stopped.set()
+        raise
     except (LemonadeClientError, BrokerUnavailableError, OSError) as exc:
         if isinstance(exc, BrokerUnavailableError) and exc.status_code == 504:
             raise _TitleModelBusy(str(exc)) from exc

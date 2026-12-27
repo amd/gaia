@@ -29,7 +29,7 @@ import os
 import re
 import threading
 import time
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -43,6 +43,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.agents.tools.wait_tools import MAX_SLEEP_SECONDS
 from gaia.llm.reasoning import strip_reasoning
+from gaia.llm.retry import cancel_retries_when, current_cancel_check
 from gaia.logger import get_logger
 from gaia.ui.sidecar.native_tools import WRITE_FILES_PROMPT
 
@@ -80,7 +81,7 @@ _USER_MESSAGES = 8
 _USER_MESSAGE_CHARS = 1500
 _ACTION_CHARS = 4000
 
-#: The check gives up after this long, and the call is asked about.
+#: Each pass shares this budget with its own crash recovery.
 CHECK_TIMEOUT_SECONDS = 60
 
 #: The whole check, both questions, never holds the call longer than this.
@@ -135,10 +136,6 @@ class AutoCheckError(Exception):
     """The check could not reach a verdict; the call is asked about."""
 
 
-class ModelStoppedError(AutoCheckError):
-    """The model server stopped while it was being asked."""
-
-
 @dataclass(frozen=True)
 class Verdict:
     """What Auto decided about one call."""
@@ -167,63 +164,63 @@ class Verdict:
 AskModel = Callable[[str, int], str]
 
 
-class _Questions:
-    """One check's questions to the model, bounded in time and ended by Stop.
+# Keep the two-argument ask_model contract. Concurrent calls on the same
+# reviewer have independent restart allowances.
+_before_retry: ContextVar[Optional[Callable[[], None]]] = ContextVar(
+    "auto_before_retry", default=None
+)
 
-    If the model server stops under one, it is loaded again and asked once
-    more, once per check. A late answer is dropped, never read as a verdict.
-    """
+
+class _Questions:
+    """Bound both questions and one confirmed restart by a single deadline."""
 
     def __init__(
-        self,
-        ask_model: AskModel,
-        reload_model: Optional[Callable[[], None]],
-        stopped: Optional[Callable[[], bool]],
+        self, ask_model: AskModel, stopped: Optional[Callable[[], bool]]
     ) -> None:
         self._ask_model = ask_model
-        self._reload_model = reload_model
         self._stopped = stopped
         self._started = time.monotonic()
+        self._pass_end = self._started + CHECK_TIMEOUT_SECONDS
         self._limit: float = CHECK_TOTAL_SECONDS
         self._retried = False
 
-    def ask(self, prompt: str, max_tokens: int) -> str:
-        try:
-            return self._run(self._ask_model, prompt, max_tokens)
-        except ModelStoppedError as exc:
-            self._limit = min(self._limit, CRASHED_CHECK_SECONDS)
-            if self._retried or self._left() <= 0:
-                raise
-            self._retried = True
-            logger.warning(
-                "The model server stopped during Auto mode's check; loading the "
-                "model again and checking once more: %s",
-                exc,
-            )
-        if self._reload_model is not None:
-            self._run(self._reload_model)
-        return self._run(self._ask_model, prompt, max_tokens)
+    def _claim_retry(self) -> None:
+        self._limit = min(self._limit, CRASHED_CHECK_SECONDS)
+        self._require_active()
+        if self._retried:
+            raise AutoCheckError("the model server stopped twice during this check")
+        self._retried = True
 
     def _left(self) -> float:
-        return self._started + self._limit - time.monotonic()
+        return min(self._pass_end, self._started + self._limit) - time.monotonic()
 
     def _require_active(self) -> None:
         if self._stopped is not None and self._stopped():
             raise AutoCheckError("the turn was stopped")
         if self._left() <= 0:
+            if self._pass_end < self._started + self._limit:
+                raise AutoCheckError(f"no answer within {CHECK_TIMEOUT_SECONDS}s")
             raise AutoCheckError(f"no answer within {self._limit:.0f}s")
 
-    def _run(self, call: Callable[..., Any], *args: Any) -> Any:
-        """``call(*args)`` on a worker, so Stop and the limit end the wait."""
+    def ask(self, prompt: str, max_tokens: int) -> str:
+        """Run on a worker so Stop and the deadline can end the wait."""
+        # A socket read timeout does not include waiting for a lease, model
+        # setup, or a sequence of reads. Bound the entire pass, retry included.
+        self._pass_end = time.monotonic() + CHECK_TIMEOUT_SECONDS
         outcome: Dict[str, Any] = {}
         done = threading.Event()
 
         def work() -> None:
+            token = _before_retry.set(self._claim_retry)
             try:
-                outcome["value"] = call(*args)
+                self._require_active()
+                # An in-flight load can finish later. It must not resend.
+                with cancel_retries_when(lambda: self._left() <= 0):
+                    outcome["value"] = self._ask_model(prompt, max_tokens)
             except BaseException as exc:  # pylint: disable=broad-except
                 outcome["error"] = exc  # raised again on the waiting thread
             finally:
+                _before_retry.reset(token)
                 done.set()
 
         self._require_active()
@@ -260,7 +257,6 @@ class AutoReviewer:
     *ask_model* sends one prompt to the chat's model with a token budget and
     returns the reply's text, raising :class:`AutoCheckError` when it can't.
     None means no model may be used for the check, so every checked call asks.
-    *reload_model* loads that model again after its server stopped.
     """
 
     def __init__(
@@ -270,13 +266,11 @@ class AutoReviewer:
         user_messages: Sequence[str],
         ask_model: Optional[AskModel],
         no_model_reason: str = "",
-        reload_model: Optional[Callable[[], None]] = None,
     ) -> None:
         self._folders = tuple(str(f) for f in folders if f)
         self._user_messages = [m for m in user_messages if m and m.strip()]
         self._ask_model = ask_model
         self._no_model_reason = no_model_reason
-        self._reload_model = reload_model
 
     def heard(self, text: str) -> None:
         """Add the user's answer to a question asked during the turn."""
@@ -333,7 +327,11 @@ class AutoReviewer:
         try:
             if on_check is not None:
                 on_check()
-            verdict = self._check(ask_model, tool, args, risk, stopped)
+            # Make Stop visible inside a pass as well as between the two passes.
+            with cancel_retries_when(stopped):
+                verdict = self._check(
+                    ask_model, tool, args, risk, current_cancel_check()
+                )
         except AutoCheckError as exc:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
@@ -404,7 +402,7 @@ class AutoReviewer:
         stopped: Optional[Callable[[], bool]] = None,
     ) -> Verdict:
         material = self.prompt(tool, args, risk)
-        ask = _Questions(ask_model, self._reload_model, stopped).ask
+        ask = _Questions(ask_model, stopped).ask
         first = _reply_text(ask(f"{material}\n\n{_FIRST_PASS}", 16))
         if _first_word(first) == "ALLOW":
             return Verdict(True, checked=True)
@@ -463,59 +461,26 @@ def _parse_second(text: str) -> Verdict:
     raise AutoCheckError(f"its answer named no decision: {text[:120]!r}")
 
 
-def _runs_here(model_id: str) -> bool:
-    from gaia.llm.lemonade_client import cloud_model_provider, is_cloud_model
-
-    # Unlike the title's _ui_cloud_provider, a bare "hybrid" id reads as local.
-    return not cloud_model_provider(
-        model_id, {"recipe": "cloud"} if is_cloud_model(model_id) else None
-    )
-
-
-def _asking_failed(exc: Exception) -> AutoCheckError:
-    from gaia.llm.lemonade_client import model_server_stopped
-
-    kind = ModelStoppedError if model_server_stopped(exc) else AutoCheckError
-    return kind(str(exc) or type(exc).__name__)
-
-
-def model_reloader(model_id: str) -> Optional[Callable[[], None]]:
-    """Load *model_id* again after its server stopped; None for a cloud model."""
-    from gaia.daemon.broker_client import BrokerUnavailableError
-    from gaia.llm.lemonade_client import LemonadeClientError, resolve_lemonade_base_url
-    from gaia.llm.lemonade_manager import LemonadeManager
-    from gaia.ui import side_call
-
-    if not _runs_here(model_id):
-        return None
-
-    def reload() -> None:
-        base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
-        try:
-            side_call.reload_model(
-                model_id, base_url=base_url, timeout=CHECK_TIMEOUT_SECONDS
-            )
-        except (LemonadeClientError, BrokerUnavailableError, OSError) as exc:
-            raise _asking_failed(exc) from exc
-
-    return reload
-
-
 def model_asker(model_id: str) -> AskModel:
     """Send a check to *model_id* the way a chat title is written.
 
     Through the model client, under the model lease, on the model's side slot
-    when it has one, with thinking off, one attempt, and a bound on the wait.
+    when it has one, with thinking off and one budget even after a restart.
     """
     from gaia.daemon.broker_client import BrokerUnavailableError
     from gaia.llm.lemonade_client import (
         LemonadeClientError,
+        cloud_model_provider,
+        is_cloud_model,
         resolve_lemonade_base_url,
     )
     from gaia.llm.lemonade_manager import LemonadeManager
     from gaia.ui.side_call import ask_resident_model
 
-    local = _runs_here(model_id)
+    # Unlike the title's _ui_cloud_provider, a bare "hybrid" id reads as local.
+    local = not cloud_model_provider(
+        model_id, {"recipe": "cloud"} if is_cloud_model(model_id) else None
+    )
 
     def ask(prompt: str, max_tokens: int) -> str:
         base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
@@ -529,9 +494,10 @@ def model_asker(model_id: str) -> AskModel:
                 cloud_max_tokens=max_tokens + 512,
                 temperature=0,
                 timeout=CHECK_TIMEOUT_SECONDS,
+                before_retry=_before_retry.get(),
             )
         except (LemonadeClientError, BrokerUnavailableError, OSError) as exc:
-            raise _asking_failed(exc) from exc
+            raise AutoCheckError(str(exc) or type(exc).__name__) from exc
         if data is None:
             raise AutoCheckError(f"{model_id} isn't loaded")
         try:
@@ -563,6 +529,5 @@ __all__ = [
     "AutoReviewer",
     "Verdict",
     "model_asker",
-    "model_reloader",
     "user_messages_of",
 ]
