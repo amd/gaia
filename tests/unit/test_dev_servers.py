@@ -532,7 +532,7 @@ def test_an_always_answer_covers_the_same_command_only(agent, bridge, project):
     assert asks
 
 
-def test_the_same_server_already_running_starts_with_no_prompt(agent, bridge, project):
+def test_a_running_server_opens_without_a_prompt_or_a_launch(agent, bridge, project):
     spec = spec_named(project, "web", allowed=allow(project))
     bridge.servers = [server_state(spec)]
     bridge.replies["evaluate"] = page_at(spec.url)
@@ -541,6 +541,24 @@ def test_the_same_server_already_running_starts_with_no_prompt(agent, bridge, pr
     assert "was already running" in run()
     assert "ensure" not in [b["op"] for b in dev_ops(bridge)]
     assert bridge.last("tabs")["body"]["url"] == spec.url
+
+
+@pytest.mark.parametrize("full_access", [False, True])
+def test_a_server_that_just_stopped_restarts_unasked_only_under_full_access(
+    agent, bridge, project, monkeypatch, full_access
+):
+    monkeypatch.setattr(
+        agent.console,
+        "auto_approve_confirmations_enabled",
+        lambda: full_access,
+        raising=False,
+    )
+    bridge.servers = [server_state(spec_named(project, "web", allowed=allow(project)))]
+    _shown, asks, run = call(agent, action="start", name="web")
+    assert not asks
+    bridge.servers.clear()
+    assert ("just stopped" in run()) is not full_access
+    assert ("ensure" in [b["op"] for b in dev_ops(bridge)]) is full_access
 
 
 def test_reuse_does_not_restart_a_server_that_exited_after_the_check(

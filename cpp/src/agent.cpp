@@ -22,6 +22,7 @@
 #include "coding_progress.h"
 #include "document_sources.h"
 #include "gaia/utf8.h"
+#include "lemonade_error.h"
 #include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
@@ -3486,7 +3487,8 @@ bool Agent::changedFilesSince(size_t firstCall) const {
 }
 
 bool Agent::localEngineDied(const std::exception& e, const AgentConfig& cfg) {
-    return engineDied(e) && isLoopbackUrl(cfg.baseUrl) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
+    return (engineDied(e) || detail::retryableBackendLoss(e)) && isLoopbackUrl(cfg.baseUrl) &&
+           !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
 }
 
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
@@ -6482,7 +6484,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                                                            : llmFailure());
             }
             if (closing) {
-                connectionLost = relayedFault(e) != nullptr || engineDied(e);
+                connectionLost = serverStopped || relayedFault(e) != nullptr || engineDied(e);
                 emptyStream = dynamic_cast<const EmptyLlmReply*>(&e) != nullptr;
                 stopReason = "error";
                 break;

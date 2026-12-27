@@ -1989,6 +1989,7 @@ class BrowserUseToolsMixin:
 
     def _dev_server_tools(self, fail, seen) -> Dict[str, Callable[..., Any]]:
         """The dev_server body: only GAIA desktop runs dev servers."""
+        from gaia.agents.base.person_approval import preapproved
         from gaia.agents.base.tool_outcome import note_change
         from gaia.browser.dev_servers import describe, pick_running
         from gaia.browser.snapshot import render
@@ -2002,7 +2003,7 @@ class BrowserUseToolsMixin:
                 if any(_same_server(s, spec) for s in driver.dev_servers()):
                     return "was already running"
                 raise _Refused(
-                    "Error: not started. That server is no longer running. "
+                    "Error: not started. The server was running and has just stopped. "
                     "Call browser-pane/dev_server again to ask the user to start it."
                 )
             try:
@@ -2036,7 +2037,8 @@ class BrowserUseToolsMixin:
                     "approved it, or it was never approved. Call browser-pane/dev_server again and "
                     "GAIA will ask the user."
                 )
-            how = _ensure(driver, spec, reuse_only=pending[2])
+            reuse_only = pending[2] and not preapproved(getattr(mixin, "console", None))
+            how = _ensure(driver, spec, reuse_only=reuse_only)
             snap = driver.goto(spec.url)
             seen(snap)
             return (
