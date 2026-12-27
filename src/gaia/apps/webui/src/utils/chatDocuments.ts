@@ -19,6 +19,23 @@ import { log } from './logger';
 import { setVisibleInterval } from './visibleInterval';
 import { requestErrorParam } from './requestErrors';
 
+// Closing Documents commits its deletion, but the next upload can start in another view.
+const removals = new Set<Promise<void>>();
+
+export async function trackDocumentRemoval(removal: Promise<void>): Promise<void> {
+    removals.add(removal);
+    try {
+        await removal;
+    } finally {
+        removals.delete(removal);
+    }
+}
+
+export async function uploadAfterRemovals(upload: () => Promise<Document>): Promise<Document> {
+    if (removals.size) await Promise.all(removals);
+    return upload();
+}
+
 /** Attach *ids* to the chat's entry in the session list, without repeats. */
 function attachInList(sessionId: string, ids: string[]): void {
     const store = useChatStore.getState();
@@ -148,7 +165,7 @@ export async function addDroppedFiles(sessionId: string | null, files: File[]): 
     for (const file of files) {
         log.doc.info(`Dropped on chat view: ${file.name}`);
         try {
-            const doc = await api.uploadDocumentBlob(file);
+            const doc = await uploadAfterRemovals(() => api.uploadDocumentBlob(file));
             if (doc?.indexing_status === 'failed') {
                 // Attaching it would promise the chat a file it can't search.
                 const stage = doc.error_kind === DISK_FULL ? 'upload' : chatFailureStage(doc.error_kind);

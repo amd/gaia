@@ -14,7 +14,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
-import { attachDocuments, attachFailureText } from '../utils/chatDocuments';
+import { attachDocuments, attachFailureText, uploadAfterRemovals } from '../utils/chatDocuments';
 import { INDEX_POLL_MS, isIndexing } from '../utils/documentLibrary.core';
 import { formatSize } from '../utils/format';
 import { shownTitle } from '../utils/sessionTitle';
@@ -203,8 +203,10 @@ async function indexAndAttachFiles(
                 if (docs.length > 0) added.push({ file: filepath, docs });
             } else {
                 if (!(await ensureSearchModel())) break;
-                ask?.throwIfAborted();
-                const doc = await api.uploadDocumentByPath(filepath);
+                const doc = await uploadAfterRemovals(() => {
+                    ask?.throwIfAborted();
+                    return api.uploadDocumentByPath(filepath);
+                });
                 const state = ask && doc?.id && isIndexing(doc.indexing_status)
                     ? await waitForIndex(doc.id, ask, t) : doc?.indexing_status;
                 if (state === 'failed' || state === 'cancelled' || state === 'missing') {
