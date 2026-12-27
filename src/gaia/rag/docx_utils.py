@@ -217,10 +217,10 @@ def extract_docx_text(docx_path: str) -> str:
     line/page breaks become whitespace so adjacent words don't glue
     together, and the ``mc:Fallback`` (VML) twin of a DrawingML textbox is
     skipped so shape text isn't emitted twice. So is the old place of text
-    moved with Track Changes (``w:moveFrom``). Footnotes and endnotes follow
-    the paragraph that refers to them, with a warning there if a note is
-    unreadable. The reader recurses into table cells, nested tables and
-    block-level content controls, including repeating rows and cells.
+    moved with Track Changes (``w:moveFrom``). Text boxes, footnotes and
+    endnotes follow the paragraph that holds or refers to them, with a warning
+    there if a note is unreadable. The reader recurses into table cells, nested
+    tables and block-level content controls, including repeating rows and cells.
 
     Known omissions: header/footer text (separate XML parts, usually
     repeated boilerplate) and embedded images.
@@ -244,26 +244,28 @@ def extract_docx_text(docx_path: str) -> str:
     body, notes = _load_word(docx_path)
 
     w_p, w_tbl, w_sdt = qn("w:p"), qn("w:tbl"), qn("w:sdt")
-    w_sdt_content = qn("w:sdtContent")
+    w_sdt_content, w_custom_xml = qn("w:sdtContent"), qn("w:customXml")
     w_tr, w_tc, w_tr_pr = qn("w:tr"), qn("w:tc"), qn("w:trPr")
     w_t, w_tab = qn("w:t"), qn("w:tab")
     w_ptab, w_hyphen = qn("w:ptab"), qn("w:noBreakHyphen")
     w_br, w_cr = qn("w:br"), qn("w:cr")
     w_del, w_move_from = qn("w:del"), qn("w:moveFrom")
+    w_box = qn("w:txbxContent")
     # ``mc`` (markup-compatibility) isn't in python-docx's prefix map,
     # so qn() can't resolve it — use the namespace URI directly.
     mc_fallback = (
         "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
     )
 
-    def _para_runs(elem, out, refs):
+    def _para_runs(elem, out, after):
         # Walk a paragraph's inline tree in document order, translating
         # leaf elements to text. Descends through runs, hyperlinks,
-        # inline content controls (w:sdt), and textbox content so their
+        # and inline content controls (w:sdt) so their
         # text is captured — but skips ``mc:Fallback`` (the VML twin of
         # a DrawingML textbox) and ``w:moveFrom`` (where moved text used
         # to be) so their text is not emitted twice, and ``w:del`` (deleted
-        # text). References to notes are collected in ``refs``.
+        # text). Text boxes and references to notes are collected in
+        # ``after``: they have paragraphs of their own.
         for child in elem:
             tag = child.tag
             if tag == w_t:
@@ -276,16 +278,16 @@ def extract_docx_text(docx_path: str) -> str:
                 out.append("\n")
             elif tag in MATH_TAGS:
                 out.append(equation_text(child))
-            elif tag in notes:
-                refs.append(child)
+            elif tag == w_box or tag in notes:
+                after.append(child)
             elif tag in (mc_fallback, w_del, w_move_from):
                 continue
             else:
-                _para_runs(child, out, refs)
+                _para_runs(child, out, after)
 
-    def _paragraph_text(p_elem, refs):
+    def _paragraph_text(p_elem, after):
         out = []
-        _para_runs(p_elem, out, refs)
+        _para_runs(p_elem, out, after)
         return "".join(out).strip()
 
     def _emit_note(ref, parts):
@@ -319,17 +321,23 @@ def extract_docx_text(docx_path: str) -> str:
                 content = child.find(w_sdt_content)
                 if content is not None:
                     yield from _iter_children(content, wanted)
+            elif child.tag == w_custom_xml:
+                yield from _iter_children(child, wanted)
 
     def _emit(elem, parts):
         # Recursively walk a block element in document order, appending
         # text fragments. Unknown tags (section props, etc.) are skipped.
         if elem.tag == w_p:
-            refs = []
-            para_text = _paragraph_text(elem, refs)
+            after = []
+            para_text = _paragraph_text(elem, after)
             if para_text:
                 parts.append(para_text)
-            for ref in refs:
-                _emit_note(ref, parts)
+            for item in after:
+                if item.tag == w_box:
+                    for block in item:
+                        _emit(block, parts)
+                else:
+                    _emit_note(item, parts)
         elif elem.tag == w_tbl:
             for row in _iter_children(elem, w_tr):
                 if row.find(f"{w_tr_pr}/{w_del}") is not None:
@@ -339,7 +347,8 @@ def extract_docx_text(docx_path: str) -> str:
                     cell_parts = []
                     for cell_child in cell:
                         _emit(cell_child, cell_parts)
-                    cells.append(" ".join(cell_parts).strip())
+                    # On one line: a line break would end the row.
+                    cells.append(" ".join(" ".join(cell_parts).split()))
                 if any(cells):
                     parts.append(" | ".join(cells))
         elif elem.tag == w_sdt:
@@ -348,6 +357,9 @@ def extract_docx_text(docx_path: str) -> str:
             if content is not None:
                 for sdt_child in content:
                     _emit(sdt_child, parts)
+        elif elem.tag == w_custom_xml:
+            for block in elem:
+                _emit(block, parts)
 
     parts = []
     for child in body:
