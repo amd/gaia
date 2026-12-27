@@ -109,7 +109,8 @@ a host feature or service. For example, `request_user_input` requires an
 For models that support reasoning effort, replace the `set_reasoning_effort`
 tool call with the `gaiacpp` launch option `--effort LEVEL` (also spelled
 `--reasoning-effort`). For independent drafts, use `gaia -p "task" --attempts N`.
-Multiple attempts cannot be combined with `--time-limit`. See
+When you request multiple attempts, GAIA refuses actions that require approval
+by default. You cannot combine multiple attempts with `--time-limit`. See
 [moving existing workflows](/reference/harnesses#moving-existing-workflows)
 for more examples.
 
