@@ -2709,11 +2709,13 @@ constexpr SectionEntry kSections[] = {
      "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
      "A web server for a folder that only this PC can reach (`python -m http.server\n"
          "8123 --bind 127.0.0.1`) and a request to one port on this PC\n"
-         "(`curl http://localhost:8123`) can be allowed for this chat too. The answer covers\n"
+         "(`curl http://localhost:8123`) can be allowed for this chat too. The answer for the\n"
+         "server covers servers like it on any port. The answer for a request covers\n"
          "that port and no other address, never a request that follows redirects, and never\n"
          "GAIA's own services. Allowing GAIA to read from the port doesn't let it send data\n"
-         "there: that card says *(any request)*. A server other PCs could reach, or one for\n"
-         "a folder with Python files in it, is a separate, wider answer.\n"
+         "there: that card says *(any request)*. A server other PCs could reach, one for a\n"
+         "folder outside the chat's, or one started in a folder with Python files, is a\n"
+         "separate, wider answer.\n"
          "\n"
          "Trusting a project folder asks once per folder: GAIA saves the answer, and\n"
          "`gaia trust list` and `gaia trust forget` show and undo it.",

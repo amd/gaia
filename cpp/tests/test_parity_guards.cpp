@@ -1134,6 +1134,17 @@ TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
     EXPECT_EQ(scope("bash_execute", {{"command", serve}}), narrow);
     EXPECT_EQ(scope("bash_execute", {{"command", inTools}}), wide);
     EXPECT_EQ(scope("bash_execute", {{"command", "(" + serve + ") ; " + inTools}}), wide) << "one server passes and one doesn't";
+    // The folder it is told to serve is held to the chat's folders too, wherever a link leads.
+    const fs::path outside = freshDir("shellservegrantout");
+    fs::create_directories(work / "site");
+    std::error_code noLink;
+    fs::create_directory_symlink(outside, work / "out", noLink);
+    for (const std::string flag : {" -d ", " --directory ", " --directory="}) {
+        EXPECT_EQ(scope("bash_execute", {{"command", serve + flag + "site"}}), narrow) << flag;
+        if (noLink) continue;
+        EXPECT_EQ(scope("bash_execute", {{"command", serve + flag + "out"}}), wide) << flag;
+        EXPECT_EQ(scope("bash_execute", {{"command", serve + flag + "site" + flag + "out"}}), wide) << flag;
+    }
     // A wait may run its command in another folder than the shell's.
     EXPECT_EQ(scope("wait_for_condition", {{"command", serve}}), narrow);
     EXPECT_EQ(scope("wait_for_condition", {{"command", serve}, {"working_directory", (work / "tools").generic_u8string()}}), wide);
@@ -1150,6 +1161,7 @@ TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
     run(serve);
     EXPECT_EQ(asked, 2) << "the folder changed after the answer";
     fs::remove_all(work);
+    fs::remove_all(outside);
 }
 
 TEST(ShellPrivateFetchTest, OnlyAnExplicitHostCanBeCheckedAsAPlainRequest) {
