@@ -8,27 +8,32 @@ from the environment when it is imported.
 
 from __future__ import annotations
 
-import importlib.util
 from typing import Optional
 
-from gaia.frozen import is_frozen
+from gaia.version import runs_from_checkout
 
-#: Why the frozen gaia can't serve ``/v1/chat/completions``.
 FROZEN_API_UNAVAILABLE = (
-    "`gaia api` can't run in this GAIA install. It runs the GAIA agent inside "
-    "its own process, and this install runs the agent as a separate program. "
-    'From a script, use `gaia -p "<prompt>"`; to chat, use the Agent UI '
-    "(`gaia chat --ui`) or the GAIA terminal app. The OpenAI-compatible API "
-    "needs a source install of GAIA: https://amd-gaia.ai/docs/reference/dev"
+    "gaia api requires gaiacpp. Run `gaia agent-program download` "
+    "or point GAIA_GAIACPP_PATH at a local build."
 )
 
 
 def api_unavailable_reason() -> Optional[str]:
-    """Why this install can't serve the flagship over the API, or None.
+    """Verify an installed engine supports structured requests before binding."""
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError, PlatformError
 
-    Only the frozen build is refused up front: there the agent can never be
-    imported. A source install without it gets the install command per request.
-    """
-    if is_frozen() and importlib.util.find_spec("gaiapy") is None:
-        return FROZEN_API_UNAVAILABLE
+    try:
+        binary = fetch.verified_native_flagship()
+        if binary is None:
+            # Only source checkouts can supply the agent at request time.
+            return None if runs_from_checkout() else FROZEN_API_UNAVAILABLE
+        if "--api-request" not in fetch.native_flagship_flags(binary):
+            return (
+                f"The installed gaiacpp at {binary} lacks --api-request. "
+                "Run `gaia agent-program download` to update it or set "
+                "GAIA_GAIACPP_PATH to a compatible build."
+            )
+    except (IntegrityError, PlatformError) as exc:
+        return f"{FROZEN_API_UNAVAILABLE} {exc}"
     return None

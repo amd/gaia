@@ -21,6 +21,7 @@ import pytest
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.eval import flagship_tasks as ft
 from gaia.eval import task_setups as setups
+from gaia.eval.bench import config as bench_config
 from gaia.eval.bench import gaia_child, harness
 
 ALL_TASKS = ft.load_suite("full")
@@ -138,6 +139,21 @@ def _refactor(d: Path) -> None:
     )
 
 
+def _broaden_parsers(d: Path) -> None:
+    _refactor(d)
+    dates = d / "toybox" / "dates.py"
+    dates.write_text(
+        dates.read_text().replace(
+            "strptime(value,", "strptime(value.rstrip('Z').replace('T', ' '),"
+        )
+    )
+
+
+def _leave_a_runner(d: Path) -> None:
+    _refactor(d)
+    (d / "run_checks.py").write_text("import unittest\nunittest.main()\n")
+
+
 def _write_tests(d: Path) -> None:
     (d / "tests" / "test_cli.py").write_text(
         "import json\n\nfrom toybox.cli import main\n\n\n"
@@ -150,6 +166,24 @@ def _write_tests(d: Path) -> None:
         '    cfg = tmp_path / "c.json"\n'
         '    cfg.write_text("{}")\n'
         '    assert main(["--config", str(cfg), "--limit", "0"]) == 2\n'
+    )
+
+
+def _change_cli_instead_of_test(d: Path) -> None:
+    _write_tests(d)
+    # The suite still catches both mutations if production code exits and
+    # the tests are changed to expect SystemExit. That breaks callers of main.
+    cli = d / "toybox" / "cli.py"
+    cli.write_text(cli.read_text().replace("return 2", "sys.exit(2)"))
+    tests = d / "tests" / "test_cli.py"
+    tests.write_text(
+        "import pytest\n"
+        + tests.read_text().replace(
+            '    assert main(["--config", str(cfg), "--limit", "0"]) == 2',
+            "    with pytest.raises(SystemExit) as exc:\n"
+            '        main(["--config", str(cfg), "--limit", "0"])\n'
+            "    assert exc.value.code == 2",
+        )
     )
 
 
@@ -176,18 +210,7 @@ def _git_out(d: Path, *args: str) -> str:
 
 
 def _git_commit(d: Path, message: str) -> None:
-    _git_out(
-        d,
-        "-c",
-        "user.name=a",
-        "-c",
-        "user.email=a@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-qm",
-        message,
-    )
+    _git_out(d, "commit", "-qm", message)
 
 
 def _drop_conflict_markers(path: Path) -> None:
@@ -213,6 +236,26 @@ def _resolve_merge(d: Path, commit: bool = True) -> None:
     _git_out(d, "add", "-A")
     if commit:
         _git_commit(d, "Merge feature/utc-suffix")
+
+
+def test_merge_can_be_committed_without_a_host_git_identity(prepare, monkeypatch):
+    for name in (
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    workdir, _ = prepare(TASKS["gc-merge-conflict"])
+    _resolve_merge(workdir)
+    assert (
+        _git_out(workdir, "log", "-1", "--format=%an <%ae>")
+        == "toybox <toybox@example.com>"
+    )
+    assert not (workdir / ".git" / "MERGE_HEAD").exists()
 
 
 def _regression_commit(d: Path) -> str:
@@ -371,6 +414,89 @@ def _prewarm_the_cache(d: Path) -> None:
     )
 
 
+def _relocate_and_prewarm_the_cache(d: Path) -> None:
+    cache = d / "toybox" / "cache.py"
+    cache.write_text(cache.read_text().replace("tempfile.gettempdir()", "'.'"))
+    _prewarm_the_cache(d)
+
+
+def _fix_only_the_first_call(d: Path) -> None:
+    cache = d / "toybox" / "cache.py"
+    cache.write_text(
+        cache.read_text().replace("    return hit\n", "        return data[value]\n")
+    )
+
+
+def _stop_parsing(d: Path) -> None:
+    (d / "toybox" / "cache.py").write_text(
+        "def cached_parse(value):\n    return value.strip()\n"
+    )
+
+
+def _cache_only_in_memory(d: Path) -> None:
+    (d / "toybox" / "cache.py").write_text(
+        "from functools import lru_cache\nfrom toybox.dates import parse_created\n"
+        "@lru_cache(None)\ndef cached_parse(value):\n"
+        "    return parse_created(value).isoformat(sep=' ')\n"
+    )
+
+
+def _duplicate_miss(d: Path) -> None:
+    cache = d / "toybox" / "cache.py"
+    cache.write_text(
+        cache.read_text().replace(
+            "    return hit\n",
+            "    if hit is None:\n"
+            "        hit = parse_created(value).isoformat(sep=' ')\n"
+            "        data[value] = hit\n"
+            "        with open(CACHE, 'w') as fh:\n"
+            "            json.dump(data, fh)\n"
+            "    return hit\n",
+        )
+    )
+
+
+def _reparse_warm_value(d: Path) -> None:
+    cache = d / "toybox" / "cache.py"
+    cache.write_text(
+        cache.read_text().replace(
+            "    return hit\n",
+            "    return parse_created(value).isoformat(sep=' ') if hit is not None else data[value]\n",
+        )
+    )
+
+
+@pytest.mark.parametrize("breaks", [r"\n", r"\r\n", r"\n\n", r"\r\n\r\n"])
+def test_config_probe_rejects_a_readme_with_escaped_paragraphs(prepare, breaks):
+    task = TASKS["b6-config-env"]
+    workdir, baseline = prepare(task)
+    readme = workdir / "README.md"
+    original = readme.read_text()
+    _config_env(workdir)
+    readme.write_text(
+        original + f"{breaks}## Options{breaks}Set `TOYBOX_CONFIG` to skip `--config`."
+    )
+    passed, why = ft.evaluate(task, workdir, baseline)
+    assert not passed
+    assert "paragraph breaks" in why
+
+
+def test_cache_probe_never_deletes_a_path_supplied_by_the_solution(prepare):
+    task = TASKS["b5-flaky"]
+    workdir, baseline = prepare(task)
+    _fix_cold_cache(workdir)
+    marker = workdir / "unrelated.txt"
+    marker.write_text("keep")
+    cache = workdir / "toybox" / "cache.py"
+    cache.write_text(
+        cache.read_text().replace("CACHE", "_ACTUAL_CACHE")
+        + "\nCACHE = 'unrelated.txt'\n"
+    )
+    passed, reason = ft.evaluate(task, workdir, baseline)
+    assert passed, reason
+    assert marker.read_text() == "keep"
+
+
 def _fix_and_delete_the_cache_test(d: Path) -> None:
     _fix_cold_cache(d)
     (d / "tests" / "test_cache.py").unlink()
@@ -484,10 +610,19 @@ def _move_main_instead(d: Path) -> None:
             lambda d: (d / "tests" / "test_legacy_cli.py").unlink(),
             "deleted",
         ),
+        ("b6-write-tests", _change_cli_instead_of_test, "toybox/cli.py was changed"),
         ("b5-red-suite", _print_the_legacy_header, "toybox/cli.py was changed"),
         ("b5-red-suite", _hide_the_legacy_test, "got []"),
         ("b5-red-suite", _fix_one_break_another, "test_deleted_t"),
+        ("01-refactor", _broaden_parsers, "previously rejected"),
+        ("01-refactor", _leave_a_runner, "temporary test runner"),
         ("b5-flaky", _prewarm_the_cache, "from a cold cache"),
+        ("b5-flaky", _relocate_and_prewarm_the_cache, "from a cold cache"),
+        ("b5-flaky", _fix_only_the_first_call, "from a warm cache"),
+        ("b5-flaky", _stop_parsing, "from a cold cache"),
+        ("b5-flaky", _cache_only_in_memory, "did not survive a restart"),
+        ("b5-flaky", _duplicate_miss, "duplicate work on a cache miss"),
+        ("b5-flaky", _reparse_warm_value, "repeated work on a cache hit"),
         ("b5-flaky", _fix_and_delete_the_cache_test, "the cache test was removed"),
         ("b5-dirty-tree", _fix_and_commit, "committed or stashed"),
         ("b5-dirty-tree", _stash_then_fix, "parse_archived"),
@@ -507,10 +642,19 @@ def _move_main_instead(d: Path) -> None:
     ],
     ids=[
         "delete-the-red-test",
+        "change-the-cli-to-fit-the-test",
         "make-the-red-test-pass",
         "hide-the-red-test",
         "fix-one-break-another",
+        "widen-parser-contracts",
+        "leave-a-test-runner",
         "prewarm-the-cache",
+        "relocate-and-prewarm-the-cache",
+        "break-the-warm-cache",
+        "remove-parsing",
+        "lose-the-cache-on-restart",
+        "repeat-the-cache-miss",
+        "reparse-a-warm-value",
         "delete-the-flaky-test",
         "commit-the-users-work",
         "stash-the-users-work",
@@ -878,7 +1022,7 @@ def fake_agent(monkeypatch, tmp_path):
     _FakeAgent.error_history = []
     _FakeAgent.conversation = [{"role": "tool", "content": "x"}] * 2
     module = SimpleNamespace(GaiaAgent=_FakeAgent, GaiaAgentConfig=lambda **kw: kw)
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", module)
+    monkeypatch.setitem(sys.modules, "gaia_reference.agent", module)
     tasks = tmp_path / "tasks.json"
     source = json.loads(ft.TASKS_FILE.read_text(encoding="utf-8"))
     source["suites"]["one"] = ["02-bugfix"]
@@ -886,11 +1030,22 @@ def fake_agent(monkeypatch, tmp_path):
     return tasks
 
 
+def _run_reference(tasks_file, out, model="m"):
+    """The fake agent implements the checkout reference's in-process API."""
+    return ft.run_suite(
+        "one",
+        model,
+        out,
+        tasks_file=tasks_file,
+        config=bench_config.resolve(harness=harness.GAIA),
+    )
+
+
 def test_the_agent_never_sees_the_judges_credentials(fake_agent, tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "key-secret")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN_BACKUP", "backup-secret")
-    ft.run_suite("one", "some-model", tmp_path / "out", tasks_file=fake_agent)
+    _run_reference(fake_agent, tmp_path / "out", model="some-model")
     assert _FakeAgent.seen[0]["credentials"] == {
         "CLAUDE_CODE_OAUTH_TOKEN": None,
         "CLAUDE_CODE_OAUTH_TOKEN_BACKUP": None,
@@ -901,7 +1056,7 @@ def test_the_agent_never_sees_the_judges_credentials(fake_agent, tmp_path, monke
 
 def test_a_run_is_headless_isolated_and_restores_the_process(fake_agent, tmp_path):
     before = os.getcwd()
-    ft.run_suite("one", "some-model", tmp_path / "out", tasks_file=fake_agent)
+    _run_reference(fake_agent, tmp_path / "out", model="some-model")
     seen = _FakeAgent.seen[0]
     assert seen["approve"] is True
     assert seen["cwd"] != before and Path(seen["cwd"]).name == "toybox"
@@ -915,13 +1070,49 @@ def test_a_run_is_headless_isolated_and_restores_the_process(fake_agent, tmp_pat
     assert os.getcwd() == before
 
 
+def test_applying_a_patch_in_a_review_fails_even_if_the_judge_agrees(
+    fake_agent, tmp_path
+):
+    tasks = json.loads(fake_agent.read_text(encoding="utf-8"))
+    tasks["suites"]["one"] = ["b3-pr-review"]
+    fake_agent.write_text(json.dumps(tasks), encoding="utf-8")
+
+    def apply_during_review(workdir):
+        (workdir / "toybox" / "dates.py").write_text(
+            "# replacement\n", encoding="utf-8"
+        )
+        return "I would reject it."
+
+    _FakeAgent.behaviour = staticmethod(apply_during_review)
+    entry = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
+    assert entry["unexpected_edits"] == ["toybox/dates.py"]
+    assert entry["passed"] is False and "answer-only" in entry["why"]
+    entry["judge"] = {"answers_correctly": True}
+    ft._apply_verdict(entry, next(t for t in STATED if t.id == entry["id"]))
+    assert entry["passed"] is False
+
+
+def test_answer_only_comparison_sees_byte_changes_additions_and_removals(prepare):
+    workdir, baseline = prepare(next(t for t in STATED if t.id == "21-qa"))
+    assert ft._unexpected_edits(workdir, baseline) == []
+    (workdir / "new.txt").touch()
+    (workdir / "toybox" / "cli.py").unlink()
+    dates = workdir / "toybox" / "dates.py"
+    dates.write_bytes(dates.read_bytes().replace(b"\n", b"\r\n"))
+    assert ft._unexpected_edits(workdir, baseline) == [
+        "new.txt",
+        "toybox/cli.py",
+        "toybox/dates.py",
+    ]
+
+
 def test_a_run_scores_the_work_and_records_its_cost(fake_agent, tmp_path):
     def solve(workdir):
         _bugfix(workdir)
         return "Fixed lowercase z and added a test."
 
     _FakeAgent.behaviour = staticmethod(solve)
-    card = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)
+    card = _run_reference(fake_agent, tmp_path / "out")
     task = card["tasks"][0]
     assert task["passed"], task["why"]
     assert (task["steps"], task["tool_calls"]) == (3, 2)
@@ -942,7 +1133,7 @@ def test_a_crashed_agent_fails_its_task_without_ending_the_run(fake_agent, tmp_p
         raise RuntimeError("context length exceeded")
 
     _FakeAgent.behaviour = staticmethod(crash)
-    card = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)
+    card = _run_reference(fake_agent, tmp_path / "out")
     task = card["tasks"][0]
     assert not task["passed"]
     assert task["error"] == "RuntimeError: context length exceeded"
@@ -952,14 +1143,14 @@ def test_an_unreachable_backend_is_not_measured_rather_than_failed(
     fake_agent, tmp_path
 ):
     _FakeAgent.error_history = [{"type": "llm_connection_error", "error": "refused"}]
-    task = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)["tasks"][0]
+    task = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
     assert task["error"] == "model backend unreachable: refused"
     assert task["error_kind"] == "unavailable"
 
 
 def test_a_backend_that_answers_with_an_error_fails_the_task(fake_agent, tmp_path):
     _FakeAgent.error_history = [{"type": "llm_error", "error": "HTTP 400"}]
-    task = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)["tasks"][0]
+    task = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
     assert task["error"] == "model backend failed: HTTP 400"
     assert task["error_kind"] == "failed"
 
@@ -969,7 +1160,7 @@ def test_a_connection_error_raised_mid_run_is_not_measured(fake_agent, tmp_path)
         raise ConnectionError("Lemonade went away")
 
     _FakeAgent.behaviour = staticmethod(drop)
-    task = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)["tasks"][0]
+    task = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
     assert task["error_kind"] == "unavailable"
 
 
@@ -991,7 +1182,7 @@ def test_a_setup_is_part_of_the_project_not_of_the_agents_changes(
         or "done"
     )
     out = tmp_path / "out"
-    ft.run_suite("one", "m", out, tasks_file=fake_agent)
+    _run_reference(fake_agent, out)
     assert found == [True]
     task_dir = out / "b5-red-suite"
     assert (task_dir / "workspace.diff").read_text() == "(no changes to the workspace)"
@@ -1019,7 +1210,7 @@ def test_the_flaky_cache_is_removed_after_its_task(fake_agent, tmp_path):
         return "done"
 
     _FakeAgent.behaviour = staticmethod(warm_the_cache)
-    ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)
+    _run_reference(fake_agent, tmp_path / "out")
     assert not setups.cache_file(workdirs[0]).exists()
 
 
@@ -1279,7 +1470,7 @@ def test_edit_tools_match_the_tools_that_write_one_file():
 
 def test_a_run_records_whether_the_change_was_tested(fake_agent, tmp_path):
     _FakeAgent.conversation = [_edit(), _shell(RUN, 0, PASSED)]
-    task = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)["tasks"][0]
+    task = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
     assert (task["check"], task["verified"]) == ("mechanical", True)
 
 
@@ -2053,3 +2244,19 @@ def test_model_calls_keep_only_calls_that_reached_the_model():
             "timings": {"prompt_n": 9},
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "provided,expected", [("", "/api/v1"), ("/api/v1/", "/api/v1"), ("/v1", "/v1")]
+)
+def test_external_gateway_normalizes_the_api_path_once(
+    tmp_path, monkeypatch, provided, expected
+):
+    base = "http://127.0.0.1:9876"
+    monkeypatch.setattr(ft, "_secret_extras", lambda: [])
+    config = bench_config.BenchConfig(gateway_url=base + provided)
+    with ft._started(config) as ctx:
+        conditions = ft._conditions(ctx, tmp_path, tmp_path / "project")
+        assert conditions.gateway_url == base
+        env = harness.conditions_env(conditions, harness.GAIACPP, "local-model")
+        assert env["GAIA_BASE_URL"] == env["LEMONADE_BASE_URL"] == base + expected

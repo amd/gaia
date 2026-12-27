@@ -66,7 +66,15 @@ _EN_LOCALE = (
         ),
         ("echo ---; ls; echo ---; cat a.txt", "Listing files and 1 more step"),
         # A heredoc's body is text, not steps: its "rm" never runs here.
-        ("cat <<EOF > notes.txt\nhi; rm -rf /\nEOF\nls", "Running cat and 1 more step"),
+        (
+            "cat <<EOF > notes.txt\nhi; rm -rf /\nEOF\nls",
+            "Running a command and 1 more step",
+        ),
+        (
+            "cat > a.ps1 <<'EOF'\nx\nEOF\npowershell -File a.ps1",
+            "Running a command and 1 more step",
+        ),
+        ('powershell -Command "Get-PSDrive | Format-Table"', "Running a command"),
         ("dir C:\\Users\\me\\Docs", "Listing files in Docs"),
     ],
 )

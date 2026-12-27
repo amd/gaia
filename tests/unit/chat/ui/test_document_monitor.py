@@ -292,6 +292,28 @@ class TestDocumentMonitor:
             await monitor.stop()
 
     @pytest.mark.asyncio
+    async def test_edited_file_keeps_a_missing_search_model_reason(self, db, temp_file):
+        from gaia.ui._chat_helpers import ModelServerIndexError
+
+        doc = db.add_document(
+            filename="test.txt",
+            filepath=temp_file,
+            file_hash="previous content",
+            file_size=4,
+            chunk_count=1,
+        )
+
+        async def missing_model(_path):
+            raise ModelServerIndexError("internal model details", "embedder_missing")
+
+        await DocumentMonitor(db=db, index_fn=missing_model)._check_documents()
+        row = db.get_document(doc["id"])
+        assert row["indexing_status"] == "failed"
+        assert row["error_kind"] == "embedder_missing"
+        assert "Model provider" in row["last_error"]
+        assert "internal model details" not in row["last_error"]
+
+    @pytest.mark.asyncio
     async def test_reindex_zero_chunks_sets_failed(self, db, temp_file):
         """Re-indexing that returns 0 chunks should set status to 'failed'."""
         file_hash = _compute_file_hash(temp_file)

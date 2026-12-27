@@ -218,7 +218,7 @@ python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --runs 200
 python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --seed 137   # replay one failing run
 ```
 
-CI runs 200 seeds on Ubuntu and Windows in Build & Test, and 100 on each release binary (`build_agents.yml`: Windows, Linux, macOS) before it is packaged. A failure prints the seed that reproduces it.
+CI runs 200 seeds on Ubuntu and Windows in Build & Test, and 100 on each release binary (`build_agents.yml`: Windows, Linux, macOS) before it is packaged. A failure prints the seed that reproduces it. In Build & Test (`--replay-failures 1`) each failing seed is then re-run on its own: one that passes is reported as `FLAKY` with its replay command and does not fail the job, while a seed that fails twice, or more than `--max-flaky` (two) flaky seeds, does. With more failing seeds than that cap nothing is replayed, since the job fails either way. The outcome also goes to the job summary.
 
 ---
 

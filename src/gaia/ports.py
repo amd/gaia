@@ -22,10 +22,12 @@ Two rules make the targeting safe, and both live here:
 
 from __future__ import annotations
 
+import socket
 import subprocess
 import sys
 from typing import List, Tuple
 
+from gaia.daemon.constants import HOST, RESERVED_PORT
 from gaia.logger import get_logger
 
 #: The Agent UI backend's default port. Light to import, so the CLI can read it.
@@ -58,6 +60,21 @@ INTERPRETER_PROCESS_NAMES = (
 # (svchost, nginx, sshd, a database) is excluded but another Python server
 # is not.
 KILLABLE_PROCESS_NAMES = GAIA_PROCESS_NAMES + INTERPRETER_PROCESS_NAMES
+
+
+def find_free_port(host: str = HOST) -> int:
+    """A free port the OS assigned on *host*, never the daemon's reserved one.
+
+    Raises:
+        OSError: When the OS has no free port to give.
+    """
+    for _ in range(50):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((host, 0))
+            port: int = s.getsockname()[1]
+        if port != RESERVED_PORT:
+            return port
+    raise OSError(f"no free port on {host}: the ephemeral port range may be exhausted")
 
 
 def address_port(address: str) -> str:

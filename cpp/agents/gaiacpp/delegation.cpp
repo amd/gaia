@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include <gaia/claude_compat.h>
 #include "delegation.h"
 
 #include <algorithm>
@@ -42,6 +43,7 @@ double rounded(double seconds) { return std::round(seconds * 10) / 10; }
 }  // namespace
 
 bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
+    if (baseUrl == kClaudeEndpoint) return true;
     for (const char* prefix : {"fireworks.", "amd.", "accounts/fireworks/"}) {
         if (modelId.rfind(prefix, 0) == 0) return true;
     }

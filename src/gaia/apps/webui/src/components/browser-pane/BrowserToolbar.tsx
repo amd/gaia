@@ -548,8 +548,11 @@ export function PickStrip({ api }: { api: GaiaBrowserPaneAPI }) {
     );
 }
 
-/** What the agent is doing in this tab, with Pause and Resume. Clicking the page itself also pauses it. */
-export function AgentStrip({ tab, api }: { tab: TabState; api: GaiaBrowserPaneAPI }) {
+/**
+ * What the agent is doing in this tab, with Pause and Resume. Clicking the page itself also pauses it.
+ * `agentActing` outlasts each step to cover the model's thinking, so once the turn is over only `agentBusy` counts.
+ */
+export function AgentStrip({ tab, api, turnRunning }: { tab: TabState; api: GaiaBrowserPaneAPI; turnRunning: boolean }) {
     const t = useT();
     if (tab.control === 'private') {
         return (
@@ -575,7 +578,7 @@ export function AgentStrip({ tab, api }: { tab: TabState; api: GaiaBrowserPaneAP
             </div>
         );
     }
-    if (!tab.agentActing && !tab.agentBusy) return null;
+    if (!tab.agentBusy && !(tab.agentActing && turnRunning)) return null;
     return (
         <div className="bp-agent-strip" role="status">
             <span>{t(tab.agentActing ? 'browserPane.agentUsing' : 'browserPane.agentReading')}</span>

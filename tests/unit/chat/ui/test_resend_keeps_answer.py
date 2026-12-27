@@ -27,6 +27,8 @@ from tests.unit.chat.ui.test_delete_chat_memory import _chat_turn
 
 pytestmark = pytest.mark.allow_network
 
+_TEST_AGENT = "resend-test"
+
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
@@ -46,7 +48,7 @@ def db(tmp_path, store):
 
 def _chat(db):
     """A chat of two answered questions; returns its id and message ids."""
-    sid = db.create_session(model="M-GGUF")["id"]
+    sid = db.create_session(model="M-GGUF", agent_type=_TEST_AGENT)["id"]
     ids = [
         db.add_message(sid, "user", "List the planets"),
         db.add_message(
@@ -313,13 +315,16 @@ def test_a_memory_that_cannot_be_written_is_tried_again(db, store):
 
 
 @pytest.fixture
-def client(tmp_path, store):
+def client(tmp_path, store, register_in_process_agent):
     app = create_app(db_path=str(tmp_path / "app.db"))
     with (
         patch.object(helpers, "_maybe_update_session_title", AsyncMock()),
         patch.object(helpers, "_maybe_load_expected_model"),
         TestClient(app) as client,
     ):
+        # These tests drive the same cached agent in both response modes.
+        # The native flagship and its aliases only accept streamed turns.
+        register_in_process_agent(_TEST_AGENT)
         yield client
 
 
@@ -345,7 +350,7 @@ class _Agent:
 def _resend(client, turn, replace=0, message="List the planets"):
     db = client.app.state.db
     sid, ids = _chat(db)
-    helpers._store_agent(sid, "M-GGUF", [], _Agent(turn), "chat")
+    helpers._store_agent(sid, "M-GGUF", [], _Agent(turn), _TEST_AGENT)
     resp = client.post(
         "/api/chat/send",
         json={"session_id": sid, "message": message, "replace_from": ids[replace]},
@@ -434,8 +439,8 @@ def test_a_non_streamed_turn_replaces_them_only_when_answered(
         monkeypatch.setattr(spending, "limit_refusal", lambda *_a: "Limit reached.")
     db = client.app.state.db
     sid, ids = _chat(db)
-    helpers._store_agent(sid, "M-GGUF", [], _Agent(lambda _a: "New table"), "chat")
-    client.post(
+    helpers._store_agent(sid, "M-GGUF", [], _Agent(lambda _a: "New table"), _TEST_AGENT)
+    response = client.post(
         "/api/chat/send",
         json={
             "session_id": sid,
@@ -444,6 +449,7 @@ def test_a_non_streamed_turn_replaces_them_only_when_answered(
             "replace_from": ids[0],
         },
     )
+    assert response.status_code == 200
     if refused:
         assert _shown(db, sid) == ORIGINAL + ["List the planets", "Limit reached."]
     else:

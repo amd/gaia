@@ -352,6 +352,7 @@ function parseViewportChoice(choice) {
  *   isPackaged?: boolean,
  *   userDataDir: string,
  *   savePathFor: (filename: string) => string,
+ *   locale?: string,
  *   blockedPorts: () => number[],
  *   devServers: import("./dev-servers.cjs").DevServerSupervisor,
  * }} deps
@@ -364,6 +365,7 @@ function createBrowserPaneService({
   isPackaged = true,
   userDataDir,
   savePathFor,
+  locale,
   blockedPorts,
   devServers,
 }) {
@@ -528,6 +530,7 @@ function createBrowserPaneService({
         importStatusStore,
         blockedPorts,
         goneChats,
+        locale,
         publish: (state) => send(CHANNELS.state, withServers(state)),
         onToggleRequest: () => send(CHANNELS.command, { kind: "toggle" }),
         onShowRequest: (chat) => send(CHANNELS.command, { kind: "show", chat }),

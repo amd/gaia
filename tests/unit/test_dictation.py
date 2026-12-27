@@ -67,6 +67,8 @@ def test_a_report_is_rewritten_and_says_why():
         ("| a | b |\n| 1 | 2 |\n", "tables"),
         ("Figure 3 shows the trend.\nFigure 3. Weekly sales.", "charts or figures"),
         ("It grew[1] again.", "footnotes"),
+        ("The fee is 5%.\nFootnote: Except in January.", "footnotes"),
+        ("Rent | 900 Endnote: Paid monthly.", "footnotes"),
         ("Write to jane@example.com today.", "web or email addresses"),
         ("Order part QX-4471-B now.", "reference codes"),
     ],

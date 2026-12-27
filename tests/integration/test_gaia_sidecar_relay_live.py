@@ -1,76 +1,76 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The Agent UI's relay against a REAL flagship sidecar (#4161).
+"""Exercise the Agent UI relay against a real native sidecar (#4161).
 
-Every unit test around this path mocks the proxy, which proves the relay calls
-a method — never that the request it builds is one the sidecar accepts. That
-is the exact gap CLAUDE.md's "mocks prove 'we called it', not 'the call is
-valid'" rule names, and it is what let the flagship ship unreachable from the
-Agent UI: the wire was fine, nothing ever drove it.
-
-So this spawns the sidecar from source and drives the real contract:
-
-    GET  /v1/gaia/health     — the prefix is built per agent, not hardcoded
-    GET  /v1/gaia/version    — and clears the profile's contract floor
-    GET  /v1/gaia/init       — 200 or 503, both contract, never an exception
-    POST /v1/gaia/query      — streamed, relayed, terminated by one answer
-
-A wrong prefix, a 422 from an unexpected body field (both sidecar request
-models are ``extra="forbid"``), or a contract floor set above what ships all
-fail HERE rather than in front of a user.
-
-Skipped unless the flagship package and uvicorn are importable. The query leg needs a working model backend, so it takes ``require_lemonade``
-and skips without one. It is deliberately NOT gated on ``/init`` saying ready:
-that probe reports unreachable against an auth-protected Lemonade that answers
-``/query`` normally, which is exactly why the flagship treats readiness as
-advisory.
+Build gaiacpp in cpp/build or point GAIA_TEST_GAIACPP at the executable.
+Only the model backend is scripted. A private HTTP server makes the full
+readiness and streamed query contracts testable without a downloaded model.
 """
 
-import importlib.util
-import threading
+import json
+import os
+from pathlib import Path
 
+import psutil
 import pytest
 
+from gaia import config
+from gaia.daemon.sidecars.manager import AgentSidecarManager
 from gaia.daemon.sidecars.spec import builtin_specs
+from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, api_version_supported
 from gaia.ui.sidecar.proxy import SidecarProxy
 from gaia.ui.sidecar.relay import relay_query
-from gaia.ui.turn_summary import TurnLedger
-
-pytestmark = pytest.mark.skipif(
-    importlib.util.find_spec("gaiapy") is None
-    or importlib.util.find_spec("uvicorn") is None,
-    reason="flagship agent + uvicorn required for the live sidecar round-trip",
-)
+from gaia.ui.sse_handler import SSEOutputHandler
+from tests.fixtures.fake_lemonade import ANSWER, FakeLemonade
+from tests.integration.harness_contract.world import gaiacpp_binary
 
 
-class _Handler:
-    """The surface ``relay_query`` actually touches on SSEOutputHandler."""
-
-    def __init__(self):
-        self.events = []
-        self.cancelled = threading.Event()
-        self.turn_ledger = TurnLedger()
-        self.active_relay_response = None
-        self.active_relay_proxy = None
-        self.active_relay_run_id = None
-
-    def _emit(self, event):
-        self.events.append(event)
+@pytest.fixture
+def model_server(request):
+    models = (DEFAULT_MODEL_NAME,) if getattr(request, "param", True) else ()
+    with FakeLemonade(downloaded=models) as server:
+        yield server
 
 
-@pytest.fixture(scope="module")
-def live_gaia_proxy():
-    from gaia.daemon.sidecars.manager import AgentSidecarManager
+@pytest.fixture
+def live_gaia_proxy(isolated_gaia_home, model_server, monkeypatch, tmp_path):
+    binary = gaiacpp_binary()
+    if binary is None:
+        pytest.fail("Build gaiacpp under cpp/build or set GAIA_TEST_GAIACPP.")
+    home = Path(os.environ["GAIA_HOME"])
+    home.mkdir()
+    settings = home / "config.json"
+    settings.write_text(
+        json.dumps({"default_model": DEFAULT_MODEL_NAME, "harness_mode": "full"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "GAIA_CONFIG_DIR", home)
+    monkeypatch.setattr(config, "GAIA_CONFIG_FILE", settings)
+    monkeypatch.setenv("GAIA_CONFIG_DIR", str(home))
+    monkeypatch.setenv("GAIA_CONFIG_FILE", str(settings))
+    monkeypatch.setenv("GAIA_DAEMON_HOME", str(home / "host"))
+    monkeypatch.setenv("GAIA_GAIACPP_PATH", str(binary))
+    monkeypatch.setenv("LEMONADE_BASE_URL", model_server.base_url)
+    monkeypatch.chdir(tmp_path)
+    for name in (
+        "GAIA_MODEL_ID",
+        "GAIA_BASE_URL",
+        "GAIA_CPP_BASE_URL",
+        "GAIA_API_KEY",
+        "LEMONADE_API_KEY",
+        "GAIA_LEMONADE_EMBEDDED",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
-    with AgentSidecarManager(
-        builtin_specs()["gaia"], mode="dev", health_timeout=180.0
-    ) as manager:
+    with AgentSidecarManager(builtin_specs()["gaia"], mode="user") as manager:
+        assert manager.program == "gaiacpp"
+        assert Path(psutil.Process(manager.pid).exe()).samefile(binary)
         yield SidecarProxy(
             manager.base_url,
             agent_id="gaia",
             auth_token=manager.auth_token,
-            timeout=300.0,
+            timeout=60.0,
         )
 
 
@@ -89,35 +89,43 @@ def test_shipped_contract_clears_the_profile_floor(live_gaia_proxy):
     )
 
 
-def test_init_answers_the_readiness_contract(live_gaia_proxy):
+@pytest.mark.parametrize("model_server", [True, False], indirect=True)
+def test_init_answers_the_readiness_contract(live_gaia_proxy, model_server):
     """200 or 503 with a body either way; a 503 is "not ready", not a fault,
     and must never reach the caller as an exception."""
     status_code, body = live_gaia_proxy.init()
-    assert status_code in (200, 503)
-    assert "ready" in body
+    assert status_code == (200 if model_server.downloaded else 503), body
+    assert body["ready"] is bool(model_server.downloaded)
+    assert body["model"]["id"] == DEFAULT_MODEL_NAME
+    assert not model_server.downloads
     if status_code == 503:
         assert body.get("hint"), "a not-ready answer must say what to do next"
 
 
-def test_query_relays_to_a_terminal_answer(require_lemonade, live_gaia_proxy):
+def test_query_relays_to_a_terminal_answer(live_gaia_proxy, model_server):
     """The whole path: the body the relay builds is accepted, the SSE frames
     parse, and the run ends with exactly one terminal UI event."""
-    handler = _Handler()
+    handler = SSEOutputHandler()
     relay_query(
         handler,
         live_gaia_proxy,
-        query="Reply with exactly the word PONG and nothing else.",
+        query="Say hello.",
         context=[],
         profile=GAIA_PROFILE,
         session_id="live-relay-test",
-        read_timeout=300.0,
+        read_timeout=60.0,
     )
 
-    types = [e["type"] for e in handler.events]
-    assert "agent_error" not in types, handler.events
+    events = []
+    while not handler.event_queue.empty():
+        events.append(handler.event_queue.get_nowait())
+    types = [e["type"] for e in events]
+    assert "agent_error" not in types, events
     terminals = [t for t in types if t == "answer"]
     assert len(terminals) == 1, f"expected exactly one answer, got {types}"
-    assert handler.events[-1]["content"].strip()
+    assert events[-1]["content"].strip() == ANSWER
+    assert model_server.chats == [DEFAULT_MODEL_NAME]
+    assert not model_server.downloads
 
 
 if __name__ == "__main__":

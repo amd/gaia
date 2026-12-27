@@ -29,6 +29,9 @@ OPTIONAL_IMPORTS = {
     "reportlab": "reportlab",
 }
 
+# Under the 180 s per-test cap in test_unit.yml; a loaded Windows runner needs over 50.
+CHILD_TIMEOUT_S = 150
+
 # Runs in a child interpreter so module-level side effects never touch the
 # pytest process. Package modules import by dotted name; a .py file outside a
 # package (no __init__.py chain) is loaded by path, so a stray file with
@@ -87,7 +90,7 @@ def _import_failures(tmp_path: Path) -> dict:
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=50,
+        timeout=CHILD_TIMEOUT_S,
         check=False,
     )
     assert (

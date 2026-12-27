@@ -15,7 +15,10 @@ PowerShell scripts, so they are pinned here too.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -125,7 +128,14 @@ CASES = [
     (
         ".github/workflows/test_electron.yml",
         "test-covered-window",
-        "22",
+        ">=26.15.1 <27",
+        "npx -y npm@11 ci",
+        CACHE_PATH,
+    ),
+    (
+        ".github/workflows/test_pane_agent.yml",
+        "pane-agent",
+        ">=26.15.1 <27",
         "npx -y npm@11 ci",
         CACHE_PATH,
     ),
@@ -238,6 +248,38 @@ def test_agent_ui_install_matches_dependabot_npm(
         and (lines := _npm_ci_lines(step.get("run")))
     ]
     assert installs == [[command]]
+
+
+# System32's bash.exe launches WSL. Actions uses Git Bash on Windows.
+BASH = shutil.which("bash")
+if os.name == "nt" and (git := shutil.which("git")):
+    BASH = shutil.which("bash", path=str(Path(git).parents[1] / "bin"))
+
+
+@pytest.mark.skipif(not BASH, reason="executes the CI Bash install step")
+@pytest.mark.parametrize("failures", [0, 1, 2, 3])
+def test_electron_retries_the_runtime_download_only(workflows, failures):
+    jobs = workflows[".github/workflows/test_electron.yml"]["jobs"]
+    steps = jobs["test-sigterm-quit"]["steps"]
+    (install,) = [s for s in steps if _npm_ci_lines(s.get("run"))]
+    assert install in jobs["test-covered-window"]["steps"]
+    stub = """
+    failures=$1
+    npx() { echo install; }
+    sleep() { :; }
+    attempts=0
+    node() { echo download; attempts=$((attempts+1)); test "$attempts" -gt "$failures"; }
+    """
+    result = subprocess.run(
+        [BASH, "-eo", "pipefail", "-c", stub + install["run"], "bash", str(failures)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.stdout.splitlines() == ["install"] + ["download"] * min(
+        3, failures + 1
+    ), result.stderr
+    assert (result.returncode == 0) == (failures < 3)
 
 
 def test_every_agent_ui_install_job_is_pinned(workflows):

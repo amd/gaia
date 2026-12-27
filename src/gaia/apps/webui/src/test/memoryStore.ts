@@ -3,13 +3,13 @@
 
 import type { MemoryStore } from '../services/memoryApi';
 
-/** `GET /api/memory/store` with the Python agent selected. */
+/** `GET /api/memory/store` with the legacy agent name. */
 export const PYTHON_MEMORY_STORE: MemoryStore = {
     agent: 'gaiapy',
     supports: { goals: true },
 };
 
-/** The same answer with gaiacpp selected: the same memory and goals. */
+/** The native agent reports support for memory and goals. */
 export const NATIVE_MEMORY_STORE: MemoryStore = {
     agent: 'gaiacpp',
     supports: { goals: true },

@@ -250,7 +250,8 @@ def test_failing_tag_run_files_an_issue_but_a_skipped_one_does_not():
     condition = job["if"]
     assert "github.event_name == 'push'" in condition
     assert "github.ref_type == 'tag'" in condition
-    assert "needs.eval-gate.outputs.run == 'true'" in condition
+    # A gate that crashed sets no output: the run must still say nothing was measured.
+    assert "needs.eval-gate.outputs.run != 'false'" in condition
 
 
 # --- release evals report, they never gate (#5172) ----------------------------

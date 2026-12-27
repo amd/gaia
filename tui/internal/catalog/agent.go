@@ -83,7 +83,7 @@ type Agent struct {
 	// default for every entry that has not declared one.
 
 	DevArgs []string
-	// Native marks the C++ agent (gaiacpp): it has no Claude provider and needs
+	// Native marks the C++ agent (gaiacpp): it needs
 	// no Python setup, so launch flags and readiness checks differ for it.
 	Native bool
 
