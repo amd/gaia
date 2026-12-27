@@ -8129,7 +8129,7 @@ TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) 
 // have?"). Left out of the first request, a small model says it can't help instead of searching for it.
 TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
     // Held back anyway, and the sent tool that covers the question.
-    const std::map<std::string, std::string> coveredBy = {
+    std::map<std::string, std::string> coveredBy = {
         {"list_files", "file_search"},
         {"get_system_info", "bash_execute"},
         {"skill_status", "list_skills"},
@@ -8143,15 +8143,36 @@ TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
         {"read_clipboard", "search_tools"},
         {"take_screenshot", "search_tools"},
     };
-    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    // Mail is optional. Register its tools without starting a helper or reading any mail.
+    const std::map<std::string, std::vector<std::string>> mailSearches = {
+        {"connected mailbox", {"list_connected_mailboxes", "check_mailbox_access", "list_mail_folders"}},
+        {"inbox", {"list_inbox", "list_waiting_on_you"}},
+    };
+    for (const auto& [query, names] : mailSearches) {
+        for (const auto& name : names) coveredBy.emplace(name, "search_tools");
+    }
+
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), prefs("GAIA_CONFIG_FILE"), fast("GAIA_FAST");
+    testsupport::EnvGuard helper("GAIA_MAIL_PYTHON"), mode("GAIA_DYNAMIC_TOOLS");
+    gaiaHome.set(home.str());
+    prefs.set((home.path() / "config.json").u8string());
+    fast.set("0");
+    helper.set((home.path() / "unused-interpreter").u8string());
     mode.set("1");
-    for (const char* tier : {"full", "compact"}) {
+    // load_skill needs at least one skill, even on a clean runner.
+    const auto skill = home.path() / "skills" / "table-review";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md") << "---\nname: table-review\ndescription: Review a table.\n---\n\nCheck the rows.\n";
+    const std::map<std::string, std::string> models = {{"full", "Qwen3-8B-GGUF"}, {"compact", "Gemma-4-E4B-it-GGUF"}};
+    for (const auto& [tier, model] : models) {
         Workdir w;
         bench::MockLlmServer mock;
         mock.pushResponse(answer("Hi."));
         auto cfg = cfgFor(mock);
         cfg.nativeToolCalls = NativeToolCalls::Always;
-        cfg.featureTier = tier;
+        cfg.modelId = model;
+        ASSERT_EQ(cfg.compactFeatures(), tier == "compact");
         GaiaAgent::Options o = optionsFor(w);
         o.skills = true;
         o.webTools = true;
@@ -8160,7 +8181,18 @@ TEST(GaiaAgentTest, EveryToolThatAnswersAPlainQuestionIsInTheFirstRequest) {
         o.shell = std::make_shared<ShellSession>(w.path.string());
         GaiaAgent agent(cfg, o);
         agent.processQuery("Hello.");
-        const auto sent = toolNamesIn(json::parse(mock.receivedBodies().back()));
+        ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
+        const auto sent = toolNamesIn(json::parse(mock.receivedBodies().front()));
+        ASSERT_TRUE(has(sent, "load_skill")) << model;
+        if (tier == "full") {
+            ASSERT_TRUE(has(sent, "call_tool"));
+            for (const auto& [query, names] : mailSearches) {
+                const auto result = agent.toolRegistry().executeTool("search_tools", {{"query", query}});
+                ASSERT_EQ(result.value("status", ""), "success") << result;
+                const auto found = result.at("tools").get<std::vector<std::string>>();
+                for (const auto& name : names) EXPECT_TRUE(has(found, name)) << name << " missing from " << result;
+            }
+        }
         size_t checked = 0;
         for (const auto& [name, tool] : agent.toolRegistry().allTools()) {
             const bool needsArguments = std::any_of(tool.parameters.begin(), tool.parameters.end(),
