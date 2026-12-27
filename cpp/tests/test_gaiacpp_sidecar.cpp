@@ -7183,15 +7183,15 @@ TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldIt
             const auto& m = req["messages"][i];
             if (!m.contains("content") || !m["content"].is_string()) continue;
             const std::string text = m["content"].get<std::string>();
-            for (size_t at = text.find("not the user's Document library"); at != std::string::npos;
-                 at = text.find("not the user's Document library", at + 1)) {
+            for (size_t at = text.find("not the user's Documents folder or Document library"); at != std::string::npos;
+                 at = text.find("not the user's Documents folder or Document library", at + 1)) {
                 ++n;
             }
         }
         return n;
     };
     const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
-    EXPECT_NE(appSystem.find("it is not the user's Document library"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("(GAIA's own folder, not the user's Documents folder or Document library)"), std::string::npos) << appSystem;
     EXPECT_NE(appSystem.find("not a folder"), std::string::npos) << appSystem;
     EXPECT_EQ(notesAfterSystem(reqs[3]), 3u) << "the file search and both listings say so: " << reqs[3].dump();
 
