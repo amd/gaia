@@ -194,6 +194,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
         skills_->setBundleVerifier(isEmbeddedSkill);
+        skills_->setToolRunnerCheck([off = options_.internetOff] { return !off || !off->load(); });
         skills_->setCatalogEnabled(skillSuggester_->settings.discovery);
         setSkillLoader(skills_.get());
         // Read per call: the model, and with it the feature tier, can change between turns.
@@ -1606,7 +1607,8 @@ void GaiaAgent::registerTools() {
                               {"summary", result.text}, {"summary_type", type}, {"sections_processed", result.sections},
                               {"total_words", sections.words}, {"model_calls", budget.calls}};
                 const auto pages = docs_->pageCoverage(file, revision, sections.endBytes.at(result.sections - 1));
-                const bool partial = sections.cut || !result.failure.empty();
+                // Finishing every readable section is still partial when a damaged page was lost.
+                const bool partial = sections.cut || !result.failure.empty() || !pages.damaged.empty();
                 if (!partial) turnPartialSummaries_.erase(file);
                 if (partial || !pages.withoutText.empty()) {
                     std::string why;
@@ -1632,6 +1634,7 @@ void GaiaAgent::registerTools() {
                     include("pages_partial", "Partly covered page", pages.partial);
                     include("pages_missing", "Skipped pages", pages.missing);
                     include("pages_without_text", "Pages with no readable text", pages.withoutText);
+                    include("pages_damaged", "Damaged pages that couldn't be read", pages.damaged);
                     // Keep only GAIA's coverage facts, before adding failure text and model instructions.
                     if (partial) turnPartialSummaries_[file] = std::move(coverage);
                     if (!result.failure.empty()) why += " " + result.failure;
@@ -4013,6 +4016,10 @@ void GaiaAgent::indexForUser(const std::string& path, bool watch) {
             throw std::runtime_error("Cannot index " + path + ": " + result.value("error", "indexing failed"));
         }
         std::cerr << "Indexed " << path << " (" << result.value("chunks", 0) << " passages)\n";
+        for (const auto& f : result.value("indexed", json::array())) {
+            const std::string damaged = f.value("pages_damaged", "");
+            if (!damaged.empty()) std::cerr << "Damaged pages not read in " << f.value("file", "") << ": " << damaged << "\n";
+        }
         for (const auto& file : result.value("evicted", std::vector<std::string>{})) {
             std::cerr << "Document index at capacity. Evicted " << file << "\n";
         }

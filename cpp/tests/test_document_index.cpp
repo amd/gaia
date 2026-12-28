@@ -18,6 +18,7 @@
 
 #include "support/env.h"
 #include "support/pdf_with_blank_pages.h"
+#include "support/pdf_with_damaged_pages.h"
 #include "support/stored_zip.h"
 
 using namespace gaia;
@@ -920,6 +921,44 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
     const json r = registry.executeTool("index_document", {{"path", kNorthwind.string()}});
     EXPECT_EQ(r.value("status", ""), "success") << r.dump();
     EXPECT_FALSE(r.contains("failed")) << r.dump();
+}
+#endif
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+TEST(DocumentIndexTest, ADamagedPageIsNamedAndTheRestIsSearched) {
+    NoPdftotextOnPath path;
+    TempDir d;
+    const std::string pdf = (d.path / "report.pdf").string();
+    std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(25, {23}, {}, {24});
+    DocumentIndex idx({}, "", {}, true);
+    ToolRegistry registry;
+    idx.registerTools(registry);
+    const json indexed = registry.executeTool("index_document", {{"path", pdf}});
+    ASSERT_EQ(indexed.value("status", ""), "success") << indexed.dump();
+    EXPECT_EQ(indexed["indexed"][0].value("pages_damaged", ""), "23") << indexed.dump();
+    EXPECT_EQ(indexed["indexed"][0].value("pages_without_text", ""), "24") << indexed.dump();
+    EXPECT_NE(indexed.value("note", "").find("not blank"), std::string::npos) << indexed.dump();
+    // Said whether or not the search found something: the answer may be on that page.
+    for (const json& args : {json{{"query", "Marker25"}}, json{{"query", "Marker23"}, {"literal", true}}}) {
+        const json found = registry.executeTool("query_documents", args);
+        ASSERT_EQ(found["pages_damaged"].size(), 1u) << found.dump();
+        EXPECT_EQ(found["pages_damaged"].begin().value(), "23");
+        EXPECT_NE(found.value("note", "").find("pages_damaged"), std::string::npos) << found.dump();
+    }
+    EXPECT_FALSE(registry.executeTool("query_documents", {{"query", "Marker25"}, {"file", "other"}}).contains("pages_damaged"));
+    const json listed = registry.executeTool("list_indexed_documents", json::object());
+    EXPECT_EQ(listed["documents"][0].value("pages_damaged", ""), "23") << listed.dump();
+    const auto coverage = idx.pageCoverage(pdf, idx.exportRevision(pdf), 1u << 20);
+    EXPECT_EQ(coverage.damaged, "23");
+    EXPECT_EQ(coverage.withoutText, "24");
+    EXPECT_THROW(DocumentIndex::extractPages(pdf), std::runtime_error) << "a caller that can't report it";
+    std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(25, {});
+    EXPECT_FALSE(registry.executeTool("index_document", {{"path", pdf}}).contains("note"));
+    EXPECT_TRUE(idx.damagedPages(pdf).empty());
+    // Damage beside blank pages only is damage, not a scan.
+    std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(2, {1}, {}, {2});
+    const json none = registry.executeTool("index_document", {{"path", pdf}});
+    EXPECT_NE(none.value("error", "").find("page 1 is damaged"), std::string::npos) << none.dump();
 }
 #endif
 
@@ -2366,6 +2405,7 @@ TEST(DocxTextTest, HeadersAndFootersFollowSectionReferencesOnce) {
     EXPECT_EQ(DocumentIndex::extractPages(file).at(0).second,
               "Header: Invoice GAIA11880\nHeader: Cover\nHeader: Even\nBody\nFootnote: Terms\nLinked\n"
               "Footer: Private Copy\nFooter: Cover copy\nFooter: Page | Two\nFooter: Appendix");
+    EXPECT_EQ(DocumentIndex::extractPages(file, nullptr, true).at(0).second, "Body\nFootnote: Terms\nLinked");
     DocumentIndex index;
     index.indexFile(file);
     EXPECT_FALSE(index.query("GAIA11880").empty());

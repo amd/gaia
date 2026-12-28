@@ -114,6 +114,11 @@ copy: add the file again and remove the old one.
 If a document was moved, renamed or deleted, or another program has it locked,
 GAIA says it can't read it instead of answering from its old text.
 
+If some pages of a PDF are damaged, GAIA reads the others and names the pages it
+couldn't read. On a Mac, or a PC with `pdftotext` installed, such a page may be
+listed as having no text instead. To get those pages too, save a new copy of
+the PDF from a viewer, or get it again from its source.
+
 If the PDF reader times out, split the file into smaller PDFs and try again.
 If it stops with an exit code, open the PDF in a viewer, save a new copy
 and attach that copy. If GAIA says the reader crashed, update or remove the
