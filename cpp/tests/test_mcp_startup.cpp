@@ -307,6 +307,28 @@ TEST_F(McpStartupTest, ASearchThatNamesAStartingServerWaitsForItWithoutChangingT
     EXPECT_NE(sentStart(ask(*a)).find("mcp_tracker_get_script"), std::string::npos) << "listed from the next message";
 }
 
+TEST_F(McpStartupTest, SearchWithoutACallerLeavesLateToolsForTheNextMessage) {
+    server("tracker", true);
+    auto a = agent();
+    connect(*a);
+    a->toolRegistry().withholdTools({"call_tool"});
+    const auto first = ask(*a);
+    ASSERT_NE(first.find("still starting: tracker"), std::string::npos);
+    ASSERT_TRUE(a->tools().isListed("search_tools"));
+    ASSERT_FALSE(a->tools().hasTool("call_tool"));
+
+    // Finish startup after the request went out. A name match must not bring a tool
+    // into search results when the model has no way to call it on this turn.
+    release("tracker");
+    const auto result = a->toolRegistry().executeTool("search_tools", {{"query", "tracker script"}});
+    EXPECT_EQ(result.dump().find("mcp_tracker_get_script"), std::string::npos) << result;
+    EXPECT_NE(result.value("mcp_servers", "").find("next message"), std::string::npos) << result;
+    EXPECT_FALSE(a->tools().hasTool("mcp_tracker_get_script"));
+    EXPECT_TRUE(testsupport::waitUntil(
+        [&] { return sentStart(ask(*a)).find("mcp_tracker_get_script") != std::string::npos; },
+        "the next message to offer the connector directly", testsupport::kWaitTimeout, std::chrono::milliseconds(200)));
+}
+
 TEST_F(McpStartupTest, ARefusedFourthSearchDoesNotWaitForTheServerItNames) {
     server("tracker", true);
     auto a = agent();

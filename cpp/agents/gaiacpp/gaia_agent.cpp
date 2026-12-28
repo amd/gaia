@@ -1079,6 +1079,11 @@ void GaiaAgent::takeInStartedMcpServers() {
 std::string GaiaAgent::takeInMcpServersFor(const std::string& query) {
     const auto starting = startingMcpServers();
     if (starting.empty()) return "";
+    // Only call_tool can reach a connector that joins after the model received its tool list.
+    if (!hasToolDiscovery()) {
+        return "Still starting: " + joinNames(starting) +
+               ". Once ready, their tools will be listed on the next message.";
+    }
     std::set<std::string> known;
     for (const auto& [name, tool] : toolRegistry().allTools()) known.insert(name);
     std::set<std::string> named;
@@ -2642,11 +2647,8 @@ void GaiaAgent::registerTools() {
             "index_document", "query_documents", "summarize_document", "list_indexed_documents",
             "index_codebase", "search_code", "get_index_status", "clear_code_index",
         };
-        // Only the built-in tools registered above are held back. Tools added
-        // later (a user's MCP servers, skill tools) stay listed on purpose:
-        // they are registered once, before the first turn, so the sent list is
-        // still fixed for the run, and a server the user configured is the
-        // point of configuring it.
+        // This pass only covers built-ins. Connector tools have a separate budget,
+        // and a connector that joins mid-turn waits for the next list.
         for (const auto& [name, tool] : toolRegistry().allTools()) {
             if (!tool.enabled || !tool.listed || kCritical.count(name)) continue;
             if (clearBrowser_ && name == "browser_click") continue;
@@ -4569,10 +4571,10 @@ std::string GaiaAgent::turnContext() const {
     }
     if (const auto starting = startingMcpServers(); !starting.empty()) {
         context += "\nMCP servers the user set up that are still starting: " + joinNames(starting) + ". " +
-                   (canReachTool("search_tools") && canReachTool("call_tool")
+                   (hasToolDiscovery()
                         ? "If this request needs one, name it in a search_tools query: that waits until its tools are "
                           "ready, and call_tool runs them."
-                        : "Their tools come with the next message.");
+                        : "Once ready, their tools will be listed on the next message.");
     }
     if (browserPane_) {
         const std::string tab = browserPane_->activeTabSummary();
