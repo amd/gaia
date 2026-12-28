@@ -12,6 +12,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace gaia {
@@ -437,10 +438,49 @@ TextFormat classify(const std::string& extension) {
     return TextFormat::PlainText;
 }
 
+/// Longest text cut in one go, as _SENTENCE_SCAN_MAX_CHARS in Python.
+constexpr std::size_t kLongLinePart = 200000;
+
+/// _cut_at_whitespace: stripped parts of at most `maxChars` code points, cut at a
+/// space, else after punctuation (_LINE_BREAK_CHARS), else at the limit.
+std::vector<std::string> cutLongLine(const std::string& text, std::size_t maxChars) {
+    std::vector<std::string> parts;
+    const auto add = [&parts](const std::string& raw) {
+        std::string part = stripUnicode(raw);
+        if (!part.empty()) parts.push_back(std::move(part));
+    };
+    std::size_t start = 0;
+    for (;;) {
+        std::size_t space = std::string::npos;
+        std::size_t punctuation = std::string::npos;
+        std::size_t pos = start;
+        std::size_t count = 0;
+        for (; count < maxChars && pos < text.size(); ++count) {
+            const std::size_t next = codePointAt(text, pos).next;
+            if (count >= maxChars / 2) {
+                if (text[pos] == ' ') space = pos;
+                if (std::string_view("\t,;}])>").find(text[pos]) != std::string_view::npos) punctuation = next;
+            }
+            pos = next;
+        }
+        if (pos >= text.size()) break;
+        if (text[pos] == ' ') space = pos;
+        const std::size_t cut = space != std::string::npos         ? space
+                                : punctuation != std::string::npos ? punctuation
+                                                                   : pos;
+        add(text.substr(start, cut - start));
+        start = cut;
+    }
+    add(text.substr(start));
+    return parts;
+}
+
 /// Cut a piece longer than the budget at its line breaks, so a table with no
-/// sentence ends (one row per line) still fits chunk-sized pieces. A single
-/// line stays whole, as in Python.
-std::vector<std::string> withinBudget(const std::vector<std::string>& sentences, std::size_t budget) {
+/// sentence ends (one row per line) still fits chunk-sized pieces. A line too
+/// long for a chunk is cut too; a sentence among others may fill `chunkSize`.
+std::vector<std::string> withinBudget(const std::vector<std::string>& sentences, std::size_t budget,
+                                      std::size_t chunkSize) {
+    const std::size_t lineLimit = sentences.size() == 1 ? budget : chunkSize;
     std::vector<std::string> out;
     for (const auto& sentence : sentences) {
         if (estimateTokens(sentence) <= budget) {
@@ -451,6 +491,21 @@ std::vector<std::string> withinBudget(const std::vector<std::string>& sentences,
         for (const auto& line : detail::splitLines(sentence)) {
             const std::string row = stripUnicode(line);
             if (row.empty()) continue;
+            if (estimateTokens(row) > lineLimit) {
+                if (!piece.empty()) out.push_back(std::move(piece));
+                piece.clear();
+                for (const auto& part : cutLongLine(row, kLongLinePart)) {
+                    const std::size_t partTokens = estimateTokens(part);
+                    if (partTokens <= budget) {
+                        out.push_back(part);
+                        continue;
+                    }
+                    for (auto& cut : cutLongLine(part, budget * utf8Length(part) / partTokens)) {
+                        out.push_back(std::move(cut));
+                    }
+                }
+                continue;
+            }
             if (!piece.empty() && estimateTokens(piece) + estimateTokens(row) + 1 > budget) {
                 out.push_back(std::move(piece));
                 piece.clear();
@@ -551,7 +606,8 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
         const std::size_t paraTokens = estimateTokens(para);
 
         if (paraTokens > chunkSizeTokens) {
-            const auto sentences = withinBudget(splitIntoSentences(para), chunkSizeTokens - overlapTokens);
+            const auto sentences = withinBudget(splitIntoSentences(para),
+                                                chunkSizeTokens - overlapTokens, chunkSizeTokens);
             for (const auto& sentence : sentences) {
                 const std::size_t sentenceTokens = estimateTokens(sentence);
 

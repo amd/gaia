@@ -50,7 +50,9 @@ struct GAIA_API ExtractedText {
 ///   2. If fewer than four sections were found, fall back to paragraph splitting
 ///      on blank lines.
 ///   3. Accumulate paragraphs until the token budget is hit; a paragraph larger
-///      than the budget is split on sentence boundaries first.
+///      than the budget is split on sentence boundaries first, then at line
+///      breaks, then inside a line: at a space, else after punctuation, else at
+///      the size limit, never inside a UTF-8 character.
 ///   4. Carry `chunkOverlap` tokens of the previous chunk into the next one.
 ///
 /// Deliberate divergences from Python:
@@ -61,9 +63,9 @@ struct GAIA_API ExtractedText {
 ///     from its PDF/PPTX extractors, which are out of scope here (see
 ///     extractFile), so text that carries them verbatim is the one input where
 ///     the two runtimes chunk differently.
-///   - A paragraph with no sentence breaks (a PDF table, one row per line) is
-///     cut at its line breaks; Python keeps it as one oversized chunk. A
-///     single line longer than the budget stays whole in both.
+///   - A sentence longer than a chunk is always cut, at its line breaks and
+///     then inside a long line. Python does so only for a paragraph with no
+///     sentence break (or a very long one); its embedder limit cuts the rest.
 ///   - An unusable config throws instead of degrading: Python accepts
 ///     chunkOverlap >= chunkSize and produces chunks that never advance.
 ///   - The uppercase table is pinned to one Unicode release (see

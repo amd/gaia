@@ -894,10 +894,15 @@ _JSON_MARKER_LINE = re.compile(r"^(?==== JSON record \d+ ===$)", re.MULTILINE)
 _CSV_HEADER_PREFIX = "Columns: "
 #: Longest text the sentence splitter runs over in one call.
 _SENTENCE_SCAN_MAX_CHARS = 200_000
+#: Where a line with no space nearby may be cut. Keep in sync with cpp/src/chunking.cpp.
+_LINE_BREAK_CHARS = "\t,;}])>"
 
 
 def _cut_at_whitespace(text: str, max_chars: int) -> List[str]:
     """``text`` cut into stripped parts of at most ``max_chars``, at a space where one is near.
+
+    With no space near, the cut falls after the last ``_LINE_BREAK_CHARS``
+    character, and only then mid-word.
 
     Walks offsets instead of re-slicing the remainder, so a multi-megabyte
     line costs one pass.
@@ -906,8 +911,11 @@ def _cut_at_whitespace(text: str, max_chars: int) -> List[str]:
     start, end_of_text = 0, len(text)
     while end_of_text - start > max_chars:
         end = start + max_chars
-        cut = text.rfind(" ", start + max_chars // 2, end + 1)
+        middle = start + max_chars // 2
+        cut = text.rfind(" ", middle, end + 1)
         if cut == -1:
+            cut = max(text.rfind(c, middle, end) for c in _LINE_BREAK_CHARS) + 1
+        if cut == 0:
             cut = end
         part = text[start:cut].strip()
         if part:

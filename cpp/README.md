@@ -579,7 +579,8 @@ auto chunks = gaia::splitTextIntoChunks(document, config);
 ```
 
 The splitter is sentence-aware: it cuts on section headers and paragraph breaks
-first, falls back to sentence boundaries for oversized paragraphs, and carries
+first, falls back to sentence boundaries for oversized paragraphs, cuts a line
+longer than a chunk at a space or punctuation, and carries
 `chunkOverlap` tokens of context into the next chunk so a fact spanning a
 boundary is still retrievable.
 

@@ -15,6 +15,7 @@ The documents cover the branches that decide chunk boundaries:
 | `parity_mixed.txt` | Title-line heuristic, the 100-character line limit |
 | `parity_unicode.md` | Non-ASCII capitals, non-breaking space, CRLF |
 | `parity_three_sections.txt` / `parity_four_sections.txt` | The `sections <= 3` branch, from either side |
+| `parity_one_line.txt` | One long line of JSON: cuts at a space, after punctuation, and mid-run in multi-byte text |
 
 Each case records `file_has_crlf`, the line endings its chunks were generated
 from. The C++ test compares it against the bytes on disk so a checkout that
@@ -41,6 +42,8 @@ def chunk(text, size, overlap):
                                use_llm_chunking=False, show_stats=False),
     )
     stub._split_into_sentences = lambda t: RAGSDK._split_into_sentences(stub, t)
+    for name in ("_split_long_paragraph", "_split_long_line", "_fit_chunks_to_embedder"):
+        setattr(stub, name, getattr(RAGSDK, name).__get__(stub))
     stub._get_last_n_tokens = lambda t, n: RAGSDK._get_last_n_tokens(stub, t, n)
     return RAGSDK._split_text_into_chunks(stub, text)
 

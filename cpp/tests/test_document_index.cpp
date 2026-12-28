@@ -78,6 +78,23 @@ const fs::path kNorthwind =
 
 }  // namespace
 
+TEST(DocumentIndex, OneLineJsonReturnsThePassageThatHoldsTheRecord) {
+    TempDir dir;
+    std::string json = "[";
+    for (int i = 0; i < 5000; ++i) {
+        if (i) json += ",";
+        json += "{\"id\":" + std::to_string(i) + ",\"name\":\"customer" + std::to_string(i) + "\"}";
+    }
+    json += "]";
+    DocumentIndex index;
+    EXPECT_GT(index.indexFile(dir.write("export.json", json)), 50u);
+
+    const auto hits = index.query("customer3777", 3);
+    ASSERT_FALSE(hits.empty());
+    EXPECT_NE(hits[0].chunk.text.find("\"customer3777\""), std::string::npos) << hits[0].chunk.text;
+    EXPECT_LT(hits[0].chunk.text.size(), 4000u);
+}
+
 TEST(DocumentIndexTest, SettingsSecretsNeverReachEmbeddingsOrSearchResults) {
     std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "config_secret_cases.json");
     ASSERT_TRUE(in);

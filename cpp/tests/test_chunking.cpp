@@ -236,10 +236,8 @@ TEST_F(ChunkingTest, OversizedParagraphIsSplitOnSentenceBoundaries) {
     }
 }
 
-TEST_F(ChunkingTest, ParagraphLargerThanBudgetWithNoSentenceBreakStaysWhole) {
+TEST_F(ChunkingTest, LongLineWithNoSentenceBreakIsCutAtSpaces) {
     // No '.', '!' or '?' anywhere, so the sentence splitter cannot subdivide it.
-    // Python keeps the oversized run as a single chunk rather than hard-cutting
-    // mid-word; C++ must do the same instead of silently truncating.
     std::string run;
     for (int i = 0; i < 60; ++i) {
         run += "token" + std::to_string(i) + " ";
@@ -247,9 +245,69 @@ TEST_F(ChunkingTest, ParagraphLargerThanBudgetWithNoSentenceBreakStaysWhole) {
     const std::string paragraph = run.substr(0, run.size() - 1);
 
     const auto chunks = splitTextIntoChunks(paragraph, {20, 5});
-    ASSERT_EQ(chunks.size(), 1u);
-    EXPECT_EQ(chunks[0], paragraph);
-    EXPECT_GT(tokens(chunks[0]), 20u);
+    ASSERT_GT(chunks.size(), 1u);
+    const auto source = words(paragraph);
+    std::vector<std::string> seen;
+    for (const auto& chunk : chunks) {
+        EXPECT_LE(tokens(chunk), 21u) << chunk;
+        for (const auto& w : words(chunk)) seen.push_back(w);
+    }
+    for (const auto& w : source) {
+        EXPECT_NE(std::find(seen.begin(), seen.end(), w), seen.end()) << w << " was cut or lost";
+    }
+}
+
+TEST_F(ChunkingTest, OneLineJsonIsCutAtPunctuationSoEveryRecordIsWhole) {
+    std::string json = "[";
+    for (int i = 0; i < 20000; ++i) {
+        if (i) json += ",";
+        json += "{\"id\":" + std::to_string(i) + ",\"name\":\"record" + std::to_string(i) + "\"}";
+    }
+    json += "]";
+
+    const auto chunks = splitTextIntoChunks(json);
+    ASSERT_GT(chunks.size(), 100u);
+    std::string all;
+    for (const auto& chunk : chunks) {
+        EXPECT_LE(tokens(chunk), 501u);
+        all += chunk + "\n";
+    }
+    std::size_t from = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const std::string name = "\"record" + std::to_string(i) + "\"";
+        from = all.find(name, from);
+        ASSERT_NE(from, std::string::npos) << name << " was cut or lost";
+    }
+}
+
+TEST_F(ChunkingTest, LongLineAfterASentenceBreakIsCutToo) {
+    std::string line = "See the export. Rows ";
+    for (int i = 0; i < 2000; ++i) line += "id" + std::to_string(i) + ",";
+    for (const auto& chunk : splitTextIntoChunks(line)) EXPECT_LE(tokens(chunk), 501u);
+}
+
+TEST_F(ChunkingTest, LongLineWithNowhereToBreakIsCutBetweenCharacters) {
+    const std::string e = "\xC3\xA9"; // U+00E9, two bytes
+    std::string line;
+    for (int i = 0; i < 1001; ++i) line += e;
+
+    const auto chunks = splitTextIntoChunks(line, {20, 0});
+    ASSERT_GT(chunks.size(), 1u);
+    std::string joined;
+    for (const auto& chunk : chunks) {
+        EXPECT_LE(tokens(chunk), 20u);
+        EXPECT_EQ(chunk.substr(0, 2), e) << "chunk starts inside a character";
+        joined += chunk;
+    }
+    EXPECT_EQ(joined, line);
+}
+
+TEST_F(ChunkingTest, LongLineBetweenShortLinesKeepsTheirOrder) {
+    const std::string text = "first row\n" + std::string(400, 'x') + "\nlast row";
+    const auto chunks = splitTextIntoChunks(text, {20, 0});
+    ASSERT_GT(chunks.size(), 2u);
+    EXPECT_EQ(chunks.front(), "first row");
+    EXPECT_NE(chunks.back().find("last row"), std::string::npos);
 }
 
 // ---------------------------------------------------------------------------

@@ -200,6 +200,22 @@ class TestUnpunctuatedProse:
         ]
         assert len(pieces) == 400
 
+    def test_one_line_json_is_cut_at_punctuation(self, tmp_path):
+        rag = _make(tmp_path)
+        names = [f'"record{i}"' for i in range(20_000)]
+        text = "[" + ",".join(f'{{"name":{name}}}' for name in names) + "]"
+
+        pieces = rag._split_long_paragraph(text)
+
+        assert len(pieces) > 100
+        assert "".join(pieces) == text
+        assert all(piece[-1] in ",}]" for piece in pieces)
+
+    def test_line_with_nowhere_to_break_is_cut_at_the_limit(self, tmp_path):
+        rag = _make(tmp_path)
+        pieces = rag._split_long_paragraph("x" * 10_000)
+        assert [len(piece) for piece in pieces] == [1600] * 6 + [400]
+
     def test_sentence_splitter_refuses_an_unbounded_slice(self, tmp_path):
         rag = _make(tmp_path)
         with pytest.raises(ValueError, match="limit"):
