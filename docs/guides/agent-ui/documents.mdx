@@ -94,6 +94,10 @@ The list shows the open chat's documents first, under **In this chat**, then the
 rest under **Other documents**. Each row has the name, then its size, when it
 was added and which other chats use it. The buttons at the row's end open its
 folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.
+When names repeat, the folder appears below each name if GAIA knows it.
+With more than five files, filter by filename or folder across the whole library.
+Large groups start with 30 files and keep failed and pending files visible.
+Choose **Show 30 more** to continue browsing.
 
 </Accordion>
 
@@ -416,7 +420,8 @@ apply only to that turn.
 
 - **Review changes** shows each file as one diff, from before the chat's
   first turn to after its last. For a file that also changed while GAIA was
-  working, it starts from the version GAIA read again.
+  working, it starts from the version GAIA read again. Type part of a filename
+  or folder to narrow the list. Filtering leaves the commit selection unchanged.
 - **Undo all** puts back the files GAIA edited, as they were before the
   chat, after you confirm. If a file also changed while GAIA was working, it
   names the file and keeps the version GAIA read again, unless you check
@@ -428,13 +433,17 @@ apply only to that turn.
   [Undo a turn](#undo-a-turn).
 - When the files are in a git repository, **Commit** and **Create PR** open
   a message drafted from your requests in this chat, which you can edit.
+  Expand the file count to check the paths in a large change.
   Nothing runs until you press the button in that dialog, whatever the
-  permission mode. Commit includes only the files this chat changed, and
-  leaves out any that git ignores (the dialog names them) or that sit in a
-  folder you removed.
-  Create PR pushes the current branch (never forced) and opens the pull
-  request with GitHub's `gh` tool; it isn't offered from the default branch
-  or while the chat's internet is off.
+  permission mode. **Commit** includes current edits to the files this chat
+  changed, even edits you made outside GAIA. It leaves out files Git
+  ignores (the dialog names them) and files in folders you removed.
+  **Create PR** shows the branch and remote. The list shows files touched
+  in this chat. **Push and open PR** pushes the branch's commits, including
+  commits made outside the chat. Uncommitted edits stay on your PC, so
+  commit them first if you want them included. GAIA uses GitHub's `gh`
+  tool and never force-pushes. You can't open a PR from the default
+  branch or while the chat's internet is off.
 
 </Accordion>
 
@@ -617,14 +626,16 @@ much they use now.
 
 ## Your chats
 
-The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to search chats by title or by anything said in them.
+The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to find a chat by its title or by anything said in it.
 While the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.
 
 <AccordionGroup>
 <Accordion title="The sidebar">
 
-- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,
-  **Documents** and **Skills**, then your chats. Memory opens as a page;
+- **Draft** marks an unfinished message beside its chat or **New chat**. Only
+  the label appears in the sidebar. Select the chat to resume writing.
+- Leave **More tools** open to keep its shortcuts handy. GAIA remembers the choice on this device.
+  The collapsed sidebar still shows the tools as icons. Memory opens as a page.
   Scheduled and Documents open as dialogs over your chat; Connectors and
   Skills open their tabs in Settings.
   **Needs you** at the top holds chats waiting on a permission or a question, and a chat
@@ -678,6 +689,12 @@ mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS)
 
 <Accordion title="Search chats">
 
+- Large groups show their total and start with 30 chats each, even in **Today** and **Pinned**. **Needs you** always shows every chat.
+  Up to 30 additional chats with unfinished drafts stay visible in each group.
+  Choose **Show 30 more** to keep browsing. Search covers the whole list even
+  when you haven't opened the rest. Large search results also appear in batches.
+  The arrow keys reveal the next matches as you go. Your current chat, unread chats and chats
+  still working or queued stay visible.
 - **Search chats** (`Ctrl+K`, `⌘K` on macOS): finds a chat by its title or by
   anything said in it, ignoring case and accents, so `resume` also finds `Résumé`. A chat that
   matched inside a message shows the line around the match. Use the arrow keys

@@ -70,6 +70,21 @@ export function matchBuiltinCommands(
         }));
 }
 
+/** Pasted or typed shortcuts should send exactly the command the menu inserts.
+ * Only call this on the desktop, and only on the user's own message. */
+export function expandDesktopCommands(text: string): string {
+    if (!text.includes('/')) return text;
+    let out = '';
+    let start = 0;
+    for (const word of commandWords(text)) {
+        const command = BUILTIN_COMMANDS.find((c) => c.aliases.includes(word.name));
+        if (!command) continue;
+        out += text.slice(start, word.start) + '/' + command.name;
+        start = word.end;
+    }
+    return start ? out + text.slice(start) : text;
+}
+
 /** True when `text` contains `/gaia-browser` as a standalone command word outside code blocks. */
 export function hasGaiaBrowserCommand(text: string): boolean {
     return commandWords(text).some((w) => w.name === 'gaia-browser');
@@ -87,6 +102,7 @@ export function mergeWithBuiltinCommands(
     }
     for (const cmd of builtinCommandSkills(desktop, translate)) {
         merged.set(cmd.name, cmd);
+        for (const alias of builtinCommandDef(cmd.name)?.aliases ?? []) merged.set(alias, cmd);
     }
     return merged;
 }
