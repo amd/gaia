@@ -1469,20 +1469,30 @@ TEST(AllowedPathsTest, AnApprovedFolderIsCutToTheSetting) {
 
 TEST(AllowedPathsTest, AWholeDriveOrRootOpensEverythingOnIt) {
     Dirs d;
-    const fs::path drive = fs::absolute(d.other).root_path();
+    const fs::path drive = fs::canonical(d.other).root_path();
     const std::string file = u8(d.other / "a.txt");
     Workspace ws({u8(d.work)});
     ASSERT_FALSE(ws.contains(file));
     ws.addRoot(u8(drive));
     EXPECT_TRUE(ws.contains(file));
     EXPECT_TRUE(ws.judgePath(u8(drive)).refusal.empty());
+    // Even when the current directory happens to be the drive root, "c:" is not absolute.
+    const auto roots = ws.roots();
+    ASSERT_EQ(roots.size(), 2u);
+    EXPECT_TRUE(fs::u8path(roots.back()).is_absolute());
     // A copy, as each call takes, resolves its folders again.
-    Workspace again(ws.roots());
+    Workspace again(roots);
     EXPECT_TRUE(again.contains(file));
     EXPECT_TRUE(again.judgePath(u8(drive)).refusal.empty());
-    EXPECT_EQ(again.roots().size(), 2u);
+    EXPECT_EQ(again.roots(), roots);
 #ifdef _WIN32
-    EXPECT_FALSE(ws.contains(drive.u8string()[0] == 'Q' ? "R:/a.txt" : "Q:/a.txt")) << "another drive stays closed";
+    // A mapped letter can be another name for a folder on the allowed drive.
+    const DWORD assigned = GetLogicalDrives();
+    ASSERT_NE(assigned, 0u);
+    char other = 'Z';
+    while (other >= 'A' && (assigned & (1u << (other - 'A')))) --other;
+    ASSERT_GE(other, 'A') << "the other-drive check needs an unused drive letter";
+    EXPECT_FALSE(again.contains(std::string(1, other) + ":/a.txt")) << "another drive stays closed";
 #endif
 }
 
