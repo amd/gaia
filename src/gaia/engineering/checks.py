@@ -32,7 +32,7 @@ from gaia.engineering.isolation import (
     while_enabled,
 )
 from gaia.engineering.repository import repository_lock
-from gaia.engineering.visual import assessments, before_ui, check_ui
+from gaia.engineering.visual import PreviewBuild, assessments, before_ui, check_ui
 from gaia.frozen import is_frozen
 
 PYTEST = re.compile(r"tests/unit/(?:[^/]+/)*test_[^/]+\.py")
@@ -505,6 +505,12 @@ def verify(repairs, key: str, revision: str, *, started=None) -> dict:
         )
         repo = repairs.service.repository
         results = []
+        bundle = None
+
+        def on_build(source):
+            nonlocal bundle
+            bundle = PreviewBuild.read(repo.root, candidate, source)
+
         try:
             if started is not None:
                 started(record)
@@ -574,9 +580,20 @@ def verify(repairs, key: str, revision: str, *, started=None) -> dict:
                                 env,
                                 evidence,
                                 repairs.service.repository.root / "tools",
+                                # Never reuse output from an export in which
+                                # other generated tests have already run.
+                                on_build=(
+                                    None
+                                    if selected["pytest"] or selected["gtest"]
+                                    else on_build
+                                ),
                             )
                         )
                         record["scenes"] = assessments(evidence)
+                        if bundle and bundle != PreviewBuild.read(
+                            repo.root, candidate, folder
+                        ):
+                            raise ValueError("Compiled UI changed during verification")
                         if all(check.status == "passed" for check in results):
                             repairs.require()
                             results.append(
@@ -601,6 +618,8 @@ def verify(repairs, key: str, revision: str, *, started=None) -> dict:
         passed = bool(results) and all(
             c.status == "passed" and c.passed > 0 for c in results
         )
+        if passed and bundle:
+            repairs.workers.remember_preview(bundle)
         return repairs.save(
             record,
             status="verified" if passed else "failed_checks",

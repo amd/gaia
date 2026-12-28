@@ -1866,7 +1866,9 @@ async def update_settings(
 
             state = http_request.app.state
             state.developer_preview.stop()
-            previous, state.developer_workers = state.developer_workers, Workers()
+            previous, state.developer_workers = state.developer_workers, Workers(
+                keep_previews=True
+            )
             await run_in_threadpool(previous.close)
         if saved_mode:
             await run_manager.refresh_when_idle(lambda: _stop_flagship(saved_mode))

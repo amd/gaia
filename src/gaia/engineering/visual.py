@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import socket
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
@@ -21,6 +23,59 @@ SCENES = tuple(
     for theme in ("light", "dark")
 )
 ISSUES = {"layout", "empty", "runtime", "keyboard", "fixture", "heading"}
+MAX_PREVIEW_BYTES = 16 * 1024 * 1024
+
+
+@dataclass(frozen=True, repr=False)
+class PreviewBuild:
+    """One in-memory copy of compiled UI files, never a working directory or user profile."""
+
+    root: Path
+    key: str
+    tree: str
+    assets: tuple[tuple[Path, bytes], ...]
+
+    @classmethod
+    def read(cls, root, candidate, folder: Path) -> PreviewBuild | None:
+        dist = folder.resolve() / UI / "dist"
+        if dist.resolve() != dist or not (dist / "index.html").is_file():
+            raise ValueError("Unexpected preview assets directory")
+        assets = []
+        remaining = MAX_PREVIEW_BYTES
+        for path in dist.rglob("*"):
+            if path.is_symlink() or path.resolve() != path:
+                raise ValueError("Cannot reuse linked preview assets")
+            if path.is_dir():
+                continue
+            if not path.is_file() or path.stat().st_nlink != 1:
+                raise ValueError("Expected regular preview assets")
+            size = path.stat().st_size
+            if size > remaining or len(assets) >= 256:
+                logging.getLogger(__name__).info(
+                    "Preview exceeds reuse budget. Rebuild on next launch."
+                )
+                return None
+            with path.open("rb") as stream:
+                data = stream.read(size + 1)
+            if len(data) != size:
+                raise ValueError("Unexpected change in preview assets")
+            remaining -= size
+            assets.append((path.relative_to(dist), data))
+        return cls(root, candidate.key, candidate.tree, tuple(sorted(assets)))
+
+    def restore(self, root, candidate, folder: Path) -> bool:
+        if (self.root, self.key, self.tree) != (root, candidate.key, candidate.tree):
+            return False
+        dist = folder.resolve() / UI / "dist"
+        if dist.resolve() != dist:
+            raise ValueError("Unexpected preview destination")
+        dist.mkdir(parents=True)
+        for relative, data in self.assets:
+            path = dist / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as stream:
+                stream.write(data)
+        return True
 
 
 def free_port():
@@ -204,7 +259,13 @@ def assessments(output: Path) -> list[dict]:
 
 
 def check_ui(
-    folder: Path, tests: list[str], env: dict, output: Path, cache: Path
+    folder: Path,
+    tests: list[str],
+    env: dict,
+    output: Path,
+    cache: Path,
+    *,
+    on_build=None,
 ) -> list[Check]:
     """Exercise the installed Playwright dependency with no live backend or persistent browser."""
     ui = folder / UI
@@ -216,9 +277,14 @@ def check_ui(
         for suffix in (".png", ".json"):
             (output / (name + suffix)).unlink(missing_ok=True)
     env = dict(env, npm_config_cache=str(cache / "npm"))
-    results = [build_ui(folder, env)]
+    # The preview banner also requires the private loopback hostname. It
+    # stays off for the ordinary localhost screenshot and unit-test fixtures.
+    build_env = dict(env, VITE_GAIA_REPAIR_PREVIEW="1") if on_build else env
+    results = [build_ui(folder, build_env)]
     if results[0].status != "passed":
         return results
+    if on_build:
+        on_build(folder)  # Capture before running any generated test.
     if tests:
         results.append(_vitest(ui, tests, env))
     script = files("gaia.engineering").joinpath("ui_probe.ts").read_bytes()

@@ -44,7 +44,7 @@ def private(tmp_path, monkeypatch):
 def client(private):
     app = FastAPI()
     app.state.developer_preview = Preview(load_or_create_secret_file)
-    app.state.developer_workers = Workers()
+    app.state.developer_workers = Workers(keep_previews=True)
     app.include_router(api.router)
     with TestClient(app, client=("127.0.0.1", 15321), headers=HEADER) as local:
         yield local

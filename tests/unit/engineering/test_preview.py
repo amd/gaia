@@ -36,6 +36,7 @@ def source(tmp_path, monkeypatch):
     )
     repairs = SimpleNamespace(
         require=require,
+        workers=isolation.Workers(keep_previews=True),
         active=active,
         service=SimpleNamespace(repository=repo),
         get=lambda _: job,
@@ -56,9 +57,16 @@ def source(tmp_path, monkeypatch):
     monkeypatch.setattr(preview, "current", current)
     monkeypatch.setattr(preview, "find_gaiacpp", lambda: "gaiacpp")
     monkeypatch.setattr(preview.visual, "free_port", lambda: 41337)
-    monkeypatch.setattr(
-        preview.visual, "build_ui", lambda *_: SimpleNamespace(status="passed")
-    )
+
+    def build(folder, env):
+        assert env["VITE_GAIA_REPAIR_PREVIEW"] == "1"
+        dist = folder / preview.checks.UI / "dist"
+        (dist / "assets").mkdir(parents=True)
+        (dist / "index.html").write_text("built", encoding="utf-8")
+        (dist / "assets/chat.js").write_bytes(b"original")
+        return SimpleNamespace(status="passed")
+
+    monkeypatch.setattr(preview.visual, "build_ui", build)
     return repairs, patch
 
 
@@ -172,6 +180,83 @@ assert len(call("get_thread", thread_id=thread)) == 2
     assert not sample.exists()
 
 
+def test_preview_build_is_immutable_scoped_and_forgotten_on_opt_out(source, tmp_path):
+    repairs, patch = source
+    ui = preview.checks.UI
+    origin = tmp_path / "origin"
+    preview.visual.build_ui(origin, {"VITE_GAIA_REPAIR_PREVIEW": "1"})
+    bundle = preview.visual.PreviewBuild.read(tmp_path, patch, origin)
+    # Chat and CLI helpers cannot serve previews in this process.
+    detached = isolation.Workers()
+    detached.remember_preview(bundle)
+    assert detached.preview_build is None
+    repairs.workers.remember_preview(bundle)
+    (origin / ui / "dist/assets/chat.js").write_bytes(b"written by a later test")
+    empty = tmp_path / "fresh"
+    empty.mkdir()
+    assert not bundle.restore(tmp_path / "other", patch, empty)
+    assert not bundle.restore(
+        tmp_path, SimpleNamespace(key="e" * 32, tree=patch.tree), empty
+    )
+    assert not bundle.restore(
+        tmp_path, SimpleNamespace(key=patch.key, tree="b" * 40), empty
+    )
+    assert not list(empty.iterdir())
+    assert bundle.restore(tmp_path, patch, empty)
+    dist = empty / ui / "dist"
+    assert (dist / "assets/chat.js").read_bytes() == b"original"
+    assert (dist / "index.html").read_bytes() == b"built"
+    with pytest.raises(FileExistsError):
+        bundle.restore(tmp_path, patch, empty)
+    assert repairs.workers.preview_build is bundle
+    repairs.workers.close()
+    assert repairs.workers.preview_build is None
+    with pytest.raises(PermissionError):
+        repairs.workers.remember_preview(bundle)
+
+
+def test_preview_build_excludes_linked_or_oversize_outputs(
+    source, tmp_path, monkeypatch
+):
+    _, patch = source
+    preview.visual.build_ui(tmp_path, {"VITE_GAIA_REPAIR_PREVIEW": "1"})
+    dist = tmp_path / preview.checks.UI / "dist"
+    extra = dist / "other.js"
+    extra.hardlink_to(dist / "assets/chat.js")
+    with pytest.raises(ValueError, match="preview assets"):
+        preview.visual.PreviewBuild.read(tmp_path, patch, tmp_path)
+    extra.unlink()
+    monkeypatch.setattr(preview.visual, "MAX_PREVIEW_BYTES", 8)
+    assert preview.visual.PreviewBuild.read(tmp_path, patch, tmp_path) is None
+
+
+def test_reopening_verifies_the_tree_again_and_reuses_only_static_files(
+    source, monkeypatch
+):
+    repairs, patch = source
+    view = preview.Preview(lambda path: "unused")
+    seen = []
+
+    def serve(folder, env, native, require):
+        dist = folder / preview.checks.UI / "dist"
+        seen.append((folder, env["HOME"], (dist / "assets/chat.js").read_bytes()))
+        (dist / "assets/chat.js").write_bytes(b"preview side effect")
+
+    monkeypatch.setattr(view, "_serve", serve)
+    view.start(repairs, KEY, REVISION)
+    view._thread.join(10)
+    assert view.status() is None and len(seen) == 1
+    monkeypatch.setattr(preview.visual, "build_ui", lambda *_: pytest.fail("rebuilt"))
+    view.start(repairs, KEY, REVISION)
+    view._thread.join(10)
+    assert view.status() is None and len(seen) == 2
+    assert seen[0][0] != seen[1][0] and seen[0][1] != seen[1][1]
+    assert seen[0][2] == seen[1][2] == b"original"
+    repairs.get(KEY)["status"] = "edited"
+    with pytest.raises(ValueError, match="verified"):
+        view.start(repairs, KEY, REVISION)
+
+
 def test_only_verified_current_tree_can_start(source):
     repairs, _ = source
     view = preview.Preview(lambda path: "unused")
@@ -243,7 +328,8 @@ def test_private_preview_grants_cleanup_and_revoke(source, monkeypatch, reason):
         assert Path(env["GAIA_UI_TOKEN_FILE"]).is_relative_to(home)
         assert Path(env["GAIA_HOME"]).is_relative_to(home)
         assert "local_ai_only" in Path(env["GAIA_POLICY_FILE"]).read_text()
-        assert env["VITE_GAIA_REPAIR_PREVIEW"] == "1"
+        assert "VITE_GAIA_REPAIR_PREVIEW" not in env
+        assert "npm_config_cache" not in env
         if reason == "stop":
             view.stop(wait=True)
         elif reason == "disable":

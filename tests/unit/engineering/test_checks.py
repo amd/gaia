@@ -11,6 +11,7 @@ import pytest
 
 from gaia.engineering import checks, coder, visual
 from gaia.engineering.findings import Finding
+from gaia.engineering.isolation import Workers
 from gaia.engineering.repairs import Repairs, _correction_reason, can_correct
 from gaia.engineering.service import EngineeringService
 
@@ -205,6 +206,72 @@ def test_the_single_correction_uses_categories_not_test_output(
         assert not final["checks"] and not final["scenes"] and not final["revision"]
     else:
         assert final["status"] == "failed_checks"
+
+
+@pytest.mark.parametrize("outcome", ["verified", "failed_checks", "changed"])
+def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
+    tmp_path, monkeypatch, outcome
+):
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    monkeypatch.setenv("GAIA_VISUAL_CHROMIUM", "test-browser")
+    repairs = Repairs(
+        EngineeringService(tmp_path / "jobs", developer_mode=True),
+        workers=Workers(keep_previews=True),
+    )
+    job = repairs.create(Finding("interface", "layout"), "gaia")
+    key = job["fix_id"]
+    tree = "a" * 40
+    repairs.save(job, status="edited", revision=tree)
+    snapshot = SimpleNamespace(
+        key=key,
+        tree=tree,
+        files=(checks.UI + "src/App.tsx", checks.UI + "src/focused.test.tsx"),
+        export=lambda repo, folder: (folder / checks.UI / "visual").mkdir(parents=True),
+        diff="",
+    )
+
+    def build(folder, env):
+        assert env["VITE_GAIA_REPAIR_PREVIEW"] == "1"
+        dist = folder / checks.UI / "dist"
+        dist.mkdir()
+        (dist / "index.html").write_bytes(b"original")
+        return checks.Check("build", "passed", 1)
+
+    def test_assets(ui, tests, env):
+        if outcome == "changed":
+            (ui / "dist/index.html").write_bytes(b"replaced")
+        return checks.Check("vitest", "passed", 1)
+
+    def before(*args):
+        if outcome == "failed_checks":
+            return checks.Check("ui_regression", "not_reproduced", 0, 1)
+        return checks.Check("ui_regression", "passed", 1)
+
+    monkeypatch.setattr(checks, "current", lambda *a: snapshot)
+    monkeypatch.setattr(checks, "paired_tests", lambda *a: [])
+    monkeypatch.setattr(checks, "demonstrate", before)
+    monkeypatch.setattr(visual, "build_ui", build)
+    monkeypatch.setattr(visual, "_vitest", test_assets)
+    monkeypatch.setattr(visual, "run", lambda *a, **kw: ("passed", ""))
+    monkeypatch.setattr(
+        visual,
+        "assessments",
+        lambda _: [
+            dict(issues=[], checked=1, clipped=0, overflow=0) for _ in visual.SCENES
+        ],
+    )
+    if outcome == "changed":
+        with pytest.raises(ValueError, match="changed during verification"):
+            checks.verify(repairs, key, tree)
+        assert repairs.get(key)["status"] == "failed_checks"
+    else:
+        assert checks.verify(repairs, key, tree)["status"] == outcome
+    bundle = repairs.workers.preview_build
+    if outcome == "verified":
+        assert bundle.key == key and bundle.tree == tree
+        assert bundle.assets == ((Path("index.html"), b"original"),)
+    else:
+        assert bundle is None
 
 
 def test_failed_build_cannot_reuse_prior_screenshots(tmp_path, monkeypatch):

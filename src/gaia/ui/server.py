@@ -748,7 +748,7 @@ def create_app(
     from gaia.engineering.preview import Preview
 
     app.state.developer_preview = Preview(api_token.load_or_create_secret_file)
-    app.state.developer_workers = Workers()
+    app.state.developer_workers = Workers(keep_previews=True)
     app.state.ui_api_token = api_token.load_or_create_token()
     app.state.launch_codes = api_token.LaunchCodes()
     app.state.indexing_tasks = indexing_tasks

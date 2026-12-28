@@ -295,10 +295,19 @@ class Preview:
                 folder = Path(tmp) / "source"
                 repo = repairs.service.repository
                 candidate.export(repo, folder)
-                env["npm_config_cache"] = str(repo.root / "tools/npm")
-                env["VITE_GAIA_REPAIR_PREVIEW"] = "1"
-                if visual.build_ui(folder, env).status != "passed":
-                    raise RuntimeError("Cannot build the preview UI")
+                require()
+                bundle = repairs.workers.preview_build
+                if not bundle or not bundle.restore(repo.root, candidate, folder):
+                    build_env = dict(
+                        env,
+                        npm_config_cache=str(repo.root / "tools/npm"),
+                        VITE_GAIA_REPAIR_PREVIEW="1",
+                    )
+                    if visual.build_ui(folder, build_env).status != "passed":
+                        raise RuntimeError("Cannot build the preview UI")
+                    repairs.workers.remember_preview(
+                        visual.PreviewBuild.read(repo.root, candidate, folder)
+                    )
                 require()
                 if any(p.startswith("cpp/") for p in candidate.files):
                     self._set("compiling")

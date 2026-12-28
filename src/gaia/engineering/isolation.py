@@ -23,10 +23,19 @@ _OS = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE"}
 class Workers:
     """Lifetime of one UI host or native chat. No threads until work is requested."""
 
-    def __init__(self):
+    def __init__(self, *, keep_previews=False):
         self._lock = threading.Lock()
         self._closed = threading.Event()
         self._threads = set()
+        self._keep_previews = keep_previews
+        self.preview_build = None
+
+    def remember_preview(self, build):
+        """Retain only the latest bundle in this developer session."""
+        with self._lock:
+            self.require()
+            if self._keep_previews:
+                self.preview_build = build
 
     def require(self):
         if self._closed.is_set():
@@ -54,6 +63,7 @@ class Workers:
         """Revoke outstanding grants before allowing a bounded time for cleanup."""
         with self._lock:
             self._closed.set()
+            self.preview_build = None
             pending = list(self._threads)
         deadline = time.monotonic() + timeout
         for thread in pending:
