@@ -77,6 +77,43 @@ namespace gaia {
 namespace fs = std::filesystem;
 
 namespace {
+// Whether the user spoke of the temp folder themselves, so a path there may be the one they mean.
+bool namesTempFolder(const std::string& request) {
+    static const std::regex temp(R"((?:^|[^A-Za-z0-9])(?:te?mp(?:dir)?|temporary[ \t]+(?:folder|directory))(?![A-Za-z0-9]))", std::regex::icase);
+    return std::regex_search(request, temp);
+}
+
+// A reply such as "yes, go ahead" can refer to the last request. Ignore the agent's own context and
+// piped text. This only decides whether to ask, never whether permission has been granted.
+bool previousRequestNamesTemp(const std::vector<Message>& history) {
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        if (it->role != MessageRole::USER) continue;
+        const auto mentions = [](const std::string& text) {
+            const size_t end = (std::min)(text.find("[GAIA Memory Context"), text.find("[Text piped in with this request"));
+            return namesTempFolder(textForChecks(text.substr(0, end)));
+        };
+        if (!it->parts) return mentions(it->content);
+        for (const auto& part : *it->parts) {
+            if (part.kind == ContentPart::Kind::TEXT) return mentions(part.text);
+        }
+        return false;
+    }
+    return false;
+}
+
+// `outside`, a place the shell guard found, as the command wrote it when that was $TMPDIR/x or $TEMP/x.
+std::string tempWordAsWritten(const std::string& command, const std::string& outside) {
+    static const std::regex variable(R"(\$(?:\{(TMPDIR|TEMP|TMP)(?::-[^}]{0,200})?\}|(TMPDIR|TEMP|TMP)(?![A-Za-z0-9_])))");
+    for (std::sregex_iterator it(command.begin(), command.end(), variable), end; it != end; ++it) {
+        const size_t from = static_cast<size_t>(it->position(0) + it->length(0));
+        const size_t to = (std::min)(command.find_first_of(" \t\r\n\"'<>|;&()", from), command.size());
+        const std::string rest = command.substr(from, to - from);
+        const bool same = outside.size() > rest.size() &&
+                          outside.compare(outside.size() - rest.size(), rest.size(), rest) == 0;
+        if (same && !rest.empty() && rest[0] == '/') return "$" + it->str((*it)[1].matched ? 1 : 2) + rest;
+    }
+    return outside;
+}
 
 // What to tell the user when `e` says the memory file itself is damaged, else "".
 std::string damagedMemoryNotice(const std::exception& e) {
@@ -1101,6 +1138,7 @@ void GaiaAgent::registerTools() {
                 ws->addRoot(scratch);
                 if (ws->contains(scratch)) {
                     scratchDir_ = scratch;
+                    ws->setScratch(scratch);
                     setToolResultFolder(scratch);
                 } else {
                     releaseScratchDir(scratch);
@@ -1933,6 +1971,9 @@ void GaiaAgent::registerTools() {
                     }
                 }
                 const bool opened = openGrantedPath_ && newFileGranted(asked) && openGrantedPath_(asked);
+                // A follow-up need not repeat the folder name. Honor an existing answer or Full access
+                // before suggesting a scratch file that will go away when the chat closes.
+                if (!opened && !out.instead.empty() && suggestScratchInstead()) return out.refusal;
                 if (!opened && !askPathAccess_(asked)) {
                     if (!norm.empty()) {
                         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -1990,9 +2031,11 @@ void GaiaAgent::registerTools() {
                         const std::shared_ptr<const Workspace> scope = shellScope(asRun, false);
                         judged = judgeShell(asRun, scope.get());
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
-                        if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
-                        return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
-                                                  judged.outsidePath};
+                        if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, "", ""};
+                        const std::string word = tempWordAsWritten(asRun, judged.outsideWord);
+                        return Workspace::Outside{ws->outsideRefusal(word, judged.outsideWhy, !judged.outsideMention),
+                                                  judged.outsidePath,
+                                                  judged.outsideMention ? "" : ws->scratchPathForNew(word)};
                     });
                     if (why.empty() && !judged.opaque.empty() && options_.unattended &&
                         !options_.operatorApproved &&
@@ -2557,6 +2600,11 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
     }
+}
+
+bool GaiaAgent::suggestScratchInstead() const {
+    return !options_.fullAccess && !(fullAccessCheck_ && fullAccessCheck_()) &&
+           !namesTempFolder(turnRequest()) && !previousRequestNamesTemp(history());
 }
 
 bool GaiaAgent::canAskForPaths() const {
@@ -9591,29 +9639,415 @@ std::set<std::string> shellSets(const std::string& text) {
     }
     return names;
 }
+
+// --- PowerShell scripts in a bash command ---
+
+// Text the shell passes on untouched, or that is another program's input: '…' and heredoc bodies.
+std::vector<Span> literalText(const std::string& text) {
+    struct Doc {
+        std::string end;
+        bool tabs;
+    };
+    std::vector<Span> spans;
+    std::vector<Doc> waiting;       // heredocs whose body starts on the next line
+    std::vector<char> open = {' '};  // ' ' the line itself, '(' a group or $(…), '"' double quotes
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '\\') {
+            ++i;
+        } else if (open.back() == '"') {
+            if (c == '"') open.pop_back();
+            else if (c == '$' && text.compare(i, 2, "$(") == 0) open.push_back('('), ++i;
+        } else if (c == '\'') {
+            const size_t close = (std::min)(text.find('\'', i + 1), text.size());
+            spans.emplace_back(i + 1, close);
+            i = close;
+        } else if (c == '"' || c == '(') {
+            open.push_back(c);
+        } else if (c == ')') {
+            if (open.back() == '(') open.pop_back();
+        } else if (c == '#' && startsShellWord(text, i)) {
+            i = (std::min)(text.find('\n', i), text.size()) - 1;
+        } else if (text.compare(i, 3, "<<<") == 0) {
+            i += 2;
+        } else if (text.compare(i, 2, "<<") == 0) {
+            const bool tabs = text.compare(i + 2, 1, "-") == 0;
+            size_t at = i + (tabs ? 3 : 2);
+            while (at < text.size() && (text[at] == ' ' || text[at] == '\t')) ++at;
+            const bool quoted = at < text.size() && (text[at] == '\'' || text[at] == '"');
+            const size_t from = quoted ? at + 1 : at, to = wordEnd(text, from);
+            if (to > from && (quoted || !std::isdigit(static_cast<unsigned char>(text[from])))) {
+                waiting.push_back({text.substr(from, to - from), tabs});
+            }
+            i = (quoted && to > from ? to + 1 : (std::max)(to, i + 2)) - 1;
+        } else if (c == '\n' && !waiting.empty()) {
+            size_t line = i + 1;
+            for (const Doc& doc : waiting) {
+                const size_t from = line;
+                for (bool closed = false; !closed && line < text.size();) {
+                    const size_t eol = (std::min)(text.find('\n', line), text.size());
+                    size_t at = line;
+                    while (doc.tabs && at < eol && text[at] == '\t') ++at;
+                    closed = text.compare(at, eol - at, doc.end) == 0;
+                    line = eol + 1;
+                }
+                spans.emplace_back(from, (std::min)(line, text.size()));
+            }
+            waiting.clear();
+            i = line - 2;  // the newline before the next line ends a command too
+        }
+    }
+    return spans;
+}
+
+// Whether a backquote with `next` after it is PowerShell's escape (`n, `$, a line continued). Any other
+// opens the shell's own `command`.
+bool powershellEscape(const std::string& text, size_t next) {
+    if (next >= text.size()) return false;
+    if (text[next] == ' ' && next >= 2 && wordChar(text[next - 2])) return true;  // hello` world
+    if (text[next] == 'e') return text.compare(next, 2, "e[") == 0;
+    if (std::strchr("ntr", text[next]) && next + 1 < text.size() && std::islower(static_cast<unsigned char>(text[next + 1]))) {
+        // `touch x` is a command: its second backquote closes it, where the one in a`nb`tc starts another escape.
+        const size_t close = text.find('`', next);
+        if (close == std::string::npos) return true;
+        const char after = close + 1 < text.size() ? text[close + 1] : ' ';
+        return wordChar(after) || std::strchr("$`\\\r\n", after) != nullptr;
+    }
+    return std::strchr("ntr0$`'(){}[],;#|&\r\n", text[next]) != nullptr || text.compare(next, 2, "\\\"") == 0;
+}
+
+// Leave a substitution to the shell if it has its own double quotes inside a double-quoted script,
+// names the shell's null device or uses operators that Windows PowerShell cannot read.
+size_t shellSubstitutionEnd(const std::string& text, size_t at, size_t limit, bool quoted) {
+    constexpr size_t kLongest = 2048;
+    const size_t stop = (std::min)(limit, at + kLongest);
+    bool shell = false;
+    int depth = 0;
+    for (size_t i = at + 1; i < stop; ++i) {
+        const char c = text[i];
+        if (c == '\\') {
+            // The outer shell consumes \" in a double-quoted command. A '<' inside that PowerShell
+            // string is literal text, such as an HTML tag, even when the string contains $().
+            if (quoted && i + 1 < stop && text[i + 1] == '"') {
+                size_t end = i + 2;
+                while (end + 1 < stop) {
+                    if (text[end] == '\\' && text[end + 1] == '"') break;
+                    // A PowerShell backtick can quote a literal double quote or another backtick.
+                    if (text[end] == '`' && text.compare(end + 1, 2, "\\\"") == 0) {
+                        end += 3;
+                    } else {
+                        end += text[end] == '`' ? 2 : 1;
+                    }
+                }
+                if (end + 1 >= stop) return 0;
+                i = end;
+            }
+            ++i;
+        } else if (c == '\'' || c == '"') {
+            size_t close = i + 1;
+            while (close < stop && text[close] != c) {
+                if (quoted && text[close] == '"') shell = true;
+                close += c == '"' && text[close] == '\\' ? 2 : 1;
+            }
+            if (quoted && c == '"') shell = true;
+            i = close;
+        } else if (c == '<' || (c == '/' && text.compare(i, 9, "/dev/null") == 0) ||
+                   ((c == '&' || c == '|') && i + 1 < stop && text[i + 1] == c)) {
+            shell = true;
+        } else if (c == '(') {
+            ++depth;
+        } else if (c == ')' && --depth == 0) {
+            return shell ? i + 1 : 0;
+        }
+    }
+    return 0;
+}
+
+// Calls `taken(i, always)` for each $ and backquote of a PowerShell script the shell would act on, except
+// inside a substitution that is the shell's. `always`: PowerShell's own whatever name follows. Returns
+// the script's end: its closing quote when `quoted`, else `stop`.
+template <typename Taken>
+size_t walkPowerShell(const std::string& text, size_t from, size_t stop, bool quoted, Taken taken) {
+    for (size_t i = from; i < stop; ++i) {
+        const char c = text[i];
+        if (c == '\\') {
+            ++i;
+        } else if (c == '"' && quoted) {
+            return i;
+        } else if (c == '`') {
+            if (!powershellEscape(text, i + 1)) {
+                const size_t close = text.find('`', i + 1);
+                if (close == std::string::npos || close >= stop) return stop;
+                i = close;
+                continue;
+            }
+            taken(i, true);
+            if (i + 1 < stop && (text[i + 1] == '`' || text[i + 1] == '$')) taken(++i, true);
+        } else if (c == '$') {
+            const size_t past = i + 1 < stop && text[i + 1] == '(' ? shellSubstitutionEnd(text, i, stop, quoted) : 0;
+            if (past) i = past - 1;
+            else taken(i, false);
+        }
+    }
+    return stop;
+}
+
+// Whether the program named at `at` is one the shell runs there, not an argument (grep -r powershell "$dir").
+// `quoted`: its path is in double quotes.
+bool runsAsCommand(const std::string& text, size_t at, bool quoted) {
+    static const std::set<std::string> before = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "time",
+                                                 "exec", "env", "sudo", "nohup", "command", "timeout", "nice", "xargs",
+                                                 "\\"};
+    const size_t stop = at > 512 ? at - 512 : 0;
+    size_t start = at;
+    if (quoted) {
+        start = at ? text.rfind('"', at - 1) : std::string::npos;
+        if (start == std::string::npos || start < stop) return false;
+    } else {
+        while (start > stop && !startsShellWord(text, start) && text[start - 1] != '`' && text[start - 1] != '"') --start;
+    }
+    size_t from = start;
+    for (; from > stop; --from) {
+        const char c = text[from - 1];
+        if (c == '\n' && from > 1 && text[from - 2] == '\\') continue;  // a joined line
+        if (std::strchr(";&|()`\n", c)) break;
+    }
+    if (from == stop && stop > 0) return false;
+    std::istringstream words(text.substr(from, start - from));
+    std::string word, last;
+    bool command = true;
+    while (words >> word) {
+        last = word;
+        command = command && (before.count(word) || word.find('=') != std::string::npos || word[0] == '-' ||
+                              std::isdigit(static_cast<unsigned char>(word[0])));
+    }
+    return command || last == "-exec" || last == "-execdir";
+}
+
+// What a `powershell` or `pwsh` at `at` is given to run: the start of a double-quoted script, or the
+// place after a `-` that reads it from stdin. npos when it is neither. `next` is where to look on.
+struct PowerShellCall {
+    size_t quoted = std::string::npos;
+    size_t stdinAt = std::string::npos;
+    size_t next = 0;
+};
+PowerShellCall powershellCall(const std::string& text, size_t at) {
+    PowerShellCall call;
+    size_t end = wordEnd(text, at);
+    call.next = (std::max)(at + 1, end);
+    if (end - at != 4 && end - at != 10) return call;
+    const std::string name = detail::lowerAscii(text.substr(at, end - at));
+    if ((name != "powershell" && name != "pwsh") ||
+        !(startsShellWord(text, at) || text[at - 1] == '/' || text[at - 1] == '\\' || text[at - 1] == '"')) {
+        return call;
+    }
+    if (detail::lowerAscii(text.substr(end, 4)) == ".exe") end += 4;
+    const bool quotedPath = end < text.size() && text[end] == '"';  // "C:/Program Files/PowerShell/7/pwsh.exe"
+    if (!runsAsCommand(text, at, quotedPath)) return call;
+    if (quotedPath) ++end;
+    using Switch = detail::PowerShellSwitch;
+    bool command = false, file = false, value = false;
+    for (;;) {
+        size_t word = end;
+        while (word < text.size() && (text[word] == ' ' || text[word] == '\t' || text.compare(word, 2, "\\\n") == 0)) {
+            word += text[word] == '\\' ? 2 : 1;
+        }
+        call.next = (std::max)(call.next, word);
+        if (word == end || word >= text.size()) return call;
+        if (text[word] == '"' && !value) {
+            // Windows PowerShell runs a bare "…" as a command; pwsh takes it as a file.
+            if (command || (!file && name == "powershell")) call.quoted = word + 1;
+            return call;
+        }
+        end = word;
+        if (text[word] == '"' || text[word] == '\'') {
+            end = text.find(text[word], word + 1);
+            if (end == std::string::npos) return call;
+            ++end;
+        }
+        while (end < text.size() && !spaceChar(text[end]) && !std::strchr("|;&<>()\"'`$", text[end])) ++end;
+        const std::string arg = text.substr(word, (std::min<size_t>)(end - word, 64));
+        if (value) {
+            value = false;
+            continue;
+        }
+        if (arg == "-") {
+            call.stdinAt = end;
+            return call;
+        }
+        if (command || file) return call;
+        switch (detail::powershellSwitch(arg)) {
+            case Switch::Command: command = true; break;
+            case Switch::File: file = true; break;
+            case Switch::TakesValue: value = true; break;
+            case Switch::Option: break;
+            default: return call;
+        }
+    }
+}
+
+struct Script {
+    Span at;
+    bool quoted;            // "…", not a heredoc
+    bool openPath = false;  // it ends in a path's backslash, which escaped its closing quote: "dir C:\"
+};
+
+// What the text outside every script says about the shell's own variables.
+struct ShellNames {
+    std::set<std::string> sets;
+    bool arguments;  // it may give $1 a value: set --, or a function
+};
+
+// The last \" of a script from `from` that nothing closes, when they are odd in number: the shell would
+// refuse the command, so that one was a path's backslash and the closing quote. Otherwise npos.
+size_t swallowedQuote(const std::string& text, size_t from) {
+    size_t last = std::string::npos, count = 0;
+    for (size_t i = from; i < text.size(); ++i) {
+        if (text[i] == '"') return std::string::npos;
+        if (text[i] == '\\' && ++i < text.size() && text[i] == '"') last = i - 1, ++count;
+    }
+    return count % 2 == 1 ? last : std::string::npos;
+}
+
+// Every PowerShell script the shell still expands before PowerShell reads it.
+std::vector<Script> powershellScripts(const std::string& text) {
+    std::vector<Script> scripts;
+    const std::string low = detail::lowerAscii(text);
+    if (low.find("powershell") == std::string::npos && low.find("pwsh") == std::string::npos) return scripts;
+    const std::vector<Span> literal = literalText(text);
+    size_t passed = 0;  // spans that end before the word being looked at
+    for (size_t at = 0; at < text.size();) {
+        while (passed < literal.size() && literal[passed].second <= at) ++passed;
+        if (passed < literal.size() && at >= literal[passed].first) {
+            at = literal[passed].second;
+            continue;
+        }
+        const PowerShellCall call = powershellCall(text, at);
+        at = call.next;
+        if (call.quoted != std::string::npos) {
+            size_t end = walkPowerShell(text, call.quoted, text.size(), true, [](size_t, bool) {});
+            const size_t path = end == text.size() ? swallowedQuote(text, call.quoted) : std::string::npos;
+            if (path != std::string::npos) end = path;
+            scripts.push_back({{call.quoted, end}, true, path != std::string::npos});
+            at = end + (path == std::string::npos ? 1 : 2);
+        } else if (call.stdinAt != std::string::npos) {
+            const size_t arrow = text.find_first_not_of(" \t", call.stdinAt);
+            if (arrow == std::string::npos || text.compare(arrow, 2, "<<") != 0) continue;
+            const size_t name = text.find_first_not_of(" \t", arrow + (text.compare(arrow + 2, 1, "-") == 0 ? 3 : 2));
+            const size_t line = text.find('\n', arrow);
+            // A quoted <<'EOF' reaches PowerShell as written.
+            if (name == std::string::npos || line == std::string::npos || !wordChar(text[name])) continue;
+            const auto body = std::find_if(literal.begin(), literal.end(), [&](const Span& s) { return s.first == line + 1; });
+            if (body != literal.end()) scripts.push_back({*body, false});
+        }
+    }
+    return scripts;
+}
+
+// The names a PowerShell script gives a value itself: `$x =`, `$x +=`, `foreach ($x in`. Lowercase, as
+// PowerShell reads them.
+std::set<std::string> powershellSets(const std::string& text, Span script) {
+    std::set<std::string> names;
+    for (size_t at = text.find('$', script.first); at < script.second; at = text.find('$', at + 1)) {
+        const size_t end = wordEnd(text, at + 1);
+        size_t next = spaceEnd(text, end);
+        if (end == at + 1 || next >= script.second) continue;
+        const bool in = next > end && detail::lowerAscii(text.substr(next, 2)) == "in" && spaceEnd(text, next + 2) > next + 2;
+        if (std::strchr("+-*/%", text[next])) ++next;
+        const bool set = text.compare(next, 1, "=") == 0 && text.compare(next, 2, "==") != 0;
+        if (in || set) names.insert(detail::lowerAscii(text.substr(at + 1, end - at - 1)));
+    }
+    return names;
+}
+
+// Whether PowerShell, not the shell, is meant to read the $ at `at`. `own` are the names the script sets,
+// and `firstBreak` is where its first statement ends.
+bool powershellDollar(const std::string& text, size_t at, Span script, size_t firstBreak,
+                      const std::set<std::string>& own, const ShellNames& shell) {
+    static const std::set<std::string> scopes = {"env", "script", "global", "local", "private", "using", "variable",
+                                                 "function"};
+    // PowerShell's own in any case. Another all-capitals name is an environment variable of the shell's.
+    static const std::set<std::string> builtIn = {
+        "args", "error", "false", "home", "host", "input", "lastexitcode", "matches", "myinvocation", "null", "ofs",
+        "pid", "profile", "pscommandpath", "pshome", "psitem", "psscriptroot", "psversiontable", "pwd", "true"};
+    const char next = at + 1 < script.second ? text[at + 1] : '\0';
+    if (next == '(') {
+        // $((n + 1)) with a variable of the shell's is the shell's arithmetic.
+        if (text.compare(at, 3, "$((") != 0) return true;
+        for (size_t i = at + 3, stop = (std::min)(script.second, at + 256); i < stop && text[i] != ')';) {
+            const size_t end = wordEnd(text, i);
+            if (end > i && text[i - 1] != '$' && shell.sets.count(text.substr(i, end - i))) return false;
+            i = (std::max)(i + 1, end);
+        }
+        return true;
+    }
+    // $? is about the command before it, so at the start of a script that is the shell's.
+    if (next == '?') return firstBreak < at;
+    if (next == '$' || next == '^') return true;
+    const bool braced = next == '{';
+    const size_t from = at + (braced ? 2 : 1), end = (std::min)(wordEnd(text, from), script.second);
+    const std::string name = text.substr(from, end - from), low = detail::lowerAscii(name);
+    if (name.empty()) return false;
+    if (std::isdigit(static_cast<unsigned char>(name[0]))) {
+        // -replace '(a)','$1', unless the shell has arguments of its own to fill in.
+        return !shell.arguments;
+    }
+    if (name == "_") return true;
+    const char after = end < script.second ? text[end] : '\0';
+    const char then = end + 1 < script.second ? text[end + 1] : '\0';
+    if (after == ':' && scopes.count(low) && wordChar(then)) return true;
+    // ${name:-default}, ${name%suffix} and the like are the shell's.
+    if (braced && after != '}' && std::strchr("-=+?%#/", after == ':' ? then : after)) return false;
+    if (own.count(low)) return true;
+    if (shell.sets.count(name)) return false;
+    const bool capitals = std::none_of(name.begin(), name.end(), [](unsigned char c) { return std::islower(c); });
+    return !capitals || builtIn.count(low);
+}
 }  // namespace
 
 std::string GaiaAgent::keepScriptDollars(const std::string& command, const std::string& earlier) {
-    const auto scriptSpans = [](const std::string& text) {
+    const auto scriptSpans = [](const std::string& text, const std::vector<Script>& powershell) {
         std::vector<Span> spans;
         addQuotedScripts(text, spans);
         addHereScripts(text, spans);
+        // A python named inside a PowerShell script is that script's text.
+        spans.erase(std::remove_if(spans.begin(), spans.end(), [&powershell](const Span& span) {
+            const auto after = std::upper_bound(powershell.begin(), powershell.end(), span.first,
+                                                [](size_t at, const Script& s) { return at < s.at.first; });
+            return after != powershell.begin() && span.first <= std::prev(after)->at.second;
+        }), spans.end());
         return spans;
     };
     const auto shellOnly = [&scriptSpans](std::string text) {
-        for (const auto& span : scriptSpans(text)) {
+        const std::vector<Script> powershell = powershellScripts(text);
+        std::vector<Span> spans = scriptSpans(text, powershell);
+        for (const Script& script : powershell) spans.push_back(script.at);
+        for (const auto& span : spans) {
             std::fill(text.begin() + static_cast<std::ptrdiff_t>(span.first),
                       text.begin() + static_cast<std::ptrdiff_t>(span.second), ' ');
         }
         return text;
     };
-    const auto scripts = scriptSpans(command);
-    if (scripts.empty()) return command;
+    const std::vector<Script> powershell = powershellScripts(command);
+    const auto scripts = scriptSpans(command, powershell);
+    if (scripts.empty() && powershell.empty()) return command;
 
     // Shell text only: an assignment inside a script, this one or an earlier one, is not the shell's.
-    const std::set<std::string> sets = shellSets(shellOnly(command) + "\n" + shellOnly(earlier));
+    const std::string shell = shellOnly(command) + "\n" + shellOnly(earlier);
+    const std::set<std::string> sets = shellSets(shell);
 
     std::vector<size_t> blanked;  // each $ the shell would turn into nothing
+    const bool arguments = shell.find("set -- ") != std::string::npos || shell.find("()") != std::string::npos ||
+                           shell.find("function ") != std::string::npos;
+    const ShellNames names{sets, arguments};
+    for (const Script& script : powershell) {
+        const std::set<std::string> own = powershellSets(command, script.at);
+        const size_t firstBreak = command.find_first_of(";\n|", script.at.first);
+        walkPowerShell(command, script.at.first, script.at.second, script.quoted, [&](size_t i, bool always) {
+            if (always || powershellDollar(command, i, script.at, firstBreak, own, names)) blanked.push_back(i);
+        });
+        if (script.openPath) blanked.push_back(script.at.second);
+    }
     for (const auto& span : scripts) {
         for (size_t i = span.first; i + 1 < span.second; ++i) {
             if (command[i] == '\\') { ++i; continue; }
