@@ -512,7 +512,13 @@ def _pdf_retries_exhausted(metadata: dict) -> bool:
 
 def _count_partial_pdf_read(saved: dict, fresh: dict) -> None:
     """Carry a partial read with whichever copy stays searchable."""
-    if fresh.get("vision_errors") and fresh.get("vlm_pages"):
+    if not fresh.get("vlm_pages"):
+        # A pass with only empty captions cannot resolve a saved warning.
+        # Leave the saved text and retry count alone.
+        if fresh.get("failed_image_pages") and saved.get("unread_image_pages"):
+            fresh["unread_image_pages"] = saved["unread_image_pages"]
+        return
+    if fresh.get("vision_errors"):
         count = saved.get("pdf_partial_reads", 0) + 1
         saved["pdf_partial_reads"] = fresh["pdf_partial_reads"] = count
         if _pdf_retries_exhausted(saved) and not saved.get("unread_image_pages"):
@@ -2637,11 +2643,15 @@ class RAGSDK:
                             image_texts = vlm.extract_from_page_images(
                                 images, page_num=i
                             )
-                            if not any(item["text"].strip() for item in image_texts):
-                                raise VLMExtractionError("no image text returned", i)
+                            # A photo can have no words. The model still answered,
+                            # but only captions add searchable text to the PDF.
                             attempts.record_read()
-                            vlm_pages_count += 1
-                            total_images_processed += len(image_texts)
+                            image_texts = [
+                                item for item in image_texts if item["text"].strip()
+                            ]
+                            if image_texts:
+                                vlm_pages_count += 1
+                                total_images_processed += len(image_texts)
                     except VLMExtractionError as img_error:
                         page_warning = (
                             f"image extraction failed on page {i}: {img_error}"

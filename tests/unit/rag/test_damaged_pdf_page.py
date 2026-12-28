@@ -813,6 +813,28 @@ def test_saved_pdf_stops_after_three_partial_picture_reads(tmp_path, damaged, ca
             assert ("Saved chart" if captions else "Chart 1") in " ".join(sdk.chunks)
 
 
+@pytest.mark.parametrize("caption", ["", "   "])
+def test_first_read_keeps_pdf_text_when_two_photos_have_no_words(tmp_path, caption):
+    pdf = _write_pdf(tmp_path / "photos.pdf", ["first label", "last label"])
+    calls = []
+
+    def read(images, page_num):
+        calls.append(page_num)
+        return [{"image_num": 1, "text": caption}]
+
+    with (
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        result, sdk = _index(tmp_path, pdf, read_images=read)
+    assert result["success"], result
+    assert calls == [1, 2]
+    text = " ".join(sdk.chunks)
+    assert "first label" in text and "last label" in text
+    assert not sdk.file_metadata[str(pdf.absolute())].get("vision_errors")
+    assert not result.get("damaged_pages")
+
+
 @pytest.mark.parametrize("error_on_last", [False, True])
 def test_empty_replies_do_not_exhaust_a_saved_pdfs_picture_retries(
     tmp_path, error_on_last
