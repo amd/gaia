@@ -1750,6 +1750,15 @@ def test_install_real_wheel_lands_in_site_packages_and_is_importable(
 # ---------------------------------------------------------------------------
 
 
+def test_the_packaged_app_says_it_cannot_take_python_packages(monkeypatch):
+    """uv can't help there: the app is one program, not a Python to install into."""
+    monkeypatch.setattr(installer, "is_frozen", lambda: True)
+    monkeypatch.setattr(installer, "_run_frontend", pytest.fail)
+    with pytest.raises(installer.InstallError, match="self-contained") as caught:
+        installer._default_run_pip(["x.whl"])
+    assert "Install uv" not in str(caught.value)
+
+
 def test_default_run_pip_falls_back_to_python_pip_when_uv_missing(
     tmp_path, monkeypatch, python_with_pip
 ):

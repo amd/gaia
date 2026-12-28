@@ -79,6 +79,10 @@ TEST(MCPClientTest, MCPToolSchemaToToolInfo) {
     }
     EXPECT_TRUE(foundCommand);
     EXPECT_TRUE(foundTimeout);
+
+    // "Always" for a connector tool is this chat's, keyed by the server and the tool.
+    EXPECT_EQ(mcpGrantKey(info), "mcp:windows:Shell");
+    EXPECT_EQ(standingGrantKey(info, json::object()), "mcp:windows:Shell");
 }
 
 TEST(MCPToolSchemaTest, AnyServerNameForAToolBecomesOneModelsAccept) {
@@ -906,7 +910,8 @@ TEST(MCPConfirmationTest, UnprefixedToolNameStillHitsTheGate) {
 }
 
 TEST(MCPConfirmationTest, ASavedGrantNeverPreApprovesAnMcpTool) {
-    // An MCP call can do something different every time, so a stored grant for its name still asks.
+    // A bare-name grant from an older build names no connector scope, so it still asks;
+    // this chat's own scoped answer is what covers the tool (test_tool_approval.cpp).
     const std::string dir =
         (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_mcp_gate_test")).string();
     std::filesystem::remove_all(dir);

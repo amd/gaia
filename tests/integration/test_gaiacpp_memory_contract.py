@@ -158,6 +158,42 @@ def test_a_remembered_fact_reaches_the_next_chat(world):
     assert "Rotterdam" in found.answer, found.answer
 
 
+def test_sdk_incognito_is_private_for_one_native_session(world):
+    import gaiapy
+
+    marker = _marker("courier")
+    saved = _remember(world, f"My courier code is {marker}.")
+    assert "success" in saved.answer, saved.answer
+    assert marker in _plain_chat(world)
+
+    env = {
+        **MEMORY_ON,
+        "HOME": str(world.home),
+        "USERPROFILE": str(world.home),
+        "GAIA_HOME": str(world.gaia_home),
+        # Use the same store as the print runs, even under pytest's DB override.
+        "GAIA_MEMORY_DB": str(world.gaia_home / "memory.db"),
+        "LEMONADE_BASE_URL": f"http://127.0.0.1:{world.fake_port}/api/v1",
+        "LEMONADE_API_KEY": world.api_key,
+    }
+    memory_tools = {"remember", "recall", "forget"}
+    for private in (True, False):
+        said = _marker("chat")
+        world.play([{"when": said, "then": "Hello."}])
+        with gaiapy.GaiaAgent(
+            binary=gaiacpp_binary(),
+            model_id=SAVED_MODEL,
+            working_directory=world.work,
+            memory_incognito=private,
+            env=env,
+        ) as agent:
+            tools = memory_tools.intersection(agent.get_tools_info())
+            assert tools == (set() if private else memory_tools)
+            result = agent.process_query(f"{said} hello", timeout=60)
+            assert "Hello." in result["result"], result
+            assert (marker in _last_system(world)) is not private
+
+
 def test_forget_reaches_the_prompt_recall_and_past_chats(world):
     _remember(world, "My ex is called Dorian Vance.")
     assert "Dorian" in _plain_chat(world), "the fact never reached the prompt"

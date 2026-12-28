@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from gaiapy import agent as agent_module
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig, _apply_fast_mode
+from gaia_reference import agent as agent_module
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig, _apply_fast_mode
 
 from gaia.agents.base import skill_budget
 from gaia.agents.base.agent import Agent
@@ -256,7 +256,7 @@ def test_the_line_joins_this_turns_context(monkeypatch):
 
 
 def test_an_advice_request_is_told_beside_the_question_to_answer_in_full(monkeypatch):
-    from gaiapy.agent import ADVICE_NOTE
+    from gaia_reference.agent import ADVICE_NOTE
 
     agent = _wired(monkeypatch, [], memory_store=_Preferences(["Prefers metric units"]))
     asked = "what gift would you recommend for my son's two coaches?"
@@ -287,7 +287,7 @@ def test_a_saved_preference_for_short_answers_withholds_the_advice_note(monkeypa
 
 
 def test_with_memory_off_the_advice_note_still_comes(monkeypatch):
-    from gaiapy.agent import ADVICE_NOTE
+    from gaia_reference.agent import ADVICE_NOTE
 
     agent = _wired(monkeypatch, [], memory_store=None)
     asked = "what gift would you recommend for my son's two coaches?"
@@ -295,7 +295,7 @@ def test_with_memory_off_the_advice_note_still_comes(monkeypatch):
 
 
 def test_an_incognito_chat_does_not_read_saved_preferences(monkeypatch):
-    from gaiapy.agent import ADVICE_NOTE
+    from gaia_reference.agent import ADVICE_NOTE
 
     class _Unread:
         def get_by_category(self, category, limit=10):
@@ -312,7 +312,7 @@ def test_advice_requests_match_the_cases_shared_with_gaiacpp():
     import json
     from pathlib import Path
 
-    from gaiapy.agent import asks_for_advice, prefers_short_answers
+    from gaia_reference.agent import asks_for_advice, prefers_short_answers
 
     shared = (
         Path(__file__).resolve().parents[5] / "cpp/tests/fixtures/advice_requests.json"
@@ -742,7 +742,7 @@ def test_unloading_a_skill_that_is_not_loaded_records_nothing(monkeypatch):
 
 
 def test_a_rebuilt_agent_keeps_what_was_auto_loaded_and_unloaded(monkeypatch):
-    from gaiapy.session_registry import _carry_session_state
+    from gaia_reference.session_registry import _carry_session_state
 
     # A large window, which auto-loads two skills per turn.
     old = _loading(monkeypatch, ["summarize", "pdf"], window=200_000)
@@ -765,7 +765,7 @@ def test_a_rebuilt_agent_keeps_what_was_auto_loaded_and_unloaded(monkeypatch):
 
 
 def test_a_rebuild_from_an_agent_without_the_records_carries_none(monkeypatch):
-    from gaiapy.session_registry import _carry_session_state
+    from gaia_reference.session_registry import _carry_session_state
 
     new = _loading(monkeypatch, ["summarize"])
     _carry_session_state(SimpleNamespace(loaded_skills={}), new, "session-1")

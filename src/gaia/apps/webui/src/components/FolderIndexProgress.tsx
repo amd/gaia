@@ -22,6 +22,7 @@ export const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
     model_server_down: 'docs.folder.reason.serverDown',
     model_server_busy: 'docs.folder.reason.serverBusy',
     model_server_failed: 'docs.folder.reason.serverFailed',
+    embedder_missing: 'docs.notAddedEmbedderMissing',
 };
 
 /** The folder's own name, from the path the server reports. */

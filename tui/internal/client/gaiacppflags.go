@@ -65,12 +65,30 @@ func firstRunes(s string, n int) string {
 	return string(r)
 }
 
+// NativeSessionsUnavailable is why a gaiacpp from before it kept sessions cannot hold one.
+const NativeSessionsUnavailable = "this gaiacpp is older than the terminal app and keeps no sessions. " +
+	"Update GAIA to get the current one."
+
+// GaiacppKeepsSessions reports whether the gaiacpp behind agent takes the
+// session flags; one from before it did exits on them.
+func GaiacppKeepsSessions(agent catalog.Agent) (bool, error) {
+	bin, err := catalog.ResolveExecutable(agent.BinaryPath, agent.ID)
+	if err != nil {
+		return false, fmt.Errorf("cannot check agent %q: %w", agent.ID, err)
+	}
+	known, err := gaiacppKnownFlags(bin)
+	if err != nil {
+		return false, err
+	}
+	return known[HistoryFileFlag] && known[SessionKindFlag], nil
+}
+
 // StubGaiacppFlagsForTest makes every gaiacpp look as new as this code, for
 // tests whose agent program is a fake that prints no --help. It returns the undo.
 func StubGaiacppFlagsForTest() func() {
 	old := gaiacppKnownFlags
 	gaiacppKnownFlags = func(string) (map[string]bool, error) {
-		known := map[string]bool{}
+		known := map[string]bool{HistoryFileFlag: true, SessionKindFlag: true}
 		for _, part := range catalog.HarnessParts() {
 			for _, f := range part.GaiacppFlagsWhenOff {
 				known[f] = true
@@ -82,6 +100,16 @@ func StubGaiacppFlagsForTest() func() {
 			}
 		}
 		return known, nil
+	}
+	return func() { gaiacppKnownFlags = old }
+}
+
+// StubGaiacppWithoutSessionsForTest makes every gaiacpp look like one from
+// before it kept sessions. It returns the undo.
+func StubGaiacppWithoutSessionsForTest() func() {
+	old := gaiacppKnownFlags
+	gaiacppKnownFlags = func(string) (map[string]bool, error) {
+		return map[string]bool{"--stdio": true}, nil
 	}
 	return func() { gaiacppKnownFlags = old }
 }

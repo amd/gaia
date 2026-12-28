@@ -228,8 +228,10 @@ rebuild against each release.
 | `gaia/api_server.h` | Experimental | OpenAI-compatible HTTP server that serves any gaia::Agent |
 | `gaia/approval_text.h` | Experimental | The words a person reads about a tool call: the approval card, the "always" label, and the one-line narration and preview of a call and its result |
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
+| `gaia/bookmark_tool.h` | Experimental | Saved file and folder bookmarks shared with the Python file index |
 | `gaia/browser_pane.h` | Experimental | Native client for GAIA desktop's browser-pane bridge (bridge-server.cjs) |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
+| `gaia/claude_compat.h` | Experimental | Claude model selection and request adaptation for Anthropic's OpenAI compatibility API |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
@@ -259,6 +261,7 @@ rebuild against each release.
 | `gaia/process.h` | Experimental | Cross-platform process execution utility for the GAIA C++ agent framework |
 | `gaia/repl.h` | Experimental | Reusable interactive REPL runner for any GAIA agent |
 | `gaia/run_budget.h` | Experimental | One turn's run budget: a token limit and a deadline (AgentConfig::maxTurnTokens / maxTurnSeconds) |
+| `gaia/scratchpad_tools.h` | Experimental | Temporary chat tables and explicitly approved saved SQLite tables |
 | `gaia/secrets.h` | Experimental | Detects credential-shaped text, as the Python agent's memory does |
 | `gaia/secure_random.h` | Experimental | Random bytes from the operating system, for ids that must not be guessable |
 | `gaia/security.h` | Stable | Security utilities for the GAIA C++ agent framework |
@@ -271,6 +274,7 @@ rebuild against each release.
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |
 | `gaia/skill_signing.h` | Experimental | Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |
+| `gaia/tool_access.h` | Experimental | The one place that says whether a native tool's call reads or changes something |
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
 | `gaia/tool_result_summary.h` | Experimental | Fit a large tool result into the context as a summary, or as a searchable file |

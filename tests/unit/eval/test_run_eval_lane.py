@@ -274,7 +274,7 @@ def test_no_harness_changes_nothing():
 def test_an_unknown_harness_names_the_real_ones():
     with pytest.raises(SystemExit) as e:
         run_eval_lane.harness_setup("rust", None)
-    assert "gaiapy" in str(e.value) and "gaiacpp" in str(e.value)
+    assert "gaiapy" not in str(e.value) and "gaiacpp" in str(e.value)
 
 
 def test_a_native_harness_needs_its_program(tmp_path):
@@ -284,10 +284,11 @@ def test_a_native_harness_needs_its_program(tmp_path):
         run_eval_lane.harness_setup("gaiacpp", tmp_path / "missing")
 
 
-def test_gaiacpp_is_found_where_the_daemon_looks_first(tmp_path):
+@pytest.mark.parametrize("name", ["gaiacpp", "gaiapy"])
+def test_gaiacpp_is_found_where_the_daemon_looks_first(tmp_path, name):
     binary = tmp_path / "gaiacpp"
     binary.write_bytes(b"")
-    assert run_eval_lane.harness_setup("gaiacpp", binary) == {
+    assert run_eval_lane.harness_setup(name, binary) == {
         "GAIA_GAIACPP_PATH": str(binary.resolve())
     }
 

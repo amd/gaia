@@ -30,6 +30,7 @@ from typing import Optional
 from gaia.daemon import paths
 from gaia.daemon.sidecars.spec import AgentSidecarSpec
 from gaia.logger import get_logger
+from gaia.this_pc import DIRECT
 from gaia.utils.process_tree import taskkill_exe
 
 logger = get_logger(__name__)
@@ -118,7 +119,9 @@ def _probe_health(port: int) -> Optional[dict]:
     import requests
 
     try:
-        r = requests.get(f"http://127.0.0.1:{port}/health", timeout=_PROBE_TIMEOUT)
+        r = requests.get(
+            f"http://127.0.0.1:{port}/health", timeout=_PROBE_TIMEOUT, proxies=DIRECT
+        )
     except requests.exceptions.RequestException:
         return None
     if r.status_code != 200:

@@ -64,7 +64,7 @@ func TestResumeTargetRefusesWhatCannotBeReopened(t *testing.T) {
 		want   string
 	}{
 		{"daemon flagship", catalog.Agent{ID: catalog.FlagshipID, Transport: catalog.TransportDaemon}, Resume{Pick: true}, "keeps no sessions"},
-		{"native flagship", catalog.Agent{ID: catalog.FlagshipID, Transport: catalog.TransportSubprocess, Native: true}, Resume{Pick: true}, "Full-featured"},
+		{"native flagship", catalog.Agent{ID: catalog.FlagshipID, Transport: catalog.TransportSubprocess, Native: true}, Resume{Pick: true}, "could not check the agent"},
 		{"unknown id", flagship(), Resume{ID: "0000dead"}, "no session"},
 		{"open elsewhere", flagship(), Resume{ID: "feed0002"}, "open in another GAIA window"},
 	} {
@@ -72,6 +72,26 @@ func TestResumeTargetRefusesWhatCannotBeReopened(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
 		}
+	}
+}
+
+// gaiacpp keeps sessions in the Python agent's files, so it reopens them too;
+// only one from before it did is refused.
+func TestResumeWorksWithGaiacppUnlessItPredatesSessions(t *testing.T) {
+	seedIndex(t, "feed0003", 0)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := catalog.Agent{ID: catalog.FlagshipID, Transport: catalog.TransportSubprocess, Native: true, BinaryPath: self}
+	got, err := resumeTarget(native, Resume{ID: "feed0003"})
+	if err != nil || got == nil {
+		t.Fatalf("a current gaiacpp could not reopen a session: %v", err)
+	}
+	t.Cleanup(client.StubGaiacppWithoutSessionsForTest())
+	_, err = resumeTarget(native, Resume{ID: "feed0003"})
+	if err == nil || !strings.Contains(err.Error(), "older than the terminal app and keeps no sessions") {
+		t.Fatalf("an older gaiacpp was not refused with the reason: %v", err)
 	}
 }
 

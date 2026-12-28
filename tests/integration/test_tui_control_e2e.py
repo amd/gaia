@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from gaia.mcp.servers import tui_mcp
+from tests.fixtures.fake_proxy import FakeProxy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TUI_DIR = REPO_ROOT / "tui"
@@ -96,8 +97,35 @@ def tui_binary(tmp_path_factory):
     return out
 
 
+@pytest.fixture(scope="module")
+def control_engine():
+    """Use the CI build or the local source build, never a stand-in launcher."""
+    engine = Path(
+        os.environ.get("GAIA_TEST_GAIACPP") or REPO_ROOT / "cpp/build/gaiacpp"
+    )
+    if not engine.is_file() or not os.access(engine, os.X_OK):
+        pytest.fail(
+            f"No executable gaiacpp at {engine}. Build cpp/build/gaiacpp or "
+            "set GAIA_TEST_GAIACPP to a source build."
+        )
+    return engine.resolve()
+
+
 @pytest.fixture
-def live_tui(tui_binary, tmp_path, monkeypatch):
+def unused_proxy(monkeypatch):
+    """Proxy settings on both sides; nothing here may use them for this PC."""
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    with FakeProxy() as proxy:
+        for name, url in proxy.env.items():
+            monkeypatch.setenv(name, url)
+        yield proxy
+        local = ("127.0.0.1", "localhost", "[::1]")
+        assert not [line for line in proxy.asked if any(h in line for h in local)]
+
+
+@pytest.fixture
+def live_tui(tui_binary, control_engine, tmp_path, monkeypatch, unused_proxy):
     """Start the real TUI under a pty and wait until it is discoverable."""
     import fcntl
     import pty
@@ -115,14 +143,10 @@ def live_tui(tui_binary, tmp_path, monkeypatch):
     fcntl.ioctl(follower, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     env = dict(os.environ)
     env[tui_mcp.ENV_TUI_HOME] = str(home)
-    # Neither agent program is installed here: name a stand-in gaia-agent by path,
-    # so the launch reaches the readiness screen (the model server is down) and
-    # never the gaiacpp recovery screen or a missing-program error.
-    agent = tmp_path / "bin" / "gaia-agent"
-    agent.parent.mkdir()
-    agent.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    agent.chmod(0o755)
-    env["GAIA_TUI_AGENT"] = str(agent)
+    # Pin the binary built from this checkout. The control test must never
+    # discover an installed agent or try to repair the user's installation.
+    env["GAIA_HOME"] = str(tmp_path / ".gaia")
+    env["GAIA_TUI_AGENT"] = str(control_engine)
     # Like a real terminal; CI runners leave TERM unset, so the TUI would render no color.
     env["TERM"] = "xterm-256color"
     # termenv calls any environment with CI set "not a TTY" before it looks at

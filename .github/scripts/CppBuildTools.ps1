@@ -34,13 +34,20 @@ function Get-W64DevkitToolNames {
         Every binary CMake invokes when it builds through w64devkit.
 
     .DESCRIPTION
-        g++ is the compiler driver; mingw32-make is the build program a
-        "MinGW Makefiles" generator shells out to. Probing the compiler alone
-        lets a toolchain whose make cannot launch pass setup and then die inside
-        try_compile as a bare "unknown error" (issue #4113).
+        g++ and cc are the compiler drivers, windres compiles gaiacpp's resource
+        file, and mingw32-make is the build program a "MinGW Makefiles" generator
+        shells out to. A runner can block any one of them, so probing fewer lets a
+        toolchain pass setup and then die inside try_compile (issue #4113).
     #>
-    if (Test-IsWindowsHost) { return @('g++.exe', 'mingw32-make.exe') }
-    return @('g++', 'mingw32-make')
+    param([switch]$UseNinja)
+
+    # Ninja replaces Make. The kit still supplies the C, C++ and resource compilers.
+    if ($UseNinja) {
+        if (Test-IsWindowsHost) { return @('g++.exe', 'cc.exe', 'windres.exe') }
+        return @('g++', 'cc', 'windres')
+    }
+    if (Test-IsWindowsHost) { return @('g++.exe', 'mingw32-make.exe', 'cc.exe', 'windres.exe') }
+    return @('g++', 'mingw32-make', 'cc', 'windres')
 }
 
 function Get-CppToolsRoot {
@@ -280,9 +287,9 @@ function Test-W64DevkitInstallation {
         on setup before CMake reported "unknown error" from try_compile with no
         hint which binary failed (issue #4113).
     #>
-    param([Parameter(Mandatory)][string]$BinDir)
+    param([Parameter(Mandatory)][string]$BinDir, [switch]$UseNinja)
 
-    foreach ($name in (Get-W64DevkitToolNames)) {
+    foreach ($name in (Get-W64DevkitToolNames -UseNinja:$UseNinja)) {
         if (-not (Test-ToolInstallation -BinDir $BinDir -ExecutableName $name)) {
             Write-Host "  probe: $name in $BinDir is missing or could not be launched"
             return $false
@@ -298,7 +305,8 @@ function Install-W64Devkit {
     #>
     param(
         [Parameter(Mandatory)][string]$Version,
-        [Parameter(Mandatory)][string]$ToolsRoot
+        [Parameter(Mandatory)][string]$ToolsRoot,
+        [switch]$UseNinja
     )
 
     $installDir = Get-W64DevkitInstallDir -ToolsRoot $ToolsRoot
@@ -317,7 +325,7 @@ function Install-W64Devkit {
     & $installer "-o$ToolsRoot" -y | Out-Null
     Remove-Item -LiteralPath $installer -Force
 
-    foreach ($name in (Get-W64DevkitToolNames)) {
+    foreach ($name in (Get-W64DevkitToolNames -UseNinja:$UseNinja)) {
         if (-not (Test-ToolInstallation -BinDir $binDir -ExecutableName $name)) {
             throw ("w64devkit v$Version was downloaded and extracted to $installDir but $name " +
                    "could not be launched. If the file is present on disk this runner is blocking " +

@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileBrowser } from '../FileBrowser';
 import { useChatStore } from '../../stores/chatStore';
@@ -236,6 +236,14 @@ describe('FileBrowser Index Selected', () => {
         expect(useChatStore.getState().sessions[0].document_ids).toEqual(['doc-1']);
     });
 
+    it('adds an indexing file to the library without waiting for it', async () => {
+        mockedApi.uploadDocumentByPath.mockResolvedValue({ ...DOC, indexing_status: 'indexing', chunk_count: 0 });
+        mockedApi.attachDocument.mockResolvedValue(undefined as never);
+        await indexNotes();
+        expect(await screen.findByText('Added 1 file')).toBeInTheDocument();
+        expect(mockedApi.getDocumentStatus).not.toHaveBeenCalled();
+    });
+
     it('does not list a document on the chat when attaching it failed', async () => {
         mockedApi.attachDocument.mockRejectedValue(new Error('API 500'));
         await indexNotes();
@@ -270,7 +278,7 @@ describe('FileBrowser Index Selected', () => {
 describe('FileBrowser Ask Agent', () => {
     const DOC = {
         id: 'doc-1', filename: 'notes.txt', filepath: '/home/user/docs/notes.txt', file_size: 512,
-        chunk_count: 1, indexed_at: '', last_accessed_at: null, sessions_using: 0, indexing_status: 'complete',
+        chunk_count: 1, indexed_at: '', last_accessed_at: null, sessions_using: 0, indexing_status: 'complete' as const,
     };
 
     beforeEach(() => {
@@ -290,6 +298,141 @@ describe('FileBrowser Ask Agent', () => {
         await waitFor(() => expect(useChatStore.getState().showFileBrowser).toBe(false));
         return onStartChat;
     }
+
+    describe('asking about a large file', () => {
+        const active = { id: DOC.id, indexing_status: 'indexing', is_active: true, chunk_count: 0, progress: null };
+
+        async function start() {
+            const onStartChat = vi.fn().mockResolvedValue(true);
+            mockedApi.uploadDocumentByPath.mockResolvedValue({ ...DOC, indexing_status: 'indexing', chunk_count: 0 });
+            render(<FileBrowser onStartChat={onStartChat} />);
+            const row = (await screen.findByText('notes.txt')).closest('.fb-entry') as HTMLElement;
+            fireEvent.click(within(row).getByRole('checkbox'));
+            vi.useFakeTimers();
+            await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Ask GAIA about these/i })); });
+            return onStartChat;
+        }
+
+        const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        afterEach(() => { vi.useRealTimers(); });
+
+        it.each(['session-1', null])('waits before asking in chat %s', async (currentSessionId) => {
+            useChatStore.setState({ currentSessionId });
+            mockedApi.getDocumentStatus.mockResolvedValueOnce(active)
+                .mockResolvedValue({ ...active, indexing_status: 'complete', is_active: false, chunk_count: 9 });
+            const onStartChat = await start();
+            expect(onStartChat).not.toHaveBeenCalled();
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+            expect(useChatStore.getState().showFileBrowser).toBe(true);
+
+            await tick();
+            await tick();
+            const text = 'Please analyze this document for me: notes.txt';
+            if (currentSessionId) {
+                expect(useChatStore.getState().pendingPrompt).toEqual({ sessionId: currentSessionId, text });
+                expect(mockedApi.attachDocument).toHaveBeenCalledOnce();
+            } else {
+                expect(onStartChat).toHaveBeenCalledWith(text);
+                expect(useChatStore.getState().draftDocumentIds).toEqual([DOC.id]);
+            }
+        });
+
+        it.each(['cancelled', 'failed', 'missing'])('does not ask about a %s file', async (indexing_status) => {
+            mockedApi.getDocumentStatus.mockResolvedValue({ ...active, indexing_status, is_active: false });
+            const onStartChat = await start();
+            await tick();
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+            expect(onStartChat).not.toHaveBeenCalled();
+            expect(mockedApi.attachDocument).not.toHaveBeenCalled();
+            expect(screen.getByRole('alert')).toBeInTheDocument();
+        });
+
+        it('explains a model outage using the failed library row', async () => {
+            mockedApi.getDocumentStatus.mockResolvedValue({ ...active, indexing_status: 'failed', is_active: false });
+            mockedApi.listDocuments.mockResolvedValue({
+                documents: [{ ...DOC, indexing_status: 'failed', chunk_count: 0, error_kind: 'model_server_down' }],
+                total: 1, total_size_bytes: 512, total_chunks: 0,
+            });
+            await start();
+            await tick();
+            expect(screen.getByRole('alert')).toHaveTextContent("GAIA's model server isn't answering");
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+        });
+
+        it.each(['Escape', 'switch chat'])('leaves the draft alone on %s during a refresh', async (action) => {
+            useChatStore.setState({ currentSessionId: null, draftDocumentIds: ['existing'] });
+            mockedApi.getDocumentStatus.mockResolvedValue({ ...active, indexing_status: 'complete', is_active: false });
+            let finish!: () => void;
+            mockedApi.listDocuments.mockImplementationOnce(() => new Promise(resolve => {
+                finish = () => resolve({ documents: [DOC], total: 1, total_size_bytes: 512, total_chunks: 1 });
+            }));
+            const onStartChat = await start();
+            await tick();
+            expect(mockedApi.listDocuments).toHaveBeenCalledOnce();
+            if (action === 'Escape') {
+                fireEvent.keyDown(document, { key: 'Escape' });
+            } else {
+                act(() => useChatStore.setState({ currentSessionId: 'session-2' }));
+            }
+            await act(async () => { finish(); });
+            expect(useChatStore.getState().draftDocumentIds).toEqual(['existing']);
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+            expect(onStartChat).not.toHaveBeenCalled();
+            expect(mockedApi.attachDocument).not.toHaveBeenCalled();
+        });
+
+        it('abandons the question if the user changes chats during indexing and returns', async () => {
+            useChatStore.setState({ currentSessionId: null });
+            mockedApi.getDocumentStatus.mockResolvedValueOnce(active)
+                .mockResolvedValue({ ...active, indexing_status: 'complete', is_active: false });
+            const onStartChat = await start();
+            act(() => useChatStore.setState({ currentSessionId: 'session-2' }));
+            act(() => useChatStore.setState({ currentSessionId: null }));
+            await tick();
+            expect(useChatStore.getState().draftDocumentIds).toEqual([]);
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+            expect(onStartChat).not.toHaveBeenCalled();
+        });
+
+        it('stops waiting on Escape without asking later', async () => {
+            mockedApi.getDocumentStatus.mockResolvedValue(active);
+            await start();
+            fireEvent.keyDown(document, { key: 'Escape' });
+            const calls = mockedApi.getDocumentStatus.mock.calls.length;
+            await tick();
+            expect(mockedApi.getDocumentStatus).toHaveBeenCalledTimes(calls);
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+            expect(mockedApi.attachDocument).not.toHaveBeenCalled();
+        });
+
+        it('keeps waiting for a long book while the page count advances', async () => {
+            mockedApi.getDocumentStatus.mockResolvedValue(active);
+            await start();
+            await tick();
+            mockedApi.getDocumentStatus.mockResolvedValue({
+                ...active, progress: { phase: 'reading', done: 17, total: 69 },
+            });
+            vi.setSystemTime(Date.now() + 9 * 60_000);
+            await tick();
+            vi.setSystemTime(Date.now() + 9 * 60_000);
+            await tick();
+            expect(screen.queryByRole('alert')).toBeNull();
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+            mockedApi.getDocumentStatus.mockResolvedValue({ ...active, indexing_status: 'complete', chunk_count: 7 });
+            await tick();
+            expect(useChatStore.getState().pendingPrompt?.text).toContain('notes.txt');
+        });
+
+        it('gives up on stalled progress without sending a question', async () => {
+            mockedApi.getDocumentStatus.mockResolvedValue(active);
+            await start();
+            await tick();
+            vi.setSystemTime(Date.now() + 10 * 60_000);
+            await tick();
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+            expect(screen.getByRole('alert')).toHaveTextContent(/timed out/i);
+        });
+    });
 
     it('starts a new chat about the file from the new-chat screen (#5924)', async () => {
         useChatStore.setState({ currentSessionId: null });
@@ -331,6 +474,28 @@ describe('FileBrowser Ask Agent', () => {
         expect(useChatStore.getState().pendingPrompt).toEqual({ sessionId: 'session-1', text: 'Please analyze this document for me: notes.txt' });
         expect(useChatStore.getState().sessions[0].document_ids).toEqual(['doc-1']);
         expect(useChatStore.getState().showFileBrowser).toBe(true);
+    });
+
+    it('asks only about ready files and keeps a cancelled file selected for retry', async () => {
+        mockedApi.uploadDocumentByPath.mockResolvedValueOnce(DOC as never).mockResolvedValueOnce({
+            ...DOC, id: 'doc-2', filename: 'report.pdf', indexing_status: 'indexing', chunk_count: 0,
+        });
+        mockedApi.getDocumentStatus.mockResolvedValue({
+            id: 'doc-2', indexing_status: 'cancelled', is_active: false, chunk_count: 0, progress: null,
+        });
+        render(<FileBrowser onStartChat={vi.fn()} />);
+        for (const name of ['notes.txt', 'report.pdf']) {
+            const row = (await screen.findByText(name)).closest('.fb-entry') as HTMLElement;
+            fireEvent.click(within(row).getByRole('checkbox'));
+        }
+        fireEvent.click(screen.getByRole('button', { name: /Ask GAIA about these/i }));
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(/report.pdf.*cancelled/i);
+        expect(within(alert).queryByRole('link')).toBeNull();
+        expect(useChatStore.getState().pendingPrompt?.text).toBe('Please analyze this document for me: notes.txt');
+        expect(useChatStore.getState().showFileBrowser).toBe(true);
+        const row = screen.getByText('report.pdf').closest('.fb-entry') as HTMLElement;
+        expect(within(row).getByRole('checkbox')).toBeChecked();
     });
 
     it('sends into the open chat and only that chat', async () => {

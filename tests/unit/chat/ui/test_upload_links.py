@@ -66,8 +66,11 @@ def _session(client):
     return client.post("/api/sessions", json={}).json()["id"]
 
 
-def test_non_streaming_agent_gets_path_and_transcript_keeps_link(client, home):
-    sid = _session(client)
+def test_non_streaming_agent_gets_path_and_transcript_keeps_link(
+    client, home, register_in_process_agent
+):
+    register_in_process_agent("upload-test")
+    sid = client.post("/api/sessions", json={"agent_type": "upload-test"}).json()["id"]
     msg = "What is in it?\n\n[report.pdf](/api/files/uploads/abc.pdf)"
     with patch("gaia.ui.server._get_chat_response") as chat:
         chat.return_value = "ok"

@@ -14,7 +14,7 @@ from gaia.eval.bench import sandbox
 
 def test_defaults_work_on_any_host():
     config = cfg.resolve(environ={})
-    assert config.harness == "gaia"
+    assert config.harness == cfg.BenchConfig().harness == "gaiacpp"
     assert config.run_timeout_s == cfg.DEFAULT_RUN_TIMEOUT_S
     assert config.work_root == Path(tempfile.gettempdir()) / "gaia-bench"
     assert config.therock_url == "https://github.com/ROCm/TheRock"

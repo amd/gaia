@@ -182,6 +182,7 @@ UNLISTED = {
     "DELETE /api/gpu-memory/pending",
     "DELETE /api/memory/all",
     "DELETE /api/memory/knowledge/{knowledge_id}",
+    "DELETE /api/memory/knowledge/{knowledge_id}/suggestion",
     "DELETE /api/providers/local/custom/{model_id}",
     "DELETE /api/providers/{provider}",
     "DELETE /api/schedules/{name:path}",
@@ -423,6 +424,9 @@ def _routes(app):
                     materialised = True
             if materialised:
                 continue
+            # FastAPI 0.168.5 lists a bare wrapper until the route is first served.
+            if not hasattr(route, "methods"):
+                route = getattr(route, "original_route", route)
             if isinstance(route, Mount):
                 found[f"MOUNT {route.path}"] = route
             elif isinstance(route, APIRoute) or hasattr(route, "original_route"):

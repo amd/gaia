@@ -4,10 +4,20 @@
 #include "embedded_skills.h"
 
 #include <chrono>
+#include <cstring>
+#include <map>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <stdexcept>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "gaia/security.h"
 
@@ -131,8 +141,73 @@ std::string materializeEmbeddedSkills(const std::string& cacheRoot) {
     return unpackSkillFiles(files, count, embeddedSkillsDigest(), cacheRoot);
 }
 
-std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly) {
-    std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+namespace {
+
+bool realEntry(const fs::path& path) {
+#ifdef _WIN32
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+    const auto status = fs::symlink_status(path);
+    return fs::is_directory(status) || fs::is_regular_file(status);
+#endif
+}
+
+}  // namespace
+
+bool matchesSkillPack(const Skill& skill, const std::string& packPath,
+                      const EmbeddedSkillFile* files, std::size_t count) {
+    // .complete only says unpacking finished. Verify the selected folder
+    // against the executable's own manifest, including ancillary files.
+    if (!files || !count || skill.name.empty() || skill.root != "agent-bundled") return false;
+    const fs::path pack = fs::u8path(packPath);
+    const fs::path dir = fs::u8path(skill.directory());
+    if (dir != pack / fs::u8path(skill.name) || !realEntry(pack) || !realEntry(dir)) return false;
+    const std::string prefix = skill.name + "/";
+    std::map<std::string, const EmbeddedSkillFile*> expected;
+    std::set<std::string> folders;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string path = files[i].path;
+        if (path.rfind(prefix, 0) != 0) continue;
+        expected[path] = &files[i];
+        for (auto at = path.find('/', prefix.size()); at != std::string::npos; at = path.find('/', at + 1))
+            folders.insert(path.substr(0, at));
+    }
+    if (!expected.count(prefix + "SKILL.md")) return false;
+    for (const auto& entry : fs::recursive_directory_iterator(dir)) {
+        if (!realEntry(entry.path())) return false;
+        const auto name = entry.path().lexically_relative(pack).generic_u8string();
+        if (entry.is_directory()) {
+            if (!folders.count(name)) return false;
+            continue;
+        }
+        const auto found = expected.find(name);
+        if (found == expected.end()) return false;
+        const auto& file = *found->second;
+        if (!entry.is_regular_file() || entry.file_size() != file.size) return false;
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::string bytes(file.size, '\0');
+        if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())) ||
+            in.peek() != std::char_traits<char>::eof() ||
+            (file.size && std::memcmp(bytes.data(), file.data, file.size) != 0)) return false;
+        // Compare the parsed object that will be used, too. Checking the
+        // file alone could approve an older read of a different body.
+        if (name == prefix + "SKILL.md" && !(parseSkill(bytes) == skill)) return false;
+        expected.erase(found);
+    }
+    return expected.empty();
+}
+
+bool isEmbeddedSkill(const Skill& skill) {
+    std::size_t count = 0;
+    const auto* files = embeddedSkillFiles(&count);
+    if (!count) return false;
+    const auto pack = fs::u8path(embeddedSkillsCache(gaiaHome())) / embeddedSkillsDigest();
+    return matchesSkillPack(skill, pack.u8string(), files, count);
+}
+
+std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly, std::optional<std::string> project) {
+    std::vector<SkillRoot> roots = SkillLibrary::defaultRoots(std::move(project));
     if (!hasEmbeddedSkills()) return roots;
 
     const std::string home = gaiaHome();

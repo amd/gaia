@@ -89,6 +89,15 @@ func rankedLabel(id string) string {
 	return strings.TrimPrefix(id, "fireworks.")
 }
 
+func TestPickerMarksOnlyTheModelItsProviderCouldNotServe(t *testing.T) {
+	m := New("", 100, 30).WithCurrent("fireworks").WithMissingModels(map[string]bool{"fireworks.missing": true})
+	next, _ := m.Update(fireworks("fireworks.missing", "fireworks.working"))
+	view := ansi.Strip(next.(Model).View())
+	if !strings.Contains(view, "Unavailable · missing") || strings.Contains(view, "Unavailable · working") {
+		t.Fatalf("wrong provider marks: %s", view)
+	}
+}
+
 func TestRecommendedModelsLeadInRankOrderAndSelectionIsExplicit(t *testing.T) {
 	rec := lemonade.RecommendedModels
 	m := New("", 100, 30)

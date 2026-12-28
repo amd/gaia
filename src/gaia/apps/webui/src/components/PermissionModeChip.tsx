@@ -5,17 +5,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, FolderLock, ShieldAlert, ShieldCheck, ShieldHalf } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
-import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { useChatStore } from '../stores/chatStore';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
 import type { CommandsAskReason, PermissionMode, SessionPermissions } from '../types';
 import { ref, type MessageKey } from '../i18n/registry';
-import { useT } from '../i18n/useT';
+import { useT, type Translate } from '../i18n/useT';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
 import { announcePermissionMode, usePermissionModeEvents } from '../utils/permissionModeEvents';
 
-/** The menu scrolls in a short window, and the confirmation is added below its last item. */
-const showConfirm = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' });
+/** Keep the result of a permission change visible even when the menu has to scroll. */
+const revealNotice = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' });
 
 export const MODES: Array<{ mode: PermissionMode; label: MessageKey; note: MessageKey }> = [
     { mode: 'ask', label: 'perm.ask', note: 'perm.askNote' },
@@ -43,10 +42,17 @@ export function commandsAskNote(p: Pick<SessionPermissions, 'mode' | 'commands_a
     return p.mode === 'workspace' && p.commands_ask ? COMMANDS_ASK[p.commands_ask] ?? null : null;
 }
 
-/** The modes to offer. Fast and light has no Workspace mode, so it is listed only for a chat already on it. */
-export function useOfferedModes(current: PermissionMode | null) {
-    const fastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
-    return fastAgent && current !== 'workspace' ? MODES.filter((m) => m.mode !== 'workspace') : MODES;
+/** The mode can be saved before a running agent fails to receive it. Both controls
+ * must show the saved mode and its command limits while keeping the error visible. */
+export async function rereadPermissionMode(sessionId: string, error: unknown, t: Translate): Promise<string> {
+    const message = requestErrorText(error);
+    try {
+        const view = await api.getPermissions(sessionId);
+        announcePermissionMode(sessionId, view.mode, view.commands_ask ?? null);
+    } catch (readError) {
+        return `${message} ${t('perm.rereadFailed', { error: requestErrorParam(readError) })}`.trim();
+    }
+    return message;
 }
 
 /**
@@ -66,7 +72,6 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
     const [commandsAsk, setCommandsAsk] = useState<MessageKey | null>(null);
     const anchor = useRef<HTMLButtonElement>(null);
     const promptWaiting = useNotificationStore((s) => sessionId !== null && selectSessionPermissionPrompt(sessionId)(s) !== null);
-    const offered = useOfferedModes(mode);
 
     // With no chat yet the chip shows the held choice.
     useEffect(() => {
@@ -114,13 +119,7 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                 setOpen(false);
             }
         } catch (err) {
-            setError(requestErrorText(err));
-            // The mode can be saved even though a running relayed agent couldn't be told.
-            if (sessionId) {
-                api.getPermissions(sessionId)
-                    .then((p) => setMode(p.mode))
-                    .catch((e) => setError((prev) => `${prev ?? ''} ${t('perm.rereadFailed', { error: requestErrorParam(e) })}`.trim()));
-            }
+            setError(sessionId ? await rereadPermissionMode(sessionId, err, t) : requestErrorText(err));
         } finally {
             setConfirming(false);
         }
@@ -156,8 +155,8 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                 <span className="composer-chip-label" dir="auto">{chipLabel}</span>
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
-            <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} label={t('env.permission')}>
-                {offered.map((m) => (
+            <Popover className="permission-mode-popover" open={open} onClose={() => setOpen(false)} anchor={anchor} label={t('env.permission')}>
+                {MODES.map((m) => (
                     <button
                         key={m.mode}
                         type="button"
@@ -173,18 +172,18 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                     </button>
                 ))}
                 {confirming && (
-                    <div className="popover-message" role="alert" ref={showConfirm}>
+                    <div className="popover-message" role="alert" ref={revealNotice}>
                         {t('env.fullAccessWarn')}{' '}
                         <button type="button" className="link-btn" onClick={() => apply('full_access')}>{t('env.turnOn')}</button>
                     </div>
                 )}
                 {pendingNote && promptWaiting && !confirming && (
-                    <div className="popover-message" role="status">{t(pendingNote)}</div>
+                    <div className="popover-message" role="status" ref={revealNotice}>{t(pendingNote)}</div>
                 )}
                 {workspace && commandsAsk && !confirming && (
-                    <div className="popover-message" role="status">{t(commandsAsk)}</div>
+                    <div className="popover-message" role="status" ref={revealNotice}>{t(commandsAsk)}</div>
                 )}
-                {error && <div className="popover-message is-error" role="alert">{error}</div>}
+                {error && <div className="popover-message is-error" role="alert" ref={revealNotice}>{error}</div>}
             </Popover>
         </div>
     );

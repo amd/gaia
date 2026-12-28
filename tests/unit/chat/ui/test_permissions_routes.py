@@ -159,7 +159,7 @@ class TestRegistry:
         assert permissions.for_session("s1").mode == permissions.MODE_ASK
 
     def test_default_mode_follows_config_full_access(self):
-        assert permissions.default_mode() == permissions.MODE_ASK
+        assert permissions.default_mode() == permissions.MODE_AUTO
         _write_config({"full_access": True})
         assert permissions.default_mode() == permissions.MODE_FULL_ACCESS
 
@@ -440,6 +440,8 @@ class TestPermissionRoutes:
         assert listed["open"]["mode"] == "full_access"
 
     def test_list_reports_the_configured_default(self, client):
+        assert client.get("/api/chat/permissions").json()["default_mode"] == "auto"
+        _write_config({"ask_mode": True})
         assert client.get("/api/chat/permissions").json()["default_mode"] == "ask"
         _write_config({"full_access": True})
         assert (
@@ -503,7 +505,7 @@ class TestPermissionRoutes:
         assert "on the PC running GAIA" in resp.json()["detail"]
         saved = json.loads(config_mod.GAIA_CONFIG_FILE.read_text(encoding="utf-8"))
         assert saved["full_access"] is False
-        assert permissions.default_mode() == permissions.MODE_ASK
+        assert permissions.default_mode() == permissions.MODE_AUTO
 
     def test_put_default_is_allowed_from_ipv6_loopback(self, client):
         local = TestClient(client.app, client=("::1", 50000))
@@ -514,7 +516,7 @@ class TestPermissionRoutes:
     def test_put_default_refuses_an_unknown_mode(self, client):
         resp = client.put("/api/chat/permissions", json={"mode": "yolo"})
         assert resp.status_code == 422
-        assert permissions.default_mode() == permissions.MODE_ASK
+        assert permissions.default_mode() == permissions.MODE_AUTO
 
     def test_delete_one_grant(self, client, sid):
         perms = permissions.for_session(sid)
@@ -570,13 +572,25 @@ async def test_each_turn_handler_is_attached_then_detached():
 
 
 @pytest.mark.allow_network
-def test_a_chat_created_this_run_starts_in_the_configured_mode(monkeypatch):
+@pytest.mark.parametrize(
+    "config, mode",
+    [
+        ({}, "auto"),
+        ({"full_access": False, "ask_mode": False}, "auto"),
+        ({"ask_mode": True}, "ask"),
+        ({"full_access": True}, "full_access"),
+    ],
+    ids=["never-chosen", "saved-in-full-no-choice", "ask-chosen", "full-access"],
+)
+def test_a_chat_created_this_run_starts_in_the_configured_mode(
+    monkeypatch, config, mode
+):
     from gaia.ui.server import create_app
 
     # The app's startup sets a process-wide registry; keep it out of later tests.
     monkeypatch.setattr(helpers, "_agent_registry", None)
 
-    _write_config({"full_access": True})
+    _write_config(config)
     app = create_app(db_path=":memory:")
     with TestClient(app) as test_client:
         sid = test_client.post(
@@ -585,7 +599,7 @@ def test_a_chat_created_this_run_starts_in_the_configured_mode(monkeypatch):
         resp = test_client.get(
             f"/api/chat/permissions/{sid}", headers={"X-Gaia-UI": "1"}
         )
-        assert resp.json()["mode"] == "full_access"
+        assert resp.json()["mode"] == mode
 
 
 @pytest.mark.allow_network

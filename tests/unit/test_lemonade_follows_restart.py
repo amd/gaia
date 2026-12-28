@@ -52,7 +52,7 @@ class Server:
             json.dumps({"pid": pid, "port": port, "api_key": key, "version": "v"})
         )
 
-    def post(self, url, json=None, headers=None, timeout=None):
+    def post(self, url, json=None, headers=None, timeout=None, proxies=None):
         self.requests.append((url, (headers or {}).get("Authorization")))
         return _Response()
 
@@ -268,7 +268,7 @@ def test_a_new_chat_agent_waits_for_the_port_the_server_starts_on(server, monkey
     pytest.importorskip("gaiapy")
     from unittest.mock import patch
 
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
     _install_embedded(server)
     server.live_pids = set()
