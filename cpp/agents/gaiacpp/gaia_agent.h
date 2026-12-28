@@ -561,7 +561,12 @@ public:
     /// The tool records its own writes or explicitly reports missing copies.
     static bool recordsOwnFileChanges(const std::string& tool);
     /// Possible writes by tools without dedicated undo hooks.
-    std::set<std::string> untrackedFileTools() const;
+    /// Each with whether it is only possible that it happened.
+    std::set<std::pair<std::string, bool>> untrackedFileTools() const;
+    /// Whether what a native tool changed stays after an undo, with nothing else noting it.
+    static bool changesOutsideUndo(const std::string& tool, const json& args);
+    /// A memory GAIA saved on its own: a note for each would sit under most answers.
+    static bool savedUnasked(const std::string& tool, const std::string& request);
 
     /// The answer claims a shell command, script, or test ran, but no bash_execute call succeeded.
     static std::optional<std::string> unrunCommandNote(const std::string& request,
@@ -975,6 +980,7 @@ private:
     std::string ownFilesReadNote(const std::string& command, const std::function<std::string()>& outsidePlace);
     /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
     bool holdsOnlyOurs(const std::string& folder) const;
+    bool suggestScratchInstead() const;
     bool folderAnswered(const char* family, const std::string& target) const;
     /// True when this call's file outside the folders is allowed, or will be asked about on its own card.
     bool settlesOutsideFile(const ToolInfo& tool, const json& args);
@@ -1011,6 +1017,7 @@ private:
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
         int llmRetries = 0, rateLimited = 0;
+        bool smallReadSentBack = false;  // once per request: asked again, it runs
         UsageStats usage;
         double wallSeconds = 0.0;
     };

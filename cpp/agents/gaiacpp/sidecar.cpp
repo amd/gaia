@@ -51,6 +51,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "connect_card.h"
 #include "daemon_watch.h"
 #include "delegation.h"
 #include "embedded_skills.h"
@@ -359,8 +360,10 @@ public:
             const auto masked = agent_.maskedMemoryCall(call);
             emit(masked ? *masked : call);
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},
-                  {"preview", toolResultPreview(ranTool, data)}});
+            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
+                          {"preview", toolResultPreview(ranTool, data)}};
+            nameConnectCardTool(event, agent_.tools(), ranTool);
+            emit(event);
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -2973,8 +2976,8 @@ private:
                 liveAgent->setHeldDocumentNote(heldNote);
                 json r = s->agent->processQuery(text, maxSteps);
                 if (changes) {
-                    for (const auto& name : s->agent->untrackedFileTools()) {
-                        changes->noteUntracked(name, "Changes made by " + name + " are outside file undo.");
+                    for (const auto& [name, uncertain] : s->agent->untrackedFileTools()) {
+                        changes->noteUntracked(name, "", uncertain);
                     }
                 }
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.

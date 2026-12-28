@@ -16,6 +16,7 @@ persona: casual_user
 
 setup:
   index_documents: []
+  approve_prompts: [capture_skill]
   notes: "Fixture staged at ~/gaia-eval/capture/word-count; GAIA_AUTO_APPROVE_TOOLS=1."
 
 turns:

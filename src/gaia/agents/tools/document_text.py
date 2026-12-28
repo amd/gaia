@@ -22,6 +22,12 @@ from gaia.utils.document_formats import (
     unsupported_document_message,
 )
 from gaia.utils.parsing import one_line, password_protected_message
+from gaia.utils.xlsx_formulas import (
+    NOT_CALCULATED,
+    UncalculatedFormula,
+    has_uncalculated_formulas,
+    rows_with_formulas,
+)
 
 #: Extensions read_file extracts text from, and the file_type it reports.
 READABLE_DOCUMENTS = {
@@ -253,6 +259,9 @@ def _pptx_text(path: str) -> Tuple[str, Dict[str, Any]]:
 def _clip_cell(value: Any) -> str:
     text = "" if value is None else " ".join(str(value).split())
     if len(text) > OVERVIEW_CELL_CHARS:
+        if isinstance(value, UncalculatedFormula):
+            kept = OVERVIEW_CELL_CHARS - len(NOT_CALCULATED) - 2
+            return f"{text[:kept]}\u2026 {NOT_CALCULATED}"
         return text[: OVERVIEW_CELL_CHARS - 1] + "\u2026"
     return text
 
@@ -270,9 +279,14 @@ def workbook_overview(path: str, max_chars: int) -> Tuple[str, List[Dict[str, An
         raise ImportError(
             "Reading Excel text requires openpyxl. " + missing_package_hint("openpyxl")
         ) from e
+    book = formulas = None
     try:
         book = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        if has_uncalculated_formulas(path):
+            formulas = openpyxl.load_workbook(path, read_only=True)
     except Exception as e:
+        if book is not None:
+            book.close()
         raise ValueError(
             f"Could not read Excel file {os.path.basename(path)}: {e}. It may "
             "be corrupted or not an .xlsx workbook."
@@ -290,7 +304,8 @@ def workbook_overview(path: str, max_chars: int) -> Tuple[str, List[Dict[str, An
             block = [f"[Sheet: {sheet.title}] {shape}"]
             if index < OVERVIEW_SHEETS and size < max_chars:
                 shown = 0
-                for row in sheet.iter_rows(values_only=True):
+                source = formulas[sheet.title] if formulas else None
+                for row in rows_with_formulas(sheet, source):
                     cells = [_clip_cell(cell) for cell in row]
                     while cells and not cells[-1]:
                         cells.pop()
@@ -310,6 +325,8 @@ def workbook_overview(path: str, max_chars: int) -> Tuple[str, List[Dict[str, An
         return "\n\n".join(parts), sheets
     finally:
         book.close()
+        if formulas:
+            formulas.close()
 
 
 def _workbook_overview_result(
@@ -418,11 +435,8 @@ def _xlsx_text(path: str) -> Tuple[str, Dict[str, Any]]:
         parts, size, uncomputed = [], 0, 0
         for sheet, source in zip(values.worksheets, formulas.worksheets):
             parts.append(f"[Sheet: {sheet.title}]")
-            rows = zip(sheet.iter_rows(values_only=True), source.iter_rows())
-            for row, cells_in in rows:
-                for value, cell in zip(row, cells_in):
-                    if value is None and getattr(cell, "data_type", None) == "f":
-                        uncomputed += 1
+            for row in rows_with_formulas(sheet, source):
+                uncomputed += sum(isinstance(c, UncalculatedFormula) for c in row)
                 cells = ["" if cell is None else one_line(str(cell)) for cell in row]
                 while cells and not cells[-1].strip():
                     cells.pop()
@@ -436,7 +450,8 @@ def _xlsx_text(path: str) -> Tuple[str, Dict[str, Any]]:
             # A workbook saved by a script has formulas but no computed values.
             meta["warning"] = (
                 f"{uncomputed} formula cell(s) have no saved value and read as "
-                "blank; open and save the file in Excel, or compute them yourself."
+                f"the formula marked {NOT_CALCULATED}; open and save the file in "
+                "Excel, or compute them yourself."
             )
         return "\n".join(parts), meta
     finally:
