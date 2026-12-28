@@ -4686,6 +4686,342 @@ std::string loopNudge(const std::string& toolName, int repeats, int period) {
         .dump();
 }
 
+std::string stripAnsiEscapes(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\x1b' && i + 1 < text.size() && text[i + 1] == '[') {
+            i += 2;
+            while (i < text.size() && (static_cast<unsigned char>(text[i]) < 0x40 ||
+                                       static_cast<unsigned char>(text[i]) > 0x7E)) {
+                ++i;
+            }
+            continue;
+        }
+        out.push_back(text[i]);
+    }
+    return out;
+}
+
+bool isPureMarkerLine(std::string_view line) {
+    for (unsigned char c : line) {
+        if (std::isalnum(c)) return false;
+    }
+    return true;
+}
+
+bool isStackFrameOrFooterLine(std::string_view raw, std::string_view cleaned) {
+    if (detail::startsWith(cleaned, "Node.js v") && cleaned.size() > 9 &&
+        std::isdigit(static_cast<unsigned char>(cleaned[9]))) {
+        return true;
+    }
+    const bool indented = !raw.empty() && (raw[0] == ' ' || raw[0] == '\t');
+    if (indented && detail::startsWith(cleaned, "at ") && cleaned.size() > 3 &&
+        (cleaned.find('(') != std::string_view::npos || cleaned.find(':') != std::string_view::npos)) {
+        return true;
+    }
+    // Prefer a specific "FAILED path::test - Error" line over pytest's timing summary line.
+    static const std::regex pytestSummary(
+        R"(^=*\s*\d+\s+(?:failed|errors?)\b.*\bin\s+\d+(?:\.\d+)?s\s*=*$)",
+        std::regex::icase);
+    if (cleaned.size() <= 200 && std::regex_match(cleaned.begin(), cleaned.end(), pytestSummary)) return true;
+    return false;
+}
+
+std::string lastMeaningfulErrorLine(std::string_view text) {
+    constexpr size_t kTailScanBytes = 16384;
+    if (text.size() > kTailScanBytes) {
+        text.remove_prefix(text.size() - kTailScanBytes);
+        while (!text.empty() && (static_cast<unsigned char>(text.front()) & 0xC0) == 0x80) {
+            text.remove_prefix(1);
+        }
+    }
+    std::string fallback;
+    size_t end = text.size();
+    int linesChecked = 0;
+    constexpr int kMaxTailLines = 64;
+    while (end > 0 && linesChecked < kMaxTailLines) {
+        const size_t nl = text.rfind('\n', end - 1);
+        const size_t start = (nl == std::string_view::npos) ? 0 : nl + 1;
+        const std::string_view raw = text.substr(start, end - start);
+        end = (nl == std::string_view::npos) ? 0 : nl;
+        ++linesChecked;
+        std::string cleaned = detail::trim(stripAnsiEscapes(raw));
+        if (cleaned.empty() || isPureMarkerLine(cleaned)) continue;
+        if (fallback.empty()) fallback = cleaned;
+        if (isStackFrameOrFooterLine(raw, cleaned)) continue;
+        return cleaned;
+    }
+    return fallback;
+}
+
+bool isTempPathToken(std::string_view tok) {
+    if (tok.empty()) return false;
+    if (detail::startsWith(tok, "/tmp/") || detail::startsWith(tok, "/var/tmp/") ||
+        detail::startsWith(tok, "/private/tmp/") || detail::startsWith(tok, "/private/var/tmp/")) {
+        return true;
+    }
+    if ((detail::startsWith(tok, "/var/folders/") || detail::startsWith(tok, "/private/var/folders/")) &&
+        tok.find("/T/") != std::string_view::npos) {
+        return true;
+    }
+    const std::string low = detail::lowerAscii(std::string(tok));
+    if (tok.size() >= 3 && std::isalpha(static_cast<unsigned char>(tok[0])) && tok[1] == ':' &&
+        (tok[2] == '\\' || tok[2] == '/')) {
+        if (low.find("\\temp\\") != std::string::npos || low.find("/temp/") != std::string::npos) {
+            return true;
+        }
+    }
+    if (low.find("appdata\\local\\temp\\") != std::string::npos ||
+        low.find("appdata/local/temp/") != std::string::npos) {
+        return true;
+    }
+    const size_t slash = tok.find_last_of("/\\");
+    const std::string_view base = (slash == std::string_view::npos) ? tok : tok.substr(slash + 1);
+    const std::string lowBase = detail::lowerAscii(std::string(base));
+    if (detail::startsWith(lowBase, "tmp") && lowBase.size() >= 4) {
+        for (size_t k = 3; k < lowBase.size(); ++k) {
+            if (std::isdigit(static_cast<unsigned char>(lowBase[k]))) return true;
+        }
+    }
+    return false;
+}
+
+bool isHexAddressToken(std::string_view tok) {
+    if (tok.size() < 8) return false;
+    if (tok[0] != '0' || (tok[1] != 'x' && tok[1] != 'X')) return false;
+    for (size_t i = 2; i < tok.size(); ++i) {
+        if (!std::isxdigit(static_cast<unsigned char>(tok[i]))) return false;
+    }
+    return true;
+}
+
+std::string normalizeErrorLine(std::string_view rawLine) {
+    std::string s = detail::trim(stripAnsiEscapes(rawLine));
+    if (s.size() > 500) s = utf8Clip(s, 500);
+    if (s.empty()) return {};
+
+    const auto isSep = [](char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\'' || c == '"' ||
+               c == '`' || c == ',' || c == ';' || c == '(' || c == ')' || c == '[' || c == ']' ||
+               c == '{' || c == '}';
+    };
+    std::string out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        if (isSep(s[i])) {
+            out.push_back(s[i++]);
+            continue;
+        }
+        const size_t start = i;
+        while (i < s.size() && !isSep(s[i])) ++i;
+        std::string_view tok(s.data() + start, i - start);
+
+        std::string_view trailingGt;
+        if (!tok.empty() && tok.back() == '>' && tok.front() != '<') {
+            trailingGt = ">";
+            tok.remove_suffix(1);
+        }
+
+        if (isHexAddressToken(tok)) {
+            out += "0x<addr>";
+            out += trailingGt;
+            continue;
+        }
+
+        const size_t searchFrom =
+            (tok.size() >= 2 && std::isalpha(static_cast<unsigned char>(tok[0])) && tok[1] == ':') ? 2 : 0;
+        const size_t colon = tok.find(':', searchFrom);
+        const std::string_view head = (colon == std::string_view::npos) ? tok : tok.substr(0, colon);
+        const std::string_view suffix = (colon == std::string_view::npos) ? std::string_view{} : tok.substr(colon);
+
+        const bool temp = isTempPathToken(head);
+        const std::string_view normHead = temp ? std::string_view("<tmp>") : head;
+
+        std::string normSuffix(suffix);
+        if (suffix.size() >= 2 && suffix[0] == ':' && std::isdigit(static_cast<unsigned char>(suffix[1]))) {
+            const bool fileLike =
+                temp ||
+                (!normHead.empty() &&
+                 (normHead.back() == '>' || std::isalpha(static_cast<unsigned char>(normHead.back()))) &&
+                 (normHead.find('.') != std::string_view::npos || normHead.find('/') != std::string_view::npos ||
+                  normHead.find('\\') != std::string_view::npos || normHead.back() == '>'));
+            if (fileLike) {
+                size_t p = 1;
+                while (p < suffix.size() && std::isdigit(static_cast<unsigned char>(suffix[p]))) ++p;
+                if (p + 1 < suffix.size() && suffix[p] == ':' &&
+                    std::isdigit(static_cast<unsigned char>(suffix[p + 1]))) {
+                    ++p;
+                    while (p < suffix.size() && std::isdigit(static_cast<unsigned char>(suffix[p]))) ++p;
+                }
+                if (p == suffix.size() || suffix[p] == ':' || suffix[p] == '.') {
+                    normSuffix = ":<n>" + std::string(suffix.substr(p));
+                }
+            }
+        }
+
+        out += normHead;
+        out += normSuffix;
+        out += trailingGt;
+    }
+
+    static const std::regex lineNumRe(R"(\bline\s+\d+\b)", std::regex::icase);
+    static const std::regex colNumRe(R"(\bcol(?:umn)?\s+\d+\b)", std::regex::icase);
+    static const std::regex charNumRe(R"(\(\s*char\s+\d+\s*\))", std::regex::icase);
+    static const std::regex pidNumRe(R"(\bpid[=:\s]+\d+\b)", std::regex::icase);
+    out = std::regex_replace(out, lineNumRe, "line <n>");
+    out = std::regex_replace(out, colNumRe, "column <n>");
+    out = std::regex_replace(out, charNumRe, "(char <n>)");
+    out = std::regex_replace(out, pidNumRe, "pid <n>");
+
+    std::string collapsed;
+    collapsed.reserve(out.size());
+    bool inSpace = false;
+    for (unsigned char c : out) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (!collapsed.empty()) inSpace = true;
+        } else {
+            if (inSpace) {
+                collapsed.push_back(' ');
+                inSpace = false;
+            }
+            collapsed.push_back(static_cast<char>(c));
+        }
+    }
+    return collapsed;
+}
+
+struct ToolErrorSignature {
+    std::string fingerprint;
+    std::string displayError;
+};
+
+std::optional<ToolErrorSignature> toolErrorSignature(const std::string& toolName, const json& toolResult,
+                                                     const std::optional<std::string>& toolErr,
+                                                     const std::string& commandFailure) {
+    if (!toolErr && commandFailure.empty()) return std::nullopt;
+    // User/budget cancellation ends the turn directly; don't treat it as a model error loop.
+    if (!toolErr && toolResult.is_object() && toolResult.contains("cancelled") && toolResult["cancelled"] == true) {
+        return std::nullopt;
+    }
+
+    std::string failureKind;
+    std::string rawLine;
+    if (toolErr) {
+        failureKind = "error";
+        rawLine = lastMeaningfulErrorLine(*toolErr);
+        if (rawLine.empty()) rawLine = detail::trim(stripAnsiEscapes(*toolErr));
+    } else {
+        if (toolResult.is_object() && toolResult.contains("timed_out") && toolResult["timed_out"] == true) {
+            failureKind = "timed_out";
+        } else if (toolResult.is_object() && toolResult.contains("exit_code") &&
+                   toolResult["exit_code"].is_number_integer()) {
+            failureKind = "exit:" + std::to_string(toolResult["exit_code"].get<long long>());
+        } else {
+            failureKind = commandFailure;
+        }
+        if (toolResult.is_object()) {
+            if (toolResult.contains("stderr") && toolResult["stderr"].is_string()) {
+                rawLine = lastMeaningfulErrorLine(toolResult["stderr"].get_ref<const std::string&>());
+            }
+            if (rawLine.empty() && toolResult.contains("stdout") && toolResult["stdout"].is_string()) {
+                rawLine = lastMeaningfulErrorLine(toolResult["stdout"].get_ref<const std::string&>());
+            }
+        }
+    }
+
+    constexpr size_t kMaxDisplayErrorBytes = 240;
+    std::string display = !rawLine.empty() ? rawLine : (!commandFailure.empty() ? commandFailure : "the tool failed");
+    if (display.size() > kMaxDisplayErrorBytes) display = utf8Clip(display, kMaxDisplayErrorBytes - 3) + "...";
+    const std::string normalized = rawLine.empty() ? std::string() : normalizeErrorLine(rawLine);
+    return ToolErrorSignature{toolName + "\n" + failureKind + "\n" + normalized, std::move(display)};
+}
+
+bool isReadOnlyToolCall(const ToolInfo* tool, const std::string& name, const json& args) {
+    if (onlyReads(tool, name, args)) return true;
+    if (name == "bash_execute" && args.is_object() && args.contains("command") && args["command"].is_string()) {
+        const std::string& cmd = args["command"].get_ref<const std::string&>();
+        if (isReadOnlyShellCommand(cmd, true) || isReadOnlyShellCommand(cmd, false)) return true;
+    }
+    return false;
+}
+
+std::string repeatedErrorNudgeMessage(const std::string& toolName, int count, const std::string& displayError) {
+    return "[Repeated error] " + toolName + " has failed " + std::to_string(count) +
+           " times with the same error: " + displayError +
+           "\nRepeating small variations is not fixing this error. Try a different approach — "
+           "for example, inspect the actual data or inputs that caused the error — or give your "
+           "final answer explaining what blocked you. If the same error keeps repeating, this "
+           "task will stop.";
+}
+
+enum class RepeatedErrorAction { None, Nudge, Stop };
+
+struct RepeatedErrorDecision {
+    RepeatedErrorAction action = RepeatedErrorAction::None;
+    std::string message;
+};
+
+class RepeatedErrorTracker {
+public:
+    explicit RepeatedErrorTracker(int maxConsecutiveRepeats)
+        : nudgeThreshold_(std::max(maxConsecutiveRepeats, 2)),
+          stopAfterNudge_(std::min(std::max(maxConsecutiveRepeats, 2) - 1, 2)) {}
+
+    void clear() { streaks_.clear(); }
+    bool hasStreak(const std::string& toolName) const { return streaks_.count(toolName) != 0; }
+
+    void noteSuccess(const std::string& toolName, bool readOnly) {
+        auto it = streaks_.find(toolName);
+        if (it == streaks_.end()) return;
+        // A harmless read-only call (e.g. `ls` or `head`) must not reset a non-read-only
+        // failure streak of the same tool (e.g. `bash_execute` running a crashing script).
+        if (readOnly && !it->second.failingWasReadOnly) return;
+        streaks_.erase(it);
+    }
+
+    RepeatedErrorDecision noteFailure(const std::string& toolName, const ToolErrorSignature& sig, bool readOnly) {
+        auto& st = streaks_[toolName];
+        if (st.fingerprint != sig.fingerprint) {
+            st.fingerprint = sig.fingerprint;
+            st.displayError = sig.displayError;
+            st.failingWasReadOnly = readOnly;
+            st.count = 1;
+            st.warned = false;
+            return {};
+        }
+        st.displayError = sig.displayError;
+        st.failingWasReadOnly = st.failingWasReadOnly && readOnly;
+        ++st.count;
+        if (!st.warned) {
+            if (st.count >= nudgeThreshold_) {
+                st.warned = true;
+                st.count = 0;
+                return {RepeatedErrorAction::Nudge,
+                        repeatedErrorNudgeMessage(toolName, nudgeThreshold_, sig.displayError)};
+            }
+            return {};
+        }
+        if (st.count >= stopAfterNudge_) {
+            return {RepeatedErrorAction::Stop, toolName + " kept failing with the same error: " + sig.displayError};
+        }
+        return {};
+    }
+
+private:
+    struct Streak {
+        std::string fingerprint;
+        std::string displayError;
+        bool failingWasReadOnly = false;
+        int count = 0;
+        bool warned = false;
+    };
+    int nudgeThreshold_;
+    int stopAfterNudge_;
+    std::map<std::string, Streak> streaks_;
+};
+
 // Strict servers (FastFlowLM) reject a tool call in history whose arguments are
 // not a JSON object, empty included, so every call sent back carries one.
 static void makeArgumentsSendable(ToolCall& tc) {
@@ -5581,6 +5917,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool loopWarned = false;
     bool emptyNudged = false;
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
+    RepeatedErrorTracker errorTracker(cfg.maxConsecutiveRepeats);
+    std::string pendingErrorNudge;
+    std::string pendingErrorNudgeTool;
+    std::string repeatedErrorStop;
     bool anyToolSucceeded = false;
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
@@ -5635,6 +5975,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         readsSeen.clear();
         fileReads.newRequest();
         coding.stop();  // A follow-up can change the original assignment.
+        errorTracker.clear();
+        pendingErrorNudge.clear();
+        pendingErrorNudgeTool.clear();
     };
     std::string lastCwd;  // a read-only `cd` changes what the next read sees
     enum class ReadAction { Run, Reuse, Stop };
@@ -5952,6 +6295,63 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             finalAnswer = report;
             failed = true;
         }
+    };
+    // Shared post-execution handler for both native and text-protocol tool calls: updates failure
+    // flags without treating shell exit codes as tool-protocol errors, and runs the repeated-error
+    // loop guard. Returns true when the turn should stop early.
+    auto recordToolOutcome = [&](const std::string& rawName, const json& sameCall,
+                                 const json& toolResult) -> bool {
+        const auto& executedCall = turnToolCalls_.back();
+        const std::string& effectiveName = executedCall.name;
+        const ToolInfo* effectiveTool = tools_.findTool(effectiveName);
+        const bool readOnly = isReadOnlyToolCall(effectiveTool, effectiveName, executedCall.args);
+        const auto err = toolFailure(toolResult);
+        const bool commandFailed = !executedCall.commandFailure.empty();
+
+        lastToolFailed = false;
+        if (err) {
+            ++errorCount;
+            lastError = *err;
+            executionState_ = AgentState::ERROR_RECOVERY;
+            lastToolFailed = true;
+            retireNote();  // it acted: the hand-back has served
+        } else if (commandFailed) {
+            // A non-zero shell exit is not a broken tool to enter ERROR_RECOVERY for,
+            // but it did not succeed either: keep loopWarned intact and mark lastToolFailed.
+            if (!onlyReads(effectiveTool, effectiveName, executedCall.args)) ++toolsWorked;
+            anyToolSucceeded = true;
+            emptyNudged = false;
+            cutOffsInARow = 0;
+            lastToolFailed = true;
+            retireNote();
+        } else {
+            toolSucceeded(rawName, sameCall);
+            if (rawName == "update_plan" || effectiveName == "update_plan") modelUpdatedPlan = true;
+        }
+
+        if (const auto sig = toolErrorSignature(effectiveName, toolResult, err, executedCall.commandFailure)) {
+            const auto decision = errorTracker.noteFailure(effectiveName, *sig, readOnly);
+            if (decision.action == RepeatedErrorAction::Nudge) {
+                console_->printWarning("Repeated tool error from " + effectiveName +
+                                       "; asking the model to change course.");
+                pendingErrorNudge = decision.message;
+                pendingErrorNudgeTool = effectiveName;
+            } else if (decision.action == RepeatedErrorAction::Stop) {
+                console_->printWarning("Detected repeated tool error loop (" + sig->displayError + "). Breaking out.");
+                repeatedErrorStop = decision.message;
+                stopReason = "loop";
+                pendingErrorNudge.clear();
+                pendingErrorNudgeTool.clear();
+                return true;
+            }
+        } else if (!err && !commandFailed) {
+            errorTracker.noteSuccess(effectiveName, readOnly);
+            if (pendingErrorNudgeTool == effectiveName && !errorTracker.hasStreak(effectiveName)) {
+                pendingErrorNudge.clear();
+                pendingErrorNudgeTool.clear();
+            }
+        }
+        return false;
     };
     auto askForCorrectedCall = [&](const std::string& problem) {
         console_->printWarning("Malformed tool call: " + problem);
@@ -6350,6 +6750,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 "Error: " + lastError.substr(0, utf8Boundary(lastError, 2000)) + "\n\n"
                 "Original task: " + userInput + "\n\n"
                 "Please analyze the error and try an alternative approach.\n";
+            if (!pendingErrorNudge.empty()) {
+                errorMsg.content += "\n" + pendingErrorNudge + "\n";
+                pendingErrorNudge.clear();
+                pendingErrorNudgeTool.clear();
+            }
             // The envelope reminder only applies to the prompt-JSON path; under
             // native tool calling it would fight the function-calling protocol.
             if (!cfg.useNativeToolCalls()) {
@@ -6359,6 +6764,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             messages.push_back(errorMsg);
 
             executionState_ = AgentState::PLANNING;
+        } else if (!pendingErrorNudge.empty()) {
+            if (!errorRecoveryThought) {
+                errorRecoveryThought = true;
+                firstReplyDone = false;
+            }
+            if (!messages.empty() && messages.back().role == MessageRole::USER && !messages.back().parts) {
+                messages.back().content += "\n\n" + pendingErrorNudge;
+            } else {
+                messages.push_back(Message::fromUser(pendingErrorNudge));
+            }
+            pendingErrorNudge.clear();
+            pendingErrorNudgeTool.clear();
         }
 
         // Recomposed each step so mid-loop tool changes are visible, but always
@@ -6836,27 +7253,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     warnedLoop = toolCallHistory;
                     warnedLoop.emplace_back(tc.name, sameCall);
                     toolCallHistory.clear();
+                    errorTracker.clear();
+                    pendingErrorNudge.clear();
+                    pendingErrorNudgeTool.clear();
                     continue;
                 }
 
                 json toolResult = runNativeCall(tc, toolArgs);
 
+                const bool callFailed =
+                    toolFailure(toolResult).has_value() || !turnToolCalls_.back().commandFailure.empty();
                 recordToolCall(toolCallHistory, tc.name, sameCall, cfg.maxConsecutiveRepeats, loopCycleCap);
-                noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
+                noteCallRan(key, toolResult, callFailed);
                 announcePushes = 0;  // narration that is followed by the work is progress
 
                 appendToolResult(tc.name, toolArgs, toolResult, tc.id, !key.empty());
 
-                lastToolFailed = false;
-                if (auto err = toolFailure(toolResult)) {
-                    ++errorCount;
-                    lastError = *err;
-                    executionState_ = AgentState::ERROR_RECOVERY;
-                    lastToolFailed = true;
-                    retireNote();  // it acted: the hand-back has served
-                } else {
-                    toolSucceeded(tc.name, sameCall);
-                    if (tc.name == "update_plan") modelUpdatedPlan = true;
+                if (recordToolOutcome(tc.name, sameCall, toolResult)) {
+                    loopDetected = true;
+                    break;
                 }
             }
 
@@ -7154,6 +7569,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 warnedLoop = toolCallHistory;
                 warnedLoop.emplace_back(toolName, sameCall);
                 toolCallHistory.clear();
+                errorTracker.clear();
+                pendingErrorNudge.clear();
+                pendingErrorNudgeTool.clear();
                 continue;
             }
 
@@ -7167,22 +7585,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printToolComplete();
             console_->prettyPrintJson(toolResult, "Tool Result");
 
+            const bool callFailed =
+                toolFailure(toolResult).has_value() || !turnToolCalls_.back().commandFailure.empty();
             recordToolCall(toolCallHistory, toolName, sameCall, cfg.maxConsecutiveRepeats);
-            noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
+            noteCallRan(key, toolResult, callFailed);
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
             appendToolResult(toolName, toolArgs, toolResult, std::nullopt, !key.empty());
 
-            lastToolFailed = false;
-            if (auto err = toolFailure(toolResult)) {
-                ++errorCount;
-                lastError = *err;
-                executionState_ = AgentState::ERROR_RECOVERY;
-                lastToolFailed = true;
-                retireNote();  // it acted: the hand-back has served
-            } else {
-                toolSucceeded(toolName, sameCall);
+            if (recordToolOutcome(toolName, sameCall, toolResult)) {
+                break;
             }
 
             if (parsed.droppedToolCalls > 0) {
@@ -7317,20 +7730,24 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Out of steps, stopped in a loop, or no reply: one tool-free call for an honest wrap-up.
     if (finalAnswer.empty() && !stopRequested()) {
         if (stopReason.empty()) stopReason = "cap";
-        const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
-                          : stopReason == "time"  ? "[Time limit nearly reached]"
-                          : stopReason == "empty" ? "[Stopped: empty replies]"
-                          : connectionLost        ? "[Stopped: the connection to the model was lost]"
-                          : stopReason == "error" ? "[Stopped: your last reply could not be used]"
-                          : stopReason == "tool_call_format" ? "[Stopped: your tool calls could not be read]"
-                                                  : "[Step limit reached]";
-        console_->printWarning(std::string(why) + " Asking for a closing answer.");
+        const std::string why =
+            stopReason == "loop"
+                ? (repeatedErrorStop.empty()
+                       ? std::string("[Stopped: repeated tool calls]")
+                       : "[Stopped: repeated tool error — " + repeatedErrorStop + "]")
+            : stopReason == "time"  ? std::string("[Time limit nearly reached]")
+            : stopReason == "empty" ? std::string("[Stopped: empty replies]")
+            : connectionLost        ? std::string("[Stopped: the connection to the model was lost]")
+            : stopReason == "error" ? std::string("[Stopped: your last reply could not be used]")
+            : stopReason == "tool_call_format" ? std::string("[Stopped: your tool calls could not be read]")
+                                    : std::string("[Step limit reached]");
+        console_->printWarning(why + " Asking for a closing answer.");
         if (cfg.stepBudgetNotices) {
             retireNote();
             Message closing;
             closing.role = MessageRole::USER;
             closing.content =
-                std::string(why) +
+                why +
                 " You cannot call any more tools for this request. In plain text, give your "
                 "final answer: what you completed, the results so far, and what is still "
                 "unfinished. Do not claim work you did not do.";
@@ -7433,8 +7850,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (checkedAnswerStands) keepCheckedAnswer();
         if (finalAnswer.empty() && serverStopped && !cfg.headless) cutReply(nullptr);
         if (finalAnswer.empty()) {
+            const auto repeatedErrorFinal = [&] {
+                std::string msg = "Task stopped before it was finished: " + repeatedErrorStop;
+                if (!msg.empty() && msg.back() != '.') msg += '.';
+                return msg;
+            };
             finalAnswer = stopReason == "loop"
-                              ? "Task stopped before it was finished: the model kept repeating the same tool call."
+                              ? (repeatedErrorStop.empty()
+                                     ? std::string("Task stopped before it was finished: the model kept repeating the same tool call.")
+                                     : repeatedErrorFinal())
                           : stopReason == "tool_call_format"
                               ? malformedReport
                           : stopReason == "error"
