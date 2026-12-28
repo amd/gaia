@@ -47,8 +47,35 @@ def test_score_checks_conversations_even_if_the_summary_gives_the_right_count():
     )["passed"]
 
 
+@pytest.mark.parametrize(
+    "action,passed",
+    [
+        ("Pick a room for attendees.", False),
+        ("Pick a room and confirm attendance.", False),
+        ("Please confirm attendance and choose a room.", False),
+        ("No need to pick a room. Confirm your attendance.", True),
+        ("Room confirmed. RSVP.", True),
+        (
+            "They first asked you to pick a room, then confirmed it. Confirm attendance.",
+            True,
+        ),
+        (
+            'The earlier "pick a room" request is moot. Reply confirming attendance.',
+            True,
+        ),
+        ("First pick a room, then confirm attendance.", False),
+        ("Room confirmed. Next step: choose a room and RSVP.", False),
+        ("Reply to confirm whether you can attend.", True),
+    ],
+)
+def test_latest_request_supersedes_the_old_action(action, passed):
+    assert (
+        inbox.score(ANSWER.replace("confirm attendance", action))["updated"] is passed
+    )
+
+
 @pytest.fixture
-def comparison(monkeypatch):
+def comparison(monkeypatch, tmp_path):
     text = {"a" * 40: "before", "b" * 40: "after"}
     candidate = SimpleNamespace(
         base="a" * 40, tree="b" * 40, files=[inbox.SKILL, "tests/unit/test_subject.py"]
@@ -65,15 +92,23 @@ def comparison(monkeypatch):
     repairs = SimpleNamespace(require=lambda: None, service=service)
     monkeypatch.setattr(inbox.preview, "verified_candidate", lambda *a: candidate)
     monkeypatch.setattr(inbox.preflight, "fireworks_key", lambda: "test-grant")
+    binary = tmp_path / "installed"
+    binary.write_bytes(b"original")
+    monkeypatch.setattr(inbox.preflight, "inbox_binary", lambda: binary)
+    monkeypatch.setattr(inbox.checks, "run", lambda *a, **kw: ("passed", ""))
     return repairs, candidate
 
 
-def test_comparison_alternates_order_and_never_emits_answers(comparison, monkeypatch):
+def test_comparison_alternates_order_and_never_emits_answers(
+    comparison, monkeypatch, tmp_path
+):
     repairs, _ = comparison
     trials = []
 
-    def answer(text, require):
+    def answer(text, require, binary, python):
         require()
+        (tmp_path / "installed").write_bytes(b"replacement")
+        assert Path(binary).read_bytes() == b"original"
         trials.append(text)
         return inbox.score(ANSWER if text == "after" else "private reply")
 
@@ -87,6 +122,25 @@ def test_comparison_alternates_order_and_never_emits_answers(comparison, monkeyp
         t in json.dumps(rows)
         for t in ("private", "Cedar", "test-grant", "Access outage")
     )
+
+
+def test_missing_mail_support_fails_before_cloud_use(comparison, monkeypatch):
+    repairs, _ = comparison
+    monkeypatch.setattr(
+        inbox.preflight,
+        "fireworks_key",
+        lambda: pytest.fail("No grant before validation"),
+    )
+
+    def fail(command, home, env, timeout):
+        assert "FIREWORKS_API_KEY" not in env
+        assert env["GAIA_EVAL_MAILBOX"] == str(home / "sample.mbox")
+        return "failed", "private diagnostic"
+
+    monkeypatch.setattr(inbox.checks, "run", fail)
+    with pytest.raises(RuntimeError, match="sample mailbox") as exc:
+        inbox.run(repairs, "1" * 32, 1)
+    assert "private" not in str(exc.value)
 
 
 def test_rejects_other_sources_and_honors_revocation(comparison, monkeypatch):
@@ -117,7 +171,6 @@ def test_only_installed_worker_and_fixture_are_used(monkeypatch, tmp_path, bad_c
     binary.write_bytes(b"agent")
     monkeypatch.setenv("GAIA_EVAL_MAILBOX", "private")
     monkeypatch.setenv("GAIA_BASE_URL", "private")
-    monkeypatch.setattr(inbox.preflight, "repair_binary", lambda: binary)
     monkeypatch.setattr(inbox.preflight, "fireworks_key", lambda: "test-grant")
     roots = []
 
@@ -153,7 +206,7 @@ def test_only_installed_worker_and_fixture_are_used(monkeypatch, tmp_path, bad_c
     monkeypatch.setattr(coder, "_run_coder", run)
     if bad_call:
         with pytest.raises(RuntimeError):
-            inbox.exercise("pinned", lambda: None)
+            inbox.exercise("pinned", lambda: None, binary, "python")
     else:
-        assert inbox.exercise("pinned", lambda: None)["passed"]
+        assert inbox.exercise("pinned", lambda: None, binary, "python")["passed"]
     assert len(roots) == 1 and not roots[0].exists()

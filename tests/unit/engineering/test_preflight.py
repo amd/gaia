@@ -16,7 +16,6 @@ from gaia.engineering import preflight
 def isolated(monkeypatch):
     monkeypatch.setattr(preflight.shutil, "which", lambda command: command)
     monkeypatch.setattr(preflight, "find_gaiacpp", lambda: "gaiacpp")
-    monkeypatch.setattr(preflight, "_capable", lambda binary: True)
     monkeypatch.setattr(preflight.local_only, "cloud_blocked", lambda: False)
     monkeypatch.setattr(preflight.cloud_keys, "env_key", lambda _: "private-credential")
     monkeypatch.setattr(preflight.cloud_keys, "recall_key", lambda _: None)
@@ -56,7 +55,31 @@ def test_native_probe_has_no_model_or_user_context(code, expected, monkeypatch):
     assert preflight._probe("synthetic", code, 1) is expected
 
 
-def test_github_is_opt_in_and_only_returns_readiness(monkeypatch):
+def test_older_worker_support_does_not_imply_inbox_benchmark_support(
+    tmp_path, monkeypatch
+):
+    native = tmp_path / "gaiacpp"
+    native.write_bytes(b"test")
+    monkeypatch.setattr(preflight, "find_gaiacpp", lambda: native)
+
+    def probe(cmd, **kw):
+        assert cmd[-1] == "--version"
+        return SimpleNamespace(
+            returncode=0 if cmd[1] == "--repair-worktree" else 1, stdout=b"gaiacpp 1"
+        )
+
+    monkeypatch.setattr(preflight.subprocess, "run", probe)
+    assert preflight.repair_binary() == native
+    with pytest.raises(RuntimeError, match="inbox benchmark"):
+        preflight.inbox_binary()
+
+
+@pytest.fixture
+def capable(monkeypatch):
+    monkeypatch.setattr(preflight, "_capable", lambda binary: True)
+
+
+def test_github_is_opt_in_and_only_returns_readiness(monkeypatch, capable):
     calls = []
 
     def run(cmd, **kwargs):
@@ -90,7 +113,7 @@ def test_github_is_opt_in_and_only_returns_readiness(monkeypatch):
 
 
 @pytest.mark.parametrize("disable", ["git", "gh", "gaiacpp", "key", "policy"])
-def test_local_work_does_not_need_a_github_login(monkeypatch, disable):
+def test_local_work_does_not_need_a_github_login(monkeypatch, disable, capable):
     monkeypatch.setattr(
         preflight.shutil, "which", lambda name: None if name == disable else name
     )
@@ -115,7 +138,7 @@ def test_local_work_does_not_need_a_github_login(monkeypatch, disable):
     assert "sensitive" not in str(result)
 
 
-def test_credentials_and_cli_stderr_never_reach_status(monkeypatch):
+def test_credentials_and_cli_stderr_never_reach_status(monkeypatch, capable):
     monkeypatch.setattr(
         preflight.subprocess,
         "run",

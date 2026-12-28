@@ -168,7 +168,7 @@ def gmail_message(raw=RAW_MESSAGE, **overrides):
     """A Gmail-API-shape payload built by the real mbox translator."""
     import email
 
-    from tests.fixtures.email.fake_gmail import mbox_message_to_gmail_payload
+    from gaia.agents.tools._email.fake_gmail import mbox_message_to_gmail_payload
 
     payload = mbox_message_to_gmail_payload(email.message_from_string(raw))
     payload.update(overrides)

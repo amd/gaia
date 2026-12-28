@@ -16,7 +16,7 @@ import re
 import httpx
 
 from gaia.agents.tools._email import gmail, graph
-from tests.fixtures.email.fake_gmail import mbox_message_to_gmail_payload
+from gaia.agents.tools._email.fake_gmail import mbox_message_to_gmail_payload
 
 PDF = {"name": "contract.pdf", "mime_type": "application/pdf", "size": 84213}
 

@@ -24,11 +24,13 @@ UPGRADE = "Update gaiacpp to a build with managed repairs or set GAIA_GAIACPP_PA
 
 
 @lru_cache(maxsize=4)
-def _probe(binary: str, modified: int, size: int) -> bool:
+def _probe(
+    binary: str, modified: int, size: int, switch: str = "--repair-worktree"
+) -> bool:
     """The native parser rejects an unknown switch before it sees --version."""
     with isolated_profile() as env:
         result = subprocess.run(
-            [binary, "--repair-worktree", "--version"],
+            [binary, switch, "--version"],
             env=env,
             cwd=env["HOME"],
             stdin=subprocess.DEVNULL,
@@ -40,10 +42,10 @@ def _probe(binary: str, modified: int, size: int) -> bool:
     return result.returncode == 0 and result.stdout.startswith(b"gaiacpp ")
 
 
-def _capable(binary):
+def _capable(binary, switch="--repair-worktree"):
     try:
         info = Path(binary).stat()
-        return _probe(str(binary), info.st_mtime_ns, info.st_size)
+        return _probe(str(binary), info.st_mtime_ns, info.st_size, switch)
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -52,6 +54,15 @@ def repair_binary():
     binary = find_gaiacpp()
     if not _capable(binary):
         raise RuntimeError(UPGRADE)
+    return binary
+
+
+def inbox_binary():
+    binary = find_gaiacpp()
+    if not _capable(binary, "--inbox-benchmark"):
+        raise RuntimeError(
+            "Update gaiacpp to a build with the inbox benchmark or set GAIA_GAIACPP_PATH."
+        )
     return binary
 
 
