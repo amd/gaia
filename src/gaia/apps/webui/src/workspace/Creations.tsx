@@ -10,7 +10,7 @@ import { historyLookup } from './historyLookup';
 import { creationPage } from '../stores/workStore';
 import type { WorkCreation, WorkLink } from '../types/api.gen';
 import { useDesk } from './deskContext';
-import { WorkList, when } from './WorkParts';
+import { WorkList, when, workHit } from './WorkParts';
 import { chatRevision, folderOf, topic, type Sources } from './workModel';
 import { WorkPrint } from './WorkPrint';
 
@@ -126,8 +126,18 @@ export function Creations({ scope }: { scope?: Scope }) {
 }
 
 function CreationList({ scope, query }: { scope?: Scope; query: string }) {
-    const { index } = useDesk();
     const t = useT();
+    const results = useCreationResults(query, scope);
+    return <div>
+        {!scope && <div className="work-row work-section"><h2>{t('work.tab.creations')}</h2></div>}
+        <p className="work-hint">{t('work.creationsHelp')}</p>
+        <CreationRows results={results} scope={scope} query={query} />
+    </div>;
+}
+
+/** Consumers are keyed by query and project so a new search starts with a clean cursor. */
+export function useCreationResults(query: string, scope?: Scope) {
+    const { index } = useDesk();
     const [items, setItems] = useState<WorkCreation[]>([]);
     const [cursor, setCursor] = useState<number | null>(null);
     const [next, setNext] = useState<number | null>(null);
@@ -135,7 +145,6 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
     const [bad, setBad] = useState(0);
     const [loading, setLoading] = useState(true);
     const [attempt, retry] = useState(0);
-    const [open, setOpen] = useState<string>();
     const project = scope?.id ?? null;
     useEffect(() => {
         const controller = new AbortController();
@@ -155,11 +164,19 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
 
     const lookup = useMemo(() => historyLookup(items), [items]);
     const rows = useMemo(() => groupCreations(items, index, scope), [items, index, scope]);
-    return <div>
-        {!scope && <div className="work-row work-section"><h2>{t('work.tab.creations')}</h2></div>}
-        <p className="work-hint">{t('work.creationsHelp')}</p>
+    return { rows, lookup, loading, error, bad, next, more: () => setCursor(next), reload: () => retry(attempt + 1) };
+}
+
+export function CreationRows({ results, scope, query, compact }: {
+    results: ReturnType<typeof useCreationResults>; scope?: Scope; query: string; compact?: boolean;
+}) {
+    const { index } = useDesk();
+    const t = useT();
+    const [open, setOpen] = useState<string>();
+    const { rows, lookup, loading, error, bad, next, more, reload } = results;
+    return <>
         {bad > 0 && <p role="alert">{t('work.partial')}</p>}
-        {(rows.length > 0 || (!error && !loading)) && <WorkList items={rows} key={scope ? 'project' : query}
+        {(rows.length > 0 || (!error && !loading)) && <WorkList items={rows} page={compact ? 4 : 36} key={scope ? 'project' : query}
             empty={next ? t('work.noRecent') : query && !scope ? undefined : t('work.noCreations')}>
             {(entries) => {
                 const { key, path, created_at } = entries[0];
@@ -170,8 +187,8 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
                         <span className="work-mini-print">
                             {topic(filename(path)) === 'conversation' ? <FileText size={22} /> : <WorkPrint name={topic(filename(path))} />}
                         </span>
-                        <span className="work-row-text"><bdi>{visibleName(filename(path))}</bdi>
-                            <small><bdi>{folderOf(path)}</bdi> · {when(recorded(created_at), t)}</small>
+                        <span className="work-row-text"><bdi>{workHit(visibleName(filename(path)), query)}</bdi>
+                            <small><bdi>{workHit(folderOf(path), query)}</bdi> · {when(recorded(created_at), t)}</small>
                         </span>
                         {entries.length > 1 && <span className="work-caption"><History size={14} /> {entries.length}</span>}
                         <ChevronDown size={16} />
@@ -184,8 +201,8 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
         {loading ? <p role="status">{t('work.loading')}</p> : error ? (
             <div className="work-status" role="alert">
                 <span>{t('work.problem.load')}</span>
-                <button className="work-secondary" onClick={() => retry(attempt + 1)}>{t('work.reload')}</button>
+                <button className="work-secondary" onClick={reload}>{t('work.reload')}</button>
             </div>
-        ) : next && <button type="button" className="work-secondary work-more" onClick={() => setCursor(next)}>{t('work.older')}</button>}
-    </div>;
+        ) : next && <button type="button" className="work-secondary work-more" onClick={more}>{t('work.older')}</button>}
+    </>;
 }

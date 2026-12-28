@@ -18,6 +18,7 @@ import { ChooseProject, ProjectBook, ProjectEditor, Projects } from './Projects'
 import { WatchEditor, Watching } from './Watching';
 import { WorkChats } from './WorkChats';
 import { Creations } from './Creations';
+import { WorkSearch } from './WorkSearch';
 import { Brief } from './Brief';
 import './MyWork.css';
 
@@ -95,6 +96,10 @@ export function MyWork({ onOpen, onPrepare }: {
     const body = useRef<HTMLDivElement>(null);
     const search = useRef<HTMLInputElement>(null);
     const [text, setText] = useState('');
+    const [everywhere, setEverywhere] = useState(() => !request?.tab || request.tab === 'projects');
+    const across = page.view === 'list' && everywhere && !!text.trim();
+    const searchLabel = page.view === 'list' && !everywhere
+        ? t.bare('work.searchIn', { area: t.bare(`work.tab.${page.tab}`) }) : t.bare('work.search');
     const [status, setStatus] = useState('');
     const [editing, setEditing] = useState(false);
     const [confirm, setConfirm] = useState<{ go: () => void } | null>(null);
@@ -119,7 +124,10 @@ export function MyWork({ onOpen, onPrepare }: {
         setEditing(false);
         setConfirm(null);
         setStatus('');
-        if (next.view === 'list') setText('');
+        if (next.view === 'list') {
+            setText('');
+            setEverywhere(next.tab === 'projects');
+        }
         setTrail((old) => {
             if (next.view === 'list') return [next];
             const path = replace ? old.slice(0, -1) : old;
@@ -179,6 +187,7 @@ export function MyWork({ onOpen, onPrepare }: {
     const gateGroup = proposal && !actions?.learn;
     const checking = memory === null || (!ready && memory === 'on' && !privateChat);
     const select = (tab: WorkTab) => {
+        setEverywhere(false);
         setStatus('');
         setTrail([{ view: 'list', tab }]);
     };
@@ -193,15 +202,33 @@ export function MyWork({ onOpen, onPrepare }: {
                     <h1>{t('work.title')}</h1>
                     {page.view === 'list' && <label className="work-search">
                         <Search size={16} />
-                        <input ref={search} aria-label={t('work.search')} placeholder={t.bare('work.search')}
-                            type="search" maxLength={240} value={text} onChange={(e) => setText(e.target.value)} />
+                        <input ref={search} aria-label={searchLabel} placeholder={searchLabel}
+                            type="search" maxLength={240} value={text}
+                            onKeyDown={(e) => {
+                                if (!across || e.key !== 'ArrowDown' || e.nativeEvent.isComposing) return;
+                                const firstHit = body.current?.querySelector<HTMLButtonElement>('.work-found button.work-main:enabled');
+                                if (firstHit) {
+                                    e.preventDefault();
+                                    firstHit.focus();
+                                }
+                            }}
+                            onChange={(e) => {
+                                setText(e.target.value);
+                                body.current?.scrollTo?.({ top: 0 });
+                            }} />
                     </label>}
                     {page.view !== 'options' && <button className="btn-icon" onClick={() => guard(() => navigate({ view: 'options' }))}
                         aria-label={t('work.options')} title={t('work.options')}><SlidersHorizontal size={17} /></button>}
                     <button className="btn-icon" aria-label={t('work.close')} onClick={() => guard(close)}><X size={18} /></button>
                 </header>
                 {page.view === 'list' && <nav className="work-tabs" aria-label={t('work.title')}>
-                    {tabs.map(([tab, Icon]) => <button type="button" key={tab} aria-current={page.tab === tab ? 'page' : undefined}
+                    {text.trim() && <button type="button" aria-label={t.bare('work.currentResults')} aria-current={across ? 'page' : undefined}
+                        onClick={() => { setEverywhere(true); body.current?.scrollTo?.({ top: 0 }); }}>
+                        <Search size={16} />
+                        <span className="work-wide">{t.bare('work.currentResults')}</span>
+                        <span className="work-narrow">{t.bare('work.filter.all')}</span>
+                    </button>}
+                    {tabs.map(([tab, Icon]) => <button type="button" key={tab} aria-current={!across && page.tab === tab ? 'page' : undefined}
                         onClick={() => select(tab)}>
                         <Icon size={16} />{t.bare(`work.tab.${tab}`)}
                         {tab === 'watching' && changed && <span className="work-dot" role="img" aria-label={t('work.reason.changed')} />}
@@ -238,7 +265,8 @@ export function MyWork({ onOpen, onPrepare }: {
                     {(!gateGroup || checked.current === page) && (actions ? <DeskContext.Provider value={actions}>
                         <div className="work-page" key={page.view === 'list' ? page.tab : page.view}
                             inert={page.view === 'project' && saving || undefined} aria-busy={saving}>
-                            {content(page)}
+                            {across ? (ready ? <WorkSearch key={actions.query} /> :
+                                <p className="work-hint" role="status">{t('work.chatRefresh')}</p>) : content(page)}
                         </div>
                     </DeskContext.Provider> : loading && <p role="status">{t('work.loading')}</p>)}
                 </div>

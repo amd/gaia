@@ -1103,3 +1103,97 @@ test('a first project needs no history and makes no suggestions with Memory off'
     expect(app.desk.projects[0].links).toEqual([]);
     expect(app.issues).toEqual([]);
 });
+
+test('one search finds a project, follow-up, chat, library file and creation without exposing private matches', async ({ page }) => {
+    const trip = chat(0, 'Mount Baker rides', 1);
+    const chatB = chat(1, 'Cabin reservation', 2);
+    const privateTrip = { ...chat(2, 'Baker private chat', 2, ['private']), private: true };
+    const project = { id: 'baker', name: 'Ski weekend', notes: 'Mount Baker', next_step: 'Confirm the van by Friday',
+        updated: NOW.valueOf(), archived: false, links: [{ kind: 'chat' as const, id: trip.id, message_id: null }] };
+    const paid = { id: chatB.id, kind: 'chat' as const, note: 'Pay the Baker cabin deposit', due: NOW.valueOf() + day,
+        seen: '', paused: false, shelved: false };
+    const app = await desktop(page, {
+        chats: [trip, chatB, privateTrip],
+        docs: [file('ride', 'Baker shuttle.pdf', 'Ski trips'), file('private', 'Baker private card.pdf', 'Personal')],
+        desk: { ...empty(), projects: [project,
+            { ...project, id: 'old', name: 'Baker archived', archived: true },
+            { ...project, id: 'private', name: 'Baker private notes', links: [{ ...project.links[0], id: privateTrip.id }] }],
+            watches: [paid, { ...paid, id: privateTrip.id, note: 'Baker private deposit' }] },
+    });
+    const record = (path: string, session_id: string) => ({ key: path, path, session_id, message_id: 6, created_at: ago(1) });
+    const items = [record('C:/Trips/Baker costs.xlsx', trip.id), record('C:/Trips/Baker private file.docx', privateTrip.id)];
+    await page.route(u => u.pathname === '/api/my-work/creations/search', r => r.fulfill({
+        json: { items: r.request().postDataJSON().text === 'Baker' ? items : [], unreadable: 0, before: null },
+    }));
+    await page.route(u => u.pathname === '/api/sessions/search', r => {
+        const query = new URL(r.request().url()).searchParams.get('q');
+        const results = [chatB, privateTrip].map(s => ({ session_id: s.id, field: 'message',
+            snippet: { before: 'The ', match: 'Baker', after: ' cabin sleeps four' } }));
+        return r.fulfill({ json: { query, results: query === 'Baker' ? results : [], truncated: false } });
+    });
+    await openWork(page);
+    const panel = pane(page);
+    const search = panel.getByRole('searchbox');
+    await search.fill('Baker');
+    await expect(panel.getByRole('region', { name: 'Projects' })).toContainText('Ski weekend');
+    await expect(panel.getByRole('region', { name: 'Watching' })).toContainText(paid.note);
+    await expect(panel.getByRole('region', { name: 'Chats' })).toContainText('Baker cabin sleeps four');
+    await expect(panel.getByRole('region', { name: 'Creations' })).toContainText('Baker costs.xlsx');
+    await expect(panel.getByRole('region', { name: 'Library files' })).toContainText('Baker shuttle.pdf');
+    await expect(panel).not.toContainText(/private|archived/);
+    await expect(panel.getByRole('region', { name: 'Projects' }).locator('mark')).toHaveText('Baker');
+    await search.press('ArrowDown');
+    await expect(panel.locator('.work-found .work-main').first()).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(panel.locator('.work-book')).toContainText('Ski weekend');
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('Baker');
+    await panel.getByRole('button', { name: 'Creations', exact: true }).click();
+    await expect(search).toHaveAccessibleName('Search in Creations');
+    await expect(panel.locator('.work-file')).toHaveCount(1);
+    await panel.getByRole('button', { name: 'Current work' }).click();
+    await expect(panel.getByRole('region', { name: 'Projects' })).toBeVisible();
+    await search.fill('Los Angeles');
+    await expect(panel).toContainText('No matches in current work');
+    await expect(panel).not.toContainText('Baker');
+    expect(app.issues).toEqual([]);
+});
+
+test('a delayed file match cannot replace a newer search and one failed service leaves local results usable', async ({ page }) => {
+    const chatA = chat(0, 'Café renovation');
+    const app = await desktop(page, { chats: [chatA], docs: [file('proposal', 'Café estimate.pdf', 'Finances')] });
+    const held = gate();
+    const started = gate();
+    const delivered = gate();
+    await page.route(u => u.pathname === '/api/my-work/creations/search', async r => {
+        const { text } = r.request().postDataJSON();
+        if (text === 'kitchen') {
+            started.release();
+            await held.wait;
+        }
+        const path = 'C:/Cafe/kitchen.pdf';
+        const item = { key: path, path, session_id: chatA.id, message_id: 3, created_at: ago(1) };
+        await r.fulfill({ json: { items: text === 'kitchen' ? [item] : [], unreadable: 0, before: null } });
+        if (text === 'kitchen') delivered.release();
+    });
+    await page.route(u => u.pathname === '/api/sessions/search',
+        r => r.fulfill({ status: 503, json: { detail: 'offline' } }));
+    await openWork(page);
+    const panel = pane(page);
+    const search = panel.getByRole('searchbox');
+    await search.fill('kitchen');
+    await started.wait;
+    await search.fill('cafe');
+    await expect(panel.getByRole('alert')).toContainText('Message search is unavailable');
+    await expect(panel.getByRole('region', { name: 'Library files' }).locator('mark')).toHaveText('Café');
+    await expect(panel.getByRole('region', { name: 'Chats' })).toContainText(chatA.title);
+    held.release();
+    await delivered.wait;
+    await expect(panel).not.toContainText('kitchen');
+    await panel.getByRole('button', { name: /Café estimate.pdf/ }).first().click();
+    await expect(panel.locator('.work-brief')).toContainText('Café estimate.pdf');
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('cafe');
+    await expect(panel).not.toContainText('kitchen');
+    expect(app.issues).toEqual([]);
+});

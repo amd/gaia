@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { foldText, splitMatch } from '../utils/chatSearch';
 import { visibleName } from '../utils/calendarApproval.core';
 import { useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronRight, Eye, FileText, FolderPlus, MessagesSquare } from 'lucide-react';
@@ -10,10 +11,27 @@ import { dateLocale, type Translate } from '../i18n/translator';
 import { useDesk } from './deskContext';
 import { distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, type Source, type Sources } from './workModel';
 
+/** The original spelling stays visible even when the search ignores accents.
+ * Keep matches near the start of clipped notes and long paths. */
+export function workHit(text: string, query?: string) {
+    if (!query) return text;
+    const hit = splitMatch(text, query) ?? (query.includes(' ') ? splitMatch(text, query.split(/\s+/)[0]) : null);
+    if (!hit) return text;
+    const before = hit.before.length > 30 ? '…' + Array.from(hit.before).slice(-22).join('') : hit.before;
+    return <>{before}<mark className="work-match">{hit.match}</mark>{hit.after}</>;
+}
+
+export function matchTerms(query: string) {
+    const terms = foldText(query.trim()).split(/\s+/);
+    return (...fields: (string | undefined)[]) => {
+        if (!query) return true;
+        const text = foldText(fields.filter(Boolean).join(' '));
+        return !!terms[0] && terms.every((part) => text.includes(part));
+    };
+}
+
 export function matches(query: string, ...fields: (string | undefined)[]) {
-    if (!query) return true;
-    const text = fields.filter(Boolean).join(' ').toLocaleLowerCase();
-    return query.toLocaleLowerCase().split(/\s+/).every((part) => text.includes(part));
+    return matchTerms(query)(...fields);
 }
 
 export function when(value: string | number | null, t: Translate) {
@@ -55,7 +73,7 @@ export function WorkList<T>({ items, children, page = 36, empty }: {
     </div>;
 }
 
-export function SourceInfo({ link, detail }: { link: WorkLink; detail?: string }) {
+export function SourceInfo({ link, detail, query }: { link: WorkLink; detail?: string; query?: string }) {
     const t = useT();
     const { index } = useDesk();
     const doc = link.kind === 'document' ? index.docs.get(link.id) : undefined;
@@ -68,8 +86,8 @@ export function SourceInfo({ link, detail }: { link: WorkLink; detail?: string }
     return <>
         {link.kind === 'document' ? <FileText size={17} /> : <MessagesSquare size={17} />}
         <span className="work-row-text" title={doc ? visibleName(doc.filepath) : undefined}>
-            <bdi>{name || t('work.unavailable')}</bdi>
-            {name && sub && <small className={link.message_id && detail ? 'work-quote' : undefined}><bdi>{sub}</bdi></small>}
+            <bdi>{name ? workHit(name, query) : t('work.unavailable')}</bdi>
+            {name && sub && <small className={link.message_id && detail ? 'work-quote' : undefined}><bdi>{workHit(sub, query)}</bdi></small>}
         </span>
     </>;
 }
@@ -93,8 +111,8 @@ export function WatchButton({ source, shelve = false, compact = false }: { sourc
     );
 }
 
-export function LinkedRow({ link, detail, canAdd = false, watch = true }: {
-    link: WorkLink; detail?: string; canAdd?: boolean; watch?: boolean;
+export function LinkedRow({ link, detail, canAdd = false, watch = true, query }: {
+    link: WorkLink; detail?: string; canAdd?: boolean; watch?: boolean; query?: string;
 }) {
     const t = useT();
     const { index, openChat, navigate } = useDesk();
@@ -104,16 +122,16 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true }: {
         <div className="work-row">
             {link.kind === 'chat' && available ? (
                 <button type="button" className="work-main" onClick={() => openChat(link)}>
-                    <SourceInfo link={link} detail={detail} /><ArrowUpRight size={15} />
+                    <SourceInfo link={link} detail={detail} query={query} /><ArrowUpRight size={15} />
                 </button>
             ) : doc && readyFile(doc) ? (
                 <button className="work-main" title={visibleName(doc.filepath)}
                     onClick={() => navigate({ view: 'brief', file: doc.id })}>
-                    <SourceInfo link={link} detail={detail} /><ArrowUpRight size={15} />
+                    <SourceInfo link={link} detail={detail} query={query} /><ArrowUpRight size={15} />
                 </button>
             ) : (
                 <span className="work-main" title={doc ? visibleName(doc.filepath) : undefined}>
-                    <SourceInfo link={link} detail={detail} />
+                    <SourceInfo link={link} detail={detail} query={query} />
                 </span>
             )}
             {available && canAdd && <button type="button" className="btn-icon" title={t('work.add')}
@@ -124,10 +142,10 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true }: {
     );
 }
 
-export function Forward({ title, detail, go }: { title: string; detail?: string; go: () => void }) {
+export function Forward({ title, detail, go, query }: { title: string; detail?: string; go: () => void; query?: string }) {
     return (
         <button type="button" className="work-main work-forward" onClick={go}>
-            <span className="work-row-text"><bdi>{title}</bdi>{detail && <small><bdi>{detail}</bdi></small>}</span>
+            <span className="work-row-text"><bdi>{workHit(title, query)}</bdi>{detail && <small><bdi>{workHit(detail, query)}</bdi></small>}</span>
             <ChevronRight size={17} className="work-back" />
         </button>
     );

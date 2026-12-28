@@ -8,13 +8,11 @@ import { searchSessions } from '../services/api';
 import type { SessionSearchResponse } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { useDesk } from './deskContext';
-import { SourceInfo, WorkList, matches, when } from './WorkParts';
+import { SourceInfo, WorkList, matchTerms, when } from './WorkParts';
 import { stamp } from './workModel';
 
-export function WorkChats() {
-    const t = useT();
-    const { active, query, index, navigate, openChat } = useDesk();
-    const [filter, setFilter] = useState('all');
+export function useChatResults(filter = 'all') {
+    const { active, query, index } = useDesk();
     const [hits, setHits] = useState<SessionSearchResponse>();
     const [failed, setFailed] = useState(false);
     useEffect(() => {
@@ -32,18 +30,28 @@ export function WorkChats() {
 
     const drafts = active.drafts;
     const rows = useMemo(() => {
+        const matches = matchTerms(query);
         const found = new Map((hits?.query === query ? hits.results : []).map((r) => [r.session_id, r]));
         return [...index.chats.values()].flatMap((chat) => {
             const draft = drafts.has(chatDraftKey(chat.id));
             const input = !!active.awaiting[chat.id];
             const hit = found.get(chat.id);
             if ((filter === 'drafts' && !draft) || (filter === 'unread' && !chat.unread) ||
-                (filter === 'input' && !input) || (!hit && !matches(query, chat.title))) return [];
+                (filter === 'input' && !input) || (!hit && !matches(chat.title, index.repeatedTitles.has(chat.id) ? '#' + chat.id.slice(-6) : undefined))) return [];
             const snippet = hit?.field === 'message' ? hit.snippet : null;
             return [{ chat, draft, input, at: stamp(chat.updated_at),
                 detail: snippet && [snippet.before, snippet.match, snippet.after].join('') }];
         }).sort((a, b) => Number(b.input) - Number(a.input) || b.at - a.at);
-    }, [index.chats, active.awaiting, hits, query, drafts, filter]);
+    }, [index.chats, index.repeatedTitles, active.awaiting, hits, query, drafts, filter]);
+
+    return { rows, failed, loading: !!query && !hits && !failed, truncated: hits?.truncated };
+}
+
+export function WorkChats() {
+    const t = useT();
+    const { query, index, navigate, openChat } = useDesk();
+    const [filter, setFilter] = useState('all');
+    const { rows, failed, loading, truncated } = useChatResults(filter);
 
     return <>
         <div className="work-editor-head">
@@ -56,14 +64,14 @@ export function WorkChats() {
         </div>
         <p className="work-hint">{t('work.chatHelp')}</p>
         {failed && <p role="alert">{t('work.searchFailed')}</p>}
-        {query && !hits && !failed && <p role="status" className="work-caption"><Search size={14} />{t('work.loading')}</p>}
-        {hits?.truncated && <p className="work-hint">{t('work.narrow')}</p>}
+        {loading && <p role="status" className="work-caption"><Search size={14} />{t('work.loading')}</p>}
+        {truncated && <p className="work-hint">{t('work.narrow')}</p>}
         <WorkList items={rows} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
             {({ chat, input, draft, detail }) => {
                 const link = { id: chat.id, kind: 'chat', message_id: null } as const;
                 return <div key={chat.id} className="work-row">
                     <button className="work-main" title={chat.title} onClick={() => openChat(link)}>
-                        <SourceInfo link={link} detail={detail || when(chat.updated_at, t)} />
+                        <SourceInfo link={link} detail={detail || when(chat.updated_at, t)} query={query} />
                         {input ? <span className="work-changed">{t('work.reason.input')}</span>
                             : draft ? <FilePenLine size={16} aria-label={t('work.reason.draft')} />
                                 : chat.unread && <span className="work-dot" role="img" aria-label={t('work.filter.unread')} />}

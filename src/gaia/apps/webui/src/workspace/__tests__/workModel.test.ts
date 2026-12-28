@@ -7,6 +7,7 @@ import type { Document, Schedule, Session } from '../../types';
 import type { WorkCreation, WorkDesk, WorkProject, WorkWatch } from '../../types/api.gen';
 import { chatDraftKey } from '../../utils/savedDraft';
 import { groupCreations } from '../Creations';
+import { matches, matchTerms } from '../WorkParts';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
 import {
@@ -323,6 +324,18 @@ describe('follow-up state and project lifecycle', () => {
         expect(watchState(watch, paused, now)).toBe('inactive');
         const done = workSources([], [], [{ ...schedule, run_count: 2 }], []);
         expect(watchState(watch, done, now)).toBe('changed');
+    });
+});
+
+describe('finding work from what I remember', () => {
+    it('matches terms across fields using the same accents and case as the sidebar', () => {
+        const has = matchTerms('  Munchen  strasse  ');
+        expect(has('München', 'Neue Straße')).toBe(true);
+        expect(has('München', undefined)).toBe(false);
+        expect(matches('cafe', 'Café')).toBe(true);
+        expect(matches('إيصال', 'هذا إيصال الدفع')).toBe(true);
+        expect(matches('.*', 'anything')).toBe(false);
+        expect(matches('', undefined)).toBe(true);
     });
 });
 
