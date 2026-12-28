@@ -11754,6 +11754,245 @@ TEST(GaiaAgentShellExpansion, DollarsTheShellIsMeantToFillOrNeverSeesAreLeftAlon
               "python -c \"print(f'| Meals | \\$total |')\"");
 }
 
+TEST(GaiaAgentShellExpansion, APowerShellScriptKeepsItsOwnDollarsAndBackticks) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        // $_ and lower or mixed-case names.
+        {R"x(powershell -NoProfile -Command "1..3 | ForEach-Object { $_ * 2 }")x",
+         R"x(powershell -NoProfile -Command "1..3 | ForEach-Object { \$_ * 2 }")x"},
+        {R"x(pwsh -c "$s = 5; $s + 1")x", R"x(pwsh -c "\$s = 5; \$s + 1")x"},
+        {R"x(powershell -Command "$ErrorActionPreference='Stop'; ${x}")x",
+         R"x(powershell -Command "\$ErrorActionPreference='Stop'; \${x}")x"},
+        {R"x(pwsh -c "Write-Output $(Write-Output '<')")x", R"x(pwsh -c "Write-Output \$(Write-Output '<')")x"},
+        {R"x(pwsh -c "Write-Output $(wc -l < data.csv), $x")x",
+         R"x(pwsh -c "Write-Output $(wc -l < data.csv), \$x")x"},
+        {R"x(pwsh -c "Write-Output hello` world")x", R"x(pwsh -c "Write-Output hello\` world")x"},
+        {R"x(pwsh -c "Write-Output $(Write-Output '&& || /dev/null')")x",
+         R"x(pwsh -c "Write-Output \$(Write-Output '&& || /dev/null')")x"},
+        {R"x(powershell -Command "Write-Output $($rows | % { \"<tr>$($_.Name)</tr>\" })")x",
+         R"x(powershell -Command "Write-Output \$(\$rows | % { \"<tr>\$(\$_.Name)</tr>\" })")x"},
+        {R"x(pwsh -c "Write-Output $(\"$a && $b || /dev/null\")")x",
+         R"x(pwsh -c "Write-Output \$(\"\$a && \$b || /dev/null\")")x"},
+        {R"x(powershell -Command "Write-Output $(\"a`\"<tr>$env:OS</tr>`\"b\")")x",
+         R"x(powershell -Command "Write-Output \$(\"a\`\"<tr>\$env:OS</tr>\`\"b\")")x"},
+        // $env:NAME, braced or not, and the other scopes.
+        {R"x(powershell -Command "$env:OS")x", R"x(powershell -Command "\$env:OS")x"},
+        {R"x(powershell -Command "${env:OS}; $global:N")x", R"x(powershell -Command "\${env:OS}; \$global:N")x"},
+        {R"x(env=prod; powershell -Command "$env:OS")x", R"x(env=prod; powershell -Command "\$env:OS")x"},
+        // PowerShell's own names in capitals, and capitals the script sets.
+        {R"x(powershell -Command "$NULL; $PWD; $HOME; $LASTEXITCODE")x",
+         R"x(powershell -Command "\$NULL; \$PWD; \$HOME; \$LASTEXITCODE")x"},
+        {R"x(powershell -Command "$MAX = 5; $MAX; foreach ($F in 1..2) { $F }")x",
+         R"x(powershell -Command "\$MAX = 5; \$MAX; foreach (\$F in 1..2) { \$F }")x"},
+        // The script's own assignment wins over a shell variable of the same name.
+        {R"x(s=1; powershell -Command "$s = 5; $s")x", R"x(s=1; powershell -Command "\$s = 5; \$s")x"},
+        // $( ), $?, $1.
+        {R"x(powershell -Command "'{0}' -f $(1+1)")x", R"x(powershell -Command "'{0}' -f \$(1+1)")x"},
+        {R"x(powershell -Command "Get-Date; $?")x", R"x(powershell -Command "Get-Date; \$?")x"},
+        {R"x(powershell -Command "'ab' -replace '(a)','$1x'")x", R"x(powershell -Command "'ab' -replace '(a)','\$1x'")x"},
+        // \" stays, and what follows it is still the script.
+        {R"x(powershell -Command "Write-Output \"hi $name\"")x", R"x(powershell -Command "Write-Output \"hi \$name\"")x"},
+        {R"x(powershell -Command "\\$x")x", R"x(powershell -Command "\\\$x")x"},
+        // PowerShell's escapes, which the shell would run as a command.
+        {"powershell -Command \"\\\"a`nb`tc\\\"\"", "powershell -Command \"\\\"a\\`nb\\`tc\\\"\""},
+        {"powershell -Command \"\\\"a`nsay `\\\"hi`\\\"\\\"\"", "powershell -Command \"\\\"a\\`nsay \\`\\\"hi\\`\\\"\\\"\""},
+        {"powershell -Command \"\\\"`$HOME ``x\\\"\"", "powershell -Command \"\\\"\\`\\$HOME \\`\\`x\\\"\""},
+        // Spellings of the program and its switches.
+        {R"x(PowerShell.EXE -nop -ExecutionPolicy Bypass -COMMAND "$_")x",
+         R"x(PowerShell.EXE -nop -ExecutionPolicy Bypass -COMMAND "\$_")x"},
+        {R"x(pwsh.exe /c "$_")x", R"x(pwsh.exe /c "\$_")x"},
+        {R"x(powershell -com "$_")x", R"x(powershell -com "\$_")x"},
+        {R"x("C:/Program Files/PowerShell/7/pwsh.exe" -c "$_")x", R"x("C:/Program Files/PowerShell/7/pwsh.exe" -c "\$_")x"},
+        {R"x(/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -c "$_")x",
+         R"x(/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -c "\$_")x"},
+        // Windows PowerShell runs a bare "…" as its command.
+        {R"x(powershell -NoProfile "$_")x", R"x(powershell -NoProfile "\$_")x"},
+        // Around it: a substitution, a list, a second script, a script fed on stdin.
+        {R"x(x="$(powershell -c "$env:OS")"; echo "$x")x", R"x(x="$(powershell -c "\$env:OS")"; echo "$x")x"},
+        {R"x(powershell -c "$_"; echo "$out"; pwsh -c "$_")x", R"x(powershell -c "\$_"; echo "$out"; pwsh -c "\$_")x"},
+        {"powershell -NoProfile -Command - <<EOF\n$s = $(1+1)\nEOF\necho $s",
+         "powershell -NoProfile -Command - <<EOF\n\\$s = \\$(1+1)\nEOF\necho $s"},
+        {R"x(X=1 timeout 5 powershell -c "$_")x", R"x(X=1 timeout 5 powershell -c "\$_")x"},
+        {R"x(find . -name '*.ps1' -exec powershell -c "$_" \;)x", R"x(find . -name '*.ps1' -exec powershell -c "\$_" \;)x"},
+        // A path's last backslash swallowed the closing quote.
+        {R"x(powershell -Command "$_; dir C:\")x", R"x(powershell -Command "\$_; dir C:\\")x"},
+        {R"x(powershell -Command "dir C:\" | head -5)x", R"x(powershell -Command "dir C:\\" | head -5)x"},
+        {R"x(powershell -c "python -c 'print(1)'; $x")x", R"x(powershell -c "python -c 'print(1)'; \$x")x"},
+    };
+    for (const auto& [wrote, runs] : cases) {
+        EXPECT_EQ(GaiaAgent::keepScriptDollars(wrote), runs);
+        EXPECT_EQ(GaiaAgent::keepScriptDollars(runs), runs) << "changed again";
+    }
+}
+
+TEST(GaiaAgentShellExpansion, APowerShellCommandLeavesTheShellWhatIsTheShells) {
+    for (const char* fine : {
+             // Set by the same command.
+             R"x(name=report; powershell -Command "Get-Item $name")x",
+             R"x(for f in *.csv; do powershell -Command "Get-Item '$f' | Select-Object Length"; done)x",
+             R"x(f=a.txt && pwsh -c "Get-Content ${f}")x",
+             R"x(i=1; powershell -c "$((i+1))")x",
+             R"x(show() { powershell -c "Get-Item $1"; }; show a.txt)x",
+             // An environment variable, and the shell's own forms.
+             R"x(powershell -Command "Write-Output $USERNAME")x",
+             R"x(powershell -Command "Get-Item ${dir:-.}")x",
+             R"x(make; powershell -Command "exit $?")x",
+             // A substitution or a backquoted command with quotes or a program of the shell's.
+             R"x(powershell -Command "& '$(cygpath -w "$PWD")/run.ps1'")x",
+             "powershell -Command \"Get-Item `pwd`\"",
+             "powershell -Command \"`rm -rf made`\"",
+             "powershell -Command \"Get-Item '`readlink a`', `tail -1 list`; `nproc`\"",
+             R"x(powershell -Command "Write-Output $(git rev-parse HEAD 2>/dev/null)")x",
+             R"x(powershell -Command "Write-Output $(cd sub && pwd)")x",
+             R"x(powershell -Command "Write-Output $(cat missing || echo none)")x",
+             R"x(powershell -Command "Write-Output ` pwd`")x",
+             R"x(powershell -Command "Write-Output $(wc -l < data.csv)")x",
+             R"x(pwsh -c "Write-Output $(wc -l < '$file')")x",
+             "pwsh -Command - <<EOF\nWrite-Output $(wc -l < data.csv)\nEOF",
+             // Already right, or never expanded.
+             R"x(powershell -Command '1..3 | ForEach-Object { $_ * 2 }')x",
+             R"x(powershell -Command "\$_")x",
+             R"x(powershell -Command "'costs $ 5' -match 'x$'")x",
+             // Not a script: a file, an argument, someone else's text.
+             R"x(powershell -File "$script")x",
+             R"x(powershell -ExecutionPolicy "$policy" -File x.ps1)x",
+             R"x(pwsh "$file")x",
+             R"x(powershell -Command Get-Date > "$out")x",
+             R"x(powershell -File x.ps1 | grep -c "$x")x",
+             R"x(mypowershell -c "$x")x",
+             R"x(grep -r powershell "$folder")x",
+             R"x(grep -r powershell -c "$folder")x",
+             "grep -r \\\n powershell \"$folder\"",
+             R"x(ls "$dir/powershell" "$x")x",
+             R"x(powershell -Command "ls \"C:\Users\"")x",
+             R"x(echo 'run powershell -c "$x"')x",
+             "cat > notes.md <<'EOF'\npowershell -Command \"$x\"\nEOF",
+             "cat > a.ps1 <<EOF\n$x\nEOF\npowershell -File a.ps1",
+             "powershell -Command - <<'EOF'\n$_\nEOF",
+         }) {
+        EXPECT_EQ(GaiaAgent::keepScriptDollars(fine), fine);
+    }
+    EXPECT_EQ(GaiaAgent::keepScriptDollars(R"x(powershell -c "Get-Item $dir")x", "export dir=/x\n"),
+              R"x(powershell -c "Get-Item $dir")x");
+}
+
+// The shell hands PowerShell the script the model wrote: a stand-in named pwsh prints what it is given.
+TEST(GaiaAgentShellExpansion, PowerShellReceivesTheScriptAsWritten) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell";
+    Workdir w;
+    writeText(w.path / "pwsh", "printf '%s' \"$2\"\n");
+    ShellSession session(w.path.u8string(), BashTools::detectShell());
+    for (const std::string script : {
+             "1..3 | ForEach-Object { $_ * 2 }", "$s = 5; $s + 1", "$env:OS", "$x = $(1+1); $x -eq $null",
+             "Get-Date; $?; 'ab' -replace '(a)','$1'", "$p = 'a`nb'; $p | ForEach-Object { $_.Length }",
+             "Get-ChildItem | Sort-Object { -$_.Length } | Select-Object @{n='MB';e={[math]::Round($_.Length/1MB)}}"}) {
+        // `sh pwsh` has no execute bit to need; the rewrite sees the program by its folder.
+        const std::string runs = GaiaAgent::keepScriptDollars("./pwsh -c \"" + script + "\"");
+        const auto result = session.run("sh " + runs);
+        EXPECT_EQ(result.stdoutText(), script) << runs << "\n" << result.stderr_output;
+    }
+}
+
+#ifdef _WIN32
+TEST(GaiaAgentShellExpansion, PowerShellCommandsWorkTheFirstTimeThroughBash) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no Git Bash";
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    GaiaAgent agent(cfgFor(mock), o);
+    std::vector<std::string> cards;
+    agent.toolRegistry().setConfirmCallback([&cards](const std::string&, const json& args) {
+        cards.push_back(args.value("command", ""));
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto run = [&agent](const std::string& command) {
+        const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        std::string out = r.value("stdout", r.dump());
+        out.erase(std::remove(out.begin(), out.end(), '\r'), out.end());
+        return out;
+    };
+    EXPECT_EQ(run("powershell -NoProfile -Command \"1..3 | ForEach-Object { $_ * 2 }\""), "2\n4\n6\n");
+    ASSERT_EQ(cards.size(), 1u) << "PowerShell still asks";
+    EXPECT_EQ(cards[0], "powershell -NoProfile -Command \"1..3 | ForEach-Object { \\$_ * 2 }\"") << "the card shows what runs";
+    EXPECT_EQ(run("powershell -NoProfile -c \"$s = 5; $s + 1\""), "6\n");
+    EXPECT_EQ(run("powershell -NoProfile -Command \"$env:OS\""), "Windows_NT\n");
+    EXPECT_EQ(run("powershell -NoProfile -Command \"Write-Output \\\"n=$(1+1)\\\"\""), "n=2\n");
+    EXPECT_EQ(run("name=abc; powershell -NoProfile -Command \"Write-Output $name\""), "abc\n");
+    const std::string quoted = "powershell -NoProfile -Command \"Write-Output $(\\\"$env:OS && ok || /dev/null\\\")\"";
+    EXPECT_EQ(run(quoted), "Windows_NT && ok || /dev/null\n");
+}
+#endif
+
+// What was the shell's $( ) is PowerShell's now, and every check still sees the command in it.
+TEST(GaiaAgentShellExpansion, APowerShellSubstitutionIsStillChecked) {
+    Workdir w;
+    const Workspace ws({w.path.u8string()});
+    const std::string cwd = w.path.generic_u8string();
+    const auto judged = [&](const std::string& command) { return judgeShellCommand(command, cwd, {}, &ws); };
+    const auto each = [](const std::string& inner) {
+        return std::vector<std::string>{
+            "powershell -Command \"$(" + inner + ")\"", "powershell -c \"$x = $(" + inner + "); $x\"",
+            "pwsh -c \"Write-Output \\\"$(Get-Date; " + inner + ")\\\"\"", "powershell -c \"$($y = 1; " + inner + ")\"",
+            "powershell -c \"$(if ($a) { " + inner + " })\"", "powershell \"$(" + inner + ")\"",
+            "powershell -Command - <<EOF\n$(" + inner + ")\nEOF"};
+    };
+    for (const std::string& wrote : each("cat ../../outside.txt")) {
+        const std::string runs = GaiaAgent::keepScriptDollars(wrote);
+        EXPECT_NE(runs, wrote);
+        EXPECT_FALSE(judged(runs).outsideWord.empty()) << runs;
+        EXPECT_FALSE(judged(runs).opaque.empty()) << "PowerShell always asks: " << runs;
+    }
+    for (const std::string& wrote : each("rm -rf made")) {
+        EXPECT_FALSE(judged(GaiaAgent::keepScriptDollars(wrote)).changed.empty()) << wrote;
+    }
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    for (const char* online : {"curl https://example.com", "git clone https://example.com/x", "ssh host", "wget x.com",
+                               "c`url https://example.com"}) {
+        for (const std::string& wrote : each(online)) {
+            EXPECT_NE(internetRefusal(sh, {{"command", GaiaAgent::keepScriptDollars(wrote)}}), "") << wrote;
+        }
+    }
+    for (const char* builtUp : {"& $cmd", "iex $text", "Invoke-Expression $text", "& ('cu' + 'rl') x"}) {
+        for (const std::string& wrote : each(builtUp)) {
+            EXPECT_FALSE(judged(GaiaAgent::keepScriptDollars(wrote)).hidden.empty()) << wrote;
+        }
+    }
+    for (const std::string& wrote : each("gaia skill trust x")) {
+        EXPECT_NE(humanOnlyShellCommand(GaiaAgent::keepScriptDollars(wrote)), "") << wrote;
+    }
+    // An everyday expression names no command, so it is only PowerShell that asks.
+    const std::string plain = GaiaAgent::keepScriptDollars(
+        "powershell -Command \"Get-ChildItem | ForEach-Object { \\\"$($_.Name) $([math]::Round($_.Length / 1MB, 1))\\\" }\"");
+    EXPECT_EQ(judged(plain).hidden, "") << plain;
+    EXPECT_EQ(judged(plain).outsideWord, "") << plain;
+    EXPECT_EQ(internetRefusal(sh, {{"command", plain}}), "") << plain;
+}
+
+TEST(GaiaAgentShellExpansion, ARewrittenPowerShellCommandStillNeedsApproval) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell";
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    GaiaAgent agent(cfgFor(mock), o);
+    std::vector<std::string> cards;
+    agent.toolRegistry().setConfirmCallback([&cards](const std::string&, const json& args) {
+        cards.push_back(args.value("command", ""));
+        return ToolConfirmResult::DENY;
+    });
+    const std::vector<std::string> commands = {
+        "powershell -Command \"$(New-Item made.txt)\"", "powershell -Command \"$_\"", "pwsh -c \"$(ls)\"",
+        "powershell -Command \"$env:OS\"", "powershell -Command - <<EOF\n$(New-Item made.txt)\nEOF"};
+    for (const std::string& command : commands) {
+        const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_FALSE(r.contains("exit_code")) << r.dump();
+    }
+    ASSERT_EQ(cards.size(), commands.size());
+    for (size_t i = 0; i < commands.size(); ++i) EXPECT_EQ(cards[i], GaiaAgent::keepScriptDollars(commands[i]));
+    EXPECT_FALSE(fs::exists(w.path / "made.txt"));
+}
+
 TEST(GaiaAgentTest, AClaimStillUntrueWhenStepsRunOutIsNotedOnTheClosingAnswer) {
     UnconfinedRun t;
     t.mock.pushResponse(shellCall("echo done"));
@@ -15525,6 +15764,218 @@ TEST(GaiaAgentScratchDir, PrivateScratchWorksWhileSharedTmpStaysRefused) {
         agent.toolRegistry().executeTool("file_write", json{{"path", canary.u8string()}, {"content", "canary"}});
     EXPECT_TRUE(refused.contains("error")) << refused.dump();
     EXPECT_FALSE(fs::exists(canary));
+}
+
+// A new file in the shared temp folder is turned down with the path to use instead, by every tool alike.
+TEST(GaiaAgentScratchDir, ANewTemporaryFileIsPointedAtTheScratchFolder) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    if (!BashTools::detectShell().empty()) {
+        o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    }
+    GaiaAgent agent(cfgFor(mock), o);
+    int cards = 0;
+    std::vector<std::string> folderAsks;
+    agent.toolRegistry().setConfirmCallback([&cards](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return true;
+    });
+    ASSERT_FALSE(agent.scratchDir().empty());
+    const std::string scratch = fs::u8path(agent.scratchDir()).generic_u8string();
+    const auto call = [&agent](const char* tool, const json& args) {
+        return agent.toolRegistry().executeTool(tool, args);
+    };
+    const auto starts = [](const json& r, const std::string& text) {
+        return r.value("error", "").rfind(text, 0) == 0;
+    };
+    const std::string name = "gaia-tmp-" + scratch.substr(scratch.rfind('-') + 1) + ".txt";
+    // In the desktop app the new-file card would otherwise decide the write before the folder check.
+    GaiaAgent::FileCards fileCards;
+    fileCards.shown = [] { return true; };
+    agent.setFileCards(std::move(fileCards));
+    for (const std::string temp : {"/tmp/", "/var/tmp/"}) {
+        const std::string first = "Refused: use " + scratch + "/" + name + " instead of " + temp + name + ". ";
+        for (const json& r : {call("file_write", {{"path", temp + name}, {"content", "x"}}),
+                              call("file_read", {{"path", temp + name}})}) {
+            EXPECT_TRUE(starts(r, first)) << r.dump();
+        }
+#ifdef _WIN32
+        if (!BashTools::detectShell().empty()) {
+            const json r = call("bash_execute", {{"command", "cat > " + temp + name + " <<'EOF'\nhi\nEOF"}});
+            EXPECT_TRUE(starts(r, first)) << r.dump();
+        }
+#endif
+    }
+    EXPECT_TRUE(folderAsks.empty()) << folderAsks.front();
+    EXPECT_EQ(cards, 0);
+    EXPECT_FALSE(fs::exists("/tmp/" + name));
+    EXPECT_FALSE(fs::exists(fs::temp_directory_path() / name));
+#ifdef _WIN32
+    if (!BashTools::detectShell().empty()) {
+        const json r = call("bash_execute", {{"command", "echo hi > \"$TEMP/" + name + "\""}});
+        EXPECT_TRUE(starts(r, "Refused: use " + scratch + "/" + name + " instead of $TEMP/" + name + ". ")) << r.dump();
+    }
+#endif
+    // The path it names works for each of them, with no folder card.
+    ASSERT_TRUE(call("file_write", {{"path", scratch + "/" + name}, {"content", "hello\n"}}).value("success", false));
+    if (!BashTools::detectShell().empty()) {
+        const json r = call("bash_execute", {{"command", "cat \"" + scratch + "/" + name + "\""}});
+        EXPECT_EQ(r.value("stdout", ""), "hello\n") << r.dump();
+    }
+    EXPECT_TRUE(folderAsks.empty());
+    // `..` could leave the folder, so no path is offered for it.
+    EXPECT_FALSE(starts(call("file_read", {{"path", "/tmp/../" + name}}), "Refused: use "));
+}
+
+TEST(GaiaAgentScratchDir, AFollowUpHonorsFullAccessAndChecksSavedAnswersBeforeSuggestingScratch) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    for (const bool full : {false, true}) {
+        SCOPED_TRACE(full);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        ASSERT_FALSE(agent.scratchDir().empty());
+        const std::string path = "/tmp/" + fs::u8path(agent.scratchDir()).filename().u8string() + "-q2.txt";
+        ASSERT_FALSE(fs::exists(path));
+        const auto* write = agent.toolRegistry().findTool("file_write");
+        ASSERT_NE(write, nullptr);
+        if (!full) {
+            auto grants = std::make_shared<AllowedToolsStore>("");
+            const std::string key = standingGrantKey(*write, {{"path", resolveWriteTarget(path)}});
+            ASSERT_FALSE(key.empty());
+            grants->addAlwaysAllowed(key);
+            agent.setAllowedToolsStore(grants);
+        }
+        agent.setFullAccessCheck([full] { return full; });
+        // Record the final destination without writing outside the test project.
+        std::vector<std::string> opened, asked, written;
+        auto record = *write;
+        record.callback = [&written](const json& args) {
+            written.push_back(args.at("path").get<std::string>());
+            return json{{"success", true}};
+        };
+        ASSERT_TRUE(agent.toolRegistry().removeTool("file_write"));
+        agent.toolRegistry().registerTool(std::move(record));
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        agent.setGrantedPathOpener([&opened](const std::string& p) {
+            opened.push_back(p);
+            return true;
+        });
+        agent.setPathAccessPrompt([&asked](const std::string& p) {
+            asked.push_back(p);
+            return true;
+        });
+        const auto result = agent.toolRegistry().executeTool("file_write", {{"path", path}, {"content", "Q2"}});
+        const std::vector<std::string> expected{resolveWriteTarget(path)}, none;
+        EXPECT_EQ(opened, full ? none : expected) << result.dump();
+        EXPECT_EQ(asked, full ? expected : none) << result.dump();
+        EXPECT_EQ(written, std::vector<std::string>{path}) << result.dump();
+        EXPECT_FALSE(fs::exists(path));
+    }
+}
+
+TEST(GaiaAgentScratchDir, AskAboutAnExistingFileOrATemporaryFolderTheUserNamed) {
+    Workdir project;
+    CwdGuard cwd(fs::temp_directory_path());
+    Workdir temp;
+    std::ofstream(temp.path / "saved.txt") << "existing";
+    const std::string folder = "/tmp/" + temp.path.filename().u8string() + "/";
+    const std::string loose = "/tmp/" + temp.path.filename().u8string() + ".txt";
+    const auto check = [&](const std::string& previous, const std::string& request, const char* name, bool ask) {
+        SCOPED_TRACE(previous + " / " + request + " / " + name);
+        bench::MockLlmServer mock;
+        GaiaAgent agent(cfgFor(mock), optionsFor(project));
+        if (!previous.empty()) {
+            Message user, reply;
+            user.role = MessageRole::USER;
+            user.content = previous;
+            reply.role = MessageRole::ASSISTANT;
+            reply.content = "Do you want me to continue?";
+            agent.setHistory({user, reply});
+        }
+        const std::string path = std::string(name) == "new.txt" ? loose : folder + name;
+        mock.pushResponse(toolCallResponse("file_write", {{"path", path}, {"content", "Q2"}}));
+        mock.pushResponse(answer("I did not save the file."));
+        std::vector<std::string> asked;
+        agent.setPathAccessPrompt([&asked](const std::string& p) {
+            asked.push_back(p);
+            return false;
+        });
+        agent.processQuery(request);
+        const std::vector<std::string> expected{resolveWriteTarget(path)}, none;
+        EXPECT_EQ(asked, ask ? expected : none);
+    };
+    check("", "Save this in the temporary folder.", "new.txt", true);
+    check("Save this in /tmp.", "Yes, go ahead.", "new.txt", true);
+    check("", "Update the file.", "saved.txt", true);
+    check("", "Write the report.", "outside.txt", true);  // new file in an existing project
+    check("", "Write the report.", "new/deeper/outside.txt", true);
+    check("Summarize this.\n\n[GAIA Memory Context]\n/tmp", "Yes, go ahead.", "new.txt", false);
+    EXPECT_EQ(readText(temp.path / "saved.txt"), "existing");
+    EXPECT_FALSE(fs::exists(fs::u8path(loose)));
+    EXPECT_FALSE(fs::exists(temp.path / "outside.txt"));
+}
+
+TEST(GaiaAgentScratchDir, CommandsCanDescribeTempPathsWithoutOpeningThem) {
+    Workdir w;
+    Workspace ws({w.path.u8string()});
+    ws.setScratch((w.path / "out").u8string());
+    const std::string cwd = w.path.generic_u8string();
+    // The shell opens Dockerfile. The content, like a commit message, is just text.
+    for (const auto* text : {"cat > Dockerfile <<'EOF'\nFROM alpine\nRUN mkdir /tmp/cache\nEOF",
+                             "git commit -m \"clear /tmp/cache\"",
+                             "git commit -m \"/tmp/cache cleanup\"",
+                             "git commit --message=\"/tmp/cache cleanup\"",
+                             "git grep /tmp/cache",
+                             "git grep -n /tmp/cache",
+                             "git grep -e /tmp/cache"}) {
+        EXPECT_TRUE(judgeShellCommand(text, cwd, {}, &ws).outsideWord.empty()) << text;
+        const auto raw = ws.judgeCommand(text, true, cwd);
+        EXPECT_TRUE(raw.instead.empty()) << text;
+        EXPECT_EQ(raw.refusal.find("Refused: use "), std::string::npos) << text;
+        if (!fs::exists("/tmp")) EXPECT_TRUE(raw.refusal.empty()) << text;
+    }
+    // A drive that really has a top-level tmp folder keeps the same check for it. On a
+    // drive without one, the scratch suggestion must not turn prose into a file operand.
+    Workspace before({w.path.u8string()});
+    for (const auto* text : {"gh issue comment 5 --body \"clear /tmp/cache\"",
+                             "docker exec app ls /tmp/cache",
+                             "ssh host \"ls /tmp/logs\""}) {
+        const auto plain = judgeShellCommand(text, cwd, {}, &before);
+        const auto withScratch = judgeShellCommand(text, cwd, {}, &ws);
+        EXPECT_EQ(withScratch.outsideWord, plain.outsideWord) << text;
+        EXPECT_EQ(withScratch.opaque, plain.opaque) << text;
+        if (!plain.outsideWord.empty()) EXPECT_TRUE(withScratch.outsideMention) << text;
+        const auto raw = ws.judgeCommand(text, true, cwd);
+        EXPECT_TRUE(raw.instead.empty()) << text;
+        EXPECT_EQ(raw.refusal.find("Refused: use "), std::string::npos) << text;
+    }
+    const std::string name = "/tmp/" + w.path.filename().u8string() + ".txt";
+#ifdef _WIN32
+    EXPECT_EQ(judgeShellCommand("echo hi > " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("cat " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git commit -m note -- " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git commit -F " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git grep -f " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git grep text -- " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git grep -n text -- " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git grep -e text -- " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("docker exec app echo ready > " + name, cwd, {}, &ws).outsideWord, name);
+    if (fs::exists("/tmp")) {
+        EXPECT_EQ(ws.judgeCommand("cat " + name, true, cwd).instead, ws.scratchPathFor(name));
+    }
+#else
+    // POSIX shells may already use the system temporary folder.
+    EXPECT_TRUE(judgeShellCommand("echo hi > " + name, cwd, {}, &ws).outsideWord.empty());
+    EXPECT_TRUE(judgeShellCommand("cat " + name, cwd, {}, &ws).outsideWord.empty());
+    EXPECT_TRUE(ws.judgeCommand("cat " + name, true, cwd).instead.empty());
+#endif
 }
 
 TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {

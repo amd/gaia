@@ -100,6 +100,10 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
   }))()`;
 }
 const LOAD_TIMEOUT_MS = 30000;
+/** A load this slow checks that the page being left still answers. */
+const LEAVE_CHECK_MS = 3000;
+/** How long that page may stay silent before it counts as frozen and is ended. */
+const FROZEN_MS = 7000;
 /** How long a read waits for a page that is still arriving, before it reads what is there. */
 const READY_TIMEOUT_MS = 10000;
 /** How long a read waits for a loaded page's own scripts to put something on it. */
@@ -877,7 +881,36 @@ class PaneHost {
     tab.state.url = url;
     const loading = view.webContents.loadURL(url);
     this.publish();
-    return loading;
+    return this.pastFrozenPage(tab, loading, () => view.webContents.loadURL(url));
+  }
+
+  /**
+   * Chromium loads nothing until the page being left lets go, which a page
+   * stuck in a script never does. End such a page, and load `again`.
+   */
+  async pastFrozenPage(tab, loading, again) {
+    const wc = tab.view.webContents;
+    let onAnswer;
+    const answered = new Promise((resolve) => {
+      onAnswer = () => resolve(true);
+      wc.once("did-navigate", onAnswer);
+      loading.then(onAnswer, onAnswer);
+    });
+    const check = {};
+    tab.leaveCheck = check;
+    // After Stop, or behind a box or the user's debugger, the page may still be wanted.
+    const held = () => tab.leaveCheck !== check || wc.isDestroyed() || wc.isCrashed() || tab.state.dialog !== null || wc.isDevToolsOpened();
+    try {
+      if ((await within(answered, LEAVE_CHECK_MS)) || held()) return await loading;
+      wc.mainFrame.executeJavaScript("0", false).then(onAnswer, onAnswer);
+      if ((await within(answered, FROZEN_MS)) || held()) return await loading;
+      const gone = new Promise((resolve) => wc.once("render-process-gone", resolve));
+      wc.forcefullyCrashRenderer();
+      await gone;
+      return await again();
+    } finally {
+      wc.removeListener("did-navigate", onAnswer);
+    }
   }
 
   /**
@@ -895,8 +928,10 @@ class PaneHost {
     if (action === "back") wc.navigationHistory.goBack();
     else if (action === "forward") wc.navigationHistory.goForward();
     else if (action === "reload") wc.reload();
-    else if (action === "stop") wc.stop();
-    else throw new Error(`Unknown history action "${action}"; use back, forward, reload or stop.`);
+    else if (action === "stop") {
+      tab.leaveCheck = null;
+      wc.stop();
+    } else throw new Error(`Unknown history action "${action}"; use back, forward, reload or stop.`);
   }
 
   /** Repeat a history step that "leave this page?" stopped, and wait for its load. */
