@@ -63,7 +63,7 @@
 
 .queue-tray-count {
     max-width: 55%;
-    font-weight: 600;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
     overflow-wrap: anywhere;
 }
