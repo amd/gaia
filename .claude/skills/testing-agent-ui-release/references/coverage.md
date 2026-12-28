@@ -144,6 +144,9 @@ a power cut would; a tray quit doesn't test that.
 
 ## Long jobs in a small window (CTX)
 
+- **Hold a long everyday chat too.** `long_chat.py --window 32768` sends 45 messages in one chat: facts told
+  once, changed, and asked for much later, with file work in between. Read each answer it flags before
+  you believe it. Watch the messages that take 20 s: that is GAIA folding the older part into a summary.
 - gaiacpp drops old tool results once half the window is used, and keeps a note saying how to read
   them again. `context_trim.py` runs a job that can't fit without it. Read `trimmed` in the output:
   a right answer with nothing trimmed means the job was too small and proves nothing. So does a

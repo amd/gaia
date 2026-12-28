@@ -100,6 +100,7 @@ permission checks don't apply to them. All are standard-library Python and print
 | `disk_use.py` | Find and delete the model copies and half downloads a pass leaves behind |
 | `prompt_weight.py` | Prompt and tool-list size against another build, with no model needed |
 | `context_trim.py` | A job bigger than a 32K window, finished by trimming old tool results |
+| `long_chat.py` | One 45-message chat with facts told once, changed and asked for later; checks answers and files |
 | `real_world.py` | Ordinary questions about real public files, checked against the files |
 | `undoes_main.py` | Files a PR sets back to before a fix in main: run it before calling a PR ready |
 | `controls_lost.py` | Labels one version shows and the next doesn't: run it for every release and redesign |

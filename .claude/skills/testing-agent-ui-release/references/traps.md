@@ -96,6 +96,14 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   its GPU reports 64 GB, and three issues went out with the wrong PC in them.
 - **Never match your own command line** when you stop a program by name. The clean-up line held the
   script's name, so it stopped itself.
+- **An empty test list runs everything.** `pytest $(cat list.txt)` with the list missing started all the
+  repo's tests, real servers included. Check the list isn't empty, and check the count you ran.
+- **A skipped test proves nothing.** A new test for a workbook was skipped for lack of `openpyxl` and
+  the run still said passed. Read the skip count and its reasons.
+- **Clear a round's files before the next round.** The to-do page took 35 s because GAIA found the last
+  round's page and opened it.
+- **A time limit can look like a hang.** A suite stopped at its 20-minute limit on a healthy build. Read
+  how far it got, and run what is left, before you file it.
 
 
 ## Reading a slow answer
@@ -118,6 +126,11 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   "slow" step.
 - **Check that the change you credit really ran.** A job got twice as fast after a fix, but the trace
   showed the fix never fired.
+- **Run a wrong answer three times on the RC itself before you blame a fix.** One hard job failed on
+  the merged build and had passed on an earlier RC. The RC then failed it 3 of 3: the earlier pass
+  was luck.
+- **Split a slow job into thinking, tools and waiting.** `hard_jobs.py` keeps the step log. One job ran
+  out of time with 29 s in tools and 1,457 s of the model thinking, which no change to a tool can fix.
 
 
 ## Filing and fixing at the same time
@@ -129,6 +142,11 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 - **Run the command the PR names.** A PR said `gaia -p`, which never reaches the code it changed.
 - Speed numbers taken while anything compiles are wrong. Measure again on a quiet PC before you
   quote one.
+- **A merged test build can hide a shipped bug, or add its own limits.** Repeat every finding on the RC's
+  own files. A local MinGW build has no web access and follows folder links that the release refuses.
+- **The same failed check on many PRs is usually main's.** Read one log, find the fix on main, and merge
+  main in. For the raw log use `gh api .../logs --allow-escape-sequences`, or it prints nothing.
+- "Select ended cancelled" on a PR means a newer push replaced the run. It isn't a failure.
 - An add-on that hangs, or floods the prompt, breaks every chat, not only its own. Count the
   bytes of the first request with it on.
 
