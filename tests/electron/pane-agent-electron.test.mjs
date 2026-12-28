@@ -121,6 +121,18 @@ test("on a site that is always allowed, only what can't be undone asks", async (
   assert.match(rest.Promo.asked[0], /The page has "Place order", which Enter may press/, "the page has more than GAIA lists");
 });
 
+test("a frozen page doesn't stop the next one from opening", async () => {
+  const { frozen } = await ran();
+  assert.match(frozen.said, /\?Jump/);
+  assert.equal(frozen.orders, 1);
+});
+
+test("a slow first page in a new tab is waited for, not asked for twice", async () => {
+  const { slow, slowVisits } = await ran();
+  assert.match(slow, /here at last/);
+  assert.equal(slowVisits, 1);
+});
+
 test("a page with unsaved changes is kept, and the next address opens beside it", async () => {
   const { unsaved } = await ran();
   assert.match(unsaved.back, /GAIA did not go back\. The page has changes that aren't saved/);

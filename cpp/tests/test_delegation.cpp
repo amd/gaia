@@ -664,6 +664,22 @@ TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
     EXPECT_EQ(e["unmatched"].size(), 1u) << "a sentence in neither the markup nor the text is still caught";
 }
 
+TEST(HelperEvidence, QuotesMatchTheTextOfIndexedHtmlAndXhtml) {
+    Workdir w;
+    const auto page = writeFile(w.path, "fees.html", "<head><title>Invoice 4471 &amp; fees</title></head>"
+                                                    "<p>The fee is <!-- was > 12 -->49 euro per month</p>");
+    const auto xml = writeFile(w.path, "sample.XHTML", "<script src='x'/><h:p>The code has <![CDATA[a < b]]>"
+                                                       " in its title.</h:p>");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}, {"file_read", {{"path", xml}}, true}};
+    const auto e = checkHelperEvidence(
+        "- fees.html: \"# Invoice 4471 & fees\"\n"
+        "- fees.html: \"The fee is 49 euro per month\"\n"
+        "- sample.XHTML: \"The code has a < b in its title.\"",
+        {page, xml}, calls, "");
+    EXPECT_EQ(e["quotes"], 3) << e.dump();
+    EXPECT_EQ(e["matched"], 3) << e.dump();
+}
+
 TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
     Workdir w;
     const std::string a = writeFile(w.path, "a.md", "alpha\n");
