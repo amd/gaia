@@ -11762,6 +11762,12 @@ TEST(GaiaAgentShellExpansion, APowerShellScriptKeepsItsOwnDollarsAndBackticks) {
         {R"x(pwsh -c "Write-Output hello` world")x", R"x(pwsh -c "Write-Output hello\` world")x"},
         {R"x(pwsh -c "Write-Output $(Write-Output '&& || /dev/null')")x",
          R"x(pwsh -c "Write-Output \$(Write-Output '&& || /dev/null')")x"},
+        {R"x(powershell -Command "Write-Output $($rows | % { \"<tr>$($_.Name)</tr>\" })")x",
+         R"x(powershell -Command "Write-Output \$(\$rows | % { \"<tr>\$(\$_.Name)</tr>\" })")x"},
+        {R"x(pwsh -c "Write-Output $(\"$a && $b || /dev/null\")")x",
+         R"x(pwsh -c "Write-Output \$(\"\$a && \$b || /dev/null\")")x"},
+        {R"x(powershell -Command "Write-Output $(\"a`\"<tr>$env:OS</tr>`\"b\")")x",
+         R"x(powershell -Command "Write-Output \$(\"a\`\"<tr>\$env:OS</tr>\`\"b\")")x"},
         // $env:NAME, braced or not, and the other scopes.
         {R"x(powershell -Command "$env:OS")x", R"x(powershell -Command "\$env:OS")x"},
         {R"x(powershell -Command "${env:OS}; $global:N")x", R"x(powershell -Command "\${env:OS}; \$global:N")x"},
@@ -15872,6 +15878,7 @@ TEST(GaiaAgentScratchDir, AskAboutAnExistingFileOrATemporaryFolderTheUserNamed) 
     Workdir temp;
     std::ofstream(temp.path / "saved.txt") << "existing";
     const std::string folder = "/tmp/" + temp.path.filename().u8string() + "/";
+    const std::string loose = "/tmp/" + temp.path.filename().u8string() + ".txt";
     const auto check = [&](const std::string& previous, const std::string& request, const char* name, bool ask) {
         SCOPED_TRACE(previous + " / " + request + " / " + name);
         bench::MockLlmServer mock;
@@ -15884,7 +15891,7 @@ TEST(GaiaAgentScratchDir, AskAboutAnExistingFileOrATemporaryFolderTheUserNamed) 
             reply.content = "Do you want me to continue?";
             agent.setHistory({user, reply});
         }
-        const std::string path = folder + name;
+        const std::string path = std::string(name) == "new.txt" ? loose : folder + name;
         mock.pushResponse(toolCallResponse("file_write", {{"path", path}, {"content", "Q2"}}));
         mock.pushResponse(answer("I did not save the file."));
         std::vector<std::string> asked;
@@ -15899,9 +15906,44 @@ TEST(GaiaAgentScratchDir, AskAboutAnExistingFileOrATemporaryFolderTheUserNamed) 
     check("", "Save this in the temporary folder.", "new.txt", true);
     check("Save this in /tmp.", "Yes, go ahead.", "new.txt", true);
     check("", "Update the file.", "saved.txt", true);
+    check("", "Write the report.", "outside.txt", true);  // new file in an existing project
     check("Summarize this.\n\n[GAIA Memory Context]\n/tmp", "Yes, go ahead.", "new.txt", false);
     EXPECT_EQ(readText(temp.path / "saved.txt"), "existing");
-    EXPECT_FALSE(fs::exists(temp.path / "new.txt"));
+    EXPECT_FALSE(fs::exists(fs::u8path(loose)));
+    EXPECT_FALSE(fs::exists(temp.path / "outside.txt"));
+}
+
+TEST(GaiaAgentScratchDir, CommandsCanDescribeTempPathsWithoutOpeningThem) {
+    Workdir w;
+    Workspace ws({w.path.u8string()});
+    ws.setScratch((w.path / "out").u8string());
+    const std::string cwd = w.path.generic_u8string();
+    // The shell opens Dockerfile. The content, like a commit message, is just text.
+    for (const auto* text : {"cat > Dockerfile <<'EOF'\nFROM alpine\nRUN mkdir /tmp/cache\nEOF",
+                             "git commit -m \"clear /tmp/cache\"",
+                             "git commit -m \"/tmp/cache cleanup\"",
+                             "git commit --message=\"/tmp/cache cleanup\""}) {
+        EXPECT_TRUE(judgeShellCommand(text, cwd, {}, &ws).outsideWord.empty()) << text;
+        const auto raw = ws.judgeCommand(text, true, cwd);
+        EXPECT_TRUE(raw.instead.empty()) << text;
+        EXPECT_EQ(raw.refusal.find("Refused: use "), std::string::npos) << text;
+        if (!fs::exists("/tmp")) EXPECT_TRUE(raw.refusal.empty()) << text;
+    }
+    const std::string name = "/tmp/" + w.path.filename().u8string() + ".txt";
+#ifdef _WIN32
+    EXPECT_EQ(judgeShellCommand("echo hi > " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("cat " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git commit -m note -- " + name, cwd, {}, &ws).outsideWord, name);
+    EXPECT_EQ(judgeShellCommand("git commit -F " + name, cwd, {}, &ws).outsideWord, name);
+    if (fs::exists("/tmp")) {
+        EXPECT_EQ(ws.judgeCommand("cat " + name, true, cwd).instead, ws.scratchPathFor(name));
+    }
+#else
+    // POSIX shells may already use the system temporary folder.
+    EXPECT_TRUE(judgeShellCommand("echo hi > " + name, cwd, {}, &ws).outsideWord.empty());
+    EXPECT_TRUE(judgeShellCommand("cat " + name, cwd, {}, &ws).outsideWord.empty());
+    EXPECT_TRUE(ws.judgeCommand("cat " + name, true, cwd).instead.empty());
+#endif
 }
 
 TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {

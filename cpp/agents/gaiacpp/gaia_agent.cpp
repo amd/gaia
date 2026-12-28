@@ -9721,6 +9721,22 @@ size_t shellSubstitutionEnd(const std::string& text, size_t at, size_t limit, bo
     for (size_t i = at + 1; i < stop; ++i) {
         const char c = text[i];
         if (c == '\\') {
+            // The outer shell consumes \" in a double-quoted command. A '<' inside that PowerShell
+            // string is literal text, such as an HTML tag, even when the string contains $().
+            if (quoted && i + 1 < stop && text[i + 1] == '"') {
+                size_t end = i + 2;
+                while (end + 1 < stop) {
+                    if (text[end] == '\\' && text[end + 1] == '"') break;
+                    // A PowerShell backtick can quote a literal double quote or another backtick.
+                    if (text[end] == '`' && text.compare(end + 1, 2, "\\\"") == 0) {
+                        end += 3;
+                    } else {
+                        end += text[end] == '`' ? 2 : 1;
+                    }
+                }
+                if (end + 1 >= stop) return 0;
+                i = end;
+            }
             ++i;
         } else if (c == '\'' || c == '"') {
             size_t close = i + 1;

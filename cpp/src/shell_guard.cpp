@@ -2469,7 +2469,20 @@ private:
             }
         }
         if (!plain) opaque("git " + named(sub) + " can run programs the repository's own settings name");
-        operands(fields, i + 1, st, false);
+        // A leading commit message is prose. Keep the approval above and check every file operand,
+        // including a path following the end-of-options marker or a message read with -F.
+        size_t first = i + 1;
+        while (sub == "commit" && first < fields.size() && !fields[first].unknown) {
+            const std::string opt = fields[first].text();
+            if ((opt == "-m" || opt == "--message") && first + 1 < fields.size()) {
+                first += 2;
+            } else if (opt.rfind("--message=", 0) == 0 || (opt.size() > 2 && opt.rfind("-m", 0) == 0)) {
+                ++first;
+            } else {
+                break;
+            }
+        }
+        operands(fields, first, st, false);
     }
 
     void bounded(const std::vector<Field>& fields, size_t from, const State& st, const std::string& name) {

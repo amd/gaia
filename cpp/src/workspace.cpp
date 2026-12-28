@@ -6,6 +6,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/shell_guard.h"
 #include "long_option.h"
 #include "path_utils.h"
 #include "sha256.h"
@@ -1109,8 +1110,14 @@ std::string Workspace::scratchPathForNew(const std::string& path) const {
     if (fs::symlink_status(fs::u8path(path), ec).type() != fs::file_type::not_found && path[0] != '$') return "";
     // $TMPDIR, and Git Bash's /tmp, are the system's temp folder.
     const fs::path temp = fs::temp_directory_path(ec);
-    if (ec || fs::symlink_status(fs::u8path(temp.u8string() + *underSharedTemp(path)), ec).type() !=
-                  fs::file_type::not_found) {
+    if (ec) return "";
+    const auto suffix = *underSharedTemp(path);
+    const fs::path native = fs::u8path(temp.u8string() + suffix);
+    if (fs::symlink_status(native, ec).type() != fs::file_type::not_found) return "";
+    // An existing subfolder can be another project or an export destination. Keep its usual approval.
+    if (suffix.find('/', 1) != std::string::npos &&
+        (fs::is_directory(native.parent_path(), ec) ||
+         (path[0] != '$' && fs::is_directory(fs::u8path(path).parent_path(), ec)))) {
         return "";
     }
     return instead;
@@ -1182,7 +1189,7 @@ std::string Workspace::noFolderRefusal() const {
            "folder inside that limit for this chat, or to change GAIA_ALLOWED_PATHS.";
 }
 
-std::string Workspace::refusal(const std::string& path) const {
+std::string Workspace::refusal(const std::string& path, bool suggestScratch) const {
     std::string list, remedy;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -1198,11 +1205,11 @@ std::string Workspace::refusal(const std::string& path) const {
         remedy = "GAIA_ALLOWED_PATHS limits this run to " + limits + ", and no approval can widen that. " + remedy;
     }
     if (list.empty()) list = "none are open";
-    if (const std::string instead = scratchPathForNew(path); !instead.empty()) {
+    if (const std::string instead = suggestScratch ? scratchPathForNew(path) : ""; !instead.empty()) {
         return "Refused: use " + instead + " instead of " + path + ". The shared temp folder is outside the "
                "folders this agent may use (" + list + "). Keep every other temporary file in that folder too.";
     }
-    const std::string own = scratchPathFor(path);
+    const std::string own = suggestScratch ? scratchPathFor(path) : "";
     return "Refused: " + path + " is outside the folders this agent may use (" + list + "). Work inside them. " +
            (own.empty() ? "" : "For a temporary file of your own, use " + own + ". ") + remedy;
 }
@@ -1224,7 +1231,9 @@ Workspace::Place Workspace::locate(const std::string& path, const std::string& c
     const std::string abs = spelled(fs::u8path(place.real));
     if (std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(abs, r); })) {
         place.allowed = true;
-    } else if (inSystemDir(abs) || (absolute && looksLikePattern(abs))) {
+    } else if (inSystemDir(abs) || (absolute && looksLikePattern(abs) && scratchPathFor(path).empty())) {
+        // Git Bash knows /tmp even if that name is missing at the drive root. Check it here, on a
+        // parsed path, so a heredoc or a commit message mentioning /tmp never suggests scratch.
         place.allowed = place.system = true;
     }
     return place;
@@ -1592,10 +1601,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
                                 fsCommands.count(programBefore(tokenAt));
         // D:x reads from a folder GAIA can only guess at, so a name missing there is no sign of a pattern.
         const bool driveRelative = cmdRelativeAt.count(tokenAt) && token[0] != '\\' && token[0] != '/';
-        // Git Bash knows /tmp even on Windows machines with no corresponding folder at the drive root.
-        if (inSystemDir(abs)) continue;
-        const std::string instead = scratchPathForNew(token);
-        if (instead.empty() && !globbedTop && !driveRelative && looksLikePattern(abs)) continue;
+        if (inSystemDir(abs) || (!globbedTop && !driveRelative && looksLikePattern(abs))) continue;
         if (looksLikeCmdSwitch(token)) {
             return refused(refusal(token) + " Commands here run in bash, where " + token +
                            " is a path, not a switch: use bash commands such as ls -R or find "
@@ -1613,7 +1619,14 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             // A virtual environment's python is asked about as its environment, not the interpreter it links to.
             place = venv;
         }
-        return Outside{refusal(token), place.empty() ? "" : resolveWriteTarget(place), instead};
+        const std::string ask = place.empty() ? "" : resolveWriteTarget(place);
+        const std::string instead = scratchPathForNew(token);
+        // The raw scan also sees prose in commit messages and heredocs. Preserve the usual
+        // folder check, but only redirect a temporary file the shell would actually open.
+        if (!instead.empty() && posixShell && judgeShellCommand(command, cwd, {}, this).outsideWord != token) {
+            return Outside{refusal(token, /*suggestScratch=*/false), ask, ""};
+        }
+        return Outside{refusal(token), ask, instead};
     }
     // \\host\share, which the path pattern above does not see.
     for (size_t at = command.find("\\\\"); at != std::string::npos; at = command.find("\\\\", at + 1)) {

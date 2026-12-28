@@ -232,7 +232,7 @@ public:
         std::function<std::shared_ptr<const Workspace>(const std::string& command)> scopeFor = nullptr);
 
 private:
-    std::string refusal(const std::string& path) const;
+    std::string refusal(const std::string& path, bool suggestScratch = true) const;
     /// The part of `root` (spelled) inside GAIA_ALLOWED_PATHS: itself, the entries it holds, or nothing.
     std::vector<std::string> withinCeiling(const std::string& root) const;
 
