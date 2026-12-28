@@ -281,6 +281,11 @@ They read the backend's API token from `GAIA_UI_HOME` (or `--home`) the same way
   `gaia init`. That is the path new users hit, so test it at least once per pass, and
   from a fresh home, never your warm one (CLAUDE.md, "Test from the user's real initial
   state").
+- **Drive the first run to the first answer, and read the screen in between.** Setup's own
+  tests can all pass while the first chat screen shows a wrong warning (#12033). Look at
+  `gaia.log` too: a skipped warm-up shows only there.
+- **Set up once with the drive nearly full.** Read what setup says when the recommended model
+  fits but leaves almost nothing (#12032).
 - **`--lemonade http://127.0.0.1:59999` tests the no-model-server path** without
   touching the shared Lemonade. Omit it to chat for real.
 - The app gets its own `--user-data-dir`, a DevTools port (`--cdp`, default 9333) and

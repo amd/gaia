@@ -167,3 +167,8 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   end of the fixed prompt can make the model read all of it again.
 - Give builds a queue of their own. Six fix agents compiling at once left 0.5 GB of memory
   and turned a 90 s answer into a 300 s "failure".
+- **"Not installed" is hard to stage on a developer PC.** An installed GAIA package or an engine
+  built in the checkout counts as installed. Prove such a fix from a bare copy of `src` and a
+  Python without the agent package, and check that the "before" run really shows nothing.
+- **Time both builds with the PC quiet, twice.** rc6 finished 8 of 10 requests in two rounds,
+  but not the same eight. One round names the wrong bugs.
