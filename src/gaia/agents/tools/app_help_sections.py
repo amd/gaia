@@ -1268,12 +1268,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Settings and saved choices",
-        "**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
+        "**Settings → Safety and privacy → Permissions** lists every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
     ),
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Settings and saved choices › Settings → Safety and privacy → Permissions in full",
-        "**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access\nor with \"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask, Auto (the default) or Full\naccess. Workspace isn't offered there, since it covers one chat's folders.\nFull access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\nyet: it starts in accept edits, or in Ask when\n`ask_mode` is set. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.",
+        "**Settings → Safety and privacy → Permissions** lists every chat in Workspace or Full access, in Auto when new chats start in Ask,\nor with \"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask, Auto (the default) or Full\naccess. Workspace isn't offered there, since it covers one chat's folders.\nFull access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\nyet: it starts in accept edits, or in Ask when\n`ask_mode` is set. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.",
     ),
     (
         "agent_ui",
@@ -1673,7 +1673,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings",
-        "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n\n**Models** also has rows straight to cloud keys, cloud spending, the models on this PC, adding one from Hugging Face, GPU memory, the model server and the embedding model. **Abilities** has one to **Summarize long chats**.",
+        "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n| **Safety and privacy** | **Permissions** | Every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in** | Permissions |\n|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n\n**Models** also has rows straight to cloud keys, cloud spending, the models on this PC, adding one from Hugging Face, GPU memory, the model server and the embedding model. **Abilities** has one to **Summarize long chats**.",
     ),
     (
         "agent_ui",
@@ -1713,7 +1713,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Permissions",
-        'Every chat in Auto, Workspace or Full access or with "always allow" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.',
+        'Every chat in Workspace or Full access (and in Auto, when new chats start in Ask) or with "always allow" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.',
     ),
     (
         "agent_ui",

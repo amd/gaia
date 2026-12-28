@@ -84,7 +84,9 @@ def test_a_row_of_formulas_is_not_taken_for_the_header(tmp_path):
 def test_a_formula_column_is_not_offered_for_grouping(tmp_path):
     result = analyze_tabular_file(_save(tmp_path / "b.xlsx", BUDGET))
 
-    assert "['Month']" in result["per_group_totals"]
+    groups = result["per_group_totals"]
+    assert set(groups) == {"Month"}
+    assert groups["Month"]["Jan"] == {"Rent": 900, "Food": 302}
 
 
 def test_saved_results_are_read_with_no_note(tmp_path):
