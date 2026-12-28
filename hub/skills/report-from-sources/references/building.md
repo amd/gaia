@@ -31,6 +31,12 @@ Then:
   footnote flags such as "123.4(a)", and a `provenance` line for the chart
   footnote. Read `notes`: they say what was assumed (a decimal comma, a
   header with no year).
+- **Check for gaps in a series.** If a formula has no saved result, the
+  tool keeps the period, leaves a gap in the chart and names the cell in
+  `notes`. A gap does not count toward the requested number of periods
+  with data. The series' `flags` give the formula when available. Leave the
+  gap visible. To fill it, ask the user to recalculate and save the workbook
+  in Excel or LibreOffice, then read it again. Never fill a gap with zero.
 - **When it does not return values, do what the result says:**
   - a label `ambiguous`: call again with the exact label (or
     "Section > Label") from `candidates`, or ask the user;
