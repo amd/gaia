@@ -158,6 +158,64 @@ std::string serverNamed(const Words& words) {
     return "";
 }
 
+// How a server that listens on every interface by default is told where to listen.
+struct AddressOption {
+    Names flags;
+    std::string start;  // ServerMatch::start
+};
+
+const std::map<std::string, AddressOption>& openByDefault() {
+    static const std::map<std::string, AddressOption> servers = {
+        {"http.server", {{"--bind", "-b"}, "python -m http.server PORT --bind 127.0.0.1"}},
+        {"simplehttpserver", {{}, "python -m http.server PORT --bind 127.0.0.1"}},
+        {"php", {{"-S"}, "php -S 127.0.0.1:PORT"}},
+        {"serve", {{"--listen", "-l"}, "COMMAND --listen tcp://127.0.0.1:PORT"}},
+        {"http-server", {{"-a"}, "COMMAND -a 127.0.0.1"}},
+        {"live-server", {{"--host"}, "COMMAND --host=127.0.0.1"}},
+        {"next", {{"--hostname", "-H"}, "COMMAND --hostname 127.0.0.1"}},
+        {"waitress-serve", {{"--listen", "--host"}, "COMMAND --host=127.0.0.1"}},
+    };
+    return servers;
+}
+
+// Whether an argument tells a server to listen on every interface, as --host 0.0.0.0 and Vite's bare --host do.
+bool asksForEveryInterface(const Words& words) {
+    for (size_t i = 0; i < words.size(); ++i) {
+        const std::string value = isFlag(words[i]) && words[i].find('=') != std::string::npos
+                                      ? words[i].substr(words[i].find('=') + 1) : words[i];
+        if (value.rfind("0.0.0.0", 0) == 0 || value.rfind("[::]", 0) == 0 || value == "::" ||
+            value.rfind("tcp://0.0.0.0", 0) == 0) {
+            return true;
+        }
+        if (words[i] == "--host" && (i + 1 == words.size() || isFlag(words[i + 1]))) return true;
+    }
+    return false;
+}
+
+// The server `words` runs, and what is known of who can reach it.
+ServerMatch namedServer(const Words& words, const std::string& folder) {
+    ServerMatch found{serverNamed(words), folder};
+    if (!found) return found;
+    found.open = asksForEveryInterface(words);
+    std::string name = detail::programName(words[0]);
+    if (const size_t version = name.find('@', 1); version != std::string::npos) name.resize(version);
+    const auto known = openByDefault().find(name);
+    if (known == openByDefault().end()) return found;
+    found.start = known->second.start;
+    std::string address;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const auto eq = words[i].find('=');
+        if (!known->second.flags.count(words[i].substr(0, eq))) continue;
+        address = eq != std::string::npos ? words[i].substr(eq + 1) : i + 1 < words.size() ? words[i + 1] : "";
+    }
+    if (const auto scheme = address.find("://"); scheme != std::string::npos) address.erase(0, scheme + 3);
+    const bool local = address.rfind("127.", 0) == 0 || address.rfind("localhost", 0) == 0 ||
+                       address.rfind("::1", 0) == 0 || address.rfind("[::1]", 0) == 0;
+    // An address only the shell knows is not known to be open.
+    found.open = found.open || (!local && address.find('$') == std::string::npos && address.rfind("unix:", 0) != 0);
+    return found;
+}
+
 std::string option(const Words& words, const Names& names) {
     for (size_t i = 0; i + 1 < words.size(); ++i) {
         if (names.count(words[i])) return words[i + 1];
@@ -192,12 +250,12 @@ ServerMatch inPython(const Words& words, const std::string& input, const std::st
                 return i + 1 < words.size() ? code(words[i + 1]) : ServerMatch{};
             } else if (w[1] != '-' && w.back() == 'm') {
                 const Words module = from(words, i + 1);
-                return {serverNamed(module), option(module, {"--directory", "-d"})};
+                return namedServer(module, option(module, {"--directory", "-d"}));
             }
             continue;
         }
         const Words script = from(words, i);
-        if (const std::string what = serverNamed(script); !what.empty()) return {what, ""};
+        if (const ServerMatch server = namedServer(script, "")) return server;
         // Given anything but a port, a script may do something else than serve.
         if (std::any_of(script.begin() + 1, script.end(), [](const std::string& a) {
                 return a.empty() || a.find_first_not_of("0123456789") != std::string::npos;
@@ -233,7 +291,6 @@ ServerMatch inStep(const Words& given, const std::string& input, const std::stri
         if (found.what == kHttpServer) {
             // As the command wrote it: python3, or the one in a virtual environment.
             const bool plain = words[0].find_first_of(" $`'\"\\") == std::string::npos;
-            // http.server listens on every interface unless told not to.
             found.start = (plain ? words[0] : name) + " -m http.server PORT --bind 127.0.0.1";
         }
         return found;
@@ -268,16 +325,19 @@ ServerMatch inStep(const Words& given, const std::string& input, const std::stri
         if (at < words.size() && (words[at] == "exec" || words[at] == "dlx" || words[at] == "x")) {
             ServerMatch found = inStep(from(words, pastOptions(words, at + 1, {"-p", "--package"})), input, cwd, posix, depth + 1);
             if (found && found.start.empty()) found.start = hostOption;
+            if (!hostOption.empty() && found.start.rfind("COMMAND -", 0) == 0 && found.start != hostOption) {
+                found.start.insert(8, "-- ");
+            }
             return found;
         }
         const bool run = at < words.size() && (words[at] == "run" || words[at] == "run-script");
         if (run) at = pastOptions(words, at + 1, projectOptions);
-        if (at < words.size() && isDevScript(words[at])) return {kPackageScript, folder, hostOption};
+        if (at < words.size() && isDevScript(words[at])) return {kPackageScript, folder, hostOption, asksForEveryInterface(words)};
         // `yarn vite` runs the program when no script has its name.
-        if (!run && name != "npm" && at < words.size()) return {serverNamed(from(words, at)), folder};
+        if (!run && name != "npm" && at < words.size()) return namedServer(from(words, at), folder);
         return {};
     }
-    return {serverNamed(words), option(words, {"--directory"})};
+    return namedServer(words, option(words, {"--directory"}));
 }
 
 ServerMatch inLine(const std::string& command, const std::string& cwd, bool posix, int depth) {
@@ -290,6 +350,7 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
         Names serverPids;
     };
     std::vector<Shell> shells{{cwd, {}, {}}};
+    ServerMatch exposed;  // left running where the network can reach it
     const auto parsed = parseShellLine(line);
     for (const auto& step : parsed.steps) {
         // Opening parentheses number parents before children, even in ( (command) & ).
@@ -330,13 +391,21 @@ ServerMatch inLine(const std::string& command, const std::string& cwd, bool posi
             if (!found) continue;
             found.folder = folderFrom(folder, found.folder);
         }
+        if (found.background) {  // sh -c 'server &'
+            if (!exposed) exposed = found;
+            continue;
+        }
         // (server) & starts a job in the outer shell. (server &) does not.
         if (waits) return found;
+        if (found.open && !exposed) {
+            exposed = found;
+            exposed.background = true;
+        }
         auto& owner = shells.at(step.jobOwner);
         owner.behind = found;
         owner.serverPids.insert("$!");
     }
-    return {};
+    return exposed;
 }
 
 // Python source with its comments gone and its strings blanked, and where each string's text is.
@@ -475,9 +544,17 @@ std::string backgroundServerHint(const ServerMatch& server, bool posix) {
     if (!posix) return "Please ask the user to run the server in their own terminal bound to 127.0.0.1 "
                        "and stop it when done.";
     const std::string start = server.start.empty() ? "COMMAND --host 127.0.0.1" : server.start;
+    const bool launcher = start.rfind("COMMAND", 0) == 0;  // npm and the like start the server as a child, slowly
+#ifdef _WIN32
+    // Git Bash's kill ends the launcher and leaves its children listening.
+    const std::string stop = launcher ? "taskkill //F //T //PID $(cat /proc/$pid/winpid) >/dev/null" : "kill $pid";
+#else
+    const std::string stop = "kill $pid";
+#endif
     return "For a quick check, start it, test it and stop it in one command: " + start +
-           " >/dev/null 2>&1 & pid=$!; sleep 2; CHECK; status=$?; kill $pid; (exit $status) . " +
-           (start.find("--host") != std::string::npos
+           " >/dev/null 2>&1 & pid=$!; sleep " + (launcher ? "10" : "2") + "; CHECK; status=$?; " + stop +
+           "; (exit $status) . " +
+           (start.find("--host 127.0.0.1") != std::string::npos
                 ? "If the server has no --host, use its own option for listening on 127.0.0.1 only, in the same place. "
                 : "") +
            "To keep it running, ask the user to run it in their own terminal.";
@@ -485,7 +562,11 @@ std::string backgroundServerHint(const ServerMatch& server, bool posix) {
 
 std::string serverRefusal(const ServerMatch& server, ServerPane pane, bool posix) {
     std::string out = "Not run: this starts " + server.what;
-    if (server.what != kPackageScript) {
+    if (server.background) {
+        out = "Not run: this leaves " + server.what +
+              " running in the background where other computers on the network can reach it. Listen on 127.0.0.1 "
+              "only, in place of any address the command gives. ";
+    } else if (server.what != kPackageScript) {
         out += ", a server that never exits. Waiting for it would time out even on another port. ";
     } else {
         out += ", which usually keeps running. Waiting for a server would time out even on another port. ";

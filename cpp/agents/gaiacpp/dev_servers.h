@@ -16,6 +16,8 @@ struct ServerMatch {
     std::string what;    // "Vite"; "" for none
     std::string folder;  // the folder it serves, "" when the line doesn't say
     std::string start{};  // how to start it on 127.0.0.1 only; "" for its command with --host added
+    bool open = false;        // known to listen on every network interface
+    bool background = false;  // an open one the line leaves running, rather than waits for
     explicit operator bool() const { return !what.empty(); }
 };
 

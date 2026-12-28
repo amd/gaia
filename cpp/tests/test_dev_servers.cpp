@@ -197,6 +197,13 @@ TEST(DevServerTest, NestedGroupsIdentifyTheShellThatCanWaitForAJob) {
     }
 }
 
+std::string stopCommand(bool launcher) {
+#ifdef _WIN32
+    if (launcher) return "taskkill //F //T //PID $(cat /proc/$pid/winpid) >/dev/null";
+#endif
+    return "kill $pid";
+}
+
 TEST(DevServerTest, RefusesBeforeTheCardAndSaysWhatWorks) {
     Rig rig;
     for (const char* command : {"python -m http.server 8765", "npm run dev"}) {
@@ -214,11 +221,29 @@ TEST(DevServerTest, RefusesBeforeTheCardAndSaysWhatWorks) {
                                          : "COMMAND -- --host 127.0.0.1 >/dev/null 2>&1 & pid=$!";
         EXPECT_EQ(error.find(bound) != std::string::npos, !noBash()) << error;
         EXPECT_EQ(error.find("pid=$!") != std::string::npos, !noBash()) << error;
-        if (!noBash()) EXPECT_NE(error.find("status=$?; kill $pid; (exit $status)"), std::string::npos) << error;
+        if (!noBash()) EXPECT_NE(error.find("status=$?; " + stopCommand(!python) + "; (exit $status)"), std::string::npos) << error;
     }
     if (noBash()) return;
-    rig.run("(python -m http.server 8765 >/dev/null 2>&1 &) && sleep 2");
+    rig.run("(python -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &) && sleep 2");
     EXPECT_EQ(rig.asked, 1) << "a background server is asked about like any command";
+}
+
+TEST(DevServerTest, ABackgroundServerOpenToTheNetworkIsNotLeftRunning) {
+    if (noBash()) GTEST_SKIP() << "cmd.exe has no background jobs";
+    Rig rig;
+    const std::string left = "python -m http.server 8765 --directory site >/dev/null 2>&1 &\nsleep 1; curl -s http://localhost:8765/";
+    const json refused = rig.run(left);
+    const std::string error = refused.value("error", "");
+    EXPECT_FALSE(refused.value("executed", true)) << refused.dump();
+    EXPECT_EQ(rig.asked, 0);
+    EXPECT_NE(error.find("other computers on the network can reach it"), std::string::npos) << error;
+    EXPECT_NE(error.find("python -m http.server PORT --bind 127.0.0.1 >/dev/null 2>&1 & pid=$!; sleep 2; CHECK; "
+                         "status=$?; kill $pid"), std::string::npos) << error;
+    rig.run("python -m http.server 8765 --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\nsleep 1");
+    EXPECT_EQ(rig.asked, 1) << "a local one is asked about like any command";
+    // Something that waits is what a timeout is blamed on.
+    EXPECT_FALSE(serverInCommand("python -m http.server & npm run dev", "").background);
+    EXPECT_TRUE(serverInCommand(left, "").background);
 }
 
 // The command the refusal prints runs as printed: not refused, and nothing is left behind.
@@ -237,6 +262,25 @@ TEST(DevServerTest, TheSuggestedCommandEndsWithTheServerStopped) {
     EXPECT_EQ(ran.value("stdout", ""), "status 1\ngone\n") << line << ran.dump();
 }
 
+#ifdef _WIN32
+// npm runs the server as a child, which `kill` would leave listening.
+TEST(DevServerTest, TheSuggestedCommandStopsWhatALauncherStarted) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    Rig rig(/*pane=*/false, /*fullAccess=*/true);
+    put(rig.work / "server.cmd", "@ping -n 7 127.0.0.1 >nul\r\n@echo alive> late.txt\r\n");
+    std::string line = backgroundServerHint(serverInCommand("npm run dev", ""));
+    const size_t from = line.find("COMMAND"), to = line.find("(exit $status)");
+    ASSERT_NE(from, std::string::npos) << line;
+    ASSERT_NE(to, std::string::npos) << line;
+    line = line.substr(from, to + 14 - from);
+    line.replace(0, line.find(" >/dev/null"), "sh -c './server.cmd; true'");
+    line.replace(line.find("sleep 10"), 8, "sleep 2");
+    line.replace(line.find("CHECK"), 5, "true");
+    const json ran = rig.run(line + "; echo \"status $?\"; sleep 9; ls late.txt 2>/dev/null", 60000);
+    EXPECT_EQ(ran.value("stdout", ""), "status 0\n") << line << ran.dump();
+}
+#endif
+
 TEST(DevServerTest, TheHintStartsTheServerTheWayItsRunnerTakesOptions) {
     const std::string own = "COMMAND --host 127.0.0.1", separated = "COMMAND -- --host 127.0.0.1";
     const std::string module = " -m http.server PORT --bind 127.0.0.1";
@@ -253,6 +297,11 @@ TEST(DevServerTest, TheHintStartsTheServerTheWayItsRunnerTakesOptions) {
         {"yarn vite", own},
         {"bun run dev", own},
         {"npx vite", own},
+        {"npx serve -s dist", "COMMAND --listen tcp://127.0.0.1:PORT"},
+        {"npm exec serve", "COMMAND -- --listen tcp://127.0.0.1:PORT"},
+        {"npx http-server .", "COMMAND -a 127.0.0.1"},
+        {"next dev", "COMMAND --hostname 127.0.0.1"},
+        {"php -S 0.0.0.0:8000", "php -S 127.0.0.1:PORT"},
         {"python -m http.server", "python" + module},
         {"python3 -m http.server 8000", "python3" + module},
         {"cd site && python3.12 -m http.server", "python3.12" + module},
@@ -262,8 +311,10 @@ TEST(DevServerTest, TheHintStartsTheServerTheWayItsRunnerTakesOptions) {
         {"'C:\\Python312\\python.exe' -m http.server", "python" + module},
     };
     for (const auto& [command, start] : cases) {
+        const bool launcher = start.rfind("COMMAND", 0) == 0;
         std::string expected = "For a quick check, start it, test it and stop it in one command: " + start +
-            " >/dev/null 2>&1 & pid=$!; sleep 2; CHECK; status=$?; kill $pid; (exit $status) . ";
+            " >/dev/null 2>&1 & pid=$!; sleep " + (launcher ? "10" : "2") + "; CHECK; status=$?; " +
+            stopCommand(launcher) + "; (exit $status) . ";
         if (start == own || start == separated) {
             expected += "If the server has no --host, use its own option for listening on 127.0.0.1 only, in the same place. ";
         }

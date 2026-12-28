@@ -417,7 +417,8 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         const bool posix = !detectShell().empty();
         if (!result.cancelled) {
             // A command may time out before reaching its server step. A test may have already stopped its server.
-            const auto server = serverInCommand(command, startedIn, posix);
+            auto server = serverInCommand(command, startedIn, posix);
+            if (server.background) server = {};  // the line did not wait for it
             const auto item = result.outputCut() ? std::nullopt : task_checks::pendingPytestItem(command, result.stdoutText());
             if (item) {
                 note += " The last test shown by pytest without a result was `" + *item +

@@ -55,7 +55,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 - **`gaiacpp` catches commands that would wait for a server.** In Ask and Auto,
   GAIA refuses recognized servers such as `python -m http.server` and `npm run dev`
   before asking for approval. Scripts that finish, such as `npm run dev:seed`,
-  still run. It suggests the browser pane's dev server when
+  still run. A background server open to the whole network, such as
+  `python -m http.server &`, is refused with a local-only command to use
+  instead. It suggests the browser pane's dev server when
   available. Full access still runs the command. A timeout can point out a
   possible server, and `wait_for_condition` stops polling in that case.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
