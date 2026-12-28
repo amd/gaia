@@ -789,6 +789,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/dev_servers.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
+        tests/test_skill_tool_calls.cpp
         agents/gaiacpp/app_help.cpp
         tests/test_app_help.cpp
         agents/gaiacpp/wait_condition.cpp
