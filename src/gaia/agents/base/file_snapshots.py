@@ -73,6 +73,10 @@ class SnapshotNotFound(SnapshotError):
     """No saved changes exist for that turn (never recorded, or expired)."""
 
 
+class SnapshotInProgress(SnapshotError):
+    """The native recorder has started this turn but has not sealed its file list."""
+
+
 class RestoreConflict(SnapshotError):
     """A file changed after the turn, so undoing it would lose that change."""
 
@@ -705,9 +709,6 @@ def temporary_paths_for_turn(session_id: str, turn_id: str) -> List[str]:
     # Native marks temporary writes in the final save. An earlier manifest
     # survives if that save failed, but does not describe the delivered files.
     manifest = turn.manifest
-    finished = manifest.get("finished_at")
-    if not isinstance(finished, str) or not finished.strip():
-        raise SnapshotError("The file list for this answer was not finished.")
     files = manifest.get("files")
     if (
         manifest.get("session_id") != session_id
@@ -723,6 +724,11 @@ def temporary_paths_for_turn(session_id: str, turn_id: str) -> List[str]:
         )
     ):
         raise SnapshotError("The file list for this answer is unreadable.")
+    if "finished_at" in manifest and manifest["finished_at"] is None:
+        raise SnapshotInProgress("The file list for this answer was not finished.")
+    finished = manifest.get("finished_at")
+    if not isinstance(finished, str) or not finished.strip():
+        raise SnapshotError("The file list has no valid completion time.")
     return _temporary_paths(turn)
 
 

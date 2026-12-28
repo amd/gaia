@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
@@ -329,11 +330,29 @@ class TurnLedger:
             for call in self._finished()
         )
 
-    def finish_native_files(self, session_id: str, turn_id: str) -> None:
+    def finish_native_files(
+        self, session_id: str, turn_id: str, *, stopped: bool = False
+    ) -> None:
         """Save only delivered results. My work can outlive Undo history."""
         try:
-            hidden = file_snapshots.temporary_paths_for_turn(session_id, turn_id)
-            self._temporary = {Path(os.path.realpath(p)) for p in hidden}
+            # Stop closes the relay before the sidecar finishes saving Undo.
+            # This runs off the event loop. Only a stopped, pending write waits.
+            for delay in (0, 0.025, 0.075, 0.150):
+                if delay:
+                    time.sleep(delay)
+                try:
+                    hidden = file_snapshots.temporary_paths_for_turn(
+                        session_id, turn_id
+                    )
+                except file_snapshots.SnapshotInProgress:
+                    if not stopped:
+                        raise
+                    continue
+                self._temporary = {Path(os.path.realpath(p)) for p in hidden}
+                return
+            # The tool results are already confirmed. Keep those files and the
+            # rest of the stopped answer even if working copies may be among them.
+            logger.warning("Undo still pending after Stop. Keeping reported files.")
         except (file_snapshots.SnapshotError, OSError, ValueError) as exc:
             logger.error("Could not check this turn's file list: %s", exc)
             self._file_error = True

@@ -93,7 +93,7 @@ def test_non_streaming_turn_hands_back_its_recording(setup):
 
 
 def _relay_to_a_sidecar_that_edits(
-    monkeypatch, api_version, created, deleted, drafts=(), index_only=False
+    monkeypatch, api_version, created, deleted, drafts=(), index_only=False, stop=None
 ):
     """Relay the chat to a stand-in sidecar that creates one file and deletes
     another, recording them the way the real one does: on its own thread,
@@ -181,6 +181,16 @@ def _relay_to_a_sidecar_that_edits(
         worker = threading.Thread(target=run)
         worker.start()
         worker.join()
+        if stop is not None:
+            # The agent has acknowledged the writes. Stop closes the relay
+            # before the native recorder has necessarily finished its save.
+            stop(
+                handler,
+                fs.snapshots_root() / session_id / changes_turn_id / "manifest.json",
+            )
+            handler.cancelled.set()
+            handler._emit({"type": "status", "message": "Cancelled."})
+            return
         relay._dispatch_one(handler, {"type": "final", "answer": "done"})
 
     monkeypatch.setattr(relay, "relay_query", sidecar)
@@ -265,6 +275,60 @@ def test_my_work_keeps_the_report_after_many_temporary_writes(
     history = creations(before=None, db=db)
     assert [item.path for item in history.items] == [str(created)]
     assert history.items[0].message_id == answer["id"]
+
+
+@pytest.mark.parametrize("finishes", [True, False])
+def test_stop_after_a_write_keeps_the_report_in_creations(
+    relayed, monkeypatch, finishes
+):
+    from gaia.ui.routers.my_work import creations
+
+    db, session, created, deleted = relayed
+    draft = created.with_name("scratch.md")
+    reads = []
+
+    def stop(handler, path):
+        handler.turn_ledger.tool_started("fetch_page")
+        handler.turn_ledger.tool_args({"url": "https://example.org/sales"})
+        handler.turn_ledger.tool_result({"title": "Sales figures"}, True)
+        if finishes:
+            handler._emit({"type": "chunk", "content": "I saved the report."})
+        final = path.read_bytes()
+        pending = json.loads(final)
+        pending["finished_at"] = None
+        for item in pending["files"]:
+            item.pop("temporary", None)
+        path.write_text(json.dumps(pending), "utf-8")
+        read = fs.temporary_paths_for_turn
+
+        def read_then_finish(*args):
+            reads.append(args)
+            try:
+                return read(*args)
+            finally:
+                # Finish between reads, independently of machine speed.
+                if finishes and len(reads) == 1:
+                    path.write_bytes(final)
+
+        monkeypatch.setattr(fs, "temporary_paths_for_turn", read_then_finish)
+
+    _relay_to_a_sidecar_that_edits(
+        monkeypatch, "2.19", created, deleted, [draft], stop=stop
+    )
+    answer = _run_relayed_turn(db, session)
+    assert answer["stopped"]
+    assert answer["content"] == ("I saved the report." if finishes else "Cancelled.")
+    summary = answer["turn_summary"]
+    assert "error" not in summary
+    assert "model" in summary and "cost" in summary
+    assert [p["title"] for p in summary["pages"]] == ["Sales figures"]
+    assert 1 < len(reads) <= 5
+    expected = {str(created)} if finishes else {str(draft), str(created)}
+    assert {item["path"] for item in summary["files"]} == expected
+    assert {item["path"] for item in summary["outputs"]} == expected
+    history = creations(before=None, db=db)
+    assert {item.path for item in history.items} == expected
+    assert all(item.message_id == answer["id"] for item in history.items)
 
 
 def test_unreadable_file_record_warns_without_losing_the_answer(relayed, monkeypatch):
