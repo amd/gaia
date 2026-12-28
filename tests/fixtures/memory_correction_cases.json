@@ -1571,6 +1571,650 @@
       "said": "Change my favorite color to ochre. Do not change my favorite color to ochre.",
       "fact": "My favorite color is ochre",
       "expect": "keep"
+    },
+    {
+      "name": "a denial during Lent",
+      "stored": "I eat meat",
+      "said": "Actually I don't eat meat during Lent",
+      "fact": "I don't eat meat",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary budget for a named month",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros for March",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "dose for this month",
+      "stored": "Takes sertraline 20mg",
+      "said": "Update: I take sertraline 40mg this month",
+      "fact": "Takes sertraline 40mg",
+      "expect": "keep"
+    },
+    {
+      "name": "same budget all months",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "rent includes the monthly unit",
+      "stored": "Rent is 900 euros a month",
+      "said": "Rent is now 950 euros a month",
+      "fact": "Rent is now 950 euros a month",
+      "expect": "replace"
+    },
+    {
+      "name": "rent for a holiday",
+      "stored": "Rent is 900 euros a month",
+      "said": "Rent is now 950 euros a month over Christmas",
+      "fact": "Rent is now 950 euros a month",
+      "expect": "keep"
+    },
+    {
+      "name": "budget for a campaign",
+      "stored": "My budget is 500 euros",
+      "said": "For the fundraiser, my budget is now 650 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "budget with a trailing limit",
+      "stored": "My budget is 500 euros",
+      "said": "Actually, my budget is 650 euros, for March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "budget with an earlier limit",
+      "stored": "My budget is 500 euros",
+      "said": "Correction: in June my budget is 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "policy for another region",
+      "stored": "The retry limit is 3",
+      "said": "Update: the retry limit is 4 in Europe",
+      "fact": "The retry limit is 4",
+      "expect": "keep"
+    },
+    {
+      "name": "policy with a retained region",
+      "stored": "The retry limit in Europe is 3",
+      "said": "Update: the retry limit in Europe is 4",
+      "fact": "The retry limit in Europe is 4",
+      "expect": "replace"
+    },
+    {
+      "name": "access limit per account",
+      "stored": "The cap is 100",
+      "said": "Update: the cap is 200 per user",
+      "fact": "The cap is 200",
+      "expect": "keep"
+    },
+    {
+      "name": "monthly amount put before the number",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my monthly budget is 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "cost for one trip",
+      "stored": "My train ticket costs 20 euros",
+      "said": "My train ticket now costs 30 euros round trip",
+      "fact": "My train ticket costs 30 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary lead named with old value",
+      "stored": "My manager is Ana",
+      "said": "Correction: my manager is Bo for the rollout, not Ana",
+      "fact": "My manager is Bo",
+      "expect": "keep"
+    },
+    {
+      "name": "limit after old name",
+      "stored": "My manager is Ana",
+      "said": "Correction: my manager is Bo, not Ana for this project",
+      "fact": "My manager is Bo, not Ana",
+      "expect": "keep"
+    },
+    {
+      "name": "old name explicitly ruled out",
+      "stored": "My manager is Ana",
+      "said": "Correction: my manager is Bo, not Ana",
+      "fact": "My manager is Bo",
+      "expect": "replace"
+    },
+    {
+      "name": "restriction at work",
+      "stored": "I eat meat",
+      "said": "Actually I don't eat meat at work",
+      "fact": "I don't eat meat",
+      "expect": "keep"
+    },
+    {
+      "name": "restriction all year",
+      "stored": "I eat meat",
+      "said": "Actually I don't eat meat anymore",
+      "fact": "I don't eat meat",
+      "expect": "replace"
+    },
+    {
+      "name": "a shorter denial about a relative",
+      "stored": "Allergic to peanuts",
+      "said": "Actually, my daughter is not allergic to peanuts",
+      "fact": "Not allergic to peanuts",
+      "expect": "keep"
+    },
+    {
+      "name": "daughter and parent are distinct",
+      "stored": "Allergic to peanuts",
+      "said": "Actually, my daughter is not allergic to peanuts",
+      "fact": "Daughter is not allergic to peanuts",
+      "expect": "keep"
+    },
+    {
+      "name": "two people's appointments",
+      "stored": "Dentist appointment is 14 January for Sam",
+      "said": "Correction: dentist appointment moved to 21 January for Pat",
+      "fact": "Dentist appointment moved to 21 January for Pat",
+      "expect": "keep"
+    },
+    {
+      "name": "build on specific machines",
+      "stored": "The GPU uses build-32",
+      "said": "Update: the GPU uses build-64 on laptops",
+      "fact": "The GPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "build for a specific trial",
+      "stored": "The GPU uses build-32",
+      "said": "Update: the GPU uses build-64 for the pilot, the CPU uses build-16",
+      "fact": "The GPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "second setting after the one changed",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the CPU uses build-64 and the GPU uses build-16",
+      "fact": "The CPU uses build-64",
+      "expect": "replace"
+    },
+    {
+      "name": "separate appointment owners at the same time",
+      "stored": "Dentist appointment is 14 January at 2pm for Sam",
+      "said": "Correction: dentist appointment moved to 21 January at 2pm for Pat",
+      "fact": "Dentist appointment moved to 21 January at 2pm for Pat",
+      "expect": "keep"
+    },
+    {
+      "name": "limited replacement in Spanish",
+      "stored": "Mi presupuesto es 500 euros",
+      "said": "Corrección: mi presupuesto es 650 euros para marzo",
+      "fact": "Mi presupuesto es 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "limited replacement in German",
+      "stored": "Mein Budget ist 500 Euro",
+      "said": "Korrektur: mein Budget ist 650 Euro im April",
+      "fact": "Mein Budget ist 650 Euro",
+      "expect": "keep"
+    },
+    {
+      "name": "limited replacement in Arabic",
+      "stored": "الميزانية هي 500",
+      "said": "تصحيح: الميزانية هي 650 لشهر مارس",
+      "fact": "الميزانية هي 650",
+      "expect": "keep"
+    },
+    {
+      "name": "name narrowed by phase",
+      "stored": "I drink coffee",
+      "said": "Actually I drink tea for the tournament instead of coffee",
+      "fact": "I drink tea",
+      "expect": "keep"
+    },
+    {
+      "name": "discount is a different amount",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros, not 500 euros with the discount",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "short term care",
+      "stored": "I have 2 dogs",
+      "said": "Actually I have 3 dogs as a foster family",
+      "fact": "I have 3 dogs",
+      "expect": "keep"
+    },
+    {
+      "name": "second clause changes a different limit",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the GPU uses build-64, the CPU uses build-64 for QA.",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "unqualified number for a polite change",
+      "stored": "My budget is 500 euros",
+      "said": "Please change my budget to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "mention an earlier amount",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros, not 500 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "contrast with unrelated owner",
+      "stored": "Allergic to peanuts",
+      "said": "My daughter is now not allergic to peanuts",
+      "fact": "Not allergic to peanuts",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary condition without keywords",
+      "stored": "My limit is 300",
+      "said": "Update: my limit is 400 each term",
+      "fact": "My limit is 400",
+      "expect": "keep"
+    },
+    {
+      "name": "old amount applies to another period",
+      "stored": "My budget is 500 euros",
+      "said": "Correction: my budget is 650 euros, not 500 euros for March",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "two unrelated counts",
+      "stored": "My budget is 500 euros",
+      "said": "Update: my budget is 650 euros. My rent is 900 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "new time limit for device setting",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the CPU uses build-64 this quarter",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "limit after a full stop",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Only for March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "limit on a separate line",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros.\nFor March only.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "period comes before budget",
+      "stored": "My budget is 500 euros",
+      "said": "For March only. Actually my budget is 650 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "month with no explicit only",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. This month.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "separate scope after negation",
+      "stored": "I eat meat",
+      "said": "Actually I don't eat meat. During Lent.",
+      "fact": "I don't eat meat",
+      "expect": "keep"
+    },
+    {
+      "name": "a short condition for a time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Just next week.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "period after change in Spanish",
+      "stored": "Mi presupuesto es 500 euros",
+      "said": "Corrección: mi presupuesto es 650 euros. Solo en marzo.",
+      "fact": "Mi presupuesto es 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "genuine new budget",
+      "stored": "My budget is 500 euros",
+      "said": "My budget changed to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "wrong person changed a budget",
+      "stored": "My budget is 500 euros",
+      "said": "Alex's budget changed to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "change from an explicit old amount",
+      "stored": "My budget is 500 euros",
+      "said": "Update my budget from 500 euros to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "direct change does not match old amount",
+      "stored": "My budget is 450 euros",
+      "said": "Update my budget from 500 euros to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "a budget moved from a named amount",
+      "stored": "My budget is 500 euros",
+      "said": "My budget changed from 500 euros to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "a budget moved from a different amount",
+      "stored": "My budget is 780 euros",
+      "said": "My budget changed from 500 euros to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "polite request with a previous budget",
+      "stored": "My budget is 500 euros",
+      "said": "Could you update my budget from 500 euros to 650 euros?",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "a direct temporary increase",
+      "stored": "My budget is 500 euros",
+      "said": "Update my budget from 500 euros to 650 euros for June",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "a declarative temporary increase",
+      "stored": "My budget is 500 euros",
+      "said": "My budget changed to 650 euros for June",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "old amount has a limit",
+      "stored": "My budget is 500 euros",
+      "said": "Update my budget from 500 euros per student to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "a separate first-person sentence",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. I have two dogs.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "a later separate amount",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. My rent is 900 euros for March.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "short detached condition for a version",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the CPU uses build-64. For tests only.",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "setting changed to a new amount",
+      "stored": "The timeout is 15 seconds",
+      "said": "The timeout changed to 30 seconds",
+      "fact": "The timeout is 30 seconds",
+      "expect": "replace"
+    },
+    {
+      "name": "an imperative edits a single value",
+      "stored": "My budget is 500 euros",
+      "said": "Update: change my budget to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "period applies to unrelated sentence",
+      "stored": "My budget is 500 euros",
+      "said": "In March I start school. Actually my budget is 650 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "scope from a separate old amount",
+      "stored": "My budget is 500 euros",
+      "said": "Update my budget from 650 euros to 900 euros. My rent is 500 euros.",
+      "fact": "My budget is 900 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "thank you after a correction",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Thanks for your help.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "a separate question",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Can you format this?",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "starting month",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Starting in March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "qualifier with its own subject",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. This is only for March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "assumption about payment",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Assuming I get paid.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "another amount changed for a month",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. The rent changed to 500 in March.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "pronoun refers to this month",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. It is only for March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "independent request after a change",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Please send the invoice to my boss.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "a limit with its own verb",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Until Monday when school starts.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "a weekend qualification",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. But just for the weekend.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "budget not attributed to me",
+      "stored": "My budget is 500 euros",
+      "said": "The budget changed to 650 euros",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "my change applied to another budget",
+      "stored": "The budget is 500 euros",
+      "said": "Update my budget from 500 euros to 650 euros",
+      "fact": "The budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "month ends with only",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. March only.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "limit after a pronoun and just",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. It is just for March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "work budget only",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. For work only.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "question about another subject",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. When is my next appointment?",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "per account not total",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Per account.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "named month with in",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. In March only.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "work qualifier with conjunction",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. But for work.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "a single month",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "question about payment",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Can I pay later?",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "two months",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. For June and July only.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "condition when travelling",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. When I travel.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "budget for a relative",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. For my sister only.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "saved without article on the budget against the budget",
+      "stored": "The budget is 500 euros",
+      "said": "Could you update the budget from 500 euros to 650 euros?",
+      "fact": "Budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "saved without article on the budget against my budget",
+      "stored": "My budget is 500 euros",
+      "said": "Could you update the budget from 500 euros to 650 euros?",
+      "fact": "Budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "saved without article on my budget against the budget",
+      "stored": "The budget is 500 euros",
+      "said": "Could you update my budget from 500 euros to 650 euros?",
+      "fact": "Budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "saved without article on my budget against my budget",
+      "stored": "My budget is 500 euros",
+      "said": "Could you update my budget from 500 euros to 650 euros?",
+      "fact": "Budget is 650 euros",
+      "expect": "replace"
     }
   ]
 }

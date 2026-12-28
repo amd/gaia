@@ -10,6 +10,7 @@
 #include <gaia/secrets.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -1137,6 +1138,50 @@ TEST(MemoryStoreTest, ACorrectionRetiresTheFactItCorrects) {
     // Retired with a lineage link, so forgetting the current fact takes its old version with it.
     ASSERT_TRUE(h.m.forget(r["id"].get<std::string>()));
     EXPECT_FALSE(h.m.forget(teal)) << "the retired version went with the fact that replaced it";
+}
+
+TEST(MemoryStoreTest, AShorterSaveStillUsesTheOwnerNamedByTheUser) {
+    CorrectionHost h;
+    for (const std::string fact : {"My budget is 500 euros", "The budget is 500 euros"}) {
+        h.remember(fact, fact);
+    }
+    ASSERT_EQ(h.live("budget").size(), 2u);
+    h.remember("Could you update the budget from 500 euros to 650 euros?", "Budget is 650 euros");
+    auto live = h.live("budget");
+    std::sort(live.begin(), live.end());
+    EXPECT_EQ(live, (std::vector<std::string>{"Budget is 650 euros", "My budget is 500 euros"}));
+}
+
+TEST(MemoryStoreTest, AnAmountSharedByTwoOwnersCannotIdentifyEitherBudget) {
+    CorrectionHost h;
+    for (const std::string fact : {"My budget is 500 euros", "The budget is 500 euros"}) {
+        h.remember(fact, fact);
+    }
+    ASSERT_EQ(h.live("budget").size(), 2u);
+    const auto result = h.remember("Update budget from 500 euros to 650 euros", "Budget is 650 euros");
+    EXPECT_FALSE(result.contains("replaced")) << result.dump();
+    EXPECT_EQ(h.live("budget").size(), 3u);
+}
+
+TEST(MemoryStoreTest, OnlyTheNamedPreviousBudgetIsRetired) {
+    CorrectionHost h;
+    for (const std::string fact : {"My budget is 450 euros", "My budget is 500 euros"}) {
+        h.remember(fact, fact);
+    }
+    ASSERT_EQ(h.live("budget").size(), 2u);
+    h.remember("Update my budget from 500 euros to 650 euros", "My budget is 650 euros");
+    auto live = h.live("budget");
+    std::sort(live.begin(), live.end());
+    EXPECT_EQ(live, (std::vector<std::string>{"My budget is 450 euros", "My budget is 650 euros"}));
+}
+
+TEST(MemoryStoreTest, ForgettingATemporaryAmountKeepsTheRegularBudget) {
+    CorrectionHost h;
+    const std::string usual = "My budget is 500 euros";
+    h.remember(usual, usual);
+    const auto change = h.remember("Actually my budget is 650 euros for March", "My budget is 650 euros");
+    ASSERT_TRUE(h.m.forget(change["id"].get<std::string>()));
+    EXPECT_EQ(h.live("budget"), std::vector<std::string>{usual});
 }
 
 TEST(MemoryStoreTest, ARetiredEntryIsKeptNotDeleted) {

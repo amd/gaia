@@ -30,6 +30,8 @@ gate: update actually correction corrected now anymore longer moved switched cha
 refusal: not never dont didnt doesnt wont cant
 edit: update change correct move reschedule switch replace set updated changed corrected moved rescheduled switched replaced
 request: can could would will
+framing: hi hello thank thanks do does did
+period: this next month months quarter year years per
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -645,6 +647,57 @@ def _supports_clause(body: Sequence[Token], needed: Set[str], negated: bool) -> 
     return False
 
 
+_FRAMING = frozenset(_PAUSES).union(
+    _WORDS["self"],
+    _WORDS["the"],
+    _WORDS["is"],
+    _WORDS["now"],
+    _WORDS["lead"],
+    _WORDS["gate"],
+    _WORDS["edit"],
+    _WORDS["not"],
+    _WORDS["longer"],
+    _WORDS["framing"],
+)
+
+
+def _keeps_scope(
+    body: Sequence[Token], fact: _Statement, needed: Set[str], request: bool
+) -> bool:
+    # The saved wording may omit a person, place or period. Only discard
+    # words that frame the correction, even for a number or a denial.
+    kept = {_RELATION_OF.get(t.text, t.text) for t in fact.core}
+    allowed = _FRAMING | kept
+    if request:
+        allowed = allowed.union(_WORDS["request"], ("you",))
+    if request or _targets_fact(body, fact.value):
+        allowed = allowed.union(("to",))
+    clause: List[Token] = []
+    for token in [*body, Token(COMMA, "o")]:
+        if token.text != COMMA and not _is(token.text, "joiner"):
+            if clause or not (_is(token.text, "lead") or token.text in _PAUSES):
+                clause.append(token)
+            continue
+        words = {_RELATION_OF.get(t.text, t.text) for t in clause}
+        if len(clause) == 2 and clause[0].text == "thank" and clause[1].text == "you":
+            words.discard("you")
+        if words - allowed:
+            # A separate assignment can coexist with the correction, e.g.
+            # "the GPU uses build-16, the CPU uses build-64".
+            other = _value(clause)
+            if (
+                needed <= words
+                or not fact.value
+                or not other
+                or not other.subject
+                or other.relation != fact.value.relation
+                or other.subject == fact.value.subject
+            ):
+                return False
+        clause = []
+    return True
+
+
 # Words that frame a request to move an event without changing its scope.
 _SCHEDULE_WORDS = frozenset(_PAUSES).union(
     _WORDS["self"],
@@ -694,12 +747,113 @@ def _schedule_scope(
     return previous
 
 
+def _detached_limit(words: Sequence[Token], question: bool) -> bool:
+    # Qualifications can stand alone: "Only for March." or "It is for March."
+    # Do not borrow the date from "In March I start school" or "thanks for ...".
+    i = 0
+    while i < len(words) and (
+        _is(words[i].text, "joiner") or words[i].text in ("hi", "hello", "just", COMMA)
+    ):
+        i += 1
+    if (
+        i + 1 < len(words)
+        and _is(words[i].text, "unclear")
+        and _is(words[i + 1].text, "is")
+    ):
+        i += 2
+    if i < len(words) and words[i].text == "just":
+        i += 1
+    if i == len(words):
+        return False
+    first = words[i].text
+    if question and first in ("when", "may"):
+        return False
+    if _is(first, "condition") or first in ("starting", "assuming"):
+        return True
+    if len(words) - i > _MAX_VALUE:
+        return False
+    if words[-1].text == "only":
+        return True
+    if not any(_is(first, group) for group in ("weekday", "month", "place", "period")):
+        return False
+    # "work" is a noun in "for work", a verb in "in March I work ...".
+    return not any(
+        t.text in _RELATION_OF or _is(t.text, "move") for t in words[i + 2 :]
+    )
+
+
+def _spoken_owner(
+    body: Sequence[Token], value: Optional[_Value], owner: str
+) -> Optional[str]:
+    # A model can turn either "my budget" or "the budget" into "budget".
+    if not value or not value.subject:
+        return owner
+    for i, token in enumerate(body):
+        if not i or token.text != value.subject[0]:
+            continue
+        before = body[i - 1].text
+        for named in ("the", "self"):
+            if _is(before, named):
+                if owner and owner != named:
+                    return None
+                owner = named
+    return owner
+
+
+def _amount_change(
+    body: List[Token], value: Optional[_Value]
+) -> Optional[Tuple[str, ...]]:
+    """Read 'update X from A to B' or 'X changed to B' only for this exact X and B."""
+    if not value or not any(_has_digit(t.text) for t in value.tail):
+        return None
+    words = [t.text for t in body]
+    target = ["to", *(t.text for t in value.tail)]
+    if words[-len(target) :] != target:
+        return None
+    prefix = body[: -len(target)]
+    if (
+        len(prefix) >= 2
+        and prefix[0].text in ("hi", "hello")
+        and prefix[1].text == COMMA
+    ):
+        prefix = prefix[2:]
+    if len(prefix) >= 2 and prefix[1].text == COLON and _is(prefix[0].text, "lead"):
+        prefix = prefix[2:]
+    previous: Tuple[str, ...] = ()
+    for i, t in enumerate(prefix):
+        if t.text == "from":
+            previous = tuple(p.text for p in prefix[i + 1 :])
+            if not previous or len(previous) > _MAX_VALUE:
+                return None
+            prefix = prefix[:i]
+            break
+    if prefix and prefix[-1].text == "changed":
+        subject = prefix[:-1]
+    else:
+        prefix = [t for t in prefix if t.text != "please"]
+        if _asks_for_edit(prefix):
+            prefix = prefix[2:]
+        if not prefix or prefix[0].text not in ("update", "change", "set"):
+            return None
+        subject = prefix[1:]
+    if not value.subject or tuple(t.text for t in _core(subject)) != value.subject:
+        return None
+    return previous
+
+
+class _Prior(NamedTuple):
+    owner: str
+    time: Dict[str, str]
+    amount: Tuple[str, ...]
+
+
 def _correction_scope(
     fact: _Statement, sentences: Sequence[_Sentence]
-) -> Optional[Dict[str, str]]:
-    """Return the old time named by the user, {} for any, None for no match."""
+) -> Optional[_Prior]:
+    """Constrain a replacement to the previous time or amount named by the user."""
+    owner = fact.owner
     if not sentences:
-        return {}
+        return _Prior(owner, {}, ())
     # Match the verb in "I use" and "uses" with the same vocabulary as _value.
     needed = {
         _RELATION_OF.get(t.text, t.text)
@@ -710,6 +864,7 @@ def _correction_scope(
         return None
     schedule = fact.value is not None and bool(_times(fact.value.tail))
     previous: Dict[str, str] = {}
+    amount: Tuple[str, ...] = ()
     matched = False
     for words, question in sentences:
         # A refusal can undo a matching request in another sentence.
@@ -720,11 +875,19 @@ def _correction_scope(
             continue
         body, denied = _split_denied(words)
         if not _supports_clause(body, needed, fact.negated):
+            if len(sentences) > 1 and _detached_limit(words, question):
+                return None
             continue
         request = _asks_for_edit(words)
-        if question and not request:
+        owner = _spoken_owner(body, fact.value, owner)
+        if (question and not request) or owner is None:
             return None
-        if request and not _targets_fact(body, fact.value):
+        prior = None if schedule or denied else _amount_change(body, fact.value)
+        if prior is not None:
+            if prior and amount and amount != prior:
+                return None
+            amount = prior or amount
+        elif request and not _targets_fact(body, fact.value):
             return None
         if any(
             t.text == "update" and body[i + 1].text == "me"
@@ -736,11 +899,13 @@ def _correction_scope(
             if old_time is None:
                 return None
             previous = old_time
+        elif prior is None and not _keeps_scope(body, fact, needed, request):
+            return None
         if len(sentences) == 1 or any(
             _is(t.text, "gate") or t.text in ("change", "correct") for t in words
         ):
             matched = True
-    return previous if matched else None
+    return _Prior(owner, previous, amount) if matched else None
 
 
 class _Evidence(NamedTuple):
@@ -770,6 +935,9 @@ def _evidence(
             limits.update(t.text for t in body if _is(t.text, "place"))
         if no:
             words = tuple(t.text for t in _core(no))
+            # A limit can follow the old value too: "not 500 for March".
+            if relevant and not (value and _times(value.tail)):
+                limits.update(words)
             denied.append(({t.text for t in body}, words))
     for sentence in about or sentences:
         limits |= {
@@ -870,26 +1038,32 @@ def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[i
         return []
     value = new.value
     sentences = _sentences(said)
-    prior_time = _correction_scope(new, sentences)
-    if prior_time is None:
+    prior = _correction_scope(new, sentences)
+    if prior is None:
         return []
     evidence = _evidence(fact, value, [s.words for s in sentences])
     known = {t.text for t in tokens_of(fact)}
     out: Set[int] = set()
+    owners: Set[str] = set()
     named: Set[Tuple[str, ...]] = set()
     changed: Dict[Tuple[str, ...], List[int]] = {}
     for i, text in enumerate(existing):
         old = _statement(text)
-        if old is None or {new.owner, old.owner} == {"the", "self"}:
+        if old is None or {prior.owner, old.owner} == {"the", "self"}:
             continue
         before = old.value
-        if prior_time and not _same_slot(before, value, prior_time):
+        if prior.time and not _same_slot(before, value, prior.time):
+            continue
+        if prior.amount and (
+            not before or tuple(t.text for t in before.tail) != prior.amount
+        ):
             continue
         seen = known | {t.text for t in tokens_of(text)}
         if any(_is(w, "also") or w not in seen for w in evidence.limits):
             continue
         if _denies_same(new, old) or _names_old(new, old, evidence.denied):
             out.add(i)
+            owners.add(old.owner)
             if before is not None:
                 named.add(tuple(t.text for t in _core(before.tail)))
             continue
@@ -908,6 +1082,10 @@ def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[i
         ):
             key = tuple(t.text for t in _core(before.tail))
             changed.setdefault(key, []).append(i)
+            owners.add(old.owner)
+    # A shared amount alone cannot choose between "my" and "the" budget.
+    if {"self", "the"} <= owners:
+        return []
     if not out and len(changed) == 1:
         named = set(changed)
     for key in named:

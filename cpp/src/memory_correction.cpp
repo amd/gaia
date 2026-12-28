@@ -37,6 +37,8 @@ gate: update actually correction corrected now anymore longer moved switched cha
 refusal: not never dont didnt doesnt wont cant
 edit: update change correct move reschedule switch replace set updated changed corrected moved rescheduled switched replaced
 request: can could would will
+framing: hi hello thank thanks do does did
+period: this next month months quarter year years per
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -748,6 +750,43 @@ bool supportsClause(const Tokens& body, const std::set<std::string>& needed, boo
     return negative == negated && within(needed, clause);
 }
 
+// If the saved wording omits a person, place or period, keep the old fact.
+// Only let the framing of a correction disappear, even for a denial or a number.
+bool keepsScope(const Tokens& body, const Statement& fact, const std::set<std::string>& needed,
+                bool request) {
+    std::set<std::string> kept;
+    for (const auto& t : fact.core) kept.insert(correctionWord(t));
+    const bool directed = request || targetsFact(body, fact.value);
+    const auto allowed = [&](const std::string& w) {
+        return kept.count(w) || pause(w) || is(w, "self") || is(w, "the") || is(w, "is") ||
+               is(w, "now") || is(w, "lead") || is(w, "gate") || is(w, "edit") || is(w, "not") ||
+               is(w, "longer") || is(w, "framing") || (request && (is(w, "request") || w == "you")) ||
+               (directed && w == "to");
+    };
+    Tokens clause;
+    const auto explained = [&]() {
+        if (clause.size() == 2 && clause[0].text == "thank" && clause[1].text == "you") return true;
+        std::set<std::string> words;
+        for (const auto& t : clause) words.insert(correctionWord(t));
+        if (std::all_of(words.begin(), words.end(), allowed)) return true;
+        // A separate assignment can coexist with the correction, e.g.
+        // "the GPU uses build-16, the CPU uses build-64".
+        if (within(needed, words) || !fact.value) return false;
+        const auto other = valueOf(clause);
+        return other && !other->subject.empty() && other->relation == fact.value->relation &&
+               other->subject != fact.value->subject;
+    };
+    for (const auto& t : body) {
+        if (t.text == kComma || is(t.text, "joiner")) {
+            if (!explained()) return false;
+            clause.clear();
+        } else if (!clause.empty() || (!is(t.text, "lead") && !pause(t.text))) {
+            clause.push_back(t);
+        }
+    }
+    return explained();
+}
+
 // "From 9:05 to 10:15" and "10:15, not 9:05" both identify the old slot.
 // Omitted words can narrow a time to one person or occasion.
 bool scheduleScope(const Tokens& body, Tokens denied, const std::set<std::string>& needed, bool request,
@@ -778,9 +817,95 @@ bool scheduleScope(const Tokens& body, Tokens denied, const std::set<std::string
     return true;
 }
 
-// Return the old time the user named, an empty map for any, or no match.
-std::optional<TimeParts> correctionScope(const Statement& fact, const std::vector<Sentence>& sentences) {
-    TimeParts previous;
+// A qualification may stand alone: "Only for March." or "It is for March."
+// Don't borrow the date from "In March I start school" or "thanks for ...".
+bool detachedLimit(const Tokens& words, bool question) {
+    size_t i = 0;
+    while (i < words.size()) {
+        const auto& s = words[i].text;
+        if (!is(s, "joiner") && s != "hi" && s != "hello" && s != "just" && s != kComma) break;
+        ++i;
+    }
+    if (i + 1 < words.size() && is(words[i].text, "unclear") && is(words[i + 1].text, "is")) i += 2;
+    if (i < words.size() && words[i].text == "just") ++i;
+    if (i == words.size()) return false;
+    const auto& first = words[i].text;
+    if (question && (first == "when" || first == "may")) return false;
+    if (is(first, "condition") || first == "starting" || first == "assuming") return true;
+    if (words.size() - i > kMaxValue) return false;
+    if (words.back().text == "only") return true;
+    if (!is(first, "weekday") && !is(first, "month") && !is(first, "place") && !is(first, "period")) {
+        return false;
+    }
+    // "work" is a noun in "for work", a verb in "in March I work ...".
+    for (i += 2; i < words.size(); ++i) {
+        if (!relationOf(words[i].text).empty() || is(words[i].text, "move")) return false;
+    }
+    return true;
+}
+
+// A model can turn either "my budget" or "the budget" into "budget".
+bool spokenOwner(const Tokens& body, const std::optional<Value>& value, char& owner) {
+    if (!value || value->subject.empty()) return true;
+    for (size_t i = 1; i < body.size(); ++i) {
+        if (body[i].text != value->subject.front()) continue;
+        const auto& before = body[i - 1].text;
+        const char named = is(before, "the") ? 't' : is(before, "self") ? 's' : ' ';
+        if (named == ' ') continue;
+        if (owner != ' ' && owner != named) return false;
+        owner = named;
+    }
+    return true;
+}
+
+// Read "update X from A to B" or "X changed to B" only for this exact X and B.
+std::optional<Words> amountChange(const Tokens& body, const std::optional<Value>& value) {
+    if (!value || std::none_of(value->tail.begin(), value->tail.end(),
+                               [](const Token& t) { return hasDigit(t.text); })) return std::nullopt;
+    Words target{"to"};
+    for (const auto& t : value->tail) target.push_back(t.text);
+    if (body.size() < target.size()) return std::nullopt;
+    const size_t end = body.size() - target.size();
+    if (texts(slice(body, end, body.size())) != target) return std::nullopt;
+    Tokens prefix = slice(body, 0, end);
+    if (prefix.size() >= 2 && (prefix[0].text == "hi" || prefix[0].text == "hello") && prefix[1].text == kComma) {
+        prefix = slice(prefix, 2, prefix.size());
+    }
+    if (prefix.size() >= 2 && prefix[1].text == kColon && is(prefix[0].text, "lead")) {
+        prefix = slice(prefix, 2, prefix.size());
+    }
+    Words previous;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        if (prefix[i].text != "from") continue;
+        previous = texts(slice(prefix, i + 1, prefix.size()));
+        if (previous.empty() || previous.size() > kMaxValue) return std::nullopt;
+        prefix = slice(prefix, 0, i);
+        break;
+    }
+    if (!prefix.empty() && prefix.back().text == "changed") {
+        prefix.pop_back();
+    } else {
+        prefix.erase(std::remove_if(prefix.begin(), prefix.end(),
+                                    [](const Token& t) { return t.text == "please"; }), prefix.end());
+        if (asksForEdit(prefix)) prefix = slice(prefix, 2, prefix.size());
+        if (prefix.empty()) return std::nullopt;
+        const auto& verb = prefix.front().text;
+        if (verb != "update" && verb != "change" && verb != "set") return std::nullopt;
+        prefix.erase(prefix.begin());
+    }
+    if (value->subject.empty() || texts(coreOf(prefix)) != value->subject) return std::nullopt;
+    return previous;
+}
+
+struct Prior {
+    char owner;
+    TimeParts time;
+    Words amount;
+};
+
+// Constrain a replacement to the previous time or amount named by the user.
+std::optional<Prior> correctionScope(const Statement& fact, const std::vector<Sentence>& sentences) {
+    Prior previous{fact.owner, {}, {}};
     if (sentences.empty()) return previous;
     std::set<std::string> needed;
     for (const auto& t : fact.core) {
@@ -799,14 +924,27 @@ std::optional<TimeParts> correctionScope(const Statement& fact, const std::vecto
             continue;
         }
         const auto [body, denied] = splitDenied(words);
-        if (!supportsClause(body, needed, fact.negated)) continue;
+        if (!supportsClause(body, needed, fact.negated)) {
+            if (sentences.size() > 1 && detachedLimit(words, sentence.question)) return std::nullopt;
+            continue;
+        }
         const bool request = asksForEdit(words);
-        if (sentence.question && !request) return std::nullopt;
-        if (request && !targetsFact(body, fact.value)) return std::nullopt;
+        if ((sentence.question && !request) || !spokenOwner(body, fact.value, previous.owner)) return std::nullopt;
+        const auto prior = schedule || !denied.empty() ? std::nullopt : amountChange(body, fact.value);
+        if (prior) {
+            if (!prior->empty() && !previous.amount.empty() && previous.amount != *prior) return std::nullopt;
+            if (!prior->empty()) previous.amount = *prior;
+        } else if (request && !targetsFact(body, fact.value)) {
+            return std::nullopt;
+        }
         for (size_t i = 0; i + 1 < body.size(); ++i) {
             if (body[i].text == "update" && body[i + 1].text == "me") return std::nullopt;
         }
-        if (schedule && !scheduleScope(body, denied, needed, request, previous)) return std::nullopt;
+        if (schedule) {
+            if (!scheduleScope(body, denied, needed, request, previous.time)) return std::nullopt;
+        } else if (!prior && !keepsScope(body, fact, needed, request)) {
+            return std::nullopt;
+        }
         if (sentences.size() == 1) return previous;
         for (const auto& t : words) {
             if (is(t.text, "gate") || t.text == "change" || t.text == "correct") matched = true;
@@ -848,7 +986,12 @@ Evidence evidenceOf(const Tokens& fact, const std::optional<Value>& value, const
                 if (is(t.text, "place")) out.limits.insert(t.text);
             }
         }
-        if (!no.empty()) out.denied.push_back({setOf(body), texts(coreOf(no))});
+        if (!no.empty()) {
+            const auto words = texts(coreOf(no));
+            // The limit may follow the old value too: "not 500 for March".
+            if (relevant && !(value && timesOf(value->tail))) out.limits.insert(words.begin(), words.end());
+            out.denied.push_back({setOf(body), words});
+        }
     }
     for (const auto& sentence : about.empty() ? sentences : about) {
         for (const auto& t : sentence.words) {
@@ -933,16 +1076,18 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
     const std::optional<Value>& value = fresh->value;
     const Tokens factTokens = tokensOf(fact);
     const auto sentences = sentencesOf(said);
-    const auto priorTime = correctionScope(*fresh, sentences);
-    if (!priorTime) return {};
+    const auto prior = correctionScope(*fresh, sentences);
+    if (!prior) return {};
     const Evidence evidence = evidenceOf(factTokens, value, sentences);
     std::set<size_t> out;
+    std::set<char> owners;
     std::set<Words> named;
     std::map<Words, std::vector<size_t>> changed;
     for (size_t i = 0; i < existing.size(); ++i) {
         const std::optional<Statement> old = statementOf(existing[i]);
-        if (!old || (fresh->owner == 't' && old->owner == 's') || (fresh->owner == 's' && old->owner == 't')) continue;
-        if (!priorTime->empty() && !sameSlot(old->value, value, *priorTime)) continue;
+        if (!old || (prior->owner == 't' && old->owner == 's') || (prior->owner == 's' && old->owner == 't')) continue;
+        if (!prior->time.empty() && !sameSlot(old->value, value, prior->time)) continue;
+        if (!prior->amount.empty() && (!old->value || texts(old->value->tail) != prior->amount)) continue;
         std::set<std::string> seen = setOf(factTokens);
         seen.merge(setOf(tokensOf(existing[i])));
         if (std::any_of(evidence.limits.begin(), evidence.limits.end(),
@@ -951,6 +1096,7 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
         }
         if (deniesSame(*fresh, *old) || namesOld(*fresh, *old, evidence.denied)) {
             out.insert(i);
+            owners.insert(old->owner);
             if (old->value) named.insert(texts(coreOf(old->value->tail)));
             continue;
         }
@@ -961,8 +1107,11 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
             (!timesOf(value->tail) && !timesOf(before.tail) && newNumber(*value, before)) ||
             newName(*value, before, evidence.strong)) {
             changed[texts(coreOf(before.tail))].push_back(i);
+            owners.insert(old->owner);
         }
     }
+    // A shared amount alone cannot choose between "my" and "the" budget.
+    if (owners.count('s') && owners.count('t')) return {};
     if (out.empty() && changed.size() == 1) named.insert(changed.begin()->first);
     for (const auto& key : named) {
         const auto found = changed.find(key);

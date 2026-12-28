@@ -21,6 +21,7 @@ from typing import List
 import pytest
 
 from gaia.agents.base.memory import MemoryMixin, asks_to_change_memory
+from gaia.agents.base.memory_correction import replaced_facts
 from gaia.agents.base.memory_store import MemoryStore
 from gaia.agents.base.tools import _TOOL_REGISTRY
 
@@ -384,6 +385,57 @@ def test_a_correction_retires_every_equally_close_older_wording(store):
     )
     assert len(result["replaced"]) == 2
     assert _live(store) == [OCHRE]
+
+
+def test_a_shorter_save_still_uses_the_owner_named_by_the_user():
+    # Python deduplicates these equal amounts before applying a correction.
+    # Both rows can already exist, e.g. from the native store.
+    entries = ["My budget is 500 euros", "The budget is 500 euros"]
+    said = "Could you update the budget from 500 euros to 650 euros?"
+    assert replaced_facts("Budget is 650 euros", entries, said) == [1]
+
+
+def test_an_amount_shared_by_two_owners_cannot_identify_either_budget():
+    entries = ["My budget is 500 euros", "The budget is 500 euros"]
+    said = "Update budget from 500 euros to 650 euros"
+    for order in (entries, entries[::-1]):
+        assert replaced_facts("Budget is 650 euros", order, said) == []
+
+
+def test_a_shorter_save_only_retires_the_budget_being_changed(store):
+    host = _Host(store)
+    for fact in ("My budget is 450 euros", "The budget is 500 euros"):
+        _remember(host, fact, fact)
+    assert len(_live(store)) == 2
+    _remember(host, "Could you update the budget to 650 euros?", "Budget is 650 euros")
+    assert sorted(_live(store)) == ["Budget is 650 euros", "My budget is 450 euros"]
+
+
+def test_only_the_named_previous_budget_is_retired(store):
+    host = _Host(store)
+    for amount in ("450", "500"):
+        fact = f"My budget is {amount} euros"
+        _remember(host, fact, fact)
+    assert len(_live(store)) == 2
+    _remember(
+        host,
+        "Update my budget from 500 euros to 650 euros",
+        "My budget is 650 euros",
+    )
+    assert sorted(_live(store)) == ["My budget is 450 euros", "My budget is 650 euros"]
+
+
+def test_forgetting_a_temporary_amount_keeps_the_regular_budget(store):
+    host = _Host(store)
+    usual = "My budget is 500 euros"
+    _remember(host, usual, usual)
+    change = _remember(
+        host,
+        "Actually my budget is 650 euros for March",
+        "My budget is 650 euros",
+    )
+    assert store.forget(change["knowledge_id"])
+    assert _live(store) == [usual]
 
 
 def test_forgetting_the_current_fact_takes_its_retired_version_with_it(store):
