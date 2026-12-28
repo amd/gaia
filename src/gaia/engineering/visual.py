@@ -40,7 +40,7 @@ class PreviewBuild:
         dist = folder.resolve() / UI / "dist"
         if dist.resolve() != dist or not (dist / "index.html").is_file():
             raise ValueError("Unexpected preview assets directory")
-        assets = []
+        assets: list[tuple[Path, bytes]] = []
         remaining = MAX_PREVIEW_BYTES
         for path in dist.rglob("*"):
             if path.is_symlink() or path.resolve() != path:
@@ -177,7 +177,11 @@ def _vitest(ui: Path, tests: list[str], env: dict) -> Check:
     pending = data.get("numPendingTests", 0)
     todo = data.get("numTodoTests", 0)
     if (
-        any(not valid_count(n) for n in (total, passed, failed, pending, todo))
+        not valid_count(total)
+        or not valid_count(passed)
+        or not valid_count(failed)
+        or not valid_count(pending)
+        or not valid_count(todo)
         or pending
         or todo
         or ("success" in data and data["success"] is not (status == "passed"))
@@ -270,15 +274,15 @@ def assessments(output: Path) -> list[dict]:
         if not path.exists():
             continue
         record = read_json(path)
-        counts = {
-            k: record.get(k)
-            for k in ("width", "height", "checked", "clipped", "overflow")
-        }
+        counts: dict[str, int] = {}
+        for key in ("width", "height", "checked", "clipped", "overflow"):
+            value = record.get(key)
+            if not is_json_integer(value) or value < 0 or value > 100000:
+                raise ValueError("Invalid visual assessment")
+            counts[key] = value
         issues = record.get("issues")
-        if (
-            any(not is_json_integer(n) or n < 0 or n > 100000 for n in counts.values())
-            or not isinstance(issues, list)
-            or not set(issues).issubset(ISSUES)
+        if not isinstance(issues, list) or any(
+            not isinstance(item, str) or item not in ISSUES for item in issues
         ):
             raise ValueError("Invalid visual assessment")
         image = screenshot(output, name)

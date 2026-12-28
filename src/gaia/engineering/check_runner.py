@@ -368,7 +368,7 @@ sys.exit(code)
 """
 
 
-def run(cmd, folder, env, timeout=150):
+def run(cmd, folder, env, timeout=150) -> tuple[str, str]:
     """Collect output only in the disposable profile. Return no process text to a model."""
     out = Path(env["TMP"]) / "stdout.txt"
     err = out.with_name("stderr.txt")

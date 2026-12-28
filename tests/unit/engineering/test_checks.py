@@ -912,6 +912,31 @@ def test_native_dependency_discovery_preserves_only_system_paths(tmp_path, monke
     assert any("/MP4" in option for option in calls[0])
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"issues": [["layout"]]},
+        {"issues": [{"private-marker": True}]},
+        {"issues": ["layout", ["empty"]]},
+        {"issues": ["layout", {"empty": 1}]},
+        {"issues": [None]},
+        {"issues": [1]},
+        {"issues": ["private-marker"]},
+        {"width": "390"},
+        {"height": True},
+        {"checked": -1},
+        {"clipped": 100001},
+        {"overflow": 1.5},
+    ],
+)
+def test_malformed_visual_results_are_rejected_before_opening_pixels(tmp_path, invalid):
+    scene = dict(width=390, height=844, checked=3, clipped=0, overflow=0, issues=[])
+    scene.update(invalid)
+    (tmp_path / "phone-light.json").write_text(json.dumps(scene), encoding="utf-8")
+    with pytest.raises(ValueError, match="^Invalid visual assessment$"):
+        visual.assessments(tmp_path)
+
+
 def test_visual_results_are_bounded_and_never_return_dom_text(tmp_path):
     from PIL import Image
 
