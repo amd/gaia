@@ -461,11 +461,13 @@ class GmailReadBackend:
             )
         except httpx.HTTPError as exc:
             raise MailboxError(
-                f"Could not reach Gmail for {path}: {type(exc).__name__}. Check "
+                f"Could not reach Gmail for GET: {type(exc).__name__}. Check "
                 "network connectivity, then retry."
             ) from exc
         if resp.status_code != 200:
-            self._raise(resp, f"GET {path}")
+            # Listing a mailbox fetches IDs the caller never sees. Do not
+            # include request paths in errors that reach the tool or logs.
+            self._raise(resp, "GET")
         return resp.json()
 
     # -- Reads --------------------------------------------------------------
@@ -575,7 +577,7 @@ class GmailReadBackend:
         # Ids arrive from the model; accept only the shape Gmail issues.
         if not _MESSAGE_ID_RE.fullmatch(message_id):
             raise ValueError(
-                f"message_id {message_id!r} is not a Gmail message id. Use an "
+                "message_id is not a Gmail message id. Use an "
                 "id returned by list_inbox or search."
             )
         data = self._get(f"/users/me/messages/{message_id}", params={"format": "full"})
@@ -603,7 +605,7 @@ class GmailReadBackend:
             tid = stub.get("threadId")
             if not tid:
                 raise MailboxError(
-                    f"Gmail listed message {stub.get('id')!r} without a "
+                    "Gmail listed a message without a "
                     "threadId, so it cannot be grouped into a conversation. "
                     "Retry; report it at https://github.com/amd/gaia/issues "
                     "if it repeats."
@@ -625,7 +627,7 @@ class GmailReadBackend:
         """
         if not thread_id or not _MESSAGE_ID_RE.fullmatch(thread_id):
             raise ValueError(
-                f"thread_id {thread_id!r} is not a Gmail thread id. Use the "
+                "thread_id is not a Gmail thread id. Use the "
                 "thread_id from a list_inbox or search_email result."
             )
         data = self._get(f"/users/me/threads/{thread_id}", params={"format": "full"})
@@ -699,7 +701,7 @@ class GmailWriteBackend(GmailReadBackend):
     def _write(
         self, method: str, path: str, *, payload: Optional[dict] = None
     ) -> Dict[str, Any]:
-        where = f"{method} {path}"
+        where = method
         token = self._access_token_fn()
         resp = send_change(
             self._client,

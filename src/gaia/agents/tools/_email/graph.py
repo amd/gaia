@@ -291,11 +291,11 @@ class OutlookReadBackend:
             )
         except httpx.HTTPError as exc:
             raise MailboxError(
-                f"Could not reach Microsoft Graph for {path}: {exc}. Check "
+                f"Could not reach Microsoft Graph for GET: {type(exc).__name__}. Check "
                 "network connectivity, then retry."
             ) from exc
         if resp.status_code != 200:
-            self._raise(resp, f"GET {path}")
+            self._raise(resp, "GET")
         return resp.json()
 
     # -- Reads --------------------------------------------------------------
@@ -367,7 +367,7 @@ class OutlookReadBackend:
         # Ids arrive from the model; accept only the shape Graph issues.
         if not _MESSAGE_ID_RE.fullmatch(message_id):
             raise ValueError(
-                f"message_id {message_id!r} is not a Microsoft Graph message "
+                "message_id is not a Microsoft Graph message "
                 "id. Use an id returned by list_inbox or search."
             )
         # Quoted whole: a base64 id's `/` is data, never a path separator.
@@ -420,7 +420,7 @@ class OutlookReadBackend:
         # what keeps a quote out of it.
         if not thread_id or not _MESSAGE_ID_RE.fullmatch(thread_id):
             raise ValueError(
-                f"thread_id {thread_id!r} is not a Microsoft Graph conversation "
+                "thread_id is not a Microsoft Graph conversation "
                 "id. Use the thread_id from a list_inbox or search_email result."
             )
         data = self._get(
@@ -482,7 +482,7 @@ class OutlookReadBackend:
         )
         if not data.get("isDraft"):
             raise ValueError(
-                f"Message {draft_id!r} is not a draft. Use an id from create_draft "
+                "This message is not a draft. Use an id from create_draft "
                 "or list_drafts."
             )
         body = data.get("body") or {}
@@ -529,7 +529,7 @@ class OutlookWriteBackend(OutlookReadBackend):
     def _write(
         self, method: str, path: str, *, payload: Optional[dict] = None
     ) -> Dict[str, Any]:
-        where = f"{method} {path}"
+        where = method
         headers = self._headers()
         resp = send_change(
             self._client,

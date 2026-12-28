@@ -19,12 +19,13 @@ from gaia import developer_mode
 from gaia.engineering.candidate import SAFE_PATH, Candidate, current, export_tree
 from gaia.engineering.check_runner import (
     CASES,
+    MAIL_HTTP_CONTRACTS,
     MAIL_READ_PROBE,
     PYTEST_PROBE,
     UI,
     UI_TEST,
     Check,
-    MailDisclosure,
+    MailFailure,
     run,
 )
 from gaia.engineering.isolation import (
@@ -78,8 +79,10 @@ def mail_privacy(folder: Path) -> Check:
         return Check("mail_privacy", "passed", passed=1)
     if result.strip() == "assertion":
         return Check("mail_privacy", "assertion", failed=1)
-    if result.strip() in ("mail-read/disclosure", "mail-thread/disclosure"):
-        return MailDisclosure(
+    if result.strip() == "instrumentation":
+        return Check("mail_privacy", "unavailable")
+    if result.strip() in MAIL_HTTP_CONTRACTS:
+        return MailFailure(
             "mail_privacy", "assertion", failed=1, finding=result.strip()
         )
     return Check("mail_privacy", "failed")

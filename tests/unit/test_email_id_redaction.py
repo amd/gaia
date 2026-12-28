@@ -143,8 +143,64 @@ def test_httpx_info_log_redacts_requested_id_on_404(backend, method, field, capl
     assert "HTTP Request" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("method", "args"), [("list_inbox", {}), ("search_email", {"query": "example"})]
+)
+@pytest.mark.parametrize("failure", ["404", "network"])
+def test_failed_gmail_listing_hides_ids_acquired_internally(
+    method, args, failure, caplog
+):
+    marker = "private-listing-id"
+    fetched = []
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/messages"):
+            return httpx.Response(200, json={"messages": [{"id": marker}]})
+        if path.endswith("/labels"):
+            return httpx.Response(200, json={"labels": []})
+        assert path.endswith("/messages/" + marker)
+        fetched.append(path)
+        if failure == "network":
+            raise httpx.ConnectError(f"Failed at {request.url}", request=request)
+        return httpx.Response(404, json={"error": {"code": 404}})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handler), trust_env=False
+    ) as client:
+        service = MailService()
+        service._email_backend = GmailReadBackend(
+            lambda: "synthetic", http_client=client
+        )
+        with caplog.at_level(logging.INFO, logger="httpx"):
+            out = _dispatch(service, method, args)
+    assert len(fetched) == 1
+    assert out["success"] is False
+    assert ("404" if failure == "404" else "ConnectError") in out["error"]
+    assert marker not in json.dumps(out) + caplog.text
+
+
+def test_graph_transport_errors_do_not_echo_search_terms(caplog):
+    def handler(request):
+        assert "private-query" in str(request.url)
+        raise httpx.ConnectError(f"Failed at {request.url}", request=request)
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handler), trust_env=False
+    ) as client:
+        service = MailService()
+        service._email_backend = OutlookReadBackend(
+            lambda: "synthetic", http_client=client
+        )
+        out = _dispatch(service, "search_email", {"query": "private-query"})
+    assert out["success"] is False and "ConnectError" in out["error"]
+    assert "private-query" not in json.dumps(out) + caplog.text
+
+
 def test_mail_log_filter_omits_query_terms_but_preserves_non_mail_requests(caplog):
-    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    # GAIA's application logger intentionally drops successful HTTP 200s.
+    # Both records must survive that filter to exercise mail redaction.
+    transport = httpx.MockTransport(lambda request: httpx.Response(404))
     with httpx.Client(transport=transport, trust_env=False) as client:
         with caplog.at_level(logging.INFO, logger="httpx"):
             client.get(
@@ -153,5 +209,6 @@ def test_mail_log_filter_omits_query_terms_but_preserves_non_mail_requests(caplo
             client.get(
                 f"{GRAPH_API_BASE}/me/events", params={"$filter": "public-example"}
             )
-    assert "private-query" not in caplog.text
+    assert caplog.text.count("HTTP Request") == 2
+    assert "[mail request]" in caplog.text and "private-query" not in caplog.text
     assert "public-example" in caplog.text

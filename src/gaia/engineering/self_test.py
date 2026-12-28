@@ -12,7 +12,12 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import checks, visual
 from gaia.engineering.candidate import export_tree
-from gaia.engineering.check_runner import CASES, MAIL_READ_CONTRACT, UI_TEST
+from gaia.engineering.check_runner import (
+    CASES,
+    MAIL_HTTP_CONTRACTS,
+    MAIL_READ_CONTRACT,
+    UI_TEST,
+)
 from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.isolation import (
     isolated_profile,
@@ -73,7 +78,7 @@ def regression(finding: Finding, scenes=()) -> str:
 
 def reproduce(item, scenes):
     if item.suite == "mail_privacy" and item.status == "assertion":
-        if isinstance(item, checks.MailDisclosure):
+        if isinstance(item, checks.MailFailure):
             return Finding.from_code(item.finding)
         return Finding("mail-read", "failed")
     if item.suite in CASES and item.status == "assertion":
@@ -209,7 +214,7 @@ class SelfTests:
         problems = {}
         for item in results:
             if finding := reproduce(item, record["scenes"]):
-                problems.setdefault(finding, item.suite)
+                problems.setdefault(finding, item)
         if problems:
             Findings(self.repairs.service.root).record(list(problems))
             record["findings"] = [finding.code for finding in problems]
@@ -217,12 +222,11 @@ class SelfTests:
                 finding = next(iter(problems))
                 # Keep a host diagnosis specific to the failing operation.
                 # Never append exception messages, logs or provider output.
-                if problems[finding] == "mail_privacy":
-                    task = (
-                        finding.task()
-                        if finding.symptom == "disclosure"
-                        else MAIL_READ_CONTRACT
-                    )
+                problem = problems[finding]
+                if isinstance(problem, checks.MailFailure):
+                    task = MAIL_HTTP_CONTRACTS[problem.finding]
+                elif problem.suite == "mail_privacy":
+                    task = MAIL_READ_CONTRACT
                 else:
                     task = finding.task() + "\n" + regression(finding, record["scenes"])
                 job = self.repairs.create(finding, developer_mode.CODER_GAIA)

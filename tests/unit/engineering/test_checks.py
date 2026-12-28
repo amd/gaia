@@ -39,13 +39,14 @@ def test_missing_mail_identifier_is_checked_on_the_export_only(tmp_path):
 
 
 @pytest.mark.parametrize("area", ["mail-read", "mail-thread"])
+@pytest.mark.parametrize("symptom", ["disclosure", "failed"])
 def test_rejected_delivery_keeps_only_the_operation_and_a_fixed_correction(
-    tmp_path, monkeypatch, area
+    tmp_path, monkeypatch, area, symptom
 ):
-    code = area + "/disclosure"
+    code = area + "/" + symptom
     monkeypatch.setattr(checks, "run", lambda *args: ("passed", code))
     check = checks.mail_privacy(tmp_path)
-    assert isinstance(check, checks.MailDisclosure) and check.finding == code
+    assert isinstance(check, checks.MailFailure) and check.finding == code
     reason = _correction_reason(
         dict(
             status="failed_checks",
@@ -54,11 +55,37 @@ def test_rejected_delivery_keeps_only_the_operation_and_a_fixed_correction(
         )
     )
     assert "httpx" in reason and "MockTransport" in reason
+    assert "404" in reason and "returns None" not in reason
+    assert ("get_thread" if area == "mail-thread" else "read_email") in reason
     assert "private-marker" not in reason
     monkeypatch.setattr(
         checks, "run", lambda *args: ("passed", code + " private-marker")
     )
     assert checks.mail_privacy(tmp_path) == checks.Check("mail_privacy", "failed")
+
+
+def test_rejected_thread_with_no_error_is_a_thread_failure(monkeypatch):
+    probe = checks.MAIL_READ_PROBE.replace(
+        "result = read(service, key, method)",
+        "result = read(service, key, method)\n"
+        '            if method == "get_thread": result.pop("error", None)',
+    )
+    monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
+    check = checks.mail_privacy(Path(__file__).resolve().parents[3])
+    assert check.status == "assertion" and check.finding == "mail-thread/failed"
+
+
+def test_unobservable_http_logging_cannot_certify_or_prompt_a_message_fix(monkeypatch):
+    probe = checks.MAIL_READ_PROBE.replace(
+        'logging.getLogger("httpx").info(sentinel)',
+        'logging.getLogger("httpx").disabled = True',
+    )
+    monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
+    check = checks.mail_privacy(Path(__file__).resolve().parents[3])
+    assert check == checks.Check("mail_privacy", "unavailable")
+    assert not _correction_reason(
+        dict(status="failed_checks", attempts=1, checks=[vars(check)])
+    )
 
 
 def test_mail_privacy_correction_describes_the_contract_without_process_output():

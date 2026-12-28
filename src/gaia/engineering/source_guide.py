@@ -4,12 +4,13 @@
 
 from __future__ import annotations
 
+import ast
 import math
 import re
 from collections import Counter
 from pathlib import PurePosixPath
 
-from gaia.engineering.candidate import SAFE_PATH, SHA
+from gaia.engineering.candidate import MAX_FILE, SAFE_PATH, SHA
 from gaia.engineering.repository import Repository
 
 # No trace payloads or excerpts. Rank tracked production paths from a pinned
@@ -34,10 +35,73 @@ def _words(value):
     }
 
 
+def _production(path: str) -> bool:
+    excluded = ("/tests/", "/__tests__/", "/locales/", "/visual/", "/eval/")
+    return (
+        SAFE_PATH.fullmatch(path) is not None
+        and not any(part in path for part in excluded)
+        and not path.endswith((".spec.ts", ".test.tsx", ".test.ts", ".gen.ts"))
+    )
+
+
+def _definition_ranges(repository: Repository, base: str, problem: str) -> str:
+    """Locate named Python functions without copying source into the task."""
+    paths = list(
+        dict.fromkeys(
+            path
+            for path in re.findall(r"\bsrc/gaia/[\w./-]+\.py\b", problem)
+            if _production(path)
+        )
+    )[:3]
+    if not paths:
+        return ""
+    git = ("--git-dir", str(repository.repo))
+    entries = repository.git(*git, "ls-tree", "-l", base, "--", *paths)
+    prose = problem
+    for path in paths:
+        prose = prose.replace(path, "")
+    identifiers = set(re.findall(r"\b[A-Za-z_]\w{2,63}\b", prose))
+    locations = []
+    for entry in entries.splitlines():
+        header, _, path = entry.partition("\t")
+        mode, kind, blob, size = header.split()
+        if path not in paths or mode not in ("100644", "100755") or kind != "blob":
+            continue
+        if int(size) > MAX_FILE:
+            continue
+        source = repository.git(*git, "cat-file", "blob", blob, raw=True)
+        try:
+            tree = ast.parse(source)
+        except SyntaxError as exc:
+            # The syntax error itself may be the defect. Do not include
+            # exception text, which could quote an entire source line.
+            locations.append(f"{path} has invalid syntax near line {exc.lineno}")
+            continue
+        spans = sorted(
+            (node.lineno, node.end_lineno, node.name)
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in identifiers
+        )
+        if spans:
+            lines = [f"{name} lines {start}-{end}" for start, end, name in spans[:5]]
+            locations.append(f"{path} " + ", ".join(lines))
+        elif 0 < len(source.splitlines()) <= 50:
+            locations.append(f"{path} lines 1-{len(source.splitlines())}")
+    if not locations:
+        return ""
+    return (
+        "\nStart with file_read on these ranges in the pinned revision. "
+        "Read them together before searching.\n- " + "\n- ".join(locations)
+    )
+
+
 def guide(repository: Repository, base: str, problem: str) -> str:
     """Path suggestions are deterministic hints. Do not consult a grader or another revision."""
     if not SHA.fullmatch(base):
         raise ValueError("Invalid source revision")
+    if ranges := _definition_ranges(repository, base, problem):
+        return ranges
     git = ("--git-dir", str(repository.repo))
     paths = repository.git(
         *git,
@@ -54,20 +118,7 @@ def guide(repository: Repository, base: str, problem: str) -> str:
     candidates = {}
     frequency = Counter()
     for path in paths.splitlines():
-        if (
-            not SAFE_PATH.fullmatch(path)
-            or any(
-                segment in path
-                for segment in (
-                    "/tests/",
-                    "/__tests__/",
-                    "/locales/",
-                    "/visual/",
-                    "/eval/",
-                )
-            )
-            or path.endswith((".spec.ts", ".test.tsx", ".test.ts", ".gen.ts"))
-        ):
+        if not _production(path):
             continue
         name = PurePosixPath(path)
         leaf = _words(name.stem)

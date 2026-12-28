@@ -100,6 +100,11 @@ def test_search_and_hidden_test_overlay_only_use_pinned_git_objects(tmp_path):
 
     git("init", "-q")
     (work / source).write_text("def normalize_label(label):\n    return label\n")
+    broken = "src/gaia/broken.py"
+    (work / broken).write_text("def invalid(private_syntax:\n")
+    hidden = "src/gaia/eval/grader.py"
+    (work / hidden).parent.mkdir()
+    (work / hidden).write_text("def normalize_label():\n    return 'private'\n")
     (work / tests).write_text("def test_placeholder():\n    assert True\n")
     git("add", ".")
     git("commit", "-qm", "base")
@@ -131,6 +136,14 @@ def test_search_and_hidden_test_overlay_only_use_pinned_git_objects(tmp_path):
     hint = guide(repo, before, "Fix normalize_label for this sample.")
     assert source in hint and "near lines 1" in hint
     assert "private" not in hint and "test_frobnicate" not in hint
+    direct = guide(
+        repo,
+        before,
+        f"Fix normalize_label in {source}. Also see {broken} and {hidden}.",
+    )
+    assert source in direct and "normalize_label lines 1-2" in direct
+    assert broken in direct and "invalid syntax near line 1" in direct
+    assert hidden not in direct and "return" not in direct and "private" not in direct
     assert not guide(repo, before, "not_an_identifier")
     assert benchmark.grade(repo, task).failed == 1
     assert benchmark.grade(repo, task, (repo, merged)).passed == 1

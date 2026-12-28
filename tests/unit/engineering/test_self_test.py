@@ -117,13 +117,16 @@ def test_failed_thread_suite_targets_threads_when_the_message_probe_passes(
     assert "get_message" not in task
 
 
-def test_http_diagnosis_reaches_the_worker_without_request_details(tests, monkeypatch):
+@pytest.mark.parametrize("code", ["mail-thread/disclosure", "mail-thread/failed"])
+def test_http_diagnosis_reaches_the_worker_without_request_details(
+    tests, monkeypatch, code
+):
     calls = []
     monkeypatch.setattr(
         checks,
         "mail_privacy",
-        lambda folder: checks.MailDisclosure(
-            "mail_privacy", "assertion", failed=1, finding="mail-thread/disclosure"
+        lambda folder: checks.MailFailure(
+            "mail_privacy", "assertion", failed=1, finding=code
         ),
     )
     monkeypatch.setattr(
@@ -135,9 +138,11 @@ def test_http_diagnosis_reaches_the_worker_without_request_details(tests, monkey
         lambda record, task, **kw: calls.append((record["case"], task)),
     )
     result = tests.run("quick", repair=True)
-    assert result["findings"] == ["mail-thread/disclosure"]
+    assert result["findings"] == [code]
     assert len(calls) == 1 and calls[0][0] == "mail-thread"
     assert "httpx" in calls[0][1] and "private-8934" not in calls[0][1]
+    assert "404" in calls[0][1] and "get_thread" in calls[0][1]
+    assert "returns None" not in calls[0][1]
 
 
 def test_only_reproduced_faults_become_repairs(tests, monkeypatch):
