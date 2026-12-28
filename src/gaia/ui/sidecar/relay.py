@@ -79,6 +79,7 @@ from gaia.ui.sidecar.native_tools import (
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
+    skill_tool_call,
     skill_tool_result,
     unwrap_call_tool,
 )
@@ -786,6 +787,7 @@ def _dispatch_one(
         sent_tool = str(event.get("tool") or "unknown")
         ran_tool, args = unwrap_call_tool(sent_tool, event.get("args") or {})
         tool, args = as_flagship_call(ran_tool, args)
+        tool, args = skill_tool_call(tool, args)
         # The result carries no arguments, so it is named as its call was.
         handler.relay_shown_tool = (sent_tool, ran_tool, tool)
         handler.relay_command = args.get("command") if isinstance(args, dict) else None
@@ -823,6 +825,10 @@ def _dispatch_one(
         elif tool == "run_shell_command":
             # gaiacpp narrates the raw command; GAIA titles it in plain words.
             narration = derived
+        elif ran_tool == "run_skill_tool" and tool != ran_tool:
+            # The tool's name only: the UI swaps this wording for its own label.
+            words = re.split(r"[_\-.\s]+", tool)
+            narration = f"Running {' '.join(filter(None, words)).lower()}"
         else:
             native_label = NATIVE_TOOL_LABELS.get(tool)
             if raw_narration:
@@ -851,7 +857,7 @@ def _dispatch_one(
             start["model_title"] = args_event["model_title"] = True
         handler._emit(start)
         handler._emit(args_event)
-        if tool in profile.mutating_tools or ran_tool in NATIVE_MUTATING_TOOLS:
+        if {tool, ran_tool} & (profile.mutating_tools | NATIVE_MUTATING_TOOLS):
             handler._emit(
                 {
                     "type": "status",
@@ -909,9 +915,12 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
-        # gaiacpp sends a card inside its raw result, as the tool returned it.
+        # gaiacpp sends a card inside its raw result, and the registered name
+        # of the tool in ``ran``: the call may spell it another way.
         elif (
-            connect := chat_connect_card(skill_tool_result(ran_tool, data), success)
+            connect := chat_connect_card(
+                event.get("ran"), skill_tool_result(event.get("ran"), data), success
+            )
         ) is not None:
             out["summary"] = connect["display_message"]
             out["render"] = CONNECT_CARD_KIND

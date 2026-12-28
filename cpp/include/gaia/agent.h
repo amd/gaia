@@ -562,6 +562,12 @@ public:
     void setTemperature(double temperature);
     void setDebug(bool debug);
 
+    /// What a finished tool call did outside the chat.
+    enum class CallOutcome { DidNothing, MayHaveActed, Acted };
+    /// The one reading of a tool's result: "uncertain" and "acted" say it outright, else success or failure does.
+    /// brokeOff: the tool threw partway, so a failure doesn't prove it did nothing.
+    static CallOutcome callOutcome(const json& result, bool brokeOff = false);
+
 protected:
     /// Chat and tools that call the same model share a temporary window through the end of the turn.
     void ensureTurnModelLoaded(const AgentConfig& cfg);
@@ -759,6 +765,7 @@ protected:
         std::string commandFailure;
         /// Absolute requested file, before resolving symlinks, captured in the tool runner's folder.
         std::filesystem::path readPath;
+        CallOutcome outcome = CallOutcome::Acted;
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };

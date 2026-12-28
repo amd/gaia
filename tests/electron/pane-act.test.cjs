@@ -463,6 +463,26 @@ describe("a press belongs to its own turn", () => {
     expect(inputSent(cdp)).toHaveLength(0);
   });
 
+  test.each([
+    { kind: "click" },
+    { kind: "fill", text: "Ada", pressEnter: true },
+    { kind: "press", key: "Enter" },
+  ])("a slow press check refuses $kind before any input", async (action) => {
+    jest.useFakeTimers();
+    try {
+      const { host, wc, cdp } = makeHost();
+      wc.mainFrame.executeJavaScript.mockImplementationOnce(() => new Promise(() => {}));
+      const target = action.kind === "press" ? null : TARGET;
+      const refused = expect(host.agentAct("chat-1", null, action, target, APP)).rejects.toMatchObject({
+        code: "timeout", data: { beforeInput: true },
+      });
+      await Promise.all([refused, jest.advanceTimersByTimeAsync(6000)]);
+      expect(inputSent(cdp)).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test.each(["chat-1", "chat-2"])("background traffic in another tab of %s cannot erase the original order", async (chat) => {
     const { host } = makeHost();
     const first = shop(host, "chat-1");

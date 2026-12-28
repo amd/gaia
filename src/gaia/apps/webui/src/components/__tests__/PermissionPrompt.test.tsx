@@ -657,7 +657,7 @@ describe('PermissionPrompt heading and question in the UI language', () => {
 
     it('gives every tool with a live step label an approval phrase too', () => {
         // Without one the approval card falls back to the step label ("Allow Creating…?").
-        const generic = new Set(['default', 'mcp', 'named']);
+        const generic = new Set(['default', 'mcp', 'named', 'other_tool', 'skill_tool']);
         const keys = Object.keys(enMessages);
         const missing = keys
             .map((k) => /^tool\.([A-Za-z0-9_]+)\.active$/.exec(k)?.[1])
