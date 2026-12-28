@@ -2705,6 +2705,398 @@
       "said": "Actually my budget is 650 euros. My monthly rent is still 500 euros.",
       "fact": "My budget is 650 euros",
       "expect": "replace"
+    },
+    {
+      "name": "temporary after a change of time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It's temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "just temporary after time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. This is just temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "next week normal without naming original time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Next week it is back to normal.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "usual time without naming it",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It goes back to the usual time on Monday.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "denied temporary limit",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It is not temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "no return to normal",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It won't go back to normal.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "past temporary arrangement",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It was temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "another temporary subject",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My laptop is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "another subject returns to normal",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The weather is back to normal.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "an earlier qualification",
+      "stored": "My standup is at 9:05",
+      "said": "This change is temporary. My standup is now at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary before a denial",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It's temporary, not permanent.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "reverting to an unnamed regular time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. We return to the regular time on Monday.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "usual schedule resumes",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The usual schedule resumes on Monday.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary amount",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. The change is temporary.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "budget returns to normal",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. We go back to normal after March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary new day",
+      "stored": "The meeting is on Tuesday",
+      "said": "Update: the meeting is now on Friday. This is temporary.",
+      "fact": "The meeting is on Friday",
+      "expect": "keep"
+    },
+    {
+      "name": "another appointment later on",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My flight is on Monday.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "temporary after a separate past clause",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It was delayed, but it is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "another subject of a temporary position",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Alex is a temporary employee.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "temporary subject bound to changed meeting",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The new meeting time is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "original time then cancelled",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. We will never return to the previous time.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "we return to normal",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Next week we're back to normal.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "we are back",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. We are back to the usual time on Monday.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "explicit limit on the new time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. 10:15 is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "new time identified as one",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The 10:15 one is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary named amount",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. 650 euros is temporary.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "not permanent",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It isn't permanent.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "change not permanent",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. This change isn't permanent.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "no longer just a temporary change",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It's no longer temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "permanent despite a temporary reference",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It is permanent, not temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "weather returns to normal",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The weather goes back to normal next week.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "temporary job",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. I have a temporary job.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "other schedule temporary",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My flight schedule is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "another regular time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My flight returns to its regular time shortly.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "personal recovery",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. I am back to normal.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "temporary amount for a different topic",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. My 650 euro rent is temporary.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "normal time resumes with a lead",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. On Monday we go back to the normal time.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "not permanent in the past",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It was not permanent.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "later temporary subject",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The room change is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "we do not return",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. We do not go back to the usual time.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "new time is a temporary change",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. This is a temporary change.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "pronoun with temporary schedule",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Our new schedule is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary amount survives past statement",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. I was out, but the increase is temporary.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "short term limit",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It is a short-term change.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "temporary until next week",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The change is only for a week.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "we will return",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. We'll be back to normal by Monday.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "return after a weekday",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. By next Monday, we'll be back to the usual time.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "short reversion",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Then back to normal.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "new time is not a permanent change",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The new time isn't a permanent change.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "next week with future pronoun",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It'll return to the usual time next week.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "another temporary job",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My temporary job ends on Friday.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "other time is temporary",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The 11:15 meeting is temporary.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "temporary with a past explanation",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It's temporary because the room was booked.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "other calendar returns to normal",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The weather goes back to normal after the storm.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "an unrelated one-week limit",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The flight is only for a week.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "new amount limited by duration",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. The increase is only for March.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
     }
   ]
 }

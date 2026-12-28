@@ -41,7 +41,14 @@ framing: hi hello thank thanks do does did
 period: this next month months quarter year years per
 past: was were previously formerly war waren früher era eran antes كان كانت
 possessive: my mein meine meinen meiner meines mi mis
-continuity: still again back return returns normal usual default old original previous regular remains stays resumes resume wieder sigue
+continuity: still again remains stays wieder sigue
+usual: normal usual default old original previous regular
+return: back return returns resumes resume revert reverts
+change: change shift update arrangement switch adjustment move increase decrease
+reference: it this that these those we our new revised just then a 1
+schedule: meeting time schedule timing slot
+resumption: go goes going will would be we'll it'll
+temporary: temporary temporarily short-term
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -913,8 +920,42 @@ std::string mentionKey(std::string word) {
     return word;
 }
 
-// Read a return to the old value separately from past or unrelated clauses.
-void stillInUse(const Tokens& words, const std::optional<Value>& value, std::set<std::string>& result) {
+// "It's temporary" and "It goes back to normal" need not repeat the old value.
+bool temporaryChange(const Tokens& clause, const std::optional<Value>& value) {
+    bool subject = true, returning = false, usual = false;
+    for (size_t i = 0; i < clause.size(); ++i) {
+        const auto& word = clause[i].text;
+        if (word == "not") {
+            const size_t next = i + 1 < clause.size() && clause[i + 1].text == "a" ? i + 2 : i + 1;
+            return next < clause.size() && clause[next].text == "permanent";
+        }
+        if (is(word, "past") || is(word, "not") || word == "used") return false;
+        returning = returning || is(word, "return");
+        usual = usual || is(word, "usual");
+        // In "my temporary job" the subject still follows the adjective.
+        if (is(word, "temporary") && subject && i && i + 1 < clause.size() &&
+            (is(clause[i - 1].text, "possessive") || is(clause[i - 1].text, "the"))) continue;
+        if (is(word, "temporary") || (returning && usual) ||
+            (word == "only" && i + 1 < clause.size() && clause[i + 1].text == "for")) return true;
+        // "Next week we're back to normal" can qualify the change. "My flight
+        // schedule is temporary" names another subject before the verb.
+        if (returning || is(word, "is") || is(word, "resumption")) subject = false;
+        if (!subject || is(word, "reference") || is(word, "change") || is(word, "usual") ||
+            is(word, "possessive") || is(word, "the") || is(word, "lead") || is(word, "weekday") ||
+            is(word, "period") || is(word, "place") || is(word, "month") || is(word, "condition")) continue;
+        // The new value itself can be the subject, e.g. "10:15 is temporary".
+        if (value && (std::find(value->subject.begin(), value->subject.end(), word) != value->subject.end() ||
+                      (is(word, "schedule") && timesOf(value->tail)) ||
+                      std::any_of(value->tail.begin(), value->tail.end(), [&](const Token& t) {
+                          return mentionKey(word) == mentionKey(t.text);
+                      }))) continue;
+        return false;
+    }
+    return false;
+}
+
+// Record ongoing values. Stop the replacement if the change itself is temporary.
+bool recordContinuingValues(const Tokens& words, const std::optional<Value>& value, std::set<std::string>& result) {
     // Another subject can share the value, e.g. rent or a morning bus.
     // "The default is still 9:05" can refer to the corrected fact.
     const auto unrelated = [&](const Tokens& clause) {
@@ -927,7 +968,7 @@ void stillInUse(const Tokens& words, const std::optional<Value>& value, std::set
                 hasDigit(subject) || is(subject, "unclear")) return false;
         }
         return std::none_of(clause.begin(), clause.end(), [&](const Token& t) {
-            return is(t.text, "continuity") &&
+            return (is(t.text, "continuity") || is(t.text, "return") || is(t.text, "usual")) &&
                    !(t.text == "still" && is(clause[0].text, "possessive") && !timesOf(value->tail));
         });
     };
@@ -942,6 +983,7 @@ void stillInUse(const Tokens& words, const std::optional<Value>& value, std::set
             continue;
         }
         if (word == kComma && clause.size() == 1 && is(clause[0].text, "past")) continue;
+        if (temporaryChange(clause, value)) return false;
         // "Do not change the 9:05 meeting" protects it. "Do not move it
         // back to 9:05" rejects that time as a destination.
         if (refusesEdit(clause)) {
@@ -957,6 +999,7 @@ void stillInUse(const Tokens& words, const std::optional<Value>& value, std::set
         clause.clear();
         past = false;
     }
+    return true;
 }
 
 struct Prior {
@@ -980,17 +1023,17 @@ std::optional<Prior> correctionScope(const Statement& fact, const std::vector<Se
     for (const auto& sentence : sentences) {
         const auto& words = sentence.words;
         // A refusal can undo a matching request in another sentence.
-        if (refusesEdit(words)) {
-            std::set<std::string> spoken;
-            for (const auto& t : words) spoken.insert(correctionWord(t));
-            if (within(needed, spoken)) return std::nullopt;
-            stillInUse(words, fact.value, previous.stillUsed);
-            continue;
-        }
+        const bool refused = refusesEdit(words);
         const auto [body, denied] = splitDenied(words);
-        if (!supportsClause(body, needed, fact.negated)) {
-            if (sentences.size() > 1 && detachedLimit(words, sentence.question)) return std::nullopt;
-            stillInUse(words, fact.value, previous.stillUsed);
+        if (refused || !supportsClause(body, needed, fact.negated)) {
+            if (refused) {
+                std::set<std::string> spoken;
+                for (const auto& t : words) spoken.insert(correctionWord(t));
+                if (within(needed, spoken)) return std::nullopt;
+            } else if (sentences.size() > 1 && detachedLimit(words, sentence.question)) {
+                return std::nullopt;
+            }
+            if (!recordContinuingValues(words, fact.value, previous.stillUsed)) return std::nullopt;
             continue;
         }
         const bool request = asksForEdit(words);

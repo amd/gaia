@@ -34,7 +34,14 @@ framing: hi hello thank thanks do does did
 period: this next month months quarter year years per
 past: was were previously formerly war waren früher era eran antes كان كانت
 possessive: my mein meine meinen meiner meines mi mis
-continuity: still again back return returns normal usual default old original previous regular remains stays resumes resume wieder sigue
+continuity: still again remains stays wieder sigue
+usual: normal usual default old original previous regular
+return: back return returns resumes resume revert reverts
+change: change shift update arrangement switch adjustment move increase decrease
+reference: it this that these those we our new revised just then a 1
+schedule: meeting time schedule timing slot
+resumption: go goes going will would be we'll it'll
+temporary: temporary temporarily short-term
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -853,8 +860,64 @@ def _mention_key(word: str) -> str:
     return word
 
 
-def _still_in_use(words: List[Token], value: Optional[_Value]) -> Set[str]:
-    """Read a return to the old value separately from past or unrelated clauses."""
+def _temporary_change(words: List[str], value: Optional[_Value]) -> bool:
+    # A temporary limit or a return to normal need not repeat the old value.
+    subject = True
+    returning = usual = False
+    for i, word in enumerate(words):
+        if word == "not":
+            return words[i + 1 : i + 2] == ["permanent"] or words[i + 1 : i + 3] == [
+                "a",
+                "permanent",
+            ]
+        if _is(word, "past") or _is(word, "not") or word == "used":
+            return False
+        returning |= _is(word, "return")
+        usual |= _is(word, "usual")
+        # In "my temporary job" the subject still follows the adjective.
+        if _is(word, "temporary") and subject and i and i + 1 < len(words):
+            if _is(words[i - 1], "possessive") or _is(words[i - 1], "the"):
+                continue
+        if (
+            _is(word, "temporary")
+            or (returning and usual)
+            or words[i : i + 2] == ["only", "for"]
+        ):
+            return True
+        # "Next week we're back to normal" can qualify the change. "My flight
+        # schedule is temporary" names another subject before the verb.
+        if returning or _is(word, "is") or _is(word, "resumption"):
+            subject = False
+        if not subject or any(
+            _is(word, k)
+            for k in (
+                "reference",
+                "change",
+                "usual",
+                "possessive",
+                "the",
+                "lead",
+                "weekday",
+                "period",
+                "place",
+                "month",
+                "condition",
+            )
+        ):
+            continue
+        # The new value itself can be the subject, e.g. "10:15 is temporary".
+        if value and (
+            word in value.subject
+            or (_is(word, "schedule") and _times(value.tail))
+            or any(_mention_key(word) == _mention_key(t.text) for t in value.tail)
+        ):
+            continue
+        return False
+    return False
+
+
+def _still_in_use(words: List[Token], value: Optional[_Value]) -> Optional[Set[str]]:
+    """Return ongoing values, or None if the change itself is temporary."""
 
     def unrelated(clause: List[Token]) -> bool:
         # Another subject can share the value, e.g. rent or a morning bus.
@@ -871,7 +934,11 @@ def _still_in_use(words: List[Token], value: Optional[_Value]) -> Set[str]:
             and other.subject
             and not set(other.subject).intersection(value.subject)
             and not any(
-                _is(t.text, "continuity")
+                (
+                    _is(t.text, "continuity")
+                    or _is(t.text, "return")
+                    or _is(t.text, "usual")
+                )
                 and not (
                     t.text == "still"
                     and _is(clause[0].text, "possessive")
@@ -891,6 +958,8 @@ def _still_in_use(words: List[Token], value: Optional[_Value]) -> Set[str]:
         if token.text == COMMA and len(clause) == 1 and _is(clause[0].text, "past"):
             continue  # "Previously, it started at 9:05."
         text = [t.text for t in clause]
+        if _temporary_change(text, value):
+            return None
         past = any(_is(w, "past") or _is(w, "not") for w in text) or any(
             a == "used" and b == "to" for a, b in zip(text, text[1:])
         )
@@ -938,17 +1007,19 @@ def _correction_scope(
     matched = False
     for words, question in sentences:
         # A refusal can undo a matching request in another sentence.
-        if _refuses_edit(words):
-            spoken = {_RELATION_OF.get(t.text, t.text) for t in words}
-            if needed <= spoken:
-                return None
-            still_used.update(_still_in_use(words, fact.value))
-            continue
+        refused = _refuses_edit(words)
         body, denied = _split_denied(words)
-        if not _supports_clause(body, needed, fact.negated):
-            if len(sentences) > 1 and _detached_limit(words, question):
+        if refused or not _supports_clause(body, needed, fact.negated):
+            if refused:
+                spoken = {_RELATION_OF.get(t.text, t.text) for t in words}
+                if needed <= spoken:
+                    return None
+            elif len(sentences) > 1 and _detached_limit(words, question):
                 return None
-            still_used.update(_still_in_use(words, fact.value))
+            ongoing = _still_in_use(words, fact.value)
+            if ongoing is None:
+                return None
+            still_used.update(ongoing)
             continue
         request = _asks_for_edit(words)
         owner = _spoken_owner(body, fact.value, owner)
