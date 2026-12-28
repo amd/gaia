@@ -21187,6 +21187,92 @@
     "title": "WindowVisibility",
     "type": "object"
   },
+  "WorkChatFilter": {
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "maxLength": 240,
+        "minLength": 1,
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "title": "WorkChatFilter",
+    "type": "object"
+  },
+  "WorkChatHits": {
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "title": "Query",
+        "type": "string"
+      },
+      "results": {
+        "items": {
+          "$ref": "#/components/schemas/WorkChatMatch"
+        },
+        "title": "Results",
+        "type": "array"
+      },
+      "truncated": {
+        "title": "Truncated",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "query",
+      "results",
+      "truncated"
+    ],
+    "title": "WorkChatHits",
+    "type": "object"
+  },
+  "WorkChatMatch": {
+    "properties": {
+      "field": {
+        "enum": [
+          "title",
+          "message"
+        ],
+        "title": "Field",
+        "type": "string"
+      },
+      "message_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Message Id"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      },
+      "snippet": {
+        "$ref": "#/components/schemas/SearchSnippet"
+      },
+      "title": {
+        "title": "Title",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "title",
+      "field",
+      "snippet",
+      "message_id"
+    ],
+    "title": "WorkChatMatch",
+    "type": "object"
+  },
   "WorkCreation": {
     "additionalProperties": false,
     "properties": {

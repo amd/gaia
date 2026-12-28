@@ -4,8 +4,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Eye, FilePenLine, FolderPlus, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
-import { searchSessions } from '../services/api';
-import type { SessionSearchResponse } from '../types/api.gen';
+import { findWorkChats } from '../stores/workStore';
+import type { WorkChatHits } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { useDesk } from './deskContext';
 import { SourceInfo, WorkList, matchTerms, when } from './WorkParts';
@@ -13,7 +13,7 @@ import { stamp } from './workModel';
 
 export function useChatResults(filter = 'all') {
     const { active, query, index } = useDesk();
-    const [hits, setHits] = useState<SessionSearchResponse>();
+    const [hits, setHits] = useState<WorkChatHits>();
     const [failed, setFailed] = useState(false);
     useEffect(() => {
         setFailed(false);
@@ -21,7 +21,7 @@ export function useChatResults(filter = 'all') {
         if (!query) return;
         const abort = new AbortController();
         const timer = window.setTimeout(() => {
-            searchSessions(query, false, abort.signal).then((results) => {
+            findWorkChats(query, abort.signal).then((results) => {
                 if (!abort.signal.aborted) setHits(results);
             }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
         }, 200);
@@ -39,7 +39,7 @@ export function useChatResults(filter = 'all') {
             if ((filter === 'drafts' && !draft) || (filter === 'unread' && !chat.unread) ||
                 (filter === 'input' && !input) || (!hit && !matches(chat.title, index.repeatedTitles.has(chat.id) ? '#' + chat.id.slice(-6) : undefined))) return [];
             const snippet = hit?.field === 'message' ? hit.snippet : null;
-            return [{ chat, draft, input, at: stamp(chat.updated_at),
+            return [{ chat, draft, input, jumpTo: hit?.message_id ?? null, at: stamp(chat.updated_at),
                 detail: snippet && [snippet.before, snippet.match, snippet.after].join('') }];
         }).sort((a, b) => Number(b.input) - Number(a.input) || b.at - a.at);
     }, [index.chats, index.repeatedTitles, active.awaiting, hits, query, drafts, filter]);
@@ -67,10 +67,10 @@ export function WorkChats() {
         {loading && <p role="status" className="work-caption"><Search size={14} />{t('work.loading')}</p>}
         {truncated && <p className="work-hint">{t('work.narrow')}</p>}
         <WorkList items={rows} key={query + filter} empty={!query && !index.chats.size ? t('work.noChats') : undefined}>
-            {({ chat, input, draft, detail }) => {
+            {({ chat, input, draft, detail, jumpTo }) => {
                 const link = { id: chat.id, kind: 'chat', message_id: null } as const;
                 return <div key={chat.id} className="work-row">
-                    <button className="work-main" title={chat.title} onClick={() => openChat(link)}>
+                    <button className="work-main" title={chat.title} onClick={() => openChat({ ...link, message_id: jumpTo })}>
                         <SourceInfo link={link} detail={detail || when(chat.updated_at, t)} query={query} />
                         {input ? <span className="work-changed">{t('work.reason.input')}</span>
                             : draft ? <FilePenLine size={16} aria-label={t('work.reason.draft')} />

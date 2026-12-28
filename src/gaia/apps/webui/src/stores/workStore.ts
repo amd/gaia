@@ -4,7 +4,7 @@
 import { create } from 'zustand';
 import { apiFetch } from '../services/api';
 import { ApiError } from '../services/apiErrors';
-import type { WorkCreations, WorkDesk, WorkExchangeRequest, WorkExchanges, WorkLink, WorkWatch } from '../types/api.gen';
+import type { WorkChatHits, WorkCreations, WorkDesk, WorkExchangeRequest, WorkExchanges, WorkLink, WorkWatch } from '../types/api.gen';
 import { log } from '../utils/logger';
 
 export type WorkTab = 'projects' | 'chats' | 'creations' | 'watching' | 'archive';
@@ -139,6 +139,10 @@ export const useWorkStore = create<WorkState>((set, get) => {
 
 export function exchangePage(request: WorkExchangeRequest, signal: AbortSignal): Promise<WorkExchanges> {
     return apiFetch('POST', '/my-work/exchanges', request, undefined, signal);
+}
+
+export function findWorkChats(text: string, signal: AbortSignal): Promise<WorkChatHits> {
+    return apiFetch('POST', '/my-work/chats/search', { text }, undefined, signal);
 }
 
 export function creationPage(

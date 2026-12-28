@@ -431,6 +431,9 @@ export interface ApiSchemas {
   Voice: Voice;
   WarmUpStatus: WarmUpStatus;
   WindowVisibility: WindowVisibility;
+  WorkChatFilter: WorkChatFilter;
+  WorkChatHits: WorkChatHits;
+  WorkChatMatch: WorkChatMatch;
   WorkCreation: WorkCreation;
   WorkCreationFilter: WorkCreationFilter;
   WorkCreations: WorkCreations;
@@ -5074,6 +5077,21 @@ export interface VisionModelRequest {
  */
 export interface WindowVisibility {
   hidden: boolean;
+}
+export interface WorkChatFilter {
+  text: string;
+}
+export interface WorkChatHits {
+  query: string;
+  results: WorkChatMatch[];
+  truncated: boolean;
+}
+export interface WorkChatMatch {
+  field: "title" | "message";
+  message_id: number | null;
+  session_id: string;
+  snippet: SearchSnippet;
+  title: string;
 }
 export interface WorkCreation {
   created_at: string;

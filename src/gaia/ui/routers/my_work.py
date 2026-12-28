@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
+from ..models import SessionSearchResult
 from ..security import require_local_pc, require_ui_header
 
 router = APIRouter(
@@ -175,6 +176,33 @@ def exchanges(
         row["excerpt"] = " ".join(text[:240].split()) + ("…" if len(text) > 240 else "")
         items.append(WorkExchange(**row))
     return WorkExchanges(items=items, before=cursor)
+
+
+class WorkChatFilter(_Record):
+    text: str = Field(min_length=1, max_length=240)
+
+
+class WorkChatMatch(SessionSearchResult):
+    message_id: Optional[int]
+
+
+class WorkChatHits(_Record):
+    query: str
+    results: List[WorkChatMatch]
+    truncated: bool
+
+
+@router.post("/chats/search")
+def find_chats(
+    request: WorkChatFilter, db: ChatDatabase = Depends(get_db)
+) -> WorkChatHits:
+    """Match ordinary chats on this PC. Keep search terms out of URLs."""
+    rows, truncated = db.search_sessions(request.text, work_only=True)
+    return WorkChatHits(
+        query=request.text,
+        results=[WorkChatMatch(**row) for row in rows],
+        truncated=truncated,
+    )
 
 
 class WorkCreationFilter(_Record):

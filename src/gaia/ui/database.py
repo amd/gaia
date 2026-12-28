@@ -1095,14 +1095,21 @@ class ChatDatabase:
             return sessions
 
     def search_sessions(
-        self, query: str, limit: int = 20, include_automated: bool = False
+        self,
+        query: str,
+        limit: int = 20,
+        include_automated: bool = False,
+        *,
+        work_only: bool = False,
     ) -> tuple[List[Dict[str, Any]], bool]:
         """Chats whose title or messages contain *query*, newest first.
 
         Matching ignores case and accents. Each result carries a snippet
         around its first hit: the earliest message, else the title. Eval and
         scheduled chats count only with *include_automated*, so they never
-        push a chat the sidebar shows past *limit*.
+        push a chat the sidebar shows past *limit*. My work uses *work_only*
+        to exclude private and non-chat sessions before counting results
+        and to return the exact message a snippet came from.
 
         Returns:
             The results, and whether more chats matched than *limit*.
@@ -1124,11 +1131,18 @@ class ChatDatabase:
                 )
             if not unfolded:
                 break
-        automated = "" if include_automated else " WHERE kind NOT IN (?, ?)"
+        conditions = ""
+        args: tuple[str, ...] = ()
+        if work_only:
+            conditions = " WHERE private = 0 AND kind = 'chat'"
+        elif not include_automated:
+            conditions = " WHERE kind NOT IN (?, ?)"
+            args = AUTOMATED_SESSION_KINDS
         with self._transaction():
             sessions = self._conn.execute(
-                f"SELECT id, title FROM sessions{automated} ORDER BY updated_at DESC, rowid DESC",
-                () if include_automated else AUTOMATED_SESSION_KINDS,
+                f"SELECT id, title FROM sessions{conditions} "
+                "ORDER BY updated_at DESC, rowid DESC",
+                args,
             ).fetchall()
             first_hit = {
                 r["session_id"]: r["first_id"]
@@ -1164,14 +1178,15 @@ class ChatDatabase:
                 field, text = "message", content[first_hit[s["id"]]]
             else:
                 field, text = "title", s["title"]
-            results.append(
-                {
-                    "session_id": s["id"],
-                    "title": s["title"],
-                    "field": field,
-                    "snippet": snippet(text, needle),
-                }
-            )
+            result = {
+                "session_id": s["id"],
+                "title": s["title"],
+                "field": field,
+                "snippet": snippet(text, needle),
+            }
+            if work_only:
+                result["message_id"] = first_hit.get(s["id"])
+            results.append(result)
         return results, truncated
 
     def set_session_pinned(self, session_id: str, pinned: bool) -> bool:

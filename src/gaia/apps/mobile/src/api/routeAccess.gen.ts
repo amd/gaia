@@ -236,6 +236,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'POST /api/messaging/discord/restart': 'pc',
     'POST /api/messaging/discord/start': 'pc',
     'POST /api/messaging/discord/stop': 'pc',
+    'POST /api/my-work/chats/search': 'pc',
     'POST /api/my-work/creations/search': 'pc',
     'POST /api/my-work/exchanges': 'pc',
     'POST /api/providers': 'not_on_listener',

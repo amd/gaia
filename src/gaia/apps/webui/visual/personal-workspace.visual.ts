@@ -70,6 +70,8 @@ async function desktop(page: Page, data: {
     if (data.memory !== undefined) await page.route(u => u.pathname === '/api/memory/settings',
         r => r.fulfill({ json: { memory_enabled: data.memory } }));
     if (data.draft) await page.addInitScript(([id, value]) => localStorage.setItem('gaia:draft:chat:' + id, value), data.draft);
+    await page.route(u => u.pathname === '/api/my-work/chats/search', r =>
+        r.fulfill({ json: { results: [], truncated: false, query: r.request().postDataJSON().text } }));
     await page.route(u => u.pathname.startsWith('/api/my-work/creations'), r =>
         r.fulfill({ json: { items: [], before: null, unreadable: 0 } }));
     await page.goto('/');
@@ -322,8 +324,6 @@ test('a large library can find a chat beyond the first 4,000 and keep the page s
     const docs = Array.from({ length: 1600 }, (_, i) => file('d' + i, 'Quote.pdf', 'Customers/' + i));
     const app = await desktop(page, { chats, docs, draft: [chats[4199].id, 'Check the discount.'] });
     await expect(face(page, 'Estimate 4200')).toBeVisible({ timeout: 15_000 });
-    await page.route(u => u.pathname === '/api/sessions/search', r =>
-        r.fulfill({ json: { results: [], truncated: false, query: new URL(r.request().url()).searchParams.get('q') } }));
     await openWork(page);
     await pane(page).getByRole('button', { name: 'Chats', exact: true }).click();
     expect(await pane(page).locator('.work-main').count()).toBeLessThanOrEqual(40);
@@ -1125,9 +1125,9 @@ test('one search finds a project, follow-up, chat, library file and creation wit
     await page.route(u => u.pathname === '/api/my-work/creations/search', r => r.fulfill({
         json: { items: r.request().postDataJSON().text === 'Baker' ? items : [], unreadable: 0, before: null },
     }));
-    await page.route(u => u.pathname === '/api/sessions/search', r => {
-        const query = new URL(r.request().url()).searchParams.get('q');
-        const results = [chatB, privateTrip].map(s => ({ session_id: s.id, field: 'message',
+    await page.route(u => u.pathname === '/api/my-work/chats/search', r => {
+        const query = r.request().postDataJSON().text;
+        const results = [chatB, privateTrip].map(s => ({ session_id: s.id, title: s.title, field: 'message', message_id: 6,
             snippet: { before: 'The ', match: 'Baker', after: ' cabin sleeps four' } }));
         return r.fulfill({ json: { query, results: query === 'Baker' ? results : [], truncated: false } });
     });
@@ -1159,6 +1159,40 @@ test('one search finds a project, follow-up, chat, library file and creation wit
     expect(app.issues).toEqual([]);
 });
 
+for (const scope of ['all', 'chats']) {
+    test('My work search (' + scope + ') opens the exact exchange in a long chat without losing the draft', async ({ page }) => {
+        const messageId = scope === 'all' ? 5 : 6;
+        const phrase = 'Reserve a van for the Baker trip';
+        const messages = Array.from({ length: 210 }, (_, i) => ({
+            ...MESSAGES.messages[i % 2], id: i + 1,
+            content: i + 1 === messageId ? phrase : 'Travel plans ' + (i + 1),
+        }));
+        const draft = 'Ask whether they can pick us up at 7.';
+        const source = { ...chat(0, 'Winter logistics'), message_count: messages.length };
+        const app = await desktop(page, { chats: [source], draft: [source.id, draft] });
+        await page.route(u => u.pathname === '/api/sessions/' + source.id + '/messages', r =>
+            r.fulfill({ json: { messages, total: messages.length } }));
+        await page.route(u => u.pathname === '/api/my-work/chats/search', r => {
+            expect(r.request().url()).not.toContain('Baker');
+            expect(r.request().postDataJSON()).toEqual({ text: 'Baker' });
+            return r.fulfill({ json: { query: 'Baker', truncated: false, results: [{
+                session_id: source.id, title: source.title, field: 'message', message_id: messageId,
+                snippet: { before: 'Reserve a van for the ', match: 'Baker', after: ' trip' },
+            }] } });
+        });
+        await openWork(page);
+        const panel = pane(page);
+        if (scope === 'chats') await panel.getByRole('button', { name: 'Chats', exact: true }).click();
+        await panel.getByRole('searchbox').fill('Baker');
+        await panel.locator('button.work-main').filter({ hasText: phrase }).press('Enter');
+        const target = page.getByText(phrase, { exact: true }).first();
+        await expect(target).toBeInViewport({ timeout: 12_000 });
+        await expect(page.locator('.composer-input').first()).toHaveValue(draft);
+        await expect(target).toBeInViewport();
+        expect(app.issues).toEqual([]);
+    });
+}
+
 test('a delayed file match cannot replace a newer search and one failed service leaves local results usable', async ({ page }) => {
     const chatA = chat(0, 'Café renovation');
     const app = await desktop(page, { chats: [chatA], docs: [file('proposal', 'Café estimate.pdf', 'Finances')] });
@@ -1176,7 +1210,7 @@ test('a delayed file match cannot replace a newer search and one failed service 
         await r.fulfill({ json: { items: text === 'kitchen' ? [item] : [], unreadable: 0, before: null } });
         if (text === 'kitchen') delivered.release();
     });
-    await page.route(u => u.pathname === '/api/sessions/search',
+    await page.route(u => u.pathname === '/api/my-work/chats/search',
         r => r.fulfill({ status: 503, json: { detail: 'offline' } }));
     await openWork(page);
     const panel = pane(page);

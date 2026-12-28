@@ -34,6 +34,7 @@ def test_the_pc_owns_its_projects(client):
         assert pc.get(ROOT).status_code == 403
         assert pc.get(f"{ROOT}/creations").status_code == 403
         assert pc.post(f"{ROOT}/creations/search", json={}).status_code == 403
+        assert pc.post(f"{ROOT}/chats/search", json={}).status_code == 403
         assert pc.post(f"{ROOT}/exchanges", json={}).status_code == 403
         assert pc.put(ROOT, json={}).status_code == 403
 
@@ -168,6 +169,49 @@ def test_one_exchange_can_be_selected_without_copying_an_unrelated_discussion(
         assert client.post(f"{ROOT}/exchanges", json=req).json()["items"] == []
     mixed = {**browse, "selected": [one]}
     assert client.post(f"{ROOT}/exchanges", json=mixed).status_code == 422
+
+
+def test_work_search_limits_visible_hits_and_returns_the_exact_turn(client, db):
+    chat = db.create_session("Weekend trip")
+    db.add_message(chat["id"], "user", "Which place?")
+    first = db.add_message(chat["id"], "assistant", "Try Mount Bárker")
+    db.add_message(chat["id"], "user", "Barker it is")
+    title_only = db.create_session("Barker costs")
+    for kind in ("eval", "scheduled"):
+        db.create_session("Barker automated", kind=kind)
+    for i in range(22):
+        hidden = db.create_session(f"Barker private {i}", private=True)
+        db.add_message(hidden["id"], "user", "Barker booking number")
+
+    path = f"{ROOT}/chats/search"
+    response = client.post(path, json={"text": "barker"})
+    assert response.status_code == 200
+    hits = response.json()
+    assert hits["query"] == "barker"
+    assert hits["truncated"] is False
+    matches = {r["session_id"]: r for r in hits["results"]}
+    assert set(matches) == {chat["id"], title_only["id"]}
+    assert matches[title_only["id"]]["message_id"] is None
+    assert matches[chat["id"]]["message_id"] == first
+    assert matches[chat["id"]]["snippet"]["match"] == "Bárker"
+
+    sidebar, truncated = db.search_sessions("Barker")
+    assert truncated and len(sidebar) == 20
+    assert all("message_id" not in hit for hit in sidebar)
+    db.update_session(chat["id"], private=True)
+    remaining = client.post(path, json={"text": "barker"}).json()
+    assert remaining["results"] == [matches[title_only["id"]]]
+
+
+def test_work_search_accepts_the_same_input_length_as_creations(client, db):
+    path = f"{ROOT}/chats/search"
+    query = "z" * 240
+    chat = db.create_session("Reference")
+    mid = db.add_message(chat["id"], "user", query)
+    data = client.post(path, json={"text": query}).json()
+    assert data["results"][0]["message_id"] == mid
+    for text in ("", query + "z"):
+        assert client.post(path, json={"text": text}).status_code == 422
 
 
 def test_long_chats_open_on_the_latest_exchange(client, db):

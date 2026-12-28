@@ -111,8 +111,10 @@ export function WatchButton({ source, shelve = false, compact = false }: { sourc
     );
 }
 
-export function LinkedRow({ link, detail, canAdd = false, watch = true, query }: {
+export function LinkedRow({ link, detail, canAdd = false, watch = true, query, jumpTo }: {
     link: WorkLink; detail?: string; canAdd?: boolean; watch?: boolean; query?: string;
+    /** Search opens a turn. Add and watch still refer to the whole chat. */
+    jumpTo?: number | null;
 }) {
     const t = useT();
     const { index, openChat, navigate } = useDesk();
@@ -121,7 +123,8 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true, query }:
     return (
         <div className="work-row">
             {link.kind === 'chat' && available ? (
-                <button type="button" className="work-main" onClick={() => openChat(link)}>
+                <button type="button" className="work-main"
+                    onClick={() => openChat(jumpTo ? { ...link, message_id: jumpTo } : link)}>
                     <SourceInfo link={link} detail={detail} query={query} /><ArrowUpRight size={15} />
                 </button>
             ) : doc && readyFile(doc) ? (

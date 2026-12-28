@@ -74,7 +74,8 @@ export function WorkSearch() {
         </Results>}
         {chats.rows.length > 0 && <Results title={t.bare('work.tab.chats')}>
             <WorkList items={chats.rows} page={4}>
-                {({ chat, detail }) => <LinkedRow key={chat.id} query={query} link={{ kind: 'chat', id: chat.id, message_id: null }}
+                {({ chat, detail, jumpTo }) => <LinkedRow key={chat.id} query={query} jumpTo={jumpTo}
+                    link={{ kind: 'chat', id: chat.id, message_id: null }}
                     detail={detail || when(chat.updated_at, t)} canAdd />}
             </WorkList>
         </Results>}
