@@ -571,6 +571,37 @@ def test_local_commit_and_single_draft_survive_lost_response(
     ]
 
 
+def test_reconcile_interrupted_v7_disclosure_after_reproduction_changed(
+    managed, destination, monkeypatch
+):
+    m, d = managed, destination
+    d.lose_response = True
+    verified = m.repairs.get(m.key)
+    with monkeypatch.context() as previous:
+        previous.setattr(publication, "VERIFICATION_VERSION", 7)
+        previous.setattr(checks, "VERIFICATION_VERSION", 7)
+        previous.setitem(
+            publication.MAIL_HTTP,
+            "mail-read/disclosure",
+            "Use a missing synthetic message ID.",
+        )
+        m.repairs.save(verified, finding="mail-read/disclosure", verification_version=7)
+        old = publication.preview(m.repairs, m.key)
+        assert "missing synthetic message ID" in old["body"]
+        with pytest.raises(RuntimeError, match="response lost"):
+            publication.publish(m.repairs, m.key, old["approval"])
+
+    pending = m.repairs.get(m.key)
+    assert "HTTP 404" in publication._description(pending)[1]
+    assert publication.needs_reconciliation(pending)
+    with pytest.raises(ValueError, match="verified"):
+        publication.publish(m.repairs, m.key, old["approval"])
+    result = publication.reconcile(m.repairs, m.key)
+    assert result["status"] == "published" and result["commit"] == pending["commit"]
+    assert len(d.pushed) == 1
+    assert len([c for c in d.calls if c[:2] == ("pr", "create")]) == 1
+
+
 def test_recover_an_upgraded_submission_with_no_draft(
     managed, destination, monkeypatch
 ):
