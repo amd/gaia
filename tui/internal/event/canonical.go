@@ -215,6 +215,24 @@ type CanonicalToolCallEvent struct {
 	Narration string          `json:"narration,omitempty"`
 }
 
+// CallToolName is gaiacpp's wrapper for running a tool outside the model's list.
+const CallToolName = "call_tool"
+
+// Unwrapped is the call with the tool the wrapper ran and that tool's own
+// arguments; any other call is unchanged. The matching result names only the
+// wrapper, so a reader must remember this name for it.
+func (e CanonicalToolCallEvent) Unwrapped() CanonicalToolCallEvent {
+	var inner struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if e.Tool != CallToolName || json.Unmarshal(e.Args, &inner) != nil || inner.Name == "" {
+		return e
+	}
+	e.Tool, e.Args = inner.Name, inner.Arguments
+	return e
+}
+
 // CanonicalToolResultEvent — a tool's structured result.
 //
 // Render is the sidecar's declared card key: one of the generic primitives
