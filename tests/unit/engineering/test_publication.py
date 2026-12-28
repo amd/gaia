@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Publish to a local bare repository. GitHub is simulated and no credentials are used."""
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -484,10 +485,23 @@ def test_local_commit_and_single_draft_survive_lost_response(
     d.lose_response = True
     with pytest.raises(RuntimeError, match="response lost"):
         publication.publish(m.repairs, m.key, review["approval"])
+    approval = review["approval"]
     if upgraded:
-        m.repairs.save(
-            m.repairs.get(m.key), verification_version=checks.VERIFICATION_VERSION - 1
+        # The v5 host did not include a verification version in the review
+        # digest. A pending submission from it still has its old approval.
+        legacy = {
+            k: v
+            for k, v in review.items()
+            if k not in ("approval", "verification_version")
+        }
+        approval = hashlib.sha256(
+            json.dumps(legacy, sort_keys=True).encode()
+        ).hexdigest()
+        assert approval != review["approval"]
+        job = m.repairs.save(
+            m.repairs.get(m.key), verification_version=5, approval=approval
         )
+        assert publication.needs_reconciliation(job)
         d.owner = "different-login"
         with pytest.raises(PermissionError, match="account"):
             publication.reconcile(m.repairs, m.key)
@@ -498,7 +512,7 @@ def test_local_commit_and_single_draft_survive_lost_response(
         result = publication.publish(m.repairs, m.key, review["approval"])
     assert result["status"] == "published"
     assert result["pr"] == "https://github.com/amd/gaia/pull/123"
-    assert publication.publish(m.repairs, m.key, review["approval"]) == result
+    assert publication.publish(m.repairs, m.key, approval) == result
     assert len([c for c in d.calls if c[:2] == ("pr", "create")]) == 1
     assert all(
         c[-1] == result["commit"] + ":refs/heads/" + m.frozen.branch for c in d.pushed

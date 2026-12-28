@@ -37,6 +37,13 @@ class Workers:
             if self._keep_previews:
                 self.preview_build = build
 
+    def restore_preview(self, root, candidate, folder: Path) -> bool:
+        # Keep the reference only for the copy. The server may continue
+        # running for 30 minutes after another fix replaces this bundle.
+        self.require()
+        build = self.preview_build
+        return build is not None and build.restore(root, candidate, folder)
+
     def require(self):
         if self._closed.is_set():
             raise PermissionError("The developer session ended")

@@ -42,7 +42,10 @@ GTEST_CASE = re.compile(
     r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)",
     re.MULTILINE,
 )
-VERIFICATION_VERSION = 5
+# Bump on changes to required checks or the publication approval payload.
+# Version 5 omitted this number from the digest. Its pending submissions
+# must reconcile the original commit before considering another approval.
+VERIFICATION_VERSION = 6
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.

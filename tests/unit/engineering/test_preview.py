@@ -3,10 +3,12 @@
 """Exercise verified-only preview ownership and the disposable launch contract."""
 
 import errno
+import gc
 import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -237,11 +239,18 @@ def test_reopening_verifies_the_tree_again_and_reuses_only_static_files(
     repairs, patch = source
     view = preview.Preview(lambda path: "unused")
     seen = []
+    released = []
 
     def serve(folder, env, native, require):
         dist = folder / preview.checks.UI / "dist"
         seen.append((folder, env["HOME"], (dist / "assets/chat.js").read_bytes()))
         (dist / "assets/chat.js").write_bytes(b"preview side effect")
+        if len(seen) == 2:
+            # Eviction while serving must release the old build immediately.
+            old = weakref.ref(repairs.workers.preview_build)
+            repairs.workers.remember_preview(None)
+            gc.collect()
+            released.append(old() is None)
 
     monkeypatch.setattr(view, "_serve", serve)
     view.start(repairs, KEY, REVISION)
@@ -253,6 +262,7 @@ def test_reopening_verifies_the_tree_again_and_reuses_only_static_files(
     assert view.status() is None and len(seen) == 2
     assert seen[0][0] != seen[1][0] and seen[0][1] != seen[1][1]
     assert seen[0][2] == seen[1][2] == b"original"
+    assert released == [True]
     repairs.get(KEY)["status"] = "edited"
     with pytest.raises(ValueError, match="verified"):
         view.start(repairs, KEY, REVISION)

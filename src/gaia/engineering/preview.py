@@ -307,8 +307,7 @@ class Preview:
                 require()
                 candidate.export(repo, folder)
                 require()
-                bundle = repairs.workers.preview_build
-                if not bundle or not bundle.restore(repo.root, candidate, folder):
+                if not repairs.workers.restore_preview(repo.root, candidate, folder):
                     build_env = dict(
                         env,
                         npm_config_cache=str(repo.root / "tools/npm"),
