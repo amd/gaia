@@ -8444,6 +8444,43 @@ TEST(GaiaAgentTest, DynamicToolsAreReadForEachNewSessionAndKeepFeatureGates) {
     EXPECT_TRUE(explicitOn.toolRegistry().isEnabled("generate_image"));
 }
 
+TEST(GaiaAgentTest, ReminderAdviceUsesTheOfferedToolsWithoutDemandingAnExtraSearch) {
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    for (const std::string hidden : {"", "search_tools", "list_automations", "create_automation"}) {
+        SCOPED_TRACE(hidden);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("OK."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.featureTier = "full";
+        auto options = optionsFor(w);
+        options.automationsPath = (w.path / "automations").u8string();
+        GaiaAgent agent(cfg, options);
+        if (!hidden.empty()) agent.applyLaunchConfig({hidden});
+        agent.processQuery("Pause my automation for Friday.");
+
+        const auto requests = mock.receivedBodies();
+        ASSERT_FALSE(requests.empty());
+        const auto sent = json::parse(requests.back());
+        const auto names = toolNamesIn(sent);
+        if (!hidden.empty()) EXPECT_FALSE(has(names, hidden));
+        const auto system = sent["messages"][0]["content"].get<std::string>();
+        const auto start = system.find("## Automations and reminders");
+        if (hidden == "create_automation") {
+            EXPECT_EQ(start, std::string::npos);
+            continue;
+        }
+        ASSERT_NE(start, std::string::npos);
+        const auto advice = system.substr(start, system.find("\n\n", start) - start);
+        EXPECT_NE(advice.find("create_automation"), std::string::npos);
+        EXPECT_EQ(advice.find("list_automations") != std::string::npos, hidden != "list_automations");
+        EXPECT_EQ(advice.find("search_tools"), std::string::npos);
+        if (hidden == "search_tools") EXPECT_TRUE(has(names, "pause_automation"));
+    }
+}
+
 TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) {
     Workdir w;
     bench::MockLlmServer mock;

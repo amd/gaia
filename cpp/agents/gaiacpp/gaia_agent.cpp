@@ -2804,14 +2804,14 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                 : std::string()) +
            unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      [this](const auto& name) { return featureAvailable(name); }) +
-           (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
+           (canReachTool("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
-                      "use ") + toolToUse("create_automation") + " rather than memory, and " + toolToUse("list_automations") +
-                      " to see them. To change, pause, "
-                      "resume or remove one, find the tool with search_tools first. For one-time reminders with fixed text, pass name, "
-                      "at, and say. They arrive in the GAIA desktop app; say so in the words the tool returns."
+                      "use ") + toolToUse("create_automation") + " rather than memory." +
+                      (canReachTool("list_automations") ? " Use " + toolToUse("list_automations") + " to see them." : "") +
+                      " For one-time reminders with fixed text, pass name, at, and say. They arrive in the GAIA desktop app; "
+                      "say so in the words the tool returns."
                 : std::string()) +
            (clearBrowser_ && featureAvailable("browser_open")
                 ? std::string("\n\nFor interactive pages, use browser_open(url) then browser_click(site, ref) with "
