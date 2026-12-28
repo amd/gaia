@@ -35,7 +35,8 @@ lead: correction corrected update updated actually please remember note that kor
 label: correction corrected korrektur corrección تصحيح
 gate: update actually correction corrected now anymore longer moved switched changed rescheduled instead korrektur aktualisierung eigentlich jetzt mehr umgezogen corrección actualización realidad ahora ya cambió يعد تصحيح تحديث الآن
 refusal: not never dont didnt doesnt wont cant
-edit: update change correct move reschedule switch replace updated changed corrected moved rescheduled switched replaced
+edit: update change correct move reschedule switch replace set updated changed corrected moved rescheduled switched replaced
+request: can could would will
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -306,13 +307,35 @@ Tokens tokensOf(const std::string& text) {
     return out;
 }
 
-std::vector<Tokens> sentencesOf(const Tokens& tokens) {
-    std::vector<Tokens> out(1);
-    for (const auto& tok : tokens) {
-        if (tok.text == kEnd) out.emplace_back();
-        else out.back().push_back(tok);
+struct Sentence {
+    Tokens words;
+    bool question;
+};
+
+std::vector<Sentence> sentencesOf(const std::string& said) {
+    // Split before tokenizing so "p.m., or ...?" stays one question.
+    std::vector<Sentence> out;
+    const std::u32string text = decode(said);
+    std::string sentence;
+    bool question = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        append(sentence, text[i]);
+        question = question || among(text[i], U"?\u061F");
+        const bool last = i + 1 == text.size();
+        if (!last && !(among(text[i], U".!?\u061F\u06D4\u3002") && among(text[i + 1], U" \t\r\n"))) continue;
+        // Each line needs its own correction. A question can wrap across lines.
+        std::istringstream lines(sentence);
+        std::string line;
+        while (std::getline(lines, line)) {
+            Tokens words;
+            for (const auto& t : tokensOf(line)) {
+                if (t.text != kEnd) words.push_back(t);
+            }
+            if (!words.empty()) out.push_back({std::move(words), question});
+        }
+        sentence.clear();
+        question = false;
     }
-    out.erase(std::remove_if(out.begin(), out.end(), [](const Tokens& s) { return s.empty(); }), out.end());
     return out;
 }
 
@@ -652,18 +675,68 @@ bool within(const std::set<std::string>& part, const std::set<std::string>& whol
     return std::includes(whole.begin(), whole.end(), part.begin(), part.end());
 }
 
-Evidence evidenceOf(const Tokens& fact, const std::optional<Value>& value, const std::string& said) {
+// "Don't update ... now" refuses a change. "I don't drink coffee anymore" states one.
+bool refusesEdit(const Tokens& words) {
+    bool negated = false;
+    for (const auto& t : words) {
+        negated = negated || is(t.text, "refusal");
+        if (negated && is(t.text, "edit")) return true;
+    }
+    return false;
+}
+
+// A polite request to update, as distinct from a request to check.
+bool asksForEdit(const Tokens& words) {
+    Words lead;
+    for (size_t i = 0; i < words.size() && i < 5; ++i) {
+        if (words[i].text != "please") lead.push_back(words[i].text);
+    }
+    return lead.size() >= 3 && is(lead[0], "request") && lead[1] == "you" && is(lead[2], "edit");
+}
+
+// The caller checks the whole message. A change in another sentence cannot turn a question or a
+// refusal into a correction of this fact.
+bool appliesTo(const Statement& fact, const std::vector<Sentence>& sentences) {
+    if (sentences.empty()) return true;
+    // "Update my standup to 10:15" can be saved as "My standup is at 10:15".
+    // Match the verb in "I use" and "uses" with the same vocabulary as valueOf.
+    const auto key = [](const std::string& word) {
+        const auto relation = relationOf(word);
+        return relation.empty() ? word : relation;
+    };
+    std::set<std::string> needed;
+    for (const auto& t : fact.core) {
+        if (!is(t.text, "is") && !is(t.text, "timeword") && !is(t.text, "move")) needed.insert(key(t.text));
+    }
+    bool matched = false;
+    for (const auto& sentence : sentences) {
+        const auto& words = sentence.words;
+        if (sentences.size() > 1) {
+            std::set<std::string> spoken;
+            for (const auto& t : words) spoken.insert(key(t.text));
+            if (needed.empty() || !within(needed, spoken)) continue;
+        }
+        if (refusesEdit(words) || (sentence.question && !asksForEdit(words))) return false;
+        if (sentences.size() == 1) return true;
+        for (const auto& t : words) {
+            if (is(t.text, "gate") || t.text == "change" || t.text == "correct") matched = true;
+        }
+    }
+    return matched;
+}
+
+Evidence evidenceOf(const Tokens& fact, const std::optional<Value>& value, const std::vector<Sentence>& sentences) {
     Evidence out;
     const std::set<std::string> tail = value ? setOf(value->tail) : std::set<std::string>();
     for (const auto& t : fact) {
         if (is(t.text, "strong")) out.strong = true;
         if (is(t.text, "also")) out.limits.insert(t.text);
     }
-    const std::vector<Tokens> sentences = sentencesOf(tokensOf(said));
-    std::vector<Tokens> about;
-    for (const auto& s : sentences) {
+    std::vector<Sentence> about;
+    for (const auto& sentence : sentences) {
+        const auto& s = sentence.words;
         const bool relevant = tail.empty() || within(tail, setOf(s));
-        if (!tail.empty() && relevant) about.push_back(s);
+        if (!tail.empty() && relevant) about.push_back(sentence);
         const auto [body, no] = splitDenied(s);
         // Keep a limit such as "at work" that the save dropped. "Of" in "instead of" is outside the body.
         const auto negative = [](const Token& t) { return is(t.text, "not"); };
@@ -674,12 +747,13 @@ Evidence evidenceOf(const Tokens& fact, const std::optional<Value>& value, const
         }
         if (!no.empty()) out.denied.push_back({setOf(body), texts(coreOf(no))});
     }
-    for (const auto& s : about.empty() ? sentences : about) {
-        for (const auto& t : s) {
+    for (const auto& sentence : about.empty() ? sentences : about) {
+        for (const auto& t : sentence.words) {
             if (is(t.text, "also") || is(t.text, "condition") || is(t.text, "weekday")) out.limits.insert(t.text);
         }
     }
-    for (const auto& s : about) {
+    for (const auto& sentence : about) {
+        const auto& s = sentence.words;
         bool labelled = is(s[0].text, "label");
         std::set<std::string> clause;
         for (size_t i = 0; i <= s.size(); ++i) {
@@ -740,26 +814,10 @@ bool namesOld(const Statement& fresh, const Statement& old, const std::vector<De
 }  // namespace
 
 bool statesCorrection(const std::string& said) {
-    std::string sentence;
-    const auto marked = [&] {
-        // "Don't update ... now" refuses a change. "I don't drink coffee anymore" states one.
-        bool negated = false, change = false;
-        for (const auto& t : tokensOf(sentence)) {
-            negated = negated || is(t.text, "refusal");
-            if (negated && is(t.text, "edit")) return false;
-            change = change || is(t.text, "gate");
-        }
-        return change;
-    };
-    const std::u32string text = decode(said);
-    for (size_t i = 0; i < text.size(); ++i) {
-        append(sentence, text[i]);
-        const bool last = i + 1 == text.size();
-        if (!last && !(among(text[i], U".!?\n\u061F") && among(text[i + 1], U" \t\n\r"))) continue;
-        size_t end = i;
-        while (end > 0 && among(text[end], U" \t\n\r")) --end;
-        if (!among(text[end], U"?\u061F") && marked()) return true;
-        sentence.clear();
+    const auto marked = [](const Token& t) { return is(t.text, "gate"); };
+    for (const auto& sentence : sentencesOf(said)) {
+        const auto& words = sentence.words;
+        if (!sentence.question && !refusesEdit(words) && std::any_of(words.begin(), words.end(), marked)) return true;
     }
     return false;
 }
@@ -770,7 +828,9 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
     if (!fresh) return {};
     const std::optional<Value>& value = fresh->value;
     const Tokens factTokens = tokensOf(fact);
-    const Evidence evidence = evidenceOf(factTokens, value, said);
+    const auto sentences = sentencesOf(said);
+    if (!appliesTo(*fresh, sentences)) return {};
+    const Evidence evidence = evidenceOf(factTokens, value, sentences);
     std::set<size_t> out;
     std::set<Words> named;
     std::map<Words, std::vector<size_t>> changed;

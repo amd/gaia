@@ -843,6 +843,251 @@
       "said": "Actually I drink tea instead of coffee",
       "fact": "I drink tea",
       "expect": "replace"
+    },
+    {
+      "name": "other correction before a refused time",
+      "stored": "My standup is at 9:05",
+      "said": "Actually, I have three cats. Don't update my standup to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "other correction after a refused time",
+      "stored": "My standup is at 9:05",
+      "said": "Don't update my standup to 10:15. I now live in Paris.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "refusal unrelated to a new time",
+      "stored": "My standup is at 9:05",
+      "said": "Don't update my home address. My standup is now at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "question beside an unrelated correction",
+      "stored": "My standup is at 9:05",
+      "said": "Actually, I live in Paris. Did my standup move to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "new time beside an unrelated question",
+      "stored": "My standup is at 9:05",
+      "said": "Did my home address change? My standup is now at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "time beside another refusal with the same value",
+      "stored": "My standup is at 9:05",
+      "said": "Don't reschedule my checkup to 10:15. My standup is now at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "correcting a number despite an unrelated refusal",
+      "stored": "I have 2 cats",
+      "said": "Don't update my address. Actually I have 3 cats.",
+      "fact": "I have 3 cats",
+      "expect": "replace"
+    },
+    {
+      "name": "number denied alongside a correction",
+      "stored": "I have 2 cats",
+      "said": "I moved to Austin. Do not change the number of cats to 3.",
+      "fact": "I have 3 cats",
+      "expect": "keep"
+    },
+    {
+      "name": "new time without a correction next to one",
+      "stored": "My standup is at 9:05",
+      "said": "Actually, I live in Paris. My standup is at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "correcting another subject with the same time",
+      "stored": "My standup is at 9:05",
+      "said": "My lunch is now at 10:15. Don't change my standup to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a question containing a change word",
+      "stored": "My standup is at 9:05",
+      "said": "I moved to Seattle. Is my standup now at 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "update by time with a different preposition",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup to 10:15. Do I have any reminders?",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "update after a greeting",
+      "stored": "My standup is at 9:05",
+      "said": "Hello! Change my standup to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a change of habit beside a question",
+      "stored": "I drink coffee",
+      "said": "Do I like tea? I don't drink coffee anymore.",
+      "fact": "I don't drink coffee",
+      "expect": "replace"
+    },
+    {
+      "name": "a change in another sentence does not deny a habit",
+      "stored": "I drink coffee",
+      "said": "I now work from home. Do I not drink coffee anymore?",
+      "fact": "I don't drink coffee",
+      "expect": "keep"
+    },
+    {
+      "name": "refusal after a change marker",
+      "stored": "My standup is at 9:05",
+      "said": "Actually, don't update my standup to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a polite request to change the time",
+      "stored": "My standup is at 9:05",
+      "said": "Could you update my standup to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a request after a greeting",
+      "stored": "My standup is at 9:05",
+      "said": "Hi! Could you update my standup to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a polite update with thanks",
+      "stored": "My standup is at 9:05",
+      "said": "Could you please update my standup to 10:15? Thanks.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a question with please and an actual request",
+      "stored": "My standup is at 9:05",
+      "said": "Please could you change my standup to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a polite request to check a time",
+      "stored": "My standup is at 9:05",
+      "said": "Could you check if my standup is now at 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a polite request to preserve a time",
+      "stored": "My standup is at 9:05",
+      "said": "Could you please not update my standup to 10:15?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a surprised question about the new time",
+      "stored": "My standup is at 9:05",
+      "said": "Is my standup now at 10:15!?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a hesitant question about the new time",
+      "stored": "My standup is at 9:05",
+      "said": "Has my standup moved to 10:15...?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "an Arabic question mark after a pause",
+      "stored": "My standup is at 9:05",
+      "said": "Is my standup now at 10:15...؟",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a question after a dotted time abbreviation",
+      "stored": "My standup is at 9:05 pm",
+      "said": "Is my standup now at 10:15 p.m.?",
+      "fact": "My standup is at 10:15 pm",
+      "expect": "keep"
+    },
+    {
+      "name": "refusal to set the proposed time",
+      "stored": "My standup is at 9:05",
+      "said": "Actually, don’t set my standup to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "speaker and stored wording after a greeting",
+      "stored": "Uses widget-1",
+      "said": "Hello! Update: I use widget-2.",
+      "fact": "Uses widget-2",
+      "expect": "replace"
+    },
+    {
+      "name": "a question continuing after a time abbreviation",
+      "stored": "My standup is at 9:05 pm",
+      "said": "Is my standup now at 10:15 p.m., or was it cancelled?",
+      "fact": "My standup is at 10:15 pm",
+      "expect": "keep"
+    },
+    {
+      "name": "a question after a parenthesis",
+      "stored": "My standup is at 9:05",
+      "said": "Is my standup now at 10:15 (approx.)?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a change and a question with emphasis",
+      "stored": "My standup is at 9:05",
+      "said": "Actually I live in Lisbon. Is my standup now at 10:15?!",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a new line separates the changes",
+      "stored": "My standup is at 9:05",
+      "said": "I now live in Lisbon\nDo not update my standup to 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "question wraps across lines",
+      "stored": "My standup is at 9:05",
+      "said": "Is my standup now at 10:15\nor 9:05?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a line break cannot carry a change to a new subject",
+      "stored": "My standup is at 9:05",
+      "said": "I now live in Lisbon\nMy standup is at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a question on the next line after a completed change",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15.\nDo I still have a dentist appointment?",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
     }
   ]
 }

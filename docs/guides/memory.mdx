@@ -185,10 +185,15 @@ Agent: "Updated -- ochre it is. Teal is no longer kept."
 
 When your message corrects a saved fact ("correction", "actually", "no longer",
 "moved to", "is now"), the new fact replaces the old one if both are about the same
-thing and only the value changed: a new time, date, number, version or name, or a plain
-"not anymore". The old entry is kept in the fact history (see
+thing and only the value changed. The change can be a time, date, number, version,
+an explicit name or a plain "not anymore". The old entry is kept in the fact history (see
 [Fact lineage](#how-memory-improves-over-time)) but is no longer recalled,
 listed or summarised.
+
+If you mention several things, put the correction and its new value in the same
+sentence. For example, "I moved to Seattle. Is my standup now at 10:15?" leaves
+the previous meeting time available for recall. To change that time, say "My
+standup is now at 10:15."
 
 When GAIA isn't sure, it keeps both. "Update: the GPU uses build-64" never removes "The CPU
 uses build-32", and "Actually I like tea" doesn't remove "I like coffee". To be

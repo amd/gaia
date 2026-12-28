@@ -28,7 +28,8 @@ lead: correction corrected update updated actually please remember note that kor
 label: correction corrected korrektur corrección تصحيح
 gate: update actually correction corrected now anymore longer moved switched changed rescheduled instead korrektur aktualisierung eigentlich jetzt mehr umgezogen corrección actualización realidad ahora ya cambió يعد تصحيح تحديث الآن
 refusal: not never dont didnt doesnt wont cant
-edit: update change correct move reschedule switch replace updated changed corrected moved rescheduled switched replaced
+edit: update change correct move reschedule switch replace set updated changed corrected moved rescheduled switched replaced
+request: can could would will
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -239,14 +240,22 @@ def _is(word: str, name: str) -> bool:
     return word in _WORDS[name]
 
 
-def _sentences(tokens: Sequence[Token]) -> List[List[Token]]:
-    out: List[List[Token]] = [[]]
-    for tok in tokens:
-        if tok.text == END:
-            out.append([])
-        else:
-            out[-1].append(tok)
-    return [s for s in out if s]
+class _Sentence(NamedTuple):
+    words: List[Token]
+    question: bool
+
+
+def _sentences(said: str) -> List[_Sentence]:
+    # Split before tokenizing so "p.m., or ...?" stays one question.
+    out: List[_Sentence] = []
+    for sentence in re.split(r"(?<=[.!?؟۔。])(?=[ \t\r\n])", said):
+        # Each line needs its own correction. A question can wrap across lines.
+        question = "?" in sentence or "؟" in sentence
+        for line in sentence.split("\n"):
+            words = [t for t in tokens_of(line) if t.text != END]
+            if words:
+                out.append(_Sentence(words, question))
+    return out
 
 
 def _split_denied(tokens: List[Token]) -> Tuple[List[Token], List[Token]]:
@@ -545,23 +554,63 @@ def _turned(value: Optional[_Value]) -> Optional[_Value]:
     return _Value(core, core, "is", False, tuple(Token(w, "") for w in value.subject))
 
 
-def states_correction(said: str) -> bool:
-    """Whether a sentence of the user's message, not a question, marks a change."""
-    for sentence in re.split(r"(?<=[.!?\n؟])(?=\s|$)", said):
-        if sentence.rstrip().endswith(("?", "؟")):
-            continue
-        # "Don't update ... now" refuses a change. "I don't drink coffee
-        # anymore" states one. Contractions have already expanded to "not".
-        negated = marked = False
-        for tok in tokens_of(sentence):
-            negated = negated or _is(tok.text, "refusal")
-            if negated and _is(tok.text, "edit"):
-                marked = False
-                break
-            marked = marked or _is(tok.text, "gate")
-        if marked:
+def _refuses_edit(words: Sequence[Token]) -> bool:
+    # "Don't update ... now" refuses a change. "I don't drink coffee
+    # anymore" states one. Contractions have already expanded to "not".
+    negated = False
+    for tok in words:
+        negated = negated or _is(tok.text, "refusal")
+        if negated and _is(tok.text, "edit"):
             return True
     return False
+
+
+def states_correction(said: str) -> bool:
+    """Whether a sentence of the user's message, not a question, marks a change."""
+    return any(
+        not question
+        and not _refuses_edit(words)
+        and any(_is(t.text, "gate") for t in words)
+        for words, question in _sentences(said)
+    )
+
+
+def _asks_for_edit(words: Sequence[Token]) -> bool:
+    """A polite request to update, as distinct from a request to check."""
+    lead = [t.text for t in words[:5] if t.text != "please"]
+    return (
+        len(lead) >= 3
+        and _is(lead[0], "request")
+        and lead[1] == "you"
+        and _is(lead[2], "edit")
+    )
+
+
+def _applies_to(fact: _Statement, sentences: Sequence[_Sentence]) -> bool:
+    # The caller checks the whole message. A change in another sentence
+    # cannot turn a question or a refusal into a correction of this fact.
+    if not sentences:
+        return True
+    # "Update my standup to 10:15" can be saved as "My standup is at 10:15".
+    # Match the verb in "I use" and "uses" with the same vocabulary as _value.
+    needed = {
+        _RELATION_OF.get(t.text, t.text)
+        for t in fact.core
+        if not (_is(t.text, "is") or _is(t.text, "timeword") or _is(t.text, "move"))
+    }
+    matched = False
+    for words, question in sentences:
+        if len(sentences) > 1:
+            spoken = {_RELATION_OF.get(t.text, t.text) for t in words}
+            if not needed or not needed <= spoken:
+                continue
+        if _refuses_edit(words) or (question and not _asks_for_edit(words)):
+            return False
+        if len(sentences) == 1 or any(
+            _is(t.text, "gate") or t.text in ("change", "correct") for t in words
+        ):
+            matched = True
+    return matched
 
 
 class _Evidence(NamedTuple):
@@ -572,12 +621,13 @@ class _Evidence(NamedTuple):
     denied: List[Tuple[Set[str], Tuple[str, ...]]]
 
 
-def _evidence(fact: str, value: Optional[_Value], said: str) -> _Evidence:
+def _evidence(
+    fact: str, value: Optional[_Value], sentences: List[List[Token]]
+) -> _Evidence:
     tail = {t.text for t in value.tail} if value else set()
     limits: Set[str] = set()
     denied: List[Tuple[Set[str], Tuple[str, ...]]] = []
     strong = any(_is(t.text, "strong") for t in tokens_of(fact))
-    sentences = _sentences(tokens_of(said))
     about = []
     for sentence in sentences:
         relevant = not tail or tail <= {t.text for t in sentence}
@@ -676,7 +726,10 @@ def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[i
     if new is None:
         return []
     value = new.value
-    evidence = _evidence(fact, value, said)
+    sentences = _sentences(said)
+    if not _applies_to(new, sentences):
+        return []
+    evidence = _evidence(fact, value, [s.words for s in sentences])
     known = {t.text for t in tokens_of(fact)}
     out: Set[int] = set()
     named: Set[Tuple[str, ...]] = set()
