@@ -216,6 +216,35 @@ TEST(EngineeringTools, CategorizesOnlyKnownToolsAndKeepsHealthyTurnsLocal) {
     clear();
 }
 
+TEST(EngineeringTools, RepairPagesHaveExactContinuationAndFullFileHash) {
+    std::string body;
+    for (int i = 0; i < 200; ++i) body += std::string(49, 'x') + "\n";
+    json page{{"content", body}, {"lines", 350}, {"content_hash", "anchor"}};
+    compactRepairResult("file_read", {{"start_line", 45}}, page);
+    EXPECT_EQ(page["content"], body.substr(0, 5399));
+    EXPECT_EQ(page["content_hash"], "anchor");
+    EXPECT_EQ(page["lines"], 350);
+    EXPECT_EQ(page["next_start_line"], 153);
+    EXPECT_EQ(page["truncated"], true);
+    page = {{"content", std::string(5399, 'x') + "\xe2\x82\xac"}};
+    compactRepairResult("file_read", json::object(), page);
+    EXPECT_EQ(page["content"], std::string(5399, 'x'));
+    EXPECT_EQ(page["next_start_line"], 2);
+    page = {{"content", body.substr(0, 9000)}};
+    compactRepairResult("file_read", {{"end_line", 180}}, page);
+    EXPECT_FALSE(page.contains("truncated"));
+}
+
+TEST(EngineeringTools, RepairSearchKeepsTotalAndHonorsExplicitLimits) {
+    json results{{"matches", std::vector<int>(50, 1)}, {"total", 123}};
+    compactRepairResult("file_search", {{"max_results", 50}}, results);
+    EXPECT_EQ(results["matches"].size(), 50);
+    compactRepairResult("file_search", json::object(), results);
+    EXPECT_EQ(results["matches"].size(), 16);
+    EXPECT_EQ(results["total"], 123);
+    EXPECT_EQ(results["truncated"], true);
+}
+
 TEST(EngineeringTools, RepairReadsSourceOnlyAndReturnsRelativePaths) {
     EXPECT_TRUE(repairFileRequest("file_read", {{"path", "src/gaia/example.py"}}));
     EXPECT_TRUE(repairFileRequest("file_search", {{"path", "."}, {"pattern", "**/*.md"}}));

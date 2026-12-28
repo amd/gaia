@@ -12,6 +12,7 @@ bool developerModel(std::string model);
 std::string engineeringModelId(const std::string& model, const std::string& baseUrl);
 bool repairFileRequest(const std::string& tool, const json& args);
 void makeRepairPathsRelative(json& result, const std::string& root);
+void compactRepairResult(const std::string& tool, const json& args, json& result);
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled);
 // Reduces a turn to fixed categories in process. No tool inputs or outputs cross this boundary.
 struct EngineeringTurn {

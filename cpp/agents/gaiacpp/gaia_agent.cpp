@@ -3413,6 +3413,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
     if (options_.repairWorktree) {
+        compactRepairResult(name, args, result);
         makeRepairPathsRelative(result, workingFolder());
         return;
     }

@@ -5,6 +5,7 @@
 
 #include "python_service.h"
 #include "text_util.h"
+#include <gaia/utf8.h>
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -49,6 +50,37 @@ void makeRepairPathsRelative(json& result, const std::string& root) {
             while ((pos = value.find(path, pos)) != std::string::npos) value.replace(pos++, path.size(), ".");
         }
     }
+}
+
+// A tool result is billed again on each subsequent step. Page source on line
+// boundaries, preserving the full-file hash and an exact continuation.
+void compactRepairResult(const std::string& tool, const json& args, json& result) {
+    if (!result.is_object() || result.contains("error")) return;
+    if (tool == "file_search" && !args.contains("max_results") && result.contains("matches")) {
+        auto& matches = result["matches"];
+        if (matches.is_array() && matches.size() > 16) {
+            matches.erase(matches.begin() + 16, matches.end());
+            result["truncated"] = true;
+            result["hint"] = "Narrow path or specify max_results to see more.";
+        }
+    }
+    if (tool != "file_read" || !result.contains("content") || !result["content"].is_string()) return;
+    auto& source = result["content"].get_ref<std::string&>();
+    const size_t budget = args.contains("end_line") ? 9600 : 5400;
+    if (source.size() <= budget) return;
+    const size_t boundary = source.rfind('\n', budget);
+    int64_t first = 1;
+    if (args.contains("start_line") && args["start_line"].is_number_integer()) {
+        first = (std::max)(first, args["start_line"].get<int64_t>());
+    }
+    if (boundary == std::string::npos) {
+        source = utf8Clip(source, budget);
+        result["hint"] = "Long line clipped. Use file_search for specific matches.";
+    } else {
+        source.resize(boundary);
+    }
+    result["truncated"] = true;
+    result["next_start_line"] = first + 1 + std::count(source.begin(), source.end(), '\n');
 }
 
 bool developerModel(std::string model) {

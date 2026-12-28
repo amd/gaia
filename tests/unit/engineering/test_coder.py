@@ -87,6 +87,29 @@ class FakeCoder:
         return subprocess.CompletedProcess(argv, self.returncode, stdout, "")
 
 
+def test_coder_metrics_only_keep_known_counts():
+    record = dict(
+        status="success",
+        model=coder.NATIVE_MODEL,
+        result="ok",
+        is_error=False,
+        cached_tokens=123,
+        peak_context_tokens=456,
+        tool_calls=[
+            dict(name="file_read", args="private-001"),
+            dict(name="file_read", args="private-002"),
+            dict(name="file_write", args="private-003"),
+            dict(name="private-004"),
+            None,
+        ],
+    )
+    result = coder.FixResult("", "", "", coder.GAIA, coder.NATIVE_MODEL, 0)
+    coder._read_result(result, subprocess.CompletedProcess([], 0, json.dumps(record)))
+    assert (result.cached_tokens, result.peak_context_tokens) == (123, 456)
+    assert result.tool_counts == {"file_read": 2, "file_write": 1}
+    assert "private" not in repr(result)
+
+
 def test_the_fix_runs_in_its_own_worktree_at_the_running_commit(repo, tmp_path):
     run = FakeCoder()
     result = coder.start_fix(

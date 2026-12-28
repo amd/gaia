@@ -56,6 +56,9 @@ class FixResult:
     steps: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_tokens: int = 0
+    peak_context_tokens: int = 0
+    tool_counts: dict[str, int] = field(default_factory=dict)
     attempts: int = 1
     verification: Optional[dict] = None
     timed_out: bool = False
@@ -253,6 +256,23 @@ def _read_result(result: FixResult, proc: subprocess.CompletedProcess) -> None:
         result.steps = int(record.get("num_steps", 0))
         result.input_tokens = int(record.get("input_tokens", 0))
         result.output_tokens = int(record.get("output_tokens", 0))
+        result.cached_tokens = int(record.get("cached_tokens", 0))
+        result.peak_context_tokens = int(record.get("peak_context_tokens", 0))
+        # Never retain model-supplied tool names, arguments or paths.
+        calls = record.get("tool_calls", [])
+        if isinstance(calls, list):
+            for name in (
+                "file_read",
+                "file_search",
+                "file_edit",
+                "file_write",
+                "list_files",
+            ):
+                count = sum(
+                    isinstance(c, dict) and c.get("name") == name for c in calls
+                )
+                if count:
+                    result.tool_counts[name] = count
 
 
 def changed_files(worktree: Path, base: str) -> List[str]:

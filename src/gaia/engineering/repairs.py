@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import threading
 import uuid
+from collections import Counter
 from pathlib import Path
 
 from gaia import developer_mode
@@ -117,6 +118,13 @@ class Repairs:
             steps=record.get("steps", 0) + result.steps,
             input_tokens=record.get("input_tokens", 0) + result.input_tokens,
             output_tokens=record.get("output_tokens", 0) + result.output_tokens,
+            cached_tokens=record.get("cached_tokens", 0) + result.cached_tokens,
+            peak_context_tokens=max(
+                record.get("peak_context_tokens", 0), result.peak_context_tokens
+            ),
+            tool_counts=dict(
+                Counter(record.get("tool_counts", {})) + Counter(result.tool_counts)
+            ),
             timed_out=result.timed_out,
             committed=result.committed,
         )
