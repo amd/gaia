@@ -260,7 +260,11 @@ saved in the working folder.
 
 A chart or table takes its values in the call (`rows`: a header row, then one
 row per label) or from a .csv or .xlsx file (`data_path` with `range` and
-`sheet`), so no other tool is needed to get a series. Pass
+`sheet`), so no other tool is needed to get a series. If a formula has no saved
+result, a table shows the formula marked `(not calculated)`. A warning counts the
+affected cells on that slide. A chart needs the result, so its warning names the
+first affected cell. Recalculate and save the workbook in Excel, choose a
+`range` that excludes those cells, or provide the values in `rows`. Pass
 `expect={"min_charts": 4}` when the request asks for charts or tables: a deck
 with fewer fails its check, and the issue gives the call that adds one. Without
 `expect`, a text slide that is plainly numbers is a warning with the call that
