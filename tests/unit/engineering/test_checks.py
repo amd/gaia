@@ -172,12 +172,15 @@ def test_native_dependency_discovery_preserves_only_system_paths(tmp_path, monke
             None,
         )
     assert len(calls) == 1
+    assert any("/MP4" in option for option in calls[0])
 
 
 def test_visual_results_are_bounded_and_never_return_dom_text(tmp_path):
     import json
 
-    name = visual.SCENES[0]
+    from PIL import Image
+
+    name = "phone-light"
     file = tmp_path / (name + ".json")
     data = dict(
         width=390,
@@ -190,7 +193,9 @@ def test_visual_results_are_bounded_and_never_return_dom_text(tmp_path):
     )
     file.write_text(json.dumps(data))
     png = tmp_path / (name + ".png")
-    png.write_bytes(b"\x89PNG\r\n\x1a\n")
+    image = Image.new("RGB", (390, 844), "white")
+    image.paste("black", (20, 20, 180, 50))
+    image.save(png)
     inspected = visual.assessments(tmp_path)
     assert inspected[0]["issues"] == ["layout"] and "private-name" not in str(inspected)
     file.write_text(json.dumps(dict(data, issues=["untrusted-detail"])))
@@ -201,6 +206,24 @@ def test_visual_results_are_bounded_and_never_return_dom_text(tmp_path):
     png.write_bytes(b"not a png")
     with pytest.raises(ValueError, match="Invalid screenshot"):
         visual.screenshot(tmp_path, name)
+
+
+def test_real_screenshot_pixels_reject_blank_wrong_theme_and_wrong_size(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "chat-dark.png"
+    image = Image.new("RGB", (1280, 800), "white")
+    image.save(path)
+    assert visual._image_issue(path, "chat-light", 1280, 800) == "empty"
+    image.paste("black", (200, 200, 900, 700))
+    image.save(path)
+    assert visual._image_issue(path, "chat-dark", 1280, 800) == "theme"
+    assert visual._image_issue(path, "chat-light", 1280, 800) is None
+    with pytest.raises(ValueError, match="size"):
+        visual._image_issue(path, "phone-dark", 390, 844)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    with pytest.raises(ValueError, match="Invalid screenshot"):
+        visual._image_issue(path, "chat-dark", 1280, 800)
 
 
 def test_missing_browser_or_empty_scene_set_fails(monkeypatch, tmp_path):

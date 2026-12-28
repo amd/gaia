@@ -19,7 +19,7 @@ SCENES = tuple(
     for scene in ("chat", "phone", "developer")
     for theme in ("light", "dark")
 )
-ISSUES = {"layout", "empty", "runtime", "keyboard", "fixture"}
+ISSUES = {"layout", "empty", "runtime", "keyboard", "fixture", "heading"}
 
 
 def free_port():
@@ -62,15 +62,22 @@ def _vitest(ui: Path, tests: list[str], env: dict) -> Check:
         env,
         timeout=240,
     )
-    if status != "passed" or not report.is_file():
+    if status not in ("passed", "failed") or not report.is_file():
         return Check("vitest", "failed" if status == "passed" else status)
     data = json.loads(report.read_text(encoding="utf-8"))
     passed = data["numPassedTests"]
+    failed = data["numFailedTests"]
+    if status == "failed" and failed > 0:
+        return Check("vitest", "assertion", passed, failed)
     return Check(
         "vitest",
-        "passed" if passed > 0 and data["numTotalTests"] == passed else "failed",
+        (
+            "passed"
+            if status == "passed" and passed > 0 and data["numTotalTests"] == passed
+            else "failed"
+        ),
         passed,
-        data["numFailedTests"],
+        failed,
     )
 
 
@@ -91,6 +98,29 @@ def screenshot(output: Path, name: str) -> Path:
     return path
 
 
+def _image_issue(path: Path, scene: str, width: int, height: int) -> str | None:
+    """Check the actual pixels locally. Never extract text or send the image to a model."""
+    from PIL import Image
+
+    size = (390, 844) if scene.startswith("phone-") else (1280, 800)
+    try:
+        with Image.open(path, formats=["PNG"]) as image:
+            if (width, height) != size or image.size != size:
+                raise ValueError("Unexpected screenshot size")
+            values = image.convert("L").histogram()
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("Invalid screenshot") from exc
+    # A mounted but invisible app can have plausible DOM geometry. Look for
+    # at least 0.1% of pixels distinguishable from the dominant background.
+    background = values.index(max(values))
+    ink = sum(n for level, n in enumerate(values) if abs(level - background) >= 32)
+    if ink * 1000 < width * height:
+        return "empty"
+    if (background < 128) != scene.endswith("-dark"):
+        return "theme"
+    return None
+
+
 def assessments(output: Path) -> list[dict]:
     results = []
     for name in SCENES:
@@ -109,7 +139,11 @@ def assessments(output: Path) -> list[dict]:
             or not set(issues).issubset(ISSUES)
         ):
             raise ValueError("Invalid visual assessment")
-        screenshot(output, name)
+        issue = _image_issue(
+            screenshot(output, name), name, counts["width"], counts["height"]
+        )
+        if issue and issue not in issues:
+            issues.append(issue)
         results.append(dict(scene=name, issues=issues, **counts))
     return results
 

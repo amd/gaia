@@ -95,6 +95,26 @@ def test_layout_diagnosis_is_finite_and_requires_evidence(tests, monkeypatch):
     assert result["findings"] == ["interface/layout"]
 
 
+def test_browser_and_vitest_regressions_use_closed_source_hints_only():
+    failed = checks.Check("ui", "failed", 4, 2)
+    fake = dict(scene="private-title", issues=["heading"], url="private-1")
+    match = dict(scene="developer-dark", issues=["heading", "layout"], text="private-2")
+    finding = self_test.reproduce(failed, [match])
+    prompt = self_test.regression(finding, [fake, match])
+    assert "DeveloperSettings.tsx" in prompt and "#developer-mode-title" in prompt
+    assert "dark" in prompt and "private" not in prompt
+    assert (
+        self_test.reproduce(failed, [dict(issues=["keyboard"])]).code
+        == "interface/accessibility"
+    )
+    assert (
+        self_test.reproduce(failed, [dict(issues=["theme"])]).code == "interface/failed"
+    )
+    assert not self_test.reproduce(checks.Check("vitest", "failed"), [])
+    test = self_test.reproduce(checks.Check("vitest", "assertion", 10, 1), [])
+    assert self_test.UI_TEST in self_test.regression(test)
+
+
 def test_refuse_arbitrary_suite_and_stop_on_opt_out(tests, monkeypatch):
     with pytest.raises(ValueError):
         tests.run("private-command")

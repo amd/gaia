@@ -36,6 +36,7 @@ for (const scene of ['chat', 'phone', 'developer'] as const) {
                 readiness: { git: true, gaiacpp: true, fireworks_configured: true, gh: true, actions: [],
                     repair_prerequisites: true, github_signed_in: null, writable_fork: null },
                 findings: [], repairs: [], self_tests: [], preview: null,
+                proposals: { enabled: false, remaining: 2 },
             } }));
         }
         await page.goto(scene === 'developer' ? '/' : '/#' + ANSWER_SESSION);
@@ -56,7 +57,10 @@ for (const scene of ['chat', 'phone', 'developer'] as const) {
             if (!await heading.evaluate(node => {
                 const box = node.getBoundingClientRect();
                 return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
-            })) issues.add('layout');
+            })) {
+                issues.add('layout');
+                issues.add('heading');
+            }
         } else {
             await expect(page.getByText('Action items from Aug 28')).toBeVisible();
             await page.getByRole('textbox').first().focus();

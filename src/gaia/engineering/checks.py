@@ -188,7 +188,9 @@ def build_native(
         configure.extend(
             [
                 "-DVCPKG_TARGET_TRIPLET=x64-windows-static",
-                "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /W3 /GR /EHsc /utf-8 /bigobj",
+                # --parallel controls projects in MSBuild. The mock suite
+                # has over a hundred translation units in a single project.
+                "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /W3 /GR /EHsc /utf-8 /bigobj /MP4",
             ]
         )
     for cmd in (
@@ -202,7 +204,7 @@ def build_native(
             "--target",
             target,
             "--parallel",
-            "6",
+            "2" if sys.platform == "win32" else "6",
         ],
     ):
         status, _ = run(cmd, folder, child, timeout=1200)

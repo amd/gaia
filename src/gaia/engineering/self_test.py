@@ -32,28 +32,63 @@ UI_TEST = "src/components/settings/__tests__/DeveloperSettings.test.tsx"
 SUITES = ("quick", "ui", "all")
 
 
-def regression(finding: Finding) -> str:
+def regression(finding: Finding, scenes=()) -> str:
     if finding.area in CASES:
         return (
             f"An assertion in {CASES[finding.area]} failed on the clean source. "
             "Read this suite and its implementation first. Fix the implementation. "
             "Leave this suite unchanged and add a separate focused regression."
         )
+    # The worker receives a pointer into public source, never an image, DOM
+    # value, raw test name or exception. Even the viewport comes from the host.
+    where = {
+        "developer": "Advanced settings at 1280x800. Inspect src/gaia/apps/webui/src/components/settings/DeveloperSettings.tsx and its CSS.",
+        "chat": "Desktop chat at 1280x800. Inspect src/gaia/apps/webui/src/components/MessageBubble.tsx and its CSS.",
+        "phone": "Mobile chat at 390x844. Inspect src/gaia/apps/webui/src/components/MessageBubble.tsx and the composer layout.",
+    }
+    signals = {
+        "heading": "The center of #developer-mode-title is off screen or covered after scrolling it into view.",
+        "layout": "A visible control or message extends past the viewport or cuts off its text.",
+        "keyboard": "Tab left focus on the page body.",
+        "theme": "The dominant screenshot background does not match the selected theme.",
+        "empty": "The fixture rendered no visible content.",
+        "runtime": "The browser reported an uncaught error during render.",
+    }
+    evidence = f"A collected test in {checks.UI}{UI_TEST} failed."
+    for scene in scenes:
+        name = scene.get("scene")
+        if name not in visual.SCENES:
+            continue
+        failures = [
+            description
+            for code, description in signals.items()
+            if code in scene["issues"]
+        ]
+        if failures:
+            page, theme = name.split("-")
+            evidence = (
+                f"Browser failure in the {theme} theme. {where[page]} {failures[0]}"
+            )
+            break
     return (
-        "A synthetic Agent UI check failed in light or dark theme. "
-        "Check chat and the Advanced settings panel at desktop and mobile widths. "
-        "Do not change fixtures or existing assertions."
+        evidence + " Keep the original tests, visual fixtures and probes intact. "
+        "Fix the component and add a separate focused Vitest .test.tsx regression under "
+        "src/gaia/apps/webui/src. Follow existing tests and use a stable DOM assertion."
     )
 
 
 def reproduce(item, scenes):
     if item.suite in CASES and item.status == "assertion":
         return Finding(item.suite, "failed")
+    if item.suite == "vitest" and item.status == "assertion":
+        return Finding("interface", "failed")
     if item.suite == "ui" and item.status == "failed":
         for scene in scenes:
             if "layout" in scene["issues"]:
                 return Finding("interface", "layout")
-            if set(scene["issues"]) & {"keyboard", "runtime", "empty"}:
+            if "keyboard" in scene["issues"]:
+                return Finding("interface", "accessibility")
+            if set(scene["issues"]) & {"theme", "runtime", "empty"}:
                 return Finding("interface", "failed")
     return None
 
@@ -184,7 +219,7 @@ class SelfTests:
                 try:
                     self.repairs.repair(
                         job,
-                        finding.task() + "\n" + regression(finding),
+                        finding.task() + "\n" + regression(finding, record["scenes"]),
                         model=developer_mode.RECOMMENDED_MODEL,
                         run_tests=True,
                     )
