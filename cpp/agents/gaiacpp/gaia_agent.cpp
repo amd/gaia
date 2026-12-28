@@ -11263,7 +11263,11 @@ bool GaiaAgent::wantsCodeEdit() const {
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
-    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    for (const auto& c : turnToolCalls()) {
+        // A redirected helper never started, so it cannot have run a command or changed a file.
+        if (c.name == "delegate_task" && !c.executed) continue;
+        seen.push_back({c.name, c.args, c.output, c.succeeded});
+    }
     const std::string reviewed = reviewedPart(answer);
     std::vector<std::string> gaps;
     ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
@@ -12789,7 +12793,8 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const std::string text = cmd.value("text", "");
                 const bool pressEnter = cmd.value("press_enter", false);
                 const std::string curOrigin = browserPane_->currentOrigin();
-                const bool needsGate = !curOrigin.empty() && !isOriginApproved(curOrigin);
+                const bool needsGate = (pressEnter && !browserPane_->enterRisk(ref).empty()) ||
+                                       (!curOrigin.empty() && !isOriginApproved(curOrigin));
                 const std::string pill = shortCursorPill(thoughtLine, "Typing");
                 json res = needsGate
                                ? toolRegistry().executeTool(
