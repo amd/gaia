@@ -844,6 +844,8 @@ private:
     /// Whether the browser pane's tools are on, as in a desktop chat.
     bool hasBrowserPane() const;
     bool hasFullBrowserPane() const;
+    /// `name` as the prompt may give it: a tool the model isn't sent has to be found first.
+    std::string toolToUse(const std::string& name) const;
     std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }

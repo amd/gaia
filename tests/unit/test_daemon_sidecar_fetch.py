@@ -5,6 +5,8 @@ sidecar agents (ported from test_email_sidecar_fetch.py, issue #2142 T3)."""
 
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -538,7 +540,9 @@ def test_fetch_concurrent_threads_do_not_collide(tmp_path):
     assert list(out.glob("*.download.*")) == []
 
 
-def test_fetch_cleanup_error_does_not_mask_original_error(tmp_path, monkeypatch):
+def test_fetch_cleanup_error_does_not_mask_original_error(
+    tmp_path, monkeypatch, caplog
+):
     out = tmp_path / "cache"
     lock_file = _lock(tmp_path, REAL_SHA)
     original = OSError("disk full")
@@ -561,3 +565,50 @@ def test_fetch_cleanup_error_does_not_mask_original_error(tmp_path, monkeypatch)
             force=True,
         )
     assert exc_info.value is original
+    assert "could not delete partial download" in caplog.text
+    assert "busy" in caplog.text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable bits")
+def test_fetch_sets_executable_before_replace(tmp_path, monkeypatch):
+    out = tmp_path / "cache"
+    lock_file = _lock(tmp_path, REAL_SHA)
+    seen_modes = []
+    real_replace = fetchmod._replace_file
+    exec_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+
+    def record_replace(src, dst):
+        seen_modes.append(Path(src).stat().st_mode)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(fetchmod, "_replace_file", record_replace)
+    fetchmod.fetch_binary(
+        out_dir=out,
+        platform_key="darwin-arm64",
+        lock_path=lock_file,
+        session=_FakeSession(REAL_BYTES),
+        force=True,
+    )
+    assert len(seen_modes) == 1
+    assert seen_modes[0] & exec_bits == exec_bits
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable bits")
+def test_fetch_cache_hit_repairs_non_executable_binary(tmp_path):
+    out = tmp_path / "cache"
+    out.mkdir()
+    binary = out / "gaia-agent"
+    binary.write_bytes(REAL_BYTES)
+    binary.chmod(0o600)
+    exec_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    sess = _FakeSession(b"SHOULD-NOT-BE-USED")
+
+    res = fetchmod.fetch_binary(
+        out_dir=out,
+        platform_key="darwin-arm64",
+        lock_path=_lock(tmp_path, REAL_SHA),
+        session=sess,
+    )
+    assert res.cached is True
+    assert sess.calls == []
+    assert binary.stat().st_mode & exec_bits == exec_bits
