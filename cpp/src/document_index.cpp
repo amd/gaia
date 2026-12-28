@@ -791,8 +791,8 @@ std::string equationPartText(const EquationPart& e) {
 }
 
 // The text of the equation whose opening tag is `tag`, and in `after` where it ends. nullopt
-// when it is damaged. Mirrors equation_text in src/gaia/rag/docx_math.py.
-std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t& after) {
+// when it is damaged or too long. Mirrors equation_text in src/gaia/rag/docx_math.py.
+std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t& after, OfficeBudget& budget) {
     constexpr size_t kMaxDepth = 256;  // deeper parts keep their text and lose their layout
     std::vector<EquationPart> open;
     size_t tooDeep = 0;
@@ -804,14 +804,18 @@ std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t
             if (name == "t" && !tag.selfClosing) {
                 const size_t close = findMatchingClose(xml, tag.end, "t", pos);
                 if (close == std::string_view::npos || open.empty()) return std::nullopt;
-                open.back().parts.emplace_back("t", decodeXmlEntities(xml.substr(tag.end, close - tag.end)));
+                std::string value = decodeXmlEntities(xml.substr(tag.end, close - tag.end));
+                budget.parsed(sizeof(std::pair<std::string, std::string>) + value.size());
+                open.back().parts.emplace_back("t", std::move(value));
                 continue;
             }
             if (open.size() >= kMaxDepth) {
                 if (!tag.selfClosing) ++tooDeep;
                 continue;
             }
-            open.push_back({name, extractXmlAttr(tag.attrs, "m:val"), {}, {}});
+            std::string value = extractXmlAttr(tag.attrs, "m:val");
+            budget.parsed(sizeof(EquationPart) + name.size() + value.size());
+            open.push_back({name, std::move(value), {}, {}});
             if (!tag.selfClosing) continue;
         } else if (tooDeep > 0) {
             --tooDeep;
@@ -821,23 +825,35 @@ std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t
         }
         const EquationPart done = std::move(open.back());
         open.pop_back();
+        if (!open.empty()) {
+            EquationPart& parent = open.back();
+            if (done.name == parent.name + "Pr") {
+                parent.props = done.props;
+                continue;
+            }
+            if (detail::endsWith(parent.name, "Pr")) {
+                parent.props.emplace(done.name, done.value);
+                continue;
+            }
+        }
+        std::string text;
+        try {
+            text = equationPartText(done);
+        } catch (const std::runtime_error&) {
+            return std::nullopt;  // too long on one line, so the caller keeps its characters
+        }
+        budget.parsed(text.size());
         if (open.empty()) {
             after = pos;
-            return equationPartText(done);
+            return text;
         }
-        EquationPart& parent = open.back();
-        if (done.name == parent.name + "Pr") {
-            parent.props = done.props;
-        } else if (detail::endsWith(parent.name, "Pr")) {
-            parent.props.emplace(done.name, done.value);
-        } else {
-            parent.parts.emplace_back(done.name, equationPartText(done));
-        }
+        open.back().parts.emplace_back(done.name, std::move(text));
     } while (nextXmlTag(xml, pos, tag));
     return std::nullopt;
 }
 
-std::string collectTElements(std::string_view xml, bool skipPhonetic, bool skipSlideNumField, bool handleBreaks) {
+std::string collectTElements(std::string_view xml, bool skipPhonetic, bool skipSlideNumField, bool handleBreaks,
+                             OfficeBudget& budget) {
     std::string out;
     bool equations = true;
     XmlTag tag;
@@ -868,10 +884,10 @@ std::string collectTElements(std::string_view xml, bool skipPhonetic, bool skipS
             continue;
         }
         if (equations && (tag.local == "oMath" || tag.local == "oMathPara")) {
-            if (const auto text = equationText(xml, tag, pos)) {
+            if (const auto text = equationText(xml, tag, pos, budget)) {
                 out += *text;
             } else {
-                // Damaged: read its characters as plain text, and don't rescan from every later equation.
+                // Damaged or too long: read its characters as plain text, and don't rescan from every later equation.
                 equations = false;
             }
             continue;
@@ -902,7 +918,7 @@ std::vector<std::string> parseSharedStrings(std::string_view xml, OfficeBudget& 
         size_t after = pos;
         const size_t closeStart = findMatchingClose(xml, pos, "si", after);
         if (closeStart == std::string_view::npos) break;
-        strings.push_back(collectTElements(xml.substr(pos, closeStart - pos), true, false, false));
+        strings.push_back(collectTElements(xml.substr(pos, closeStart - pos), true, false, false, budget));
         budget.parsed(strings.back().size());
         pos = after;
     }
@@ -1095,7 +1111,7 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
 
             std::string value;
             if (cellType == "inlineStr") {
-                value = collectTElements(cellBody, true, false, false);
+                value = collectTElements(cellBody, true, false, false, budget);
             } else if (cellType == "s") {
                 const std::string idxText = detail::trim(extractFirstV(cellBody));
                 size_t idx = 0;
@@ -1360,7 +1376,7 @@ std::string cellOnOneLine(const std::string& text) {
     return out;
 }
 
-std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
+std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField, OfficeBudget& budget) {
     std::vector<std::string> lines;
     XmlTag tag;
     size_t pos = 0;
@@ -1420,7 +1436,8 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
                         const size_t closeP = findMatchingClose(tcBody, pPos, "p", afterP);
                         if (closeP == std::string_view::npos) break;
                         const std::string para =
-                            detail::trim(collectTElements(tcBody.substr(pPos, closeP - pPos), false, skipSlideNumField, true));
+                            detail::trim(collectTElements(tcBody.substr(pPos, closeP - pPos), false, skipSlideNumField,
+                                                          true, budget));
                         if (!para.empty()) cellText += (cellText.empty() ? "" : " ") + para;
                         pPos = afterP;
                     }
@@ -1436,7 +1453,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
             const size_t closeP = findMatchingClose(xml, pos, "p", afterP);
             if (closeP == std::string_view::npos) break;
             const std::string para =
-                detail::trim(collectTElements(xml.substr(pos, closeP - pos), false, skipSlideNumField, true));
+                detail::trim(collectTElements(xml.substr(pos, closeP - pos), false, skipSlideNumField, true, budget));
             if (!para.empty()) lines.push_back(para);
             pos = afterP;
         }
@@ -1494,11 +1511,12 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
                                  ": it is not a valid .pptx presentation.");
     }
 
+    OfficeBudget budget("PowerPoint", fileName);
     std::vector<std::pair<int, std::string>> pages;
     for (size_t i = 0; i < slides.size(); ++i) {
         const int slideNum = static_cast<int>(i + 1);
         const std::string& slideEntry = slides[i];
-        std::string body = extractPptxXmlText(zip.readEntry(slideEntry), false);
+        std::string body = extractPptxXmlText(zip.readEntry(slideEntry), false, budget);
 
         std::string notesEntry;
         const size_t slash = slideEntry.rfind('/');
@@ -1521,11 +1539,12 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
             }
         }
         if (!notesEntry.empty()) {
-            const std::string notes = extractPptxXmlText(zip.readEntry(notesEntry), true);
+            const std::string notes = extractPptxXmlText(zip.readEntry(notesEntry), true, budget);
             if (!notes.empty()) {
                 body += (body.empty() ? "" : "\n\n") + std::string("Speaker Notes:\n") + notes;
             }
         }
+        budget.text(body.size());
         if (!body.empty()) {
             pages.emplace_back(slideNum, "Slide " + std::to_string(slideNum) + "\n" + body);
         }

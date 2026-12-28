@@ -1683,6 +1683,36 @@ TEST(PptxEquationTest, ADamagedOrVeryDeepEquationKeepsTheSlide) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
+// An equation whose 1 MiB separator stands between each of its `parts` parts.
+std::string longEquation(int parts) {
+    std::string omml = "<m:d><m:dPr><m:sepChr m:val='" + std::string(size_t{1} << 20, '-') + "'/></m:dPr>";
+    for (int i = 0; i < parts; ++i) omml += mathArg("e", "a");
+    return slideEquation(omml + "</m:d>");
+}
+
+TEST(PptxEquationTest, AnEquationTooLongForOneLineKeepsItsCharactersAndTheSlide) {
+    TempDir d;
+    EXPECT_EQ(slideText(d, "<p:sp><a:p>" + slideRun("A ") + longEquation(70) + slideRun(" B") + "</a:p><a:p>" +
+                               slideRun("After ") + slideEquation(kXSquared) + "</a:p></p:sp>"),
+              "A " + std::string(70, 'a') + " B\nAfter x^2");
+}
+
+TEST(PptxEquationTest, EquationTextCountsTowardTheDecksSizeLimit) {
+    TempDir d;
+    const std::string shape = "<p:sp><a:p>" + longEquation(41) + "</a:p></p:sp>";
+    EXPECT_GT(slideText(d, shape).size(), size_t{40} << 20);
+    const std::string slide = "<p:sld><p:cSld><p:spTree>" + shape + "</p:spTree></p:cSld></p:sld>";
+    const std::string deck = writeBinary(
+        d.path / "long.pptx", buildStoredZip({{"ppt/slides/slide1.xml", slide}, {"ppt/slides/slide2.xml", slide}}));
+    try {
+        DocumentIndex::extractPages(deck);
+        FAIL() << "two slides with 40 MB of equation text each were read";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("long.pptx: it holds more than 64 MB of text"), std::string::npos)
+            << e.what();
+    }
+}
+
 TEST(DocumentIndexTest, CorruptAndPasswordProtectedXlsxAndPptxFailLoudly) {
     TempDir d;
     const std::string corruptXlsx = writeBinary(d.path / "corrupt.xlsx", std::string("PK\x03\x04\x00\x00truncated", 15));
