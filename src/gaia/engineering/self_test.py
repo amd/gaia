@@ -14,7 +14,6 @@ from gaia.engineering import checks, visual
 from gaia.engineering.candidate import export_tree
 from gaia.engineering.check_runner import (
     CASES,
-    MAIL_HTTP_CONTRACTS,
     MAIL_READ_CONTRACT,
     UI_TEST,
 )
@@ -224,7 +223,7 @@ class SelfTests:
                 # Never append exception messages, logs or provider output.
                 problem = problems[finding]
                 if isinstance(problem, checks.MailFailure):
-                    task = MAIL_HTTP_CONTRACTS[problem.finding]
+                    task = finding.task()
                 elif problem.suite == "mail_privacy":
                     task = MAIL_READ_CONTRACT
                 else:

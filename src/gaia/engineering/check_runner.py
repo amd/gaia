@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from gaia.engineering.findings import AREAS, MAIL_DIAGNOSTIC, REPRODUCTIONS
+from gaia.engineering.findings import AREAS, REPRODUCTIONS
 from gaia.engineering.isolation import current_stop
 from gaia.utils import process_tree
 
@@ -27,26 +27,6 @@ MAIL_READ_CONTRACT = (
     f"An independent mail check failed. {AREAS['mail-read'][1]} "
     f"{REPRODUCTIONS['mail-read/failed']} Keep existing tests intact."
 )
-# Only these diagnoses can cross from a rejected request into another edit.
-# A provider failure is a different exercise from a backend returning None.
-MAIL_HTTP_CONTRACTS = {
-    f"{area}/{symptom}": (
-        f"An independent offline HTTP 404 check failed for {operation}. "
-        + (
-            MAIL_DIAGNOSTIC
-            if symptom == "disclosure"
-            else (
-                f"Inspect {operation} in src/gaia/agents/tools/email_tools.py. "
-                "Exercise MailService.dispatch with a GmailReadBackend and an "
-                "httpx MockTransport. Confirm the request reaches the transport, "
-                "returns a useful error without the identifier and charges no read "
-                "budget. Preserve successful reads. Never call a real provider."
-            )
-        )
-    )
-    for area, operation in (("mail-read", "read_email"), ("mail-thread", "get_thread"))
-    for symptom in ("disclosure", "failed")
-}
 
 
 @dataclass(frozen=True)
@@ -134,7 +114,7 @@ def rejected_reads():
                 return area + "/disclosure"
             if (key not in requests or result.get("success") is not False or not result.get("error")
                     or service._email_turn_body_chars or service._email_turn_reads):
-                return area + "/failed"
+                return area + "/http-404"
     # A patch must not achieve privacy by switching off unrelated HTTP logs.
     sentinel = uuid.uuid4().hex
     logging.getLogger("httpx").info(sentinel)

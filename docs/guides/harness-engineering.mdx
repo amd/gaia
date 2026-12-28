@@ -149,9 +149,12 @@ and rejected message and thread IDs. A simulated HTTP 404 exercises the
 mail client without contacting a mailbox. GAIA checks the tool reply and
 logs, including the HTTP client's request log, for each synthetic ID. A
 failed read must leave the budget intact and allow the next read. Message
-and thread suites report failures separately. GAIA repeats the privacy
-check in a separate process for repairs to the mail service and tools.
-A failing privacy check blocks publication even
+and thread suites report failures separately. If you choose to fix an
+HTTP error later, **Findings** keeps the operation and failure category.
+GAIA uses the same synthetic example in the repair and the draft PR.
+It stores no request URL, mailbox ID or error text in the finding.
+GAIA repeats the privacy check in a separate process for repairs to the
+mail service and tools. A failing privacy check blocks publication even
 when the generated tests pass. A change in verification requirements can
 return an older fix to **Needs testing** until you review and test it again.
 

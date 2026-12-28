@@ -17,7 +17,7 @@ import time
 from gaia.engineering import preflight
 from gaia.engineering.candidate import SHA, current
 from gaia.engineering.checks import VERIFICATION_VERSION
-from gaia.engineering.findings import AREAS, REPRODUCTIONS, SYMPTOMS, Finding
+from gaia.engineering.findings import AREAS, MAIL_HTTP, REPRODUCTIONS, SYMPTOMS, Finding
 from gaia.engineering.privacy import check_public
 from gaia.engineering.repository import (
     OFFICIAL_REMOTE,
@@ -43,6 +43,7 @@ CHECKS = {
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 _CHANGE = {
+    "http-404": "handle HTTP 404 responses",
     "cleanup": "stop background work on exit",
     "disclosure": "omit private input from diagnostics",
     "failed": "handle a failed operation",
@@ -67,8 +68,12 @@ def _description(record: dict) -> tuple[str, str]:
         finding = Finding.from_code(record["finding"])
         area, exercise = AREAS[finding.area]
         title = f"fix(gaia): {_CHANGE[finding.symptom]} in {area}"
-        symptom = REPRODUCTIONS.get(finding.code, SYMPTOMS[finding.symptom])
-        scope = f"## Synthetic reproduction\n\n{symptom}\n\n{exercise}"
+        if finding.code in MAIL_HTTP:
+            reproduction = MAIL_HTTP[finding.code]
+        else:
+            symptom = REPRODUCTIONS.get(finding.code, SYMPTOMS[finding.symptom])
+            reproduction = f"{symptom}\n\n{exercise}"
+        scope = f"## Synthetic reproduction\n\n{reproduction}"
     lines = []
     for check in record["checks"]:
         suite = check["suite"]

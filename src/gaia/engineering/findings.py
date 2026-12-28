@@ -112,14 +112,30 @@ MAIL_DIAGNOSTIC = (
     "and avoid credential-like variable names even in conditionals. Preserve "
     "unrelated logging, normal provider errors, the read budget and successful "
     "responses. Use MailService.dispatch in a new standalone test. Inject a "
-    "MockTransport client for HTTP tests. Check caplog.text. Never call a real provider."
+    "MockTransport returning HTTP 404. Check caplog.text. Never call a real provider."
 )
+
+# Each of these fixed exercises can be recovered later from just the code.
+# A rejected HTTP request is a distinct symptom from an empty backend reply.
+MAIL_HTTP = {
+    f"{area}/{symptom}": (
+        f"Call {operation} through MailService.dispatch with a synthetic mailbox. "
+        "Use an httpx MockTransport returning HTTP 404. "
+        + (
+            "Check that neither the tool result nor the httpx INFO log contains "
+            "the requested identifier. Preserve unrelated logging."
+            if symptom == "disclosure"
+            else "Confirm the request reaches the transport, returns a useful error "
+            "without the identifier and charges no read budget."
+        )
+    )
+    for area, operation in (("mail-read", "read_email"), ("mail-thread", "get_thread"))
+    for symptom in ("disclosure", "http-404")
+}
 
 # The only evidence carried forward from a turn is an allowlisted pair.
 # Vary the reproduction with the failure without attaching any source event.
 REPRODUCTIONS = {
-    "mail-read/disclosure": MAIL_DIAGNOSTIC,
-    "mail-thread/disclosure": MAIL_DIAGNOSTIC,
     "preview/cleanup": (
         "On Windows a preview helper can lose its parent between process samples. "
         "When the preview interpreter exits, the helper must exit too, even if "
@@ -138,6 +154,7 @@ REPRODUCTIONS = {
 }
 
 SYMPTOMS = {
+    "http-404": "A request returned HTTP 404. Use a mock transport to test an unavailable resource followed by a valid one.",
     "cleanup": "Work continued after the user stopped it. Check that only resources owned by that operation are released.",
     "disclosure": "A diagnostic repeated private input. Use a synthetic marker and ensure errors omit the value while retaining recovery instructions.",
     "failed": "A tool reported failure. Exercise an unavailable item followed by a valid item and check recovery.",
@@ -227,6 +244,7 @@ _SYMPTOM_WORDS = (
         "unexpected-action",
         r"without (?:asking|permission|approval)|marked as read|sin permiso|sem permissão|ohne erlaubnis|بدون إذن",
     ),
+    ("http-404", r"http[ /-]+404"),
     (
         "cleanup",
         r"(?:still|keeps?) running|left\b[^.!?\r\n]{0,48}\brunning|stays? alive|"
@@ -312,8 +330,15 @@ class Finding:
         return cls(area, symptom)
 
     def task(self) -> str:
-        if self.code in ("mail-read/disclosure", "mail-thread/disclosure"):
-            return MAIL_DIAGNOSTIC + " If already correct, report no change."
+        if self.code in MAIL_HTTP:
+            if self.symptom == "disclosure":
+                return MAIL_DIAGNOSTIC + " If already correct, report no change."
+            return (
+                MAIL_HTTP[self.code]
+                + " Inspect src/gaia/agents/tools/email_tools.py. Inject a GmailReadBackend. "
+                "Preserve successful reads. Never call a real provider. "
+                "If already correct, report no change."
+            )
         if self.code == "developer/disclosure":
             return (
                 "Developer settings. Check env_override in src/gaia/developer_mode.py. "

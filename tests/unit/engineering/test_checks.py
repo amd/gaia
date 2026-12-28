@@ -39,7 +39,7 @@ def test_missing_mail_identifier_is_checked_on_the_export_only(tmp_path):
 
 
 @pytest.mark.parametrize("area", ["mail-read", "mail-thread"])
-@pytest.mark.parametrize("symptom", ["disclosure", "failed"])
+@pytest.mark.parametrize("symptom", ["disclosure", "http-404"])
 def test_rejected_delivery_keeps_only_the_operation_and_a_fixed_correction(
     tmp_path, monkeypatch, area, symptom
 ):
@@ -72,7 +72,7 @@ def test_rejected_thread_with_no_error_is_a_thread_failure(monkeypatch):
     )
     monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
     check = checks.mail_privacy(Path(__file__).resolve().parents[3])
-    assert check.status == "assertion" and check.finding == "mail-thread/failed"
+    assert check.status == "assertion" and check.finding == "mail-thread/http-404"
 
 
 def test_unobservable_http_logging_cannot_certify_or_prompt_a_message_fix(monkeypatch):

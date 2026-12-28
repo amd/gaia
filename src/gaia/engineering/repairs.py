@@ -12,8 +12,8 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import coder, preflight
 from gaia.engineering.candidate import capture, current
-from gaia.engineering.check_runner import MAIL_HTTP_CONTRACTS, MAIL_READ_CONTRACT
-from gaia.engineering.findings import Finding
+from gaia.engineering.check_runner import MAIL_READ_CONTRACT
+from gaia.engineering.findings import MAIL_HTTP, Finding
 from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
 from gaia.engineering.repository import OFFICIAL_REMOTE, repository_lock
@@ -68,7 +68,7 @@ def _correction_reason(record: dict) -> str | None:
         if check["suite"] == "mail_privacy" and check["status"] == "assertion":
             if "finding" in check:
                 code = check["finding"]
-                return MAIL_HTTP_CONTRACTS.get(code) if isinstance(code, str) else None
+                return MAIL_HTTP.get(code) if isinstance(code, str) else None
             return MAIL_READ_CONTRACT
     if "failed" in failures:
         return (

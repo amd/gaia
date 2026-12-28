@@ -41,6 +41,8 @@ from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
         ("My UI button wraps", "interface/layout"),
         ("Reading a thread crashed", "mail-thread/failed"),
         ("get_thread returned an error", "mail-thread/failed"),
+        ("get_thread returned HTTP 404", "mail-thread/http-404"),
+        ("read_email returned an HTTP 404 error", "mail-read/http-404"),
         ("Error al leer el hilo de correo", "mail-thread/failed"),
         ("Erro na conversa por email", "mail-thread/failed"),
         ("Der E-Mail-Verlauf fehlt", "mail-thread/missing"),

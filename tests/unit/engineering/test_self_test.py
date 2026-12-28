@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from gaia.engineering import checks, self_test
-from gaia.engineering.findings import Findings
+from gaia.engineering import checks, publication, self_test
+from gaia.engineering.findings import Finding, Findings
 from gaia.engineering.repairs import Repairs
 from gaia.engineering.repository import Repository
 from gaia.engineering.service import EngineeringService
@@ -117,7 +117,7 @@ def test_failed_thread_suite_targets_threads_when_the_message_probe_passes(
     assert "get_message" not in task
 
 
-@pytest.mark.parametrize("code", ["mail-thread/disclosure", "mail-thread/failed"])
+@pytest.mark.parametrize("code", ["mail-thread/disclosure", "mail-thread/http-404"])
 def test_http_diagnosis_reaches_the_worker_without_request_details(
     tests, monkeypatch, code
 ):
@@ -143,6 +143,47 @@ def test_http_diagnosis_reaches_the_worker_without_request_details(
     assert "httpx" in calls[0][1] and "private-8934" not in calls[0][1]
     assert "404" in calls[0][1] and "get_thread" in calls[0][1]
     assert "returns None" not in calls[0][1]
+
+
+@pytest.mark.parametrize(
+    ("area", "method"), [("mail-thread", "get_thread"), ("mail-read", "read_email")]
+)
+@pytest.mark.parametrize("symptom", ["disclosure", "http-404"])
+def test_deferred_repair_and_draft_keep_the_http_reproduction(
+    tests, monkeypatch, area, method, symptom
+):
+    code = f"{area}/{symptom}"
+    monkeypatch.setattr(
+        checks,
+        "mail_privacy",
+        lambda folder: checks.MailFailure(
+            "mail_privacy", "assertion", failed=1, finding=code
+        ),
+    )
+    monkeypatch.setattr(
+        checks, "python_tests", lambda *args: checks.Check("pytest", "passed", 1)
+    )
+    result = tests.run("quick", repair=False)
+    assert result["findings"] == [code] and not tests.repairs.list()
+    (item,) = Findings(tests.repairs.service.root).list()
+    assert item["code"] == code
+    calls = []
+    monkeypatch.setattr(tests.repairs.workers, "start", lambda name, job: job())
+    monkeypatch.setattr(
+        tests.repairs, "repair", lambda record, task, **kw: calls.append((record, task))
+    )
+    tests.repairs.start(
+        Finding.from_code(item["code"]), "gaia", "test", run_tests=False
+    )
+    ((record, task),) = calls
+    assert task == item["task"]
+    record.update(checks=[dict(suite="pytest", status="passed", passed=3, failed=0)])
+    title, body = publication._description(record)
+    for text in (body, task):
+        assert method in text and "HTTP 404" in text and "MockTransport" in text
+        assert "returns None" not in text and "three-message" not in text
+        assert "private-8934" not in text
+    assert "private-8934" not in title
 
 
 def test_only_reproduced_faults_become_repairs(tests, monkeypatch):
