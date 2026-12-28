@@ -217,6 +217,10 @@ public:
     /// Recheck deletion, folder pause and revision together without reading prior chat text.
     bool routineCurrent(const std::string& scope, const std::string& key, std::int64_t expected,
                         const std::string& session, const std::string& folder, std::int64_t epoch);
+    /// Suspend an established transform before asking the model for help.
+    /// Returns the new journal head, or zero if the original is no longer live.
+    std::int64_t requireRoutineAudit(const std::string& scope, const std::string& key, std::int64_t expected,
+                                     const std::string& session, const std::string& folder, std::int64_t epoch);
     bool saveRoutine(const std::string& scope, const std::string& key, std::int64_t expected,
                      const std::string& session, std::int64_t request, std::int64_t answer,
                      std::int64_t epoch, const json& state, bool example);

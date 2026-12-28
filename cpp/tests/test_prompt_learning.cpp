@@ -705,6 +705,80 @@ TEST(LearningRoutine, EncodesRealDataAndRejectsAmbiguityAndExcessiveWork) {
     EXPECT_FALSE(runTransform("return shared_value", input));
 }
 
+TEST(LearningRoutine, OnlyCompletedLateResultsCanBeRechecked) {
+    const auto delayed = runTransform("return input", 17, [] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(90));
+        return false;
+    });
+    EXPECT_FALSE(delayed);
+    EXPECT_TRUE(delayed.late);
+    EXPECT_TRUE(delayed.value.is_null());
+    const auto cancelled = runTransform("return input", 17, [] { return true; });
+    EXPECT_FALSE(cancelled);
+    EXPECT_FALSE(cancelled.late);
+    for (const auto* source : {"while true do end", "return nil", "this is not Lua"}) {
+        const auto invalid = runTransform(source, 17);
+        EXPECT_FALSE(invalid);
+        EXPECT_FALSE(invalid.late);
+    }
+}
+
+TEST(LearningRoutine, AStalledDesktopRequiresFreshAgreementBeforeReusingATestedTool) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    auto ask = [&](int value, const std::string& event, bool stall = false, int disputed = 0) {
+        SCOPED_TRACE(event + std::to_string(value));
+        const auto id = "stall-" + std::to_string(value);
+        const auto q = "Double the reading. Return only JSON. Data: [" + std::to_string(value) + "]";
+        auto agent = x.agent(id);
+        if (stall) {
+            // Delay only the local decision on this thread. The polling
+            // callback never cancels, and no production timeout is changed.
+            agent->setCancelCheck([a = agent.get(), thread = std::this_thread::get_id()] {
+                if (std::this_thread::get_id() == thread) {
+                    const auto phase = a->routineStats().value("event", "");
+                    if (phase == "ready" || phase == "audit")
+                        std::this_thread::sleep_for(std::chrono::milliseconds(90));
+                }
+                return false;
+            });
+        }
+        const auto start = x.mock.receivedBodies().size();
+        if (event == "authored")
+            x.mock.pushResponse(requestTool("build_transform", {{"code", "return input[1]*2"}}));
+        const bool local = event == "reused";
+        const auto wanted = std::to_string(disputed ? disputed : 2 * value);
+        if (!local) x.mock.pushResponse(answer(wanted));
+        const auto response = agent->processQuery(q);
+        agent->setCancelCheck({});
+        ASSERT_EQ(response.at("status"), "success");
+        EXPECT_EQ(response.at("result"), wanted);
+        EXPECT_EQ(x.mock.receivedBodies().size() - start, local ? 0u : event == "authored" ? 2u : 1u);
+        // Simulate a lost response before persisting this turn.
+        if (event == "interrupted") return;
+        agent->rememberTurn(id, q, response.at("result"),
+                            {{"steps",local ? 0 : 1},{"input_tokens",1200},{"tokens",110},{"elapsed",2.6}});
+        const auto stats = agent->routineStats();
+        EXPECT_EQ(stats.value("event", ""), event);
+        EXPECT_EQ(stats.value("local", false), local);
+        if (value > 4) EXPECT_EQ(stats.value("examples", 0), 4);
+    };
+    ask(1, "observed");
+    ask(2, "created");
+    ask(3, "authored");
+    ask(4, "promoted");
+    ask(5, "reused");
+    ask(6, "interrupted", true, 999);
+    ask(3, "awaiting_example");  // Repeating a known example cannot clear a suspension.
+    ask(7, "audit_passed");
+    ask(8, "reused");
+    ask(9, "audit_deferred", true, 777);
+    ask(10, "audit_passed");
+    ask(11, "reused");
+    ask(12, "audit_deferred", true);
+    ask(13, "withdrawn", true);
+}
+
 TEST(LearningRoutine, ExplicitIntentSurvivesWeakNoiseButYieldsToCurrentDirections) {
     const auto taught = UserPractice::extract("Always use pytest here.");
     ASSERT_EQ(taught.size(), 1u);
@@ -1094,6 +1168,42 @@ TEST(LearningRoutine, DelayedPreferenceCannotUndoAnErasureAfterDeletingTheResetC
     Database other(s.home.memory());
     other.execute("INSERT INTO deleted_sessions VALUES('later','now')");
     EXPECT_TRUE(db.userSignals("p",0).empty());
+}
+
+TEST(LearningRoutine, TimeoutInvalidatesConcurrentReadersWithoutAddingAnExampleOrLosingCorrectionLinks) {
+    Study s;
+    auto& db = s.store;
+    const json state{{"kind", "transform"}, {"revision", 3}, {"source", "return input"}, {"shadow", false}};
+    auto save = [&](const std::string& id, std::int64_t expected, bool example) {
+        const auto u = db.storeExperiencedTurn(id, "user", "request", std::nullopt);
+        const auto a = db.storeExperiencedTurn(id, "assistant", "response", std::nullopt);
+        return db.saveRoutine("project", "task", expected, id, u, a, 0, state, example);
+    };
+    ASSERT_TRUE(save("one", 0, true));
+    const auto first = db.routine("project", "task", 0);
+    EXPECT_EQ(db.requireRoutineAudit("project", "task", first.id, "chat", "folder", 0), 0);
+    ASSERT_TRUE(save("two", first.id, true));
+    ASSERT_TRUE(save("three", db.routine("project", "task", 0).id, false));
+    const auto old = db.routine("project", "task", 0);
+    EXPECT_EQ(db.requireRoutineAudit("project", "task", first.id, "chat", "folder", 0), 0);
+    EXPECT_EQ(db.requireRoutineAudit("project", "task", old.id, "chat", "folder", 1), 0);
+    const auto id = db.requireRoutineAudit("project", "task", old.id, "chat", "folder", 0);
+    EXPECT_GT(id, old.id);
+    EXPECT_FALSE(db.routineCurrent("project", "task", old.id, "other", "folder", 0));
+    EXPECT_FALSE(save("stale", old.id, false));
+    const auto suspended = db.routine("project", "task", 0);
+    ASSERT_TRUE(suspended.state.value("audit_due", false));
+    EXPECT_EQ(suspended.examples.size(), old.examples.size());
+    ASSERT_EQ(suspended.examples.size(), 2u);
+    EXPECT_EQ(suspended.examples[0].session, "two");
+    EXPECT_EQ(suspended.examples[1].session, "one");
+    EXPECT_EQ(db.requireRoutineAudit("project", "task", id, "other", "folder", 0), 0);
+    // Force the old use receipt to age out. Its retained correction link
+    // must still lead to the original teaching example.
+    for (int i = 0; i < 9; ++i)
+        ASSERT_TRUE(save("use-" + std::to_string(i), db.routine("project", "task", 0).id, false));
+    EXPECT_TRUE(db.rejectLastRoutine("project", "three", 0));
+    EXPECT_EQ(db.routine("project", "task", 0).id, 0);
 }
 
 TEST(LearningRoutine, RevalidationChecksTheExactRevisionWorkspacePauseAndChatDeletion) {

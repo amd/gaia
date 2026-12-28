@@ -1697,6 +1697,19 @@ void trimRoutineLibrary(Database& db) {
             .bindAll(candidates[i].second).execute();
     }
 }
+
+bool currentRoutine(Database& db, const std::string& scope, const std::string& key, std::int64_t expected,
+                    const std::string& session, const std::string& folder, std::int64_t epoch) {
+    if (eraseCountOf(db) != epoch ||
+        db.prepare("SELECT 1 FROM deleted_sessions WHERE session_id=?").bindAll(session).step()) return false;
+    if (!db.tableExists("gaiacpp_routines")) return !expected;
+    if (key != "preference" || scope != folder) {
+        auto policy = db.prepare("SELECT state FROM gaiacpp_routines WHERE scope=? AND task='preference' "
+                                 "ORDER BY id DESC LIMIT 1");
+        if (policy.bindAll(folder).step() && json::parse(policy.columnText(0)).value("paused", false)) return false;
+    }
+    return key.empty() ? !expected : routineHead(db, scope, key) == expected;
+}
 }  // namespace
 
 bool MemoryStore::routineCurrent(const std::string& scope, const std::string& key, std::int64_t expected,
@@ -1704,17 +1717,41 @@ bool MemoryStore::routineCurrent(const std::string& scope, const std::string& ke
     if (scope.empty() || folder.empty() || session.empty()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_);
-    if (eraseCountOf(*db_) != epoch ||
-        db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id=?").bindAll(session).step()) return false;
-    if (!db_->tableExists("gaiacpp_routines")) return !expected;
-    if (key != "preference" || scope != folder) {
-        auto policy = db_->prepare("SELECT state FROM gaiacpp_routines WHERE scope=? AND task='preference' "
-                                   "ORDER BY id DESC LIMIT 1");
-        if (policy.bindAll(folder).step() && json::parse(policy.columnText(0)).value("paused", false)) return false;
-    }
-    const bool matches = key.empty() ? !expected : routineHead(*db_, scope, key) == expected;
+    const bool matches = currentRoutine(*db_, scope, key, expected, session, folder, epoch);
     tx.commit();
     return matches;
+}
+
+std::int64_t MemoryStore::requireRoutineAudit(const std::string& scope, const std::string& key, std::int64_t expected,
+                                               const std::string& session, const std::string& folder, std::int64_t epoch) {
+    if (scope.empty() || key.empty() || session.empty() || folder.empty() || expected <= 0) return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction tx(*db_, Transaction::Behavior::Immediate);
+    if (!currentRoutine(*db_, scope, key, expected, session, folder, epoch)) return 0;
+    json state;
+    {
+        auto q = db_->prepare("SELECT state FROM gaiacpp_routines WHERE id=?");
+        if (!q.bindAll(expected).step()) return 0;
+        state = json::parse(q.columnText(0));
+    }
+    if (state.value("kind", "") != "transform" || !state.contains("source") ||
+        state.value("shadow", true) || state.value("retired", false) || state.value("audit_due", false)) return 0;
+    state["audit_due"] = true;
+    const auto encoded = state.dump();
+    if (encoded.size() > 8192) return 0;
+    // Replace the latest receipt with the same dependencies and a new ID.
+    // An in-place update would allow an older reader to serve a local
+    // answer. The first example anchors correction links and must never
+    // be replaced. No content from this unsaved request is stored.
+    db_->prepare("INSERT OR REPLACE INTO gaiacpp_routines(scope,task,state,request,answer,session,example,revision) "
+                 "SELECT scope,task,?,request,answer,session,example,revision FROM gaiacpp_routines "
+                 "WHERE id=? AND EXISTS(SELECT 1 FROM gaiacpp_routines "
+                 "WHERE scope=? AND task=? AND example=1 AND id<?)")
+        .bindAll(encoded, expected, scope, key, expected).execute();
+    if (!db_->changes()) return 0;
+    const auto id = db_->lastInsertRowId();
+    tx.commit();
+    return id;
 }
 
 RoutineSnapshot MemoryStore::routine(const std::string& scope, const std::string& key, std::int64_t epoch) {

@@ -304,7 +304,8 @@ json rankedSkills(json skills, const std::string& sortBy, size_t offset) {
                                0.5 * saturation((std::max)(0.0, seconds), 30);
         const double reliability = confidence * (recent / 100.0);
         double rank = 45 * reliability + 20 * saturation(runs, 5) + 15 * saturation(sessions, 6) + 20 * utility;
-        if (item.value("retired", false) || item.value("shadow", false)) rank = 0;
+        if (item.value("retired", false) || item.value("shadow", false) ||
+            item.value("audit_due", false)) rank = 0;
         item["rating"] = static_cast<int>(std::round(rank));
         item["reliability_lower_bound"] = checks ? json(static_cast<int>(std::round(100 * confidence))) : json(nullptr);
         item["usefulness"] = static_cast<int>(std::round(100 * utility));
@@ -485,7 +486,8 @@ void GaiaAgent::beginRoutine() {
             if (state.contains("source")) {
                 // Audit unseen material against an independent model answer.
                 // Sending the predicted value would teach the model the test.
-                t.audited = state.value("shadow", true) || state.value("uses", 0) >= 8;
+                t.audited = state.value("shadow", true) || state.value("audit_due", false) ||
+                            state.value("uses", 0) >= 8;
                 t.event = t.audited ? "audit" : "ready";
             } else if (t.prior.examples.size() >= 2 && state.value("costly", false)) {
                 t.offer = std::none_of(t.prior.examples.begin(), t.prior.examples.end(), [&](const auto& sample) {
@@ -670,22 +672,25 @@ struct InputRange {
     }
 };
 
-bool matchesExamples(const RoutineSnapshot& snapshot, const std::string& key, const std::string& source,
+enum class Replay { Match, Failed, Late };
+
+Replay checkExamples(const RoutineSnapshot& snapshot, const std::string& key, const std::string& source,
                      const std::function<bool()>& cancelled, InputRange* range = nullptr) {
-    if (snapshot.examples.size() < 2 || source.size() > 4096 || MemoryStore::holdsCredential(source)) return false;
+    if (snapshot.examples.size() < 2 || source.size() > 4096 || MemoryStore::holdsCredential(source)) return Replay::Failed;
     std::set<std::string> sessions, inputs, answers;
     for (const auto& sample : snapshot.examples) {
         const auto task = contract(sample.request);
         const auto expected = answerJson(sample.answer);
         if (task.key != key || expected.is_null() || !fitsRequest(sample.request, expected) ||
             !sessions.insert(sample.session).second ||
-            !inputs.insert(task.input.dump()).second) return false;
+            !inputs.insert(task.input.dump()).second) return Replay::Failed;
         const auto replay = runTransform(source, task.input, cancelled);
-        if (!replay || replay.value != expected) return false;
+        if (replay.late) return Replay::Late;
+        if (!replay || replay.value != expected) return Replay::Failed;
         if (range) range->observe(task.input);
         answers.insert(expected.dump());
     }
-    return answers.size() > 1;
+    return answers.size() > 1 ? Replay::Match : Replay::Failed;
 }
 }  // namespace
 
@@ -714,7 +719,7 @@ void GaiaAgent::registerRoutineTools() {
             return {{"error", "Result has the wrong format." + formatReminder(routineText_)},
                     {"next", t.attempts == 1 ? "Revise once." : "Answer independently now."}};
         }
-        if (!result || !matchesExamples(t.prior, t.key, code, [this] { return isCancelled(); })) {
+        if (!result || checkExamples(t.prior, t.key, code, [this] { return isCancelled(); }) != Replay::Match) {
             t.event = "replay_failed";
             return {{"error", !result ? result.error : "Earlier examples disagree with this program."},
                     {"next", t.attempts == 1 ? "Revise once or answer independently." : "Answer independently now."}};
@@ -762,15 +767,29 @@ std::optional<std::string> GaiaAgent::localDataAnswer() {
     if (t.kind != "transform" || !t.prior.state.contains("source") || t.event == "relearning" ||
         !routineLive() || hasTurnMaterial() || tools().isWithheld("build_transform")) return {};
     try {
+        const auto late = [&] {
+            t.event = "late";
+            if (t.prior.state.value("shadow", true) || t.prior.state.value("audit_due", false) ||
+                !routineLive()) return;
+            const auto head = memory_->requireRoutineAudit(t.scope, t.key, t.prior.id, memorySessionId_,
+                                                           t.folder, *turnEraseCount_);
+            if (!head) return;
+            t.prior.id = head;
+            t.prior.state["audit_due"] = true;
+            t.event = "audit_deferred";
+        };
         const auto& source = t.prior.state.at("source").get_ref<const std::string&>();
         InputRange range(routineText_);
-        if (!matchesExamples(t.prior, t.key, source, [this] { return isCancelled(); }, &range)) {
-            t.event = "invalidated";
+        const auto replay = checkExamples(t.prior, t.key, source, [this] { return isCancelled(); }, &range);
+        if (replay != Replay::Match) {
+            if (replay == Replay::Late) late();
+            else t.event = "invalidated";
             return {};
         }
         const auto result = runTransform(source, t.input, [this] { return isCancelled(); });
         if (!result || result.value.is_null() || !fitsRequest(routineText_, result.value)) {
-            t.event = "runtime_failed";
+            if (result.late) late();
+            else t.event = "runtime_failed";
             return {};
         }
         t.prediction = result.value;
@@ -783,7 +802,8 @@ std::optional<std::string> GaiaAgent::localDataAnswer() {
         // Recheck the exact head and the live policy after computation.
         const auto repeat = runTransform(source, t.input, [this] { return isCancelled(); });
         if (!repeat || repeat.value != result.value || !routineLive()) {
-            t.event = "invalidated";
+            if (repeat.late) late();
+            else t.event = "invalidated";
             return {};
         }
         t.applied = true;
@@ -840,15 +860,19 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
     if (t.kind == "transform") {
         // A successful recovery does not vindicate the failed shortcut. An
         // answer based on other tools is never a training demonstration.
-        const bool broken = t.event == "runtime_failed" || t.event == "invalidated";
+        // A desktop can deschedule a working tool. Never return its late
+        // result or train on the recovery. Allow an already proven tool
+        // one independent recheck, even across a process restart.
+        const bool deferred = t.event == "audit_deferred";
+        const bool broken = deferred || t.event == "runtime_failed" || t.event == "invalidated" || t.event == "late";
         if (!broken && std::any_of(calls.begin(), calls.end(),
                                    [](const auto& c) { return c.name != "build_transform"; })) return;
         const auto actual = answerJson(text);
         const bool formatMiss = complete && !actual.is_null() && !fitsRequest(routineText_, actual);
-        if (formatMiss) {
+        if (formatMiss && !broken) {
             const bool first = !state.value("format_miss", false);
             state["format_miss"] = true;
-            if (!broken && !t.audited && t.draft.empty()) {
+            if (!t.audited && t.draft.empty()) {
                 // Learn a reminder, never an example of the wrong shape.
                 if (first) {
                     t.event = "format_miss";
@@ -864,7 +888,11 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                            std::none_of(t.prior.examples.begin(), t.prior.examples.end(), [&](const auto& e) {
                                return contract(e.request).input == t.input;
                            });
-        if (rebuilding) {
+        if (deferred) {
+            // Suspension was already saved. Count this completed model
+            // recovery separately from failures of the program itself.
+            if (complete) state["late_recoveries"] = state.value("late_recoveries", 0) + 1;
+        } else if (rebuilding) {
             if (!teach || !calls.empty()) return;
             example = true;
             if (!t.prior.examples.empty() && answerJson(t.prior.examples.front().answer) != actual) {
@@ -882,6 +910,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
             // opportunity is a fresh task with the original replay suite.
             if (state.contains("source")) ++revision;
             state.erase("source");
+            state.erase("audit_due");
             state["shadow"] = true;
             t.event = "withdrawn";
             ++failures;
@@ -896,6 +925,10 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
             ++revision;
             example = true;
         } else if (t.audited && complete && actual == t.prediction && !actual.is_null()) {
+            if (state.value("audit_due", false) && !teach) {
+                t.event = "awaiting_example";
+                return;
+            }
             if (state.value("shadow", true)) {
                 if (!teach || t.prediction.is_null()) return;
                 example = true;
@@ -915,6 +948,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                     // the active window and must stay outside it.
                     state["window"] = t.prior.examples.size() + 1;
                 }
+                state.erase("audit_due");
                 t.event = "audit_passed";
             }
             state["uses"] = 0;
@@ -1086,7 +1120,7 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         if (verifiedRun) state["execution_checks"] = state.value("execution_checks", 0) + 1;
         const bool passed = verifiedRun || t.event == "promoted" || t.event == "audit_passed" ||
                             t.event == "authored" || (t.event == "edited" && t.kind == "transform");
-        if (passed || failures > t.prior.state.value("failures", 0)) {
+        if (passed || t.event == "audit_deferred" || failures > t.prior.state.value("failures", 0)) {
             state["checks"] = state.value("checks", 0) + 1;
             state["checks_passed"] = state.value("checks_passed", 0) + int(passed);
             state["recent"] = (state.value("recent", 50) * 2 + (passed ? 100 : 0)) / 3;

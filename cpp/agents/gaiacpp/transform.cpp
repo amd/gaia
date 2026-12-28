@@ -270,8 +270,10 @@ TransformResult runTransform(const std::string& source, const Json& input,
     if (lua_pcall(state.get(), 0, 0, 0) != LUA_OK)
         return {{}, "Transform failed or exceeded its budget. Check fields, types and available functions."};
     try {
-        if (b.exhausted()) return {{}, "Expired transform."};
+        if (b.ticks <= 0 || (cancelled && cancelled())) return {{}, "Expired transform."};
         if (result.value.dump().size() > 32768) return {{}, "Transform output exceeds limits."};
+        if (std::chrono::steady_clock::now() >= b.deadline)
+            return {{}, "Expired transform.", result.error.empty() && !result.value.is_null()};
     } catch (const Json::exception&) {
         return {{}, "Transform output is not valid UTF-8."};
     }

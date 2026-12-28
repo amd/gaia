@@ -14,6 +14,9 @@ namespace gaia {
 struct TransformResult {
     nlohmann::json value;
     std::string error;
+    // A completed, otherwise valid result arrived after the wall limit.
+    // The caller receives no value. Budget violations are hard failures.
+    bool late = false;
     explicit operator bool() const { return error.empty(); }
 };
 TransformResult runTransform(const std::string& source, const nlohmann::json& input,
