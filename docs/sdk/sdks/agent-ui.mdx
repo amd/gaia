@@ -1097,6 +1097,71 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 </AccordionGroup>
 
+### My work
+
+Use My work on the PC running GAIA. Every request, including a read, requires
+`X-Gaia-UI: 1`. Searches and answer previews exclude private, scheduled and
+evaluation chats. A project link identifies a source and grants no file access.
+
+<AccordionGroup>
+  <Accordion title="GET /api/my-work">
+    Read the saved projects, watches and card preferences for this profile.
+    A new workspace starts at revision zero. An unreadable workspace returns
+    **500** and keeps the stored data intact.
+
+    ```json
+    {"revision":0,"mode":"personal","projects":[],"watches":[],"dismissed":[],"choices":[]}
+    ```
+  </Accordion>
+
+  <Accordion title="PUT /api/my-work">
+    Read the current workspace, edit the fields you want to change and send
+    the complete object with the revision you read. For example, set `mode`
+    to `examples` to show starter prompts or `hidden` to hide the cards.
+    A successful response includes the next revision.
+
+    A **409** means another window saved first. Keep the draft, fetch the
+    current workspace and let the user review the differences. **413** means
+    the saved JSON would exceed 2,000,000 bytes. **422** indicates an invalid
+    record, such as two links to the same answer in one project.
+  </Accordion>
+
+  <Accordion title="POST /api/my-work/chats/search">
+    Send `{"text":"alpenglow"}` to search titles and messages. The search
+    text stays in the request body. The response includes `query`, `results`
+    and `truncated`. Each match includes the session ID and a snippet.
+    A message match also identifies the message to open.
+  </Accordion>
+
+  <Accordion title="POST /api/my-work/exchanges">
+    To choose an answer from a chat, send
+    `{"chat":"session-id","selected":[],"before":null}`. Each page has up
+    to 20 assistant replies, newest first. Each item contains a session ID,
+    message ID, timestamp and short excerpt. Pass the returned `before`
+    value to read older replies. A null value ends the list.
+
+    To read specific answers, send
+    `{"chat":null,"selected":[20,34],"before":null}`. You can request up to
+    500 message IDs. Selected answers cannot be paged.
+  </Accordion>
+
+  <Accordion title="GET /api/my-work/creations">
+    Browse recorded files by message. Each item has a path, grouping key,
+    session ID, message ID and timestamp. The response includes `unreadable`,
+    a count of records GAIA could not interpret. Pass the returned `before`
+    cursor as a query parameter until it is null. History can include files
+    that moved or disappeared. Check the chat's outputs before opening a file.
+  </Accordion>
+
+  <Accordion title="POST /api/my-work/creations/search">
+    Send `{"text":"may.pdf","project":null,"before":null}` to match words
+    in recorded paths and chat titles. Set `project` to a saved project ID
+    to search its linked chats and selected answers. A missing project
+    returns **404**. Use the same response fields as the file history above.
+    Keep paging while `before` has a value, even if a page has no matches.
+  </Accordion>
+</AccordionGroup>
+
 ### Undo a turn's file changes
 
 Before an agent tool writes, edits, creates or deletes a file, GAIA saves the
