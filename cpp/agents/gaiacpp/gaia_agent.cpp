@@ -3175,10 +3175,11 @@ bool commandNamesFolder(std::string command, const std::string& folderKey) {
            names("${HOME}" + tail);
 }
 
+// The shell may list a different folder while its working directory is GAIA's.
 constexpr const char* kNotTheLibrary =
-    "This is GAIA's own folder for files it saves, not the user's Document library. The library is not a "
-    "folder any tool can list or search: a library document reaches this chat only when the user attaches it. "
-    "An empty result here says nothing about what the library holds.";
+    "The documents folder under GAIA's home is not the user's Documents folder or Document library. "
+    "No tool can list or search the library. A library document reaches this chat only when the user attaches it. "
+    "An empty folder says nothing about what the library holds.";
 
 constexpr const char* kIndexedHereOnly =
     "These are only the documents attached to this chat, not the user's Document library: the library may hold "
@@ -4347,7 +4348,7 @@ std::string GaiaAgent::systemContext() const {
     // UTF-8, not the code page: the prompt goes into a JSON request body.
     out << "- Working folder: " << workingFolder();
     if (appSurface_ == "agent_ui" && atOrUnder(pathKey(fs::u8path(workingFolder())), gaiaDocumentsKey())) {
-        out << " (GAIA's own folder for files it saves; it is not the user's Document library)";
+        out << " (GAIA's own folder, not the user's Documents folder or Document library)";
     }
     out << "\n";
     {
