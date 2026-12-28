@@ -222,15 +222,27 @@ class Repairs:
                     "Preserve every existing test. For Python or skill changes include a tests/unit/test_*.py regression. "
                     "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
                 )
+                previous_tree = outcome["revision"]
                 record = self.save(
-                    outcome, status="running", first_checks=outcome["checks"]
+                    outcome,
+                    status="running",
+                    first_checks=outcome["checks"],
+                    checks=[],
+                    scenes=[],
+                    paired=[],
+                    changed_expectations=0,
+                    changed=0,
+                    verified=None,
+                    verification_version=None,
+                    revision=None,
+                    check_seconds=0,
                 )
                 result = self.edit(
                     record,
                     task + "\n\n" + guidance,
                     model=model,
                     time_limit_s=time_limit_s,
-                    previous_tree=record["revision"],
+                    previous_tree=previous_tree,
                 )
                 if result.exit_code:
                     return result

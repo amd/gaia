@@ -174,6 +174,22 @@ def test_self_test_exposes_only_predefined_screenshot_names(client, monkeypatch)
     assert client.get(f"{BASE}/screens/tests/{key}/secret").status_code == 404
 
 
+def test_repair_screenshots_belong_to_the_recorded_revision(client):
+    repairs = api._repairs()
+    record = repairs.create(None, "gaia")
+    key = record["fix_id"]
+    path = f"{BASE}/screens/repairs/{key}/chat-dark"
+    for rev in (REVISION, "c" * 40):
+        output = repairs.root / key / rev
+        output.mkdir(parents=True)
+        (output / "chat-dark.png").write_bytes(b"\x89PNG\r\n\x1a\n" + rev.encode())
+        repairs.save(record, revision=rev, scenes=[{"scene": "chat-dark"}])
+        assert client.get(path).content.endswith(rev.encode())
+    for rev in (None, "../earlier"):
+        repairs.save(record, revision=rev)
+        assert client.get(path).status_code == 404
+
+
 def test_approval_and_publication_are_distinct_from_local_review(client, monkeypatch):
     approval = "c" * 64
     calls = []

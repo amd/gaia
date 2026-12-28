@@ -541,16 +541,17 @@ def verify(repairs, key: str, revision: str) -> dict:
                         from gaia.engineering.visual import assessments, check_ui
 
                         repairs.require()
+                        evidence = repairs.root / key / candidate.tree
                         results.extend(
                             check_ui(
                                 folder,
                                 selected["vitest"],
                                 env,
-                                repairs.root / key,
+                                evidence,
                                 repairs.service.repository.root / "tools",
                             )
                         )
-                        record["scenes"] = assessments(repairs.root / key)
+                        record["scenes"] = assessments(evidence)
                         if all(check.status == "passed" for check in results):
                             repairs.require()
                             results.append(

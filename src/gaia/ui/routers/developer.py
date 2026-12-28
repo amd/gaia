@@ -240,6 +240,10 @@ def screen(
     record = records.get(key)
     if scene not in {item["scene"] for item in record.get("scenes", [])}:
         raise HTTPException(404, "Screenshot unavailable")
-    return FileResponse(
-        visual.screenshot(records.root / key, scene), media_type="image/png"
-    )
+    folder = records.root / key
+    if kind == "repairs":
+        revision = record.get("revision")
+        if not isinstance(revision, str) or not candidate.SHA.fullmatch(revision):
+            raise HTTPException(404, "Screenshot unavailable")
+        folder /= revision
+    return FileResponse(visual.screenshot(folder, scene), media_type="image/png")

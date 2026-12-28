@@ -193,16 +193,18 @@ def check_ui(
     """Exercise the installed Playwright dependency with no live backend or persistent browser."""
     ui = folder / UI
     cache.mkdir(exist_ok=True, parents=True, mode=0o700)
+    # A retry of the same revision may fail before it reaches Playwright.
+    # Invalidate earlier evidence before starting any install or build.
+    private_directory(output)
+    for name in SCENES:
+        for suffix in (".png", ".json"):
+            (output / (name + suffix)).unlink(missing_ok=True)
     env = dict(env, npm_config_cache=str(cache / "npm"))
     results = [build_ui(folder, env)]
     if results[0].status != "passed":
         return results
     if tests:
         results.append(_vitest(ui, tests, env))
-    private_directory(output)
-    for name in SCENES:
-        for suffix in (".png", ".json"):
-            (output / (name + suffix)).unlink(missing_ok=True)
     script = files("gaia.engineering").joinpath("ui_probe.ts").read_bytes()
     target = ui / "visual/engineering.visual.ts"
     with target.open("xb") as file:

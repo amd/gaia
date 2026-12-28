@@ -92,7 +92,10 @@ def test_a_behavior_change_cannot_remove_or_weaken_the_existing_test(replacement
     assert checks._contract(original)[0] == checks._contract(original[:-1] + "0")[0]
 
 
-def test_the_single_correction_uses_categories_not_test_output(tmp_path, monkeypatch):
+@pytest.mark.parametrize("edit_fails", [True, False])
+def test_the_single_correction_uses_categories_not_test_output(
+    tmp_path, monkeypatch, edit_fails
+):
     monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
     repairs = Repairs(EngineeringService(tmp_path / "jobs", developer_mode=True))
     finding = Finding("inbox", "duplicate")
@@ -107,7 +110,7 @@ def test_the_single_correction_uses_categories_not_test_output(tmp_path, monkeyp
             "a" * 40,
             "gaia",
             coder.NATIVE_MODEL,
-            0,
+            int(edit_fails and len(calls) == 2),
             changed_files=["src/gaia/app.py"],
             answer="private-output",
         )
@@ -121,6 +124,7 @@ def test_the_single_correction_uses_categories_not_test_output(tmp_path, monkeyp
         return manager.save(
             manager.get(key),
             status="failed_checks",
+            scenes=[dict(scene="chat-dark")],
             checks=[dict(status="assertion", suite="pytest", failed=1, passed=0)],
         )
 
@@ -130,7 +134,23 @@ def test_the_single_correction_uses_categories_not_test_output(tmp_path, monkeyp
     assert "independent test failed" in calls[1][0]
     assert calls[1][1] == "b" * 40
     assert "private-output" not in str(calls) + str(repairs.list())
-    assert repairs.get(record["fix_id"])["status"] == "failed_checks"
+    final = repairs.get(record["fix_id"])
+    if edit_fails:
+        assert final["status"] == "failed" and final["first_checks"]
+        assert not final["checks"] and not final["scenes"] and not final["revision"]
+    else:
+        assert final["status"] == "failed_checks"
+
+
+def test_failed_build_cannot_reuse_prior_screenshots(tmp_path, monkeypatch):
+    output = tmp_path / "screens"
+    output.mkdir()
+    for suffix in ("json", "png"):
+        (output / ("chat-dark." + suffix)).write_bytes(b"stale")
+    monkeypatch.setattr(visual, "build_ui", lambda *a: checks.Check("build", "failed"))
+    result = visual.check_ui(tmp_path, [], {}, output, tmp_path / "cache")
+    assert result[0].status == "failed"
+    assert not visual.assessments(output) and not list(output.iterdir())
 
 
 def test_packaged_host_uses_only_an_explicit_test_interpreter(tmp_path, monkeypatch):
