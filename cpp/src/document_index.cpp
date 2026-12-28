@@ -777,18 +777,33 @@ int parseCellColumn(const std::string& cellRef) {
     return any ? (col - 1) : -1;
 }
 
-std::string extractFirstV(std::string_view cellBody) {
+std::string extractFirst(std::string_view cellBody, std::string_view name, bool* found = nullptr) {
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(cellBody, pos, tag)) {
         pos = tag.end;
-        if (tag.closing || tag.local != "v" || tag.selfClosing) continue;
+        if (tag.closing || tag.local != name) continue;
+        if (found) *found = true;
+        if (tag.selfClosing) continue;
         size_t after = pos;
-        const size_t closeStart = findMatchingClose(cellBody, pos, "v", after);
+        const size_t closeStart = findMatchingClose(cellBody, pos, name, after);
         if (closeStart == std::string_view::npos) return "";
         return decodeXmlEntities(cellBody.substr(pos, closeStart - pos));
     }
     return "";
+}
+
+std::string extractFirstV(std::string_view cellBody) { return extractFirst(cellBody, "v"); }
+
+constexpr std::string_view kNotCalculated = " (not calculated)";
+
+// What a formula with no saved result shows, or "" when the cell holds no formula.
+std::string uncalculatedFormula(std::string_view cellBody) {
+    bool found = false;
+    const std::string formula = detail::trim(extractFirst(cellBody, "f", &found));
+    if (!found) return "";
+    // Cells that share a formula hold its text only once.
+    return (formula.empty() ? "formula" : "=" + formula) + std::string(kNotCalculated);
 }
 
 enum class CellNumKind { Plain, Date, Percent };
@@ -960,6 +975,9 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 }
             }
 
+            // openpyxl saves formulas with an empty <v/>. An empty t="str" is a real empty result.
+            if (value.empty() && cellType != "str") value = uncalculatedFormula(cellBody);
+
             // A cell past the column cap, or with no usable reference past it, is dropped and the sheet says so.
             const size_t col = parsedCol >= 0 ? static_cast<size_t>(parsedCol) : cells.size();
             if (col >= kMaxSpreadsheetColumns) {
@@ -992,6 +1010,11 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
 bool isNumericCell(const std::string& cell) {
     const std::string t = detail::trim(cell);
     if (t.empty()) return false;
+    // A formula stands where its number would be, so it never makes a row a header.
+    if (t.size() > kNotCalculated.size() &&
+        t.compare(t.size() - kNotCalculated.size(), kNotCalculated.size(), kNotCalculated) == 0) {
+        return true;
+    }
     bool digit = false;
     for (unsigned char c : t) {
         if (std::isdigit(c)) {
