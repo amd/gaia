@@ -323,18 +323,44 @@ A release candidate can skip the evals. Put `[skip eval]` in an annotated tag's 
 git tag -a v0.25.0-rc16 -m "rc16 [skip eval]"
 ```
 
-The run then skips its lanes and says so in a notice and in the job summary. A
-lightweight tag, or one without the marker, runs the evals. A final release
+The run then skips its lanes and says so in a notice and in the job summary. The
+[speed comparison](#speed-against-the-last-release) still runs. A lightweight tag, or one
+without the marker, runs the evals. A final release
 (`v0.25.0`) ignores the marker. To nominate an RC for the full sweep instead:
 
 ```bash
 git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 ```
 
-### gaiacpp against the last release
+### Speed against the last release
 
-On release and RC tags, the flagship eval compares the new gaiacpp with the last final
-release on the same runner for every model on the default ladder
+Every release and RC tag compares both builds on one Strix Halo runner, even with
+`[skip eval]`. The baseline is the last final release. Both tables appear in the job
+summary. A missing measurement on either build fails the comparison.
+
+**The app** (`util/compare_app_speed.py`) runs each build as the desktop app does, with its
+own backend and gaiacpp, on every model on the default ladder and on Qwen4 on Loom. It
+times what a person waits for: the app's start, the first message after unloading the models, the
+first word of messages 1 to 3, a whole one-word reply, the pause after a small and an 80 KB
+tool result, and how fast the answer is written. The `rc-app` rows of `eval/ux_gates.json`
+limit how far behind the release each wait can fall. Some have a ceiling too, such as
+2 seconds to the first word of a follow-up. Slow or incomplete runs get up to two retries.
+A cancelled or incorrect answer, the wrong model or an unverified tool result counts
+as missing data. The summary distinguishes missing data from measured regressions.
+Light mode may register the same weights without their vision projector. Each answer
+must match the backend's selected model. The summary lists both model IDs and flags
+a comparison between different IDs as incomplete.
+The cold reply clock starts at Send. It excludes the model picker and the unload itself.
+
+To time just the app on a branch or tag, run the following command.
+
+```bash
+gh workflow run eval_flagship.yml --repo amd/gaia --ref <branch> -f speed_sizes=auto
+```
+
+`auto` is the size GAIA picks on that PC. `-f speed_sizes="light balanced full"` times each size.
+
+**gaiacpp alone** runs for each model on the default ladder on release and RC tags
 (`util/compare_gaiacpp_release.py`). The two builds take turns, starting with two runs
 each. In each run they answer a short question with a cold prompt cache, then write
 four longer replies. The first model call gives the prompt size and time to the first
@@ -354,10 +380,41 @@ measurement also fails the job. The job summary shows the comparison, and
 for diagnosis only.
 
 Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
-in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
+in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget
+in [`eval/ux_gates.json`](https://github.com/amd/gaia/blob/main/eval/ux_gates.json).
 `test_the_bundled_catalogue_stays_within_its_budget` does the same for the bundled skills'
 catalogue sent by the native agent.
 Raise the budget only with a reason in the PR.
+
+### Speed and responsiveness on every pull request
+
+`eval/ux_gates.json` lists everything a person waits for: what they feel, the check that
+measures it, its limit, and why. No other file holds a limit. Print it with
+`python util/ux_gates.py`.
+
+Two checks run on pull requests. Neither needs a GPU.
+
+| Check | What it measures | Run it |
+|---|---|---|
+| The app and gaiacpp | Tokens read again on messages 2 and 3, model requests per message, GAIA's own delay around the model, a large command result, Stop, and the prompt's size at Light, Balanced and Full | `GAIA_TEST_GAIACPP=<path to gaiacpp> python -m pytest tests/integration/test_ux_gates.py` |
+| The Agent UI | Typing and a streaming answer in a 160-message chat against a short one, a key press, and opening a long chat | `cd src/gaia/apps/webui && npm run perf:gate` |
+
+The first check runs the real app backend and gaiacpp against a fake model server that
+remembers prompts as the real engines do. llama.cpp has one slot at Light and Balanced
+and three at Full; Loom and the NPU keep several prompts but continue only from a whole
+one. So a request or a changed history that would make a real model start over shows up as
+thousands of tokens read again.
+
+- **When one fails,** the message names the metric, the value, the limit, what a person
+  would feel, and the command to run it again. Raise a limit only with a reason in the PR.
+- **Known failures** are in the metric's `expected_failures`, each with its issue. The check
+  fails as soon as that case passes, so the fix has to delete the entry.
+- **To add a metric,** add its row and the check that measures it. `tests/unit/test_ux_gates.py`
+  fails on a row nothing measures and on a measurement with no row.
+- **`not_gated_yet`** lists what still has no gate, why, and the step that adds it.
+- **`baselines`** holds the measured number for each model and size, with the build, hardware and date.
+- **To see the spread of your runs,** set `UX_GATES_OUT=<file>` for each run, then
+  `python util/ux_gates.py --measured <file>`.
 
 ### What Claude spent
 

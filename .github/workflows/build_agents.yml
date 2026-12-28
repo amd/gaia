@@ -121,6 +121,9 @@ on:
       - 'tests/fixtures/wheel_builder.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_ux_gates.py'
+      - 'eval/ux_gates.json'
+      - 'util/ux_gates.py'
       - 'tests/integration/test_gaiacpp_undo_contract.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
@@ -462,6 +465,19 @@ jobs:
           grep -q '^--- PASS: TestAgentProgramSwitchEndToEnd ' "$log"
           grep -q '^--- PASS: TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite ' "$log"
           grep -q '^--- PASS: TestColdStartThroughTheRealGaiaDaemonStart ' "$log"
+
+      # What a person waits for, on the gaiacpp this change builds. The other
+      # platforms' times would need limits of their own.
+      - name: Check speed and responsiveness limits
+        if: ${{ !inputs.version && matrix.lemonade_os == 'linux' }}
+        timeout-minutes: 8
+        env:
+          GAIA_MEMORY_DISABLED: "1"
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
+          test -x "$bin"
+          GAIA_TEST_GAIACPP="$PWD/$bin" python -m pytest tests/integration/test_ux_gates.py -q --timeout=300
 
       - name: Package agents for ${{ matrix.platform }}
         run: >-

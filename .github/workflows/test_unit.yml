@@ -99,6 +99,7 @@ on:
       - 'cpp/packaging/package_lemonade.py'
       - 'eval/ci_lanes.json'
       - 'eval/ci_tiers.json'
+      - 'eval/ux_gates.json'
       - 'eval/tasks/tasks.json'
       - 'eval/retrieval/**'
       # test_agent_corpus.py stages the corpus and checks its manifest stays out.
@@ -216,6 +217,7 @@ on:
       - 'cpp/packaging/package_lemonade.py'
       - 'eval/ci_lanes.json'
       - 'eval/ci_tiers.json'
+      - 'eval/ux_gates.json'
       - 'eval/tasks/tasks.json'
       - 'eval/retrieval/**'
       # test_agent_corpus.py stages the corpus and checks its manifest stays out.

@@ -722,3 +722,155 @@ class TestGaiaReadsTheFailures:
             ok, _events, errors = _pull(_client(url), FLM)
             assert ok is False
             assert errors and "isn't ready (installable)" in errors[0][0]
+
+
+class TestPromptCache:
+    """FAKE_LEMONADE_PROMPT_CACHE: what each chat request had to read again."""
+
+    LONG = "Rules. " * 400
+    LOOM = "Qwen4-35B-A3B-Loom"
+
+    @pytest.mark.parametrize("stream", [True, False])
+    @pytest.mark.parametrize("tools", [True, False])
+    def test_one_timed_reply_per_request(self, tmp_path, tools, stream):
+        """Timing the reply must preserve the request options and /health contract."""
+        log = tmp_path / "log.jsonl"
+        script = tmp_path / "script.json"
+        call = {"name": "list_files", "arguments": {"path": "."}}
+        rule = {
+            "when": "hello",
+            "then": "Hello.",
+            "tool_calls": [call] if tools else [],
+        }
+        script.write_text(json.dumps([rule]), encoding="utf-8")
+        with _server(
+            tmp_path,
+            "--catalog",
+            "--model",
+            GEMMA,
+            "--log",
+            str(log),
+            "--script",
+            str(script),
+            FAKE_LEMONADE_PROMPT_CACHE="1",
+            FAKE_LEMONADE_LOG_OPTIONS="1",
+            FAKE_LEMONADE_PARALLEL="2",
+        ) as url:
+            status, _ = _post(
+                url, "/load", {"model_name": GEMMA, "llamacpp_args": "--parallel 3"}
+            )
+            assert status == 200
+            info = _client(url).health_check()["all_models_loaded"][0]
+            assert info["parallel"] == {"requests": 2, "kv": "per_request"}
+            assert info["recipe_options"]["llamacpp_args"] == "--parallel 3"
+            status, answer = _post(
+                url,
+                "/chat/completions",
+                {
+                    "model": GEMMA,
+                    "messages": self._chat("Rules.", "hello"),
+                    "enable_thinking": False,
+                    "stream": stream,
+                },
+            )
+            assert status == 200
+            assert ("list_files" if tools else "Hello.") in answer
+            rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        request, reply = [r for r in rows if r["path"].endswith("/chat/completions")]
+        assert request["options"]["enable_thinking"] is False
+        assert request["method"] == "POST" and reply["method"] == "SENT"
+        assert request["received"] == reply["received"]
+        assert request["received"] <= reply["first_token"] <= reply["last_token"]
+
+    def _reread(self, tmp_path, model, conversations, load=""):
+        """Send each conversation in turn; how much of its prompt each one re-read."""
+        log = tmp_path / "log.jsonl"
+        with _server(
+            tmp_path,
+            "--catalog",
+            "--model",
+            model,
+            "--log",
+            str(log),
+            FAKE_LEMONADE_PROMPT_CACHE="1",
+        ) as url:
+            _post(url, "/load", {"model_name": model, "llamacpp_args": load})
+            for messages in conversations:
+                _post(url, "/chat/completions", {"model": model, "messages": messages})
+        lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        return [x["reread_tokens"] for x in lines if "reread_tokens" in x]
+
+    def _chat(self, *said):
+        roles = ["system", *["user", "assistant"] * 5]
+        return [{"role": r, "content": c} for r, c in zip(roles, said)]
+
+    @pytest.mark.parametrize("evict", [True, False])
+    def test_reloading_a_model_cannot_reuse_evicted_prompts(self, tmp_path, evict):
+        second = "Qwen4-35B-A3B-GGUF"
+        with _server(
+            tmp_path,
+            "--catalog",
+            "--model",
+            GEMMA,
+            "--model",
+            second,
+            FAKE_LEMONADE_PROMPT_CACHE="1",
+            FAKE_LEMONADE_MAX_LLM="1",
+        ) as url:
+
+            def load(model):
+                status, _ = _post(
+                    url, "/load", {"model_name": model, "llamacpp_args": "--parallel 3"}
+                )
+                assert status == 200
+
+            def ask():
+                body = {"model": GEMMA, "messages": self._chat(self.LONG, "one")}
+                status, response = _post(url, "/chat/completions", body)
+                assert status == 200
+                usage = json.loads(response)["usage"]["prompt_tokens_details"]
+                return usage["cached_tokens"]
+
+            load(GEMMA)
+            assert ask() == 0
+            assert ask() > 400
+            if evict:
+                load(second)
+            else:
+                assert _post(url, "/unload", {"model_name": GEMMA})[0] == 200
+            load(GEMMA)
+            assert ask() == 0
+
+    @pytest.mark.parametrize("slots, kept", [(3, True), (1, False)])
+    def test_slots_come_from_the_load(self, tmp_path, slots, kept):
+        first = self._chat(self.LONG, "one")
+        side = self._chat("Name this chat.", "one")
+        second = self._chat(self.LONG, "one", "Not the reply it gave.", "two")
+        load = f"--parallel {slots} --cache-ram 0"
+        read = self._reread(tmp_path, GEMMA, [first, side, second], load)
+        assert read[0] > 600
+        assert (read[2] < 40) == kept
+
+    @pytest.mark.parametrize("sent_back", [True, False])
+    def test_loom_needs_its_reasoning_back(self, tmp_path, sent_back):
+        reasoning = {"reasoning_content": "The user counts."}
+        first = self._chat(self.LONG, "one")
+        reply = {"role": "assistant", "content": "Fine."}
+        said = {**reply, **reasoning} if sent_back else reply
+        script = tmp_path / "script.json"
+        rule = {"when": "o", "then": "Fine.", "reasoning": "The user counts."}
+        script.write_text(json.dumps([rule]), encoding="utf-8")
+        with _server(
+            tmp_path,
+            "--catalog",
+            "--model",
+            self.LOOM,
+            "--script",
+            str(script),
+            FAKE_LEMONADE_PROMPT_CACHE="1",
+        ) as url:
+            for messages in (first, [*first, said, {"role": "user", "content": "two"}]):
+                ask = {"model": self.LOOM, "messages": messages}
+                _, got = _post(url, "/chat/completions", ask)
+        cached = json.loads(got)["usage"]["prompt_tokens_details"]["cached_tokens"]
+        assert cached > 400 if sent_back else cached == 0

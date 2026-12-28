@@ -18,6 +18,10 @@ on:
       - '.github/workflows/test_gaia_agent_eval.yml'
       - 'util/build_eval_gaiacpp.py'
       - 'util/measure_first_turn.py'
+      - 'util/compare_app_speed.py'
+      - 'util/ux_gates.py'
+      - 'eval/ux_gates.json'
+      - 'tests/integration/test_app_speed_measurement.py'
       # The smoke tests import the native client and the benchmark gateway,
       # share a scripted model server and install both Python packages.
       - 'conftest.py'
@@ -33,10 +37,13 @@ on:
       - 'src/gaia/eval/bench/**'
       - 'src/gaia/filesystem/index.py'
       - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/harness_modes.json'
       - 'src/gaia/utils/document_formats.py'
       - 'src/gaia/rag/docx_utils.py'
       - 'src/gaia/media_service.py'
       - 'src/gaia/print_mode.py'
+      - 'src/gaia/run_modes.py'
       - 'src/gaia/scratchpad/service.py'
       - 'src/gaia/skills/drift.py'
       - 'src/gaia/ui/_chat_helpers.py'
@@ -114,3 +121,4 @@ jobs:
           uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
           export GAIA_TEST_GAIACPP="$GAIA_BENCH_GAIACPP"
           python -m pytest tests/integration/test_gaiacpp_client.py -q --timeout=180 -k 'native_benchmark or first_turn_gate'
+          python -m pytest tests/integration/test_app_speed_measurement.py -q --timeout=180
