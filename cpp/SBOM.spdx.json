@@ -27,6 +27,30 @@
       "primaryPackagePurpose": "LIBRARY"
     },
     {
+      "name": "lua",
+      "SPDXID": "SPDXRef-Package-lua",
+      "versionInfo": "5.4.9",
+      "downloadLocation": "https://www.lua.org/ftp/lua-5.4.9.tar.gz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (C) 1994-2026 Lua.org, PUC-Rio",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
+        }
+      ],
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/lua@5.4.9"
+        }
+      ],
+      "comment": "Private static dependency of the gaiacpp executable and its native tests."
+    },
+    {
       "name": "nlohmann-json",
       "SPDXID": "SPDXRef-Package-nlohmann-json",
       "versionInfo": "3.11.3",
@@ -227,6 +251,11 @@
       "spdxElementId": "SPDXRef-Package-gaia-cpp",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-nlohmann-json"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-gaia-cpp",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-lua"
     },
     {
       "spdxElementId": "SPDXRef-Package-gaia-cpp",

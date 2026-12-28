@@ -104,6 +104,8 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--allow-origin": "goes with serve",
     "--expose-tool-routes": "goes with serve",
     "--learning": "for the copy GAIA's background service runs",
+    "--learning-mode": "selects a workflow learning mode for the saved-chat sidecar",
+    "--no-learning": "turns off saved-chat learning, which is already off in print mode",
     "--max-minutes": "for benchmark harnesses; gaia -p takes --time-limit",
 }
 

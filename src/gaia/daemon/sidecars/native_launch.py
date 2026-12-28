@@ -35,6 +35,7 @@ _TAKES_VALUE = {name for name, takes in GAIACPP_PRINT_SWITCHES.items() if takes}
     "--filesystem-index-path",
     "--scratchpad-db-path",
     "--history-file",
+    "--learning-mode",
     "--session-kind",
     "--resume",
     "--json-schema",

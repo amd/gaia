@@ -8,7 +8,7 @@ SPDX package, and the SBOM must not list anything the build no longer uses:
 
 - each ``FetchContent_Declare`` in a cpp/ CMakeLists.txt or *.cmake module
   (examples and build trees excluded), matched by its URL, with the same SHA256
-  and the version taken from the tag in that URL;
+  and the version taken from the tag or the official Lua release archive name;
 - each vendored tree under cpp/third_party/<dir>/, described by its
   ``*_VERSION.txt`` (``UPSTREAM_URL``, ``UPSTREAM_SHA256``, ``<X>_VERSION``);
 - each dependency named in cpp/vcpkg.json, matched by package name;
@@ -43,6 +43,7 @@ _PROJECT_RE = re.compile(
 _PROJECT_FROM_RELEASE_RE = re.compile(
     r"^\s*project\s*\(\s*gaia-cpp\s+VERSION\s+\$\{GAIA_RELEASE_VERSION\}", re.MULTILINE
 )
+_LUA_RELEASE = re.compile(r"https://www\.lua\.org/ftp/lua-(\d+\.\d+\.\d+)\.tar\.gz")
 _TAG_RE = re.compile(r"/refs/tags/v?([^/]+?)\.(?:tar\.gz|zip)$")
 # These CMake commands can fetch third-party code without producing a pin the
 # checker can compare with the SBOM. FetchContent_Populate(name) without direct
@@ -111,10 +112,10 @@ def fetchcontent_dependencies(cmake_text: str, origin: str) -> List[Dependency]:
         if not url or not sha:
             errors.append(f"{where} needs both URL and URL_HASH SHA256=<hex>")
             continue
-        tag = _TAG_RE.search(url)
+        tag = _TAG_RE.search(url) or _LUA_RELEASE.fullmatch(url)
         if not tag:
             errors.append(
-                f"{where} URL {url} is not a .../refs/tags/<version> "
+                f"{where} URL {url} is not a .../refs/tags/<version> or official Lua release "
                 "archive, so its version cannot be checked against the SBOM"
             )
             continue
