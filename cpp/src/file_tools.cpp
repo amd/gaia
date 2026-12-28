@@ -744,20 +744,18 @@ ToolInfo FileIOTools::fileRead(std::function<std::string(const std::string&)> ot
     ToolInfo info;
     info.name = "file_read";
     info.description =
-        "Read the contents of a file. Optionally specify a line range with "
-        "start_line and end_line (1-based, inclusive). The returned "
-        "content_hash anchors later edits: file_write and file_edit refuse to "
-        "touch the file if it changed after this read.";
+        "Read a file, or only some of its lines. file_write and file_edit refuse "
+        "to touch a file that changed after this read.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to read"},
+         "File to read"},
         {"start_line", ToolParamType::INTEGER, /*required=*/false,
-         "First line to read (1-based, inclusive). Omit to start from the beginning."},
+         "First line to read, counted from 1"},
         {"end_line", ToolParamType::INTEGER, /*required=*/false,
-         "Last line to read (1-based, inclusive). Omit to read to the end."},
+         "Last line to read, included"},
         {"metadata", ToolParamType::BOOLEAN, false,
-         "Instead of a full read, return size, timestamps, type, text preview and available table, log, image or PDF details."},
+         "Instead of the text, return size, dates, type, a preview and any table, log, image or PDF details"},
     };
     info.callback = [otherReader = std::move(otherReader)](const json& args) { return doFileRead(args, otherReader); };
     return info;
@@ -2198,19 +2196,17 @@ ToolInfo FileIOTools::fileEdit() {
     ToolInfo info;
     info.name = "file_edit";
     info.description =
-        "Perform surgical string replacement in a file. old_string must match "
-        "exactly one place — include enough surrounding lines to make it "
-        "unique. Rejected if it matches nowhere, if it matches more than once, "
-        "or if the file changed on disk after the last file_read — in every "
-        "case the file is left untouched.";
+        "Replace text in a file. old_string must match exactly one place: include "
+        "enough surrounding lines to make it unique. If it doesn't, or the file "
+        "changed after the last file_read, the file is left untouched.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to edit"},
+         "File to edit"},
         {"old_string", ToolParamType::STRING, /*required=*/true,
-         "The exact text to search for and replace"},
+         "The exact text to replace"},
         {"new_string", ToolParamType::STRING, /*required=*/true,
-         "The text to replace old_string with"},
+         "The text to put in its place"},
     };
     info.callback = doFileEdit;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
@@ -2395,27 +2391,22 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
-        "Search for files by name pattern and/or content. The pattern supports "
-        "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
-        "containing '/' is matched against the path relative to the search "
-        "root, otherwise against the file name. Files excluded by .gitignore, "
-        ".git/info/exclude, and the .git directory are skipped. Use recent_days for the latest files "
-        "or content_pattern for a literal substring. The search ignores case only if it finds no exact match.";
+        "Search for files by name, content or age. Skips .git and files that git ignores. Ignores case only "
+        "when nothing matches exactly.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
-         "Glob pattern to match file names or relative paths "
-         "(e.g. '*.cpp', 'test_*', 'src/**/*.h'), or a full path such as "
-         "'C:\\work\\notes.txt' or '/home/me/*.txt', which searches that folder"},
+         "Glob (*, ?, [abc], ** for folders) for the file name, or with '/' for the path under the search "
+         "folder, e.g. 'test_*' or 'src/**/*.h'. A full path searches that folder."},
         {"path", ToolParamType::STRING, /*required=*/false,
-         "Root directory to search in (default: current directory)"},
+         "Folder to search (default: current directory)"},
         {"content_pattern", ToolParamType::STRING, /*required=*/false,
-         "Substring to search for within matched files"},
+         "Literal text to find in the matched files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
-         "Maximum number of results to return (default: 50)"},
+         "Default: 50"},
         {"recent_days", ToolParamType::INTEGER, false,
-         "Return files modified in the last 1-36500 days, newest first, with size and age. "
-         "Use pattern '*' for all files. Cannot combine with content_pattern. Limit 200 results."},
+         "Only files modified in the last 1-36500 days, newest first, with size and age. Not with "
+         "content_pattern. Limit 200 results."},
     };
     info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
