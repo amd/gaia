@@ -129,14 +129,13 @@ def series_from_workbook(
     orientation: str = "auto",
     filters: str = "",
 ) -> dict:
-    """Read named time series from a spreadsheet, CSV or JSON file for chosen periods, cited to their cells.
+    """Read time series from a spreadsheet, CSV or JSON file with source cells.
 
-    Time series only: the table needs period labels (years, quarters, months,
-    dates). Echoes matched_label; an ambiguous label lists candidates, a
-    missing one the nearest. Values come back as stored with cells, units and
-    a provenance line; periods_available counts every period with data.
-    A list like "2025Q1, 2025" reads both the quarter and the annual total.
-    Mixed frequencies return chart_error and need separate charts.
+    The table needs period labels such as years, quarters, months or dates.
+    Returns matched_label or suggests alternatives. Includes stored values,
+    units and sources. periods_available counts all periods with data.
+    "2025Q1, 2025" reads the quarter and annual total. Mixed frequencies
+    return chart_error and need separate charts.
 
     Args:
         file_path: Absolute path of the .xlsx/.xlsm/.csv/.tsv/.json file.
