@@ -36,7 +36,7 @@ const SDXL: api.ImageModel = {
 const SETTINGS: api.ImageSettings = {
     model: 'Z-Image-Turbo', size: null, steps: null, max_steps: 100,
     models: [Z, SDXL], model_available: true,
-    chat_model: 'Qwen3.6-35B-A3B-GGUF', chat_model_creates_images: true,
+    chat_model: 'Qwen3.6-35B-A3B-GGUF', chat_model_creates_images: true, pictures_turned_off: false,
 };
 
 const text = (el: Element) => (el.textContent ?? '').replace(/[⁦⁩]/g, '');
@@ -74,17 +74,28 @@ describe('ImageSettings', () => {
         await waitFor(() => expect(mockedApi.updateImageSettings).toHaveBeenCalledWith({ model: 'SDXL-Turbo' }));
     });
 
-    it('says when the chat model will not create images, and leads to the fix', async () => {
+    it('explains when Automatic leaves Pictures off for the chat model and offers both ways to change it', async () => {
         mockedApi.getImageSettings.mockResolvedValue({
             ...SETTINGS, chat_model: 'Gemma-4-E4B-it-GGUF', chat_model_creates_images: false,
         });
         useModelStore.setState({ names: { 'Gemma-4-E4B-it-GGUF': 'Gemma 4 E4B' } });
         render(<ImageSettings />);
         const notice = (await screen.findByRole('status')).textContent;
-        expect(notice).toContain('Gemma 4 E4B');
+        expect(notice).toContain('Automatic leaves Pictures off for Gemma 4 E4B.');
         expect(notice).not.toContain('Gemma-4-E4B-it-GGUF');
+        fireEvent.click(screen.getByRole('button', { name: 'Open Features' }));
+        expect(useChatStore.getState().settingsSection).toBe('features');
         fireEvent.click(screen.getByRole('button', { name: 'Choose a chat model' }));
         expect(useChatStore.getState().settingsSection).toBe('model');
+    });
+
+    it('directs a disabled Pictures setting to Features without blaming the chat model', async () => {
+        mockedApi.getImageSettings.mockResolvedValue({ ...SETTINGS, pictures_turned_off: true });
+        render(<ImageSettings />);
+        expect(await screen.findByRole('status')).toHaveTextContent('Pictures are turned off');
+        expect(screen.queryByRole('button', { name: 'Choose a chat model' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Open Features' }));
+        expect(useChatStore.getState().settingsSection).toBe('features');
     });
 
     it('says when the saved model is gone instead of showing another as chosen', async () => {

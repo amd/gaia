@@ -49,7 +49,7 @@ const OPTIONS: Record<SettingsSection, string[]> = {
         'gpu.settingsTitle', 'settings.spend.limit', 'settings.spend.removeLimit', 'settings.spend.allow',
     ],
     features: ['features.mode.auto.name', 'features.mode.${mode}.name', 'features.resetTo', 'features.customize', 'features.part.${part}.name'],
-    images: ['setup.job.vision', 'images.settings.model', 'images.settings.size', 'images.settings.steps', 'images.settings.download', 'images.settings.chooseChatModel'],
+    images: ['setup.job.vision', 'images.settings.model', 'images.settings.size', 'images.settings.steps', 'images.settings.download', 'images.settings.chooseChatModel', 'images.settings.openFeatures'],
     permissions: ['settings.permissions.startIn', 'env.ask', 'env.auto', 'perm.full', 'settings.permissions.turnOn', 'settings.permissions.saved',
         'settings.permissions.remove', 'settings.permissions.removeAll', 'settings.permissions.chats', 'settings.permissions.turnOff',
         'settings.permissions.turnOffAuto', 'settings.permissions.turnOffWorkspace', 'settings.permissions.revoke', 'settings.permissions.revokeAll'],
@@ -73,7 +73,7 @@ const OPTIONS: Record<SettingsSection, string[]> = {
     advanced: ['settings.advanced.modelServer', 'settings.advanced.load', 'settings.advanced.redownload', 'settings.advanced.details', 'logs.view',
         'settings.server.backend', 'settings.server.reload', 'settings.server.changeModel', 'settings.server.use', 'settings.server.useOwn',
         'settings.server.address', 'settings.server.key', 'settings.advanced.customTitle', 'settings.advanced.customSave'],
-    developer: ['settings.developer.modeTitle', 'settings.developer.coderTitle', 'settings.developer.coderModel', 'settings.developer.tierTitle',
+    developer: ['settings.developer.modeTitle', 'settings.developer.coderTitle', 'settings.developer.coderModel',
         'settings.advanced.dynamicTitle', 'settings.advanced.mcp'],
     about: ['settings.about.copy', 'settings.about.whatsNew', 'settings.about.docs', 'settings.about.report', 'settings.about.license'],
 };

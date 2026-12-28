@@ -767,6 +767,24 @@ TEST_F(GaiacppStdio, ApiRequestRejectsInvalidSamplingBeforeCallingTheModel) {
     EXPECT_EQ(mock_.requestCount(), 0);
 }
 
+TEST_F(GaiacppStdio, ToolCatalogAppliesModelLimitsEvenBeforeTheFirstQuestion) {
+    // Mail is registered only when the launcher supplies a helper. Listing never starts it.
+    testsupport::EnvGuard helper("GAIA_MAIL_PYTHON");
+    helper.set((work_ / "unused-interpreter").u8string());
+    Start s;
+    s.model = "Gemma-4-E4B-it-GGUF";
+    s.webTools = true;
+    s.fullAccess = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").value("tool_catalog", false));
+    ASSERT_TRUE(agent_->toolRegistry().hasTool("list_inbox"));
+    control({{"gaia_control", "list_tools"}});
+    const json tools = waitFor("status", 2).at("tools_info");
+    EXPECT_FALSE(tools.contains("list_inbox"));
+    EXPECT_TRUE(tools.contains("file_read"));
+    EXPECT_EQ(mock_.requestCount(), 0);
+}
+
 TEST_F(GaiacppStdio, ToolCatalogIsReadWithoutConsumingAModelTurn) {
     mock_.pushResponse(answer("Still here."));
     start();

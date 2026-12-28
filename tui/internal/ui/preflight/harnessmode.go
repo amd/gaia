@@ -25,6 +25,10 @@ func ReadHarnessSetup() (catalog.HarnessSetup, string, error) {
 }
 
 func readHarnessSetup(p hostProbe) (catalog.HarnessSetup, []byte, string, error) {
+	return readHarnessForLaunch(p, "", false)
+}
+
+func readHarnessForLaunch(p hostProbe, model string, useClaude bool) (catalog.HarnessSetup, []byte, string, error) {
 	path := configPath(p)
 	var raw []byte
 	if path != "" {
@@ -38,7 +42,7 @@ func readHarnessSetup(p hostProbe) (catalog.HarnessSetup, []byte, string, error)
 			return catalog.HarnessSetup{}, nil, path, fmt.Errorf("cannot read %s: %w", path, err)
 		}
 	}
-	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
+	setup, err := lemonade.HarnessSetup(raw, model, useClaude)
 	return setup, raw, path, harnessReadError(path, err)
 }
 
@@ -148,7 +152,7 @@ func harnessSetupOf(doc map[string]any) (catalog.HarnessSetup, error) {
 	if err != nil {
 		return catalog.HarnessSetup{}, err
 	}
-	return catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
+	return lemonade.HarnessSetup(raw, "", false)
 }
 
 // ModelChange is a saved chat model that moved between a model and its text-only twin.
@@ -218,7 +222,9 @@ func FeatureChatModel(ctx context.Context, base, model string) string {
 	if strings.TrimSpace(model) == "" {
 		return model
 	}
-	setup, _, err := ReadHarnessSetup()
+	// Pick the twin for the model about to run. The saved model may still
+	// point to a previous cloud session with image reading on.
+	setup, _, _, err := readHarnessForLaunch(realHostProbe(), model, false)
 	if err != nil {
 		return model
 	}
@@ -295,7 +301,13 @@ func SyncChatModel(ctx context.Context) (ChatModelSync, error) {
 // and features_notice_seen is not true. A first launch has no saved last
 // mode, so it is never due. It reads only; RecordHarnessLaunch saves.
 func FeaturesNoticeDue() (catalog.HarnessSetup, bool, error) {
-	setup, raw, _, err := readHarnessSetup(realHostProbe())
+	return FeaturesNoticeForLaunch("", false)
+}
+
+// FeaturesNoticeForLaunch describes the size the launcher chose,
+// including an explicit --model or --use-claude for this session.
+func FeaturesNoticeForLaunch(model string, useClaude bool) (catalog.HarnessSetup, bool, error) {
+	setup, raw, _, err := readHarnessForLaunch(realHostProbe(), model, useClaude)
 	if err != nil {
 		return setup, false, err
 	}

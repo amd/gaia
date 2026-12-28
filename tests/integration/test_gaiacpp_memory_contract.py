@@ -28,9 +28,8 @@ from tests.integration.harness_contract.world import (
     gaiacpp_binary,
 )
 
-#: The world's environment turns memory off for the other contract tests. The
-#: full tier keeps every memory tool on whatever the saved model's tier is.
-MEMORY_ON = {"GAIA_MEMORY_DISABLED": "0", "GAIA_FEATURE_TIER": "full"}
+#: The world's environment turns memory off for the other contract tests.
+MEMORY_ON = {"GAIA_MEMORY_DISABLED": "0"}
 
 
 def _root(tmp_path_factory) -> Path:

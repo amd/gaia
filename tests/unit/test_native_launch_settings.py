@@ -156,7 +156,7 @@ def test_every_launch_uses_saved_settings_and_a_private_key(
     if surface == "draft":
         assert "GIT_INDEX_FILE" not in env
         assert "--prompt-file" in argv
-    assert argv[argv.index("--feature-tier") + 1] == "compact"
+    assert "--feature-tier" not in argv
     assert argv[argv.index("--max-helpers") + 1] == "0"
     assert "--no-web" in argv and "--no-vision" in argv
     assert KEY not in " ".join(argv)
@@ -363,7 +363,7 @@ def test_unavailable_native_settings_never_lift_saved_restrictions(
         assert not saved and "LEMONADE_API_KEY" not in env
 
 
-def test_authenticated_sidecar_ignores_terminal_endpoint_and_tier(tmp_path):
+def test_authenticated_sidecar_ignores_terminal_endpoint_and_retired_tier(tmp_path):
     path = tmp_path / "native.json"
     path.write_text(
         json.dumps({"baseUrl": "http://localhost:1234", "featureTier": "full"}),
@@ -373,36 +373,102 @@ def test_authenticated_sidecar_ignores_terminal_endpoint_and_tier(tmp_path):
         ["gaiacpp", "--host", "127.0.0.1", "--port", "0", "--config", str(path)],
         {"GAIA_GAIA_SIDECAR_TOKEN": "fixture-token"},
     )
-    assert argv[argv.index("--feature-tier") + 1] == "compact"
+    assert "--feature-tier" not in argv
     assert env["LEMONADE_API_KEY"] == KEY
     assert env["LEMONADE_BASE_URL"] == URL
 
 
-@pytest.mark.parametrize(
-    "saved_mode,overrides,want_tier",
-    [
-        (False, {}, False),
-        (True, {}, True),
-        (False, {"GAIA_DEVELOPER_MODE": "1"}, True),
-        (True, {"GAIA_DEVELOPER_MODE": "0"}, False),
-        (True, {"GAIA_FEATURE_TIER": "auto"}, False),
-    ],
-)
-def test_isolated_feature_tier_respects_the_childs_developer_mode(
-    tmp_path, saved_mode, overrides, want_tier
-):
+@pytest.mark.parametrize("developer", [True, False])
+def test_isolated_profile_ignores_a_saved_legacy_tier(tmp_path, developer):
     path = tmp_path / "child.json"
     path.write_text(
-        json.dumps({"feature_tier": "full", "developer_mode": saved_mode}),
+        json.dumps({"feature_tier": "full", "developer_mode": developer}),
         encoding="utf-8",
     )
-    extra = {"GAIA_CONFIG_FILE": str(path), **overrides}
-    argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio"], extra)
-    assert ("--feature-tier" in argv) == want_tier
-    if want_tier:
-        assert argv[argv.index("--feature-tier") + 1] == "full"
-    options = ["gaiacpp", "--stdio", "--feature-tier", "compact"]
-    assert native_launch.prepare_launch(options, extra)[0] == options
+    args = ["gaiacpp", "--stdio"]
+    extra = {"GAIA_CONFIG_FILE": str(path)}
+    assert native_launch.prepare_launch(args, extra)[0] == args
+    for request, settings in [
+        (args + ["--feature-tier", "compact"], extra),
+        (args, {**extra, "GAIA_FEATURE_TIER": "auto"}),
+    ]:
+        with pytest.raises(ValueError, match="removed"):
+            native_launch.prepare_launch(request, settings)
+
+
+@pytest.mark.parametrize(
+    "saved_model, flags, limited",
+    [
+        ("small-local", ["--use-claude"], False),
+        ("small-local", ["--use-claude", "--claude-model", "claude-sonnet-5"], False),
+        ("small-local", ["--provider", "fireworks"], False),
+        ("small-local", ["--model", "fireworks.x"], False),
+        ("small-local", ["-m", "Qwen4-35B-A3B-GGUF"], False),
+        ("small-local", ["--", "--use-claude"], True),
+        ("fireworks.x", ["-m", "small-local"], True),
+        ("fireworks.x", ["--model", "small-local"], True),
+        ("fireworks.x", ["--model", "fireworks.x", "-m", "small-local"], True),
+        ("small-local", ["-m", "small-local", "--model", "fireworks.x"], False),
+    ],
+)
+def test_automatic_uses_the_model_that_will_run(
+    monkeypatch, saved_model, flags, limited
+):
+    config.GAIA_CONFIG_FILE.write_text(
+        json.dumps({"last_model": saved_model, "run_mode": "local"}), encoding="utf-8"
+    )
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "16")
+    argv, _ = native_launch.prepare_launch(["gaiacpp", "-p", *flags])
+    assert ("--no-memory" in argv) is limited
+    assert ("--no-skills" in argv) is limited
+    assert ("--no-vision" in argv) is limited
+    if "--" in flags:
+        assert argv[-2:] == flags
+
+
+def test_an_explicit_cloud_request_still_respects_restrictions():
+    argv, _ = native_launch.prepare_launch(["gaiacpp", "-p", "--use-claude"])
+    assert "--no-memory" in argv and "--no-web" in argv
+
+
+@pytest.mark.parametrize(
+    "flag, kept, omitted",
+    [
+        ("--image-model", "--no-audio-tools", "--no-pictures"),
+        ("--transcribe-model", "--no-pictures", "--no-audio-tools"),
+    ],
+)
+def test_explicit_media_models_are_independent(flag, kept, omitted, monkeypatch):
+    config.GAIA_CONFIG_FILE.write_text(
+        json.dumps({"harness_mode": "light"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        native_launch.fetch,
+        "native_flagship_flags",
+        lambda _: {"--no-pictures", "--no-audio-tools", "--no-email", "--all-features"},
+    )
+    argv, _ = native_launch.prepare_launch(["gaiacpp", "-p", flag, "local"])
+    assert kept in argv and omitted not in argv
+    assert "--no-email" in argv and "--all-features" in argv
+
+
+@pytest.mark.parametrize("flag", ["--image-model", "--transcribe-model"])
+def test_combined_media_flag_preserves_explicit_model(monkeypatch, flag, caplog):
+    config.GAIA_CONFIG_FILE.write_text(
+        json.dumps({"harness_mode": "light"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        native_launch.fetch,
+        "native_flagship_flags",
+        lambda _: {"--no-media", "--no-image-generation"},
+    )
+    argv, _ = native_launch.prepare_launch(["gaiacpp", "-p", flag, "local"])
+    assert "--no-media" not in argv
+    if flag == "--transcribe-model":
+        assert "--no-image-generation" in argv
+    else:
+        assert "--no-image-generation" not in argv
+        assert "media" in caplog.text
 
 
 def test_explicit_flags_win_and_prompts_cannot_change_the_target(monkeypatch):
@@ -412,8 +478,7 @@ def test_explicit_flags_win_and_prompts_cannot_change_the_target(monkeypatch):
         "-p",
         "--base-url",
         URL,
-        "--feature-tier",
-        "full",
+        "--all-features",
         "--max-helpers",
         "3",
         "--no-web",
@@ -439,6 +504,8 @@ def test_explicit_document_or_media_choice_overrides_saved_off_switch(monkeypatc
                     "web": False,
                     "image_reading": False,
                     "document_search": False,
+                    # Older engines can only disable pictures and audio together.
+                    "pictures": False,
                     "media": False,
                 },
                 "developer_mode": True,
@@ -512,10 +579,10 @@ def test_endpoint_looking_operand_cannot_send_a_key_to_a_different_server(saved)
 
 def test_per_session_env_overrides_saved_flags():
     argv, env = native_launch.prepare_launch(
-        ["gaiacpp", "--stdio"], {"GAIA_FEATURE_TIER": "auto", "GAIA_MAX_HELPERS": "2"}
+        ["gaiacpp", "--stdio"], {"GAIA_MAX_HELPERS": "2"}
     )
     assert "--max-helpers" not in argv and "--feature-tier" not in argv
-    assert env["GAIA_FEATURE_TIER"] == "auto" and env["GAIA_MAX_HELPERS"] == "2"
+    assert env["GAIA_MAX_HELPERS"] == "2"
 
 
 @pytest.mark.parametrize(

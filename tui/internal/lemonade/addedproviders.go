@@ -35,6 +35,14 @@ func readProviderRecords() ([]string, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("cannot read %s for your added cloud providers: %v", path, err)
 	}
+	ids, last, err := providerRecords(raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s cannot be read for your added cloud providers (%v) — fix the file by hand", path, err)
+	}
+	return ids, last, nil
+}
+
+func providerRecords(raw []byte) ([]string, string, error) {
 	var doc struct {
 		Providers []struct {
 			ID string `json:"id"`
@@ -42,7 +50,7 @@ func readProviderRecords() ([]string, string, error) {
 		Last string `json:"last_provider"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, "", fmt.Errorf("%s cannot be read for your added cloud providers (%v) — fix the file by hand", path, err)
+		return nil, "", err
 	}
 	ids := make([]string, 0, len(doc.Providers))
 	for _, p := range doc.Providers {
@@ -85,13 +93,17 @@ func IsAddedCloudID(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return addedCloudID(id, provider, ids, last), nil
+}
+
+func addedCloudID(id, provider string, ids []string, last string) bool {
 	if CouldBeCloudID(id) && last == provider {
-		return true, nil
+		return true
 	}
 	for _, p := range ids {
 		if p == provider {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }

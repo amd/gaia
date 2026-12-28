@@ -9,8 +9,6 @@ and fixed retrieval scores.
 import numpy as np
 import pytest
 
-from gaia.agents.base.model_features import TIER_ENV
-
 URL = "http://127.0.0.1:56326/index.html"
 REQUEST = (
     f"Open {URL} in the browser, click the button that reveals the code word, "
@@ -51,11 +49,10 @@ class _FakeBrowser:
 
 
 @pytest.fixture
-def browser_chat(make_flagship, monkeypatch):
+def browser_chat(shipped_model_limits, make_flagship, monkeypatch):
     """Build a chat whose retrieval scores only the tools it is given."""
     from gaia.browser import driver
 
-    monkeypatch.setenv(TIER_ENV, "compact")
     monkeypatch.setenv("GAIA_BROWSER_ALLOW_PRIVATE", "1")
     monkeypatch.setattr(driver, "installed", lambda: True)
     monkeypatch.setattr(driver, "PlaywrightDriver", _FakeBrowser)

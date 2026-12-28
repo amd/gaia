@@ -5,7 +5,7 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HarnessNotice } from '../HarnessNotice';
+import { FeaturesChangedNotice, HarnessNotice } from '../HarnessNotice';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import { syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
@@ -44,7 +44,7 @@ const notice = () => document.querySelector('.harness-notice');
 beforeEach(() => {
     vi.clearAllMocks();
     mockedApi.getHarness.mockResolvedValue(view('light'));
-    useModelStore.setState({ active: { model: 'Qwen3.5-4B-GGUF' } as ActiveModel });
+    useModelStore.setState({ active: { model: 'Qwen3.5-4B-GGUF' } as ActiveModel, featuresChanged: null });
     useChatStore.setState({ settingsSection: null });
 });
 
@@ -56,14 +56,21 @@ describe('HarnessNotice', () => {
     it('names the mode GAIA picked and the parts it turned off for the agent in use', async () => {
         render(<HarnessNotice ready />);
         expect(await screen.findByText('GAIA is running in Light on this PC to save memory.')).toBeInTheDocument();
-        // Native Light disables helpers as well as media. The server configuration stays out of the notice.
-        expect(notice()).toHaveTextContent('Turned off: Memory, Document search, Image reading, Skills, Pictures and sound, Helper agents.');
+        // The server configuration stays out of the notice.
+        expect(notice()).toHaveTextContent('Turned off: Memory, Document search, Image reading, Skills, Pictures, Music and speech, Email, Helper agents.');
         expect(screen.getByRole('button', { name: 'Keep Light' })).toBeInTheDocument();
         expect(mockedApi.getHarness).toHaveBeenCalledTimes(1);
     });
 
+    it('gives the chat model as the reason when that is why', async () => {
+        mockedApi.getHarness.mockResolvedValue(view('balanced', { auto_reason: 'model', chat_model: 'Gemma 4 E4B', model_off: ['pictures', 'email', 'helpers'] }, { media: true, full_model_server: true }));
+        render(<HarnessNotice ready />);
+        expect(await screen.findByText('Balanced, because the chat model is Gemma 4 E4B.')).toBeInTheDocument();
+        expect(notice()).toHaveTextContent('Turned off: Pictures, Email, Helper agents.');
+    });
+
     it('leaves out the line when nothing that applies is off', async () => {
-        mockedApi.getHarness.mockResolvedValue(view('balanced', {}, { helpers: true, media: true }));
+        mockedApi.getHarness.mockResolvedValue(view('balanced', {}, { pictures: true, media: true, email: true, helpers: true }));
         render(<HarnessNotice ready />);
         expect(await screen.findByText('GAIA is running in Balanced on this PC to save memory.')).toBeInTheDocument();
         expect(notice()?.querySelector('.harness-notice-off')).toBeNull();
@@ -162,5 +169,39 @@ describe('HarnessNotice', () => {
         rerender(<HarnessNotice ready />);
         await act(async () => {});
         expect(mockedApi.getHarness).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('FeaturesChangedNotice', () => {
+    it('replaces the old launch message once a model switch changes what runs', async () => {
+        render(<><HarnessNotice ready /><FeaturesChangedNotice /></>);
+        await screen.findByText('GAIA is running in Light on this PC to save memory.');
+        act(() => { useModelStore.setState({
+            active: { model: 'Qwen4-35B-A3B-GGUF', display_name: 'Qwen4 35B' } as ActiveModel,
+            featuresChanged: { mode: 'full', reason: 'ram', turned_on: ['pictures', 'media', 'email', 'helpers'], turned_off: [] },
+        }); });
+        expect(screen.queryByRole('button', { name: 'Keep Light' })).toBeNull();
+        expect(notice()).toHaveTextContent('Turned on: Pictures, Music and speech, Email, Helper agents.');
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        expect(notice()).toBeNull();
+        expect(mockedApi.postHarnessNotice).not.toHaveBeenCalled();
+    });
+
+    it('says once, in one line, what a model switch changed, and closes', () => {
+        useModelStore.setState({
+            active: { model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B' } as ActiveModel,
+            featuresChanged: { mode: 'balanced', reason: 'model', turned_on: [], turned_off: ['pictures', 'helpers', 'full_model_server'] },
+        });
+        render(<FeaturesChangedNotice />);
+        expect(notice()).toHaveTextContent('With Gemma 4 E4B as the chat model, GAIA now runs in Balanced.');
+        expect(notice()).toHaveTextContent('Turned off: Pictures, Helper agents.');
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        expect(notice()).toBeNull();
+    });
+
+    it('stays away when a switch changed nothing the user would notice', () => {
+        useModelStore.setState({ featuresChanged: null });
+        render(<FeaturesChangedNotice />);
+        expect(notice()).toBeNull();
     });
 });

@@ -122,12 +122,21 @@ export function ImageSettings() {
         <div className="settings-pane">
             {intro}
 
-            {!settings.chat_model_creates_images && (
+            {(settings.pictures_turned_off || !settings.chat_model_creates_images) && (
                 <div className="settings-notice" role="status">
-                    <p>{t('images.settings.chatModelCannot', { model: displayModelName(settings.chat_model) })}</p>
-                    <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>
-                        {t('images.settings.chooseChatModel')}
-                    </button>
+                    <p>{settings.pictures_turned_off
+                        ? t('images.settings.picturesOff')
+                        : t('images.settings.picturesOffForModel', { model: displayModelName(settings.chat_model) })}</p>
+                    <div className="settings-row">
+                        <button type="button" className="btn-secondary" onClick={() => openSettings('features')}>
+                            {t('images.settings.openFeatures')}
+                        </button>
+                        {!settings.pictures_turned_off && (
+                            <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>
+                                {t('images.settings.chooseChatModel')}
+                            </button>
+                        )}
+                    </div>
                 </div>
             )}
             {!settings.model_available && (

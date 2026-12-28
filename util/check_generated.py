@@ -104,6 +104,12 @@ GENERATORS: List[Generator] = [
         [PY, "util/build_app_help.py", "--check"],
     ),
     Generator(
+        "harness-modes",
+        "util/sync_harness_modes.py",
+        "python util/sync_harness_modes.py",
+        [PY, "util/sync_harness_modes.py", "--check"],
+    ),
+    Generator(
         "release-versions",
         "util/release_versions.py",
         "python util/release_versions.py --stamp",

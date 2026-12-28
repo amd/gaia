@@ -47,7 +47,6 @@ def _full_tier_flagship():
             mp.setenv("GAIA_MEMORY_DISABLED", "1")
             mp.setenv("GAIA_DYNAMIC_TOOLS", "0")
             mp.delenv("GAIA_FAST", raising=False)
-            mp.delenv("GAIA_FEATURE_TIER", raising=False)
             yield GaiaAgent(
                 config=GaiaAgentConfig(
                     silent_mode=True, model_id=LARGE_DEFAULT_MODEL_NAME

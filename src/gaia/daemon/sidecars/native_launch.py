@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -81,6 +82,9 @@ def settings_flags(
     *,
     profile: Optional[Path] = None,
     environ: Optional[Mapping[str, str]] = None,
+    model: Optional[str] = None,
+    cloud: Optional[bool] = None,
+    enabled_parts: Sequence[str] = (),
 ) -> Tuple[List[str], Tuple[str, ...]]:
     """The flags for the saved settings, and the features *binary* is too old to turn off.
 
@@ -89,38 +93,37 @@ def settings_flags(
             the binary can't be asked which flags it takes.
     """
     from gaia import harness_modes
-    from gaia.agents.base.model_features import tier_override
     from gaia.config import GaiaConfig
 
-    argv: List[str] = []
+    env = os.environ if environ is None else environ
+    if env.get("GAIA_FEATURE_TIER", "").strip():
+        raise ValueError(
+            "GAIA_FEATURE_TIER was removed. Unset it and choose a size under Features."
+        )
     if profile is None:
-        tier, locked = tier_override()
-        # When locked, gaiacpp reads GAIA_FEATURE_TIER itself.
-        if tier and not locked:
-            argv.extend(["--feature-tier", tier])
-        setup = harness_modes.current()
+        if model and cloud is None:
+            # An explicit local model does not inherit a saved cloud chat.
+            cloud = harness_modes.runs_in_the_cloud(None, model)
+        setup = harness_modes.current(model, cloud=cloud)
     else:
-        # An isolated SDK profile supplies its own saved restrictions. With
-        # no saved mode, leave the native defaults alone. Applying the Python
-        # host's automatic low-RAM mode here can disable an SDK's memory.
-        from gaia import developer_mode
-        from gaia.agents.base.model_features import saved_tier
-
+        # An isolated SDK profile owns its restrictions. With no saved
+        # choices, keep native defaults instead of importing the host's RAM
+        # policy, model history or user-defined providers.
         cfg = GaiaConfig.load(profile)
-        env = os.environ if environ is None else environ
-        if cfg.feature_tier is not None and not env.get("GAIA_FEATURE_TIER"):
-            override = developer_mode.env_override(env)
-            requested = cfg.developer_mode if override is None else override
-            if requested:
-                argv.extend(["--feature-tier", saved_tier(cfg.feature_tier)])
+        if not cfg.harness_mode and not cfg.harness_parts:
+            return [], ()
         setup = harness_modes.resolve(cfg.harness_mode or "full", cfg.harness_parts)
+    if enabled_parts:
+        # Apply explicit choices before deciding if an older combined flag fits.
+        setup = replace(
+            setup, parts={**setup.parts, **dict.fromkeys(enabled_parts, True)}
+        )
     flags, left_on = harness_modes.gaiacpp_flags(setup), ()
     if flags:
         flags, left_on = harness_modes.gaiacpp_flags_it_takes(
             setup, fetch.native_flagship_flags(binary)
         )
-    argv.extend(flags)
-    return argv, tuple(left_on)
+    return list(flags), tuple(left_on)
 
 
 def external_key_env(
@@ -185,7 +188,12 @@ def _launch_options(argv: Sequence[str]) -> Tuple[Dict[str, str], int]:
                 "Keep credentials out of the command line. Pass --api-key-env "
                 "with the name of a variable holding the key."
             )
-        options[name] = value
+        if name == "--feature-tier":
+            raise ValueError(
+                "--feature-tier was removed. Choose a size under Features or use --all-features."
+            )
+        # Like parseArgs, keep the last model even when the aliases are mixed.
+        options["--model" if name == "-m" else name] = value
     return options, i
 
 
@@ -285,15 +293,39 @@ def _saved_flags(
     profile: Optional[Path],
 ) -> List[str]:
     """Keep saved switches only where the caller did not choose the feature."""
-    flags, unsupported = settings_flags(binary, profile=profile, environ=env)
+    from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
+
+    # Mirror the native configuration order before selecting Automatic.
+    model = (
+        options.get("--model") or env.get("GAIA_MODEL_ID") or settings.get("modelId")
+    )
+    if not isinstance(model, str):
+        model = None  # The native parser diagnoses a malformed settings file.
+    cloud = None
+    if "--use-claude" in options:
+        model = options.get("--claude-model") or DEFAULT_CLAUDE_MODEL
+        cloud = True
+    elif options.get("--provider", settings.get("provider")) == "fireworks":
+        cloud = True
+    enabled = []
+    if "--image-model" in options:
+        enabled.append("pictures")
+    if "--transcribe-model" in options:
+        enabled.append("media")
+    flags, unsupported = settings_flags(
+        binary,
+        profile=profile,
+        environ=env,
+        model=model,
+        cloud=cloud,
+        enabled_parts=enabled,
+    )
     if unsupported:
         logging.getLogger(__name__).warning(
             "This gaiacpp cannot turn off %s. Update it with gaia init.",
             ", ".join(unsupported),
         )
     skip = set(options)
-    if "featureTier" in settings or env.get("GAIA_FEATURE_TIER"):
-        skip.add("--feature-tier")
     if "maxHelpers" in settings or env.get("GAIA_MAX_HELPERS"):
         skip.add("--max-helpers")
     if "--vision-model" in options:
@@ -302,12 +334,10 @@ def _saved_flags(
         options
     ):
         skip.add("--no-documents")
-    if "--image-model" in options or "--transcribe-model" in options:
-        skip.add("--no-media")
     defaults = []
     pending = iter(flags)
     for flag in pending:
-        values = [next(pending)] if flag in ("--feature-tier", "--max-helpers") else []
+        values = [next(pending)] if flag == "--max-helpers" else []
         if flag not in skip:
             defaults.extend([flag, *values])
     return defaults

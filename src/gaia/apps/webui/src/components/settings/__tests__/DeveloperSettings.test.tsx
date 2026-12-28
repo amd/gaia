@@ -87,14 +87,6 @@ describe('DeveloperSettings', () => {
         expect(screen.getByRole('radio', { name: 'GAIA' })).toBeChecked();
     });
 
-    it('offers a forced tool set only while developer mode is on', async () => {
-        render(<DeveloperSettings />);
-        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
-        expect(within(tiers).getByRole('radio', { name: 'All tools' })).toBeDisabled();
-        expect(within(tiers).getByRole('radio', { name: 'Follow the model' })).toBeEnabled();
-        expect(screen.getByText(/Turn on developer mode to force a tool set/)).toBeInTheDocument();
-    });
-
     it('says a fix cannot start when Claude Code is chosen but not installed', async () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_coder: 'claude-code', developer_coder_claude_code_installed: false }));
         render(<DeveloperSettings />);
@@ -107,49 +99,24 @@ describe('DeveloperSettings', () => {
         expect(await screen.findByText(/must be one of gaia, claude-code/)).toBeInTheDocument();
     });
 
-    describe('tools for small models', () => {
+    describe('developer tools', () => {
         afterEach(() => act(() => useChatStore.getState().setLocale('en')));
 
         it.each([
-            ['en', 'a tool set for all models'],
-            ['de', 'einen Tool-Satz für alle Modelle'],
-            ['es-419', 'herramientas para todos los modelos'],
-            ['pt-BR', 'ferramentas para todos os modelos'],
-            ['ar', 'مجموعة أدوات لكل النماذج'],
-        ] as const)('explains the override without advertising a skill store in %s', async (locale, text) => {
+            ['en', 'Fixes are done by', 'Tools for small models'],
+            ['de', 'Korrekturen erledigt', 'Tools für kleine Modelle'],
+            ['es-419', 'Las correcciones las hace', 'Herramientas para modelos pequeños'],
+            ['pt-BR', 'As correções são feitas por', 'Ferramentas para modelos pequenos'],
+            // Arabic labels include direction marks and an English gloss.
+            ['ar', /من ينفّذ الإصلاحات/, /الأدوات للنماذج الصغيرة/],
+        ] as const)('omits the retired tool set and skill store in %s', async (locale, coder, retired) => {
             mockedApi.getSettings.mockResolvedValue(settings(RUNNING));
             act(() => useChatStore.getState().setLocale(locale));
-            render(<DeveloperSettings />);
-            const hint = await screen.findByText(text, { exact: false });
-            expect(hint).not.toHaveTextContent(/hub|central de skills|متجر مهارات/i);
+            const { container } = render(<DeveloperSettings />);
+            expect(await screen.findByRole('radiogroup', { name: coder })).toBeVisible();
+            expect(screen.queryByRole('radiogroup', { name: retired })).not.toBeInTheDocument();
+            expect(container).not.toHaveTextContent(/\bhub\b|central de skills|متجر مهارات/i);
         });
-    });
-
-    it('forces every tool onto small models and warns that it is untested', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings(RUNNING));
-        mockedApi.updateSettings.mockResolvedValue(settings({ ...RUNNING, feature_tier: 'full' }));
-        render(<DeveloperSettings />);
-        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
-        expect(within(tiers).getByRole('radio', { name: 'Follow the model' })).toBeChecked();
-        fireEvent.click(within(tiers).getByRole('radio', { name: 'All tools' }));
-        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ feature_tier: 'full' }));
-        expect(await screen.findByText(/haven't passed GAIA's tests/)).toBeInTheDocument();
-    });
-
-    it('does not show a native-agent workaround notice when Fast and light is active', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings({ flagship_agent: 'gaiacpp' }));
-        render(<DeveloperSettings />);
-        await screen.findByRole('radiogroup', { name: 'Tools for small models' });
-        expect(screen.queryByText(/Fast and light doesn't read this setting/)).not.toBeInTheDocument();
-    });
-
-    it('cannot change the tool set while GAIA_FEATURE_TIER decides it', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings({ feature_tier: 'compact', feature_tier_locked: true }));
-        render(<DeveloperSettings />);
-        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
-        expect(within(tiers).getByRole('radio', { name: 'Small-model set' })).toBeChecked();
-        expect(within(tiers).getByRole('radio', { name: 'All tools' })).toBeDisabled();
-        expect(screen.getByText(/Controlled by GAIA_FEATURE_TIER/)).toBeInTheDocument();
     });
 
     it('names the chat model that holds it back and leads to the model choice', async () => {

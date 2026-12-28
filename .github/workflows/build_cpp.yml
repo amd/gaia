@@ -32,6 +32,7 @@ on:
       - 'tests/fixtures/undo_record/**'
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/harness_auto_cases.json'
       # gaiacpp's app_help is held to what these answer.
       - 'docs/guides/agent-ui.mdx'
       - 'docs/guides/agent-ui/*.mdx'
@@ -85,6 +86,7 @@ on:
       - 'tests/fixtures/undo_record/**'
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/harness_auto_cases.json'
       # gaiacpp's app_help is held to what these answer.
       - 'docs/guides/agent-ui.mdx'
       - 'docs/guides/agent-ui/*.mdx'

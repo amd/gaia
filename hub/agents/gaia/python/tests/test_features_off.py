@@ -93,7 +93,9 @@ def test_image_reading_off_withholds_only_the_image_tools():
     assert "query_documents" in offered and "generate_music" in offered
 
 
-def test_a_small_pc_builds_the_light_agent_without_anyone_choosing(monkeypatch):
+def test_a_small_pc_builds_the_light_agent_without_anyone_choosing(
+    monkeypatch, shipped_model_limits
+):
     monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "16")
     with isolated_registry():
         agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, dynamic_tools=False))

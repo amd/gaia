@@ -28,6 +28,7 @@ from tests.integration.harness_contract.world import (
 )
 
 MODEL = "Gemma-4-E4B-it-GGUF"
+FULL_MODEL = "Qwen3-8B-GGUF"
 NOTE = "client-note.txt"
 
 _SKILL = (
@@ -621,6 +622,8 @@ def model_server(tmp_path_factory, export_source, download_server):
                 "Whisper-Large-v3-Turbo",
                 "--model",
                 "fireworks.deepseek-v4p1-flash-1214",
+                "--model",
+                FULL_MODEL,
                 "--model",
                 MODEL,
             ],
@@ -2398,7 +2401,7 @@ def test_sdk_dynamic_tools_uses_saved_setting_unless_overridden(
     monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
     env = common["env"]
     config = Path(env["GAIA_HOME"]) / "config.json"
-    env.update(GAIA_CONFIG_FILE=str(config), GAIA_FEATURE_TIER="full")
+    env["GAIA_CONFIG_FILE"] = str(config)
     if saved is not None:
         config.write_text(json.dumps({"dynamic_tools": saved}), encoding="utf-8")
     with gaiapy.GaiaAgent(
@@ -2407,6 +2410,7 @@ def test_sdk_dynamic_tools_uses_saved_setting_unless_overridden(
         env=env,
         working_directory=work,
         dynamic_tools=override,
+        all_features=True,
     ) as agent:
         tools = agent.get_tools_info()
         assert tools["file_read"]["listed"]
@@ -2491,7 +2495,8 @@ def test_sdk_tool_filters_apply_to_native_calls_even_when_approved(pc):
     with gaiapy.GaiaAgent(
         binary=common["binary"],
         model_id=MODEL,
-        env=dict(common["env"], GAIA_FEATURE_TIER="full"),
+        env=common["env"],
+        all_features=True,
         working_directory=work,
         allowed_tools=["file_read", "file_write", "file_edit"],
         disallowed_tools=["file_w*", "file_edit"],
@@ -2519,8 +2524,8 @@ def test_sdk_tool_filters_cannot_expand_saved_permissions(pc, explicit):
         env=dict(
             common["env"],
             GAIACPP_CONFIG="" if explicit else str(config),
-            GAIA_FEATURE_TIER="full",
         ),
+        all_features=True,
         settings_file=config if explicit else None,
         working_directory=work,
         allowed_tools=["file_*"],
@@ -2569,7 +2574,8 @@ def test_sdk_document_and_vision_controls_reach_the_native_registry(
     with gaiapy.GaiaAgent(
         binary=common["binary"],
         model_id=MODEL,
-        env=dict(common["env"], GAIA_FEATURE_TIER="full"),
+        env=common["env"],
+        all_features=True,
         working_directory=work,
         enable_documents=documents,
         enable_vision=vision,
@@ -2633,7 +2639,7 @@ def test_sdk_switches_remove_only_the_selected_tools(pc, switch, hidden):
         env=dict(
             common["env"], GAIA_BROWSER_PYTHON=sys.executable, GAIA_MEMORY_DISABLED="0"
         ),
-        feature_tier="full",
+        all_features=True,
         working_directory=work,
         image_model="SDXL-Turbo",
         transcribe_model="Whisper-Base",
@@ -2670,7 +2676,7 @@ def test_sdk_developer_mode_keeps_the_native_model_gate(pc, requested, eligible)
         working_directory=work,
         env=common["env"],
         developer_mode=requested,
-        feature_tier="full",
+        all_features=True,
     ) as agent:
         assert ("start_gaia_fix" in agent.get_tools_info()) is (requested and eligible)
 
@@ -2767,11 +2773,12 @@ def test_sdk_code_index_starts_only_for_a_normal_opted_in_chat(
     monkeypatch.delenv("GAIA_PROJECT_MAP_AUTO_INDEX", raising=False)
     with gaiapy.GaiaAgent(
         binary=common["binary"],
-        model_id=MODEL,
+        # Compact prompts leave out code index tools even with every part on.
+        model_id=FULL_MODEL,
         working_directory=work,
         project_root=work,
         env=common["env"],
-        feature_tier="full",
+        all_features=True,
         auto_index=eager,
         memory_incognito=private,
         enable_web=False,
@@ -2934,7 +2941,7 @@ def test_sdk_mesh_stays_hidden_without_both_permissions(pc, options):
         model_id=MODEL,
         working_directory=work,
         env=common["env"],
-        feature_tier="full",
+        all_features=True,
         **options,
     ) as agent:
         assert "generate_3d_model" not in agent.get_tools_info()
@@ -2957,7 +2964,7 @@ def test_sdk_image_edits_need_media_images_and_explicit_opt_in(pc, options):
         model_id=MODEL,
         working_directory=work,
         env=common["env"],
-        feature_tier="full",
+        all_features=True,
         **options,
     ) as agent:
         assert not {"edit_image", "upscale_image"} & agent.get_tools_info().keys()
@@ -2990,7 +2997,7 @@ def test_sdk_image_edit_preserves_the_source_and_checks_consent(pc, query, decis
         working_directory=work,
         env=common["env"],
         enable_sd_edit_tools=True,
-        feature_tier="full",
+        all_features=True,
         enable_memory=False,
         on_confirmation=confirm,
     ) as agent:
@@ -3034,7 +3041,7 @@ def test_sdk_mesh_saves_a_glb_only_when_approved(pc, decision):
         env=common["env"],
         enable_memory=False,
         enable_3d_tools=True,
-        feature_tier="full",
+        all_features=True,
         on_confirmation=confirm,
     ) as agent:
         assert "generate_3d_model" in agent.get_tools_info()
@@ -3198,6 +3205,17 @@ def service_python(tmp_path):
     return str(python)
 
 
+def test_tool_catalog_tracks_model_limits_before_each_turn(pc):
+    _, common = pc
+    common["args"] = ["--no-memory", "--full-access"]
+    with Session(**common) as agent:
+        assert "list_inbox" not in agent.get_tools_info()
+        assert agent.ask(f"/model {FULL_MODEL}", timeout=10).ok
+        assert "list_inbox" in agent.get_tools_info()
+        assert agent.ask(f"/model {MODEL}", timeout=10).ok
+        assert "list_inbox" not in agent.get_tools_info()
+
+
 @pytest.mark.parametrize(
     "connected, flags, memory_disabled, mail, prices",
     [
@@ -3207,6 +3225,7 @@ def service_python(tmp_path):
         (True, ["--no-memory"], False, True, False),
         (True, [], True, True, False),
         (True, ["--no-web"], False, False, False),
+        (True, ["--no-email"], False, False, True),
         (True, ["--disallowed-tools", "list_inbox"], False, False, True),
     ],
 )
@@ -3238,7 +3257,7 @@ def test_native_capability_summary_uses_this_chats_access(
         [
             common["binary"],
             "--model",
-            MODEL,
+            FULL_MODEL,  # Test access controls with a model that offers mail.
             "--base-url",
             env["LEMONADE_BASE_URL"],
             "--show-prompts",
@@ -3294,7 +3313,9 @@ def test_native_mail_reads_an_enabled_mailbox_without_a_second_prompt(
     common["env"].update(
         GAIA_EVAL_MAILBOX=str(fixture), GAIA_MAIL_PYTHON=service_python
     )
-    common["args"] = ["--no-memory"]
+    # Gemma leaves out email by default. Enable it explicitly in both
+    # permission modes. Full access by itself does not enable features.
+    common["args"] = ["--no-memory", "--all-features"]
     if full_access:
         common["args"].append("--full-access")
     asked = []
@@ -3305,9 +3326,9 @@ def test_native_mail_reads_an_enabled_mailbox_without_a_second_prompt(
         turn = agent.ask("inspect the test inbox", timeout=120)
     assert not asked
     assert "Tulip Shipment" in turn.answer, turn.answer
-    common["args"].append("--no-web")
-    with Session(**common) as agent:
-        assert "list_inbox" not in agent.get_tools_info()
+    for switch in ("--no-web", "--no-email"):
+        with Session(**dict(common, args=[*common["args"], switch])) as agent:
+            assert "list_inbox" not in agent.get_tools_info()
 
 
 @pytest.mark.parametrize("decision", ["deny", "allow"])

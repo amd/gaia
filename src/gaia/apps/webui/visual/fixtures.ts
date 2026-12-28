@@ -251,7 +251,7 @@ export const SETTINGS = {
     custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven', dynamic_tools: false, dynamic_tools_locked: false,
     history_compaction: true, history_compaction_locked: false,
     network_policy: 'cloud_allowed', flagship_agent: 'gaiacpp', gaiacpp_available: true,
-    developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
+    developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
 };
 
 const IDLE_AGENT_DOWNLOAD = { state: 'idle', bytes_done: 0, bytes_total: null, error: null };
@@ -474,7 +474,7 @@ const ROUTES: Record<string, unknown> = {
     'GET /system/model-server': { reachable: true, error: null, base_url: 'http://127.0.0.1:13305', port: 13305, owner: 'gaia' },
     'GET /images/settings': {
         model: 'Z-Image-Turbo', size: '1280x720', steps: null, max_steps: 100,
-        model_available: true, chat_model: 'Gemma-4-E4B-it-GGUF', chat_model_creates_images: false,
+        model_available: true, chat_model: 'Gemma-4-E4B-it-GGUF', chat_model_creates_images: false, pictures_turned_off: false,
         models: [
             { id: 'Z-Image-Turbo', recipe: 'sd-cpp', downloaded: true, downloads_on_first_use: false, size_gb: 20.7, default_size: '1024x1024', default_steps: 9, sizes: ['512x512', '768x768', '1024x1024', '1280x720', '720x1280'] },
             { id: 'SDXL-Turbo', recipe: 'sd-cpp', downloaded: false, downloads_on_first_use: true, size_gb: 6.46, default_size: '512x512', default_steps: 4, sizes: ['512x512', '768x768', '1024x1024'] },
@@ -703,7 +703,7 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
             network_policy: options.networkPolicy ?? 'cloud_allowed', policy_warnings: [],
             flagship_agent: 'gaiacpp', gaiacpp_available: true,
             // On and held back by the chat model: the state with the most to read.
-            developer_mode: true, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
+            developer_mode: true, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
             policy_notices: options.policyNotices ?? [],
         },
         'GET /memory/settings': { memory_enabled: true },
@@ -744,7 +744,7 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
                 custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven',
                 dynamic_tools: false, dynamic_tools_locked: false, network_policy: 'local_ai_only',
                 flagship_agent: 'gaiacpp', gaiacpp_available: true,
-                developer_mode: true, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
+                developer_mode: true, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
                 policy_warnings: [], policy_notices: options.policyNotices ?? [],
             } });
         } else if (key in answers) await route.fulfill({ json: answers[key] });

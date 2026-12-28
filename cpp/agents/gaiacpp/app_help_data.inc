@@ -3899,7 +3899,7 @@ constexpr SectionEntry kSections[] = {
          "| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n"
          "|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n"
          "| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n"
-         "|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n"
+         "|  | **Developer** | **Developer mode**, who fixes things, dynamic tools, MCP servers | Improve GAIA while using it |\n"
          "\n"
          "**Models** also has rows straight to cloud keys, cloud spending, the models on this PC, adding one from Hugging Face, GPU memory, the model server and the embedding model. **Abilities** has one to **Summarize long chats**.",
      "",
@@ -3964,11 +3964,15 @@ constexpr SectionEntry kSections[] = {
      "settings.agent|settings.features"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Features",
-     "How much of GAIA runs: **Automatic** (the default; GAIA picks for this PC and\n"
-         "says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,\n"
-         "document search and skills) or **Full**. Each card says about how much memory it\n"
+     "How much of GAIA runs: **Automatic** (the default; GAIA picks for your chat\n"
+         "model and PC and says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,\n"
+         "document search, image reading and skills) or **Full**. Each card says about how much memory it\n"
          "saves. **Customize** switches single parts on or off, each with a line on what\n"
-         "it does; a part that does nothing for the agent in use says so, and so does a part the chat model never gets (\"Not offered on Qwen3.5 2B\"), whatever the mode. A changed setup\n"
+         "it does; a part that does nothing for the agent in use says so. A part Automatic\n"
+         "leaves off says why: **Not offered on** the chat model's name, since a larger model has it,\n"
+         "or off to save memory. You can turn it on anyway. A part the chat model hasn't passed\n"
+         "GAIA's tests for is marked **Not reliable on** that model. When you pick another chat\n"
+         "model and that changes a part, the chat screen says what changed and why in one line. A changed setup\n"
          "shows **Customized from** its mode and a **Reset** button. Changes apply from\n"
          "your next message in any chat, and GAIA restarts the agent for them; while a\n"
          "chat is answering, they are refused until it finishes. Turning image reading\n"
@@ -4059,9 +4063,7 @@ constexpr SectionEntry kSections[] = {
          "See Developer mode for setup and limitations.\n"
          "Dynamic tools and the state of your MCP servers are here too.\n"
          "\n"
-         "**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.\n"
-         "\n"
-         "**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice.",
+         "**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.",
      "settings.developer",
      "settings.developer"},
     {"agent_ui",
@@ -5418,21 +5420,21 @@ constexpr SectionEntry kSections[] = {
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
      "| `/copy all` | Copy the whole conversation as markdown |\n"
          "| `/agent` | Show the native agent program |\n"
-         "| `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings \342\200\272 Abilities \342\200\272 Features \342\200\224 see Features |",
-     "",
-     "settings.features"},
-    {"tui",
-     "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1\342\200\2233650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings \342\200\272 Safety and privacy \342\200\272 Privacy and `gaia config set chat_retention_days` |\n"
+         "| `/features` | Check what runs and why. Choose `/features light`, `/features balanced` or `/features full`. Switch individual parts with `/features off web` or `/features on web`. Use `/features reset` to clear custom changes, or `/features auto` to choose by chat model and PC. See Features |\n"
+         "| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1\342\200\2233650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings \342\200\272 Safety and privacy \342\200\272 Privacy and `gaia config set chat_retention_days` |\n"
          "| `/agents` | List agents installed on this machine and switch to one, without quitting |\n"
          "| `/developer` | Configure developer mode and restart to apply changes. Engineering tools need Fireworks, web access and a configured Python helper. |\n"
          "| `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.28.0` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See Updating GAIA |\n"
          "| `/sessions` | Reopen a past session \342\200\224 see Reopening a session |\n"
          "| `/sessions all` | The same list with eval and scheduled runs included |\n"
-         "| `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |\n"
-         "| `/<skill-name>` | Run an installed skill, as in Claude Code: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands above. See Skills |",
+         "| `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |",
      "",
      "settings.privacy"},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
+     "| `/<skill-name>` | Run an installed skill, as in Claude Code: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands above. See Skills |",
+     "",
+     ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
      "When the agent reports context use, the status bar shows how full the model's\n"

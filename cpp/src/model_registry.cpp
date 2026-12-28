@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <utility>
 
 namespace gaia {
@@ -242,18 +243,64 @@ const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) 
     return kNoChoice;
 }
 
-bool isCompactModel(const std::string& modelId) {
-    static const std::vector<std::string> kCompact = {
-        // feature_tier="compact" in Python's MODELS
-        "Gemma-4-E4B-it-GGUF", "gemma4-it-e2b-FLM", "gemma4-it-e4b-FLM",
-        "Qwen3.5-4B-GGUF", "Qwen3.5-2B-GGUF",
-        // measured with gaiacpp on the 30-task suite
-        "Gemma-4-E2B-it-GGUF", "Qwen3-0.6B-GGUF", "Qwen3-4B-Instruct-2507-GGUF", "qwen3-it-4b-FLM",
-        "qwen3.5-2b-FLM", "qwen3.5-4b-FLM", "user.Qwen3.5-2B-GGUF", "user.Qwen3.5-4B-GGUF",
-        "LFM2.5-8B-A1B", "user.Nemotron-3-Nano-4B-GGUF", "user.Granite-4.1-3B-GGUF",
-        "user.LFM3-1.7B-GGUF",
+namespace {
+
+// One row of model_limits.inc: a chat model, whether it is small, and the parts automatic leaves out.
+struct ModelLimit {
+    std::string modelId;
+    bool isSmall;
+    std::vector<std::string> notOffered;
+};
+
+const ModelLimit* modelLimit(const std::string& modelId) {
+    static const std::vector<ModelLimit> kLimits = {
+#include "model_limits.inc"
     };
-    return std::find(kCompact.begin(), kCompact.end(), visionOriginal(modelId)) != kCompact.end();
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
+    for (const auto& row : kLimits) {
+        if (normalizedModelId(row.modelId) == wanted) return &row;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+bool isCompactModel(const std::string& modelId) {
+    const ModelLimit* limit = modelLimit(modelId);
+    return limit != nullptr && limit->isSmall;
+}
+
+const std::vector<std::string>& partsNotOffered(const std::string& modelId) {
+    static const std::vector<std::string> kNone;
+    const ModelLimit* limit = modelLimit(modelId);
+    return limit != nullptr ? limit->notOffered : kNone;
+}
+
+bool modelOffersPart(const std::string& modelId, const std::string& part) {
+    const auto& missing = partsNotOffered(modelId);
+    return std::find(missing.begin(), missing.end(), part) == missing.end();
+}
+
+const std::map<std::string, std::vector<std::string>>& partTools() {
+    // Part ids are those of src/gaia/harness_modes.json. forget and forget_everything are no part's:
+    // a deletion request has no other way to be honoured.
+    static const std::map<std::string, std::vector<std::string>> kPartTools = {
+        {"memory", {"remember", "recall", "search_past_conversations", "update_memory"}},
+        {"document_search", {"index_document", "list_indexed_documents", "query_documents", "summarize_document"}},
+        {"image_reading", {"analyze_image"}},
+        {"web", {"web_search", "web_fetch", "open_url"}},
+        {"skills", {"list_skills", "skill_status", "load_skill", "unload_skill", "run_skill_tool",
+                    "search_skill_hub", "install_skill", "capture_skill", "remove_skill"}},
+        {"pictures", {"generate_image", "list_sd_models", "get_generation_history",
+                      "edit_image", "upscale_image", "generate_3d_model"}},
+        {"media", {"generate_music", "generate_sound_effect", "list_audio_generation_models", "text_to_speech",
+                   "dictate_document", "transcribe_audio", "transcribe_media", "refine_transcript",
+                   "analyze_transcript", "export_transcript"}},
+        {"email", {"list_connected_mailboxes", "check_mailbox_access", "list_inbox", "list_mail_folders",
+                   "search_email", "read_email", "get_thread", "list_waiting_on_you"}},
+        {"helpers", {"delegate_task"}},
+    };
+    return kPartTools;
 }
 
 const std::vector<std::string>& compactWithheldTools() {
@@ -264,8 +311,6 @@ const std::vector<std::string>& compactWithheldTools() {
         // to be honoured, and forget + remember covers a correction.
         "update_memory",
         "env_inspect",                                    // the prompt names the shell and Python
-        "generate_music", "generate_sound_effect", "list_audio_generation_models",
-        "generate_image", "list_sd_models", "get_generation_history",  // mirrors Python COMPACT image_generation=False
     };
     return kWithheld;
 }
@@ -284,7 +329,8 @@ const std::vector<std::pair<std::string, std::string>> features = {
 } // namespace
 
 std::string skillUnavailableReason(const std::string& skillName, const std::vector<std::string>& toolsRequired,
-                                   const std::string& modelId, bool compact, bool imageModelSet, const ToolAvailable& available) {
+                                   const std::string& modelId, bool picturesLimited, bool imageModelSet,
+                                   const ToolAvailable& available) {
     const auto has = [](const std::vector<std::string>& list, const std::string& name) {
         return std::find(list.begin(), list.end(), name) != list.end();
     };
@@ -297,11 +343,9 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
         return "Skill '" + skillName + "' needs " + detail::join(missing, ", ") +
                ". These tools are unavailable in this session. Explain the limitation and stop.";
     }
-    if (!compact) return "";
-    // Only image creation is a feature a compact model lacks; the rest of compactWithheldTools has a stand-in.
+    if (imageModelSet || !picturesLimited) return "";
     for (const auto& tool : toolsRequired) {
-        const bool imageTool = tool == "generate_image" || tool == "list_sd_models";
-        if (imageTool && !imageModelSet && !has(missing, tool)) missing.push_back(tool);
+        if (has(partTools().at("pictures"), tool) && !has(missing, tool)) missing.push_back(tool);
     }
     if (missing.empty()) return "";
     return "Skill '" + skillName + "' needs " + detail::join(missing, ", ") + ", which isn't offered on " +
@@ -309,8 +353,13 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
            "list. Don't do the task another way.";
 }
 
-std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, bool imageModelSet,
-                                      const ToolAvailable& available) {
+std::string skillUnavailableReason(const std::string& skillName, const std::vector<std::string>& toolsRequired,
+                                   const std::string& modelId, bool imageModelSet) {
+    return skillUnavailableReason(skillName, toolsRequired, modelId, !modelOffersPart(modelId, "pictures"), imageModelSet);
+}
+
+std::string unavailableFeaturesPrompt(const std::string& modelId, const std::vector<std::string>& notOffered,
+                                      const ToolAvailable& available, bool picturesOff, bool helpersOff) {
     std::vector<std::string> missing;
     for (const auto& [name, action] : features) {
         if (!available(name) && !(name == "transcribe_media" && available("transcribe_audio")))
@@ -320,14 +369,54 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
     if (!missing.empty()) {
         block = " In this session the built-in tools cannot " + detail::join(missing, ", ") + ".";
     }
-    if (compact && !imageModelSet) {
-        block += " The model in use, " + modelId +
-                 ", isn't offered creating pictures: that needs a larger model, which the user picks in the "
-                 "model list.";
+    static const std::vector<std::pair<std::string, std::string>> kPartLabels = {
+        {"memory", "remembering things across chats"},
+        {"document_search", "searching the document library"},
+        {"image_reading", "reading pictures"},
+        {"web", "looking things up on the web"},
+        {"skills", "skills"},
+        {"pictures", "creating pictures"},
+        {"media", "working with audio"},
+        {"email", "reading email"},
+    };
+    std::vector<std::string> limited;
+    for (const auto& [part, label] : kPartLabels) {
+        if (std::find(notOffered.begin(), notOffered.end(), part) != notOffered.end()) limited.push_back(label);
     }
-    if (block.empty()) return "";
-    return "\n\n## Not available here\n" + block + " Asked for one of these, say so in a sentence and stop: don't work around it with the shell, "
-                   "scripts or connector setup, and never make up a result.";
+    if (!limited.empty()) {
+        block += " The model in use, " + modelId + ", isn't offered " + detail::join(limited, ", ") +
+                 ": that needs a larger model, which the user picks in the model list.";
+    }
+    const auto isLimited = [&notOffered](const char* part) {
+        return std::find(notOffered.begin(), notOffered.end(), part) != notOffered.end();
+    };
+    const auto turnOn = [](const std::string& part) {
+        return " on in Settings > Abilities > Features in the app, or with /features on " + part + " in the terminal app.";
+    };
+    if (picturesOff && !isLimited("pictures")) {
+        block += " Creating pictures is turned off: the user turns it" + turnOn("pictures");
+    }
+    // Work asked of helpers can still be done, so this one is no reason to stop.
+    std::string helpers;
+    if (isLimited("helpers")) {
+        helpers = " You have no helper agents on this model. A larger model has them.";
+    } else if (helpersOff) {
+        helpers = " Helper agents are turned off: the user turns them" + turnOn("helpers");
+    }
+    if (!helpers.empty()) helpers += " Asked to use them, do the work yourself and say in your answer that you had no helpers.";
+    if (!block.empty()) {
+        block += " Asked for one of these, say so in a sentence and stop. Don't work around it with the shell, "
+                 "scripts or connector setup, and never make up a result.";
+    }
+    if (block.empty() && helpers.empty()) return "";
+    return "\n\n## Not available here\n" + block + helpers;
+}
+
+std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, bool imageModelSet,
+                                      const ToolAvailable& available) {
+    std::vector<std::string> limited;
+    if (compact && !imageModelSet) limited.push_back("pictures");
+    return unavailableFeaturesPrompt(modelId, limited, available, false, false);
 }
 
 bool isToolCallingModel(const std::string& modelId) {

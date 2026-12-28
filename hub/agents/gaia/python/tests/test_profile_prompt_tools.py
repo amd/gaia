@@ -134,7 +134,9 @@ def test_full_profile_unsupported_line_is_unchanged(prompts_and_tools):
 
 def test_scheduling_is_never_in_the_shared_unsupported_line():
     """It differs by front end, so session_context says it instead."""
-    from gaia.agents.base.model_features import COMPACT, FULL
+    from gaia.agents.base.offered_tools import FULL, ModelFeatures
+
+    small = ModelFeatures(frozenset({"pictures", "email"}), small=True)
 
     with (
         patch.dict("os.environ", {"GAIA_MEMORY_DISABLED": "1"}),
@@ -152,12 +154,14 @@ def test_scheduling_is_never_in_the_shared_unsupported_line():
         assert "scheduling" not in _unsupported_line(agent._get_system_prompt())
         assert agent.get_scheduling_system_prompt() == ""
 
-        agent.model_features = COMPACT
+        agent.model_features = small
         assert "not available" in agent.get_scheduling_system_prompt()
 
 
 def test_sending_email_is_unsupported_only_without_the_send_email_skill():
-    from gaia.agents.base.model_features import COMPACT, FULL
+    from gaia.agents.base.offered_tools import FULL, ModelFeatures
+
+    small = ModelFeatures(frozenset({"pictures", "email"}), small=True)
 
     with (
         patch.dict("os.environ", {"GAIA_MEMORY_DISABLED": "1"}),
@@ -179,7 +183,7 @@ def test_sending_email_is_unsupported_only_without_the_send_email_skill():
             agent.model_features = FULL
             assert "email" not in _unsupported_line(agent._get_system_prompt())
 
-            agent.model_features = COMPACT
+            agent.model_features = small
             line = _unsupported_line(agent._get_system_prompt())
             assert "**UNSUPPORTED:** Sending email, " in line
         finally:

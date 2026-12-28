@@ -12,7 +12,7 @@ import { log } from '../utils/logger';
 import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { GATEWAY_PROVIDER } from '../utils/providerText';
-import type { ActiveModel, LostModel, Session, WarmUpStatus } from '../types';
+import type { ActiveModel, FeaturesChanged, LostModel, Session, WarmUpStatus } from '../types';
 import type { RestoreFailure } from '../utils/restoreNotice';
 
 /** Why a pick's load failed: the backend's own reason, or a translated one when GAIA lost track. */
@@ -43,6 +43,8 @@ interface ModelState {
     /** Friendly names the backend gave, by model id. */
     names: Record<string, string>;
     pickLoad: PickLoad | null;
+    /** What the last model switch changed under Settings › Abilities › Features, until the user closes it. */
+    featuresChanged: FeaturesChanged | null;
     refresh: () => Promise<void>;
     retryNow: () => void;
     select: (model: string) => Promise<void>;
@@ -53,6 +55,7 @@ interface ModelState {
     /** Ask for the failed pick's load again. */
     retryPickLoad: () => Promise<void>;
     dismissPickLoad: () => void;
+    dismissFeaturesChanged: () => void;
 }
 
 export const PICK_LOAD_POLL_MS = 1_000;
@@ -168,6 +171,8 @@ export const useModelStore = create<ModelState>((set, get) => ({
     active: null,
     error: null,
     restoreNotice: null,
+    featuresChanged: null,
+    dismissFeaturesChanged: () => set({ featuresChanged: null }),
     retiredMove: null,
     dismissRetiredMove: () => {
         const move = get().retiredMove;
@@ -199,9 +204,13 @@ export const useModelStore = create<ModelState>((set, get) => ({
             const recovered = !lost && (r?.status === 'restored' || r?.status === 'none') && !r.message
                 && get().restoreNotice?.ok === false;
             const dismissed = r?.status !== 'restored' && !!r?.message && r.message === dismissedRestore;
+            // A model change in another window must not inherit this pick's notice.
+            const previous = get().active;
             set({
                 active,
                 error: null,
+                featuresChanged: previous?.provider === active.provider && sameModelId(previous.model, active.model)
+                    ? get().featuresChanged : null,
                 ...(r?.moved_from && r.moved_to && !sawRetiredMove({ from: r.moved_from, to: r.moved_to }) ? { retiredMove: { from: r.moved_from, to: r.moved_to } } : {}),
                 ...(lost ? (lost.message === dismissedRestore ? {} : { restoreNotice: { ok: false, message: lost.message, lost } })
                     : r && r.status !== 'none' && r.message && !dismissed
@@ -236,7 +245,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
         } catch (err) {
             log.system.error('Could not refresh chats after a model switch; the next poll will', err);
         }
-        set({ active, error: null, restoreNotice: null });
+        set({ active, error: null, restoreNotice: null, featuresChanged: active.features_changed ?? null });
         // The backend starts loading a local pick; follow it so the wait is visible.
         if (active.remote) {
             pickLoadWatch += 1;

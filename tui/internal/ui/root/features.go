@@ -48,7 +48,7 @@ var syncChatModel = func() error {
 
 // featuresNoticeDue reports whether the one-time notice is still to be shown, and
 // the setup it describes. A var so tests can fail the check.
-var featuresNoticeDue = preflight.FeaturesNoticeDue
+var featuresNoticeDue = preflight.FeaturesNoticeForLaunch
 
 // markFeaturesNoticeSeen saves that the one-time notice was shown. A var so tests can fail it.
 var markFeaturesNoticeSeen = func() error {
@@ -71,7 +71,11 @@ func (m *FlagshipModel) noteAutomaticFeatures(agent catalog.Agent, c chat.ChatMo
 	if agent.ID != catalog.FlagshipID || m.featuresNoticeShown {
 		return c
 	}
-	setup, due, err := featuresNoticeDue()
+	model := m.launchModel(agent)
+	if m.useClaude {
+		model = m.claudeModel
+	}
+	setup, due, err := featuresNoticeDue(model, m.useClaude)
 	if err != nil {
 		control.Logf("features: cannot tell whether the features notice is due: %v", err)
 		return c.WithNotice(fmt.Sprintf("GAIA couldn't check your Features setting: %v. Open /features to see what's on.", err))

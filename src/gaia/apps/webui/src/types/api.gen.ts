@@ -125,6 +125,7 @@ export interface ApiSchemas {
   ExactTokenizer: ExactTokenizer;
   ExperimentalBackendsRequest: ExperimentalBackendsRequest;
   FailedRedemption: FailedRedemption;
+  FeaturesChanged: FeaturesChanged;
   FeaturesUpdate: FeaturesUpdate;
   FileDiff: FileDiff;
   FileEntry: FileEntry;
@@ -471,6 +472,7 @@ export interface ActiveModelResponse {
   config_error: string | null;
   display_name: string | null;
   downloaded: boolean | null;
+  features_changed?: FeaturesChanged | null;
   inference_description?: string | null;
   inference_remote?: boolean | null;
   is_custom?: boolean;
@@ -483,6 +485,16 @@ export interface ActiveModelResponse {
   provider_name: string | null;
   remote: boolean;
   restore: ProviderRestoreNotice;
+  [k: string]: unknown | undefined;
+}
+/**
+ * What automatic features changed when the chat model was switched.
+ */
+export interface FeaturesChanged {
+  mode: string;
+  reason: string | null;
+  turned_off: string[];
+  turned_on: string[];
   [k: string]: unknown | undefined;
 }
 /**
@@ -2249,6 +2261,7 @@ export interface ImageSettings {
   model: string;
   model_available: boolean;
   models: ImageModel[];
+  pictures_turned_off: boolean;
   size: string | null;
   steps: number | null;
 }
@@ -3434,6 +3447,7 @@ export interface PriceListResponse {
 export interface ProviderActiveView {
   config_error: string | null;
   display_name: string | null;
+  features_changed?: FeaturesChanged | null;
   inference_description?: string | null;
   inference_remote?: boolean | null;
   is_default: boolean;
@@ -3987,8 +4001,6 @@ export interface SettingsResponse {
   developer_settings_error?: string;
   dynamic_tools?: boolean;
   dynamic_tools_locked?: boolean;
-  feature_tier?: "" | "full" | "compact";
-  feature_tier_locked?: boolean;
   flagship_agent?: string;
   gaiacpp_available?: boolean;
   history_compaction?: boolean;
@@ -4031,10 +4043,6 @@ export interface SettingsUpdateRequest {
    */
   expected_custom_model?: string | null;
   /**
-   * Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.
-   */
-  feature_tier?: ("" | "full" | "compact") | null;
-  /**
    * The native GAIA agent (gaiacpp). The legacy gaiapy name is accepted as an alias. Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
    */
   flagship_agent?: ("gaiapy" | "gaiacpp") | null;
@@ -4071,8 +4079,8 @@ export interface SetupCancelResponse {
 export interface SetupCatalogEntry {
   capacity_gb: number | null;
   chat_choice: boolean;
+  creates_images: boolean;
   downloaded: boolean | null;
-  feature_tier: "compact" | "full";
   fit_code: ("memory" | "npu" | "backend") | null;
   fit_reason: string | null;
   fits: boolean | null;
@@ -4088,6 +4096,7 @@ export interface SetupCatalogEntry {
   planned: boolean;
   purpose: string;
   reads_images: boolean;
+  reads_mail: boolean;
   recipe: string | null;
   recommended: boolean;
   roles: ("chat" | "vision" | "embedding" | "speech" | "voice" | "image_creation")[];
@@ -4294,8 +4303,8 @@ export interface SetupOverall {
 export interface SetupPlanModel {
   capacity_gb: number | null;
   chat_choice: boolean;
+  creates_images: boolean;
   downloaded: boolean | null;
-  feature_tier: "compact" | "full";
   fit_code: ("memory" | "npu" | "backend") | null;
   fit_reason: string | null;
   fits: boolean | null;
@@ -4311,6 +4320,7 @@ export interface SetupPlanModel {
   planned: boolean;
   purpose: string;
   reads_images: boolean;
+  reads_mail: boolean;
   recipe: string | null;
   recommended: boolean;
   role: "chat" | "embedding";

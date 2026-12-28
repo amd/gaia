@@ -4,6 +4,17 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Automatic now chooses Light, Balanced or Full using the chat model, where it runs
+  and installed memory. The Agent UI and terminal share these settings. The
+  `pictures`, `media` (audio) and `email` switches work independently.
+- Remove `--feature-tier` and unset `GAIA_FEATURE_TIER` before starting GAIA.
+  Choose a size in Features or use `gaiacpp --all-features` to override the
+  model's defaults. Explicitly disabled tools stay off.
+
 ## [0.4.0]
 
 Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.

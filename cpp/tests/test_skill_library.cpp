@@ -334,7 +334,7 @@ TEST(SkillLibraryTest, LoadSkillRefusesASkillTheAgentCantRun) {
     t.skill("user", "data-explore", "Explore a CSV.", "Step 1: profile the columns.");
     SkillLibrary lib({t.root("user", "user")});
     lib.setAvailabilityCheck([](const Skill& s) {
-        return skillUnavailableReason(s.name, s.gaia.toolsRequired, "Qwen3.5-4B-GGUF", true, false);
+        return skillUnavailableReason(s.name, s.gaia.toolsRequired, "Qwen3.5-4B-GGUF", false);
     });
     ToolRegistry reg;
     lib.registerTools(reg);
@@ -358,7 +358,7 @@ TEST(SkillLibraryTest, CatalogLeavesOutASkillTheAgentCantRun) {
     SkillLibrary lib({t.root("user", "user")});
     EXPECT_NE(lib.renderPrompt().find("image-gen"), std::string::npos);
     lib.setAvailabilityCheck([](const Skill& s) {
-        return skillUnavailableReason(s.name, s.gaia.toolsRequired, "Qwen3.5-4B-GGUF", true, false);
+        return skillUnavailableReason(s.name, s.gaia.toolsRequired, "Qwen3.5-4B-GGUF", false);
     });
     const std::string catalog = lib.renderPrompt();
     EXPECT_EQ(catalog.find("image-gen"), std::string::npos) << catalog;
@@ -368,13 +368,50 @@ TEST(SkillLibraryTest, CatalogLeavesOutASkillTheAgentCantRun) {
 TEST(SkillUnavailableReasonTest, CompactWithholdsOnlyTheFeatureTools) {
     // check-in's real tools_required: update_memory is withheld only because remember stands in for it.
     EXPECT_EQ(skillUnavailableReason("check-in", {"recall", "search_past_conversations", "remember", "update_memory"},
-                                     "Qwen3.5-2B-GGUF", true, false),
+                                     "Qwen3.5-2B-GGUF", false),
               "");
-    EXPECT_EQ(skillUnavailableReason("code-search", {"search_code", "git_log"}, "Qwen3.5-2B-GGUF", true, false), "");
-    EXPECT_NE(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen3.5-2B-GGUF", true, false), "");
-    EXPECT_EQ(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen4-35B-A3B-GGUF", false, false), "");
-    EXPECT_EQ(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen3.5-2B-GGUF", true, true), "")
+    EXPECT_EQ(skillUnavailableReason("code-search", {"search_code", "git_log"}, "Qwen3.5-2B-GGUF", false), "");
+    EXPECT_NE(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen3.5-2B-GGUF", false), "");
+    EXPECT_EQ(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen4-35B-A3B-GGUF", false), "");
+    EXPECT_EQ(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen3.5-2B-GGUF", true), "")
         << "a chosen image model gives a compact model the image tools back";
+}
+
+TEST(ModelLimitsTest, WhatIsLeftOutPerModelMatchesPython) {
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "harness_auto_cases.json");
+    ASSERT_TRUE(in);
+    const nlohmann::json cases = nlohmann::json::parse(in);
+    ASSERT_FALSE(cases.empty());
+    for (const auto& c : cases) {
+        if (!c["ram_gb"].is_null()) continue;  // this PC's RAM reaches gaiacpp as flags
+        const std::string model = c["model"];
+        std::vector<std::string> want;
+        for (const std::string part : c["model_off"]) {
+            if (partTools().count(part)) want.push_back(part);
+        }
+        EXPECT_EQ(partsNotOffered(model), want) << model;
+        EXPECT_EQ(isCompactModel(model), c["small"].get<bool>()) << model;
+    }
+}
+
+TEST(SkillUnavailableReasonTest, PartLimitsAreSeparateFromMissingSessionTools) {
+    const auto all = [](const std::string&) { return true; };
+    const auto compact = unavailableFeaturesPrompt("Qwen3.5-2B-GGUF", {"pictures", "helpers", "email"}, all, false, false);
+    EXPECT_NE(compact.find("creating pictures"), std::string::npos) << compact;
+    EXPECT_NE(compact.find("reading email"), std::string::npos) << compact;
+    EXPECT_NE(compact.find("no helper agents on this model"), std::string::npos) << compact;
+    EXPECT_NE(compact.find("larger model"), std::string::npos) << compact;
+    EXPECT_EQ(compact.find("gaiapy"), std::string::npos);
+    const auto helpers = unavailableFeaturesPrompt("m", {"helpers"}, all, false, false);
+    EXPECT_EQ(helpers.find("creating pictures"), std::string::npos);
+    EXPECT_EQ(helpers.find("and stop"), std::string::npos);
+    const auto off = unavailableFeaturesPrompt("m", {}, all, true, true);
+    EXPECT_NE(off.find("Creating pictures is turned off"), std::string::npos) << off;
+    EXPECT_NE(off.find("Helper agents are turned off"), std::string::npos) << off;
+    const auto both = unavailableFeaturesPrompt("m", {"pictures"}, all, true, true);
+    EXPECT_EQ(both.find("Creating pictures is turned off"), std::string::npos);
+    EXPECT_TRUE(unavailableFeaturesPrompt("Qwen3.5-2B-GGUF", {}, all, false, false).empty());
+    EXPECT_TRUE(skillUnavailableReason("draw", {"generate_image"}, "Qwen3.5-2B-GGUF", false, false, all).empty());
 }
 
 TEST(SkillUnavailableReasonTest, OptionalFeaturesFollowTheSession) {

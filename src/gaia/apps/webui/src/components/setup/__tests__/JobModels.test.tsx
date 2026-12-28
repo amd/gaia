@@ -295,7 +295,7 @@ describe('models by job: documents and extras', () => {
         expect(screen.getByRole('checkbox', { name: /Speech to text/ }).closest('li')).toHaveTextContent('1.6 GB');
     });
 
-    it('greys out image creation under a compact chat model, says why, and unticks it', () => {
+    it('explains a model default for Pictures and clears an earlier download choice', () => {
         const p = REAL();
         render(<Harness plan={p} />);
         const images = screen.getByRole('checkbox', { name: /Creating images/ });
@@ -305,8 +305,8 @@ describe('models by job: documents and extras', () => {
         fireEvent.click(chat(/Gemma-4-E4B-it/));
         expect(images).toBeDisabled();
         expect(images).not.toBeChecked();
-        expect(images.closest('li')).toHaveTextContent("Gemma-4-E4B-it doesn't have this feature yet. Choose a larger chat model to use it.");
-        expect(fact('Creating images')).toHaveTextContent('Not available with this chat model');
+        expect(images.closest('li')).toHaveTextContent('Automatic leaves Pictures off for Gemma-4-E4B-it. You can turn them on in Features after setup.');
+        expect(fact('Creating images')).toHaveTextContent('Off by default with this chat model');
         expect(pending(p)).not.toContain(SDXL.id);
     });
 
@@ -354,26 +354,25 @@ describe('models by job: documents and extras', () => {
         expect(savedImage(p, current)).toBe(SDXL.id);
     });
 
-    it('greys out the server image models under a compact chat model', () => {
+    it('greys out the server image models when the new chat model defaults to Pictures off', () => {
         const noise = optional({ id: 'TheNoise-Model', name: 'TheNoise Model', roles: ['image_creation'], downloaded: true, size_gb: 0, image_choice: true });
         render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, SDXL, noise])} />);
         fireEvent.click(chat(/Gemma-4-E4B-it/));
         expect(job('Creating images').getByRole('radio', { name: /TheNoise Model/ })).toBeDisabled();
-        expect(fact('Creating images')).toHaveTextContent('Not available with this chat model');
+        expect(fact('Creating images')).toHaveTextContent('Off by default with this chat model');
     });
 
-    it('offers image creation again once a full chat model is picked', () => {
+    it('offers image creation again once a chat model that enables it is picked', () => {
         render(<Harness plan={REAL()} />);
         fireEvent.click(chat(/Gemma-4-E4B-it/));
         fireEvent.click(chat(/Qwen3\.6-35B-A3B/));
         expect(screen.getByRole('checkbox', { name: /Creating images/ })).toBeEnabled();
     });
 
-    // Product bug: a compact chat model with the image model on disk keeps it ticked, so the summary says On.
-    it('says image creation is unavailable when a compact model starts with the image model on disk', () => {
+    it('shows the model default even with the image model already on disk', () => {
         const compact = { ...GEMMA_CHAT, planned: true, selected: true, recommended: true };
         render(<Harness plan={plan([compact, EMBED, { ...SDXL, downloaded: true, size_gb: 0 }])} />);
-        expect(fact('Creating images')).toHaveTextContent('Not available with this chat model');
+        expect(fact('Creating images')).toHaveTextContent('Off by default with this chat model');
     });
 });
 

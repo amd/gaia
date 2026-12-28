@@ -198,8 +198,8 @@ class World:
             PYTHONIOENCODING="utf-8",
             PYTHONPATH=str(self.src / "src"),
             GAIA_MEMORY_DISABLED="1",
-            # The whole agent on every runner: automatic features would make a
-            # small one run Light, on another model with other tools.
+            # Keep the PC side of Automatic constant across runners. A small
+            # model can still select Light and a smaller set of tools.
             GAIA_HARNESS_RAM_GB="64",
             # Else the check for leftover daemons cannot see this world's.
             GAIA_DAEMON_EXIT_WITH_PID=str(os.getpid()),

@@ -35,6 +35,7 @@ using namespace gaia;
 namespace {
 
 constexpr const char* kModel = "Gemma-4-E4B-it-GGUF";  // native tool calling
+constexpr const char* kLargeModel = "Qwen3-8B-GGUF";  // native tool calling, no small-model reply cap
 
 class ResilienceAgent : public Agent {
 public:
@@ -1018,32 +1019,39 @@ TEST(AgentResilience, AnotherOverflowAfterRestoringTheWindowTrimsInsteadOfReload
 }
 
 TEST(AgentResilience, ARefusedLargerWindowKeepsTheServerWindowThroughTheAnswerOnly) {
+    // Use a full-size model so the output limit follows the served window.
+    const std::string model = "Qwen3-8B-GGUF";
+    const auto loaded = [&](int window, bool alias = false) {
+        return json{{"status", "ok"},
+                    {"all_models_loaded", json::array({{{"model_name", (alias ? "user." : "") + model},
+                                                        {"recipe_options", {{"ctx_size", window}}}}})}}
+            .dump();
+    };
     for (const int limit : {10, 2}) {
         bench::MockLlmServer mock;
-        mock.setHealth(kLargeWindow);
+        mock.setHealth(loaded(131072));
         mock.setLoadResponder([&](const std::string& body) {
             // An unsized load inherits the refused window saved on the server.
             if (json::parse(body).value("ctx_size", 131072) != 65536) return 400;
-            mock.setHealth(kSmallWindow);
+            mock.setHealth(loaded(65536, true));
             return 200;
         });
         mock.pushResponse(call("c1", "big", "{}"));
         mock.setResponder([&](const std::string&) {
             if (mock.requestCount() == 2) {
-                mock.setHealth(kSmallWindow);
+                mock.setHealth(loaded(65536, true));
                 return kOverflow;
             }
             if (mock.requestCount() == 3) {
                 // Another client can reduce the window again before the closing answer.
-                if (limit == 2) mock.setHealth(
-                    R"({"all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF","recipe_options":{"ctx_size":32768}}]})");
+                if (limit == 2) mock.setHealth(loaded(32768));
                 return call("c2", "add", R"({"a":1,"b":2})");
             }
             return answer("recovered");
         });
         AgentConfig cfg = cfgFor(mock);
         cfg.contextSize = 131072;
-        cfg.featureTier = "full";
+        cfg.modelId = model;
         cfg.maxTokens = 50000;
         cfg.maxToolResultChars = 3000;
         cfg.maxSteps = limit;
@@ -1058,7 +1066,7 @@ TEST(AgentResilience, ARefusedLargerWindowKeepsTheServerWindowThroughTheAnswerOn
         ASSERT_EQ(loads.size(), 2u);
         EXPECT_EQ(json::parse(loads[0])["ctx_size"], 131072);
         const auto restored = json::parse(loads[1]);
-        EXPECT_EQ(restored["model_name"], kModel);
+        EXPECT_EQ(restored["model_name"], model);
         EXPECT_EQ(restored["ctx_size"], 65536);
         EXPECT_FALSE(restored.contains("save_options"));
         const auto requests = mock.receivedBodies();
@@ -5015,7 +5023,7 @@ TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {
         AgentConfig cfg = cfgFor(mock);
         cfg.streaming = true;
         cfg.reasoningBudget = budget;
-        cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+        cfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
         cfg.maxTokens = 131072;
         cfg.contextSize = (std::max)(cfg.contextSize, 262144);
         ResilienceAgent agent(cfg);
@@ -5112,7 +5120,7 @@ TEST(AgentReasoningBudget, RepeatedStopsGetTheBudgetThenTheHandBackBudget) {
     cfg.streaming = true;
     cfg.headless = true;
     cfg.reasoningBudget = 40000;  // about 160 KB
-    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
     cfg.maxTokens = 131072;
     cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
@@ -5137,7 +5145,7 @@ TEST(AgentReasoningBudget, RepeatedStopsGetTheBudgetThenTheHandBackBudget) {
     smallCfg.streaming = true;
     smallCfg.headless = true;
     smallCfg.reasoningBudget = 8192;
-    smallCfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    smallCfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
     smallCfg.maxTokens = 131072;
     smallCfg.contextSize = (std::max)(smallCfg.contextSize, 262144);
     ResilienceAgent smallAgent(smallCfg);
@@ -5191,7 +5199,7 @@ TEST(AgentReasoningBudget, AStoppedThinkIsHandedOnAndOnlyTheLatestIsKept) {
     cfg.streaming = true;
     cfg.headless = true;
     cfg.reasoningBudget = 4096;  // about 16 KB
-    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
     cfg.maxTokens = 131072;
     cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
@@ -5256,7 +5264,7 @@ TEST(AgentReasoningBudget, AHandedOnThinkNeverStartsInsideACharacter) {
         // An odd kept size (a window of 9001 keeps 9001 bytes) puts the cut inside a letter.
         cfg.contextSize = variant < 4 ? 9001 : 65536;
         cfg.reasoningBudget = variant < 4 ? 4096 : 16384;
-        cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+        cfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
         cfg.maxTokens = 131072;
         ResilienceAgent agent(cfg);
         agent.initForTest();
@@ -5286,7 +5294,7 @@ TEST(AgentReasoningBudget, ANoteIsRetiredWhateverComesBetweenTwoStops) {
     cfg.streaming = true;
     cfg.headless = true;
     cfg.reasoningBudget = 4096;
-    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
     cfg.maxTokens = 131072;
     cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
@@ -5315,7 +5323,7 @@ TEST(AgentReasoningBudget, ANoteIsRetiredOnceAToolWorksAndNeverSaved) {
     cfg.headless = true;
     cfg.finalCheck = false;  // counts requests exactly
     cfg.reasoningBudget = 4096;
-    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
     cfg.maxTokens = 131072;
     cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
@@ -5339,7 +5347,7 @@ TEST(AgentReasoningBudget, AWatchedRunHandsNothingOn) {
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.reasoningBudget = 4096;
-    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
     cfg.maxTokens = 131072;
     cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
@@ -6709,7 +6717,7 @@ TEST(AgentReasoningBudget, ABudgetPastTheReplyLimitIsHeldBelowIt) {
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.headless = true;
-    cfg.featureTier = "full";
+    cfg.modelId = kLargeModel;
     cfg.contextSize = 131072;
     cfg.maxTokens = 32768;
     cfg.reasoningBudget = 32768;
@@ -6765,7 +6773,7 @@ TEST(AgentReasoningBudget, ANoteShortenedByAFullContextIsStillRetired) {
     cfg.streaming = true;
     cfg.headless = true;
     cfg.reasoningBudget = 4096;
-    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.modelId = kLargeModel;  // a reply limit past the budget, so the budget is what stops it
     cfg.maxTokens = 131072;
     cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
@@ -6812,7 +6820,7 @@ TEST(AgentReasoningBudget, RepliesAfterAHandBackGetASmallerBudgetUntilTheModelAc
     cfg.headless = true;
     cfg.finalCheck = false;
     cfg.reasoningBudget = 32768;
-    cfg.featureTier = "full";
+    cfg.modelId = kLargeModel;
     cfg.maxTokens = 131072;
     cfg.contextSize = 262144;
     ResilienceAgent agent(cfg);
@@ -6940,7 +6948,7 @@ TEST(AgentReasoningBudget, AFailedToolEndsTheHandBackBudget) {
     cfg.headless = true;
     cfg.finalCheck = false;
     cfg.reasoningBudget = 32768;
-    cfg.featureTier = "full";
+    cfg.modelId = kLargeModel;
     cfg.maxTokens = 131072;
     cfg.contextSize = 262144;
     ResilienceAgent agent(cfg);
@@ -6962,7 +6970,7 @@ TEST(AgentReasoningBudget, TheClosingMessageNamesTheHandBackBudget) {
     cfg.maxSteps = 50;
     cfg.stepBudgetNotices = false;
     cfg.reasoningBudget = 32768;
-    cfg.featureTier = "full";
+    cfg.modelId = kLargeModel;
     cfg.maxTokens = 131072;
     cfg.contextSize = 262144;
     ResilienceAgent agent(cfg);
@@ -6993,7 +7001,7 @@ TEST(AgentReasoningBudget, FromTheSecondStopThinksGetHalfTheBudgetForTheRestOfTh
     cfg.stepBudgetNotices = false;
     cfg.finalCheck = false;
     cfg.reasoningBudget = 32768;
-    cfg.featureTier = "full";
+    cfg.modelId = kLargeModel;
     cfg.maxTokens = 131072;
     cfg.contextSize = 262144;
     ResilienceAgent agent(cfg);

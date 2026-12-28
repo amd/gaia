@@ -100,24 +100,3 @@ func TestACorruptConfigIsReportedForTheCoderChoice(t *testing.T) {
 		t.Fatalf("a corrupt config must be reported, got %+v", got)
 	}
 }
-
-func TestTheFeatureTierFollowsTheModelFromACleanHome(t *testing.T) {
-	got := readFeatureTier(probeWith(filepath.Join(t.TempDir(), "config.json")), noEnv)
-	if got.Tier != "" || got.Locked || got.Err != nil {
-		t.Fatalf("a missing config must follow the model, got %+v", got)
-	}
-}
-
-func TestTheSavedFeatureTierIsReadAndTheEnvironmentOutranksIt(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte(`{"feature_tier": "full"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFeatureTier(probeWith(path), noEnv); got.Tier != "full" || got.Locked {
-		t.Fatalf("got %+v", got)
-	}
-	env := func(k string) (string, bool) { return "Compact", k == FeatureTierEnv }
-	if got := readFeatureTier(probeWith(path), env); got.Tier != "compact" || !got.Locked {
-		t.Fatalf("the environment must decide and lock it, got %+v", got)
-	}
-}

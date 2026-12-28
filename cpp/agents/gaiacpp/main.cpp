@@ -165,7 +165,6 @@ struct Cli {
     std::string apiKeyEnv;
     std::optional<std::string> apiKeyHeader;  // "" resets a settings-file apiKeyHeader to Bearer
     std::string nativeTools;
-    std::string featureTier;
     std::string cwd;
     std::string mcpConfig;
     size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
@@ -205,6 +204,9 @@ struct Cli {
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
+    bool allFeatures = false;
+    bool noEmail = false;
+    bool noAudioTools = false;
     bool noBrowser = false;
     gaia::WebRequestLimits webLimits;
     bool noFileTools = false;
@@ -279,8 +281,6 @@ void printUsage() {
         "                            'Authorization: Bearer <key>' (e.g. api-key;\n"
         "                            \"\" for Bearer)\n"
         "  --native-tools MODE       auto | always | never (OpenAI tool calls)\n"
-        "  --feature-tier TIER       auto | full | compact: compact offers fewer tools\n"
-        "                            for a shorter prompt (env GAIA_FEATURE_TIER)\n"
         "  --ctx-size N              Context window to load the model with\n"
         "  --max-tokens N            Max tokens per reply (default: sized from the\n"
         "                            window the model is loaded with)\n"
@@ -356,7 +356,7 @@ void printUsage() {
         "                            of the ones connected in GAIA\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
         "  --transcribe-model ID     Whisper model for transcribe_audio (e.g. Whisper-Base on Lemonade)\n"
-        "  --image-model ID          Override the image model (default: image_model in config.json, else SDXL-Turbo); also enables image tools on compact models\n"
+        "  --image-model ID          Override the image model (default: image_model in config.json, else SDXL-Turbo); also enables image tools on small models\n"
         "  --embedding-model ID      Embedding model for document search (default with\n"
         "                            --provider fireworks; otherwise keyword search)\n"
         "  --config FILE             Settings file (default $GAIACPP_CONFIG, else\n"
@@ -395,6 +395,11 @@ void printUsage() {
         "  --no-media                Disable image generation, audio generation and transcription\n"
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
+        "  --no-pictures             Disable picture creation (same as --no-image-generation)\n"
+        "  --no-audio-tools          Disable transcription and sound generation, keep pictures\n"
+        "  --no-email                Leave out the built-in mailbox tools\n"
+        "  --all-features            Leave out only what the --no-* flags name. By default a small\n"
+        "                            model goes without pictures and helpers\n"
         "  --no-full-model-server    Load the chat model with one slot instead of three, which\n"
         "                            frees about 1 GB (GAIA's light and balanced modes)\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
@@ -702,7 +707,10 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--api-key-env") cli.apiKeyEnv = need(i, a);
         else if (a == "--api-key-header") cli.apiKeyHeader = need(i, a);
         else if (a == "--native-tools") cli.nativeTools = need(i, a);
-        else if (a == "--feature-tier") cli.featureTier = need(i, a);
+        else if (a == "--feature-tier" || a.rfind("--feature-tier=", 0) == 0)
+            usageError("--feature-tier was removed: what a small model goes without now follows the model. "
+                       "Drop the flag, or use --all-features to leave nothing out. To leave features out yourself, use --no-web, --no-skills, --no-memory, "
+                       "--no-documents, --no-vision, --no-pictures, --no-audio-tools, --no-email or --max-helpers 0.");
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
@@ -770,6 +778,10 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-audio-generation") cli.noAudioGeneration = true;
         else if (a == "--no-media") cli.noMedia = true;
         else if (a == "--no-vision") cli.noVision = true;
+        else if (a == "--no-pictures") cli.noImageGeneration = true;
+        else if (a == "--no-audio-tools") cli.noAudioTools = true;
+        else if (a == "--no-email") cli.noEmail = true;
+        else if (a == "--all-features") cli.allFeatures = true;
         else if (a == "--no-full-model-server") cli.noFullModelServer = true;
         else if (a == "--screenshots") cli.screenshots = true;
         else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a), a);
@@ -1035,7 +1047,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
                                  j[key].dump(-1, ' ', false, gaia::json::error_handler_t::replace) +
                                  ". Fix that value in the file and run again.");
     };
-    for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "apiKeyHeader", "featureTier", "responseMode",
+    for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "apiKeyHeader", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
                             "imageModel", "mcpConfig", "provider", "reasoningEffort",
                             "appendSystemPrompt"}) {
@@ -1266,8 +1278,6 @@ Settings buildSettings(const Cli& cli) {
 
     const std::string& envModel = startupEnv()[gaia::Setting::ModelId];
     if (!envModel.empty()) merged["modelId"] = envModel;
-    const std::string& envTier = startupEnv()[gaia::Setting::FeatureTier];
-    if (!envTier.empty()) merged["featureTier"] = envTier;
     // Resolve the same aliases as the library before pinConfig reapplies the launch settings.
     for (const auto s : {gaia::Setting::BaseUrl, gaia::Setting::CppBaseUrl}) {
         const std::string& url = startupEnv()[s];
@@ -1327,7 +1337,6 @@ Settings buildSettings(const Cli& cli) {
     if (!cli.apiKeyEnv.empty()) merged["apiKeyEnv"] = cli.apiKeyEnv;
     if (cli.apiKeyHeader) merged["apiKeyHeader"] = *cli.apiKeyHeader;
     if (!cli.nativeTools.empty()) merged["nativeToolCalls"] = cli.nativeTools;
-    if (!cli.featureTier.empty()) merged["featureTier"] = cli.featureTier;
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.reasoningBudget >= 0) merged["reasoningBudget"] = cli.reasoningBudget;
@@ -1698,9 +1707,11 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.imageTools = !cli.noMedia && !cli.noImageGeneration;
     o.enable3dTools = o.imageTools && cli.enable3dTools;
     o.enableImageEditing = o.imageTools && cli.enableImageEditing;
-    o.audioGeneration = !cli.noMedia && !cli.noAudioGeneration;
-    if (!cli.noMedia) o.transcribeModel = settings.transcribeModel;
+    o.audioGeneration = !cli.noMedia && !cli.noAudioTools && !cli.noAudioGeneration;
+    if (!cli.noMedia && !cli.noAudioTools) o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
+    o.allFeatures = cli.allFeatures;
+    o.email = !cli.noEmail;
     if (o.imageTools) o.imageModel = settings.imageModel;
     o.visionModel = cli.visionModel;
     o.webTools = !cli.noWeb && !cli.bareWeb;
@@ -2944,6 +2955,10 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
+        if (!gaia::detail::trim(startupEnv()[gaia::Setting::RetiredFeatureTier]).empty()) {
+            usageError("GAIA_FEATURE_TIER was removed. Unset it and choose a size under Features, "
+                       "or use --all-features to offer every part.");
+        }
         if (cli.noFullModelServer) gaia::setFullModelServerOff(true);
         // Exactly "1", as the Python agent reads it.
         if (startupEnv()[gaia::Setting::MemoryDisabled] == "1") cli.noMemory = true;
@@ -3006,15 +3021,6 @@ int main(int argc, char** argv) {
             so.baseUrl = cli.baseUrl;
             so.defaultModel = cli.model.empty() ? startupEnv()[gaia::Setting::ModelId] : cli.model;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
-            std::string tier = cli.featureTier.empty() ? startupEnv()[gaia::Setting::FeatureTier] : cli.featureTier;
-            const size_t first = tier.find_first_not_of(" \t\r\n");
-            if (first == std::string::npos) {
-                tier.clear();
-            } else {
-                tier = tier.substr(first, tier.find_last_not_of(" \t\r\n") - first + 1);
-                tier = gaia::detail::lowerAscii(std::move(tier));
-            }
-            so.featureTier = std::move(tier);
             so.noMemory = cli.noMemory;
             so.preApproveTools = cli.preApproveTools;
             so.noWeb = cli.noWeb;
@@ -3034,6 +3040,9 @@ int main(int argc, char** argv) {
             so.noDocuments = cli.noDocuments;
             if (!cli.noDocuments) so.embeddingModel = cli.embeddingModel;
             so.noVision = cli.noVision;
+            so.allFeatures = cli.allFeatures;
+            so.noEmail = cli.noEmail;
+            so.noAudioTools = cli.noAudioTools;
             so.noBrowser = cli.noBrowser;
             so.webLimits = cli.webLimits;
             so.noFileTools = cli.noFileTools;

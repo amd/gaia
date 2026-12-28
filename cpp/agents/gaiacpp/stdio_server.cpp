@@ -1276,6 +1276,7 @@ int StdioServer::run() {
             }
             if (item.kind == Item::ListTools) {
                 // Read on the turn thread so skill and MCP changes are visible in queue order.
+                agent_.syncModelTools();
                 json catalog = json::object();
                 for (const auto& [name, info] : agent_.tools().allTools()) {
                     if (!info.enabled || info.policy == ToolPolicy::DENY) continue;

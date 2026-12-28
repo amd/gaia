@@ -111,10 +111,14 @@ func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 			t.Errorf("the terminal UI passes %s, which %s does not accept", flag, gaiacppParser)
 		}
 	}
-	for _, flag := range []string{UseClaudeFlag, ClaudeModelFlag} {
+	for _, flag := range []string{UseClaudeFlag, ClaudeModelFlag, catalog.GaiacppDecidedFlag,
+		"--no-pictures", "--no-audio-tools", "--no-email", "--no-image-generation", "--no-audio-generation", "--no-media"} {
 		if !accepted[flag] || refused[flag] {
 			t.Errorf("%s must be accepted by %s", flag, gaiacppParser)
 		}
+	}
+	if !refused["--feature-tier"] {
+		t.Error("--feature-tier must give an explicit removal error")
 	}
 
 	for _, opts := range []ForAgentOptions{
@@ -190,7 +194,7 @@ func TestTheNativeAgentStartsOnGAIAsLocalModel(t *testing.T) {
 		config string
 		want   []string
 	}{
-		{`{"harness_mode":"full","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--stdio", "--model", "Qwen3.5-2B-GGUF"}},
+		{`{"harness_mode":"full","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--stdio", "--model", "Qwen3.5-2B-GGUF", "--all-features"}},
 		{`{"default_model":"claude-sonnet-4-6"}`, []string{"--stdio"}},
 	} {
 		path := filepath.Join(t.TempDir(), "config.json")
@@ -381,9 +385,9 @@ func TestTheNativeAgentGetsTheFlagsForTheSavedFeatures(t *testing.T) {
 		config string
 		want   []string
 	}{
-		{`{"harness_mode":"light"}`, []string{"--stdio", "--model", "m", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-media", "--max-helpers", "0", "--no-full-model-server"}},
-		{`{"harness_mode":"full","harness_parts":{"web":false}}`, []string{"--stdio", "--model", "m", "--no-web"}},
-		{`{"harness_mode":"full","harness_parts":{"full_model_server":false}}`, []string{"--stdio", "--model", "m", "--no-full-model-server"}},
+		{`{"harness_mode":"light"}`, []string{"--stdio", "--model", "m", "--all-features", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--no-audio-tools", "--no-email", "--max-helpers", "0", "--no-full-model-server"}},
+		{`{"harness_mode":"full","harness_parts":{"web":false}}`, []string{"--stdio", "--model", "m", "--all-features", "--no-web"}},
+		{`{"harness_mode":"full","harness_parts":{"full_model_server":false}}`, []string{"--stdio", "--model", "m", "--all-features", "--no-full-model-server"}},
 		{`{}`, []string{"--stdio", "--model", "m"}},
 	} {
 		t.Setenv(catalog.HarnessRAMEnv, "64")
@@ -437,7 +441,7 @@ func TestTheNativeAgentOnACloudModelGetsNoWindowCap(t *testing.T) {
 	}
 	defer c.Close()
 	args := c.(*SubprocessClient).args
-	want := []string{"--stdio", "--model", "fireworks.glm", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-media", "--max-helpers", "0", "--no-full-model-server"}
+	want := []string{"--stdio", "--model", "fireworks.glm", "--all-features", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--no-audio-tools", "--no-email", "--max-helpers", "0", "--no-full-model-server"}
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("argv = %v, want %v", args, want)
 	}
@@ -449,27 +453,29 @@ func TestTheNativeAgentOnACloudModelGetsNoWindowCap(t *testing.T) {
 }
 
 // With no saved mode the flags follow this PC: a 16 GB one, or one of up to
-// 32 GB whose chat model is the 2B, runs Light, and never on a cloud chat model.
+// 32 GB whose chat model is the 2B, runs Light, and a cloud chat model runs Full.
 // The user's own overrides go on top.
 func TestTheNativeAgentGetsTheFlagsAutomaticPicks(t *testing.T) {
-	light := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-media", "--max-helpers", "0", "--no-full-model-server"}
+	// For the default Gemma, gaiacpp already leaves out pictures, email and helpers.
+	light := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-audio-tools", "--no-full-model-server"}
+	unlisted := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--no-audio-tools", "--no-email", "--max-helpers", "0", "--no-full-model-server"}
 	for _, tc := range []struct {
 		ram, config string
 		want        []string
 	}{
 		{"16", `{}`, light},
 		{"15.9", `{"harness_mode":null}`, light},
-		{"32", `{"default_model":"Qwen3.5-2B-GGUF"}`, light},
+		{"32", `{"default_model":"Qwen3.5-2B-GGUF"}`, []string{"--no-documents", "--no-vision", "--no-audio-tools", "--no-full-model-server"}},
 		{"32.1", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
 		{"64", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
-		{"16", `{"run_mode":"cloud"}`, []string{"--no-media", "--max-helpers", "0", "--no-full-model-server"}},
-		{"16", `{"last_model":"fireworks.glm-5","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--no-media", "--max-helpers", "0", "--no-full-model-server"}},
-		{"16", `{"last_model":"hybrid"}`, light},
+		{"16", `{"run_mode":"cloud"}`, nil},
+		{"16", `{"last_model":"fireworks.glm-5","default_model":"Qwen3.5-2B-GGUF"}`, nil},
+		{"16", `{"last_model":"hybrid"}`, unlisted},
 		{"64", `{"run_mode":"cloud"}`, nil},
-		{"16", `{"harness_parts":{"memory":true}}`, light[1:]},
-		{"32", `{}`, []string{"--no-media", "--max-helpers", "0", "--no-full-model-server"}},
+		{"16", `{"harness_parts":{"memory":true}}`, append([]string{"--all-features"}, unlisted[1:]...)},
+		{"32", `{}`, []string{"--no-audio-tools", "--no-full-model-server"}},
 		{"64", `{}`, nil},
-		{"16", `{"harness_mode":"full"}`, nil},
+		{"16", `{"harness_mode":"full"}`, []string{"--all-features"}},
 	} {
 		path := filepath.Join(t.TempDir(), "config.json")
 		if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {
@@ -477,17 +483,69 @@ func TestTheNativeAgentGetsTheFlagsAutomaticPicks(t *testing.T) {
 		}
 		t.Setenv("GAIA_CONFIG_FILE", path)
 		t.Setenv(catalog.HarnessRAMEnv, tc.ram)
-		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m"})
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		sub := c.(*SubprocessClient)
-		want := append([]string{"--stdio", "--model", "m"}, tc.want...)
-		if !reflect.DeepEqual(sub.args, want) {
-			t.Errorf("%s GB %s: argv = %v, want %v", tc.ram, tc.config, sub.args, want)
+		// A saved local model is also passed to the child. Here we check
+		// just the feature flags without replacing that model with a dummy.
+		flags := sub.args[1:]
+		if len(flags) >= 2 && flags[0] == "--model" {
+			flags = flags[2:]
+		}
+		if !slices.Equal(flags, tc.want) {
+			t.Errorf("%s GB %s: argv = %v, want features %v", tc.ram, tc.config, sub.args, tc.want)
 		}
 		assertGaiacppAccepts(t, sub.args)
 		c.Close()
+	}
+}
+
+func TestTheLaunchTargetDecidesAutomaticFeatures(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "16")
+	const local = "Qwen3.5-2B-GGUF"
+	const custom = "venice.some-model"
+	for _, tc := range []struct {
+		config string
+		opts   ForAgentOptions
+		want   []string
+	}{
+		{`{"run_mode":"cloud","last_model":"fireworks.glm-5"}`, ForAgentOptions{Model: local},
+			[]string{"--stdio", "--model", local, "--no-documents", "--no-vision", "--no-audio-tools", "--no-full-model-server"}},
+		{`{"default_model":"Qwen3.5-2B-GGUF"}`, ForAgentOptions{UseClaude: true},
+			[]string{"--stdio", UseClaudeFlag}},
+		{`{"default_model":"Qwen3.5-2B-GGUF"}`, ForAgentOptions{Model: "fireworks.glm-5"},
+			[]string{"--stdio", "--model", "fireworks.glm-5"}},
+		{`{"last_provider":"venice","last_model":"venice.some-model"}`, ForAgentOptions{},
+			[]string{"--stdio", "--model", custom}},
+		{`{"default_model":"Qwen3.5-2B-GGUF","cloud_providers":[{"id":"venice"}]}`, ForAgentOptions{Model: custom},
+			[]string{"--stdio", "--model", custom}},
+		{`{"harness_mode":"full","harness_parts":{"email":false}}`, ForAgentOptions{UseClaude: true},
+			[]string{"--stdio", UseClaudeFlag, "--all-features", "--no-email"}},
+	} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GAIA_CONFIG_FILE", path)
+		c, err := ForAgent(nativeAgent(t), tc.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.(*SubprocessClient).args
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.config, got, tc.want)
+		}
+		assertGaiacppAccepts(t, got)
+		c.Close()
+	}
+}
+
+func TestTheNativeAgentRefusesTheRetiredTier(t *testing.T) {
+	t.Setenv("GAIA_FEATURE_TIER", "small")
+	if _, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m"}); err == nil || !strings.Contains(err.Error(), "GAIA_FEATURE_TIER was removed") {
+		t.Fatalf("got %v, want a removal error", err)
 	}
 }
 
@@ -527,7 +585,7 @@ func TestAnOlderGaiacppGetsOnlyTheFlagsItKnows(t *testing.T) {
 		t.Errorf("argv = %v, want %v", got, want)
 	}
 	said := strings.Join(logged, "\n")
-	if !strings.Contains(said, "document_search, image_reading") || !strings.Contains(said, "gaia init") {
+	if !strings.Contains(said, "document_search, image_reading, pictures, media, email") || !strings.Contains(said, "gaia init") {
 		t.Errorf("the log does not name the parts left on and the fix: %q", said)
 	}
 }

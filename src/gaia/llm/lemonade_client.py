@@ -2917,10 +2917,6 @@ class ModelRequirement:
     # ``chat_template_kwargs`` for the least reasoning the template allows, for
     # a model that cannot switch reasoning off and grades it under another name.
     least_reasoning: Optional[Dict[str, str]] = None
-    # Which agent features the model gets (``gaia.agents.base.model_features``).
-    # A capability of the model, not the device: Gemma gets "compact" on the
-    # GPU and the NPU alike.
-    feature_tier: str = "full"
 
     @property
     def engine_extra_gb(self) -> float:
@@ -3019,7 +3015,6 @@ MODELS = {
         # tokens each.
         max_ctx_size=131072,
         kv_bytes_per_token=16384,
-        feature_tier="compact",
     ),
     # --- Qwen3.5 4B and 2B: the defaults below Gemma ---
     # Lemonade built-ins on llama.cpp (UD-Q4_K_XL + F16 vision projector), so
@@ -3040,7 +3035,6 @@ MODELS = {
         # 2.1 GB at 64K, 8.6 GB at its native 256K.
         max_ctx_size=262144,
         kv_bytes_per_token=32768,
-        feature_tier="compact",
     ),
     "qwen3.5-2b": ModelRequirement(
         model_type=ModelType.LLM,
@@ -3059,7 +3053,6 @@ MODELS = {
         # 0.8 GB at 64K, 3.2 GB at its native 256K.
         max_ctx_size=262144,
         kv_bytes_per_token=12288,
-        feature_tier="compact",
     ),
     # --- Text-only twins: the weights above, no vision projector ---
     "qwen3.5-4b-text": ModelRequirement(
@@ -3075,7 +3068,6 @@ MODELS = {
         size_gb=2.91,
         max_ctx_size=262144,
         kv_bytes_per_token=32768,
-        feature_tier="compact",
     ),
     "qwen3.5-2b-text": ModelRequirement(
         model_type=ModelType.LLM,
@@ -3093,7 +3085,6 @@ MODELS = {
         size_gb=1.34,
         max_ctx_size=262144,
         kv_bytes_per_token=12288,
-        feature_tier="compact",
     ),
     # --- Qwen3.8-Flash-Next: opt-in on a 128 GB Strix Halo, never a default ---
     # 125B MoE (6B active) + 51B n-gram embedding; needs llama.cpp's qwen4exp
@@ -3285,7 +3276,6 @@ MODELS = {
         # No size_gb: the email agent runs it, and a size adds memory refusals.
         max_ctx_size=131072,
         tool_calling=True,
-        feature_tier="compact",
     ),
     # --- NPU twin of the GPU default (FastFlowLM build, a Lemonade built-in) ---
     # Native tool calls work (FLM v1.0.7), as for E2B above.
@@ -3301,7 +3291,6 @@ MODELS = {
         tool_calling=True,
         vision=True,
         size_gb=9.1,
-        feature_tier="compact",
     ),
     # --- Qwen4 35B A3B on the NPU (FastFlowLM build, a Lemonade built-in) ---
     # 45 GB on disk: FastFlowLM loads about 25 GB and reads a 22 GB token table

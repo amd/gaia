@@ -860,14 +860,14 @@ describe('SetupScreen: first run, local', () => {
     });
 
     it.each([
-        ['full', 'gaiapy', true],
-        ['compact', 'gaiapy', false],
-        ['full', 'gaiacpp', true],
-        ['compact', 'gaiacpp', false],
-    ] as const)('offers the inbox by model tier (%s), including with a saved %s setting', async (tier, agent, offered) => {
+        [true, 'gaiapy', true],
+        [false, 'gaiapy', false],
+        [true, 'gaiacpp', true],
+        [false, 'gaiacpp', false],
+    ] as const)('offers the inbox by model capability (reads mail: %s), including with a saved %s setting', async (readsMail, agent, offered) => {
         mockedApi.getStartScreen.mockResolvedValue({ ...START, cards: [{ ...START.cards[0], skill: 'inbox-triage', title: 'Triage my inbox' }, START.cards[0]] });
         mockedApi.getAgentPrograms.mockResolvedValue({ current: agent, programs: [] } as never);
-        const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0, feature_tier: tier });
+        const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0, reads_mail: readsMail });
         mockedApi.getSetupPlan.mockResolvedValueOnce(COLD_BIG()).mockResolvedValue(plan([done(QWEN), done(EMBED)]));
         await startLocal();
         await screen.findByRole('button', { name: /Research a topic/ });

@@ -105,7 +105,9 @@ def _run_turn(world: World, surface: str, selected: str) -> list[dict]:
     prompt = "Lighthouse color?"
     rule = {"when": prompt, "then": ANSWER}
     if selected == SMALL:
-        rule["tool_calls"] = [{"name": "list_skills", "arguments": {}}]
+        # Light can list files. An unavailable tool would test error recovery
+        # and turn thinking back on for the second reply.
+        rule["tool_calls"] = [{"name": "list_files", "arguments": {}}]
     # A cheap, low-stakes request should resolve to the saved local model.
     decision = {
         "kind": "answer_question",
@@ -335,8 +337,8 @@ def test_recall_and_tool_calls_reach_memory_dashboard(tmp_path, harness):
                 world,
                 text,
                 "--dangerously-skip-permissions",
+                "--all-features",
                 GAIA_MEMORY_DISABLED="0",
-                GAIA_FEATURE_TIER="full",
             )
             assert result.exit_code == 0, result.said
             return result.answer
@@ -396,9 +398,9 @@ def test_web_search_reports_the_202_instead_of_inventing_empty_results(
                 world,
                 prompt,
                 "--dangerously-skip-permissions",
+                "--all-features",
                 GAIA_WEB_SEARCH_URL=f"http://127.0.0.1:{server.server_port}/",
                 GAIA_WEB_ALLOWED_HOSTS="127.0.0.1",
-                GAIA_FEATURE_TIER="full",
                 TAVILY_API_KEY="",
                 BRAVE_API_KEY="",
                 PERPLEXITY_API_KEY="",

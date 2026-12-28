@@ -32,18 +32,49 @@ func harnessConfig(t *testing.T, body string) string {
 	return path
 }
 
-// No file is automatic: Full on a 64 GB PC, Light on a 16 GB one.
+// No file is automatic on Gemma: Balanced on a 64 GB PC, Light on a 16 GB one.
 func TestReadHarnessSetupWithNoFileIsAutomatic(t *testing.T) {
 	harnessConfig(t, "")
 	t.Setenv(catalog.HarnessRAMEnv, "64")
 	s, _, err := ReadHarnessSetup()
-	if err != nil || s.Mode != "full" || !s.Auto || s.Customized() {
+	if err != nil || s.Mode != "balanced" || !s.Auto || s.Customized() {
 		t.Fatalf("setup=%+v err=%v", s, err)
 	}
 	t.Setenv(catalog.HarnessRAMEnv, "16")
 	s, _, err = ReadHarnessSetup()
 	if err != nil || s.Mode != "light" || !s.Auto || s.AutoReason != catalog.AutoReasonRAM {
 		t.Fatalf("setup=%+v err=%v", s, err)
+	}
+}
+
+func TestFeaturesNoticeFollowsTheLaunchModel(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "16")
+	harnessConfig(t, `{"harness_last_mode":"full","run_mode":"cloud","last_model":"fireworks.glm-5"}`)
+	s, due, err := FeaturesNoticeForLaunch("Qwen3.5-2B-GGUF", false)
+	if err != nil || !due || s.Host.Cloud || s.Mode != "light" {
+		t.Fatalf("local launch: %+v, due=%v err=%v", s, due, err)
+	}
+	harnessConfig(t, `{"harness_last_mode":"full","default_model":"Qwen3.5-2B-GGUF"}`)
+	if s, due, err = FeaturesNoticeForLaunch("", true); err != nil || due || !s.Host.Cloud || s.Mode != "full" {
+		t.Fatalf("Claude launch: %+v, due=%v err=%v", s, due, err)
+	}
+}
+
+func TestAutomaticRecognizesTheSavedProviderWhileEditingFeatures(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "16")
+	for _, config := range []string{
+		`{"last_model":"venice.some-model","last_provider":"venice"}`,
+		`{"last_model":"venice.some-model","cloud_providers":[{"id":"venice"}]}`,
+	} {
+		harnessConfig(t, config)
+		s, _, err := WriteHarnessPart("email", false)
+		if err != nil || !s.Host.Cloud || s.Mode != "full" || s.On("email") || !s.Decided() {
+			t.Fatalf("custom cloud: %+v, err=%v", s, err)
+		}
+	}
+	harnessConfig(t, `{"last_model":"user.Qwen3.5-2B-Text-GGUF","last_provider":"user"}`)
+	if s, _, err := ReadHarnessSetup(); err != nil || s.Host.Cloud || s.Mode != "light" {
+		t.Fatalf("local model: %+v, err=%v", s, err)
 	}
 }
 
@@ -277,6 +308,23 @@ func TestSyncChatModelKeepsTheVisionModelWhenTheTwinCannotBeSetUp(t *testing.T) 
 		if !strings.Contains(logged(), why.Error()) || !strings.Contains(logged(), "Qwen3.5-2B-GGUF") {
 			t.Errorf("%s: the reason is not in the TUI log:\n%s", name, logged())
 		}
+	}
+}
+
+func TestAutomaticPicksTheTextTwinForTheLaunchModel(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "32")
+	harnessConfig(t, `{"run_mode":"cloud","last_model":"fireworks.glm-5"}`)
+	calls := twinsRegister(t, nil)
+	if got := FeatureChatModel(context.Background(), "", "Qwen3.5-2B-GGUF"); got != "user.Qwen3.5-2B-Text-GGUF" {
+		t.Errorf("local 2B launch inherited cloud image reading: %q", got)
+	}
+	// The 4B's Balanced preset still reads images on the same PC.
+	harnessConfig(t, `{"last_model":"Qwen3.5-2B-GGUF"}`)
+	if got := FeatureChatModel(context.Background(), "", "Qwen3.5-4B-GGUF"); got != "Qwen3.5-4B-GGUF" {
+		t.Errorf("local 4B launch inherited the 2B's smaller preset: %q", got)
+	}
+	if !reflect.DeepEqual(*calls, []string{"|user.Qwen3.5-2B-Text-GGUF"}) {
+		t.Errorf("unexpected twin registrations: %v", *calls)
 	}
 }
 

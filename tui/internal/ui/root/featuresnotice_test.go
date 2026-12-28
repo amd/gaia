@@ -18,9 +18,9 @@ import (
 
 const (
 	lightNoticeNative = "GAIA is running in Light on this PC to save memory: memory, document search, image reading, " +
-		"skills, media creation and helper agents are off. Type /features full to use everything, or /features to see the parts."
+		"skills, picture creation, audio, email and helper agents are off. Type /features full to use everything, or /features to see the parts."
 	lightNoticePython = "GAIA is running in Light on this PC to save memory: memory, document search, image reading, " +
-		"skills and media creation are off. Type /features full to use everything, or /features to see the parts."
+		"skills, picture creation, audio and email are off. Type /features full to use everything, or /features to see the parts."
 	noticeOpening = "GAIA is running in "
 )
 
@@ -100,9 +100,9 @@ func TestTheFeaturesNoticeNamesThePythonAgentsParts(t *testing.T) {
 func TestTheFeaturesNoticeIsNotShownWhenItDoesNotApply(t *testing.T) {
 	for name, c := range map[string]struct{ ram, config, after string }{
 		"seen":   {"16", `{"features_notice_seen":true}`, `{"features_notice_seen":true,"harness_last_mode":"light"}`},
-		"full":   {"64", `{}`, `{"harness_last_mode":"full"}`},
+		"full":   {"64", `{"last_model":"Qwen4-35B-A3B-GGUF"}`, `{"last_model":"Qwen4-35B-A3B-GGUF","harness_last_mode":"full"}`},
 		"chosen": {"16", `{"harness_mode":"light"}`, `{"features_notice_seen":true,"harness_last_mode":"light","harness_mode":"light"}`},
-		"none":   {"64", ``, `{"harness_last_mode":"full"}`},
+		"none":   {"64", ``, `{"features_notice_seen":true,"harness_last_mode":"balanced"}`},
 	} {
 		m, f := startGaia(t, preflight.FlagshipAgentNative, c.ram, c.config)
 		if strings.Contains(transcript(m), noticeOpening) {
@@ -219,7 +219,7 @@ func TestAFeaturesNoticeThatCannotBeCheckedIsSaidInTheTranscript(t *testing.T) {
 	// the switch to gaia, and said there.)
 	orig := featuresNoticeDue
 	t.Cleanup(func() { featuresNoticeDue = orig })
-	featuresNoticeDue = func() (catalog.HarnessSetup, bool, error) {
+	featuresNoticeDue = func(string, bool) (catalog.HarnessSetup, bool, error) {
 		return catalog.HarnessSetup{}, false, errors.New("cannot read ~/.gaia/config.json: permission denied")
 	}
 

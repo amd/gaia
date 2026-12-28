@@ -42,7 +42,7 @@ The groups are listed here in the app's order. Each section links to the page th
 | **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | [Permissions](/guides/agent-ui/control#permissions) |
 |  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | [Privacy](/guides/agent-ui/control#privacy) |
 | **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | [The model server](#the-model-server), [Logs](#logs) |
-|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | [Improve GAIA while using it](/guides/harness-engineering) |
+|  | **Developer** | **Developer mode**, who fixes things, dynamic tools, MCP servers | [Improve GAIA while using it](/guides/harness-engineering) |
 
 **Models** also has rows straight to cloud keys, cloud spending, the models on this PC, adding one from Hugging Face, GPU memory, the model server and the embedding model. **Abilities** has one to **Summarize long chats**.
 
@@ -109,11 +109,15 @@ If its file fails verification when starting a chat, **Download Fast and light a
 
 <Accordion title="Features">
 
-How much of GAIA runs: **Automatic** (the default; GAIA picks for this PC and
-says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,
-document search and skills) or **Full**. Each card says about how much memory it
+How much of GAIA runs: **Automatic** (the default; GAIA picks for your chat
+model and PC and says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,
+document search, image reading and skills) or **Full**. Each card says about how much memory it
 saves. **Customize** switches single parts on or off, each with a line on what
-it does; a part that does nothing for the agent in use says so, and so does a part the chat model never gets ("Not offered on Qwen3.5 2B"), whatever the mode. A changed setup
+it does; a part that does nothing for the agent in use says so. A part Automatic
+leaves off says why: **Not offered on** the chat model's name, since a larger model has it,
+or off to save memory. You can turn it on anyway. A part the chat model hasn't passed
+GAIA's tests for is marked **Not reliable on** that model. When you pick another chat
+model and that changes a part, the chat screen says what changed and why in one line. A changed setup
 shows **Customized from** its mode and a **Reset** button. Changes apply from
 your next message in any chat, and GAIA restarts the agent for them; while a
 chat is answering, they are refused until it finishes. Turning image reading
@@ -218,8 +222,6 @@ See [Developer mode](/reference/harnesses#developer-mode) for setup and limitati
 Dynamic tools and the state of your MCP servers are here too.
 
 **Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.
-
-**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice.
 
 </Accordion>
 

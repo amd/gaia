@@ -50,7 +50,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ## Flags
 
-"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config`, `--learning`, the three `--browser-*` limits and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
+"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--all-features`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config`, `--learning`, the three `--browser-*` limits and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
 
 ### Model and endpoint
 
@@ -62,7 +62,6 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--api-key-env VAR` | A variable name (`GAIA_API_KEY`, then `LEMONADE_API_KEY`) | All | The variable holding the endpoint's key. A named variable that is unset stops the run |
 | `--api-key-header NAME` | An HTTP header name (`Authorization: Bearer <key>`) | All but daemon | Sends the key as `NAME: <key>`, for a gateway that checks a named header such as `api-key`. `""` goes back to Bearer when a settings file names one |
 | `--native-tools MODE` | `auto` (default), `always`, `never` | All, daemon | Whether tools go to the model as OpenAI tool definitions. `auto` asks GAIA's model table, then the server. In the daemon it applies to every chat and turn; unset, `fireworks.*` uses `always` and other models `auto` |
-| `--feature-tier TIER` | `auto` (default), `full`, `compact` | All | `compact` offers fewer tools for a shorter prompt. Env `GAIA_FEATURE_TIER` |
 | `--ctx-size N` | Whole number above 0 ([the size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia), else 32768 or the model's own minimum; for a hosted model, such as a `fireworks.` or `amd.` one, the window its catalogue lists, else 131072, capped by `max_context_tokens`) | All | Context window. gaiacpp loads the model at this size only through Lemonade's `/api/v1`. A model already loaded with a larger window keeps it, and gaiacpp uses it up to `max_context_tokens`. On a server you name, one loaded with a smaller window [keeps it too](/cpp/gaia-agent#lemonade-integration) unless you give a larger size here. Env `GAIA_CONTEXT_SIZE` |
 | `--max-tokens N` | Whole number above 0 (sized from the window) | All | Most tokens in one reply. Unset, it is a quarter of the window, at least 8192 or half the window if that is smaller, at most 32768: 8192 at 32K, 16384 at 64K. A reply never gets more than half the window. Env `GAIA_MAX_TOKENS` |
 | `--temperature T` | 0 to 2 (the model card's sampling, else 0.2) | All | A temperature you give replaces the card's sampling |
@@ -129,6 +128,11 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `skill_status`, `load_skill`, `unload_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |
 | `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled. Env `GAIA_MEMORY_DISABLED=1` |
 | `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
+| `--all-features` | All, daemon | Leaves nothing out because of the chat model. Without it, pictures, email and helpers are off on a small model, and the 2B also goes without memory and skills. The other `--no-*` flags still apply |
+| `--feature-tier` | All | Removed: passing it stops the launch with an error. The model now decides the defaults. Use `--all-features` to keep every feature, or turn single features off with the other flags here |
+| `--no-pictures` | All, daemon | Alias for `--no-image-generation`. An explicit image model does not override this setting. |
+| `--no-audio-tools` | All, daemon | Disable speech, music, sound effects and transcription without affecting picture creation. |
+| `--no-email` | All, daemon | Leave out the built-in read-only mailbox tools. They also require web access and a mailbox grant. |
 | `--no-vision` | All, daemon | No `analyze_image`; image attachments are refused |
 | `--no-full-model-server` | All, daemon | Loads a llama.cpp chat model with one slot and a smaller cache instead of three slots, about 1 GB less. GAIA passes it in Light and Balanced mode. A config of `harness_mode` `light` or `balanced` does the same |
 | `--bare` | All | No web tools, plus `--no-vision --no-memory --no-documents --no-skills` (a configured skill set still loads). Shell commands keep the network; add `--no-web` to refuse that too |
@@ -146,7 +150,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` and `transcribe_media` with this model, such as `Whisper-Base` |
-| `--no-media` | All | Disable image and audio generation, model listings, image history and transcription. Image reading is controlled separately by `--no-vision`. |
+| `--no-media` | All, daemon | Disable image and audio generation, model listings, image history and transcription. Image reading is controlled separately by `--no-vision`. |
 | `--image-model ID` | All | Configures `generate_image` with this model, such as `SDXL-Turbo` |
 | `--embedding-model ID` | All | Adds semantic ranking to keyword search. For attachments the sidecar automatically uses the saved GPU or NPU search model when installed locally. A sidecar override requires a downloaded local recipe on a loopback server. |
 
@@ -246,7 +250,6 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `nativeToolCalls` | `"auto"`, `"always"`, `"never"` | `"auto"` | Tool protocol |
 | `toolChoice` | `"auto"`, `"required"` | `"auto"` | `tool_choice` sent with native tool calls |
 | `responseMode` | `"conversational"`, `"planning"` | `"conversational"` (`"planning"`) | Reply shape asked for on the text tool protocol |
-| `featureTier` | `"auto"`, `"full"`, `"compact"` | `"auto"` | Tool tier |
 | `llmRetries` | integer ≥ 0 | 3 by default, 6 for `-p` | Extra tries after a failed model call. An unreachable server or a damaged stream before an answer begins gets at most 3 retries |
 | `maxToolResultChars` | integer ≥ 1000 | 16000 | Longer tool output is clipped; the model reads the rest with `read_tool_output` |
 | `maxHistoryMessages` | integer ≥ 0 | 0 (40) | Message cap between turns; 0 = none. History is fitted to the window either way |
@@ -323,7 +326,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
 | `GAIA_EVICT_THRESHOLD` | library | Half the window | Prompt tokens past which old tool results are evicted |
 | `GAIA_FAST` | gaiacpp | off | `1` starts a short conversational session with shell, CLI setup and optional search tools |
-| `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
+| `GAIA_FEATURE_TIER` | gaiacpp | Unset | Removed. Unset this and choose a size under Features or use `--all-features` |
 | `GAIA_FINAL_CHECK` | gaiacpp | `1` | `0` takes a `-p` run's first answer as given, as `--no-final-check` |
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
 | `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
@@ -430,7 +433,7 @@ An entry that is itself wrong (a key of the wrong type, a `timeout` out of range
 
 ## Built-in tools
 
-The tools a model can use depend on its tier, the session, flags, installed skills and connected MCP servers. Some tools are available through `search_tools` and `call_tool` without appearing in the initial prompt. In `gaiacpp serve`, the `tools` field of `GET /health` counts all registered tools, including those disabled on the compact tier. `get_tools_info()` in the Python SDK lists the current session's tools.
+The tools a model can use depend on the model, the session, flags, installed skills and connected MCP servers. Some tools are available through `search_tools` and `call_tool` without appearing in the initial prompt. In `gaiacpp serve`, the `tools` field of `GET /health` counts all registered tools, including those disabled on small models. `get_tools_info()` in the Python SDK lists the current session's tools.
 
 **Policy** describes the tool's own approval check. **Ask** tools request approval. A plain `-p` run approves them, while `-p --accept-edits` approves only qualifying file edits and `--mcp` denies them without `--dangerously-skip-permissions`. **Free** tools run without this check. A separate check can ask before a web or MCP call sends private information.
 
@@ -441,8 +444,8 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Files | `file_write`, `file_edit` | Ask | Always |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check that names no dot-file | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
-| Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
-| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Ask if the repository's settings name a program to run or can't be read | Not on the compact tier |
+| Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on a small model |
+| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Ask if the repository's settings name a program to run or can't be read | Not on a small model |
 | Web | `web_search` | Free | Not with `--no-web`, `--bare` |
 | Web | `web_fetch` | Ask when the link sends another site's address to a third party | Not with `--no-web`, `--bare` |
 | Web | `open_url` (opens a public link in the default browser) | Ask unless you typed the link this turn | Not with `--no-web`, `--bare` |
@@ -452,13 +455,13 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Browser pane | `browser_browse`, `browser_click`, `browser_type` | Ask unless a site approval covers the action | Saved Agent UI chats with a browser pane |
 | Browser pane | `browser_upload` | Ask each time | Saved Agent UI chats with a browser pane |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
-| Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
+| Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on a small model |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
 | Memory | `forget`, `forget_everything` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare` |
-| Memory | `update_memory` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare`, or on the compact tier (`forget` then `remember` replaces a fact there) |
+| Memory | `update_memory` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare`, or on a small model (`forget` then `remember` replaces a fact there) |
 | Automations | `list_automations` | Free | Always |
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
-| Learning | `list_skill_suggestions` | Free | With `--learning` or `GAIA_LEARNING=1` on the full tier, with skills, learned corrections and non-private memory enabled |
+| Learning | `list_skill_suggestions` | Free | With `--learning` or `GAIA_LEARNING=1` on a larger model, with skills, learned corrections and non-private memory enabled |
 | Learning | `review_skill_suggestion`, `dismiss_skill_suggestion`, `undo_skill_changes` | Ask each time | Same as `list_skill_suggestions` |
 | Skills | `search_skill_hub` | Free | Interactive chat with the skill service and web access |
 | Skills | `capture_skill`, `install_skill`, `remove_skill` | Ask each time | Interactive chat with the skill service. Hub installs and URL capture need web access |
@@ -466,17 +469,17 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
 | Desktop | `read_clipboard`, `write_clipboard`, `list_windows`, `notify_desktop` | Ask, with "always" | Interactive, non-API stdio and persistent Agent UI sessions, subject to desktop support |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
-| Images | `generate_image` (uses [GAIA's saved `image_model`](/cpp/gaia-agent#audio-and-image-generation) or `SDXL-Turbo` unless overridden) | Ask only when `output_path` is set | Full tier without `--no-media`. On compact models, also use `--image-model` or set `imageModel` in the settings file |
+| Images | `generate_image` (uses [GAIA's saved `image_model`](/cpp/gaia-agent#audio-and-image-generation) or `SDXL-Turbo` unless overridden) | Ask only when `output_path` is set | Disable with `--no-pictures`, `--no-image-generation` or `--no-media`. On small models use `--image-model`, set `imageModel`, or select `--all-features` |
 | Images | `list_sd_models`, `get_generation_history` | Free | Same as `generate_image` |
 | Images | `edit_image`, `upscale_image` | Ask each time | With `--enable-sd-edit-tools` and image generation enabled. Each operation reads the source and saves new PNG files. |
-| Audio | `list_audio_generation_models` | Free | Full tier without `--no-media` |
-| Dictation | `dictate_document` | Ask before reading | Windows and Linux without `--no-media`. Reads text, PDF or Office documents. [Listening mode](/reference/harnesses#speech-recordings) uses the configured chat model and saves a script. |
-| Speech | `text_to_speech` | Ask before saving a copy | Windows and Linux without `--no-media`. Uses downloaded Kokoro on a loopback Lemonade server. Returns a WAV by default or MP3 for a new `.mp3` output path. |
-| Audio | `generate_music`, `generate_sound_effect` | Ask for a copy outside the cache | Full tier without `--no-media`. Uses downloaded ACE-Step, ThinkSound or OpenMOSS models and returns a WAV. |
+| Audio | `list_audio_generation_models` | Free | Unless audio generation is off |
+| Dictation | `dictate_document` | Ask before reading | Windows and Linux with audio generation on. Reads text, PDF or Office documents. [Listening mode](/reference/harnesses#speech-recordings) uses the configured chat model and saves a script. |
+| Speech | `text_to_speech` | Ask before saving a copy | Windows and Linux with audio generation on. Uses downloaded Kokoro on a loopback Lemonade server. Returns a WAV by default or MP3 for a new `.mp3` output path. |
+| Audio | `generate_music`, `generate_sound_effect` | Ask for a copy outside the cache | Unless audio generation is off. Uses downloaded ACE-Step, ThinkSound or OpenMOSS models and returns a WAV. |
 | Audio | `transcribe_media` | Ask | Transcription model with segment timing support. Writes a new text file and timing file |
-| Audio | `refine_transcript`, `analyze_transcript`, `export_transcript` | Ask | Require a timed transcript. Disabled by `--no-media` |
-| Audio | `transcribe_audio` | Free | Local Agent UI sessions default to `Whisper-Large-v3-Turbo`. Other launches require `--transcribe-model` or `transcribeModel` in the settings file. Disabled by `--no-media` |
-| Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
+| Audio | `refine_transcript`, `analyze_transcript`, `export_transcript` | Ask | Require a timed transcript. Disabled by `--no-audio-tools` or `--no-media` |
+| Audio | `transcribe_audio` | Free | Local Agent UI sessions default to `Whisper-Large-v3-Turbo`. Other launches require `--transcribe-model` or `transcribeModel` in the settings file. Disabled by `--no-audio-tools` or `--no-media` |
+| Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on a small model unless `--max-helpers` is above 0 or `--all-features` is set |
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `sign_in_cli` | Ask | Interactive desktop sessions with web access. Uses the sign-in command from `check_cli_setup` |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
@@ -498,6 +501,6 @@ search for `content_pattern`, which counts lines containing a literal substring.
 If any line searched matches exactly, only exact matches count. Otherwise
 the search ignores case and marks any matches with `other_case`.
 
-`--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
+`--disallowed-tools` can take any of these away, MCP tools included. A tool a small model isn't offered is still registered but switched off, so changing to a larger model brings it back. Which models are small is `models` in [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json). A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 
 The apps use `tests/fixtures/gaiacpp_tools.json` to check their labels for tools and approval prompts.

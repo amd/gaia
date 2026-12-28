@@ -122,7 +122,7 @@ def test_registered_dotted_local_chat_does_not_probe_catalog_for_vision(
         lc,
         "find_model_requirement",
         lambda model: (
-            SimpleNamespace(feature_tier="full")
+            SimpleNamespace()
             if model == "user.Llama-3.2-3B-GGUF"
             else original_requirement(model)
         ),

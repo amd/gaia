@@ -5,8 +5,8 @@ description: "Generate original music and sound effects through Lemonade in GAIA
 
 GAIA can generate WAV music and sound effects locally using Lemonade Server.
 The native agent exposes `list_audio_generation_models`, `generate_music` and
-`generate_sound_effect` when the chat model supports the full tool tier and
-media tools are enabled. These tools use the existing Lemonade models.
+`generate_sound_effect` when **Music and speech** is on for the chat.
+These tools use the existing Lemonade models.
 
 ## Models and server support
 
@@ -25,9 +25,9 @@ and [model registry](https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/
 
 ## Generate audio
 
-1. Choose a chat model with the full tool tier. In **Settings → Abilities →
-   Features**, turn on **Pictures and sound**. See [Features](/guides/features)
-   for the available modes. When launching `gaiacpp` directly, omit `--no-media`.
+1. In **Settings → Abilities → Features**, turn on **Music and speech**.
+   See [Features](/guides/features) for the available modes. When launching
+   `gaiacpp` directly, omit `--no-audio-tools`, `--no-audio-generation` and `--no-media`.
 2. In Lemonade Server, install a compatible backend for the recipe in the
    table above, then download the model. Starting with Lemonade 2026.52,
    models that require an experimental or guest backend can stay hidden

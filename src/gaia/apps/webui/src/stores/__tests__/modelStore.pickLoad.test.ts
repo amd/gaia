@@ -18,7 +18,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     resetModelRetryForTests();
     mocked.listSessions.mockResolvedValue({ sessions: [] } as never);
-    useModelStore.setState({ active: null, pickLoad: null });
+    useModelStore.setState({ active: null, pickLoad: null, featuresChanged: null });
 });
 
 afterEach(() => {
@@ -28,6 +28,18 @@ afterEach(() => {
 });
 
 describe('picking a local model', () => {
+    it('keeps the feature change for a refresh of the same pick, never for another model', async () => {
+        const changed = { mode: 'full', reason: 'ram', turned_on: ['email'], turned_off: [] };
+        mocked.selectModel.mockResolvedValue({ ...(local as object), features_changed: changed } as never);
+        mocked.getActiveModel.mockResolvedValueOnce(local).mockResolvedValueOnce({ ...(local as object), model: 'Gemma-4-E4B-it-GGUF' } as never);
+        await useModelStore.getState().select(QWEN);
+        expect(useModelStore.getState().featuresChanged).toEqual(changed);
+        await useModelStore.getState().refresh();
+        expect(useModelStore.getState().featuresChanged).toEqual(changed);
+        await useModelStore.getState().refresh();
+        expect(useModelStore.getState().featuresChanged).toBeNull();
+    });
+
     it('follows its load until it is ready', async () => {
         mocked.selectModel.mockResolvedValue(local);
         mocked.getWarmUp

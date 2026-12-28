@@ -121,8 +121,10 @@ export interface SetupCatalogEntry {
     vision_label?: boolean;
     /** An image model already on the server that setup offers beside SDXL-Turbo. */
     image_choice?: boolean;
-    /** `compact` withholds image creation and other tools. */
-    feature_tier: 'compact' | 'full';
+    /** Whether Automatic offers image creation on this chat model. */
+    creates_images: boolean;
+    /** Whether Automatic offers email on this chat model. */
+    reads_mail: boolean;
     /** Where it downloads from; null when the server doesn't say. */
     source: string | null;
     /** null when this PC's memory couldn't be read: no invented numbers. */

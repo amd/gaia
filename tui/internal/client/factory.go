@@ -193,7 +193,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		}
 		if agent.Native {
 			// Pass the features disabled by /features to the native child.
-			setup, err := harnessSetup()
+			setup, err := harnessSetup(opts)
 			if err != nil {
 				return nil, fmt.Errorf("cannot start agent %q: the saved features cannot be read: %w", agent.ID, err)
 			}
@@ -252,16 +252,23 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 
 // harnessSetup is the features config.json asks for; with no saved mode,
 // the automatic one for this PC.
-func harnessSetup() (catalog.HarnessSetup, error) {
+func harnessSetup(opts ForAgentOptions) (catalog.HarnessSetup, error) {
+	if strings.TrimSpace(os.Getenv("GAIA_FEATURE_TIER")) != "" {
+		return catalog.HarnessSetup{}, errors.New("GAIA_FEATURE_TIER was removed. Unset it and choose a size under Features")
+	}
+	model := opts.Model
+	if opts.UseClaude {
+		model = opts.ClaudeModel
+	}
 	path := lemonade.ConfigPath()
 	if path == "" {
-		return catalog.HarnessSetupFromConfig(nil, lemonade.IsProviderCloudID)
+		return lemonade.HarnessSetup(nil, model, opts.UseClaude)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return catalog.HarnessSetup{}, err
 	}
-	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
+	setup, err := lemonade.HarnessSetup(raw, model, opts.UseClaude)
 	if err != nil && !errors.Is(err, catalog.ErrHarnessRAMEnv) {
 		return setup, fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s full`",
 			path, err, catalog.HarnessModeKey)

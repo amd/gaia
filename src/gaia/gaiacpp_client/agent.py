@@ -120,6 +120,7 @@ class GaiaAgentConfig:
     browser_timeout: Optional[int] = None
     browser_max_download_size: Optional[int] = None
     browser_rate_limit: Optional[float] = None
+    all_features: bool = False
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -127,6 +128,7 @@ class GaiaAgentConfig:
     def _validate_options(self) -> None:
         for name in (
             "use_claude",
+            "all_features",
             "workspace_access",
             "enable_memory",
             "enable_web",
@@ -241,12 +243,11 @@ class GaiaAgentConfig:
                 )
         if self.project_root is not None and not os.fspath(self.project_root).strip():
             raise ValueError("project_root needs a nonempty path")
-        if self.feature_tier is not None and self.feature_tier not in (
-            "auto",
-            "compact",
-            "full",
-        ):
-            raise ValueError("feature_tier must be auto, compact or full")
+        if self.feature_tier is not None:
+            raise ValueError(
+                "feature_tier was removed. Omit it for Automatic, use all_features=True "
+                "to bypass model limits or disable individual features."
+            )
         _validate_tool_patterns("allowed_tools", self.allowed_tools)
         _validate_tool_patterns("disallowed_tools", self.disallowed_tools)
 
@@ -277,7 +278,6 @@ class GaiaAgentConfig:
                     else None
                 ),
             ),
-            ("--feature-tier", self.feature_tier),
             ("--claude-model", self.claude_model),
             ("--max-steps", self.max_steps),
             ("--max-tokens", self.max_output_tokens),
@@ -312,6 +312,7 @@ class GaiaAgentConfig:
                 )
         for flag, enabled in (
             ("--workspace", self.workspace_access),
+            ("--all-features", self.all_features),
             ("--no-memory", self.memory_incognito or not self.enable_memory),
             (
                 "--resend-reasoning-across-requests",

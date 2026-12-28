@@ -764,11 +764,6 @@ public:
             throw std::runtime_error("gaiacpp sidecar only listens on this PC: --host must be 127.0.0.1, localhost "
                                      "or ::1, not " + opts_.host + ".");
         }
-        if (!opts_.featureTier.empty() && opts_.featureTier != "auto" && opts_.featureTier != "full" &&
-            opts_.featureTier != "compact") {
-            throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
-                                        opts_.featureTier + "\"");
-        }
         // A role that can't be chosen stops the launch, not each chat's first turn.
         GaiaAgent::checkSkillConfig(opts_.skillManifest, opts_.skillSet);
         try {
@@ -1124,7 +1119,6 @@ private:
         cfg.resendReasoning = opts_.resendReasoning;
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
-        if (!opts_.featureTier.empty()) cfg.featureTier = opts_.featureTier;
         cfg.skillManifest = opts_.skillManifest;
         cfg.skillSet = opts_.skillSet;
         cfg.disallowedTools = opts_.disallowedTools;
@@ -1164,17 +1158,19 @@ private:
         o.maxChunks = opts_.maxChunks;
         o.embeddingModel = server.embeddingModel;
         o.documentsOff = opts_.noDocuments;
+        o.allFeatures = opts_.allFeatures;
+        o.email = !opts_.noEmail;
         o.desktop = !s.temporary;
         o.vision = !opts_.noVision;
         o.browser = !opts_.noBrowser && !o.webOff;
         o.fileTools = !opts_.noFileTools;
         o.scratchpad = !opts_.noScratchpad;
-        o.audioGeneration = !opts_.noMedia && !opts_.noAudioGeneration;
+        o.audioGeneration = !opts_.noMedia && !opts_.noAudioTools && !opts_.noAudioGeneration;
         o.imageTools = !opts_.noMedia && !opts_.noImageGeneration;
         o.enable3dTools = o.imageTools && opts_.enable3dTools;
         o.enableImageEditing = o.imageTools && opts_.enableImageEditing;
         if (o.imageTools) o.imageModel = opts_.imageModel;
-        if (!opts_.noMedia) {
+        if (!opts_.noMedia && !opts_.noAudioTools) {
             o.transcribeModel = opts_.transcribeModel;
             // Match the Agent UI's local speech-to-text model. A custom endpoint needs explicit opt-in.
             if (o.transcribeModel.empty() && isLoopbackUrl(server.baseUrl)) {
@@ -2148,20 +2144,25 @@ private:
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
+        const bool pictures = !opts_.noMedia && !opts_.noImageGeneration;
+        const bool audio = !opts_.noMedia && !opts_.noAudioTools;
         return {{"memory", !opts_.noMemory},
                 {"web", !opts_.noWeb},
                 {"skills", !opts_.noSkills},
                 {"documents", !opts_.noDocuments},
                 {"vision", !opts_.noVision},
-                {"media", !opts_.noMedia},
+                {"pictures", pictures},
+                {"email", !opts_.noEmail && !opts_.noWeb && !fast_},
+                {"all_features", opts_.allFeatures},
+                {"media", audio},
                 {"file_tools", !opts_.noFileTools},
                 {"browser", !opts_.noBrowser && !opts_.noWeb},
                 {"scratchpad", !opts_.noScratchpad},
                 {"step_list", !opts_.noStepList},
-                {"image_generation", !opts_.noMedia && !opts_.noImageGeneration},
-                {"image_editing", opts_.enableImageEditing && !opts_.noMedia && !opts_.noImageGeneration},
-                {"mesh_generation", opts_.enable3dTools && !opts_.noMedia && !opts_.noImageGeneration},
-                {"audio_generation", !opts_.noMedia && !opts_.noAudioGeneration},
+                {"image_generation", pictures},
+                {"image_editing", opts_.enableImageEditing && pictures},
+                {"mesh_generation", opts_.enable3dTools && pictures},
+                {"audio_generation", audio && !opts_.noAudioGeneration},
                 {"max_helpers", opts_.maxHelpers >= 0 ? json(opts_.maxHelpers) : json(nullptr)},
                 {"ctx_size", opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize}};
     }

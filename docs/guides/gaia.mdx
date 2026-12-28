@@ -135,7 +135,7 @@ GAIA can show the model a small selection of tools initially and let it discover
 
 ### Smaller models
 
-On compact models such as Gemma 4 E4B, GAIA keeps fewer tools in the prompt. Some tools, including source-code indexing and media generation, need the full tool tier. Installed skills can still load. See the [tool reference](/cpp/gaiacpp-reference#built-in-tools) for the conditions on each tool.
+[Automatic](/guides/features#how-automatic-chooses) uses the chat model, where it runs and your PC's memory to decide which features to offer. For example, Gemma 4 E4B starts without pictures, email and helper agents. To try one, turn it on under **Settings → Abilities → Features** or use `/features on pictures` in the terminal. GAIA shows a warning when the model hasn't passed its tests for that feature. Changing the model can change what runs in Automatic.
 
 ### Setting up a CLI a skill needs
 

@@ -16,12 +16,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/filelock"
 )
 
-// DefaultChatModel is DEFAULT_MODEL_NAME in gaia.llm.lemonade_client, pinned
-// by tests/unit/test_default_model_drift.py.
-const DefaultChatModel = "Gemma-4-E4B-it-GGUF"
+// DefaultChatModel is DEFAULT_MODEL_NAME in gaia.llm.lemonade_client.
+const DefaultChatModel = catalog.DefaultChatModel
 
 // llamacppBackends are the backends Lemonade's /load accepts, the same list as
 // gaia.llm.model_server_info.LLAMACPP_BACKENDS.
@@ -312,6 +312,23 @@ func (c *Client) ServerInfo(ctx context.Context) (ServerInfo, error) {
 		port = state.Port
 	}
 	return describeServer(base, port, health, sys, GaiaChatModel()), nil
+}
+
+// HarnessSetup uses the same config snapshot for the model and its provider.
+// The caller may already hold the config lock while saving a feature.
+func HarnessSetup(raw []byte, model string, useClaude bool) (catalog.HarnessSetup, error) {
+	if strings.TrimSpace(string(raw)) == "" {
+		return catalog.HarnessSetupForLaunch(nil, IsProviderCloudID, model, useClaude)
+	}
+	ids, last, err := providerRecords(raw)
+	if err != nil {
+		return catalog.HarnessSetup{}, err
+	}
+	isCloud := func(id string) bool {
+		provider, upstream, _ := strings.Cut(id, ".")
+		return IsProviderCloudID(id) || (upstream != "" && addedCloudID(id, provider, ids, last))
+	}
+	return catalog.HarnessSetupForLaunch(raw, isCloud, model, useClaude)
 }
 
 // LocalChatModel is GaiaChatModel when that is a model Lemonade runs on this

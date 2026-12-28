@@ -180,9 +180,7 @@ def test_registered_dotted_local_chat_model_does_not_need_catalog(
         lc,
         "find_model_requirement",
         lambda model: (
-            SimpleNamespace(feature_tier="full")
-            if model == "user.Llama-3.2-3B-GGUF"
-            else None
+            SimpleNamespace() if model == "user.Llama-3.2-3B-GGUF" else None
         ),
     )
     monkeypatch.setattr(

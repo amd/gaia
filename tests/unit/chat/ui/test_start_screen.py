@@ -35,6 +35,7 @@ def in_process_agent(monkeypatch, tmp_path):
     monkeypatch.setattr(session_environment, "relayed", lambda _session: False)
     # Which agent was chosen is read from config; never this PC's.
     monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", tmp_path / "config.json")
+    config_mod.GaiaConfig.save_key("harness_mode", "full")
 
 
 def _ctx(skills=STARTER, docs=0, mail=False):
@@ -261,6 +262,45 @@ def test_start_screen_counts_only_finished_documents(monkeypatch, tmp_path):
     result = ss.start_screen(db, [{"name": "document-brief"}], choosable=True)
     assert result["cards"][0]["note"] == "1 indexed document"
     assert result["working_folder"]["name"] == tmp_path.name
+
+
+@pytest.mark.parametrize(
+    "disabled,absent",
+    [
+        ("web", {"inbox-triage", "research-report"}),
+        ("email", {"inbox-triage"}),
+        ("document_search", {"document-brief"}),
+        ("skills", {"check-in"}),
+        ("memory", {"check-in"}),
+    ],
+)
+def test_unavailable_starters_follow_the_features_of_the_new_chat(
+    monkeypatch, tmp_path, disabled, absent
+):
+    from gaia.config import GaiaConfig
+
+    monkeypatch.chdir(tmp_path)
+    GaiaConfig.save_key("harness_parts", {disabled: False})
+    reads = []
+    monkeypatch.setattr(ss, "_mail_connected", lambda: reads.append(True) or True)
+    skills = [{"name": name} for name in STARTER]
+
+    def cards(count):
+        db = _Db([{"indexing_status": "complete"}] * count)
+        return _skills(ss.start_screen(db, skills, choosable=True)["cards"])
+
+    shown = cards(1)
+    if disabled in {"email", "web"}:
+        assert not reads
+    else:
+        assert reads and "inbox-triage" in shown
+    if disabled != "document_search":
+        assert "document-brief" in shown
+    assert absent.isdisjoint(shown)
+    monkeypatch.setattr(ss, "_mail_connected", lambda: False)
+    fresh = cards(0)
+    assert absent.isdisjoint(fresh)
+    assert ("check-in" in fresh) == (disabled not in {"memory", "skills"})
 
 
 def test_mail_counts_as_connected_when_any_account_is(monkeypatch, mock_home):

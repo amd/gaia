@@ -62,10 +62,11 @@ describe('/llms.txt', () => {
 
   it('names the same small-PC memory limit the agent uses', () => {
     const modes = JSON.parse(readFileSync(HARNESS_MODES, 'utf8'));
-    const limit = modes.auto.light_max_ram_gb;
+    const rows: { models?: string[]; device?: string; max_ram_gb?: number; size: string }[] = modes.auto.rows;
+    const limit = rows.find((r) => !r.models && !r.device && r.size === 'light')?.max_ram_gb;
     const documents = CAPABILITIES.find((c) => c.title === 'Answers from your documents');
     expect(documents?.body).toContain(`${limit} GB of RAM or less, unless you use a cloud model`);
-    expect(modes.auto.cloud_min_mode).not.toBe('light');
+    expect(rows.find((r) => r.device === 'cloud')?.size).not.toBe('light');
   });
 
   it('says the app needs no other AI tool, and the shared landing-page data names none', () => {

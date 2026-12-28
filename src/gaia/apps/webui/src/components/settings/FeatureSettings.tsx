@@ -47,10 +47,19 @@ const Size = ({ text }: { text: string }) => <bdi dir="ltr" className="features-
 /** A change on its way to the server: shown at once, since applying it reloads models. */
 type Pending = { mode: HarnessUpdate['mode'] } | { part: HarnessPartId; on: boolean };
 
-/** The parts that differ from `mode`, which is what the server keeps as overrides. */
-function overridesFor(view: HarnessView, mode: HarnessModeId, parts: HarnessParts): Partial<HarnessParts> {
-    const shipped = view.modes[mode];
-    return Object.fromEntries(view.part_ids.filter((p) => parts[p] !== shipped[p]).map((p) => [p, parts[p]]));
+/** The parts that differ from the mode as it stands here, which is what the server keeps as overrides. */
+function overridesFor(view: HarnessView, parts: HarnessParts): Partial<HarnessParts> {
+    return Object.fromEntries(view.part_ids.filter((p) => parts[p] !== view.base[p]).map((p) => [p, parts[p]]));
+}
+
+/** Why a part is off when the user didn't turn it off, or that it is on but not reliable on the chat model. */
+function modelNote(view: HarnessView, part: HarnessPartId, t: Translate): string | null {
+    const model = view.chat_model ?? '';
+    const why = view.unreliable[part];
+    const reason = why ? ` ${t(`features.unreliable.${why}`, { model })}` : '';
+    if (view.parts[part]) return why ? t('features.unreliable', { model }) + reason : null;
+    if (!view.auto || part in view.overrides) return null;
+    return view.model_off.includes(part) ? t('features.offForModel', { model }) + reason : t('features.offForMemory');
 }
 
 function Saving({ prefix, mb }: { prefix: string; mb: number }) {
@@ -91,26 +100,42 @@ export function FeatureSettings() {
     const [saving, setSaving] = useState(false);
     const [pending, setPending] = useState<Pending | null>(null);
     const inFlight = useRef(false);
+    // An earlier model's read (including a busy poll) must not replace its successor.
+    const latest = useRef(0);
 
-    const load = useCallback(async () => {
-        setLoadError(null);
+    const load = useCallback(async (poll = false) => {
+        const request = ++latest.current;
+        if (!poll) setLoadError(null);
         try {
-            setView(await api.getHarness());
+            const next = await api.getHarness();
+            if (request === latest.current) setView(next);
         } catch (err) {
-            setLoadError(requestErrorText(err));
+            if (request !== latest.current) return;
+            if (poll) log.ui.warn('Could not re-read Features while a chat answers', err);
+            else setLoadError(requestErrorText(err));
         }
     }, []);
-    useEffect(() => { void load(); }, [load]);
+    // What is on follows the chat model, which can change while this is open.
+    const activeModel = useModelStore((s) => s.active?.model ?? null);
+    useEffect(() => {
+        setView(null);
+        setSaveError(null);
+        void load();
+    }, [load, activeModel]);
 
     // The server says busy only as of the last read: ask again until the chat finishes.
     const busy = view?.busy === true;
     useEffect(() => {
         if (!busy) return undefined;
-        const timer = setInterval(() => {
-            api.getHarness().then(setView, (err) => log.ui.warn('Could not re-read Features while a chat answers', err));
+        let polling = false;
+        const timer = setInterval(async () => {
+            if (polling) return;
+            polling = true;
+            await load(true);
+            polling = false;
         }, BUSY_POLL_MS);
         return () => clearInterval(timer);
-    }, [busy]);
+    }, [busy, load, activeModel]);
 
     const save = async (at: 'modes' | 'parts', body: HarnessUpdate, shown: Pending) => {
         if (inFlight.current) return;
@@ -119,9 +144,15 @@ export function FeatureSettings() {
         setPending(shown);
         setSaveError(null);
         const modelBefore = useModelStore.getState().active?.model ?? null;
+        const request = ++latest.current;
         try {
             const next = await api.updateHarness(body);
-            setView(next);
+            if (request === latest.current) {
+                setView(next);
+                useModelStore.getState().dismissFeaturesChanged();
+            } else {
+                await load();
+            }
             if (next.chat_model_changed) void syncModelAfterSettingChange(modelBefore);
         } catch (err) {
             setSaveError({ at, text: harnessSaveErrorText(err, t) });
@@ -171,8 +202,6 @@ export function FeatureSettings() {
     const spinner = <Loader2 size={13} className="spin" aria-hidden="true" />;
     // Native memory uses no embedder. Document search can release it independently.
     const docsOffFrees = view.harness === 'gaiacpp' || !view.parts.memory;
-    const notOffered = view.not_offered ?? {};
-    const limitedModel = view.chat_model ?? ref('features.notOffered.thisModel');
 
     const partWhat = (part: HarnessPartId): string => {
         if (part === 'image_reading' && noTextBuild) return t('features.part.image_reading.whatNoTextBuild');
@@ -206,7 +235,10 @@ export function FeatureSettings() {
                         <Wand2 size={15} aria-hidden="true" /> {t('features.mode.auto.name')}
                         {pendingMode === 'auto' && spinner}
                     </span>
-                    <span className="features-mode-what">{autoText(view, t)}</span>
+                    <span className="features-mode-what">
+                        {autoText(view, t)}
+                        {view.auto && !view.measured && view.chat_model && <> {t('features.notMeasured', { model: view.chat_model })}</>}
+                    </span>
                 </button>
                 {MODES.map((mode) => {
                     const Icon = MODE_ICON[mode];
@@ -246,11 +278,6 @@ export function FeatureSettings() {
                 })}
             </RadioGroup>
             {saveError?.at === 'modes' && <p className="settings-error" role="alert">{saveError.text}</p>}
-            {Object.keys(notOffered).length > 0 && (
-                <p className="settings-hint features-model-limits" data-testid="features-model-limits">
-                    {t('features.notOffered.summary', { model: limitedModel })}
-                </p>
-            )}
 
             {customized && (
                 <div className="features-customized" role="status">
@@ -272,10 +299,8 @@ export function FeatureSettings() {
                     const on = view.parts[part];
                     const shownOn = pendingPart?.part === part ? pendingPart.on : on;
                     const applies = view.applies_to[part]?.includes(view.harness) ?? false;
+                    const note = applies ? modelNote(view, part, t) : null;
                     const noted = part === 'image_reading' && noTextBuild;
-                    const limit = notOffered[part];
-                    // A part the model never runs shows off, and can't be switched on.
-                    const never = limit === 'all';
                     const id = `features-part-${part}`;
                     return (
                         <div className="features-part" key={part} data-part={part}>
@@ -291,11 +316,7 @@ export function FeatureSettings() {
                                 {!applies && (
                                     <span className="features-part-note">{t('features.notForAgent', { agent: agentName })}</span>
                                 )}
-                                {limit && (
-                                    <span className="features-part-note" id={`${id}-limit`}>
-                                        {t(never ? 'features.notOffered.all' : 'features.notOffered.pictures', { model: limitedModel })}
-                                    </span>
-                                )}
+                                {note && <span className="features-part-note" id={`${id}-model-note`}>{note}</span>}
                                 {noted && (
                                     <span className="features-part-note" id={`${id}-note`}>
                                         {view.chat_model
@@ -309,11 +330,11 @@ export function FeatureSettings() {
                                     id={id}
                                     type="checkbox"
                                     role="switch"
-                                    checked={shownOn && !never}
-                                    disabled={locked || never}
+                                    checked={shownOn}
+                                    disabled={locked}
                                     aria-busy={saving}
-                                    aria-describedby={[`${id}-what`, limit && `${id}-limit`, noted && `${id}-note`].filter(Boolean).join(' ')}
-                                    onChange={() => { if (!never) void save('parts', { mode: target, overrides: overridesFor(view, view.mode, { ...view.parts, [part]: !on }) }, { part, on: !on }); }}
+                                    aria-describedby={[`${id}-what`, note && `${id}-model-note`, noted && `${id}-note`].filter(Boolean).join(' ')}
+                                    onChange={() => void save('parts', { mode: target, overrides: overridesFor(view, { ...view.parts, [part]: !on }) }, { part, on: !on })}
                                 />
                                 <span className="toggle-track" />
                             </span>

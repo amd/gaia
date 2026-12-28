@@ -115,8 +115,8 @@ func TestDecodeReadsTheJobFieldsOfAPlan(t *testing.T) {
 		],
 		"backends": [{"recipe": "llamacpp", "backend": "vulkan", "state": "installed", "default": true}],
 		"catalog": [
-			{"id": "m", "support": "verified", "reads_images": true, "feature_tier": "compact", "gaia_model": true, "source": "huggingface.co/x/y"},
-			{"id": "w", "support": null, "reads_images": false, "feature_tier": "full", "gaia_model": true, "source": null, "roles": ["speech"]}
+			{"id": "m", "support": "verified", "reads_images": true, "creates_images": false, "gaia_model": true, "source": "huggingface.co/x/y"},
+			{"id": "w", "support": null, "reads_images": false, "creates_images": true, "gaia_model": true, "source": null, "roles": ["speech"]}
 		]
 	}`
 	var p Plan
@@ -133,7 +133,7 @@ func TestDecodeReadsTheJobFieldsOfAPlan(t *testing.T) {
 		t.Errorf("backends = %+v", p.Backends)
 	}
 	m, w := p.Catalog[0], p.Catalog[1]
-	if *m.Support != SupportVerified || !m.ReadsImages || m.FeatureTier != TierCompact || !m.GaiaModel || *m.Source != "huggingface.co/x/y" {
+	if *m.Support != SupportVerified || !m.ReadsImages || m.CreatesImages || !m.GaiaModel || *m.Source != "huggingface.co/x/y" {
 		t.Errorf("model = %+v", m)
 	}
 	if w.Support != nil || w.Source != nil || !w.HasRole(RoleSpeech) {

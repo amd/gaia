@@ -989,8 +989,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             .catch((err: unknown) => console.warn('[SetupScreen] could not read the agents; the plan leaves out the agent line', err));
         return () => { live = false; };
     }, [stage]);
-    // Compact local models have no mail tools. A first run has no recent work to check in on.
-    const noMail = !cloud && finalPlan?.catalog?.find((e) => e.id === answering)?.feature_tier === 'compact';
+    // The server offers inbox triage only for connected mail. Check the model
+    // that will answer after setup too, since it may differ from the current one.
+    const noMail = !cloud && finalPlan?.catalog?.find((e) => e.id === answering)?.reads_mail === false;
     const readyTasks = firstTasks.filter((c) => (again || c.skill !== 'check-in') && !(noMail && c.skill === 'inbox-triage'));
     const cppProgram = agents?.programs.find((p) => p.id === 'gaiacpp');
     // One flat line of steps; Customize, the cloud key and GPU memory are screens of the step they open from.

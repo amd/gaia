@@ -374,7 +374,7 @@ TEST(RedTeam3Config, AgentConfigFromJsonNamesAWrongTypeForEveryKeyItReads) {
         {"contextSize", true},      {"contextSize", 4294967297ll}, {"maxTokens", 1.5},    {"debug", 1},
         {"debug", "yes"},           {"showPrompts", 1},            {"streaming", 0},      {"silentMode", "no"},
         {"structuredEvents", 1},    {"temperature", "hot"},        {"temperature", true}, {"baseUrl", 5},
-        {"modelId", json::array()}, {"reasoningEffort", 3},        {"apiKeyEnv", 1},      {"featureTier", 2},
+        {"modelId", json::array()}, {"reasoningEffort", 3},        {"apiKeyEnv", 1},
         {"responseMode", 1},        {"nativeToolCalls", true},
     };
     for (const auto& [key, value] : wrong) {
