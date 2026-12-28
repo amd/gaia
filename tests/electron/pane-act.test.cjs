@@ -1046,7 +1046,7 @@ describe("elements inside frames", () => {
     });
     const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
     expect(read.frames[0].ok).toBe(true);
-    expect(read.frames[1]).toMatchObject({ frameId: "9:3", ok: false, error: expect.stringMatching(/moved to another site/) });
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", ok: false, moved: true, error: expect.stringMatching(/moved to another site/) });
     expect(read.frames[1]).not.toHaveProperty("value");
   });
 

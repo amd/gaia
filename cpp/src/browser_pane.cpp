@@ -491,10 +491,13 @@ std::string unreadFramesNote(const json& frames) {
     std::vector<std::string> sites;
     bool siteless = false;
     bool failed = false;
+    bool moved = false;
     for (size_t i = 1; i < frames.size(); ++i) {
         const json& f = frames[i];
         if (f.value("ok", false)) continue;
-        if (!f.contains("unapproved")) {
+        if (f.value("moved", false)) {
+            moved = true;
+        } else if (!f.contains("unapproved")) {
             failed = true;
         } else if (!f["unapproved"].is_string()) {
             siteless = true;
@@ -511,6 +514,7 @@ std::string unreadFramesNote(const json& frames) {
         note += ", which the user hasn't approved." + std::string(BrowserPaneSession::kFrameSiteHint);
     }
     if (siteless) note += "\nNot read: an embedded page with no site of its own, which GAIA can't read.";
+    if (moved) note += "\nNot read: an embedded page that moved to another site while GAIA was reading it.";
     if (failed) note += "\nNot read: an embedded page that didn't answer.";
     return note;
 }
@@ -2913,10 +2917,12 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
-        info.needsConfirm = [session, frameSite, originScope](const json& args) {
+        info.needsConfirm = [session, frameSite, originScope, isOriginApproved](const json& args) {
             if (const std::string site = frameSite(args); !site.empty()) {
                 const std::string scope = originScope(site);
-                return !scope.empty() && !session->isOriginAllowed(scope.substr(5));
+                if (scope.empty()) return false;
+                const std::string origin = scope.substr(5);
+                return !session->isOriginAllowed(origin) && !(isOriginApproved && isOriginApproved(origin));
             }
             try {
                 const std::string origin = session->currentOrigin();
@@ -2925,8 +2931,9 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 return false;
             }
         };
-        info.grantScope = [session, frameSite, originScope](const json& args) -> std::string {
-            if (const std::string site = frameSite(args); !site.empty()) return originScope(site);
+        info.grantScope = [session, frameSite](const json& args) -> std::string {
+            // "Always allow" would also cover clicks and typing, and this card only asks about reading.
+            if (!frameSite(args).empty()) return "";
             try {
                 const std::string origin = session->currentOrigin();
                 return origin.empty() ? "" : "site:" + origin;

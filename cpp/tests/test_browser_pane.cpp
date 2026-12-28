@@ -4119,11 +4119,38 @@ TEST(BrowserPaneFrameTest, AnUnapprovedEmbeddedSiteIsNamedAndReadOnlyOnceTheUser
     EXPECT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example/card"}}).value("status", ""), "ok");
     EXPECT_EQ(rig.cards, before + 1);
     EXPECT_NE(rig.lastRead["allowedOrigins"].dump().find("https://pay.example"), std::string::npos);
+    EXPECT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, before + 1) << "asked again about a site the user already agreed to";
     // Nothing to read there, so agreeing opens nothing.
     const auto absent = rig.run("browser_snapshot", {{"frame_site", "https://other.example"}});
     EXPECT_EQ(absent.value("status", ""), "error") << absent.dump();
     EXPECT_EQ(rig.cards, before + 1) << "asked about a site the page doesn't embed";
     EXPECT_EQ(rig.lastRead["allowedOrigins"].dump().find("other.example"), std::string::npos);
+}
+
+TEST(BrowserPaneFrameTest, AnEmbeddedSitesCardCoversReadingAndIsSkippedOnceAlwaysAllowed) {
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-refuse");
+    gaia::ToolRegistry reg;
+    bool always = false;
+    gaia::BrowserPaneSession::registerTools(
+        reg, session, [&always](const std::string& origin) { return always && origin == "https://pay.example"; });
+    const gaia::ToolInfo* tool = reg.findTool("browser_snapshot");
+    ASSERT_NE(tool, nullptr);
+    const gaia::json args = {{"frame_site", "https://pay.example/card"}};
+    EXPECT_EQ(gaia::grantKeyOf(*tool, args), "") << "the card offers Allow once only";
+    EXPECT_TRUE(tool->needsConfirm(args));
+    always = true;
+    EXPECT_FALSE(tool->needsConfirm(args));
+    EXPECT_TRUE(tool->needsConfirm({{"frame_site", "https://other.example"}}));
+}
+
+TEST(BrowserPaneFrameTest, AFrameThatMovedIsNotCalledUnanswered) {
+    RefusalRig rig;
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://other.example/"}, {"origin", "https://example.com"}, {"ok", false},
+                            {"error", "Not read"}, {"moved", true}});
+    const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
+    EXPECT_NE(page.find("moved to another site while GAIA was reading it"), std::string::npos) << page;
+    EXPECT_EQ(page.find("didn't answer"), std::string::npos) << page;
 }
 
 TEST(BrowserPaneFrameTest, AnEmbeddedPageIsNamedByTheSiteItActsAs) {
