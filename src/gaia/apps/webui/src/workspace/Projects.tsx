@@ -11,14 +11,9 @@ import { useDesk, type Page } from './deskContext';
 import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups';
 import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
 import { WorkPrint } from './WorkPrint';
-import { linkKey, titleOf, topic, watchState, withProject, withWatch } from './workModel';
+import { linkKey, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
 import { Creations } from './Creations';
 import { ChooseAnswer, useCollectedAnswers } from './Exchanges';
-
-/** A folder keeps its ink as it moves through the list and opens. */
-function tone(id: string) {
-    return [...id].reduce((n, c) => (n + c.charCodeAt(0)) % 3, 0);
-}
 
 function ProjectSummary({ project }: { project: WorkProject }) {
     const t = useT();
@@ -227,6 +222,14 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
     const [confirmed, setConfirmed] = useState<number>();
     const stale = existing && existing.updated !== start.updated && confirmed !== existing.updated;
     const sources = useMemo(() => sourceChoices(index, form.links), [index, form.links]);
+    // Preserve existing links so an unavailable item never prevents editing
+    // the notes. A newly selected file must still exist when first linked.
+    const newFiles = useMemo(() => {
+        const linked = new Set(existing?.links.filter(l => l.kind === 'document').map(l => l.id));
+        return form.links.filter(l => l.kind === 'document' && !linked.has(l.id));
+    }, [existing, form.links]);
+    const missing = newFiles.some(link => !index.docs.has(link.id));
+    const blocked = missing || (newFiles.length > 0 && index.library !== 'ready');
     const choices = useMemo(() => sources.filter((l) =>
         matches(query.trim(), titleOf(l, index), l.kind === 'document' ? index.docs.get(l.id)?.filepath : index.repeatedTitles.has(l.id) ? '#' + l.id.slice(-6) : undefined)),
         [index, sources, query]);
@@ -240,7 +243,7 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
     if (page.group && !start.links.length) return <p role="alert">{t('work.unavailable')}</p>;
     if (page.id && (!existing || existing.archived)) return <p>{t('work.unavailable')}</p>;
     const submit = async () => {
-        if (!form.name.trim() || saving || stale) return;
+        if (!form.name.trim() || saving || stale || blocked) return;
         const saved = { ...form, name: form.name.trim(), updated: Date.now() };
         if (await save((d) => withProject(d, saved, index))) navigate({ view: 'project', id: form.id }, true);
     };
@@ -249,7 +252,7 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
             <h2>{t(page.id ? 'work.editProject' : page.group ? 'work.reviewGroup' : 'work.newProject')}</h2>
             <div className="work-actions">
                 <button type="button" className="work-secondary" disabled={saving} onClick={cancel}>{t('work.cancel')}</button>
-                <button type="submit" className="work-primary" disabled={!form.name.trim() || saving || !!stale}>
+                <button type="submit" className="work-primary" disabled={!form.name.trim() || saving || !!stale || blocked}>
                     {t('work.saveProject')}
                 </button>
             </div>
@@ -261,6 +264,9 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
                 {t('work.useEdits')}
             </button>
         </div>}
+        {blocked && index.library !== 'failed' && <p className="work-status" role="status">
+            {index.library === 'checking' ? t('work.state.checking') : t('work.removeBeforeSave')}
+        </p>}
         {proposal && <p className="work-hint">{t('work.why.group')} {proposal.count > 499 && t('work.onlyThese')}</p>}
         <fieldset className="work-spread work-fields" disabled={saving}>
             <section>
@@ -288,6 +294,7 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
                             const answer = excerpts.get(linkKey(link));
                             const one = link.kind === 'chat' && !link.message_id && index.chats.has(link.id);
                             const picking = one && picker === link.id;
+                            const gone = link.kind === 'document' && !index.docs.has(link.id);
                             return <div key={linkKey(link)}>
                                 <div className="work-row">
                                     <span className="work-main">
@@ -297,13 +304,14 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
                                         onClick={() => setPicker(picking ? undefined : link.id)}>
                                         {t.bare('work.oneAnswer')}
                                     </button>}
-                                    <button className="btn-icon work-picked" type="button"
+                                    <button className={gone ? "work-secondary work-picked" : "btn-icon work-picked"} type="button"
                                         onClick={() => {
                                             setPicker(undefined);
                                             patch({ links: form.links.filter((l) => l !== link) });
                                         }}
-                                        aria-label={t('work.removeLink', { name: titleOf(link, index) ?? t('work.unavailable') })}>
-                                        <X size={16} />
+                                        aria-label={gone ? t('work.removeMissing') :
+                                            t('work.removeLink', { name: titleOf(link, index) ?? t('work.unavailable') })}>
+                                        {gone ? t('work.removeFile') : <X size={16} />}
                                     </button>
                                 </div>
                                 {picking && <ChooseAnswer chat={link.id} choose={(selected) => {

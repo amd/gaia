@@ -6,20 +6,9 @@ import type { WorkDesk } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { proposedGroups } from './groups';
 import {
-    changedLinks, completedKey, DAY, distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
+    changedLinks, completedKey, DAY, distinguish, filePrint, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
     type Activity, type Print, type Sources, type Suggestion,
 } from './workModel';
-
-function filePrint(doc: { filename: string; filepath: string }): Print {
-    const subject = topic(doc.filename);
-    if (subject !== 'document-brief' && subject !== 'conversation') return subject;
-    // A generic May.pdf can be an invoice when its folder says so. Don't
-    // infer from arbitrary ancestors such as a user's home directory.
-    const parts = doc.filepath.split(/[\\/]/);
-    const folder = parts[parts.length - 2];
-    const context = folder && topic(folder);
-    return context && context !== 'conversation' ? context : subject;
-}
 
 export const canRepeat = (print: Print) =>
     ['invoice', 'deck', 'code', 'travel', 'family', 'ski', 'climb', 'inbox-triage', 'product'].includes(print);

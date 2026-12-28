@@ -8,7 +8,7 @@ import type { WorkLink } from '../types/api.gen';
 import { useT } from '../i18n/useT';
 import { dateLocale, type Translate } from '../i18n/translator';
 import { useDesk } from './deskContext';
-import { folderOf, readyFile, sourceKey, stamp, titleOf, type Source } from './workModel';
+import { distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, type Source, type Sources } from './workModel';
 
 export function matches(query: string, ...fields: (string | undefined)[]) {
     if (!query) return true;
@@ -74,14 +74,19 @@ export function SourceInfo({ link, detail }: { link: WorkLink; detail?: string }
     </>;
 }
 
+function sourceAction(action: string, source: Source, index: Sources) {
+    return [action, titleOf(source, index), distinguish(source, index)].filter(Boolean).join(' · ');
+}
+
 export function WatchButton({ source, shelve = false, compact = false }: { source: Source; shelve?: boolean; compact?: boolean }) {
-    const { navigate, desk } = useDesk();
+    const { navigate, desk, index } = useDesk();
     const t = useT();
     const watched = desk.watches.some((w) => sourceKey(w) === sourceKey(source));
     const label = t(shelve ? 'work.shelve' : watched ? 'work.editWatch' : 'work.watch');
+    const description = compact ? sourceAction(label, source, index) : label;
     return (
         <button type="button" className={compact ? 'btn-icon' : 'work-secondary'}
-            title={label} aria-label={label} onClick={() => navigate({ view: 'watch', source, shelve })}>
+            title={description} aria-label={description} onClick={() => navigate({ view: 'watch', source, shelve })}>
             {watched && !shelve ? <Check size={16} /> : <Eye size={16} />}
             {!compact && label}
         </button>
@@ -111,7 +116,8 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true }: {
                     <SourceInfo link={link} detail={detail} />
                 </span>
             )}
-            {available && canAdd && <button type="button" className="btn-icon" title={t('work.add')} aria-label={t('work.add')}
+            {available && canAdd && <button type="button" className="btn-icon" title={t('work.add')}
+                aria-label={sourceAction(t('work.add'), link, index)}
                 onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={16} /></button>}
             {available && watch && <WatchButton source={link} compact />}
         </div>

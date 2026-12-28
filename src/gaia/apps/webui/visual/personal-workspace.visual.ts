@@ -110,6 +110,8 @@ test('a product manager collects only the relevant answer and edits a brief with
     expect(app.desk.projects).toHaveLength(0);
     await panel.getByRole('button', { name: 'Save project' }).click();
     await expect(panel.locator('.work-book')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Keep an eye on this', exact: true })).toHaveCount(1);
+    await expect(panel.getByRole('button', { name: /Keep an eye on this.*Beta feedback/ })).toBeVisible();
     const project = app.desk.projects[0];
     expect(project.links.filter(l => l.id === chats[1].id)).toEqual([{ kind: 'chat', id: chats[1].id, message_id: 6 }]);
     await panel.locator('.work-book .work-primary').first().click();
@@ -119,6 +121,7 @@ test('a product manager collects only the relevant answer and edits a brief with
     await expect(question).toBeFocused();
     expect(await question.evaluate((box: HTMLTextAreaElement) =>
         box.selectionStart === box.value.length && box.scrollTop + box.clientHeight >= box.scrollHeight - 1)).toBe(true);
+    expect(await question.evaluate((box: HTMLTextAreaElement) => box.scrollHeight <= box.clientHeight + 1)).toBe(true);
     await panel.locator('.work-brief label').first().click();
     await panel.locator('.work-brief .work-primary').click();
     await expect(composer(page)).toHaveValue(/Should we open.*Group feedback.*Invite twelve/s);
@@ -942,3 +945,53 @@ for (const oldFirst of [true, false]) {
         expect(app.issues).toEqual([]);
     });
 }
+
+test('show a note inside a long project question without inserting it twice', async ({ page }) => {
+    const notes = 'Hold a place for returning customers.';
+    const project = { id: 'summer', name: 'Summer camp', notes, next_step: 'Can we fit another session?', archived: false,
+        updated: NOW.valueOf(), links: [] };
+    const app = await desktop(page, { desk: { ...empty(), projects: [project] } });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.locator('.work-folder').first().click();
+    await panel.locator('.work-book .work-primary').click();
+    const prompt = panel.locator('textarea');
+    const first = await prompt.inputValue();
+    await panel.getByRole('button', { name: /Include my notes/ }).click();
+    await expect(prompt).toHaveValue(first + '\n\n' + notes);
+    const extra = '\n' + 'Additional detail\n'.repeat(30);
+    const long = first + '\n\n' + notes + extra;
+    await prompt.fill(long);
+    await prompt.press('Control+End');
+    await panel.getByRole('button', { name: /Show in question/ }).click();
+    await expect(prompt).toBeFocused();
+    expect(await prompt.evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd))).toBe(notes);
+    await expect(prompt).toHaveValue(long);
+    await expect.poll(() => prompt.evaluate((el: HTMLTextAreaElement) => el.scrollTop < el.clientHeight / 2)).toBe(true);
+    await prompt.press('Backspace');
+    await expect(panel.getByRole('button', { name: /Include my notes/ })).toBeEnabled();
+    await expect(prompt).toHaveValue(first + '\n\n' + extra);
+    expect(app.issues).toEqual([]);
+});
+
+test('a new project cannot save a missing selection and keeps the name after removal', async ({ page }) => {
+    const budget = file('camp', 'Deposit.pdf', 'July');
+    const app = await desktop(page, { docs: [budget] });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'New project' }).click();
+    await panel.locator('input[data-focus]').fill('School play');
+    await panel.locator('button.work-forward').filter({ hasText: budget.filename }).click();
+    const save = panel.getByRole('button', { name: 'Save project' });
+    await expect(save).toBeEnabled();
+    app.docs.splice(0);
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await expect(panel).toContainText('Remove unavailable files before saving');
+    await expect(save).toBeDisabled();
+    await panel.getByRole('button', { name: 'Remove unavailable file' }).click();
+    await expect(panel.locator('input[data-focus]')).toHaveValue('School play');
+    await save.click();
+    await expect(panel.locator('.work-book')).toContainText('School play');
+    expect(app.desk.projects[0].links).toEqual([]);
+    expect(app.issues).toEqual([]);
+});

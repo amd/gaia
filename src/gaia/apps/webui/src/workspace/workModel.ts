@@ -235,6 +235,22 @@ export function changedLink(watch: WorkWatch, index: Sources): WorkLink | undefi
     return changedLinks(watch, index)[0];
 }
 
+/** A folder keeps its ink as it moves through the list and opens. */
+export function tone(id: string) {
+    return [...id].reduce((n, c) => (n + c.charCodeAt(0)) % 3, 0);
+}
+
+export function filePrint(doc: { filename: string; filepath: string }): Print {
+    const subject = topic(doc.filename);
+    if (subject !== 'document-brief' && subject !== 'conversation') return subject;
+    // A generic May.pdf can be an invoice when its folder says so. Don't
+    // infer from arbitrary ancestors such as a user's home directory.
+    const parts = doc.filepath.split(/[\\/]/);
+    const folder = parts[parts.length - 2];
+    const context = folder && topic(folder);
+    return context && context !== 'conversation' ? context : subject;
+}
+
 const art: Record<string, Print> = {
     spreadsheet: 'data-analysis', chart: 'data-analysis', presentation: 'deck', document: 'document-brief',
     legal: 'document-brief', writing: 'document-brief', code: 'code', bug: 'code',

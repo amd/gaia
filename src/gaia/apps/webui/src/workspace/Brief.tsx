@@ -3,7 +3,7 @@
 
 import { visibleName } from '../utils/calendarApproval.core';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, FileText } from 'lucide-react';
+import { ArrowUpRight, Check, Plus } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { useChatStore } from '../stores/chatStore';
 import { useWorkStore } from '../stores/workStore';
@@ -11,7 +11,8 @@ import type { WorkLink } from '../types/api.gen';
 import { useDesk, type Page } from './deskContext';
 import { useCollectedAnswers } from './Exchanges';
 import { SourceInfo, WorkList } from './WorkParts';
-import { linkKey, readyFile } from './workModel';
+import { WorkPrint } from './WorkPrint';
+import { filePrint, linkKey, readyFile, titleOf, tone, topic } from './workModel';
 
 const EMPTY: WorkLink[] = [];
 
@@ -46,50 +47,82 @@ export function Brief({ page }: { page: Extract<Page, { view: 'brief' }> }) {
         const doc = index.docs.get(id);
         return !doc || !readyFile(doc);
     });
-    const add = (value: string) => {
-        dirty(true);
-        appended.current = true;
-        setText((current) => [current.trimEnd(), value].filter(Boolean).join('\n\n'));
+    const include = (value: string, label: string, source?: string) => {
+        const position = text.indexOf(value);
+        const included = position !== -1;
+        const insert = () => {
+            if (included) {
+                const box = question.current;
+                // Focus scrolls to a caret but can leave a range offscreen.
+                // First reveal the beginning, then extend the selection.
+                if (!box) return;
+                box.setSelectionRange(position, position);
+                box.focus();
+                box.setSelectionRange(position, position + value.length);
+                box.scrollIntoView?.({ block: 'nearest' });
+                return;
+            }
+            dirty(true);
+            appended.current = true;
+            setText((current) => [current.trimEnd(), value].filter(Boolean).join('\n\n'));
+        };
+        return <button type="button" className={'work-clip ' + (source ? 'work-answer' : 'work-secondary')}
+            data-included={included || undefined} onClick={insert}>
+            <small>{included ? <Check size={15} /> : <Plus size={15} />}
+                {included ? t('work.showInQuestion') : label}</small>
+            {source && <bdi className="work-clip-source">{source}</bdi>}
+            <bdi className="work-clip-text" dir="auto">{value}</bdi>
+        </button>;
     };
     // A refresh may remove the source while the user is mid-sentence.
     // Never drop the text or detach a selected file behind their back.
     if (!project && !page.file) return <p role="alert">{t('work.unavailable')}</p>;
-    return <section className="work-sheet work-brief">
-        <span className="work-caption">{t('work.suggestContext')}</span>
-        <h2><bdi>{project?.name || (file && docs.length ? visibleName(file.filename)
-            : docs.length ? t('work.missingAttachment') : t('work.noFile'))}</bdi></h2>
-        {file && docs.length > 0 && <small><bdi>{visibleName(file.filepath)}</bdi></small>}
-        <p className="work-hint">{t('work.chooseContext')}</p>
-        <textarea ref={question} data-focus rows={6} aria-label={t('work.suggestContext')} dir="auto" value={text}
-            onChange={(e) => { dirty(true); setText(e.target.value); }} />
-        {project?.notes && <button className="work-secondary" type="button"
-            disabled={text.includes(project.notes)} onClick={() => add(project.notes)}>
-            <FileText size={15} />{t('work.contextNotes')}
-        </button>}
-        {!!choices.length && <WorkList items={choices} page={5}>
-            {(link) => {
-                const doc = index.docs.get(link.id);
-                const selected = docs.includes(link.id);
-                return <label key={link.id} className="work-choice">
-                    <input type="checkbox" checked={selected} disabled={!selected && (!doc || !readyFile(doc))}
-                        onChange={() => {
-                            dirty(true);
-                            setDocs(selected ? docs.filter((id) => id !== link.id) : [...docs, link.id]);
-                        }} />
-                    <SourceInfo link={link} />
-                </label>;
-            }}
-        </WorkList>}
-        {error && <button className="work-secondary" onClick={retry}>{t('work.reload')}</button>}
-        {!!excerpts.size && <WorkList items={links.filter((l) => excerpts.get(linkKey(l)))} page={4}>
-            {(l) => {
-                const content = excerpts.get(linkKey(l))!;
-                return <button key={linkKey(l)} type="button" className="work-answer" disabled={text.includes(content)}
-                    onClick={() => add(content)}>
-                    <small>+ {t('work.includeExcerpt')}</small><bdi>{content}</bdi>
-                </button>;
-            }}
-        </WorkList>}
+    const hasSources = !!(project?.notes || choices.length || excerpts.size || error);
+    const picture = project ? topic(project.name) : file && docs.length ? filePrint(file) : null;
+    const title = project?.name || (file && docs.length ? visibleName(file.filename)
+        : docs.length ? t('work.missingAttachment') : t('work.noFile'));
+    return <section className="work-sheet work-brief" data-tone={tone(project?.id ?? page.file ?? '')}
+        data-sources={hasSources || undefined}>
+        <header className="work-brief-title">
+            {picture && <span className="work-mini-print"><WorkPrint name={picture} /></span>}
+            <div>
+                <span className="work-caption">{t('work.suggestContext')}</span>
+                <h2><bdi>{title}</bdi></h2>
+                {file && docs.length > 0 && <small><bdi>{visibleName(file.filepath)}</bdi></small>}
+            </div>
+        </header>
+        <div className="work-compose">
+            <div className="work-letter">
+                <textarea ref={question} data-focus rows={hasSources ? 10 : 6}
+                    aria-label={t('work.suggestContext')} dir="auto" value={text}
+                    onChange={(e) => { dirty(true); setText(e.target.value); }} />
+                <p className="work-hint">{t('work.chooseContext')}</p>
+            </div>
+            {hasSources && <div className="work-clips">
+                {project?.notes && include(project.notes, t.bare('work.contextNotes'))}
+                {!!choices.length && <WorkList items={choices} page={5}>
+                    {(link) => {
+                        const doc = index.docs.get(link.id);
+                        const selected = docs.includes(link.id);
+                        return <label key={link.id} className="work-choice">
+                            <input type="checkbox" checked={selected} disabled={!selected && (!doc || !readyFile(doc) || checking)}
+                                onChange={() => {
+                                    dirty(true);
+                                    setDocs(selected ? docs.filter((id) => id !== link.id) : [...docs, link.id]);
+                                }} />
+                            <SourceInfo link={link} />
+                        </label>;
+                    }}
+                </WorkList>}
+                {error && <button type="button" className="work-secondary" onClick={retry}>{t('work.reload')}</button>}
+                {!!excerpts.size && <WorkList items={links.filter((l) => excerpts.get(linkKey(l)))} page={4}>
+                    {(l) => <div key={linkKey(l)}>
+                        {include(excerpts.get(linkKey(l))!, t.bare('work.includeExcerpt'),
+                            titleOf(l, index) || t.bare('work.unavailable'))}
+                    </div>}
+                </WorkList>}
+            </div>}
+        </div>
         {project && !project.archived && !draftPrivate && <label className="work-choice">
             <input type="checkbox" checked={keep} onChange={() => setKeep(!keep)} />
             {t('work.collectChat')}
