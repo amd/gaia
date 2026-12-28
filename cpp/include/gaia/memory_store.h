@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gaia/database.h"
@@ -124,6 +125,26 @@ struct PromptHistory {
     std::vector<PromptVersion> versions;  // newest changes, including reversions
     std::vector<PromptTrial> recent;
     std::optional<std::int64_t> sessionVersion;
+
+    // The same recent, distinct chats and task size that inspection reports.
+    // Do not reach back to a superseded visit when the latest was manual.
+    std::optional<std::pair<PromptTrial, PromptTrial>> reviewPair() const {
+        if (!head.id || head.state != "accepted") return std::nullopt;
+        const PromptTrial* newer = nullptr;
+        for (const auto& t : recent) {
+            if (t.version != head.id || t.shape != head.baseline.shape || t.olderInSession || !t.ok ||
+                (t.signals & PromptTrial::Manual) || t.steps <= 0 || t.tokens <= 0 || t.millis <= 0) continue;
+            if (newer) return std::make_pair(t, *newer);
+            newer = &t;
+        }
+        return std::nullopt;
+    }
+
+    using Sources = std::pair<std::int64_t, std::int64_t>;
+    Sources reviewSources() const {
+        const auto pair = reviewPair();
+        return pair ? Sources{pair->first.turn, pair->second.turn} : Sources{};
+    }
 };
 
 struct PromptDecision {
@@ -250,7 +271,7 @@ public:
     /// Returns true when a live instruction was rolled back.
     bool rejectLastPromptTrial(const std::string& session, const std::vector<std::string>& scopes, std::int64_t epoch);
     bool refinePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch, const std::string& rule,
-                      const std::string& text, const std::string& reviewer);
+                      const std::string& text, const std::string& reviewer, PromptHistory::Sources inspected);
     /// Two independent demonstrations and up to two subsequent shortcut trials, newest first.
     std::vector<TurnExperience> recentTraces(const std::string& workspace, const std::string& topic);
 

@@ -841,13 +841,45 @@ database passed its integrity check. The runner measures the local part of
 a turn. Use the live trials for time to first token.
 
 Run the following from the repository root on a Linux host with a built
-native agent. The largest temporary profile occupies roughly 4 GB. Use
-separate, fresh output paths.
+native agent. A completed profile can occupy over 4 GB. Allow at least
+9 GB of free temporary space for a million sessions, including the write
+log. Run one bulk load at a time with a fresh output path. We exhausted
+the temporary volume once with concurrent loads and repeated the interrupted
+run in isolation.
 
 ```bash
 python3 cpp/benchmarks/learning_endurance.py build/gaiacpp --sizes 0 1000 100000 1000000 --output ordinary.jsonl
 python3 cpp/benchmarks/learning_endurance.py build/gaiacpp --sizes 0 1000 100000 1000000 --busy 16 --output concentrated.jsonl
 ```
+
+### Can Gaia save the same history in less space?
+
+**The new layout saved 160 MB per million simulated sessions.** New
+profiles leave the turn number out of two index definitions. SQLite
+already keeps it as the row identifier. Reading an index backwards gives
+Gaia the newest entries first. Existing profiles continue to use their
+original indexes. No chat, task identifier or observation is removed.
+
+This second test uses full-length project identifiers. Each session
+contains a workflow record and a failed prompt trial. The earlier tests
+above used shorter project names. Use the following command on each build.
+
+```bash
+python3 cpp/benchmarks/learning_endurance.py build/gaiacpp --sizes 0 1000 100000 1000000 --busy 16 --full-keys --output full-keys.jsonl
+```
+
+| At one million sessions | Earlier layout | New profile |
+| --- | ---: | ---: |
+| Learning tables and indexes | 554.7 MB | 394.3 MB |
+| Whole database | 4,167.5 MB | 4,007.1 MB |
+| Largest system message | 16,271 bytes | 16,271 bytes |
+| Median local turn | 125 ms | 146 ms |
+
+Both layouts passed all 128 checks across four sizes after restart.
+Every database passed its integrity check. No failed trial supplied either
+example for a prompt edit. Median times for the three isolated lookups were
+11 to 51 microseconds. Those timings do not explain the 21 ms increase
+in the full turn. These measurements establish a storage saving only.
 
 ### What happens when two chats disagree?
 
@@ -1975,6 +2007,30 @@ request starts a separate review. After a successful local inspection, a request
 inference costs does not trigger a web lookup. A question about a current
 external price still needs a source. Automatic rollback uses recorded failures
 and cost thresholds independently of this edit tool.
+
+### How does Gaia tell whether an edited instruction helped?
+
+**It first needs two successful chats with comparable work.** Suppose two
+jobs each read two files in two steps using 2,060 tokens. Seven-file jobs
+can take eight steps and 14,000 tokens. Comparing a new two-file job with
+those larger jobs let a bad change look cheap even when the smaller job
+took twice as much work. In our regression test Gaia now rolls back after
+two comparable jobs each took four steps and 4,120 tokens.
+
+For each workflow, Gaia looks at the last 24 observations. Only the
+latest observation for each chat can count. It must have used the
+accepted version, matched the work being changed, succeeded and recorded
+a cost without a manual constraint. Two different chats must qualify.
+The inspection shows their costs separately from averages. The exact
+pair is checked again at approval and under the database write lock. If
+another chat changes the pair, inspect again before editing. Restoring a
+previous version remains possible without the two examples.
+
+We repeated each of eight controlled histories nine times, varying both
+task size and the number of unrelated sessions up to one million. Correct
+edit decisions rose from 45 to 72 out of 72. The same number of files
+does not guarantee the same difficulty. These checks test the comparison
+rule independently of live model behavior.
 
 ### Cache strategy
 

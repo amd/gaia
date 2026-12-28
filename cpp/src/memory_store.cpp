@@ -1293,7 +1293,9 @@ std::int64_t MemoryStore::storeExperiencedTurn(const std::string& sessionId, con
                     turn_id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, topic TEXT NOT NULL, pattern TEXT NOT NULL,
                     steps INTEGER NOT NULL, tokens INTEGER NOT NULL, shortcut INTEGER NOT NULL, redundant INTEGER NOT NULL
                 );
-                CREATE INDEX experience_lookup ON gaiacpp_experience(workspace, topic, shortcut, turn_id DESC);
+                -- turn_id is the rowid. SQLite already appends it to the
+                -- index and can seek backwards for the newest two entries.
+                CREATE INDEX experience_lookup ON gaiacpp_experience(workspace, topic, shortcut);
                 CREATE TRIGGER experience_delete AFTER DELETE ON conversations BEGIN
                     DELETE FROM gaiacpp_experience WHERE turn_id = OLD.id;
                 END;
@@ -1347,7 +1349,9 @@ void createPromptTables(Database& db) {
             tokens INTEGER NOT NULL, fresh INTEGER NOT NULL, millis INTEGER NOT NULL,
             helpers INTEGER NOT NULL, repairs INTEGER NOT NULL, ok INTEGER NOT NULL
         );
-        CREATE INDEX prompt_window ON gaiacpp_prompt_trials(scope, turn_id DESC);
+        -- Use the implicit rowid in the same way. Explicit descending
+        -- entries duplicate turn_id and leave half-empty pages on insert.
+        CREATE INDEX prompt_window ON gaiacpp_prompt_trials(scope);
         CREATE TABLE gaiacpp_prompt_versions (
             id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, parent INTEGER NOT NULL,
             first_turn INTEGER NOT NULL, second_turn INTEGER NOT NULL,
@@ -2226,7 +2230,8 @@ bool MemoryStore::reviseProgram(const std::string& scope, const std::string& nam
 }
 
 bool MemoryStore::refinePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch,
-                               const std::string& rule, const std::string& text, const std::string& reviewer) {
+                               const std::string& rule, const std::string& text, const std::string& reviewer,
+                               PromptHistory::Sources inspected) {
     if (!version || text.empty() || text.size() > 512 || reviewer.empty()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_, Transaction::Behavior::Immediate);
@@ -2237,23 +2242,20 @@ bool MemoryStore::refinePrompt(const std::string& scope, std::int64_t version, s
     createPromptTables(*db_);
     auto gone = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id=?");
     if (gone.bindAll(reviewer).step()) return false;
-    // Re-evaluate new wording against the measured parent, not its grandparents.
-    auto s = db_->prepare(
-        "SELECT a.turn_id,b.turn_id,a.shape,(a.steps+b.steps+1)/2,(a.tokens+b.tokens)/2,"
-        "(a.fresh+b.fresh)/2,(a.millis+b.millis)/2 FROM gaiacpp_prompt_trials a "
-        "JOIN gaiacpp_prompt_trials b ON b.scope=a.scope AND b.version=a.version AND b.shape=a.shape "
-        "JOIN conversations x ON x.id=a.turn_id JOIN conversations y ON y.id=b.turn_id "
-        "WHERE a.scope=? AND a.version=? AND a.ok AND b.ok AND a.turn_id<b.turn_id AND x.session_id!=y.session_id "
-        "AND (a.signals & ?)=0 AND (b.signals & ?)=0 "
-        "AND a.steps>0 AND b.steps>0 AND a.tokens>0 AND b.tokens>0 AND a.millis>0 AND b.millis>0 "
-        "ORDER BY b.turn_id DESC,a.turn_id DESC LIMIT 1");
-    s.bindAll(scope, version, PromptTrial::Manual, PromptTrial::Manual);
-    if (!s.step()) return false;
+    // Use the same evidence as inspection, rechecked under the writer lock.
+    const auto pair = history.reviewPair();
+    if (!pair) return false;
+    const auto& [a, b] = *pair;
+    if (inspected != PromptHistory::Sources{a.turn, b.turn}) return false;
+    const auto mean = [](std::int64_t x, std::int64_t y) {
+        return x / 2 + y / 2 + (x % 2 + y % 2) / 2;
+    };
     db_->prepare("INSERT INTO gaiacpp_prompt_versions "
                  "(scope,parent,first_turn,second_turn,rule,text,state,reason,shape,steps,tokens,fresh,millis,reviewer) "
                  "VALUES (?,?,?,?,?,?,'trial','reviewed prompt edit',?,?,?,?,?,?)")
-        .bindAll(scope, version, s.columnInt64(0), s.columnInt64(1), rule, text, s.columnInt(2), s.columnInt(3),
-                 s.columnInt64(4), s.columnInt64(5), s.columnInt64(6), reviewer).execute();
+        .bindAll(scope, version, a.turn, b.turn, rule, text, a.shape,
+                 (static_cast<std::int64_t>(a.steps) + b.steps + 1) / 2,
+                 mean(a.tokens, b.tokens), mean(a.fresh, b.fresh), mean(a.millis, b.millis), reviewer).execute();
     tx.commit();
     return true;
 }

@@ -908,8 +908,10 @@ std::string GaiaAgent::promptEditCard(const json& args) const {
         !args.contains("version") || args.at("version") != std::to_string(t.seen)) return {};
     const auto h = memory_->promptHistory(promptScope(t.inspected), memorySessionId_);
     if (h.head.id != t.seen || !PromptCoach::valid(h.head)) return {};
+    if (args.at("action") != "rollback" &&
+        (!t.inspectedSources.first || h.reviewSources() != t.inspectedSources)) return {};
     std::string target;
-    if (args.contains("action") && args.at("action") == "rollback") {
+    if (args.at("action") == "rollback") {
         if (!h.head.parent) target = "(original prompt)";
         for (const auto& v : h.versions)
             if (v.id == h.head.parent && PromptCoach::valid(v)) target = v.text;
@@ -978,6 +980,7 @@ void GaiaAgent::registerPromptTools() {
         auto& t = promptTurn_;
         t.inspected.clear();
         t.seen = 0;
+        t.inspectedSources = {};
         const auto profile = args.value("profile", promptSession_.profile.empty() ? "reads" : promptSession_.profile);
         if (PromptCoach::ruleFor(profile).empty()) return {{"error", "Unknown workflow."}};
         const auto h = memory_->promptHistory(promptScope(profile), memorySessionId_);
@@ -1001,6 +1004,21 @@ void GaiaAgent::registerPromptTools() {
                          {"scope", "Latest sample per chat in the recent window, matched by size when a version exists. "
                                    "Tool checks do not establish answer accuracy."}};
         if (t.seen) evidence["parent"] = traceCosts(h, h.head.parent);
+        const auto pair = h.reviewPair();
+        if (pair) {
+            t.inspectedSources = {pair->first.turn, pair->second.turn};
+            // The summary includes failures. Show the two successes separately
+            // without disclosing chat identifiers or changing the model prefix.
+            const auto cost = [](const PromptTrial& sample) {
+                return json{{"steps", sample.steps}, {"tokens", sample.tokens},
+                            {"uncached_tokens", sample.fresh}, {"ms", sample.millis}};
+            };
+            evidence["edit_basis"] = "A rewrite compares against these two recent successes. Summary means include failures.";
+            evidence["edit_samples"] = json::array({cost(pair->first), cost(pair->second)});
+        } else if (h.head.state == "accepted") {
+            evidence["edit_blocked"] = "Need two recent successful chats of the same task size with measured costs. "
+                                       "A rollback is still available.";
+        }
         return {{"profile", profile}, {"base_id", t.base}, {"built_in_workflow", base.substr(start, end - start)},
                 {"recent_traces", std::move(evidence)},
                 {"pinned_profile", promptSession_.profile},
@@ -1008,7 +1026,7 @@ void GaiaAgent::registerPromptTools() {
                 {"pinned_version", profile == promptSession_.profile ? std::to_string(promptSession_.pin.id) : "0"},
                 {"latest_version", std::to_string(t.seen)}, {"history", history},
                 {"protected", "Safety, identity, tools, permissions, memory and operator instructions are locked."},
-                {"eligible_edit", h.head.state == "accepted" ? PromptCoach::render(h.head.rule + ".short") : ""},
+                {"eligible_edit", pair ? PromptCoach::render(h.head.rule + ".short") : ""},
                 {"rewrite", "Use latest_version as a string. If the user gave exact wording, preserve it. "
                             "Otherwise write a short sentence for the requested change. For | alternatives, "
                             "choose one verb, one phrase and one ending in that order when they fit. "
@@ -1047,8 +1065,8 @@ void GaiaAgent::registerPromptTools() {
         const auto next = args.at("action") == "rewrite" ? PromptCoach::reviewedRule(text) : brief;
         const bool changed = args.at("action") == "rollback"
             ? memory_->retirePrompt(scope, t.seen, *experienceEpoch_, "user rollback")
-            : memory_->refinePrompt(scope, t.seen, *experienceEpoch_, next, text, memorySessionId_);
-        if (!changed) return {{"error", "Version changed or insufficient matching evidence. Inspect it again."}};
+            : memory_->refinePrompt(scope, t.seen, *experienceEpoch_, next, text, memorySessionId_, t.inspectedSources);
+        if (!changed) return {{"error", "The version or its supporting evidence changed. Inspect it again."}};
         return {{"status", "success"}, {"applies", "next session"}};
     };
     toolRegistry().registerTool(std::move(edit));

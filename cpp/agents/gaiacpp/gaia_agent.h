@@ -999,6 +999,7 @@ private:
         std::set<std::string> completeReads;  // Transient names only, never persisted.
         std::string inspected;
         std::int64_t seen = 0;
+        PromptHistory::Sources inspectedSources{};  // Transient, never included in model input.
         std::int64_t savedTurn = 0;
         bool completed = false;
         int flags = 0;

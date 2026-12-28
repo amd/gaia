@@ -176,7 +176,29 @@ def storage(db):
     )
 
 
-def inflate(home, sessions, cycles, *, busy=False):
+def folder_ids(full_keys):
+    names = tuple(f"folder-{i}" for i in range(67))
+    if not full_keys:
+        return names
+    return tuple(
+        "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name in names
+    )
+
+
+def verify_trial_sources(db):
+    """Directly planted failures can affect decisions but cannot be their proof."""
+    bad = db.execute(
+        "SELECT 1 FROM gaiacpp_prompt_versions v "
+        "JOIN conversations c ON c.id IN (v.first_turn,v.second_turn) "
+        "WHERE c.session_id GLOB 'old-*' LIMIT 1"
+    ).fetchone()
+    if bad:
+        raise ValueError(
+            "A simulated failed trial supplied evidence for a prompt version"
+        )
+
+
+def inflate(home, sessions, cycles, *, busy=False, full_keys=False):
     """Create ordinary old chats plus distractors in 67 projects and the hot scope.
 
     Sessions are distinct. Use a bounded number of active routines and signals
@@ -185,6 +207,7 @@ def inflate(home, sessions, cycles, *, busy=False):
     path = home / "memory.db"
     created = time.perf_counter()
     text_bytes = words = 0
+    folders = folder_ids(full_keys)
     with closing(sqlite3.connect(path)) as db, db:
         scope = db.execute(
             "SELECT scope FROM gaiacpp_user_signals WHERE choice='pytest' LIMIT 1"
@@ -206,6 +229,14 @@ def inflate(home, sessions, cycles, *, busy=False):
             active = db.execute(
                 "SELECT workspace FROM gaiacpp_experience LIMIT 1"
             ).fetchone()[0]
+        if (
+            full_keys
+            and sessions
+            and (len(active) != len(folders[0]) or active in folders)
+        ):
+            raise ValueError(
+                "Simulated project keys must match the native length and remain distinct"
+            )
         for i in range(sessions):
             session = f"old-{i}"
             user, answer = payload(i, cycles)
@@ -222,7 +253,7 @@ def inflate(home, sessions, cycles, *, busy=False):
                     "INSERT INTO gaiacpp_experience VALUES(?,?,?,?,?,?,?,?)",
                     (
                         row - 1,
-                        active if i % 4 == 0 else f"folder-{i % 67}",
+                        active if i % 4 == 0 else folders[i % len(folders)],
                         "files",
                         "file_read",
                         2,
@@ -232,7 +263,7 @@ def inflate(home, sessions, cycles, *, busy=False):
                     ),
                 )
             if i < 400:
-                other = f"folder-{i % 67}"
+                other = folders[i % len(folders)]
                 db.execute(
                     "INSERT INTO gaiacpp_user_signals VALUES(?,?,?,?,?,?)",
                     (row - 1, session, other, "runner", "unittest", 1),
@@ -243,7 +274,7 @@ def inflate(home, sessions, cycles, *, busy=False):
                     "INSERT INTO gaiacpp_routines(scope,task,state,request,answer,session,example,revision) "
                     "VALUES(?,?,?,?,?,?,1,1)",
                     (
-                        scope if i % 3 else f"folder-{i % 67}",
+                        scope if i % 3 else folders[i % len(folders)],
                         f"other-{i}",
                         json.dumps(
                             dict(
@@ -292,6 +323,7 @@ def inflate(home, sessions, cycles, *, busy=False):
     return dict(
         seeded_sessions=sessions,
         same_workflow_trials=sessions if busy else 0,
+        simulated_project_key_bytes=sorted({len(name.encode()) for name in folders}),
         session_index=indexed,
         seeded_messages=2 * sessions,
         seeded_text_bytes=text_bytes,
@@ -320,6 +352,7 @@ def sent(messages):
 def run(args):
     binary = args.binary.resolve(strict=True)
     busy = getattr(args, "busy", 0)
+    full_keys = getattr(args, "full_keys", False)
     if not 0 <= busy <= 100 or (busy and args.port):
         raise ValueError(
             "Busy-profile measurements require a scripted responder and 1 to 100 file checks"
@@ -345,6 +378,8 @@ def run(args):
             simulated_history=True,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
             sizes=args.sizes,
+            full_keys=full_keys,
+            busy=busy,
             cycles=args.cycles,
             repeats=args.repeats,
         )
@@ -441,7 +476,9 @@ def run(args):
                 save(
                     "fixture",
                     **fields,
-                    **inflate(home, size, args.cycles, busy=bool(busy)),
+                    **inflate(
+                        home, size, args.cycles, busy=bool(busy), full_keys=full_keys
+                    ),
                 )
                 for job in range(busy):
                     turn(
@@ -459,6 +496,8 @@ def run(args):
                     # Keep page accounting off the timed path. In particular,
                     # do not pre-warm the lookup by scanning the whole profile.
                     status = db.execute("PRAGMA quick_check").fetchone()[0]
+                    if busy:
+                        verify_trial_sources(db)
                     allocation = storage(db)
                     if status != "ok":
                         raise RuntimeError(status)
@@ -467,6 +506,7 @@ def run(args):
                     **fields,
                     integrity=status,
                     storage=allocation,
+                    failed_source_check="passed" if busy else None,
                     bytes_after=(home / "memory.db").stat().st_size,
                 )
         save("complete")
@@ -484,6 +524,11 @@ if __name__ == "__main__":
         help="Seed every historical trial in the file-read workflow and time this many new file requests",
     )
     parser.add_argument("--sizes", type=int, nargs="+", default=[0, 1000, 100000])
+    parser.add_argument(
+        "--full-keys",
+        action="store_true",
+        help="Use full-length project identifiers for all 67 unrelated folders",
+    )
     parser.add_argument("--cycles", type=int, default=16)
     parser.add_argument("--repeats", type=int, default=1)
     run(parser.parse_args())

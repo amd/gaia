@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from learning_archive import FILES, batches, conversations, digest_message, reply
-from learning_endurance import MARKER, storage
+from learning_endurance import MARKER, folder_ids, storage, verify_trial_sources
 from learning_eval import ScriptReceipts, indexed_passages
 from learning_everyday import EverydayCase
 from learning_evidence import checkpoints
@@ -278,6 +278,27 @@ class Pressure(unittest.TestCase):
         with workspace(None, None) as default:
             self.assertTrue(default.is_dir())
         self.assertFalse(default.exists())
+
+    def test_realistic_keys_are_full_length_and_simulated_visits_cannot_teach(self):
+        self.assertEqual(folder_ids(False)[0], "folder-0")
+        self.assertEqual({len(k) for k in folder_ids(True)}, {71})
+        self.assertEqual(len(set(folder_ids(True))), 67)
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE conversations(id INTEGER PRIMARY KEY,session_id TEXT);
+                INSERT INTO conversations VALUES(1,'old-123'),(2,'current'),(3,'another');
+                CREATE TABLE gaiacpp_prompt_versions(first_turn,second_turn);
+                INSERT INTO gaiacpp_prompt_versions VALUES(2,3);
+                """)
+            verify_trial_sources(db)
+            for column in ("first_turn", "second_turn"):
+                with self.subTest(column=column):
+                    db.execute(f"UPDATE gaiacpp_prompt_versions SET {column}=1")
+                    with self.assertRaisesRegex(ValueError, "simulated failed trial"):
+                        verify_trial_sources(db)
+                    db.execute(
+                        "UPDATE gaiacpp_prompt_versions SET first_turn=2, second_turn=3"
+                    )
 
     def test_storage_distinguishes_empty_pins_indexes_and_chat_text(self):
         with closing(sqlite3.connect(":memory:")) as db:

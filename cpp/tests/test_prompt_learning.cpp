@@ -241,7 +241,7 @@ TEST(PromptMemory, NoCorrectionAcrossAnInterveningTurnOrReview) {
     s.store.storeTurn("c", "user", "Another task");
     EXPECT_FALSE(s.store.rejectLastPromptTrial("c", {"local"}, 0));
     const auto rule = "read_together.short";
-    ASSERT_TRUE(s.store.refinePrompt("local", parent, 0, rule, PromptCoach::render(rule), "review"));
+    ASSERT_TRUE(s.store.refinePrompt("local", parent, 0, rule, PromptCoach::render(rule), "review", s.history().reviewSources()));
     const auto child = s.history().head.id;
     EXPECT_FALSE(s.store.rejectLastPromptTrial("d", {"local"}, 0));
     EXPECT_EQ(s.history().head.id, child);
@@ -347,11 +347,116 @@ TEST(PromptMemory, ManualSequencesCannotApproveExpireOrInflateTheNextBaseline) {
     manual("slow-d", 12);
     ASSERT_EQ(s.history().head.state, "accepted");
     const std::string rule = "read_together.short";
-    ASSERT_TRUE(s.store.refinePrompt("local", parent, 0, rule, PromptCoach::render(rule), "reviewer"));
+    ASSERT_TRUE(s.store.refinePrompt("local", parent, 0, rule, PromptCoach::render(rule), "reviewer", s.history().reviewSources()));
     const auto baseline = s.history().head.baseline;
     EXPECT_EQ(baseline.steps, 2);
     EXPECT_EQ(baseline.tokens, 2000);
     EXPECT_EQ(baseline.millis, 180);
+}
+
+TEST(PromptMemory, ReviewedCostsStayBoundToTheInspectedExamplesAcrossWriters) {
+    Study s;
+    const auto parent = s.graduate();
+    const auto inspected = s.history().reviewSources();
+    const auto rule = s.history().head.rule + ".short";
+    const auto text = PromptCoach::render(rule);
+    MemoryStore second(s.home.memory());
+    auto other = s.sample("other-task", parent, 4, 7900, 640);
+    other.shape = 5;
+    ASSERT_TRUE(s.record("other-task", other));
+    EXPECT_EQ(s.history().reviewSources(), inspected);
+    ASSERT_TRUE(s.record("newer", s.sample("newer", parent, 2, 2090, 222)));
+    ASSERT_EQ(s.history().head.id, parent);
+    EXPECT_FALSE(second.refinePrompt("local", parent, 0, rule, text, "review", inspected));
+    ASSERT_EQ(s.history().head.id, parent);
+    const auto fresh = s.history().reviewSources();
+    ASSERT_NE(fresh, inspected);
+    ASSERT_TRUE(second.refinePrompt("local", parent, 0, rule, text, "review", fresh));
+    EXPECT_EQ(s.history().head.first, fresh.first);
+    EXPECT_EQ(s.history().head.second, fresh.second);
+}
+
+TEST(PromptMemory, BothIndexLayoutsKeepTheNewestMatchingVisitsAfterRestart) {
+    for (const bool legacy : {true, false}) {
+        Study s;
+        // The current and previous layouts use identical rows and scope keys.
+        const std::string prefix(68, 'c');
+        const auto add = [&](int i, bool other) {
+            const auto key = prefix + (other ? "B" : "A");
+            const auto name = "chat-" + std::to_string(i) + (other ? "-B" : "-A");
+            TurnExperience event{key, "files", "file_read", s.store.eraseCount(), 2, i + 1};
+            PromptTrial t;
+            t.turn = s.store.storeExperiencedTurn(name, "user", "Read the next file", event);
+            t.tokens = i + 1;
+            ASSERT_TRUE(s.store.recordPromptTrial(key, name, 0, t, [](const auto&) { return PromptDecision{}; }));
+        };
+        add(0, false);
+        if (legacy) {
+            Database db(s.home.memory());
+            db.execute("DROP INDEX experience_lookup; DROP INDEX prompt_window;"
+                       "CREATE INDEX experience_lookup ON gaiacpp_experience(workspace, topic, shortcut, turn_id DESC);"
+                       "CREATE INDEX prompt_window ON gaiacpp_prompt_trials(scope, turn_id DESC);");
+        }
+        for (int i = 1; i <= 40; ++i) {
+            add(i, false);
+            add(i + 10, true);
+        }
+        MemoryStore again(s.home.memory());
+        const auto h = again.promptHistory(prefix + "A", "chat-2-A");
+        ASSERT_EQ(h.recent.size(), 24u);
+        for (int i = 0; i < 24; ++i) EXPECT_EQ(h.recent[i].tokens, 41 - i);
+        ASSERT_TRUE(h.sessionVersion);
+        EXPECT_EQ(*h.sessionVersion, 0);
+        const auto recent = again.recentTraces(prefix + "A", "files");
+        ASSERT_EQ(recent.size(), 2u);
+        EXPECT_EQ(recent.front().tokens, 41);
+        EXPECT_EQ(recent.back().tokens, 40);
+    }
+}
+
+TEST(PromptMemory, ReviewUsesTheSameTaskSizeAndRecentChatsShownAtInspection) {
+    Study s;
+    const auto id = s.graduate();
+    const auto h = s.history();
+    const auto rule = h.head.rule + ".short";
+    // Two slower jobs in the same workflow, on more files. Comparing the
+    // rewrite to either one makes even an expensive change look good.
+    for (const auto* name : {"long1", "long2"}) {
+        auto larger = s.sample(name, id, 8, 14000, 3400);
+        larger.shape = 7;
+        ASSERT_TRUE(s.record(name, larger));
+    }
+    ASSERT_TRUE(s.store.refinePrompt("local", id, 0, rule, PromptCoach::render(rule), "review", s.history().reviewSources()));
+    const auto draft = s.history().head;
+    EXPECT_EQ(draft.first, h.recent[1].turn);
+    EXPECT_EQ(draft.second, h.recent[0].turn);
+    EXPECT_EQ(draft.baseline.shape, 2);
+    EXPECT_EQ(draft.baseline.steps, 2);
+    EXPECT_EQ(draft.baseline.tokens, 2060);
+    EXPECT_EQ(draft.baseline.millis, 220);
+    // A rewrite that doubles cost for the original job must roll back.
+    for (const auto* name : {"again1", "again2"})
+        ASSERT_TRUE(s.record(name, s.sample(name, draft.id, 4, 4120, 440)));
+    EXPECT_EQ(s.history().head.id, id);
+}
+
+TEST(PromptMemory, AReviewedEditCannotBorrowStaleOrSupersededExamples) {
+    for (bool old : {false, true}) {
+        Study s;
+        const auto id = s.graduate();
+        const auto rule = s.history().head.rule + ".short";
+        // A manually constrained visit to chat d supersedes its old result.
+        // In the other case both earlier successes have left the window.
+        for (int i = 0; i < (old ? 24 : 1); ++i) {
+            auto t = s.sample("d", id, 2, 2060, 220);
+            t.signals |= PromptTrial::Manual;
+            ASSERT_TRUE(s.record("d", t));
+        }
+        EXPECT_FALSE(s.store.refinePrompt("local", id, 0, rule, PromptCoach::render(rule), "review", s.history().reviewSources()));
+        ASSERT_EQ(s.history().head.id, id);
+        for (const auto* chat : {"new1", "new2"}) ASSERT_TRUE(s.record(chat, s.sample(chat, id, 2, 2040, 210)));
+        EXPECT_TRUE(s.store.refinePrompt("local", id, 0, rule, PromptCoach::render(rule), "review", s.history().reviewSources()));
+    }
 }
 
 TEST(PromptMemory, AFailedManualCheckStillRetiresTheTrial) {
@@ -367,7 +472,7 @@ TEST(PromptMemory, ReviewedEditRevertsToAcceptedParentAfterFailure) {
     Study s;
     const auto parent = s.graduate();
     const std::string rule = "read_together.short";
-    ASSERT_TRUE(s.store.refinePrompt("local", parent, 0, rule, PromptCoach::render(rule), "review"));
+    ASSERT_TRUE(s.store.refinePrompt("local", parent, 0, rule, PromptCoach::render(rule), "review", s.history().reviewSources()));
     const auto h = s.history();
     EXPECT_EQ(h.head.parent, parent);
     EXPECT_EQ(h.head.baseline.tokens, 2060);
@@ -5072,6 +5177,41 @@ TEST(PromptAgent, ARejectedCardCannotBeRewordedIntoAnotherPromptInTheSameTurn) {
     EXPECT_EQ(cards, 2);
 }
 
+TEST(PromptAgent, AChangedCostSampleDuringApprovalNeedsAnotherInspection) {
+    LiveAgent x;
+    x.train();
+    const auto run = [&](const std::string& id, int input) {
+        auto a = x.agent(id);
+        x.mock.pushResponse(answer("NORTH742 SOUTH829"));
+        ASSERT_EQ(a->processQuery(x.task).at("status"), "success");
+        a->rememberTurn(id, x.task, "NORTH742 SOUTH829", {{"steps", 1}, {"input_tokens", input}, {"elapsed", 0.7}});
+    };
+    run("c", 4200);
+    run("d", 4200);
+    auto review = x.agent("review");
+    x.mock.pushResponse(answer("Review ready"));
+    ASSERT_EQ(review->processQuery("Inspect the workflow").at("status"), "success");
+    const auto inspect = [&] {
+        return review->toolRegistry().executeTool("inspect_learning_prompt", {{"profile", "reads"}});
+    };
+    const auto before = inspect();
+    ASSERT_EQ(before.at("history").at(0).at("state"), "accepted");
+    int cards = 0;
+    review->setToolConfirmCallback([&](const auto& tool, const auto& args) {
+        EXPECT_NE(review->learningConfirmSummary(tool, args).find("Proposed"), std::string::npos);
+        ++cards;
+        run("concurrent", 4550);
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto action = review->toolRegistry().executeTool("edit_learning_prompt",
+        {{"version", before.at("latest_version")}, {"action", "shorten"}});
+    ASSERT_EQ(cards, 1);
+    EXPECT_TRUE(action.contains("error")) << action.dump();
+    const auto after = inspect();
+    EXPECT_EQ(after.at("latest_version"), before.at("latest_version"));
+    EXPECT_EQ(after.at("recent_traces").at("edit_samples").at(1).at("tokens"), 4550);
+}
+
 TEST(PromptAgent, ConfirmedShorteningAndAutomaticReturnToMeasuredParent) {
     LiveAgent x;
     x.train();
@@ -5086,6 +5226,14 @@ TEST(PromptAgent, ConfirmedShorteningAndAutomaticReturnToMeasuredParent) {
     edit->processQuery("Inspect your system prompt");
     const auto inspect = edit->toolRegistry().executeTool("inspect_learning_prompt", {{"profile", "reads"}});
     ASSERT_EQ(inspect["history"][0]["state"], "accepted");
+    const auto& receipts = inspect.at("recent_traces").at("edit_samples");
+    ASSERT_EQ(receipts.size(), 2u);
+    for (const auto& receipt : receipts) {
+        EXPECT_EQ(receipt.at("steps"), 1);
+        EXPECT_EQ(receipt.at("tokens"), 4200);
+        EXPECT_EQ(receipt.at("ms"), 700);
+        EXPECT_EQ(receipt.size(), 4u);
+    }
     edit->setToolConfirmCallback([&](const auto& tool, const auto& args) {
         const auto card = edit->learningConfirmSummary(tool, args);
         EXPECT_NE(card.find(PromptCoach::render("read_together.short")), std::string::npos);
@@ -5987,8 +6135,8 @@ TEST(PromptMemory, ReviewedTextIsBoundToItsWordingAndReviewer) {
     const std::string instruction = "Report each value with its source. Mark missing fields explicitly.";
     const auto rule = PromptCoach::reviewedRule(instruction);
     ASSERT_FALSE(rule.empty());
-    ASSERT_FALSE(s.store.refinePrompt("local", parent, 0, rule, "Use other text.", "reviewer"));
-    ASSERT_TRUE(s.store.refinePrompt("local", parent, 0, rule, instruction, "reviewer"));
+    ASSERT_FALSE(s.store.refinePrompt("local", parent, 0, rule, "Use other text.", "reviewer", s.history().reviewSources()));
+    ASSERT_TRUE(s.store.refinePrompt("local", parent, 0, rule, instruction, "reviewer", s.history().reviewSources()));
     auto h = s.history();
     EXPECT_TRUE(PromptCoach::valid(h.head));
     EXPECT_EQ(h.head.text, instruction);

@@ -2016,8 +2016,8 @@ void GaiaAgent::registerTools() {
             }
             if (tool.name == "edit_learning_prompt" && promptEditCard(args).empty()) {
                 return json{{"status", "error"}, {"executed", false},
-                            {"error", "No valid change for the inspected version. A rewrite needs an accepted version "
-                                      "and one or two brief sentences about evidence or formatting. "
+                            {"error", "No valid change for the inspected version. A rewrite needs an accepted version, "
+                                      "two recent comparable chats and one or two brief sentences about evidence or formatting. "
                                       "No approval was requested."},
                             {"hint", "If the request permits a correction, use the inspected version string and one "
                                      "sentence ending with a period. For | choices use just one alternative from each "

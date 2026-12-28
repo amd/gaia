@@ -120,7 +120,7 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 .arch .lesson-path>div:not(:last-child):after{color:#98e4cb}
 .arch .small,.arch>.takeaway{color:#dcf0eb}
 .arch .small a{color:var(--aqua)}.arch .small a:hover{color:white}
-#prompt-storage{color:var(--ink)}#prompt-storage .small,#prompt-storage .lesson-path>div:not(:last-child):after{color:var(--ink2)}
+:is(#prompt-storage,#cost-comparison),#cost-comparison .takeaway b{color:var(--ink)}:is(#prompt-storage,#cost-comparison) .small,:is(#prompt-storage,#cost-comparison) .lesson-path>div:not(:last-child):after{color:var(--ink2)}
 .arch .box .grid3{background:var(--navy);padding:24px}
 .arch .lesson-quote.reverse{background:#174e50}
 .learn-story,.learn-times,.lesson-path{display:grid;gap:16px;margin:24px 0}
@@ -553,7 +553,9 @@ draw();
 <tr><td><a href="#skill-evidence">A well-used skill looks like a new one</a></td><td class="gain">0 of 5 → 5 of 5 counts correct</td><td>All five used to show 12 supporting chats. The ranking now distinguishes 4,096 chats from 256 with no extra history saved.</td></tr>
 <tr><td><a href="#ranking-cost">Counting old uses gets slow</a></td><td class="gain">2,492 ms → 116 ms (95.3% less time)</td><td>With a million links between chats and skills, a new library can count the links directly. Older libraries need to check for duplicates.</td></tr>
 <tr><td><a href="#overflow">New work crowds out useful skills</a></td><td class="gain">480 of 550 available, up from 384</td><td>Recent reuse helps a skill survive. The library holds 512 entries. A missing method means doing the work again.</td></tr>
-<tr><td><a href="#disk-share">History fills the prompt or the disk</a></td><td>1 million simulated sessions, <span class="loss">3.76–4.03 GB on disk</span></td><td>Chat records used 3.12 GB. Learning used 146–417 MB depending on how often Gaia tested a prompt. Peak system instructions stayed at 16,271 bytes.</td></tr>
+<tr><td><a href="#cost-comparison">A hard job makes a bad change look cheap</a></td><td class="gain">45 / 72 → 72 / 72 correct edit decisions</td><td>Gaia used to compare a two-file task to a seven-file one. The edit now needs two recent successful chats with comparable work.</td></tr>
+<tr><td><a href="#compact-index">The same lookup is saved twice</a></td><td class="gain">160 MB saved per million paired records in this test</td><td>New profiles store the turn number once in each index. Existing profiles keep their current layout.</td></tr>
+<tr><td><a href="#disk-share">History fills the prompt or the disk</a></td><td>1 million simulated sessions, <span class="loss">3.76–4.03 GB with short folder names</span></td><td>Chat records used 3.12 GB. Learning used 146–417 MB depending on how often Gaia tested a prompt. Peak system instructions stayed at 16,271 bytes.</td></tr>
 <tr><td><a href="#history-live">The model ignores the right reminder</a></td><td>Live Qwen4 scored <b>35 / 40</b> with long history and <b>30 / 40</b> with a short history</td><td>The longer history gained five successes overall, lost three earlier successes and used <span class="loss">9.2% more tokens</span>. Visible answers began 1.96 seconds later at the median.</td></tr>
 </tbody></table></div>
 <p class="small">These tests ask different questions. All rows except the last check memory and tool decisions with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
@@ -587,7 +589,7 @@ draw();
 <p class="small">An earlier build on the same amount of text used 3.72 GB. This build used another 41.6 MB (+1.1%). These totals include the conversations, workflow records and database indexes. They are not all learning overhead. A retained chat can be much larger if it contains long messages. Timing varied with other activity, so compare sizes within a run.</p>
 </article>
 <article class="box pad space" id="disk-share">
-<p class="kicker">Heavy use · two million saved messages · scripted replies</p>
+<p class="kicker">Heavy use · two million saved messages · short project names · earlier layout</p>
 <h3>What actually fills the disk?</h3>
 <p class="takeaway"><b>Most of the space went to conversations. A million failed prompt trials still added 271 MB.</b> Across both profiles and four history sizes, all 192 restart checks passed. Every agenda request still read its file. The system message peaked at 16,271 bytes at every size.</p>
 <figure class="space" aria-label="Relative space used by two databases holding two million messages each. Exact figures are in the table below.">
@@ -608,6 +610,22 @@ draw();
 </tbody></table></div>
 <p><b>Imagine asking Gaia to read a meeting agenda every day.</b> We put every failed trial in that same workflow. Fresh processes read the current agenda, switched projects, changed a preference and undid it. A script supplied replies. This checks which advice reached the model and what the database kept. It cannot tell us how well a live model follows the advice.</p>
 <p class="small">We inserted zero, 1,000, 100,000 and one million prior sessions directly. Both runs had the same simulated chat text, about 523 million stored tokens at the largest size, estimated from a sample. The second run added 16 agenda requests per size. Each profile passed a database integrity check. Page measurements were taken after timing. A megabyte is one million bytes. The index totals include shortcuts for finding rows. Other pages include the separate full-text index. These are space measurements for these specific profiles. The change in total disk use from switching learning on depends on the work and identifier lengths. Long open chats can still fill a model’s window.</p>
+</article>
+<article class="box pad space" id="compact-index">
+<p class="kicker">Heavy use · same data, two storage layouts</p>
+<h3>Can Gaia keep the evidence in less space?</h3>
+<p class="takeaway"><b>Yes. We saved 160 MB while keeping every record.</b> At one million simulated sessions the space used by learning fell 28.9%. The two profiles made the same decisions in all 128 checks. No failed trial supplied either example for a learned prompt.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>At one million sessions</th><th>Earlier layout</th><th>New layout</th><th>Change</th></tr></thead><tbody>
+<tr><td>Workflow records and indexes</td><td>282.9 MB</td><td>200.6 MB</td><td class="gain">−29.1%</td></tr>
+<tr><td>Prompt trials and indexes</td><td>271.4 MB</td><td>193.3 MB</td><td class="gain">−28.8%</td></tr>
+<tr><td>All learning tables and indexes</td><td>554.7 MB</td><td>394.3 MB</td><td class="gain">−28.9%</td></tr>
+<tr><td>Whole database</td><td>4,167.5 MB</td><td>4,007.1 MB</td><td class="gain">−3.8%</td></tr>
+<tr><td>Largest system message</td><td>16,271 bytes</td><td>16,271 bytes</td><td>0%</td></tr>
+<tr><td>Local turn, median</td><td>125 ms</td><td>146 ms</td><td class="loss">+21 ms</td></tr>
+</tbody></table></div>
+<p><b>What changed?</b> Imagine a list of page numbers for each subject. SQLite already stores the number that identifies a turn. We had also asked it to store that number in reverse order. Gaia can simply read the list backwards when it needs the latest examples. The saved conversation and the exact project identifier stay intact. An existing profile can keep using the old index.</p>
+<p><b>Did the smaller index slow down a chat?</b> The complete local turn got slower in this run. In a separate test of the lookups alone, both layouts returned identical records. Median time to read the latest workflow fell from 12.6 to 10.9 microseconds, the last 24 trials took 51.1 and 51.0 microseconds, and locating a chat’s version took 13.5 and 12.5 microseconds. Those times are too small to explain the 21 ms difference. There is no demonstrated end-to-end speedup from this change.</p>
+<p class="small">These tests used full-length identifiers for all 68 project folders, one workflow record and one failed trial per simulated chat, and 16 agenda reads per size. This explains the larger starting size compared with the short folder names above. Each layout passed all four integrity checks after restart. The separate lookup comparison used 20 alternating rounds of 512 requests per operation on a million rows, after two warm-up rounds. One simultaneous bulk load exhausted temporary space. We ran the affected profile again separately and excluded the incomplete attempt.</p>
 </article>
 <article class="box pad space" id="field-confusion">
 <p class="kicker">Real records · deliberately flawed tools · two separate sets of examples</p>
@@ -1273,6 +1291,19 @@ draw();
 <div><small>4 · New chat</small><b>You ask to compare files</b><p>The new chat can pick the approved version. Gaia keeps a reference so this choice survives the next restart.</p></div>
 </figure>
 <p class="small">A retired instruction stops applying. Changing the project or model cannot import another project’s version. Existing records remain readable. The change saves future writes. It leaves the user’s conversation history alone.</p>
+</article>
+<article id="cost-comparison" class="box pad space">
+<h3>What stops a bad prompt edit from looking good?</h3>
+<p class="takeaway"><b>Gaia now compares like-sized tasks.</b> A two-file job should be compared with earlier two-file jobs. We caught Gaia using seven-file jobs instead. It kept the new instruction even after the smaller job cost twice as much, twice in a row.</p>
+<figure class="lesson-path" aria-label="How a prompt edit is tested and rolled back">
+<div><small>1 · Inspect</small><b>Find two jobs like this</b><p>Two chats each used two steps and 2,060 tokens. More recent seven-file tasks needed eight steps and 14,000 tokens.</p></div>
+<div><small>2 · Review</small><b>Keep the right comparison</b><p>Gaia shows the two examples’ costs separately from averages. A proposed rewrite applies to future chats after approval.</p></div>
+<div><small>3 · Try it</small><b>Measure the next jobs</b><p>Two new two-file jobs each took four steps and 4,120 tokens. Both did the work but used twice as much.</p></div>
+<div><small>4 · Revert</small><b>Return to the earlier text</b><p>Gaia retires the more expensive version. The accepted parent can serve new chats again.</p></div>
+</figure>
+<p>If another session changes the two examples before the edit is saved, Gaia refuses the edit and asks for a fresh inspection. It checks again while writing to disk.</p>
+<p>The check considers the latest visit from each chat within the last 24 observations of this workflow. A manually constrained run, a failure, an unmeasured job or the wrong task size cannot supply a comparison. If two successful examples are missing, Gaia waits for fresh evidence before offering a rewrite. A user can still roll back the instruction.</p>
+<p class="small">In a controlled native test we asked for the edit nine times in each of eight conditions. We varied the history from zero to a million visits and changed whether intervening work matched the original size. Correct decisions improved from 45 to 72 out of 72. These are repeated decisions on eight fixtures, separate from live model results. Tasks of the same size may still differ in difficulty.</p>
 </article>
 <h3 class="loose">How Gaia makes and maintains a tool</h3>
 <p class="takeaway">When the same structured operation keeps costing time, Gaia can write a small program, check it against previous answers and try it on another input. A wrong answer can still pass if the examples share a mistake.</p>
