@@ -13544,10 +13544,12 @@ for (const locale of ['en', 'ar'] as const) {
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p, GROUP_DOCUMENTS, ['a.md']); });
             const head = page.locator('.doc-group-head');
             await expect(head).toContainText(count);
+            // DocumentCard only asks for previews near the viewport. On a
+            // narrow screen the group can start above the transcript.
+            await head.scrollIntoViewIfNeeded();
             await expect(page.locator('.doc-group-failed')).toBeVisible();
             await expect(page.locator('.doc-stack .doc-page-title').first()).toHaveText('Quarterly report: north basin');
             await expect(page.locator('.doc-card')).toHaveCount(0);
-            await head.scrollIntoViewIfNeeded();
             await shot(page, `document-group-closed-${where}-${locale}`);
             expect(await groupAudit(page)).toEqual([]);
             // A name too long for the row loses its end, never its start.
@@ -14476,23 +14478,29 @@ test("each chat's command keeps its own GAIA tab, and one in the background neve
     await expect(panel.locator('.terminal-status')).toContainText('GAIA is running this');
 });
 
-test("what GAIA's command prints while the terminal is still loading is shown", async ({ page }) => {
-    let load = () => {};
-    const held = new Promise<void>((resolve) => { load = resolve; });
-    let asked = false;
-    await page.route(/\/assets\/agentRuns-[^/]*\.js$/, async (route) => { asked = true; await held; await route.continue(); });
-    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p));
-    await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
-    await expect.poll(() => asked).toBe(true);
-    await gaiaRuns(page, 'start', 'g1', 'git clone https://github.com/amd/gaia.git');
-    await gaiaRuns(page, 'print', 'g1', "Cloning into 'gaia'...\r\n");
-    load();
-    await expect(page.locator('.terminal-toggle')).toHaveClass(/is-running/);
-    await gaiaRuns(page, 'print', 'g1', 'Receiving objects:  62% (29892/48213)\r\n');
-    await page.locator('.terminal-toggle').click();
-    const rows = page.locator('.terminal-panel .xterm-rows');
-    await expect(rows).toContainText('Receiving objects:  62%');
-    await expect(rows).toContainText("Cloning into 'gaia'...");
+test.describe('waiting for the terminal bundle', () => {
+    // The service worker can serve this chunk before page.route sees it.
+    // Hold the real request so the first write happens before the import resolves.
+    test.use({ serviceWorkers: 'block' });
+
+    test("what GAIA's command prints while the terminal is still loading is shown", async ({ page }) => {
+        let load = () => {};
+        const held = new Promise<void>((resolve) => { load = resolve; });
+        let asked = false;
+        await page.route(/\/assets\/agentRuns-[^/]*\.js$/, async (route) => { asked = true; await held; await route.continue(); });
+        await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p));
+        await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
+        await expect.poll(() => asked).toBe(true);
+        await gaiaRuns(page, 'start', 'g1', 'git clone https://github.com/amd/gaia.git');
+        await gaiaRuns(page, 'print', 'g1', "Cloning into 'gaia'...\r\n");
+        load();
+        await expect(page.locator('.terminal-toggle')).toHaveClass(/is-running/);
+        await gaiaRuns(page, 'print', 'g1', 'Receiving objects:  62% (29892/48213)\r\n');
+        await page.locator('.terminal-toggle').click();
+        const rows = page.locator('.terminal-panel .xterm-rows');
+        await expect(rows).toContainText('Receiving objects:  62%');
+        await expect(rows).toContainText("Cloning into 'gaia'...");
+    });
 });
 
 test('after a reload the GAIA tab shows the command still running, with its screen so far', async ({ page }) => {
