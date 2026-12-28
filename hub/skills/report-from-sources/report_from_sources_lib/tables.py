@@ -267,6 +267,41 @@ class _XlsxTable(Table):
             yield number, self._cut(values)
 
 
+def uncalculated_cells(
+    tables: Sequence[Table], upto: Dict[str, int]
+) -> Iterator[Tuple[str, int, int, str]]:
+    """Yield the sheet, row, zero-based column and formula for missing results.
+
+    Compare the formula view to the already open, read-only value view. An
+    empty string result (t="str") is a saved value even when it reads as None.
+    """
+    sheets = [t for t in tables if isinstance(t, _XlsxTable) and t.name in upto]
+    if not sheets:
+        return
+    from openpyxl import load_workbook
+
+    with open_read(sheets[0].path, "rb") as f:
+        source = load_workbook(f, read_only=True, data_only=False)
+        try:
+            for table in sheets:
+                end = upto[table.name]
+                values = table._ws.iter_rows(max_row=end)
+                formulas = source[table.name].iter_rows(max_row=end)
+                for row, raw in zip(values, formulas, strict=True):
+                    for cached, cell in zip(row, raw, strict=True):
+                        if (
+                            cell.data_type == "f"
+                            and cached.value is None
+                            and cached.data_type != "str"
+                        ):
+                            formula = cell.value
+                            if not isinstance(formula, str):
+                                formula = getattr(formula, "text", None) or ""
+                            yield table.name, cell.row, cell.column - 1, formula
+        finally:
+            source.close()
+
+
 _MERGE_RE = re.compile(
     rb"<(?:\w+:)?mergeCell\s+ref=\"([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?\""
 )

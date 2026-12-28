@@ -822,6 +822,171 @@ def test_filters_on_a_plain_wide_sheet_are_reported_as_ignored(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
+def _set_formula_results(path, results):
+    """Model a recalculated file. openpyxl itself only writes empty <v>."""
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile
+
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with ZipFile(path) as source:
+        entries = {name: source.read(name) for name in source.namelist()}
+    key = "xl/worksheets/sheet1.xml"
+    sheet = ET.fromstring(entries[key])
+    for coord, result in results.items():
+        cell = sheet.find(f".//{ns}c[@r='{coord}']")
+        assert cell.find(ns + "f") is not None
+        value = cell.find(ns + "v")
+        if result is None:
+            cell.remove(value)
+        else:
+            cell.set("t", "str" if isinstance(result, str) else "n")
+            value.text = str(result)
+    entries[key] = ET.tostring(sheet)
+    with ZipFile(path, "w") as dest:
+        for name, data in entries.items():
+            dest.writestr(name, data)
+
+
+def test_formula_gap_keeps_the_period_and_the_stored_results(tmp_path):
+    path = _sheet(
+        tmp_path,
+        [
+            ["Month", "Rent", "Food", "Total"],
+            ["Jan 2026", 0, 0, "=B2+C2"],
+            ["Feb 2026", 900, 303, "=B3+C3"],
+            ["Mar 2026", 900, 304, "=B4+C4"],
+            ["Apr 2026", 900, 305, '=""'],
+            ["May 2026", 900, 306, None],
+        ],
+    )
+    _set_formula_results(path, {"D2": 0, "D3": None, "D4": 1204, "D5": ""})
+    result = S.extract_series(path, ["Total"])
+    assert result["periods"] == ["2026-01", "2026-02", "2026-03"]
+    series = result["series"][0]
+    assert series["values"] == [0, None, 1204]
+    assert series["cells"] == ["D2", "D3", "D4"]
+    assert series["flags"] == [
+        {
+            "period": "2026-02",
+            "cell": "D3",
+            "raw": "=B3+C3",
+            "meaning": "formula has no saved result",
+        }
+    ]
+    assert result["chart_input"]["series"]["Total"] == [0, None, 1204]
+    note = " ".join(result["notes"])
+    assert "2026-02" in note and "S!D3" in note and "no saved result" in note
+    assert "Excel or LibreOffice" in note
+    assert result["periods_available"]["count"] == 2
+    recent = S.extract_series(path, ["Total"], periods="last 2")
+    assert recent["series"][0]["values"] == [0, None, 1204]
+    assert "notes" not in S.extract_series(path, ["Total"], periods="last 1")
+    assert "notes" not in S.extract_series(path, ["Rent"])
+    assert "notes" not in S.extract_series(path, ["Total"], periods="2026-03")
+    feb = S.extract_series(path, ["Total"], periods="2026-02")
+    assert "not in the file" not in " ".join(feb["notes"])
+
+
+@pytest.mark.parametrize("formula_row", [3, 4])
+def test_formula_and_blank_in_a_repeated_month_keep_the_formula(tmp_path, formula_row):
+    formula = f"=B{formula_row}+C{formula_row}"
+    rows = [
+        ["Month", "Rent", "Food", "Total"],
+        ["Jan 2026", 900, 302, 1202],
+        ["Feb 2026", 900, 303, None],
+        ["Feb 2026", 900, 303, None],
+        ["Mar 2026", 900, 304, 1204],
+    ]
+    rows[formula_row - 1][3] = formula
+    result = S.extract_series(_sheet(tmp_path, rows), ["Total"])
+    assert result["periods"] == ["2026-01", "2026-02", "2026-03"]
+    series = result["series"][0]
+    assert series["values"] == [1202, None, 1204]
+    assert series["cells"][1] == f"D{formula_row}"
+    assert series["flags"][0]["raw"] == formula
+    assert f"S!D{formula_row}" in " ".join(result["notes"])
+
+
+def test_competing_formulas_in_a_repeated_month_are_ambiguous(tmp_path):
+    path = _sheet(
+        tmp_path,
+        [
+            ["Month", "Rent", "Food", "Total"],
+            ["Jan 2026", 900, 302, 1202],
+            ["Feb 2026", 900, 303, "=B3+C3"],
+            ["Feb 2026", 950, 303, "=B4+C4"],
+            ["Mar 2026", 900, 304, 1204],
+        ],
+    )
+    with pytest.raises(S.SeriesLookupError, match="no saved result") as exc:
+        S.extract_series(path, ["Total"])
+    assert exc.value.payload["status"] == "duplicate_periods"
+    assert all(text in str(exc.value) for text in ("2026-02", "D3", "D4"))
+
+
+def test_repeated_annual_columns_are_checked_when_the_year_is_requested(tmp_path):
+    path = _sheet(
+        tmp_path,
+        [
+            ["Item", "2025Q1", "2025Q2", "2025Q3", "2025Q4", "2025", "2025"],
+            ["Revenue", 1, 2, 3, 4, "=SUM(B2:E2)", None],
+            ["Costs", 1, 1, 1, 2, 5, 7],
+        ],
+    )
+    quarterly = S.extract_series(path, ["Revenue"])
+    assert quarterly["series"][0]["values"] == [1, 2, 3, 4]
+    with pytest.raises(S.SeriesLookupError) as exc:
+        S.extract_series(path, ["Revenue"], periods="2025")
+    assert exc.value.payload["status"] == "ambiguous"
+    assert exc.value.payload["choices"] == ["F", "G"]
+    costs = S.extract_series(path, ["Costs"], periods="2025", filters="column=G")
+    assert costs["series"][0]["values"] == [7]
+    with pytest.raises(S.SeriesLookupError, match="no saved result") as missing:
+        S.extract_series(path, ["Revenue"], periods="2025", filters="column=F")
+    assert missing.value.payload["cell"] == "F2"
+    assert missing.value.payload["formula"] == "=SUM(B2:E2)"
+
+
+def test_formula_gap_after_the_last_numeric_column(tmp_path):
+    path = _sheet(
+        tmp_path,
+        [
+            ["Item", "2024", "2025"],
+            ["North", 10, 12],
+            ["South", 5, 6],
+            ["Total", 15, "=C2+C3"],
+        ],
+    )
+    result = S.extract_series(path, ["Total"])
+    assert result["periods"] == ["2024", "2025"]
+    assert result["series"][0]["values"] == [15, None]
+    assert result["series"][0]["flags"][0]["raw"] == "=C2+C3"
+    assert "S!C4" in " ".join(result["notes"])
+    recent = S.extract_series(path, ["Total"], periods="last 1")
+    assert recent["series"][0]["values"] == [15, None]
+    assert "notes" not in S.extract_series(path, ["Total"], periods="2024")
+
+
+def test_stored_blank_and_text_are_not_uncalculated_formulas(tmp_path):
+    path = _sheet(
+        tmp_path,
+        [
+            ["Item", "2024", "2025"],
+            ["North", 10, 12],
+            ["South", 5, 6],
+            ["Optional", '=""', '="deferred"'],
+            ["Revenue", 15, '="deferred"'],
+        ],
+    )
+    _set_formula_results(path, {"B4": "", "C4": "deferred", "C5": "deferred"})
+    with pytest.raises(S.SeriesLookupError) as exc:
+        S.extract_series(path, ["Optional"])
+    assert exc.value.payload["problems"][0]["status"] == "not_found"
+    result = S.extract_series(path, ["Revenue"], periods="2024:2025")
+    assert result["series"][0]["flags"][0]["raw"] == "deferred"
+    assert "notes" not in result
+
+
 def test_a_formula_row_never_calculated_is_named_not_reported_missing(tmp_path):
     # openpyxl writes formulas without results; Excel has never opened this file.
     path = _sheet(

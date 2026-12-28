@@ -206,6 +206,32 @@ def test_chart_tool_never_writes_the_source(tools, data):
     assert out["status"] == "error"
 
 
+def test_chart_keeps_a_gap_when_a_formula_has_no_saved_result(tools, data):
+    from openpyxl import load_workbook
+
+    src = _book(data / "book.xlsx")
+    wb = load_workbook(src)
+    wb.active["C2"] = "=B2+1"
+    wb.save(src)
+    before = src.read_bytes()
+    result = tools["series_from_workbook"](str(src), ["Revenue"])
+    assert result["series"][0]["values"] == [1.5, None, 3.5]
+    dest = data / "chart.xlsx"
+    chart = tools["chart_into_workbook"](str(dest), str(src), ["Revenue"])
+    assert chart["status"] == "success"
+    assert "Sheet!C2" in " ".join(chart["notes"])
+    sheet = load_workbook(dest).active
+    assert sheet["A3"].value == "2026Q1" and sheet["B3"].value is None
+    assert "no saved result" in sheet["A6"].value
+    empty = data / "empty.xlsx"
+    missing = tools["chart_into_workbook"](
+        str(empty), str(src), ["Revenue"], periods="2026Q1"
+    )
+    assert missing["status"] == "error" and "Sheet!C2" in missing["error"]
+    assert not empty.exists()
+    assert src.read_bytes() == before
+
+
 def test_chart_tool_round_trip_cites_the_source(tools, data):
     src = _book(data / "book.xlsx")
     out = tools["chart_into_workbook"](

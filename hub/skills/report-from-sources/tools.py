@@ -236,6 +236,13 @@ def chart_into_workbook(
             orientation=orientation,
             filters=filters or None,
         )
+        for entry in result["series"]:
+            if not any(v is not None for v in entry["values"]) and result.get("notes"):
+                return _error(
+                    f"Series {entry['matched_label']!r} has no values to chart. "
+                    + " ".join(result["notes"]),
+                    notes=result["notes"],
+                )
         names = chart_names(result["series"])
         series = dict(zip(names, (e["values"] for e in result["series"])))
         wanted_secondary = _labels(secondary_labels)
