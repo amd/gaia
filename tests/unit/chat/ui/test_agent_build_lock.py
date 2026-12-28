@@ -137,6 +137,23 @@ def test_a_non_streaming_turn_tells_the_agent_when_indexing_failed(turn):
     )
 
 
+def test_a_cached_non_streaming_turn_names_the_damaged_pages(turn):
+    db, session, registry, _doc = turn
+    first = ChatRequest(session_id=session["id"], message="First", stream=False)
+    assert asyncio.run(helpers._get_chat_response(db, session, first)) == "ok"
+    note = "Page 2 is damaged and couldn't be read."
+    registry.agent.cache_index_result = {"success": True, "damaged_pages_note": note}
+    request = ChatRequest(
+        session_id=session["id"], message="Summarise it", stream=False
+    )
+
+    assert asyncio.run(helpers._get_chat_response(db, session, request)) == (
+        f"ok\n\nreport.pdf: {note}"
+    )
+
+    assert registry.agent.query == f"Summarise it\n\nreport.pdf: {note}"
+
+
 def test_a_cached_non_streaming_turn_tells_the_agent_when_indexing_failed(turn):
     db, session, registry, _doc = turn
     first = ChatRequest(session_id=session["id"], message="First", stream=False)

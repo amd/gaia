@@ -16,9 +16,29 @@ exactly.
 
 from __future__ import annotations
 
-import pytest
+from unittest.mock import MagicMock, patch
 
-from gaia.rag.pdf_utils import PdfPageInspectionError, count_images_in_page
+import numpy as np
+import pytest
+from pypdf import PdfReader
+from pypdf.errors import LimitReachedError, PdfStreamError
+
+from gaia.llm.vlm_client import VLMExtractionError
+from gaia.rag.pdf_utils import (
+    PdfPageInspectionError,
+    count_images_in_page,
+    damaged_pages_note,
+    page_ranges,
+    pdf_parse_limits,
+    take_out_lost_pages,
+)
+from gaia.rag.sdk import (
+    RAGSDK,
+    CorruptedPDFError,
+    IndexingStopped,
+    PDFExtractionError,
+    RAGConfig,
+)
 
 
 class _Page(dict):
@@ -208,6 +228,33 @@ class TestTheIndexerRecordsWhatItCouldNotRead:
             sdk._extract_text_from_pdf(str(self._pdf))
         assert vlm.extract_from_page_images.call_count == 1
 
+    def test_text_that_cannot_be_read_costs_only_its_own_page(self, mocker):
+        pages = [self._text_page(mocker, f"text of page {n}") for n in (1, 2, 3)]
+        pages[1].extract_text.side_effect = PdfStreamError("bad Ascii85 data")
+
+        full_text, total, metadata = self._run(mocker, pages, [(False, 0)] * 3)
+
+        assert total == 3
+        assert "text of page 1" in full_text
+        assert "[Page 3]\ntext of page 3" in full_text
+        assert metadata["degraded_pages"] == [2]
+        assert "page 2 is damaged" in metadata["page_warnings"][2]
+        assert "bad Ascii85 data" in metadata["page_warnings"][2]
+
+    def test_only_damaged_and_blank_pages_is_not_called_a_scan(self, mocker):
+        pages = [self._text_page(mocker, ""), self._text_page(mocker, "")]
+        pages[0].extract_text.side_effect = PdfStreamError("bad Ascii85 data")
+
+        with pytest.raises(CorruptedPDFError, match="page 1 is damaged"):
+            self._run(mocker, pages, [(False, 0)] * 2)
+
+    def test_a_parsing_limit_still_refuses_the_file(self, mocker):
+        pages = [self._text_page(mocker, "one"), self._text_page(mocker, "two")]
+        pages[1].extract_text.side_effect = LimitReachedError("too big")
+
+        with pytest.raises(PDFExtractionError, match="too complex"):
+            self._run(mocker, pages, [(False, 0)] * 2)
+
     def test_a_damaged_page_still_has_its_text_indexed(self, mocker):
         """The text pypdf *could* read is not thrown away with the inventory."""
         pages = [self._text_page(mocker, "text that did extract")]
@@ -301,3 +348,666 @@ class TestTheDegradedReportReachesTheCaller:
         source = inspect.getsource(RAGSDK._read_pdf_text)
         assert '"extraction_warning"' not in source
         assert "page_warnings[i]" in source
+
+
+# ============================================================================
+# A page whose own entry is broken, in a real file
+# ============================================================================
+
+PAGE = (
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+    "/Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>"
+)
+UNPARSEABLE = "?? not a page ??"
+MISSING = None
+
+
+def _write_pdf(path, entries, count=None, first_contents=None, extra=None):
+    """A PDF with one page per *entries* item: its text, UNPARSEABLE or MISSING.
+
+    *first_contents* replaces page 1's ``/Contents``; *extra* adds objects by number.
+    """
+    kids = [4 + 2 * n for n in range(len(entries))]
+    objects = {
+        1: "<< /Type /Catalog /Pages 2 0 R >>",
+        2: f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] "
+        f"/Count {len(entries) if count is None else count} >>",
+        3: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    }
+    for kid, entry in zip(kids, entries):
+        if entry is MISSING:
+            continue
+        if entry == UNPARSEABLE:
+            objects[kid] = entry
+            continue
+        content = f"BT /F1 12 Tf 72 700 Td ({entry}) Tj ET"
+        objects[kid] = PAGE.format(kid + 1)
+        objects[kid + 1] = f"<< /Length {len(content)} >>\nstream\n{content}\nendstream"
+    if first_contents is not None:
+        objects[4] = objects[4].replace("5 0 R", first_contents)
+    objects.update(extra or {})
+    return _write_objects(path, objects)
+
+
+def _write_objects(path, objects):
+    """A PDF file made of *objects*, ``{number: body}``; number 1 is the catalog."""
+    data = b"%PDF-1.4\n"
+    size = max(objects) + 1
+    table = ["0000000000 65535 f "] * size
+    for number, body in sorted(objects.items()):
+        table[number] = f"{len(data):010d} 00000 n "
+        data += f"{number} 0 obj\n{body}\nendobj\n".encode("ascii")
+    xref = "\n".join(table)
+    data += (
+        f"xref\n0 {size}\n{xref}\ntrailer\n<< /Size {size} /Root 1 0 R >>\n"
+        f"startxref\n{len(data)}\n%%EOF\n"
+    ).encode("ascii")
+    path.write_bytes(data)
+    return path
+
+
+def _index(tmp_path, pdf, sdk=None, *, read_images=None, vision_up=True):
+    """Index *pdf* in *sdk*, or in a new session that shares the cache folder."""
+    if sdk is None:
+        with patch("gaia.rag.sdk.AgentSDK"):
+            sdk = RAGSDK(
+                RAGConfig(
+                    cache_dir=str(tmp_path / "cache"),
+                    allowed_paths=[str(tmp_path)],
+                    vlm_model="vision-model",
+                )
+            )
+        sdk._load_embedder = lambda: None
+        sdk._encode_texts = lambda texts, **kw: np.ones((len(texts), 8), "float32")
+        sdk._get_hmac_key = lambda: b"test-index-key" * 3
+    vlm = MagicMock()
+    vlm.check_availability.return_value = vision_up
+    vlm.extract_from_page_images.side_effect = read_images
+    with (
+        patch("gaia.llm.VLMClient", return_value=vlm),
+        patch("gaia.rag.sdk.resident_vision_model", return_value="vision-model"),
+    ):
+        return sdk.index_document(str(pdf)), sdk
+
+
+@pytest.mark.parametrize("broken", [UNPARSEABLE, MISSING])
+def test_a_broken_page_entry_costs_only_its_own_page(tmp_path, broken):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", broken, "third text"])
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert result["success"], result
+    assert result["num_pages"] == 3
+    assert result["damaged_pages"] == [2]
+    assert result["damaged_pages_note"] == "Page 2 is damaged and couldn't be read."
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert "[Page 1]\nfirst text" in text
+    assert "[Page 3]\nthird text" in text
+
+
+def test_the_page_count_sizes_a_lost_group_and_drops_a_dangling_entry(tmp_path):
+    pages = [MISSING, "last text"]
+
+    group, _ = _index(tmp_path, _write_pdf(tmp_path / "group.pdf", pages, count=4))
+    dangling, _ = _index(tmp_path, _write_pdf(tmp_path / "one.pdf", pages, count=1))
+
+    assert group["num_pages"] == 4
+    assert group["damaged_pages"] == [1, 2, 3]
+    assert "Pages 1-3 are damaged" in group["damaged_pages_note"]
+    assert dangling["num_pages"] == 1
+    assert "damaged_pages" not in dangling
+
+
+def test_lost_groups_share_one_limit_for_the_whole_document(tmp_path, monkeypatch):
+    monkeypatch.setattr("gaia.rag.pdf_utils._MAX_LOST_PAGES", 10)
+    content = "BT /F1 12 Tf 72 700 Td (last text) Tj ET"
+    pdf = _write_objects(
+        tmp_path / "r.pdf",
+        {
+            1: "<< /Type /Catalog /Pages 2 0 R >>",
+            2: "<< /Type /Pages /Kids [4 0 R 4 0 R 4 0 R 6 0 R] /Count 25 >>",
+            3: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            4: "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R] /Count 8 >>",
+            6: PAGE.format(7),
+            7: f"<< /Length {len(content)} >>\nstream\n{content}\nendstream",
+        },
+    )
+
+    with pdf_parse_limits():
+        reader = PdfReader(str(pdf))
+        lost = take_out_lost_pages(reader)
+
+        # One page for each listing of the group, and 10 more between them.
+        assert lost == list(range(1, 14))
+        assert len(reader.pages) == 1
+
+
+def test_a_file_with_only_broken_page_entries_fails(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", [UNPARSEABLE, MISSING])
+
+    result, _ = _index(tmp_path, pdf)
+
+    assert not result["success"]
+    assert result["pdf_status"] == "corrupted"
+
+
+def test_the_cache_and_an_indexed_file_still_name_the_damaged_page(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", UNPARSEABLE, "third text"])
+    _, sdk = _index(tmp_path, pdf)
+
+    again, _ = _index(tmp_path, pdf, sdk)
+    cached, _ = _index(tmp_path, pdf)
+
+    assert again["already_indexed"]
+    assert again["damaged_pages"] == [2]
+    assert cached["from_cache"]
+    assert cached["damaged_pages"] == [2]
+
+
+def test_an_undamaged_file_reports_no_damaged_pages(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", "second text"])
+
+    result, _ = _index(tmp_path, pdf)
+
+    assert result["num_pages"] == 2
+    assert "damaged_pages" not in result
+    assert "damaged_pages_note" not in result
+
+
+BAD_ASCII85 = "9jqo^{BlbD-BleB1DJ+*~>"
+
+
+# The same table as PartsOfAPagesContent in cpp/tests/test_pdf_text.cpp: both
+# readers must agree. 5 is page 1's text, 20 a damaged stream, 21 null, 22 a number.
+@pytest.mark.parametrize(
+    "contents, text_read, damaged",
+    [
+        ("[5 0 R null]", True, False),
+        ("[null 5 0 R]", True, False),
+        ("[5 0 R 99 0 R]", True, False),
+        ("[5 0 R 21 0 R]", True, False),
+        ("[]", False, False),
+        ("[null]", False, False),
+        ("null", False, False),
+        ("[99 0 R]", False, True),
+        ("99 0 R", False, True),
+        ("[5 0 R 20 0 R]", False, True),
+        ("[20 0 R null]", False, True),
+        ("[5 0 R 22 0 R]", False, True),
+    ],
+)
+def test_parts_of_a_pages_content(tmp_path, contents, text_read, damaged):
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        first_contents=contents,
+        extra={
+            20: f"<< /Length {len(BAD_ASCII85)} /Filter /ASCII85Decode >>\n"
+            f"stream\n{BAD_ASCII85}\nendstream",
+            21: "null",
+            22: "42",
+        },
+    )
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert result["success"], result
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert ("first text" in text) == text_read
+    assert result.get("damaged_pages", []) == ([1] if damaged else [])
+    assert "[Page 2]\nsecond text" in text
+
+
+def test_a_file_saved_before_damaged_pages_were_named_is_read_again(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", MISSING, "third text"])
+    older = ("[Page 1]\nfirst text\n\n[Page 2]\nthird text", {"num_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert not result.get("from_cache")
+    assert result["damaged_pages"] == [2]
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert "[Page 3]\nthird text" in text
+    assert _index(tmp_path, pdf)[0]["from_cache"]
+
+
+def test_saved_captions_follow_their_page_past_a_lost_one(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", MISSING, "third text"])
+    with patch("gaia.rag.sdk.AgentSDK"):
+        sdk = RAGSDK(RAGConfig(cache_dir=str(tmp_path / "cache")))
+    captions = [{"image_num": 1, "text": "Saved chart"}]
+    page = sdk._merge_page_texts("third text", captions, 2)
+    older = (
+        f"[Page 1]\nfirst text\n\n[Page 2]\n{page}",
+        {"num_pages": 2, "vlm_pages": 1, "total_images": 1},
+    )
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+
+    # The picture cannot be read again. Keep its saved caption on the right page.
+    result, sdk = _index(tmp_path, pdf)
+
+    assert not result.get("from_cache")
+    assert result["damaged_pages"] == [2]
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert text.count("Saved chart") == 1
+    assert "[Page 3] ### 🖼️ IMAGE 1" in text
+    assert "[Page 2] ###" not in text
+    assert _index(tmp_path, pdf)[0]["from_cache"]
+
+
+@pytest.mark.parametrize("image_pages", [0, 1])
+def test_a_healthy_saved_pdf_is_checked_once_without_a_second_read(
+    tmp_path, image_pages
+):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["unmodified text"])
+    older = (
+        "[Page 1]\nsaved text",
+        {"num_pages": 1, "vlm_pages": image_pages, "total_images": image_pages},
+    )
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+
+    with (
+        patch.object(RAGSDK, "_extract_text_from_file") as extract,
+        patch.object(RAGSDK, "_vision_model_answers") as vision,
+        patch("gaia.rag.sdk.PdfReader", wraps=PdfReader) as opened,
+    ):
+        for _ in range(2):
+            result, sdk = _index(tmp_path, pdf)
+            assert result["from_cache"]
+            assert "saved text" in " ".join(sdk.chunks)
+        assert opened.call_count == 1
+        extract.assert_not_called()
+        vision.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["text", "blank", "missing_captions"])
+def test_a_failed_pdf_refresh_keeps_saved_text_without_repeating(tmp_path, failure):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", MISSING, "last"])
+    old = "[Page 1]\nfirst\n\n[Page 2]\nSaved chart"
+    images = int(failure == "missing_captions")
+    older = (old, {"num_pages": 2, "vlm_pages": images, "total_images": images})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+
+    with patch.object(RAGSDK, "_extract_text_from_file") as extract:
+        if failure == "text":
+            extract.side_effect = PDFExtractionError("could not finish the second read")
+        elif failure == "blank":
+            extract.return_value = ("", {"num_pages": 3})
+        else:
+            extract.return_value = (
+                "only part",
+                {"failed_image_pages": 1, "num_pages": 3},
+            )
+        for _ in range(2):
+            result, sdk = _index(tmp_path, pdf)
+            assert result.get("from_cache"), result
+            assert sdk.file_metadata[str(pdf.absolute())]["full_text"] == old
+            assert "Saved chart" in " ".join(sdk.chunks)
+        assert extract.call_count == 1
+
+
+def test_a_newer_saved_pdf_wins_during_the_page_check(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["original"])
+    older = ("[Page 1]\nold text", {"num_pages": 1})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _, sdk = _index(tmp_path, pdf)
+
+    def replace_during_check(_):
+        # Another session saves a complete new read before this one can stamp the old copy.
+        entry = sdk._get_cache_path(str(pdf))
+        sdk._save_cache(
+            entry,
+            {
+                "full_text": "newer text",
+                "chunks": ["newer text"],
+                "metadata": {"num_pages": 1, "reader_version": 1},
+            },
+        )
+        return False
+
+    with patch.object(
+        RAGSDK, "_pdf_needs_page_repair", side_effect=replace_during_check
+    ):
+        assert _index(tmp_path, pdf)[0]["from_cache"]
+    result, current = _index(tmp_path, pdf)
+    assert result["from_cache"]
+    assert current.file_metadata[str(pdf.absolute())]["full_text"] == "newer text"
+
+
+def test_a_missing_content_stream_needs_a_new_read_even_when_page_count_matches(
+    tmp_path,
+):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["", "second"], first_contents="90 0 R")
+    older = ("[Page 2]\nsecond", {"num_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+    result, _ = _index(tmp_path, pdf)
+    assert result["damaged_pages"] == [1]
+    assert _index(tmp_path, pdf)[0]["from_cache"]
+
+
+@pytest.mark.parametrize("saved", ["healthy", "damaged", "captions"])
+@pytest.mark.parametrize("failure", ["partial", "single", "offline", "model"])
+def test_an_old_pdf_retries_vision_without_repeating_the_page_check(
+    tmp_path, saved, failure
+):
+    damaged = saved != "healthy"
+    entries = ["first", MISSING, "last"] if damaged else ["first", "last"]
+    pdf = _write_pdf(tmp_path / "r.pdf", entries)
+    old = "[Page 1]\nfirst\n\n[Page 2]\nlast"
+    metadata = {
+        "num_pages": 2,
+        "vlm_available": False,
+        "unread_image_pages": 1 if failure == "single" else 2,
+    }
+    if saved == "captions":
+        old += "\n\n[Page 2]\n**Content Extracted from Images:**\n[Page 2] ### 🖼️ IMAGE 1\nSaved chart"
+        metadata = {"num_pages": 2, "vlm_pages": 1, "total_images": 1}
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=(old, metadata)):
+        _index(tmp_path, pdf)
+
+    def pictures(page, page_num):
+        return (False, 0) if failure == "single" and page_num == 1 else (True, 1)
+
+    def read(images, page_num):
+        return [{"image_num": 1, "text": f"Chart {page_num}"}]
+
+    def interrupted(images, page_num):
+        if failure == "model" or page_num != 1:
+            raise VLMExtractionError("temporarily unavailable", page_num, 1)
+        return read(images, page_num)
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=False) as available,
+        patch.object(
+            RAGSDK, "_pdf_needs_page_repair", wraps=RAGSDK._pdf_needs_page_repair
+        ) as check,
+        patch("gaia.rag.pdf_utils.count_images_in_page", side_effect=pictures),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        if failure != "model":
+            assert _index(tmp_path, pdf)[0]["from_cache"]
+            assert _index(tmp_path, pdf)[0]["from_cache"]
+        available.return_value = True
+        # The model may go offline between the availability check and extraction.
+        result, sdk = _index(
+            tmp_path, pdf, read_images=interrupted, vision_up=failure != "offline"
+        )
+        assert result["success"], result
+        if not damaged and failure == "partial":
+            assert "Chart 1" in " ".join(sdk.chunks)
+        else:
+            assert result.get("from_cache"), result
+            assert sdk.file_metadata[str(pdf.absolute())]["full_text"] == old
+        assert "fresh export" not in result.get("unread_images_note", "")
+        assert sdk.unread_images_readable(str(pdf))
+        if not damaged:
+            assert sdk.file_metadata[str(pdf.absolute())]["reader_version"] == 1
+        # A model restart may come in another process using only the saved cache.
+        same_session = failure != "model"
+        result, sdk = _index(
+            tmp_path, pdf, sdk if same_session else None, read_images=read
+        )
+        assert result["success"] and not result.get("from_cache"), result
+        if same_session:
+            assert result.get("reindexed"), result
+        assert not sdk.unread_images_readable(str(pdf))
+        assert result.get("damaged_pages", []) == ([2] if damaged else [])
+        assert f"Chart {len(entries)}" in " ".join(sdk.chunks)
+        assert _index(tmp_path, pdf)[0]["from_cache"]
+        check.assert_called_once()
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+@pytest.mark.parametrize("captions", [False, True])
+def test_saved_pdf_stops_after_three_partial_picture_reads(tmp_path, damaged, captions):
+    entries = ["first", MISSING, "last"] if damaged else ["first", "last"]
+    pdf = _write_pdf(tmp_path / "r.pdf", entries)
+    old = "[Page 1]\nfirst\n\n[Page 2]\nlast"
+    metadata = {"num_pages": 2, "vlm_available": False, "unread_image_pages": 2}
+    if captions:
+        old += "\n\n[Page 1]\n**Content Extracted from Images:**\n[Page 1] ### 🖼️ IMAGE 1\nSaved chart"
+        metadata.update(vlm_pages=1, total_images=1, unread_image_pages=1)
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=(old, metadata)):
+        _index(tmp_path, pdf)
+
+    calls = []
+
+    def read(images, page_num):
+        calls.append(page_num)
+        if page_num != 1 or offline:
+            raise VLMExtractionError("unavailable", page_num, 1)
+        return [{"image_num": 1, "text": "Chart 1"}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        # A complete outage between partial reads must not use up a retry.
+        for offline in (False, True, True, True, False):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"] and sdk.unread_images_readable(str(pdf))
+        calls.clear()
+        result, sdk = _index(tmp_path, pdf, sdk, read_images=read)
+        assert calls == [1, len(entries)]
+        assert result["success"]
+        # Neither this session nor the next one should start another pass.
+        for session in (sdk, None, None):
+            result, sdk = _index(tmp_path, pdf, session, read_images=read)
+            assert result["success"]
+            assert "fresh export" in result["unread_images_note"]
+            assert "first" in " ".join(sdk.chunks)
+        assert calls == [1, len(entries)]
+        assert not sdk.unread_images_readable(str(pdf))
+        assert "fresh export" in result["unread_images_note"]
+        if damaged:
+            assert result["unread_image_pages"] == (1 if captions else 2)
+            assert sdk.file_metadata[str(pdf.absolute())]["full_text"] == old
+        else:
+            assert ("Saved chart" if captions else "Chart 1") in " ".join(sdk.chunks)
+
+
+@pytest.mark.parametrize("caption", ["", "   "])
+def test_first_read_keeps_pdf_text_when_two_photos_have_no_words(tmp_path, caption):
+    pdf = _write_pdf(tmp_path / "photos.pdf", ["first label", "last label"])
+    calls = []
+
+    def read(images, page_num):
+        calls.append(page_num)
+        return [{"image_num": 1, "text": caption}]
+
+    with (
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        result, sdk = _index(tmp_path, pdf, read_images=read)
+    assert result["success"], result
+    assert calls == [1, 2]
+    text = " ".join(sdk.chunks)
+    assert "first label" in text and "last label" in text
+    assert not sdk.file_metadata[str(pdf.absolute())].get("vision_errors")
+    assert not result.get("damaged_pages")
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_complete_pass_over_wordless_photos_settles_an_offline_pdf(tmp_path, damaged):
+    entries = ["first", MISSING, "last"] if damaged else ["first", "last"]
+    pdf = _write_pdf(tmp_path / "photos.pdf", entries)
+    old = (
+        "[Page 1]\nfirst\n\n[Page 2]\nlast",
+        {"num_pages": 2, "vlm_available": False, "unread_image_pages": 2},
+    )
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
+        _index(tmp_path, pdf)
+    calls = []
+
+    def read(images, page_num):
+        calls.append(page_num)
+        return [{"image_num": 1, "text": "  "}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        for _ in range(4):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"], result
+        assert calls == [1, len(entries)]
+        assert not sdk.unread_images_readable(str(pdf))
+        assert not result.get("unread_images_note")
+        assert result.get("damaged_pages", []) == ([2] if damaged else [])
+        text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+        assert f"[Page {len(entries)}]\nlast" in text
+
+
+def test_blank_reply_and_a_failure_leave_a_saved_pdf_retryable(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", "last"])
+    old = ("first\nlast", {"vlm_available": False, "unread_image_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
+        _index(tmp_path, pdf)
+
+    def read(images, page_num):
+        if empty and page_num == 2:
+            raise VLMExtractionError("temporarily unavailable", page_num, 1)
+        return [{"image_num": 1, "text": "  " if empty else f"Chart {page_num}"}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        empty = True
+        for _ in range(4):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"] and sdk.unread_images_readable(str(pdf))
+        empty = False
+        result, sdk = _index(tmp_path, pdf, read_images=read)
+        assert result["success"] and "Chart 2" in " ".join(sdk.chunks)
+        assert not sdk.unread_images_readable(str(pdf))
+
+
+def test_last_partial_pdf_read_keeps_progress_and_a_new_export_can_try_again(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", "second", "third", "last"])
+    old = ("first\nlast", {"vlm_available": False, "unread_image_pages": 4})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
+        _index(tmp_path, pdf)
+
+    def read(images, page_num):
+        if page_num not in (1, recovered):
+            raise VLMExtractionError("temporarily unavailable", page_num, 1)
+        return [{"image_num": 1, "text": f"Chart {page_num}"}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        for recovered in (1, 2, 3):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"]
+            assert f"Chart {recovered}" in " ".join(sdk.chunks)
+        # Chart 2 failed on this attempt but its earlier caption was restored.
+        assert result["unread_image_pages"] == 1
+        assert "fresh export" in result["unread_images_note"]
+        assert not sdk.unread_images_readable(str(pdf))
+        result, sdk = _index(tmp_path, pdf, read_images=read)
+        assert result["unread_image_pages"] == 1
+        assert result["from_cache"]
+        for number in (1, 2, 3):
+            assert f"Chart {number}" in " ".join(sdk.chunks)
+
+        # The limit belongs to the saved contents, even at the same path.
+        _write_pdf(pdf, ["new export", "fixed page"])
+        recovered = 2
+        result, sdk = _index(tmp_path, pdf, sdk, read_images=read)
+        assert result["success"] and not result.get("from_cache")
+        assert "new export" in " ".join(sdk.chunks)
+        assert "Chart 2" in " ".join(sdk.chunks)
+
+
+def test_partial_pdf_retries_keep_captions_recovered_on_different_reads(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", "second"])
+    old = ("first\nsecond", {"vlm_available": False, "unread_image_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
+        _index(tmp_path, pdf)
+
+    def read(images, page_num):
+        if page_num == missed:
+            raise VLMExtractionError("temporary outage", page_num, 1)
+        return [{"image_num": 1, "text": f"Chart {page_num}"}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        # Each attempt sees a different picture. Reopening must retain both.
+        for missed in (2, 1):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"]
+            assert "Chart 1" in " ".join(sdk.chunks)
+        assert "Chart 2" in " ".join(sdk.chunks)
+        assert sdk.unread_images_readable(str(pdf))
+        missed = None
+        result, sdk = _index(tmp_path, pdf, read_images=read)
+        assert result["success"] and not result.get("from_cache")
+        assert not sdk.unread_images_readable(str(pdf))
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_saved_pdf_when_the_vision_model_comes_back(tmp_path, fails):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", MISSING, "last"])
+    older = (
+        "[Page 1]\nfirst\n\n[Page 2]\nlast",
+        {"num_pages": 2, "vlm_available": False, "unread_image_pages": 1},
+    )
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+    with patch.object(RAGSDK, "_extract_text_from_file") as extract:
+        if fails:
+            extract.side_effect = PDFExtractionError("could not read the scan")
+        else:
+            extract.return_value = (
+                "[Page 1]\nfirst\n\n[Page 3]\nlast and picture",
+                {"num_pages": 3, "reader_version": 1, "damaged_pages": [2]},
+            )
+        for _ in range(2):
+            result, sdk = _index(tmp_path, pdf)
+            assert result["success"], result
+            expected = older[0] if fails else extract.return_value[0]
+            assert sdk.file_metadata[str(pdf.absolute())]["full_text"] == expected
+            if fails:
+                assert result["from_cache"]
+                assert result["unread_image_pages"] == 1
+                assert "fresh export" in result["unread_images_note"]
+                assert "index this file again" not in result["unread_images_note"]
+            else:
+                assert result["damaged_pages"] == [2]
+        assert extract.call_count == 1
+
+
+def test_cancelling_a_pdf_refresh_leaves_the_next_attempt_available(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first", MISSING, "last"])
+    older = ("[Page 1]\nfirst\n\n[Page 2]\nlast", {"num_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+    with (
+        patch.object(RAGSDK, "_extract_text_from_file", side_effect=IndexingStopped()),
+        pytest.raises(IndexingStopped),
+    ):
+        _index(tmp_path, pdf)
+    assert _index(tmp_path, pdf)[0]["damaged_pages"] == [2]
+
+
+def test_page_numbers_are_named_as_ranges():
+    assert page_ranges([3, 5, 6, 7]) == "3, 5-7"
+    assert damaged_pages_note([3, 5, 6]) == (
+        "Pages 3, 5-6 are damaged and couldn't be read."
+    )

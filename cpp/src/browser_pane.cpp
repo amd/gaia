@@ -479,8 +479,10 @@ constexpr const char* kFindJs = R"JS(
 
 constexpr size_t kMaxFrameTextChars = 4000;  // for all of a page's frames together
 
+/// The site a frame acts as, or "" when it has none. Never from "url": a srcdoc or blank frame has no site in it,
+/// and a sandboxed one does not act as that site.
 std::string frameSiteOf(const json& frame) {
-    return frame.contains("url") && frame["url"].is_string() ? browserOriginOf(frame["url"].get<std::string>()) : "";
+    return frame.contains("origin") && frame["origin"].is_string() ? browserOriginOf(frame["origin"].get<std::string>()) : "";
 }
 
 /// Which embedded pages were left out of a read and how to read them, or "" when none were.
@@ -1744,6 +1746,9 @@ std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLock
 std::string BrowserPaneSession::findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const {
     auto isCandidateAllowed = [&](const RefMeta& cand) -> bool {
         if (cand.frameId != target.frameId || cand.context != target.context) return false;
+        // A frame can keep its id and move to another site.
+        if (cand.frameOrigin != target.frameOrigin) return false;
+        if (!cand.frameId.empty() && cand.frameOrigin.empty()) return false;
         if (!wasDestructive && isDestructive(cand)) return false;
         return true;
     };
@@ -2526,6 +2531,18 @@ std::string BrowserPaneSession::enterRisk(const std::string& ref) const {
     return "The page has " + quotedForCard(*risky) + ", which Enter may press";
 }
 
+bool BrowserPaneSession::inUngrantedFrame(const std::string& ref, const std::string& site) const {
+    std::optional<RefMeta> meta;
+    std::function<bool(const std::string&)> always;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        meta = lookupRefMetaLocked(ref);
+        always = isOriginAlwaysAllowed_;
+    }
+    if (!meta || meta->frameId.empty() || meta->frameOrigin == site) return false;
+    return meta->frameOrigin.empty() || !always || !always(meta->frameOrigin);
+}
+
 std::string BrowserPaneSession::actSummary(const std::string& tool, const json& args) {
     const std::string ref = args.value("ref", "");
     std::string site;
@@ -2699,6 +2716,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
+                if (inUngrantedFrame(ref, curOrigin)) {
+                    stoppedReason = "Element " + ref + " is in an embedded page from another site; call browser_click directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
                 const std::string lbl = labelForRef(ref);
                 if (isDestructiveRef(ref)) {
                     stoppedReason = "Element " + ref + " (\"" + lbl + "\") requires fresh confirmation; call browser_click directly.";
@@ -2720,6 +2742,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 const std::string curOrigin = currentOrigin();
                 if (!curOrigin.empty() && !originApproved(curOrigin)) {
                     stoppedReason = "Origin " + curOrigin + " is not approved yet; call browser_type directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
+                if (inUngrantedFrame(ref, curOrigin)) {
+                    stoppedReason = "Element " + ref + " is in an embedded page from another site; call browser_type directly to request approval.";
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
@@ -2938,7 +2965,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
             try {
                 const std::string origin = session->currentOrigin();
-                return origin.empty() ? "" : "site:" + origin;
+                return origin.empty() || session->inUngrantedFrame(ref, origin) ? "" : "site:" + origin;
             } catch (...) {
                 return "";
             }
@@ -2967,7 +2994,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             if (args.value("press_enter", false) && !session->enterRisk(ref).empty()) return "";
             try {
                 const std::string origin = session->currentOrigin();
-                return origin.empty() ? "" : "site:" + origin;
+                return origin.empty() || session->inUngrantedFrame(ref, origin) ? "" : "site:" + origin;
             } catch (...) {
                 return "";
             }

@@ -3753,6 +3753,7 @@ struct RefusalRig {
     gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
     gaia::json readReply = gaia::json::object();      // added to the reply for reading the page
     std::string actError;                             // a bridge error code: the step never reached the page
+    bool actErrorOnce = false;                        // only the next step fails that way
     bool dropActReply = false;                        // the connection breaks after the step
     std::pair<std::string, std::string> readError;    // code and message for reading the page once a step was done
     int loads = 0;
@@ -3790,7 +3791,9 @@ struct RefusalRig {
         bridge.Post("/v1/act", [this, reply](const httplib::Request&, httplib::Response& res) {
             if (!actError.empty()) {
                 res.status = 409;
-                return reply(res, {{"error", {{"code", actError}, {"message", "Not there"}}}});
+                reply(res, {{"error", {{"code", actError}, {"message", "Not there"}}}});
+                if (actErrorOnce) actError.clear();
+                return;
             }
             ++acts;
             if (dropActReply) {
@@ -4053,7 +4056,7 @@ TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndO
 
 TEST(BrowserPaneFrameTest, TextOfAnEmbeddedPageIsReadAndFound) {
     RefusalRig rig;
-    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://example.com/form"}, {"ok", true},
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://example.com/form"}, {"origin", "https://example.com"}, {"ok", true},
                             {"value", {{"elements", gaia::json::array()}, {"text", "Booking confirmed"},
                                        {"matches", gaia::json::array({"Booking confirmed"})}}}});
     const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
@@ -4070,8 +4073,8 @@ TEST(BrowserPaneFrameTest, AFullPageOfMatchesDoesNotHideAnEmbeddedOne) {
     gaia::json many = gaia::json::array();
     for (int i = 0; i < 10; ++i) many.push_back("Air travel " + std::to_string(i));
     const gaia::json frames = gaia::json::array(
-        {{{"frameId", nullptr}, {"url", "https://example.com/"}, {"ok", true}, {"value", {{"matches", many}}}},
-         {{"frameId", "1:2"}, {"url", "https://example.com/air"}, {"ok", true},
+        {{{"frameId", nullptr}, {"url", "https://example.com/"}, {"origin", "https://example.com"}, {"ok", true}, {"value", {{"matches", many}}}},
+         {{"frameId", "1:2"}, {"url", "https://example.com/air"}, {"origin", "https://example.com"}, {"ok", true},
           {"value", {{"matches", gaia::json::array({"Air quality: good"})}}}}});
     rig.readReply = {{"frames", frames}};
     const std::string found = rig.run("browser_find", {{"text", "air"}}).value("result", "");
@@ -4083,7 +4086,7 @@ TEST(BrowserPaneFrameTest, TheLimitCountsCharactersNotBytes) {
     RefusalRig rig;
     std::string text;
     for (int i = 0; i < 3000; ++i) text += "\xE6\xB0\x97";
-    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://example.com/ja"}, {"ok", true},
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://example.com/ja"}, {"origin", "https://example.com"}, {"ok", true},
                             {"value", {{"elements", gaia::json::array()}, {"text", text}}}});
     const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
     EXPECT_NE(page.find(text), std::string::npos);
@@ -4093,7 +4096,7 @@ TEST(BrowserPaneFrameTest, TheLimitCountsCharactersNotBytes) {
 TEST(BrowserPaneFrameTest, LongFramesShareOneLimit) {
     RefusalRig rig;
     for (int i = 0; i < 6; ++i) {
-        rig.embedded.push_back({{"frameId", "1:" + std::to_string(i)}, {"url", "https://example.com/ad"}, {"ok", true},
+        rig.embedded.push_back({{"frameId", "1:" + std::to_string(i)}, {"url", "https://example.com/ad"}, {"origin", "https://example.com"}, {"ok", true},
                                 {"value", {{"elements", gaia::json::array()}, {"text", std::string(3000, 'a')}}}});
     }
     const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
@@ -4105,7 +4108,7 @@ TEST(BrowserPaneFrameTest, LongFramesShareOneLimit) {
 TEST(BrowserPaneFrameTest, AnUnapprovedEmbeddedSiteIsNamedAndReadOnlyOnceTheUserAgrees) {
     RefusalRig rig;
     rig.embeddedSites = {"https://pay.example"};
-    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://pay.example/card"}, {"ok", false},
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://pay.example/card"}, {"origin", "https://pay.example"}, {"ok", false},
                             {"error", "Not read"}, {"unapproved", "https://pay.example"}});
     const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
     EXPECT_NE(page.find("content from https://pay.example, which the user hasn't approved"), std::string::npos) << page;
@@ -4121,6 +4124,24 @@ TEST(BrowserPaneFrameTest, AnUnapprovedEmbeddedSiteIsNamedAndReadOnlyOnceTheUser
     EXPECT_EQ(absent.value("status", ""), "error") << absent.dump();
     EXPECT_EQ(rig.cards, before + 1) << "asked about a site the page doesn't embed";
     EXPECT_EQ(rig.lastRead["allowedOrigins"].dump().find("other.example"), std::string::npos);
+}
+
+TEST(BrowserPaneFrameTest, AnEmbeddedPageIsNamedByTheSiteItActsAs) {
+    RefusalRig rig;
+    const auto add = [&rig](const char* id, const char* url, const gaia::json& origin, const char* text) {
+        rig.embedded.push_back({{"frameId", id}, {"url", url}, {"origin", origin}, {"ok", true},
+                                {"value", {{"elements", gaia::json::array()}, {"text", text},
+                                           {"matches", gaia::json::array({text})}}}});
+    };
+    add("1:2", "https://bank.example/sandboxed", nullptr, "Sandboxed words");
+    add("1:3", "about:srcdoc", "https://example.com", "Srcdoc words");
+    const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
+    const std::string found = rig.run("browser_find", {{"text", "words"}}).value("result", "");
+    EXPECT_NE(page.find("Text of an embedded page:\nSandboxed words"), std::string::npos) << page;
+    EXPECT_NE(page.find("Text of an embedded page from https://example.com:\nSrcdoc words"), std::string::npos) << page;
+    EXPECT_NE(found.find("(embedded page) Sandboxed words"), std::string::npos) << found;
+    EXPECT_NE(found.find("(embedded page from https://example.com) Srcdoc words"), std::string::npos) << found;
+    EXPECT_EQ((page + found).find("bank.example"), std::string::npos);
 }
 
 TEST(BrowserPaneRiskyActionTest, AnAllowedSiteStillAsksForEveryRiskyClick) {
@@ -4511,4 +4532,94 @@ TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly
 
     std::error_code ec;
     fs::remove(disc, ec);
+}
+
+// One frame of a snapshot reply, holding a text box named "Name".
+static gaia::json embeddedFrame(const gaia::json& id, const std::string& url, const gaia::json& origin,
+                                const std::string& ref) {
+    using gaia::json;
+    const json field = {{"ref", ref}, {"role", "textbox"}, {"name", "Name"}};
+    const json value = {{"url", url}, {"title", ""}, {"text", "x"}, {"truncated", false},
+                        {"text_truncated", false}, {"elements", json::array({field})}};
+    return json{{"frameId", id}, {"url", url}, {"origin", origin}, {"ok", true}, {"value", value}};
+}
+
+TEST(BrowserPaneEmbeddedSiteTest, AsksForTheEmbeddedSiteBeforeActingInIt) {
+    using gaia::json;
+    RefusalRig rig;
+    json unnamed = embeddedFrame("frame-6", "https://example.com/old", "", "g1e1");
+    unnamed.erase("origin");
+    const std::string page = "https://example.com";
+    rig.readReply = {{"frames", json::array({embeddedFrame(nullptr, "https://example.com/", page, "g1e1"),
+                                             embeddedFrame("frame-1", "https://widget.example/form", "https://widget.example", "g1e1"),
+                                             embeddedFrame("frame-2", "https://example.com/help", page, "g1e1"),
+                                             embeddedFrame("frame-3", "about:srcdoc", page, "g1e1"),
+                                             embeddedFrame("frame-4", "about:blank", page, "g1e1"),
+                                             embeddedFrame("frame-5", "https://example.com/sandboxed", nullptr, "g1e1"),
+                                             unnamed})}};
+    std::set<std::string> standing = {"https://example.com"};
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-refuse");
+    gaia::ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return gaia::ToolConfirmResult::ALLOW_ONCE; });
+    gaia::BrowserPaneSession::registerTools(reg, session, [&standing](const std::string& o) { return standing.count(o) > 0; });
+    ASSERT_EQ(reg.executeTool("browser_snapshot", json::object()).value("status", ""), "ok");
+
+    // An empty key is a call no standing answer covers, so it asks.
+    const auto key = [&reg](const char* tool, const char* ref) {
+        return gaia::grantKeyOf(*reg.findTool(tool), json{{"ref", ref}, {"text", "Ada"}});
+    };
+    const auto batch = [&reg](const char* tool) {
+        const json step = {{"tool", tool}, {"args", {{"ref", "f1g1e1"}, {"text", "Ada"}}}};
+        return reg.executeTool("browser_batch", {{"steps", json::array({step})}});
+    };
+    for (const char* tool : {"browser_click", "browser_type"}) {
+        EXPECT_NE(key(tool, "g1e1"), "") << tool;
+        EXPECT_NE(key(tool, "f2g1e1"), "") << tool << ": the same site, embedded";
+        EXPECT_NE(key(tool, "f3g1e1"), "") << tool << ": a srcdoc frame of the page";
+        EXPECT_NE(key(tool, "f4g1e1"), "") << tool << ": a blank frame of the page";
+        EXPECT_EQ(key(tool, "f5g1e1"), "") << tool << ": a sandboxed frame";
+        EXPECT_EQ(key(tool, "f6g1e1"), "") << tool << ": a frame with no origin given";
+        EXPECT_EQ(key(tool, "f1g1e1"), "") << tool << ": another site, embedded";
+    }
+    for (const char* step : {"click", "type"}) {
+        const json res = batch(step);
+        EXPECT_NE(res.value("stopped_reason", "").find("embedded page from another site"), std::string::npos) << res.dump();
+    }
+    EXPECT_EQ(rig.acts, 0);
+
+    standing.insert("https://widget.example");
+    for (const char* tool : {"browser_click", "browser_type"}) EXPECT_NE(key(tool, "f1g1e1"), "") << tool;
+    EXPECT_EQ(batch("click").value("completed_steps", 0), 1);
+    EXPECT_EQ(rig.acts, 1);
+}
+
+TEST(BrowserPaneEmbeddedSiteTest, RetriesOnlyInAFrameStillOnTheSameSite) {
+    using gaia::json;
+    const auto actsAfterReload = [](const char* tool, const json& before, const json& after) {
+        RefusalRig rig;
+        const auto page = [](const json& origin, const std::string& ref) {
+            return json{{"frames", json::array({embeddedFrame(nullptr, "https://example.com/", "https://example.com", "g9e9"),
+                                                embeddedFrame("frame-1", "https://widget.example/form", origin, ref)})}};
+        };
+        rig.readReply = page(before, "g1e1");
+        auto session = std::make_shared<gaia::BrowserPaneSession>("chat-refuse");
+        gaia::ToolRegistry reg;
+        reg.setConfirmCallback([](const std::string&, const json&) { return gaia::ToolConfirmResult::ALLOW_ONCE; });
+        gaia::BrowserPaneSession::registerTools(reg, session, [](const std::string&) { return true; });
+        EXPECT_EQ(reg.executeTool("browser_snapshot", json::object()).value("status", ""), "ok");
+
+        rig.readReply = page(after, "g2e1");
+        rig.actError = "element_not_found";
+        rig.actErrorOnce = true;
+        json args = {{"ref", "f1g1e1"}};
+        if (std::string(tool) == "browser_type") args["text"] = "Ada";
+        const json res = reg.executeTool(tool, args);
+        EXPECT_EQ(res.value("page_changed", false), rig.acts == 0) << res.dump();
+        return rig.acts.load();
+    };
+    for (const char* tool : {"browser_click", "browser_type"}) {
+        EXPECT_EQ(actsAfterReload(tool, "https://widget.example", "https://widget.example"), 1) << tool;
+        EXPECT_EQ(actsAfterReload(tool, "https://widget.example", "https://other.example"), 0) << tool;
+        EXPECT_EQ(actsAfterReload(tool, nullptr, nullptr), 0) << tool << ": the site is not known";
+    }
 }

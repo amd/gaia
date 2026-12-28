@@ -3,6 +3,7 @@
 
 #include "support/recording_console.h"
 #include "support/pdf_with_blank_pages.h"
+#include "support/pdf_with_damaged_pages.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
@@ -3264,6 +3265,32 @@ TEST(GaiaAgentTest, DocumentSummaryDeadlineIncludesTheWaitForTheModel) {
     EXPECT_EQ(fresh.value("status", ""), "success") << fresh.dump();
     EXPECT_FALSE(fresh.contains("note"));
 }
+
+#ifndef __APPLE__
+// The Mac uses its own PDF reader. Exercise GAIA's reader with no pdftotext on PATH.
+TEST(GaiaAgentTest, SummaryKeepsTheDamageWarningWhenTheModelOmitsIt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, optionsFor(w));
+    const auto file = w.path / "report.pdf";
+    std::ofstream(file, std::ios::binary) << test::pdfWithDamagedPages(3, {2});
+    {
+        testsupport::EnvGuard path("PATH");
+        path.set(w.path.string());
+        agent.documents()->indexFile(file.string());
+    }
+    mock.pushResponse(toolCallResponse("summarize_document", {{"file_path", "report.pdf"}}));
+    mock.pushResponse(answer("Marker1 and Marker3."));
+    mock.pushResponse(answer("The report contains Marker1 and Marker3."));
+    const auto result = agent.processQuery("Summarize the whole document.");
+    const auto shown = result.value("result", "");
+    EXPECT_NE(shown.find("Marker3"), std::string::npos) << result.dump();
+    EXPECT_NE(shown.find("This is a partial summary"), std::string::npos) << shown;
+    EXPECT_NE(shown.find("Damaged pages that couldn't be read 2."), std::string::npos) << shown;
+}
+#endif
 
 TEST(GaiaAgentTest, FirstAnswerReportsOnlyPartialDocumentCoverageStillMissingThisTurn) {
     for (const std::string mode : {"omitted", "split", "labelled", "some", "denial", "complete",
