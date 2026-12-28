@@ -24,6 +24,7 @@
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/shell_rewrite.h"
 #include "../agents/gaiacpp/task_checks.h"
 #include "../agents/gaiacpp/document_summary.h"
 #include <gaia/approval_text.h>
@@ -31,6 +32,7 @@
 #include "support/mock_mcp_tools_server.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/media_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
@@ -11748,6 +11750,8 @@ TEST(GaiaAgentShellExpansion, DollarsTheShellIsMeantToFillOrNeverSeesAreLeftAlon
 }
 
 TEST(GaiaAgentShellExpansion, InlinePowerShellRunsAsWritten) {
+    const std::set<std::string> sets = {"s", "dir", "f"};  // what the commands below set in the shell
+    const auto keep = [&](const std::string& command) { return shell_rewrite::keepPowerShell(command, sets); };
     for (const auto& [written, kept] : std::vector<std::pair<std::string, std::string>>{
              {R"(powershell -NoProfile -Command "1..3 | ForEach-Object { $_ * 2 }")",
               R"(powershell -NoProfile -Command "1..3 | ForEach-Object { \$_ * 2 }")"},
@@ -11766,8 +11770,8 @@ TEST(GaiaAgentShellExpansion, InlinePowerShellRunsAsWritten) {
              {R"(powershell -Command "dir C:\")", R"(powershell -Command "dir C:\\")"},
              {R"(powershell -Command "dir C:\" | head -5)", R"(powershell -Command "dir C:\\" | head -5)"},
          }) {
-        EXPECT_EQ(GaiaAgent::keepScriptDollars(written), kept);
-        EXPECT_EQ(GaiaAgent::keepScriptDollars(kept), kept) << "a second pass changes nothing";
+        EXPECT_EQ(keep(written), kept);
+        EXPECT_EQ(keep(kept), kept) << "a second pass changes nothing";
     }
     for (const std::string fine : {
              R"(powershell -Command '$_ | % { `$x }')",
@@ -11785,16 +11789,27 @@ TEST(GaiaAgentShellExpansion, InlinePowerShellRunsAsWritten) {
 echo "$x")",
              "cat > run.bat <<'EOF'\npowershell -Command \"$_\"\nEOF\n",
          }) {
-        EXPECT_EQ(GaiaAgent::keepScriptDollars(fine), fine);
+        EXPECT_EQ(keep(fine), fine);
     }
-    EXPECT_EQ(GaiaAgent::keepScriptDollars("cat > a.md <<'EOF'\nit's\nEOF\npwsh -c \"$_\""),
+    EXPECT_EQ(keep("cat > a.md <<'EOF'\nit's\nEOF\npwsh -c \"$_\""),
               "cat > a.md <<'EOF'\nit's\nEOF\npwsh -c \"\\$_\"");
 }
+
+#ifndef _WIN32
+TEST(GaiaAgentShellExpansion, InlinePowerShellIsLeftToTheShellOffWindows) {
+    const std::string command = R"(pwsh -c "echo $USER")";
+    EXPECT_EQ(GaiaAgent::keepScriptDollars(command), command);
+}
+#endif
 
 TEST(GaiaAgentShellExpansion, ANewTmpFileGoesToTheScratchFolder) {
     Workdir w;
     const std::string scratch = w.path.generic_u8string();
-    const auto moved = [&](const std::string& command) { return GaiaAgent::newTmpInScratch(command, scratch, scratch); };
+    const fs::path temp = w.path / "temp";  // stands in for the real temp folder
+    fs::create_directories(temp);
+    const auto moved = [&](const std::string& command, const std::set<std::string>& made = {}) {
+        return GaiaAgent::newTmpInScratch(command, scratch, scratch, temp.u8string(), made);
+    };
     const std::string body = "x.ps1 <<'EOF'\nGet-Item /tmp/x.ps1\nEOF\n";
     EXPECT_EQ(moved("cat > /tmp/" + body + "powershell -File /tmp/x.ps1"),
               "cat > " + scratch + "/" + body + "powershell -File " + scratch + "/x.ps1");
@@ -11810,11 +11825,76 @@ TEST(GaiaAgentShellExpansion, ANewTmpFileGoesToTheScratchFolder) {
                                      "cat > Dockerfile <<'EOF'\nRUN rm /tmp/x\nEOF"}) {
         EXPECT_EQ(moved(theirs), theirs);
     }
-    // A later command finds what an earlier one left there.
+    // A later command finds what this chat made, and a scratch file it didn't make is not used.
     writeText(w.path / "x.ps1", "1\n");
-    EXPECT_EQ(moved("powershell -File /tmp/x.ps1"), "powershell -File " + scratch + "/x.ps1");
-    EXPECT_EQ(GaiaAgent::newTmpInScratch("echo 1 > /tmp/a", "/home/A B/s", scratch), "echo 1 > '/home/A B/s'/a");
-    EXPECT_EQ(GaiaAgent::newTmpInScratch("echo 1 > /tmp/a", "/home/O'B/s", scratch), "echo 1 > \"/home/O'B/s\"/a");
+    EXPECT_EQ(moved("powershell -File /tmp/x.ps1"), "powershell -File /tmp/x.ps1");
+    EXPECT_EQ(moved("powershell -File /tmp/x.ps1", {"x.ps1"}), "powershell -File " + scratch + "/x.ps1");
+#ifdef _WIN32
+    EXPECT_EQ(moved("powershell -File /tmp/X.ps1", {"x.ps1"}), "powershell -File " + scratch + "/X.ps1");
+#endif
+    // A file already in the temp folder stays there, whatever the command does to it.
+    writeText(temp / "log.txt", "1\n");
+    for (const std::string existing : {"echo 2 >> /tmp/log.txt", "echo 2 > /tmp/log.txt",
+                                       "cat /tmp/log.txt && echo 2 > /tmp/log.txt", "cp notes.md /tmp/log.txt"}) {
+        EXPECT_EQ(moved(existing), existing);
+    }
+    std::set<std::string> names;
+    GaiaAgent::newTmpInScratch("cat /tmp/log.txt > /tmp/copy.txt", scratch, scratch, temp.u8string(), {}, &names);
+    EXPECT_EQ(names, std::set<std::string>{"copy.txt"});
+    const std::string none = temp.u8string();
+    EXPECT_EQ(GaiaAgent::newTmpInScratch("echo 1 > /tmp/a", "/home/A B/s", scratch, none), "echo 1 > '/home/A B/s'/a");
+    EXPECT_EQ(GaiaAgent::newTmpInScratch("echo 1 > /tmp/a", "/home/O'B/s", scratch, none),
+              "echo 1 > \"/home/O'B/s\"/a");
+}
+
+TEST(GaiaAgentShellExpansion, OnlyTheUsersOwnWordsNameTmp) {
+    const auto message = [](MessageRole role, const std::string& text) {
+        Message m;
+        m.role = role;
+        m.content = text;
+        return m;
+    };
+    const auto user = [&](const std::string& text) { return message(MessageRole::USER, text); };
+    EXPECT_TRUE(GaiaAgent::namesTmp({user("Save it to /tmp/r.md"), user("Go on")}));
+    Message parts = user("");
+    parts.parts = std::vector<ContentPart>{ContentPart::makeText("Read /tmp/r.md")};
+    EXPECT_TRUE(GaiaAgent::namesTmp({parts}));
+    const auto summary = [](const std::string& request, const std::string& notes) {
+        return history_summary::renderBlock(history_summary::composeSummary({request}, notes, 512)) + "Go on";
+    };
+    EXPECT_TRUE(GaiaAgent::namesTmp({user(summary("Save it to /tmp/r.md", "- Saved"))}));
+    EXPECT_FALSE(GaiaAgent::namesTmp({user(summary("Save it", "- GAIA wrote /tmp/r.md"))}));
+    EXPECT_FALSE(GaiaAgent::namesTmp({user("Save it"), message(MessageRole::ASSISTANT, "Saved /tmp/r.md"),
+                                      user("[Result from bash_execute] /tmp/r.md")}));
+}
+
+TEST(GaiaAgentShellExpansion, TheAgentsRunObserverKeepsTheHostsAndSkipsDeclinedCalls) {
+    ToolRegistry tools;
+    ToolInfo tool;
+    tool.name = "probe";
+    tool.description = "A probe";
+    tool.callback = [](const json&) { return json{{"status", "ok"}}; };
+    tool.policy = ToolPolicy::CONFIRM;
+    tools.registerTool(tool);
+    std::string seen;
+    bool allow = false, stop = false;
+    tools.setAgentRunObserver([&](const ToolInfo&, const json&) { seen += "agent "; });
+    tools.setRunObserver([&](const ToolInfo&, const json&) {
+        seen += "host ";
+        if (stop) throw std::runtime_error("no audit log");
+    });
+    tools.setConfirmCallback([&](const std::string&, const json&) {
+        return allow ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    tools.executeTool("probe", json::object());
+    EXPECT_EQ(seen, "");
+    tools.forgetDeclinedCalls();
+    allow = true;
+    tools.executeTool("probe", json::object());
+    EXPECT_EQ(seen, "host agent ");
+    stop = true;
+    tools.executeTool("probe", json::object());
+    EXPECT_EQ(seen, "host agent host ");
 }
 
 #ifdef _WIN32
@@ -11849,6 +11929,80 @@ TEST(GaiaAgentShellExpansion, PowerShellAndTmpWorkTheFirstTimeInTheShellTool) {
     allow = false;
     const json denied = run(R"(powershell -NoProfile -Command "$x = 41; $x + 1; 'ran' > ran.txt")");
     EXPECT_FALSE(fs::exists(w.path / "ran.txt")) << denied.dump();
+}
+
+TEST(GaiaAgentShellExpansion, OnlyTmpFilesThisChatMadeAreReadFromScratch) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs Git Bash";
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ASSERT_FALSE(agent.scratchDir().empty());
+    const fs::path scratch = fs::u8path(agent.scratchDir());
+    const std::string id = w.path.filename().u8string();
+    bool allow = true;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        return allow ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    const auto run = [&](const std::string& tool, const json& args) {
+        return agent.toolRegistry().executeTool(tool, args).dump();
+    };
+    run("file_write", {{"path", "/tmp/" + id + "-made.txt"}, {"content", "made here"}});
+    EXPECT_EQ(readText(scratch / (id + "-made.txt")), "made here");
+    EXPECT_NE(run("file_read", {{"path", "/tmp/" + id + "-made.txt"}}).find("made here"), std::string::npos);
+
+    allow = false;
+    writeText(scratch / (id + "-other.txt"), "not this chat's");
+    EXPECT_EQ(run("file_read", {{"path", "/tmp/" + id + "-other.txt"}}).find("not this chat's"), std::string::npos);
+
+    // A declined command makes nothing, so its name is not this chat's.
+    run("bash_execute", {{"command", "powershell -NoProfile -Command \"1\" > /tmp/" + id + "-declined.txt"}});
+    ASSERT_FALSE(fs::exists(scratch / (id + "-declined.txt")));
+    writeText(scratch / (id + "-declined.txt"), "planted");
+    EXPECT_EQ(run("file_read", {{"path", "/tmp/" + id + "-declined.txt"}}).find("planted"), std::string::npos);
+
+    // A file already in the temp folder is never moved.
+    const fs::path existing = fs::temp_directory_path() / (id + "-existing.txt");
+    writeText(existing, "theirs");
+    run("file_write", {{"path", "/tmp/" + id + "-existing.txt"}, {"content", "new"}});
+    EXPECT_FALSE(fs::exists(scratch / (id + "-existing.txt")));
+    std::error_code ec;
+    fs::remove(existing, ec);
+}
+
+TEST(GaiaAgentShellExpansion, ATmpPathTheUserNamedInAnyMessageStaysAsWritten) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 8; ++i) mock.pushResponse(answer("OK."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ASSERT_FALSE(agent.scratchDir().empty());
+    const std::string name = w.path.filename().u8string() + "-r.md";
+    std::string ranPath;
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json& args) {
+        const bool scratch = args.value("path", "").find("gaia-scratch-") != std::string::npos;
+        return scratch ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    agent.toolRegistry().setRunObserver([&](const ToolInfo&, const json& args) { ranPath = args.value("path", ""); });
+    const auto movesNow = [&] {
+        ranPath.clear();
+        const json result = agent.toolRegistry().executeTool("file_write", {{"path", "/tmp/" + name}, {"content", "x"}});
+        const fs::path landed = fs::u8path(agent.scratchDir()) / name;
+        const bool moved = fs::exists(landed);
+        EXPECT_TRUE(moved || ranPath.empty() || ranPath == "/tmp/" + name) << ranPath << "\n" << result.dump();
+        std::error_code ec;
+        fs::remove(landed, ec);
+        return moved;
+    };
+    agent.processQuery("My notes are in /tmp/" + name);
+    agent.processQuery("Hello");
+    EXPECT_FALSE(movesNow());
+    const std::vector<Message> saved = agent.history();
+    agent.clearSessionHistory();
+    agent.processQuery("Hello");
+    EXPECT_TRUE(movesNow()) << "a new chat starts over";
+    agent.clearSessionHistory();
+    agent.setHistory(saved);
+    agent.processQuery("Hello again");
+    EXPECT_FALSE(movesNow()) << "a saved chat is read back";
 }
 #endif
 

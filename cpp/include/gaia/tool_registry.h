@@ -101,6 +101,10 @@ public:
     /// Install (or clear, with {}) the observer told of each call that is about to run.
     void setRunObserver(ToolRunObserver observer) { runObserver_ = std::move(observer); }
 
+    /// The agent's own observer, told after the host's setRunObserver() one let the call run. Also
+    /// told of a command the sandbox executor ran.
+    void setAgentRunObserver(ToolRunObserver observer) { agentRunObserver_ = std::move(observer); }
+
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
     /// A name withholdTools() matched is dropped without registering.
@@ -318,6 +322,7 @@ private:
     std::map<std::string, std::string> toolChildEnv_;
     std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;
+    ToolRunObserver agentRunObserver_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;

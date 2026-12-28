@@ -1193,6 +1193,7 @@ private:
         agent->setAppSurface(request.surface);
         agent->setSkillFullAccess([raw] { return raw->bypass.load(); });
         if (s.agent) agent->inheritSkillUnloads(*s.agent);
+        if (s.agent) agent->inheritTmpFiles(*s.agent);
         agent->setMemorySessionId(s.temporary ? "" : s.id);
         s.launchEffort = agent->config().reasoningEffort;  // GAIA_REASONING_EFFORT, read by the constructor
         // The constructor applies GAIA_BASE_URL and GAIA_CONTEXT_SIZE; the launch flags beat them.

@@ -698,6 +698,9 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Called with each message the user sent mid-turn, as the turn takes it up.
+    virtual void onFollowup(const std::string& /*text*/) {}
+
     /// Facts that change every turn (such as the clock), called once after
     /// onTurnStart(). They go ahead of the user's message, fenced off from it,
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.

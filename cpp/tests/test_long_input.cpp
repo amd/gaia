@@ -29,6 +29,7 @@
 #include "gaia/types.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/shell_rewrite.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
 #include "support/wait_until.h"
@@ -163,7 +164,7 @@ TEST(LongInput, ScriptChecksReadALongCommandInOnePass) {
     }
     for (const std::string unit : {"powershell -Command \"$_\" ", "powershell \"", "pwsh -c \"$x\\\" ", "\"$(", "<<A "}) {
         const auto start = Clock::now();
-        gaia::GaiaAgent::keepScriptDollars("pwsh " + repeated(unit, bytes));
+        gaia::shell_rewrite::keepPowerShell("pwsh " + repeated(unit, bytes), {});
         EXPECT_LT(secondsSince(start), 1.0) << unit;
     }
     const std::string words = repeated("word ", bytes);

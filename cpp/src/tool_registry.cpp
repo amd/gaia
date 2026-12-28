@@ -564,6 +564,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
             if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) {
+                if (agentRunObserver_ && executed->is_object() && executed->value("sandboxed", false)) {
+                    agentRunObserver_(*tool, effectiveArgs);
+                }
                 // The fenced executor never enters the ordinary shell callback.
                 // Its changes cannot be replayed through the normal Undo hooks.
                 if (changeRecorder_ && executed->is_object() && executed->value("sandboxed", false)) {
@@ -653,6 +656,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         const ChildEnvScope marked(toolChildEnv_);
         const FileChangeScope recorded(changeRecorder_);
         if (runObserver_) runObserver_(*tool, effectiveArgs);
+        if (agentRunObserver_) agentRunObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};

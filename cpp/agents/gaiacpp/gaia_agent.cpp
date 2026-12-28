@@ -1609,7 +1609,10 @@ void GaiaAgent::registerTools() {
         if (!args.is_object()) return;
         if ((tool.name == "file_write" || tool.name == "file_edit" || tool.name == "file_read") &&
             args.contains("path") && args["path"].is_string()) {
-            args["path"] = tmpPathInScratch(args["path"].get<std::string>(), tool.name == "file_write");
+            std::set<std::string> moved;
+            const std::string path = tmpPathInScratch(args["path"].get<std::string>(), tool.name == "file_write", moved);
+            args["path"] = path;
+            holdTmpMoves(tool.name, path, std::move(moved));
         }
         if (!isShellTool(tool.name) || !args.contains("command") || !args["command"].is_string()) return;
 #ifdef _WIN32
@@ -1622,8 +1625,15 @@ void GaiaAgent::registerTools() {
                 ran += c.args["command"].get<std::string>() + "\n";
             }
         }
-        args["command"] = tmpCommandInScratch(keepScriptDollars(args["command"].get<std::string>(), ran));
+        std::set<std::string> moved;
+        const std::string asRun = tmpCommandInScratch(keepScriptDollars(args["command"].get<std::string>(), ran), moved);
+        args["command"] = asRun;
+        holdTmpMoves(tool.name, asRun, std::move(moved));
+        std::lock_guard<std::mutex> lock(tmpMu_);
+        turnShellAsRun_[turnToolCalls().size()] = asRun;
     });
+    // Not setRunObserver: the app sets that one after this constructor.
+    toolRegistry().setAgentRunObserver([this](const ToolInfo& tool, const json& args) { noteTmpMade(tool, args); });
     toolRegistry().setSettingsCheck([this](const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "run_skill_tool" && options_.internetOff && options_.internetOff->load()) {
@@ -2091,14 +2101,18 @@ void GaiaAgent::registerTools() {
                 }
                 if (why.empty()) {
                     std::vector<CallSeen> earlier;
-                    for (const auto& c : turnToolCalls()) {
-                        json ranArgs = c.args;  // compare what ran, with the same dollars kept
-                        if (c.name == "bash_execute" && ranArgs.is_object() && ranArgs.contains("command") &&
-                            ranArgs["command"].is_string()) {
-                            ranArgs["command"] =
-                                tmpCommandInScratch(keepScriptDollars(ranArgs["command"].get<std::string>()));
+                    {
+                        std::lock_guard<std::mutex> lock(tmpMu_);
+                        const auto& calls = turnToolCalls();
+                        for (size_t i = 0; i < calls.size(); ++i) {
+                            json ranArgs = calls[i].args;  // compare what ran, not what the model wrote
+                            const auto asRunThen = turnShellAsRun_.find(i);
+                            if (calls[i].name == "bash_execute" && ranArgs.is_object() &&
+                                asRunThen != turnShellAsRun_.end()) {
+                                ranArgs["command"] = asRunThen->second;
+                            }
+                            earlier.push_back({calls[i].name, ranArgs, calls[i].output});
                         }
-                        earlier.push_back({c.name, ranArgs, c.output});
                     }
                     why = repeatedCommandRefusal(advised, earlier);
                 }
@@ -2429,39 +2443,117 @@ bool GaiaAgent::tmpGoesToScratch() const {
     std::error_code ec;
     const fs::path temp = fs::temp_directory_path(ec);
     if (ec || workspace_->contains(temp.u8string()) || workspace_->contains("/tmp")) return false;
-    return turnRequest().find("/tmp") == std::string::npos;  // the user's own /tmp file is not ours to move
+    std::lock_guard<std::mutex> lock(tmpMu_);
+    return !userNamedTmp_;  // the user's own /tmp file is not ours to move
 #else
     return false;  // bash and the programs it runs agree on /tmp there
 #endif
 }
 
-std::string GaiaAgent::tmpPathInScratch(const std::string& path, bool creates) const {
+namespace {
+// Whether nothing in the temp folder has this name. One that can't be checked counts as taken.
+bool freeInTemp(const fs::path& temp, const std::string& name) {
+    std::error_code ec;
+    return fs::symlink_status(temp / fs::u8path(name), ec).type() == fs::file_type::not_found;
+}
+}  // namespace
+
+std::string GaiaAgent::tmpKey(const std::string& name) {
+#ifdef _WIN32
+    return detail::lowerAscii(name);
+#else
+    return name;
+#endif
+}
+
+bool GaiaAgent::namesTmp(const std::vector<Message>& history) {
+    const auto named = [](const std::string& text) { return text.find("/tmp") != std::string::npos; };
+    for (const auto& m : history) {
+        if (m.role != MessageRole::USER) continue;
+        std::string text = m.content;
+        if (m.parts) {
+            text.clear();
+            for (const auto& part : *m.parts) {
+                if (part.kind == ContentPart::Kind::TEXT) text += part.text + "\n";
+            }
+        }
+        // A prompt-JSON tool result is stored as a user message too.
+        if (!named(text) || text.rfind("[Result from ", 0) == 0) continue;
+        if (named(history_summary::userWords(text))) return true;
+        if (const auto summary = history_summary::readSummary(text)) {
+            if (std::any_of(summary->requests.begin(), summary->requests.end(), named)) return true;
+        }
+    }
+    return false;
+}
+
+std::string GaiaAgent::tmpPathInScratch(const std::string& path, bool creates, std::set<std::string>& moved) const {
     const std::string name = shell_rewrite::tmpName(path);
     if (name.empty() || !tmpGoesToScratch()) return path;
+    const std::string key = tmpKey(name);
+    bool ours = false;
+    {
+        std::lock_guard<std::mutex> lock(tmpMu_);
+        ours = tmpMade_.count(key) > 0;
+    }
     std::error_code ec;
-    if (!creates && !fs::exists(fs::u8path(scratchDir_) / fs::u8path(name), ec)) return path;
+    if (!ours && !(creates && freeInTemp(fs::temp_directory_path(ec), name))) return path;
+    moved.insert(key);
     return fs::u8path(scratchDir_).generic_u8string() + path.substr(4);
 }
 
-std::string GaiaAgent::tmpCommandInScratch(const std::string& command) const {
+std::string GaiaAgent::tmpCommandInScratch(const std::string& command, std::set<std::string>& moved) const {
     if (command.find("/tmp/") == std::string::npos || !tmpGoesToScratch()) return command;
     ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
-    return newTmpInScratch(command, scratchDir_, session.cwd());
+    std::set<std::string> made;
+    {
+        std::lock_guard<std::mutex> lock(tmpMu_);
+        made = tmpMade_;
+    }
+    std::error_code ec;
+    return newTmpInScratch(command, scratchDir_, session.cwd(), fs::temp_directory_path(ec).u8string(), made, &moved);
 }
 
-std::string GaiaAgent::newTmpInScratch(const std::string& command, const std::string& scratch, const std::string& cwd) {
+std::string GaiaAgent::newTmpInScratch(const std::string& command, const std::string& scratch, const std::string& cwd,
+                                       const std::string& temp, const std::set<std::string>& made,
+                                       std::set<std::string>* moved) {
     // What the command makes under /tmp. A file it only reads or deletes there is somebody else's.
-    std::set<std::string> made;
+    std::set<std::string> creates;
     const ShellJudgement judged = judgeShellCommand(command, cwd, {}, nullptr);
     for (const auto* list : {&judged.written, &judged.writes.made}) {
-        for (const auto& path : *list) made.insert(shell_rewrite::tmpName(path));
+        for (const auto& path : *list) creates.insert(tmpKey(shell_rewrite::tmpName(path)));
     }
-    for (const auto& landing : judged.writes.into) made.insert(shell_rewrite::tmpName(landing.first));
-    const fs::path folder = fs::u8path(scratch);
-    return shell_rewrite::tmpToScratch(command, folder.generic_u8string(), [&](const std::string& name) {
-        std::error_code ec;
-        return made.count(name) > 0 || fs::exists(folder / fs::u8path(name), ec);
+    for (const auto& landing : judged.writes.into) creates.insert(tmpKey(shell_rewrite::tmpName(landing.first)));
+    const fs::path folder = fs::u8path(temp);
+    return shell_rewrite::tmpToScratch(command, fs::u8path(scratch).generic_u8string(), [&](const std::string& name) {
+        const std::string key = tmpKey(name);
+        if (!made.count(key) && !(creates.count(key) && freeInTemp(folder, name))) return false;
+        if (moved) moved->insert(key);
+        return true;
     });
+}
+
+void GaiaAgent::holdTmpMoves(const std::string& tool, const std::string& asRun, std::set<std::string> moved) {
+    std::lock_guard<std::mutex> lock(tmpMu_);
+    const std::string call = tool + "\n" + asRun;
+    if (moved.empty()) tmpMoving_.erase(call);
+    else tmpMoving_[call] = std::move(moved);
+}
+
+void GaiaAgent::noteTmpMade(const ToolInfo& tool, const json& args) {
+    const char* key = isShellTool(tool.name) ? "command" : "path";
+    if (!args.is_object() || !args.contains(key) || !args[key].is_string()) return;
+    std::lock_guard<std::mutex> lock(tmpMu_);
+    const auto held = tmpMoving_.find(tool.name + "\n" + args[key].get<std::string>());
+    if (held == tmpMoving_.end()) return;
+    tmpMade_.insert(held->second.begin(), held->second.end());
+    tmpMoving_.erase(held);
+}
+
+void GaiaAgent::inheritTmpFiles(const GaiaAgent& previous) {
+    std::scoped_lock lock(tmpMu_, previous.tmpMu_);
+    userNamedTmp_ = previous.userNamedTmp_;
+    if (scratchDir_ == previous.scratchDir_) tmpMade_ = previous.tmpMade_;
 }
 
 std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
@@ -3864,7 +3956,22 @@ bool mentionsDocument(const std::string& request) {
 
 }  // namespace
 
+void GaiaAgent::onFollowup(const std::string& text) {
+    if (text.find("/tmp") == std::string::npos) return;
+    std::lock_guard<std::mutex> lock(tmpMu_);
+    userNamedTmp_ = true;
+}
+
 void GaiaAgent::onTurnStart() {
+    {
+        // Kept once set: summarizing a long chat can drop the message that named it.
+        const bool named = history_summary::userWords(turnRequest()).find("/tmp") != std::string::npos ||
+                           namesTmp(history());
+        std::lock_guard<std::mutex> lock(tmpMu_);
+        userNamedTmp_ = userNamedTmp_ || named;
+        tmpMoving_.clear();
+        turnShellAsRun_.clear();
+    }
     // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
     std::string folders = describeUserFolders();
     bool foldersChanged = false;
@@ -9656,10 +9763,12 @@ std::string GaiaAgent::keepScriptDollars(const std::string& written, const std::
     const auto setsBeside = [&](const std::string& text) { return shellSets(shellOnly(text) + "\n" + shellOnly(earlier)); };
 
     std::string command = written;
+#ifdef _WIN32
     const std::string lower = detail::lowerAscii(written);
     if (lower.find("powershell") != std::string::npos || lower.find("pwsh") != std::string::npos) {
         command = shell_rewrite::keepPowerShell(written, setsBeside(written));
     }
+#endif
     const auto scripts = scriptSpans(command);
     if (scripts.empty()) return command;
     const std::set<std::string> sets = setsBeside(command);

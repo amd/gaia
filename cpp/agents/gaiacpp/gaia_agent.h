@@ -433,6 +433,7 @@ protected:
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void prepareTurnHistory(std::vector<Message>& history) override;
     void onTurnStart() override;
+    void onFollowup(const std::string& text) override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
@@ -449,6 +450,13 @@ protected:
 public:
     void clearSessionHistory() {
         clearHistory();
+        {
+            std::lock_guard<std::mutex> lock(tmpMu_);
+            userNamedTmp_ = false;
+            tmpMade_.clear();
+            tmpMoving_.clear();
+            turnShellAsRun_.clear();
+        }
         if (docs_ && docs_->clearChatWatches()) rebuildSystemPrompt();
         preparedWatches_ = false;
         if (clearImages_) clearImages_();
@@ -476,6 +484,9 @@ public:
 
     /// Retain explicit unloads when the sidecar rebuilds this session.
     void inheritSkillUnloads(const GaiaAgent& previous);
+
+    /// Keep what this chat knows about its /tmp files when the sidecar rebuilds this session.
+    void inheritTmpFiles(const GaiaAgent& previous);
 
     /// Append the API client's instructions without replacing the agent's own prompt.
     void setCallerSystemPrompt(const std::string& text);
@@ -665,13 +676,22 @@ public:
     /// command with a backslash put before each ${name} or $name that a POSIX shell would
     /// replace, usually with nothing, inside an inline script it expands (python -c "...", or an
     /// unquoted heredoc). Unchanged when there is none, or when command or earlier (the turn's
-    /// previous shell commands) sets that variable. PowerShell in double quotes keeps its $(...)
-    /// and backticks too, and a quote that a path's last backslash left open is closed.
+    /// previous shell commands) sets that variable. On Windows, PowerShell in double quotes keeps its
+    /// $(...) and backticks too, and a quote that a path's last backslash left open is closed.
     static std::string keepScriptDollars(const std::string& written, const std::string& earlier = "");
 
-    /// command with /tmp swapped for the scratch folder in the path of each file it makes there, or
-    /// that an earlier one left in scratch. Any other /tmp path stays, to be judged as written.
-    static std::string newTmpInScratch(const std::string& command, const std::string& scratch, const std::string& cwd);
+    /// command with /tmp swapped for the scratch folder in the path of each file this chat made (`made`,
+    /// as tmpKey() spells names), and of each new one it creates: one `temp`, the real temp folder, has
+    /// no entry for. Any other /tmp path stays, to be judged as written. `moved` gets the names swapped.
+    static std::string newTmpInScratch(const std::string& command, const std::string& scratch, const std::string& cwd,
+                                       const std::string& temp, const std::set<std::string>& made = {},
+                                       std::set<std::string>* moved = nullptr);
+
+    /// A name under /tmp as two spellings of it compare: without case on Windows.
+    static std::string tmpKey(const std::string& name);
+
+    /// Whether a user message in `history` names /tmp, the requests quoted in a summary included.
+    static bool namesTmp(const std::vector<Message>& history);
 
     /// Why command must not run: the last three shell commands began the same way and printed
     /// the same output. "" otherwise.
@@ -821,8 +841,16 @@ private:
     /// Whether a new /tmp file belongs in the scratch folder: on Windows, where /tmp is Git Bash's own
     /// name for the shared temp folder and programs outside bash read it as another place.
     bool tmpGoesToScratch() const;
-    std::string tmpPathInScratch(const std::string& path, bool creates) const;
-    std::string tmpCommandInScratch(const std::string& command) const;
+    std::string tmpPathInScratch(const std::string& path, bool creates, std::set<std::string>& moved) const;
+    std::string tmpCommandInScratch(const std::string& command, std::set<std::string>& moved) const;
+    /// Holds the names a rewritten call moves until noteTmpMade() sees that call run.
+    void holdTmpMoves(const std::string& tool, const std::string& asRun, std::set<std::string> moved);
+    void noteTmpMade(const ToolInfo& tool, const json& args);
+    mutable std::mutex tmpMu_;       // guards the four below
+    bool userNamedTmp_ = false;      // a user message of this chat named /tmp, so its paths stay as written
+    std::set<std::string> tmpMade_;  // tmpKey() of each /tmp name this chat moved to the scratch folder
+    std::map<std::string, std::set<std::string>> tmpMoving_;  // a rewritten call not run yet -> names it moves
+    std::map<size_t, std::string> turnShellAsRun_;  // place in turnToolCalls() -> the command after its rewrite
 
     /// Moves a shell standing outside the folders back to where it started. Returns the
     /// folder it had drifted to, "" when it was inside.

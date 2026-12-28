@@ -207,6 +207,7 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
     for (size_t i = 0; i < batch.size(); ++i) {
         const std::string& text = batch[i];
         tools_.beginTurn(text);
+        onFollowup(text);
         Message m;
         m.role = MessageRole::USER;
         m.content = FOLLOWUP_PREAMBLE + text;
