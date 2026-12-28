@@ -316,6 +316,7 @@ const messages: Messages = {
     'work.moreRuns.other': '{n} weitere Durchläufe',
     'work.runError': 'Fehler bei einem Durchlauf',
     'work.hideChanges': 'Änderungen ausblenden',
+    'work.searchEarlier': 'Ältere Dateien werden durchsucht…',
     'sidebar.memory': 'Gedächtnis',
     'sidebar.usage': 'Nutzung',
     'sidebar.schedules': 'Geplant',

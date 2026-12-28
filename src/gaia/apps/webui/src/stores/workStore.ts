@@ -153,3 +153,25 @@ export function creationPage(
     if (text || project) return apiFetch('POST', '/my-work/creations/search', { before, text, project }, undefined, signal);
     return apiFetch('GET', '/my-work/creations' + (before ? '?before=' + before : ''), undefined, undefined, signal);
 }
+
+/** The server bounds each scan separately from the number of matches. Walk
+ * empty pages sequentially, retaining warnings, and yield a manual continuation
+ * after at most 20 requests even if a history contains no recorded files. */
+export async function nextCreationResults(
+    before: number | null, signal: AbortSignal, text: string, project: string | null, onEarlier: () => void,
+): Promise<WorkCreations> {
+    let unreadable = 0;
+    for (let count = 1; ; count++) {
+        signal.throwIfAborted();
+        const page = await creationPage(before, signal, text, project);
+        signal.throwIfAborted();
+        const next = page.before;
+        if (next !== null && (!Number.isSafeInteger(next) || next < 1 || (before !== null && next >= before))) {
+            throw new Error('File history cursor did not advance');
+        }
+        unreadable += page.unreadable;
+        if (page.items.length || next === null || count >= 20) return { ...page, unreadable };
+        if (count === 1) onEarlier();
+        before = next;
+    }
+}

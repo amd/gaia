@@ -11,7 +11,7 @@ import { DiffCard } from '../components/render/DiffCard';
 import '../components/render/render.css';
 import * as api from '../services/api';
 import { historyLookup } from './historyLookup';
-import { creationPage } from '../stores/workStore';
+import { nextCreationResults } from '../stores/workStore';
 import type { WorkCreation, WorkLink } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { WorkList, when, workHit } from './WorkParts';
@@ -169,28 +169,32 @@ export function useCreationResults(query: string, scope?: Scope) {
     const [next, setNext] = useState<number | null>(null);
     const [error, setError] = useState(false);
     const [bad, setBad] = useState(0);
-    const [loading, setLoading] = useState(true);
+    const [phase, setPhase] = useState<'first' | 'earlier' | null>('first');
     const [attempt, retry] = useState(0);
     const project = scope?.id ?? null;
     useEffect(() => {
         const controller = new AbortController();
-        setLoading(true);
+        setPhase('first');
         setError(false);
         const timer = window.setTimeout(() => {
-            creationPage(cursor, controller.signal, query, project).then((page) => {
+            const earlier = () => setPhase('earlier');
+            nextCreationResults(cursor, controller.signal, query, project, earlier).then((page) => {
                 if (controller.signal.aborted) return;
                 setItems((rows) => cursor ? [...rows, ...page.items] : page.items);
                 setNext(page.before);
                 setBad((n) => (cursor ? n : 0) + page.unreadable);
             }).catch(() => { if (!controller.signal.aborted) setError(true); })
-                .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+                .finally(() => { if (!controller.signal.aborted) setPhase(null); });
         }, query && !cursor ? 200 : 0);
         return () => { window.clearTimeout(timer); controller.abort(); };
     }, [cursor, attempt, project, query]);
 
     const lookup = useMemo(() => historyLookup(items), [items]);
     const rows = useMemo(() => groupCreations(items, index, scope), [items, index, scope]);
-    return { rows, lookup, loading, error, bad, next, more: () => setCursor(next), reload: () => retry(attempt + 1) };
+    return {
+        rows, lookup, loading: phase !== null, earlier: phase === 'earlier', error, bad, next,
+        more: () => setCursor(next), reload: () => retry(attempt + 1),
+    };
 }
 
 export function CreationRows({ results, scope, query, compact }: {
@@ -224,7 +228,7 @@ export function CreationRows({ results, scope, query, compact }: {
                 </article>;
             }}
         </WorkList>}
-        {loading ? <p role="status">{t('work.loading')}</p> : error ? (
+        {loading ? <p role="status">{results.earlier ? t('work.searchEarlier') : t('work.loading')}</p> : error ? (
             <div className="work-status" role="alert">
                 <span>{t('work.problem.load')}</span>
                 <button className="work-secondary" onClick={reload}>{t('work.reload')}</button>

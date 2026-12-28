@@ -402,6 +402,7 @@ describe('keyboard focus stays visible', () => {
         '.composer-input:focus-visible': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
         '.sb-search input': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.sb-search input:focus-visible': { ring: '.sb-search:focus-within', why: 'rings the search box' },
+        '.work-search input:focus-visible': { ring: '.work-search:focus-within', why: 'rings the whole My work search box' },
         '.msg-edit-input:focus-visible': { ring: '.msg-user .msg-inner:has(.msg-edit-input:focus-visible)', why: 'rings the message being edited' },
     };
 

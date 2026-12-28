@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from '../../services/api';
 import { ApiError } from '../../services/apiErrors';
-import { useWorkStore, creationPage, exchangePage } from '../../stores/workStore';
+import { useWorkStore, creationPage, exchangePage, nextCreationResults } from '../../stores/workStore';
 import type { WorkDesk, WorkProject } from '../../types/api.gen';
 import { collectNewChat, takeDraftProject } from '../projectLink';
 
@@ -142,6 +142,53 @@ describe('edits shared by windows', () => {
         api.mockResolvedValueOnce(blank());
         expect(await getState().save(add('code'))).toBe(false);
         expect(getState().problem).toBe('save');
+    });
+});
+
+describe('sparse file history', () => {
+    const first = { items: [], unreadable: 2, before: 315 };
+    const file = { key: 'a', path: '/a.txt', session_id: 'a', message_id: 22, created_at: '2026-11-12' };
+
+    it('stops at the first page with matches, carrying forward warnings and the project', async () => {
+        const { signal } = new AbortController();
+        const earlier = vi.fn();
+        api.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...first, before: 211 })
+            .mockResolvedValueOnce({ items: [file], unreadable: 1, before: 22 });
+        expect(await nextCreationResults(null, signal, '', 'personal', earlier)).toEqual({
+            items: [file], unreadable: 5, before: 22,
+        });
+        expect(earlier).toHaveBeenCalledOnce();
+        expect(api.mock.calls.map(call => call[2])).toEqual([null, 315, 211].map(before =>
+            ({ text: '', project: 'personal', before })));
+    });
+
+    it('leaves a manual continuation on a very long scan and can resume to exhaustion', async () => {
+        const { signal } = new AbortController();
+        for (let i = 0; i < 20; ++i) api.mockResolvedValueOnce({ ...first, before: 100 - i });
+        const page = await nextCreationResults(null, signal, '', null, vi.fn());
+        expect(page).toEqual({ items: [], before: 81, unreadable: 40 });
+        expect(api).toHaveBeenCalledTimes(20);
+        api.mockResolvedValueOnce({ items: [], before: null, unreadable: 0 });
+        expect((await nextCreationResults(page.before, signal, '', null, vi.fn())).before).toBeNull();
+        expect(api).toHaveBeenLastCalledWith('GET', '/my-work/creations?before=81', undefined, undefined, signal);
+    });
+
+    it('cancels between empty pages, even when a late response arrives', async () => {
+        const controller = new AbortController();
+        api.mockResolvedValueOnce(first).mockImplementationOnce(async () => {
+            controller.abort();
+            return { ...first, before: 101 };
+        });
+        await expect(nextCreationResults(null, controller.signal, 'ski', null, vi.fn()))
+            .rejects.toMatchObject({ name: 'AbortError' });
+        expect(api).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([0, 3.5, 315, 317, Number.MAX_SAFE_INTEGER + 1])('rejects an invalid cursor %s', async before => {
+        const { signal } = new AbortController();
+        api.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...first, before });
+        await expect(nextCreationResults(null, signal, 'a.txt', null, vi.fn())).rejects.toThrow('cursor');
+        expect(api).toHaveBeenCalledTimes(2);
     });
 });
 

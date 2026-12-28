@@ -1341,6 +1341,71 @@ for (const scope of ['all', 'chats', 'reconnect', 'long question', 'long answer'
     });
 }
 
+test('the oldest file in a sparse history surfaces without paging through empty results', async ({ page }) => {
+    const source = chat(0, 'Client estimates');
+    const app = await desktop(page, { chats: [source] });
+    const pause = gate();
+    const path = 'C:/Clients/Alpenglow/May.pdf';
+    const match = { key: path, path, session_id: source.id, message_id: 20, created_at: ago(350) };
+    const seen: (number | null)[] = [];
+    await page.route(u => u.pathname === '/api/my-work/creations/search', async r => {
+        const { before } = r.request().postDataJSON();
+        seen.push(before);
+        if (seen.length === 2) await pause.wait;
+        const offset = before ?? 100800;
+        await r.fulfill({ json: {
+            items: offset <= 6000 ? [match] : [],
+            unreadable: offset === 94800 ? 1 : 0,
+            before: offset <= 6000 ? null : offset - 6000,
+        } });
+    });
+    await openWork(page);
+    const panel = pane(page);
+    const search = panel.getByRole('searchbox');
+    await search.fill('Alpenglow');
+    await expect(panel.getByRole('status')).toContainText('Looking through earlier files');
+    await expect(search).toBeFocused();
+    await expect(panel.locator('.work-search')).toHaveCSS('outline-style', 'solid');
+    await expect(panel.locator('.work-search')).toHaveCSS('outline-width', '2px');
+    pause.release();
+    await expect(panel.locator('.work-file')).toContainText('May.pdf');
+    await expect(panel.locator('.work-file mark')).toHaveText('Alpenglow');
+    await expect(panel.getByRole('alert')).toContainText('Some file records could not be read');
+    await expect(panel.getByRole('button', { name: 'Load earlier results' })).toHaveCount(0);
+    expect(seen).toHaveLength(17);
+    expect(seen[0]).toBeNull();
+    expect(seen[16]).toBe(4800);
+    expect(app.issues).toEqual([]);
+});
+
+test('Creations offers a manual continuation on a long scan and retries from the same place', async ({ page }) => {
+    const source = chat(0, 'Spring invoices');
+    const app = await desktop(page, { chats: [source] });
+    const path = 'C:/Clients/May.pdf';
+    const match = { key: path, path, session_id: source.id, message_id: 20, created_at: ago(365) };
+    let calls = 0;
+    await page.route(u => u.pathname === '/api/my-work/creations', async r => {
+        const offset = Number(new URL(r.request().url()).searchParams.get('before') ?? 21000);
+        calls++;
+        if (calls === 21) return r.fulfill({ status: 503, json: { detail: 'busy' } });
+        await r.fulfill({ json: {
+            items: offset === 1000 ? [match] : [], unreadable: 0, before: offset > 1000 ? offset - 1000 : null,
+        } });
+    });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Creations', exact: true }).click();
+    const more = panel.getByRole('button', { name: 'Load earlier results' });
+    await expect(more).toBeVisible();
+    expect(calls).toBe(20);
+    await more.click();
+    await panel.getByRole('alert').getByRole('button').click();
+    await expect(panel.locator('.work-file')).toContainText('May.pdf');
+    expect(calls).toBe(22);
+    await expect(more).toHaveCount(0);
+    expect(app.issues).toEqual([]);
+});
+
 test('a delayed file match cannot replace a newer search and one failed service leaves local results usable', async ({ page }) => {
     const chatA = chat(0, 'Café renovation');
     const app = await desktop(page, { chats: [chatA], docs: [file('proposal', 'Café estimate.pdf', 'Finances')] });
@@ -1348,8 +1413,9 @@ test('a delayed file match cannot replace a newer search and one failed service 
     const started = gate();
     const delivered = gate();
     await page.route(u => u.pathname === '/api/my-work/creations/search', async r => {
-        const { text } = r.request().postDataJSON();
+        const { text, before } = r.request().postDataJSON();
         if (text === 'kitchen') {
+            if (before === null) return r.fulfill({ json: { items: [], unreadable: 0, before: 500 } });
             started.release();
             await held.wait;
         }

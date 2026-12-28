@@ -80,7 +80,9 @@ export function WorkSearch() {
         {haveFiles && <Results title={t.bare('work.tab.creations')}>
             <CreationRows results={files} query={query} compact />
         </Results>}
-        {checking && <p role="status" className="work-empty">{t('work.loading')}</p>}
+        {checking && <p role="status" className="work-empty">
+            {files.earlier && !haveFiles ? t('work.searchEarlier') : t('work.loading')}
+        </p>}
         {!checking && !any && !chats.failed && index.library === 'ready' &&
             <p role="status" className="work-empty">{t('work.noActiveMatch')}</p>}
     </>;

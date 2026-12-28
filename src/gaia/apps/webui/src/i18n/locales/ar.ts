@@ -319,6 +319,7 @@ const messages: Messages = {
     'work.moreRuns.other': 'عمليات تشغيل إضافية ({n})',
     'work.runError': 'حدث خطأ أثناء التشغيل',
     'work.hideChanges': 'إخفاء التغييرات',
+    'work.searchEarlier': 'جارٍ البحث في الملفات الأقدم…',
     'sidebar.memory': 'الذاكرة',
     'sidebar.usage': 'الاستخدام',
     'sidebar.schedules': 'المجدولة',
