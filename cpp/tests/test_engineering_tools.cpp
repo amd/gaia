@@ -406,21 +406,33 @@ TEST(EngineeringTools, ExplicitRepairRequestsUseTheManagedHost) {
 
 TEST(EngineeringTools, ExplicitSkillRequestsNarrowTheTaskWithoutSendingUserText) {
     ToolRegistry tools;
-    std::string request = "Fix a duplicate in GAIA's Inbox-Triage skill for private-example";
+    auto session = std::make_shared<EngineeringSession>();
+    session->latest = "files/missing";
+    std::string request = "Fix duplicate threads in GAIA's Inbox-Triage skill for private-example";
     std::vector<json> received;
     registerEngineeringTools(tools, [] { return "fireworks.deepseek-v4p1-flash-1214"; },
         [&](const std::string& method, const json& params) {
             if (method == "prepare") received.push_back(params);
             return params.at("args");
-        }, nullptr, {}, [&]() -> const std::string& { return request; });
+        }, nullptr, session, [&]() -> const std::string& { return request; });
     tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
-    const json args = {{"problem", "Duplicate inbox entries"}};
+    const json args = {{"problem", "Inbox triage"}};
+    tools.executeTool("start_gaia_fix", args);
+    request = "Please fix the inbox triage skill for private-example.";
     tools.executeTool("start_gaia_fix", args);
     request = "I used inbox triage. Fix list_inbox for private-example.";
     tools.executeTool("start_gaia_fix", args);
-    ASSERT_EQ(received.size(), 2u);
+    request = "I saw a message twice. Fix that in the inbox triage skill.";
+    tools.executeTool("start_gaia_fix", args);
+    ASSERT_EQ(received.size(), 4u);
     EXPECT_EQ(received[0].at("inbox_skill"), true);
-    EXPECT_FALSE(received[1].contains("inbox_skill"));
+    EXPECT_EQ(received[0].at("previous"), "inbox-skill/duplicate");
+    EXPECT_EQ(received[1].at("inbox_skill"), true);
+    EXPECT_EQ(received[1].at("previous"), "files/missing");
+    EXPECT_FALSE(received[2].contains("inbox_skill"));
+    EXPECT_EQ(received[2].at("previous"), "files/missing");
+    EXPECT_EQ(received[3].at("previous"), "inbox-skill/duplicate");
+    EXPECT_EQ(session->latest, "files/missing");
     for (const auto& params : received) EXPECT_EQ(params.dump().find("private-example"), std::string::npos);
 }
 

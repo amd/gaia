@@ -3778,6 +3778,10 @@ def test_native_engineering_recognizes_empty_replies_without_saving_log_text(
             " in GAIA's inbox-triage skill for sample-person-6789",
             "inbox-skill/feedback",
         ),
+        (
+            ". Fix duplicate threads in GAIA’s inbox-triage skill for sample-person-6789",
+            "inbox-skill/duplicate",
+        ),
     ],
 )
 def test_native_engineering_uses_only_the_previous_failure_category(
@@ -3824,8 +3828,8 @@ def test_native_engineering_uses_only_the_previous_failure_category(
         finally:
             model_script.write_bytes(original)
         assert first.ok, first.error
-        # The model omits the requested skill. The host can narrow the scope
-        # locally without adding the user's text to the synthetic exercise.
+        # The model omits both skill and symptom. A more specific current
+        # request should survive without exposing the original prompt.
         result = agent.ask("repair the previous example" + suffix, timeout=90)
         assert result.ok, result.error
     assert json.loads((root / "findings.json").read_text()) == {"files/missing": 1}

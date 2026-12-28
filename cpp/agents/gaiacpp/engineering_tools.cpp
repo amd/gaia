@@ -316,11 +316,20 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
             json params = {{"name", name}, {"model", model}, {"args", args}};
             if (method == "prepare" && name == "start_gaia_fix") {
                 if (!session->latest.empty()) params["previous"] = session->latest;
-                // The model can drop an explicit skill constraint while summarizing
-                // the symptom. Preserve only the constraint, never the original text.
-                static const std::regex inboxSkill(kInboxSkill);
-                if (currentRequest && std::regex_search(detail::lowerAscii(currentRequest()), inboxSkill))
-                    params["inbox_skill"] = true;
+                if (currentRequest) {
+                    // A summary may omit both the requested skill and the defect.
+                    // Give the classifier a more specific fallback for this call
+                    // only. Keep the original text and the session history local.
+                    static const std::regex inboxSkill(kInboxSkill);
+                    static const std::regex duplicates(
+                        R"(\b(?:(?:duplicate[ds]?|repeated)\s+(?:(?:email|inbox)\s+)?(?:threads?|conversations?|messages?|replies|results?))"
+                        R"(|(?:thread|conversation|message|reply)\s+twice)\b)");
+                    const auto text = detail::lowerAscii(currentRequest());
+                    if (std::regex_search(text, inboxSkill)) {
+                        params["inbox_skill"] = true;
+                        if (std::regex_search(text, duplicates)) params["previous"] = "inbox-skill/duplicate";
+                    }
+                }
             }
             return request(method, params);
         };
