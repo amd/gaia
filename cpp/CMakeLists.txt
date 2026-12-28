@@ -352,6 +352,7 @@ add_library(gaia_core
     src/shell_guard.cpp
     src/document_index.cpp
     src/pdf_text.cpp
+    src/html_text.cpp
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp
@@ -583,6 +584,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/acp_server.cpp
         agents/gaiacpp/bash_tools.cpp
+        agents/gaiacpp/dev_servers.cpp
         agents/gaiacpp/tool_search.cpp
         agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
@@ -784,6 +786,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp
         agents/gaiacpp/bash_tools.cpp
+        agents/gaiacpp/dev_servers.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
         tests/test_skill_tool_calls.cpp
@@ -843,6 +846,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_redteam4.cpp
         tests/test_web_fetch_limits.cpp
         tests/test_parity_guards.cpp
+        tests/test_dev_servers.cpp
         tests/test_thread_exit.cpp
     )
 

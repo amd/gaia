@@ -27,6 +27,7 @@
 #include "gaia/secrets.h"
 #include "gaia/visible_text.h"
 #include "gaia/web_tools.h"
+#include "html_text.h"
 #include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
@@ -777,18 +778,33 @@ int parseCellColumn(const std::string& cellRef) {
     return any ? (col - 1) : -1;
 }
 
-std::string extractFirstV(std::string_view cellBody) {
+std::string extractFirst(std::string_view cellBody, std::string_view name, bool* found = nullptr) {
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(cellBody, pos, tag)) {
         pos = tag.end;
-        if (tag.closing || tag.local != "v" || tag.selfClosing) continue;
+        if (tag.closing || tag.local != name) continue;
+        if (found) *found = true;
+        if (tag.selfClosing) continue;
         size_t after = pos;
-        const size_t closeStart = findMatchingClose(cellBody, pos, "v", after);
+        const size_t closeStart = findMatchingClose(cellBody, pos, name, after);
         if (closeStart == std::string_view::npos) return "";
         return decodeXmlEntities(cellBody.substr(pos, closeStart - pos));
     }
     return "";
+}
+
+std::string extractFirstV(std::string_view cellBody) { return extractFirst(cellBody, "v"); }
+
+constexpr std::string_view kNotCalculated = " (not calculated)";
+
+// What a formula with no saved result shows, or "" when the cell holds no formula.
+std::string uncalculatedFormula(std::string_view cellBody) {
+    bool found = false;
+    const std::string formula = detail::trim(extractFirst(cellBody, "f", &found));
+    if (!found) return "";
+    // Cells that share a formula hold its text only once.
+    return (formula.empty() ? "formula" : "=" + formula) + std::string(kNotCalculated);
 }
 
 enum class CellNumKind { Plain, Date, Percent };
@@ -960,6 +976,9 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 }
             }
 
+            // openpyxl saves formulas with an empty <v/>. An empty t="str" is a real empty result.
+            if (value.empty() && cellType != "str") value = uncalculatedFormula(cellBody);
+
             // A cell past the column cap, or with no usable reference past it, is dropped and the sheet says so.
             const size_t col = parsedCol >= 0 ? static_cast<size_t>(parsedCol) : cells.size();
             if (col >= kMaxSpreadsheetColumns) {
@@ -992,6 +1011,11 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
 bool isNumericCell(const std::string& cell) {
     const std::string t = detail::trim(cell);
     if (t.empty()) return false;
+    // A formula stands where its number would be, so it never makes a row a header.
+    if (t.size() > kNotCalculated.size() &&
+        t.compare(t.size() - kNotCalculated.size(), kNotCalculated.size(), kNotCalculated) == 0) {
+        return true;
+    }
     bool digit = false;
     for (unsigned char c : t) {
         if (std::isdigit(c)) {
@@ -1842,25 +1866,6 @@ std::string epubMember(const std::string& base, std::string href) {
     return member;
 }
 
-// Normalize XHTML before using the HTML reader. An empty <script/> in
-// XHTML must not conceal the rest of a chapter as an unclosed HTML script.
-std::string epubChapterText(std::string_view markup) {
-    std::string html;
-    XmlTag tag;
-    for (size_t pos = 0; nextXmlTag(markup, pos, tag, &html); pos = tag.end) {
-        if (tag.local.empty()) continue;
-        html += tag.closing ? "</" : "<";
-        html += tag.local;
-        html += '>';
-        if (tag.selfClosing) {
-            html += "</";
-            html += tag.local;
-            html += '>';
-        }
-    }
-    return detail::trim(WebTools::htmlToText(html));
-}
-
 std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& path) {
     ZipArchive book(path, "EPUB", ".epub");
     const auto metadata = [&](const std::string& member) {
@@ -1934,7 +1939,7 @@ std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& 
         tagsLeft -= tags;
         // In HTML a script can contain literal '<' characters. Only the
         // XHTML media type has XML quoting and self-closing element rules.
-        auto text = item->second.xhtml ? epubChapterText(markup) : detail::trim(WebTools::htmlToText(markup));
+        auto text = detail::trim(detail::htmlPageText(markup, item->second.xhtml));
         if (!text.empty()) chapters.emplace_back(static_cast<int>(chapters.size()) + 1, std::move(text));
     }
     if (chapters.empty()) throw std::runtime_error("The EPUB contains no readable text chapters.");

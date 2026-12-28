@@ -227,13 +227,32 @@ TEST_F(SkillToolCalls, ARealToolsNameWins) {
     EXPECT_EQ(dispatched("office/check_book", kArgs), std::make_pair(kSkillTool, kCanonical));
     // A connector's tool is a real tool too, under its short name.
     reg_.removeTool("check_book");
-    reg_.registerTool(plainTool("mcp_books_check_book"));
+    const auto connector = [](const std::string& server) {
+        auto info = plainTool("mcp_" + server + "_check_book");
+        info.mcpServer = server;
+        info.mcpToolName = "check_book";
+        return info;
+    };
+    reg_.registerTool(connector("books"));
     EXPECT_EQ(dispatched("check_book", kArgs).first, "check_book");
     EXPECT_EQ(reg_.executeTool("check_book", kArgs).value("ran", ""), "mcp_books_check_book");
     // Two connectors share the short name: still not the skill's.
-    reg_.registerTool(plainTool("mcp_other_check_book"));
+    reg_.registerTool(connector("other"));
     EXPECT_EQ(dispatched("check_book", kArgs), std::make_pair(std::string("check_book"), kArgs));
     EXPECT_EQ(reg_.executeTool("check_book", kArgs).value("error", ""), "Tool 'check_book' not found");
+    EXPECT_EQ(dispatched("office/check_book", kArgs), std::make_pair(kSkillTool, kCanonical));
+}
+
+TEST_F(SkillToolCalls, AGuessedBuiltInCannotDiscardTheFileWhileASkillIsOpen) {
+    open("office");
+    reg_.registerTool(plainTool("list_check_book"));
+    const auto call = dispatched("check_book", kArgs);
+    EXPECT_EQ(call, std::make_pair(std::string("check_book"), kArgs));
+    const json result = reg_.executeTool(call.first, call.second);
+    EXPECT_EQ(result.at("status"), "error");
+    EXPECT_EQ(result.at("executed"), false);
+    EXPECT_FALSE(result.contains("ran"));
+    EXPECT_TRUE(ran_.empty());
     EXPECT_EQ(dispatched("office/check_book", kArgs), std::make_pair(kSkillTool, kCanonical));
 }
 
