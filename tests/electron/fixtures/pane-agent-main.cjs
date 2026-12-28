@@ -94,6 +94,13 @@ app.whenReady().then(async () => {
     slowVisits++;
     setTimeout(() => res.setHeader("Content-Type", "text/html").end("<title>Slow</title>here at last"), 12_000);
   });
+  const unsavedPort = await listen((req, res) =>
+    res.setHeader("Content-Type", "text/html").end(
+      req.url === "/form"
+        ? `<!doctype html><title>Form</title><input aria-label="Draft" oninput="onbeforeunload = (e) => e.preventDefault()"><a href="/next">Next</a>`
+        : `<!doctype html><title>${req.url}</title><p>This is ${req.url}</p>`
+    )
+  );
   // Far more text than one read holds: in the page, in a box that scrolls, and in one piece of text.
   const longPort = await listen((req, res) => {
     const lines = Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of the story goes on for a while.`);
@@ -237,7 +244,22 @@ app.whenReady().then(async () => {
   const jump = /(g\d+e\d+)\W+button\W+Late/.exec(after.said.join());
   if (jump) await turn(["browser_click", { ref: jump[1] }]);
   const frozen = { said: after.said.join(), orders };
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, frozen, slow, slowVisits })}`);
+  // A form that warns before it is left: GAIA stays, and opens the next address beside it.
+  const form = `http://127.0.0.1:${unsavedPort}/form`;
+  const tabs = () => pane.getHost().listTabs(chat).tabs.map((t) => `${t.active ? "*" : ""}${new URL(t.url).pathname}`);
+  chat = "chat-pane-unsaved";
+  pane.getHost().setView(chat, true);
+  for (const at of ["first", "second"]) await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/${at}` }]);
+  const draft = await turn(["browser_open", { url: form }]);
+  await turn(["browser_type", { ref: /(g\d+e\d+)\W+\w+\W+Draft/.exec(draft.said.join())[1], text: "My draft" }]);
+  const unsaved = {};
+  unsaved.back = (await turn(["browser_back", {}])).said.join();
+  const link = /(g\d+e\d+)\W+link/.exec(unsaved.back)[1];
+  unsaved.link = (await turn(["browser_click", { ref: link }])).said.join();
+  unsaved.stayed = tabs();
+  unsaved.open = (await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/other` }])).said.join();
+  unsaved.tabs = tabs();
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, frozen, slow, slowVisits, unsaved })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {
