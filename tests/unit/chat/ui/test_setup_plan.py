@@ -25,7 +25,7 @@ from gaia.llm.lemonade_client import (
     LemonadeClient,
     LemonadeClientError,
 )
-from gaia.llm.model_fit import MachineCapacity
+from gaia.llm.model_fit import DISK_RESERVE_GB, MachineCapacity
 from gaia.ui import setup_plan as sp
 from gaia.ui.database import ChatDatabase
 from gaia.ui.routers import setup as setup_router
@@ -1433,13 +1433,27 @@ def test_picking_a_skipped_model_takes_it_off_the_skip_list(flm_box, config_file
 def test_disk_short_for_the_selection_is_a_warning_to_confirm(flm_box):
     flm_box(downloaded=(), free_gb=2.0)
     plan = sp.build_plan()
-    assert plan["disk"] == {"path": "D:/hub", "free_gb": 2.0, "source": "lemonade"}
-    assert "Free 3.9 GB" in plan["disk_warning"]
+    assert plan["disk"] == {
+        "path": "D:/hub",
+        "free_gb": 2.0,
+        "source": "lemonade",
+        "reserve_gb": DISK_RESERVE_GB,
+    }
+    assert "Free 13.9 GB" in plan["disk_warning"]
     warning = sp.run_disk_warning()
-    assert warning["drop"] == [DEFAULT_MODEL_NAME]
+    assert warning["drop"] == []
     assert warning["need_gb"] == plan["download_gb"]
     with pytest.raises(sp.NeedsAcknowledgement):
         sp.prepare_download(DEFAULT_MODEL_NAME)
+
+
+def test_a_nearly_full_drive_warns_but_keeps_the_recommended_model(running):
+    """The pick is saved for good; a full drive is not, so it only warns (#12032)."""
+    running(MachineCapacity(memory_gb=96, memory_source="AMD iGPU", disk_free_gb=37.8))
+    plan = sp.build_plan()
+    assert plan["recommended_model"] == LARGE_DEFAULT_MODEL_NAME
+    assert plan["chat_model"]["id"] == LARGE_DEFAULT_MODEL_NAME
+    assert "leaves only" in plan["disk_warning"]
 
 
 def test_remove_deletes_only_on_request_and_keeps_it_from_coming_back(
@@ -1545,7 +1559,7 @@ def test_run_endpoint_asks_before_downloading_past_the_free_space(
 def test_run_endpoint_pulls_ticked_extras_and_counts_them_against_the_disk(
     client, flm_box, monkeypatch
 ):
-    flm_box(capacity=BIG_GPU, downloaded=(FLM, DEFAULT_MODEL_NAME), free_gb=10.0)
+    flm_box(capacity=BIG_GPU, downloaded=(FLM, DEFAULT_MODEL_NAME), free_gb=11.0)
     seen = []
     monkeypatch.setattr(
         setup_router.runner,
@@ -1554,7 +1568,7 @@ def test_run_endpoint_pulls_ticked_extras_and_counts_them_against_the_disk(
     )
     body = {"extra_models": [LARGE_DEFAULT_MODEL_NAME.lower()]}
     r = client.post("/api/setup/run", json=body, headers=UI)
-    # Gemma is on disk; the ticked 23 GB model alone overflows 10 GB free.
+    # Gemma is on disk; the ticked large model alone overflows 11 GB free.
     assert r.status_code == 409 and r.json()["detail"]["code"] == "low_disk"
     assert LARGE_DEFAULT_MODEL_NAME in r.json()["detail"]["drop"]
     r = client.post(

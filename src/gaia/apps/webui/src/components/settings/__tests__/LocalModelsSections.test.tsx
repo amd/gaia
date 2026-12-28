@@ -127,7 +127,7 @@ describe('Settings > Models on this PC', () => {
 
     it('asks separately when the user accepted low disk space and the saved plan reveals tight memory', async () => {
         const { skipped, enabled, moreRoom } = searchPlans();
-        const disk = { path: 'C:\\hub', free_gb: 0.1, source: 'lemonade' as const };
+        const disk = { path: 'C:\\hub', free_gb: 0.1, reserve_gb: 10, source: 'lemonade' as const };
         mocked.getSetupPlan.mockImplementation(async (_, skipSearch) => ({ ...(skipSearch === false ? moreRoom : skipped), disk }));
         mocked.skipSetupModel.mockResolvedValue({ ...enabled, disk });
         render(<LocalModelsSections />);
@@ -169,14 +169,14 @@ describe('Settings > Models on this PC', () => {
     });
 
     it('asks before downloading past the free disk space', async () => {
-        mocked.getSetupPlan.mockResolvedValue(plan([on(QWEN), on(GEMMA), on(EMBED), GPT_OSS], { disk: { path: 'C:\\hub', free_gb: 5, source: 'lemonade' } }));
+        mocked.getSetupPlan.mockResolvedValue(plan([on(QWEN), on(GEMMA), on(EMBED), GPT_OSS], { disk: { path: 'C:\\hub', free_gb: 11, reserve_gb: 10, source: 'lemonade' } }));
         render(<LocalModelsSections />);
         await screen.findByRole('group', { name: 'Models on this PC' });
         fireEvent.click(screen.getByText('More models GAIA can download (1)'));
         fireEvent.click(row('gpt-oss 20B'));
         fireEvent.click(screen.getByRole('button', { name: 'Apply: download 12.1 GB' }));
         const sheet = await screen.findByRole('alertdialog', { name: 'Not enough free disk space' });
-        expect(sheet).toHaveTextContent('Needs 12.1 GB; only 5.0 GB free on C:. Free 7.1 GB or untick gpt-oss 20B (saves 12.1 GB).');
+        expect(sheet).toHaveTextContent('Needs 12.1 GB; only 11.0 GB free on C:. Free 11.1 GB to keep 10.0 GB spare, or untick gpt-oss 20B (saves 12.1 GB).');
     });
 
     it('deletes a model only after an explicit Remove and confirm, and never the chat model in use', async () => {
@@ -268,6 +268,36 @@ describe('downloads outside setup', () => {
         // A failed row from the run still needs an answer, so it stays.
         const failed = runStatus([progress({ id: GEMMA.id, state: 'failed', error_kind: 'network' })], { state: 'failed' });
         expect(scopedStatus(failed, [])!.models).toHaveLength(1);
+    });
+});
+
+describe('Retry on a drive the download would nearly fill', () => {
+    const LOW_DISK = () => new api.ApiError('x', 409, 'x', null, [], {
+        code: 'low_disk', message: 'This download leaves only 1.0 GB free on C:\\hub.', acknowledge: 'acknowledge_low_disk',
+        need_gb: 6, free_gb: 7, free_up_gb: 9, path: 'C:\\hub', drop: [],
+    });
+
+    async function retry() {
+        mocked.getSetupStatus.mockResolvedValue(runStatus([progress({ id: GEMMA.id, roles: ['vision'], state: 'failed', error_kind: 'network' })], { state: 'failed' }));
+        mocked.downloadSetupModel.mockRejectedValueOnce(LOW_DISK()).mockResolvedValue({ state: 'idle' });
+        render(<LocalModelsSections />);
+        fireEvent.click(await screen.findByRole('button', { name: /^Retry/ }));
+        return screen.findByRole('alertdialog', { name: 'This leaves little free disk space' });
+    }
+
+    it('asks, then downloads with it acknowledged', async () => {
+        const sheet = await retry();
+        expect(sheet).toHaveTextContent('This download leaves only 1.0 GB free on C:\\hub.');
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Download anyway' }));
+        await waitFor(() => expect(mocked.downloadSetupModel).toHaveBeenLastCalledWith(GEMMA.id, expect.objectContaining({ acknowledgeLowDisk: true })));
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
+    it('downloads nothing on Cancel', async () => {
+        const sheet = await retry();
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(mocked.downloadSetupModel).toHaveBeenCalledTimes(1);
     });
 });
 

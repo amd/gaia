@@ -85,7 +85,7 @@ export function plan(catalog: SetupCatalogEntry[], over: Partial<SetupPlan> = {}
         options: [],
         models: selected.map((e) => ({ id: e.id, role: e.roles.includes('embedding') ? 'embedding' : 'chat', size_gb: e.size_gb })),
         download_gb: Math.round(selected.reduce((s, e) => s + (e.size_gb ?? 0), 0) * 10) / 10,
-        disk: { path: 'C:\\Users\\me\\.cache\\huggingface\\hub', free_gb: 412.3, source: 'lemonade' },
+        disk: { path: 'C:\\Users\\me\\.cache\\huggingface\\hub', free_gb: 412.3, reserve_gb: 10, source: 'lemonade' },
         disk_warning: null,
         skipped_models: catalog.filter((e) => e.skipped).map((e) => e.id),
         catalog,

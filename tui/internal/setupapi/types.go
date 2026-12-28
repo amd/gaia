@@ -105,7 +105,9 @@ type ChatModel struct {
 type Disk struct {
 	Path   *string  `json:"path"`
 	FreeGB *float64 `json:"free_gb"`
-	Source *string  `json:"source"`
+	// ReserveGB is the free space a download should leave there.
+	ReserveGB float64 `json:"reserve_gb"`
+	Source    *string `json:"source"`
 }
 
 // Roles a catalog model can have.

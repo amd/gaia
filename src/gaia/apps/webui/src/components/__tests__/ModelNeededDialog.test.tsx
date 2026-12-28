@@ -20,6 +20,7 @@ function ask(freeGb: number | null): ModelNeed {
         needed: true,
         model: { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B', size_gb: 6, source: 'huggingface.co/x/y' },
         disk_free_gb: freeGb,
+        disk_reserve_gb: 10,
     };
 }
 
@@ -45,10 +46,17 @@ describe('the missing-model prompt', () => {
     it('warns before a download the disk cannot hold, and only then overrides', () => {
         useModelNeededStore.setState({ need: ask(2) });
         render(<ModelNeededDialog />);
-        expect(screen.getByRole('alert')).toHaveTextContent('Needs 6.0 GB; only 2.0 GB free. Free 4.0 GB first');
+        expect(screen.getByRole('alert')).toHaveTextContent('Needs 6.0 GB; only 2.0 GB free on the model drive. Free 14.0 GB to keep 10.0 GB spare.');
         expect(screen.queryByRole('button', { name: 'Download and continue' })).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: 'Download anyway' }));
         expect(mocked.downloadSetupModel).toHaveBeenCalledWith('Gemma-4-E4B-it-GGUF', { acknowledgeLowDisk: true });
+    });
+
+    it('warns when the model fits but leaves little room', () => {
+        useModelNeededStore.setState({ need: ask(7) });
+        render(<ModelNeededDialog />);
+        expect(screen.getByRole('alert')).toHaveTextContent('This download leaves only 1.0 GB free on the model drive. Free 9.0 GB to keep 10.0 GB spare.');
+        expect(screen.getByRole('button', { name: 'Download anyway' })).toBeInTheDocument();
     });
 
     it('offers Download anyway when the server finds the disk fuller than the prompt knew', async () => {

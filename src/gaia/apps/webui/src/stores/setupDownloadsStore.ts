@@ -10,7 +10,7 @@
 
 import { create } from 'zustand';
 import * as api from '../services/api';
-import type { SetupRunStatus } from '../types';
+import type { SetupConfirm, SetupRunStatus } from '../types';
 import { isMoving, scopedStatus } from '../components/setup/downloadModel';
 
 const POLL_MS = 1000;
@@ -25,12 +25,16 @@ interface SetupDownloadsState {
     status: SetupRunStatus | null;
     error: string | null;
     queue: Queued[];
+    /** Downloads the server wants confirmed first, as a full disk does. */
+    asking: { ids: string[]; detail: SetupConfirm } | null;
     /** Models this session asked to download, so a finished run's rows don't count. */
     started: string[];
     /** Read the status now, and keep polling while something moves. */
     refresh: () => Promise<void>;
     /** Download these one after another; the user has already seen the totals. */
     enqueue: (ids: string[], options?: { acknowledgeLowDisk?: boolean; keepTrying?: boolean }) => Promise<void>;
+    /** Leave the downloads being asked about alone. */
+    dismiss: () => void;
     /** Stop one model's download, or all of them; queued ones are dropped. */
     cancel: (id?: string) => Promise<void>;
 }
@@ -62,7 +66,9 @@ export const useSetupDownloads = create<SetupDownloadsState>((set, get) => {
         try {
             set({ status: await api.downloadSetupModel(head.id, head), error: null });
         } catch (err) {
-            set({ error: errorText(err) });
+            const detail = api.setupConfirmFrom(err);
+            if (detail) set({ asking: { ids: queue.map((q) => q.id), detail }, queue: [] });
+            else set({ error: errorText(err) });
         }
     };
 
@@ -70,7 +76,9 @@ export const useSetupDownloads = create<SetupDownloadsState>((set, get) => {
         status: null,
         error: null,
         queue: [],
+        asking: null,
         started: [],
+        dismiss: () => set({ asking: null }),
         refresh: async () => {
             try {
                 set({ status: await api.getSetupStatus(), error: null });
@@ -86,6 +94,7 @@ export const useSetupDownloads = create<SetupDownloadsState>((set, get) => {
                 queue: [...s.queue.filter((q) => !ids.includes(q.id)), ...add],
                 started: [...new Set([...s.started, ...ids])],
                 error: null,
+                asking: null,
             }));
             await next();
             schedule();
@@ -106,5 +115,5 @@ export const useSetupDownloads = create<SetupDownloadsState>((set, get) => {
 export function resetSetupDownloads(): void {
     if (timer) clearInterval(timer);
     timer = null;
-    useSetupDownloads.setState({ status: null, error: null, queue: [], started: [] });
+    useSetupDownloads.setState({ status: null, error: null, queue: [], asking: null, started: [] });
 }

@@ -697,7 +697,7 @@ def build_plan(
         recommend_default_chat_model,
         recommend_npu_chat_model,
     )
-    from gaia.llm.model_fit import ModelFitError, with_app_headroom
+    from gaia.llm.model_fit import DISK_RESERVE_GB, ModelFitError, with_app_headroom
 
     if profile not in INIT_PROFILES:
         raise SetupPlanError(
@@ -815,7 +815,8 @@ def build_plan(
         # The GPU that memory is; None for system RAM or an unnamed GPU.
         "gpu_name": capacity.gpu_name if capacity else None,
         "capacity_gb": round(budget, 1) if budget is not None else None,
-        "disk": disk,
+        # What the low-disk warning keeps free, so a client applies the same rule.
+        "disk": {**disk, "reserve_gb": DISK_RESERVE_GB},
         "download_gb": (
             round(sum(s for s in sizes if s), 1)
             if all(s is not None for s in sizes)
@@ -1228,6 +1229,7 @@ def model_need(job: str) -> Dict[str, Any]:
     """
     from gaia.config import GaiaConfigError
     from gaia.llm.lemonade_client import LemonadeClientError
+    from gaia.llm.model_fit import DISK_RESERVE_GB
 
     try:
         model_id = _job_model(job)
@@ -1270,6 +1272,7 @@ def model_need(job: str) -> Dict[str, Any]:
             "source": entry["source"],
         },
         "disk_free_gb": (plan.get("disk") or {}).get("free_gb"),
+        "disk_reserve_gb": DISK_RESERVE_GB,
     }
 
 
@@ -1363,8 +1366,8 @@ def download_disk_warning(model_id: str) -> Optional[Dict[str, Any]]:
 
 def prepare_download(model_id: str, acknowledge_low_disk: bool = False):
     """``(client, model id)`` for downloading one model now, taken off
-    ``skipped_models``. Raises :class:`NeedsAcknowledgement` when it needs more
-    disk than is free and nobody confirmed."""
+    ``skipped_models``. Raises :class:`NeedsAcknowledgement` when it would leave
+    the model drive too full and nobody confirmed."""
     from gaia.config import GaiaConfigError
 
     _, entry = _download_entry(model_id)

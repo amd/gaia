@@ -3544,7 +3544,7 @@ plan and make one set of choices.
     apps on PCs that share RAM. A model with `fits=true` and `tight=true`
     fits in the pool but exceeds this budget. An NPU model uses its own
     pool. The plan also reports
-    `disk` (`path`, `free_gb`, `source`), `disk_warning`, and `skipped_models`.
+    `disk` (`path`, `free_gb`, `reserve_gb`, `source`), `disk_warning`, and `skipped_models`.
     `npu` says whether this PC has an NPU (`present`), whether a model can run
     on it now (`ready`), and what stops it (`problems`, each `code`, `title`,
     `fix` and `params`); while it isn't ready, the NPU model's `fit_code` is
@@ -3605,7 +3605,8 @@ plan and make one set of choices.
   <Accordion title="GET /api/setup/needs/{job}">
     Whether a job needs a model that isn't on this PC. `job` is `chat`, `vision`,
     `embedding`, `speech`, `voice` or `image_creation`. Returns `{"job",
-    "needed", "model": {"id", "name", "size_gb", "source"}, "disk_free_gb"}`.
+    "needed", "model": {"id", "name", "size_gb", "source"}, "disk_free_gb",
+    "disk_reserve_gb"}`.
     `needed` is false when the model is here, chat runs in the cloud, or the
     model server isn't answering. **422** for any other `job`.
   </Accordion>
@@ -3636,7 +3637,7 @@ plan and make one set of choices.
     `{"model_id": "...", "acknowledge_low_disk": false, "keep_trying":
     false}`. Takes it off `skipped_models`; Lemonade resumes a partial file.
     Follow it with `/api/setup/status`. **202** when started. **409** with a
-    `low_disk` `detail` (below) when the drive is too small, or when setup or
+    `low_disk` `detail` (below) when it would leave too little free disk space, or when setup or
     that model is already downloading. **422** for a model neither GAIA nor
     the server knows; **503** when the model server isn't running yet.
   </Accordion>
@@ -3667,9 +3668,10 @@ plan and make one set of choices.
     check, and its status carries `server_only: true`. **409** when setup
     is already running. **409** with `detail` `{"code": "low_disk", "message",
     "need_gb", "free_gb", "free_up_gb", "path", "drop", "acknowledge":
-    "acknowledge_low_disk"}` when the selected models need more disk than is
-    free; `drop` names the one model whose skip makes it fit, when there is
-    one. Send it again with `acknowledge_low_disk` to download anyway.
+    "acknowledge_low_disk"}` when downloading the selected models would
+    leave less than the plan's `disk.reserve_gb` (10) free. `free_up_gb` is what
+    to free to keep that much, and `drop` names the one model whose skip is
+    enough, when there is one. Send it again with `acknowledge_low_disk` to download anyway.
   </Accordion>
 
   <Accordion title="GET /api/setup/status">

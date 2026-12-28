@@ -12,6 +12,7 @@ import { useModelStore } from '../../stores/modelStore';
 import type { GpuMemoryStatus, SetupCatalogEntry, SetupModelProgress, SetupPlan } from '../../types';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { DownloadProgress, downloadsActive } from '../setup/DownloadProgress';
+import { diskShortText, diskShortTitle } from '../setup/diskSpace';
 import { formatSize } from '../setup/format';
 import { GpuMemoryPanel } from '../setup/GpuMemoryPanel';
 import { driveName, ModelChecklist, SelectionSummary, tooBigText } from '../setup/ModelChecklist';
@@ -34,7 +35,7 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 type Sheet =
     | { kind: 'remove'; entry: SetupCatalogEntry }
     | { kind: 'no_fit'; models: SetupCatalogEntry[]; acknowledgeLowDisk: boolean; defaultChanged: boolean }
-    | { kind: 'low_disk'; message: string; acknowledgeNoFit: boolean }
+    | { kind: 'low_disk'; title: string; message: string; acknowledgeNoFit: boolean }
     | { kind: 'server'; detail: { message: string }; acknowledgeLowDisk: boolean };
 
 /**
@@ -60,6 +61,8 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
     const storeError = useSetupDownloads((s) => s.error);
     const refreshDownloads = useSetupDownloads((s) => s.refresh);
     const enqueue = useSetupDownloads((s) => s.enqueue);
+    const asking = useSetupDownloads((s) => s.asking);
+    const dismissAsking = useSetupDownloads((s) => s.dismiss);
     const cancelDownload = useSetupDownloads((s) => s.cancel);
 
     const loadPlan = useCallback(async (reseed = false) => {
@@ -138,13 +141,10 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
             if (!fitConfirmed(preview)) return;
             const short = shortfall(preview, selection);
             if (short && !acknowledgeLowDisk) {
-                const drive = driveName(preview.disk?.path ?? null) ?? t('setup.summary.theDrive');
-                const sizes = { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive, freeUp: formatSize(short.freeUpGb) };
                 setSheet({
                     kind: 'low_disk', acknowledgeNoFit,
-                    message: short.drop
-                        ? t('setup.summary.shortDrop', { ...sizes, name: short.drop.name, saves: formatSize(short.drop.size_gb ?? 0) })
-                        : t('setup.summary.short', sizes),
+                    title: diskShortTitle(short.needGb, short.freeGb, t),
+                    message: diskShortText(short, t, { drive: driveName(preview.disk?.path ?? null), drop: short.drop, otherwise: 'untick' }),
                 });
                 return;
             }
@@ -335,13 +335,24 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
             )}
             {sheet?.kind === 'low_disk' && (
                 <ConfirmSheet
-                    title={t('setup.confirm.lowDiskTitle')}
+                    title={sheet.title}
                     confirmLabel={t('setup.confirm.downloadAnyway')}
                     cancelLabel={t('setup.confirm.changeModels')}
                     onConfirm={() => { setSheet(null); void apply(sheet.acknowledgeNoFit, true); }}
                     onCancel={() => setSheet(null)}
                 >
                     <p>{sheet.message}</p>
+                </ConfirmSheet>
+            )}
+            {!sheet && asking && (
+                <ConfirmSheet
+                    title={diskShortTitle(asking.detail.need_gb, asking.detail.free_gb, t)}
+                    confirmLabel={t('setup.confirm.downloadAnyway')}
+                    cancelLabel={t('setup.cancel')}
+                    onConfirm={() => void enqueue(asking.ids, { acknowledgeLowDisk: true })}
+                    onCancel={dismissAsking}
+                >
+                    <p>{asking.detail.message}</p>
                 </ConfirmSheet>
             )}
             {sheet?.kind === 'server' && (
