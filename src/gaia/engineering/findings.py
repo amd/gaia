@@ -21,10 +21,11 @@ AREAS = {
     "inbox": (
         "Inbox triage",
         "Inspect hub/skills/inbox-triage/SKILL.md and the read tools in cpp/agents/gaiacpp/mail_tools.cpp. "
-        "Use an artificial inbox with two messages in a single thread, one unread newsletter and one "
-        "older urgent request awaiting a reply. Triage each thread once using its stable thread ID, "
-        "keeping separate conversations with identical subjects. Preserve urgent-first ordering even "
-        "if a newsletter is newer. Do not contact a mailbox, draft or send mail.",
+        "Use six messages across five thread IDs. Include two messages in a single thread with a "
+        "changed request, a distinct thread with the same subject, an older urgent request, a new "
+        "newsletter and a completed build. Ask for one bullet per conversation including informational "
+        "items. Check for exactly five items, one per ID, with the latest request. Keep identical "
+        "subjects separate across IDs and preserve urgent-first ordering. Never access real mail or send.",
     ),
     "mail-search": (
         "Mail search",

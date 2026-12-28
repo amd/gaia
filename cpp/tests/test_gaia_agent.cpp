@@ -615,6 +615,50 @@ TEST(GaiaAgentTest, PythonPreflightDistinguishesEscapedSourceFromStringLiterals)
     EXPECT_FALSE(pythonEditProblem(req, "", "", true));
 }
 
+TEST(GaiaAgentTest, RepairRequestsKeepLocalPathsAndWorktreeMetadataOutOfEveryModelCall) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    fs::create_directory("src");
+    std::ofstream("src/example.py") << "PUBLIC_EXAMPLE = 1\n";
+    std::ofstream(".git") << "gitdir: /private/hidden-checkout-7257\n";
+    std::ofstream(".env") << "LOCAL_ONLY=hidden-profile-7257\n";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("list_files", {{"directory", "."}}, "list"));
+    mock.pushResponse(toolCallResponse("file_search", {{"pattern", "src/example.py"},
+                                                        {"content_pattern", "PUBLIC_EXAMPLE"}}, "search"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", "src/example.py"}}, "read"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", "src/missing.py"}}, "missing"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", ".git"}}, "metadata"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", ".env"}}, "environment"));
+    mock.pushResponse(toolCallResponse("file_search", {{"pattern", "*"}, {"content_pattern", "hidden-"}}, "all"));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", "src/added.py"},
+                                                      {"content", "AFTER = 2\n"}}, "write"));
+    mock.pushResponse(answer("Added the example."));
+    auto config = cfgFor(mock);
+    config.maxSteps = 12;
+    config.headless = true;
+    auto options = optionsFor(w);
+    options.repairWorktree = true;
+    options.unattended = true;
+    options.documents = false;
+    options.scratchDir = false;
+    GaiaAgent agent(config, options);
+    agent.applyLaunchConfig({}, "", nullptr, {"file_search", "file_read", "file_edit", "file_write", "list_files"});
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Read the example, then write a second example in src/added.py.");
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 9u);
+    EXPECT_NE(requests[3].find("PUBLIC_EXAMPLE = 1"), std::string::npos);
+    EXPECT_TRUE(fs::is_regular_file("src/added.py"));
+    for (size_t i = 0; i < requests.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(requests[i].find(w.path.filename().u8string()), std::string::npos);
+        EXPECT_EQ(requests[i].find("hidden-checkout-7257"), std::string::npos);
+        EXPECT_EQ(requests[i].find("hidden-profile-7257"), std::string::npos);
+    }
+}
+
 TEST(GaiaAgentTest, PythonAppendsCheckEscapedDefinitionsBeforeWritingOrAsking) {
     Workdir w;
     const auto file = w.path / "test_helper.py";

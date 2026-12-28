@@ -80,6 +80,9 @@ def test_synthetic_reproductions_keep_the_feature_constraints():
     assert "identical tool calls" in Finding("response", "repeated").task()
     inbox = Finding("inbox", "duplicate").task()
     assert "urgent-first" in inbox and "identical subjects" in inbox
+    assert "six messages" in inbox and "five thread IDs" in inbox
+    assert "latest request" in inbox and "completed build" in inbox
+    assert "five items" in inbox and "informational" in inbox
 
 
 def test_every_synthetic_task_is_finite_and_has_a_reproduction():
