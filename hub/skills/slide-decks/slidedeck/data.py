@@ -31,6 +31,10 @@ class DataError(ValueError):
     """The file or range cannot give chart rows; the message says what to pass."""
 
 
+class UncalculatedFormula(str):
+    """A formula shown verbatim in a table because Excel saved no result."""
+
+
 def _col(letters: str) -> int:
     n = 0
     for ch in letters.upper():
@@ -105,12 +109,13 @@ def _xlsx_value(saved, source, where: str, for_table: bool) -> Any:
     if not for_table:
         raise DataError(
             f"{where}, cell {source.coordinate} has a formula with no saved result. "
-            "Recalculate and save the workbook in Excel before charting it."
+            "Recalculate and save the workbook in Excel, or choose a 'range' "
+            "that leaves this cell out."
         )
     text = getattr(source.value, "text", source.value)
     if not isinstance(text, str) or text.strip() in ("", "="):
         text = "formula"
-    return f"{text} (not calculated)"
+    return UncalculatedFormula(f"{text} (not calculated)")
 
 
 def _xlsx_rows(

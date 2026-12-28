@@ -199,7 +199,7 @@ def test_chart_warns_about_an_uncalculated_formula_but_a_table_shows_it(fns, tmp
     assert built["status"] == "built_with_issues", built
     said = " ".join(built["warnings"])
     assert "Budget" in said and "D2" in said and "no saved result" in said
-    assert "Excel" in said and "'rows'" in said
+    assert "Excel" in said and "'rows'" in said and "'range'" in said
     (chart,) = _charts(deck)
     assert list(chart.plots[0].series[1].values) == [302.0, 303.0]
     (table,) = [
@@ -210,9 +210,39 @@ def test_chart_warns_about_an_uncalculated_formula_but_a_table_shows_it(fns, tmp
     ]
     assert table.cell(1, 3).text == "=B2+C2 (not calculated)"
     assert table.cell(2, 3).text == "=B3+C3 (not calculated)"
+    warnings = [w for w in built["warnings"] if "slide 2 (table)" in w]
+    assert len(warnings) == 1, built["warnings"]
+    assert "2 cells" in warnings[0] and "no saved result" in warnings[0]
+    assert "recalculate" in warnings[0].lower() and "Excel" in warnings[0]
 
 
-def test_workbook_formulas_with_saved_zero_or_empty_text_stay_as_saved(tmp_path):
+def test_excel_table_keeps_formula_operators_and_cleans_ordinary_text(fns, tmp_path):
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.append(["Plan", "Price", "Fee", "Tax", "Discount", "Total"])
+    formula = "=(B2-C2)*(1+D2)*(1-E2)"
+    book.active.append(["*Estimate* (not calculated)", 50, 2, 0.1, 0.2, formula])
+    source = tmp_path / "prices.xlsx"
+    book.save(source)
+
+    deck = tmp_path / "prices.pptx"
+    slide = {"type": "table", "title": "Estimated totals", "data_path": str(source)}
+    built = fns["build_deck"](outline={"slides": [slide]}, output_path=str(deck))
+    assert built["status"] == "ok", built
+    (table,) = [
+        shape.table
+        for page in Presentation(str(deck)).slides
+        for shape in page.shapes
+        if shape.has_table
+    ]
+    assert table.cell(1, 5).text == f"{formula} (not calculated)"
+    assert table.cell(1, 0).text == "Estimate (not calculated)"
+    warnings = [w for w in built["warnings"] if "no saved result" in w]
+    assert len(warnings) == 1 and "1 cell has" in warnings[0], built["warnings"]
+
+
+def test_workbook_formulas_with_saved_zero_or_empty_text_stay_as_saved(fns, tmp_path):
     from zipfile import ZipFile
 
     from openpyxl import Workbook
@@ -250,6 +280,17 @@ def test_workbook_formulas_with_saved_zero_or_empty_text_stay_as_saved(tmp_path)
     ]
     with pytest.raises(ValueError, match="B6 has a formula with no saved result"):
         read_rows(str(source))
+    slide = {
+        "type": "table",
+        "title": "Saved changes",
+        "data_path": str(source),
+        "range": "A1:B5",
+    }
+    built = fns["build_deck"](
+        outline={"slides": [slide]}, output_path=str(tmp_path / "saved.pptx")
+    )
+    assert built["status"] == "ok", built
+    assert not any("no saved result" in w for w in built["warnings"])
 
 
 def test_a_markdown_chart_block_reads_its_rows_from_a_file(fns, tmp_path):
