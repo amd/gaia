@@ -21,6 +21,7 @@
 #include "../src/sha256.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/stored_zip.h"
 #include "support/wait_until.h"
 
 using namespace gaia;
@@ -1097,6 +1098,29 @@ protected:
 };
 
 #if defined(_WIN32) || defined(__linux__)
+TEST_F(AudioGenerationTest, DictatesWordBodyWithoutLetterheadOrPageNumber) {
+    const auto source = home.path / "letter.docx";
+    std::ofstream(source, std::ios::binary) << testsupport::buildStoredZip({
+        {"word/document.xml", R"(<w:document><w:body><w:p><w:r><w:t>Header: Welcome.</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Footer: Goodbye.</w:t></w:r></w:p><w:sectPr>
+            <w:headerReference w:type="default" r:id="h"/>
+            <w:footerReference w:type="default" r:id="f"/></w:sectPr></w:body></w:document>)"},
+        {"word/_rels/document.xml.rels", R"(<Relationships>
+            <Relationship Id="h" Target="h.xml"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"/>
+            <Relationship Id="f" Target="f.xml"
+                Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"/>
+            </Relationships>)"},
+        {"word/h.xml", "<w:hdr><w:p><w:r><w:t>https://example.org INV-487</w:t></w:r></w:p></w:hdr>"},
+        {"word/f.xml", "<w:ftr><w:p><w:r><w:t>1</w:t></w:r></w:p></w:ftr>"}});
+    approve();
+    auto result = tools.executeTool("dictate_document", {{"file_path", source.u8string()}, {"audio_format", "wav"}});
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["form"], "as_written");
+    EXPECT_TRUE(passage.empty());
+    EXPECT_EQ(sent["input"], "Header: Welcome.\nFooter: Goodbye.");
+}
+
 TEST_F(AudioGenerationTest, DictatesAsWrittenOnlyAfterApprovalAndRejectsBadSelections) {
     const auto source = home.path / "report.txt";
     std::ofstream(source) << "The total is 42.";

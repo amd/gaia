@@ -3,6 +3,7 @@
 
 """Word (.docx) text extraction shared by RAG indexing and the file read tools."""
 
+import re
 import zipfile
 import zlib
 from pathlib import Path
@@ -11,6 +12,10 @@ from gaia.rag.docx_math import MATH_TAGS, equation_text
 
 #: Uncompressed size above which a .docx is refused as a likely zip bomb.
 MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
+
+_PAGE_NUMBER = re.compile(
+    r"(?:page\s+)?[0-9]{1,4}(?:\s*(?:of|/)\s*[0-9]{1,4})?", re.IGNORECASE
+)
 
 
 class WordReadError(ValueError):
@@ -47,36 +52,55 @@ def _relationships(archive, source):
         if not rel.target_ref:
             raise ValueError("Missing Word relationship target")
         target = PackURI.from_rel_ref(source.baseURI, rel.target_ref)
-        targets.setdefault(rel.reltype, []).append(target)
+        targets.setdefault(rel.reltype, []).append((rel.rId, target))
     return targets
 
 
-def _broken_note_links(archive, part):
-    """A note's optional relationships and pictures are separate from its text."""
+def _broken_part_links(archive, part):
+    """A part's optional relationships and pictures are separate from its text."""
     try:
         archive.getinfo(part.rels_uri.membername)
     except KeyError:
-        return False  # Notes without links have no .rels file.
+        return False  # Parts without links have no .rels file.
     try:
         for links in _relationships(archive, part).values():
-            for target in links:
+            for _, target in links:
                 archive.getinfo(target.membername)
     except _PART_ERRORS + (SyntaxError, ValueError):
         return True
     return False
 
 
-def _recover_notes(archive, targets, kinds):
-    """Return readable notes only when damage is confined to the notes."""
+def _recover_parts(archive, targets, note_kinds):
+    """Recover only when a note, header, footer or one of its links is broken."""
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml import parse_xml
+
     parts = {}
+    links_by_id = {}
+    roots = {}
     broken = False
     for kind, links in targets.items():
-        if kind not in kinds:
-            # A missing picture also linked by the body is not a note-only fault.
-            for target in links:
+        if kind in (RT.HEADER, RT.FOOTER):
+            for rid, part in links:
+                links_by_id[kind, rid] = part
+                if part in roots:
+                    continue
+                try:
+                    roots[part] = parse_xml(archive.read(part.membername))
+                except _PART_ERRORS + (SyntaxError, ValueError) as error:
+                    broken = True
+                    if not isinstance(error, KeyError):
+                        roots[part] = None
+                else:
+                    broken = broken or _broken_part_links(archive, part)
+            continue
+        if kind not in note_kinds:
+            # A missing picture also linked by the body is a document fault.
+            for _, target in links:
                 archive.getinfo(target.membername)
             continue
-        (part,) = links
+        ((_, part),) = links
         try:
             parts[kind] = archive.read(part.membername)
         except _PART_ERRORS as error:
@@ -84,12 +108,42 @@ def _recover_notes(archive, targets, kinds):
             if not isinstance(error, KeyError):
                 parts[kind] = None
         else:
-            broken = broken or _broken_note_links(archive, part)
-    return parts if broken else None
+            broken = broken or _broken_part_links(archive, part)
+    return (parts, links_by_id, roots) if broken else None
+
+
+def _page_parts(sections, links_by_id, roots):
+    """Follow current section references, including first and even pages."""
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml.ns import qn
+
+    kinds = {
+        qn("w:headerReference"): (RT.HEADER, "Header", qn("w:hdr")),
+        qn("w:footerReference"): (RT.FOOTER, "Footer", qn("w:ftr")),
+    }
+    seen = set()
+    for section in sections:
+        for ref in section:
+            if ref.tag not in kinds:
+                continue
+            kind, label, expected = kinds[ref.tag]
+            rid = ref.get(qn("r:id"))
+            part = links_by_id.get((kind, rid))
+            # Different relationship IDs can point to the same part.
+            key = (kind, part, rid if part is None else None)
+            if key in seen:
+                continue
+            seen.add(key)
+            if part not in roots:
+                yield label, None, "missing"
+            elif roots[part] is None or roots[part].tag != expected:
+                yield label, None, "damaged"
+            else:
+                yield label, roots[part], None
 
 
 def _read_document(stream, archive):
-    """Keep a readable body when a note or one of its links cannot be opened."""
+    """Keep a readable body when an optional part cannot be opened."""
     from docx import Document
     from docx.opc.constants import CONTENT_TYPE as CT
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -102,14 +156,14 @@ def _read_document(stream, archive):
     try:
         doc = Document(stream)
     except _PART_ERRORS + (SyntaxError, AttributeError, TypeError):
-        # Document follows every link, including the notes' own relationships,
-        # before returning the body. A wrong .rels root raises AttributeError
-        # and a missing Target raises TypeError. Confirm note damage below.
-        (main,) = _relationships(archive, PACKAGE_URI)[RT.OFFICE_DOCUMENT]
-        parts = _recover_notes(archive, _relationships(archive, main), kinds)
-        if parts is None:
+        # Document follows every link before returning the body, even pictures
+        # in a header. Confirm the damage is confined to optional parts.
+        ((_, main),) = _relationships(archive, PACKAGE_URI)[RT.OFFICE_DOCUMENT]
+        recovered = _recover_parts(archive, _relationships(archive, main), kinds)
+        if recovered is None:
             raise
-        # Require the same main content type as Document, even with broken notes.
+        parts, links_by_id, roots = recovered
+        # Require the same main content type as Document.
         types = parse_manifest(archive.read(CONTENT_TYPES_URI.membername))
         overrides = {o.partname.lower(): o.content_type for o in types.overrides}
         defaults = {d.extension.lower(): d.content_type for d in types.defaults}
@@ -119,15 +173,20 @@ def _read_document(stream, archive):
         root = parse_xml(archive.read(main.membername))
     else:
         root = doc.element
-        parts = {
-            rel.reltype: rel.target_part.blob
-            for rel in doc.part.rels.values()
-            if not rel.is_external and rel.reltype in kinds
-        }
+        parts, links_by_id, roots = {}, {}, {}
+        for rel in doc.part.rels.values():
+            if rel.is_external:
+                continue
+            if rel.reltype in kinds:
+                parts[rel.reltype] = rel.target_part.blob
+            elif rel.reltype in (RT.HEADER, RT.FOOTER):
+                part = rel.target_part
+                links_by_id[rel.reltype, rel.rId] = part.partname
+                roots[part.partname] = getattr(part, "element", None)
     body = root.find(qn("w:body"))
     if root.tag != qn("w:document") or body is None:
         raise ValueError("Missing Word document body")
-    return body, _read_notes(parts)
+    return body, _read_notes(parts), links_by_id, roots
 
 
 def _note_id(element) -> str | None:
@@ -205,7 +264,7 @@ def _load_word(docx_path):
     )
 
 
-def extract_docx_text(docx_path: str) -> str:
+def extract_docx_text(docx_path: str, *, body_only: bool = False) -> str:
     """Extract the text of a Word (.docx) document in reading order.
 
     Walks the document body in order so paragraphs and tables stay
@@ -222,8 +281,9 @@ def extract_docx_text(docx_path: str) -> str:
     there if a note is unreadable. The reader recurses into table cells, nested
     tables and block-level content controls, including repeating rows and cells.
 
-    Known omissions: header/footer text (separate XML parts, usually
-    repeated boilerplate) and embedded images.
+    Unless body_only is set, each referenced header precedes the body once
+    and each footer follows it once. Page numbers and unreadable part warnings
+    alone do not count as text. Embedded images are omitted.
 
     Raises:
         ImportError: python-docx is not installed.
@@ -241,7 +301,7 @@ def extract_docx_text(docx_path: str) -> str:
             + missing_package_hint("python-docx")
         ) from e
 
-    body, notes = _load_word(docx_path)
+    body, notes, links_by_id, roots = _load_word(docx_path)
 
     w_p, w_tbl, w_sdt = qn("w:p"), qn("w:tbl"), qn("w:sdt")
     w_sdt_content, w_custom_xml = qn("w:sdtContent"), qn("w:customXml")
@@ -324,6 +384,14 @@ def extract_docx_text(docx_path: str) -> str:
             elif child.tag == w_custom_xml:
                 yield from _iter_children(child, wanted)
 
+    def _sections():
+        # python-docx's sectPr_lst skips paragraphs inside block wrappers.
+        section = qn("w:sectPr")
+        path = f"{qn('w:pPr')}/{section}"
+        for paragraph in _iter_children(body, w_p):
+            yield from paragraph.iterfind(path)
+        yield from body.iterfind(section)
+
     def _emit(elem, parts):
         # Recursively walk a block element in document order, appending
         # text fragments. Unknown tags (section props, etc.) are skipped.
@@ -361,7 +429,30 @@ def extract_docx_text(docx_path: str) -> str:
             for block in elem:
                 _emit(block, parts)
 
-    parts = []
+    parts: list[str] = []
     for child in body:
         _emit(child, parts)
-    return "\n".join(parts)
+    if body_only:
+        return "\n".join(parts)
+
+    has_text = bool(parts)
+    headers: list[str] = []
+    footers: list[str] = []
+    notes.clear()  # Only the main document can reference notes.
+    for label, root, problem in _page_parts(_sections(), links_by_id, roots):
+        if problem:
+            text = f"[not readable: the file's {label.lower()} part is {problem}]"
+        else:
+            blocks: list[str] = []
+            for child in root:
+                _emit(child, blocks)
+            text = "\n".join(blocks)
+            if not has_text:
+                has_text = any(
+                    line.strip() and not _PAGE_NUMBER.fullmatch(line.strip())
+                    for line in text.splitlines()
+                )
+        if text:
+            target = headers if label == "Header" else footers
+            target.append(f"{label}: {text}")
+    return "\n".join(headers + parts + footers) if has_text else ""

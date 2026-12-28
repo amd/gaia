@@ -204,7 +204,9 @@ def test_the_text_cap_boundary(read_file, tmp_path, monkeypatch, size, refused):
     """Exactly the cap is read; one character more is refused, never truncated."""
     path = _docx(tmp_path / "edge.docx", ["placeholder"])
     text = "x" * (MAX_EXTRACT_CHARS - 1 + size)
-    monkeypatch.setattr("gaia.rag.docx_utils.extract_docx_text", lambda _p: text)
+    monkeypatch.setattr(
+        "gaia.rag.docx_utils.extract_docx_text", lambda _p, *, body_only=False: text
+    )
 
     result = read_file(str(path))
 
