@@ -61,6 +61,11 @@ def test_protected_suite_rejection_does_not_ask_for_more_tests_or_quote_output()
     job = dict(status="failed_checks", attempts=1, checks=[check])
     reason = _correction_reason(job)
     assert "Restore" in reason and "new tests/unit/test_*.py" in reason
+    assert "expected literal" in reason
+    assert "expected literal" not in _correction_reason(dict(job, case="developer"))
+    assert "expected literal" not in _correction_reason(
+        dict(job, finding="inbox-skill/duplicate")
+    )
     assert "private-marker" not in reason
     assert _correction_reason(dict(job, attempts=2)) is None
     check["status"] = "no_tests"

@@ -69,10 +69,18 @@ def _correction_reason(record: dict) -> str | None:
             + INBOX_SKILL_SCOPE
         )
     if "changed_test" in failures:
+        if record.get("case") or record.get("finding", "").startswith("inbox-skill/"):
+            return (
+                "Restore the original failing suite exactly. Add separate regression tests. "
+                "Never edit an existing self-test or a skill's existing tests."
+            )
         return (
             "The host rejected changes to an existing test suite before running tests. "
-            "Restore its original assertions and logic. Move Python additions into a new "
-            "tests/unit/test_*.py file. Leave the original failing suite untouched."
+            "Restore the original test structure. A positive line count in an existing Python "
+            "test points to extra code. Move every added assertion, import or helper into a new "
+            "tests/unit/test_*.py file or the new regression you already wrote. "
+            "Keep an updated expected literal if the old value contradicts the requested behavior. "
+            "Do not change the implementation to match an obsolete expectation."
         )
     if "not_reproduced" in failures:
         return "The new test did not demonstrate the bug on the unchanged parent. Test the original behavior directly."

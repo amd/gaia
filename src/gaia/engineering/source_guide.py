@@ -107,15 +107,27 @@ def correction_guide(snapshot: Candidate) -> str:
     """Point at the worker's own edits. Never copy diff lines or test diagnostics."""
     ranges: dict[str, list[str]] = {name: [] for name in snapshot.files}
     path = None
+    new_file = False
     for line in snapshot.diff.split("\n"):
         if line.startswith("diff --git "):
             path = line.rpartition(" b/")[2]
+            new_file = False
+        elif line.startswith("new file mode "):
+            new_file = True
         elif path is not None and path in ranges and len(ranges[path]) < 5:
-            hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            hunk = re.match(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
             if hunk:
-                start = max(1, int(hunk[1]))
-                end = start + max(1, int(hunk[2] or 1)) - 1
-                ranges[path].append(f"{start}-{end}")
+                before, after = int(hunk[1] or 1), int(hunk[3] or 1)
+                start = max(1, int(hunk[2]))
+                span = f"{start}-{start + max(1, after) - 1}"
+                # The correction only sees the current worktree. Identify
+                # additions to existing tests without sending old or new text.
+                if path.startswith("tests/unit/") and path.endswith(".py"):
+                    if new_file:
+                        span += " (new test)"
+                    elif after != before:
+                        span += f" ({after - before:+d} in existing test)"
+                ranges[path].append(span)
 
     locations = [
         name + (" lines " + ", ".join(spans) if spans else "")

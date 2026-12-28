@@ -35,6 +35,33 @@ diff --git a/tests/unit/test_app.py b/tests/unit/test_app.py
     assert "private" not in result and "888" not in result
 
 
+def test_correction_guide_distinguishes_extra_lines_from_new_regressions():
+    from gaia.engineering.candidate import Candidate
+    from gaia.engineering.source_guide import correction_guide
+
+    paths = ("tests/unit/test_existing.py", "tests/unit/test_fresh.py")
+    diff = """diff --git a/tests/unit/test_existing.py b/tests/unit/test_existing.py
+@@ -20 +20,2 @@ private-example
+-assert result == 1
++assert result == 0
++assert private_example is None
+@@ -35,2 +36 @@
+-private-example
+-private-example
++private-example
+diff --git a/tests/unit/test_fresh.py b/tests/unit/test_fresh.py
+new file mode 100644
+@@ -0,0 +1,2 @@
++# private-example
++# private-example
+"""
+    guide = correction_guide(Candidate("a" * 32, "b" * 40, "c" * 40, paths, diff))
+    assert "20-21 (+1 in existing test)" in guide
+    assert "36-36 (-1 in existing test)" in guide
+    assert "test_fresh.py lines 1-2 (new test)" in guide
+    assert "private" not in guide and "assert" not in guide
+
+
 def test_installed_benchmarks_match_the_public_gaia_fixes():
     from gaia.eval import flagship_tasks
 
