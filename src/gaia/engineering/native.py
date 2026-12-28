@@ -17,10 +17,10 @@ from gaia.native_service import run_service, serve_requests
 class EngineeringHost:
     """Keep background fixes and pending consent scoped to the launching chat."""
 
-    def __init__(self):
-        self.service = EngineeringService(developer_mode=True)
+    def __init__(self, service=None, *, explicit=False):
+        self.service = service or EngineeringService(developer_mode=True)
         self.findings = Findings(self.service.root)
-        self.repairs = Repairs(self.service)
+        self.repairs = Repairs(self.service, explicit=explicit)
         self.fixes = set()
         self.tests = set()
         self.observed = set()
@@ -102,6 +102,29 @@ class EngineeringHost:
         self.pending = (name, shown.copy())
         return shown
 
+    def _fix_status(self, key):
+        # This result can become model input. Keep review digests, PR links,
+        # screenshots and any locally stored diagnostic text on the host.
+        record = self.repairs.get(key)
+        fields = (
+            "fix_id",
+            "finding",
+            "coder",
+            "status",
+            "changed",
+            "attempts",
+            "duration_s",
+            "checks",
+            "timed_out",
+            "automatic",
+        )
+        result = {k: record[k] for k in fields if k in record}
+        if result["status"] == "failed":
+            result["error"] = (
+                "Repair failed. Check Developer prerequisites and review locally."
+            )
+        return result
+
     def execute(self, name, args):
         if name == "engineering_status":
             job = args.get("job_id")
@@ -129,11 +152,11 @@ class EngineeringHost:
             if not key:
                 return {
                     "status": "ok",
-                    "fixes": [self.repairs.get(k) for k in sorted(self.fixes)],
+                    "fixes": [self._fix_status(k) for k in sorted(self.fixes)],
                 }
             if key not in self.fixes:
                 raise ValueError("No such fix in this chat")
-            return self.repairs.get(key)
+            return self._fix_status(key)
         pending, self.pending = self.pending, None
         if pending != (name, args):
             raise PermissionError(

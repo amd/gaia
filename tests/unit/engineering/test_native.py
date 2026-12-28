@@ -80,6 +80,25 @@ def test_revision_and_coding_app_are_from_the_store(host):
     assert not host.service.status(job["id"])["code_approved"]
 
 
+def test_status_never_returns_publication_or_local_diagnostics_to_chat(host):
+    item = host.repairs.create(None, "gaia")
+    key = item["fix_id"]
+    host.fixes.add(key)
+    host.repairs.save(
+        item,
+        status="failed",
+        error="private-error",
+        approval="private-approval",
+        pr="private-url",
+        scenes=["private-scene"],
+        commit="private-sha",
+    )
+    for args in ({}, dict(fix_id=key)):
+        result = host.execute("gaia_fix_status", args)
+        assert "failed" in str(result)
+        assert "private-" not in str(result)
+
+
 def test_background_fix_keeps_approved_coder_and_reports_failures(host, monkeypatch):
     monkeypatch.setattr(
         native.coder, "coder_command", lambda *args: ([], "approved-model")
