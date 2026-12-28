@@ -351,7 +351,7 @@ void GaiaAgent::syncSkillTools() {
 }
 
 void GaiaAgent::syncProjectContext() {
-    if (options_.repairWorktree) return;
+    if (options_.omitLocalContext()) return;
     if (projectContext_->refresh(config(), workingFolder(), workspace_, !fastMode() && featureAvailable("file_read"))) {
         if (skills_) {
             skills_->setRoots(sessionSkillRoots());
@@ -2890,6 +2890,10 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     if (options_.repairWorktree && !repairFileRequest(tool.name, args)) {
         return refuse("Use a relative source path in this worktree. Only file tools are available.");
     }
+    if (options_.inboxBenchmark && tool.name == "load_skill" &&
+        (!args.contains("name") || args.at("name") != "inbox-triage")) {
+        return refuse("Only inbox-triage is available in this comparison.");
+    }
     if (tools().isEnabled("start_gaia_fix") && requestsGaiaRepair(turnRequest()) &&
         !engineeringTool(tool.name) && tool.name != "update_plan" && tool.name != "request_user_input") {
         return refuse("Use start_gaia_fix for this GAIA repair. The host supplies a separate worktree and "
@@ -3425,6 +3429,22 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    if (options_.inboxBenchmark) {
+        // Confirm which copy was exercised before hiding the directory and any
+        // helper diagnostics. An embedded copy cannot stand in for the candidate.
+        std::error_code ec;
+        const bool wrongSkill = name == "load_skill" &&
+            (!result.contains("directory") || !result["directory"].is_string() ||
+             !fs::equivalent(fs::u8path(result["directory"].get<std::string>()),
+                             fs::u8path(workingFolder()) / "skills" / "inbox-triage", ec));
+        if (wrongSkill || !result.is_object() || result.contains("error") || result.value("status", "") == "error") {
+            result = {{"status", "error"}, {"error", "The sample inbox or skill was unavailable."}};
+        } else {
+            result.erase("directory");
+            makeRepairPathsRelative(result, workingFolder());
+        }
+        return;
+    }
     if (options_.repairWorktree) {
         compactRepairResult(name, args, result);
         makeRepairPathsRelative(result, workingFolder());
@@ -3871,7 +3891,7 @@ bool mentionsDocument(const std::string& request) {
 
 void GaiaAgent::onTurnStart() {
     // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
-    std::string folders = options_.repairWorktree ? "" : describeUserFolders();
+    std::string folders = options_.omitLocalContext() ? "" : describeUserFolders();
     bool foldersChanged = false;
     timedOutSuiteFolders_.clear();
     turnPartialSummaries_.clear();
@@ -4186,7 +4206,7 @@ std::string GaiaAgent::capabilityNote() const {
 }
 
 std::string GaiaAgent::turnContext() const {
-    if (options_.repairWorktree) return {};
+    if (options_.omitLocalContext()) return {};
     if (tools().isEnabled("start_gaia_fix") && requestsGaiaRepair(turnRequest())) {
         return "For a GAIA repair call start_gaia_fix with just the feature and symptom. "
                "If the user explicitly asks for a handoff to Codex or Claude, use share_engineering_context "
@@ -4252,7 +4272,7 @@ std::string GaiaAgent::workingFolder() const {
 }
 
 std::string GaiaAgent::systemContext() const {
-    if (options_.repairWorktree) return {};
+    if (options_.omitLocalContext()) return {};
     std::ostringstream out;
     if (fastMode()) {
         out << "\nWorking directory: " << workingFolder() << "\n";

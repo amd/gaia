@@ -99,6 +99,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--time-limit SECONDS` | Whole number, 0 for none (0) | All but daemon | The whole task's time limit. The model is told, and hears again at half and 80% of it; tools are cut to the time left, and the run stops just before the end for a closing answer. Env `GAIA_TIME_LIMIT` |
 | `--max-minutes N` | Whole number, 0 for none | All but daemon | `--time-limit` in minutes |
 | `--repair-worktree` | Switch, off by default | Internal print worker | `gaia engineering fix` starts this file-only worker in a clean source worktree with Developer mode enabled. It uses the approved Fireworks model and accepts a public repair task on standard input. The host verifies the patch separately. |
+| `--inbox-benchmark` | Switch, off by default | Internal print worker | `gaia engineering benchmark --inbox` compares two versions of the inbox-triage skill in fresh profiles. Each run requires Developer mode, Fireworks and the sample mailbox. The agent can load the skill and read the fixture. |
 | `--no-final-check` | | `-p` | Takes the first answer as given, instead of sending it back once to be checked against the task. Env `GAIA_FINAL_CHECK=0` |
 | `--max-helpers N` | 0 to 64 (what the model serves) | All, daemon | Read-only helpers `delegate_task` runs at once; 0 removes the tool. Env `GAIA_MAX_HELPERS` |
 | `--mcp-config FILE` | An [MCP config file](#mcp-config-file) | All but daemon | Connects every server in the file. Their tools join the agent's |

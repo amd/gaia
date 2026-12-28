@@ -141,7 +141,7 @@ def test_sample_mail_is_readable_without_credentials_and_contains_distinct_threa
     source = Path(__file__).resolve().parents[3]
     with preview.isolated_profile() as env:
         python = preview._preview_python(source, env)
-        sample = preview._sample_mailbox(Path(env["HOME"]))
+        sample = preview.sample_mailbox(Path(env["HOME"]))
         assert sample.parent == Path(env["HOME"])
         env["GAIA_EVAL_MAILBOX"] = str(sample)
         code = """

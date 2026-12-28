@@ -90,6 +90,8 @@ public:
         bool scratchDir = true;
         bool fullAccess = false;
         bool repairWorktree = false;  // A fresh, file-only run on GAIA's own source.
+        bool inboxBenchmark = false;  // Read a synthetic mailbox with one version of the triage skill.
+        bool omitLocalContext() const { return repairWorktree || inboxBenchmark; }
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run, unless fullAccess or operatorApproved is set.
         bool unattended = false;

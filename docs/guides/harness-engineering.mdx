@@ -175,6 +175,24 @@ GAIA revisions. It reproduces the original failures, checks the published
 solutions, then grades GAIA's fixes against the held-out tests. It cannot
 publish benchmark worktrees.
 
+For a verified change to `hub/skills/inbox-triage/SKILL.md` and its Python
+tests, compare the original and proposed skill before publishing. Replace
+`FIX_ID` with the ID from `gaia engineering repairs`.
+
+```bash
+gaia engineering benchmark --inbox FIX_ID --trials 3 --allow-code
+```
+
+Each trial spends two Fireworks runs on the same synthetic six-message
+mailbox used in preview. GAIA alternates which version goes first. The
+installed agent loads only the reviewed skill text for the comparison and
+uses read-only mail tools in a fresh profile. It never opens your inbox.
+Each result reports counts, timing and checks for five distinct conversations,
+the latest request and the urgent item first. The checks use subject lines
+and keywords, so review other aspects of the answer in preview. A missed
+check on the proposed skill makes the command fail. A tie provides no
+evidence of improvement. This comparison cannot publish or grant approval.
+
 ## Use an external coding app
 
 The optional Claude Code CLI coder needs its own installation and sign-in.

@@ -34,7 +34,12 @@ def test_cli_requires_own_explicit_flag_even_with_mode_environment(tmp_path):
 
 def test_locked_off_blocks_repairs_and_checks_before_a_store_exists(tmp_path):
     root = tmp_path / "private"
-    for action in (["doctor"], ["setup"], ["fix", "broken"]):
+    for action in (
+        ["doctor"],
+        ["setup"],
+        ["fix", "broken"],
+        ["benchmark", "--inbox", "a" * 32, "--allow-code"],
+    ):
         result = subprocess.run(
             [
                 sys.executable,

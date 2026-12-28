@@ -659,6 +659,48 @@ TEST(GaiaAgentTest, RepairRequestsKeepLocalPathsAndWorktreeMetadataOutOfEveryMod
     }
 }
 
+static void checkInboxBenchmarkSkill(bool expectedCopy) {
+    Workdir w;
+    Workdir other;
+    CwdGuard cwd(w.path);
+    testsupport::EnvGuard home("GAIA_HOME");
+    const auto root = expectedCopy ? w.path : other.path;
+    home.set(root.u8string());
+    const auto skill = root / "skills" / "inbox-triage";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md")
+        << "---\nname: inbox-triage\ndescription: Triage sample mail.\n---\n\nLook for the sample venue.\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("load_skill", {{"name", "inbox-triage"}}, "skill"));
+    mock.pushResponse(answer("Five conversations."));
+    auto config = cfgFor(mock);
+    config.headless = true;
+    auto options = optionsFor(w);
+    options.inboxBenchmark = true;
+    options.unattended = true;
+    options.skills = true;
+    options.learnedSkills = false;
+    options.scratchDir = false;
+    GaiaAgent agent(config, options);
+    agent.applyLaunchConfig({}, "", nullptr, {"load_skill"});
+    agent.processQuery("Triage my sample inbox.");
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_EQ(requests.back().find("Look for the sample venue.") != std::string::npos, expectedCopy);
+    for (const auto& request : requests) {
+        EXPECT_EQ(request.find(w.path.filename().u8string()), std::string::npos);
+        EXPECT_EQ(request.find(other.path.filename().u8string()), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, InboxBenchmarkWithholdsProfileAndSkillLocationsFromEveryRequest) {
+    checkInboxBenchmarkSkill(true);
+}
+
+TEST(GaiaAgentTest, InboxBenchmarkRejectsAnUnrelatedInstalledCopy) {
+    checkInboxBenchmarkSkill(false);
+}
+
 TEST(GaiaAgentTest, PythonAppendsCheckEscapedDefinitionsBeforeWritingOrAsking) {
     Workdir w;
     const auto file = w.path / "test_helper.py";

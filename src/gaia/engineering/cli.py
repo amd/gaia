@@ -27,15 +27,21 @@ def add_parser(subparsers) -> None:
     commands.add_parser("setup", help="Prepare the official repository cache")
     benchmark = commands.add_parser(
         "benchmark",
-        help="Benchmark GAIA repairs on three historical GAIA bugs via Fireworks",
+        help="Benchmark historical fixes or compare a verified inbox skill on Fireworks",
     )
     benchmark.add_argument("--trials", default=1, type=int, choices=range(1, 6))
-    benchmark.add_argument("--case", choices=["gf-9251", "gf-6726", "gf-7659"])
+    task = benchmark.add_mutually_exclusive_group()
+    task.add_argument("--case", choices=["gf-9251", "gf-6726", "gf-7659"])
+    task.add_argument(
+        "--inbox",
+        metavar="FIX_ID",
+        help="Compare the original and repaired inbox-triage skill on synthetic mail. Two Fireworks runs per trial.",
+    )
     benchmark.add_argument(
         "--allow-code",
         action="store_true",
         required=True,
-        help="Permit historical and generated test code to run with your permissions",
+        help="Permit the benchmark to run locally. Historical cases execute generated tests.",
     )
     tester = commands.add_parser(
         "self-test",
@@ -286,13 +292,29 @@ def run(args) -> None:
         from gaia.engineering import benchmark
         from gaia.engineering.service import EngineeringService
 
-        results = benchmark.run(
-            EngineeringService(args.root, developer_mode=True),
-            explicit=args.developer_mode,
-            trials=args.trials,
-            only=args.case,
-            emit=lambda row: print(json.dumps(row), flush=True),
-        )
+        service = EngineeringService(args.root, developer_mode=True)
+
+        def emit(row):
+            print(json.dumps(row), flush=True)
+
+        if args.inbox is not None:
+            from gaia.engineering import inbox_benchmark
+            from gaia.engineering.repairs import Repairs
+
+            results = inbox_benchmark.run(
+                Repairs(service, explicit=args.developer_mode),
+                args.inbox,
+                args.trials,
+                emit=emit,
+            )
+        else:
+            results = benchmark.run(
+                service,
+                explicit=args.developer_mode,
+                trials=args.trials,
+                only=args.case,
+                emit=emit,
+            )
         if not all(row["passed"] for row in results):
             raise SystemExit(1)
         return

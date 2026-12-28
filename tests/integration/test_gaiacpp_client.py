@@ -3345,6 +3345,46 @@ def test_native_mail_reads_an_enabled_mailbox_without_a_second_prompt(
         assert "list_inbox" not in agent.get_tools_info()
 
 
+@pytest.mark.parametrize(
+    "mode,extra,reason",
+    [
+        ("0", [], "Developer mode"),
+        ("1", [], "sample mailbox"),
+        ("1", ["--repair-worktree"], "Developer mode"),
+        ("1", ["--allowed-tools", "file_read"], "Developer mode"),
+        ("1", ["--base-url", "http://127.0.0.1:1"], "Developer mode"),
+    ],
+)
+def test_inbox_benchmark_requires_mode_and_a_managed_fixture(
+    binary, mode, extra, reason
+):
+    from gaia.engineering import coder
+    from gaia.engineering.isolation import isolated_profile
+
+    with isolated_profile(cloud_model=True) as env:
+        env.update(GAIA_DEVELOPER_MODE=mode)
+        result = subprocess.run(
+            [
+                binary,
+                "-p",
+                "--provider",
+                "fireworks",
+                "--model",
+                coder.NATIVE_MODEL,
+                "--inbox-benchmark",
+                *extra,
+            ],
+            env=env,
+            cwd=env["HOME"],
+            input="Triage",
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    assert result.returncode != 0
+    assert reason in result.stderr
+
+
 @pytest.mark.parametrize("decision", ["deny", "allow"])
 def test_native_engineering_service_round_trip(pc, tmp_path, decision, service_python):
     from gaia import developer_mode

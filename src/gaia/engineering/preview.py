@@ -67,7 +67,7 @@ uvicorn.run(app, host="127.0.0.1", port=int(port), access_log=False, log_level="
 """
 
 
-def _verified(repairs, key, revision):
+def verified_candidate(repairs, key, revision=None):
     candidate = current(repairs, key, revision)
     job = repairs.get(key)
     if (
@@ -135,7 +135,7 @@ def _preview_agent(folder, env, paths, cache=None):
     return Path(shutil.copy2(native, target))
 
 
-def _sample_mailbox(home: Path) -> Path:
+def sample_mailbox(home: Path) -> Path:
     """Exercise the existing offline mail backend with no connected account.
 
     One thread has an update, and a second one shares its subject. A triage
@@ -191,7 +191,7 @@ def _start_server(folder, env, port, native):
         GAIA_ALLOWED_PATHS=str(work),
         GAIA_APP_PID=str(os.getpid()),
         GAIA_GAIACPP_PATH=str(native),
-        GAIA_EVAL_MAILBOX=str(_sample_mailbox(Path(env["HOME"]))),
+        GAIA_EVAL_MAILBOX=str(sample_mailbox(Path(env["HOME"]))),
         GAIA_UI_TOKEN_FILE=str(Path(env["HOME"]) / "preview-token"),
         GAIA_DEVELOPER_MODE="0",
     )
@@ -230,7 +230,7 @@ class Preview:
 
     def start(self, repairs, key: str, revision: str):
         repairs.require()
-        candidate = _verified(repairs, key, revision)
+        candidate = verified_candidate(repairs, key, revision)
         with self._lock:
             if self._thread and self._thread.is_alive():
                 raise ValueError("Stop the active preview first")
@@ -305,7 +305,7 @@ class Preview:
                 native = _preview_agent(
                     folder, env, candidate.files, repo.root / "tools"
                 )
-                _verified(repairs, candidate.key, candidate.tree)
+                verified_candidate(repairs, candidate.key, candidate.tree)
                 require()
                 self._set("starting")
                 self._serve(folder, env, native, require)
