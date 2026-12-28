@@ -17,15 +17,20 @@ jobs:
     name: heartbeat (${{ matrix.runner }})
     strategy:
       matrix:
-        # The monitor reads these stable names. Each label set must match one machine.
+        # The monitor reads these stable names. At least one machine must carry
+        # all labels in each set or GitHub can leave that job queued for 24 hours.
         include:
           - runner: devlab-dispatch
             labels: '["self-hosted", "devlab-dispatch"]'
           - runner: xsj-dispatch
             labels: '["self-hosted", "xsj-dispatch"]'
-          # A different member of the shared pool can answer while Linux release jobs wait.
+          # Other machines can answer the pool checks while a hardware job waits.
           - runner: linux-strix-halo
             labels: '["self-hosted", "Linux", "xsj-dispatch", "strix-halo"]'
+          - runner: windows-strix-halo
+            labels: '["self-hosted", "Windows", "devlab-dispatch", "strix-halo"]'
+          - runner: windows-strix-point
+            labels: '["self-hosted", "Windows", "xsj-dispatch", "strix-point"]'
       fail-fast: false
     runs-on: ${{ fromJSON(matrix.labels) }}
     # Caps execution only — GitHub starts this clock when a runner picks the job
@@ -67,14 +72,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # An idle name-pinned box claims its job in seconds, but the
-          # devlab-dispatch pool runs near capacity and queues legitimately —
-          # jobs on it were measured waiting 44 min at a weekday peak. The
-          # deadline is set by that slowest honest case, not by the idle boxes,
-          # because crying outage at 10 min on a busy pool is worse than no
-          # alert. Reporting later costs nothing here: this runs weekly, and the
-          # deadline exists only to name the failure before GitHub's 24h cancel
-          # buries it.
+          # The 90-minute limit allows for the 44-minute waits seen on devlab-dispatch.
+          # Hardware probes share capacity with release jobs and the pool checks.
+          # A busy machine can still exceed the limit even when it is healthy.
           deadline=$(( $(date -u +%s) + 5400 ))
           stuck=""
 
