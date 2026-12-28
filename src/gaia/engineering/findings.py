@@ -98,21 +98,30 @@ AREAS = {
     ),
 }
 
-# A reported disclosure and an independent check can lead to the same
-# exercise. The supplied value is deliberately never part of the task.
-MAIL_DIAGNOSTIC = (
-    "Use synthetic mail only. In src/gaia/agents/tools/email_tools.py check _fail, "
-    "read_email and get_thread. Omit IDs in errors, logs, empty threads and refusals. "
-    "Replace repr, URL-encoded and raw ID forms with '[id omitted]'. Convert identifier to "
-    "str before URL quoting or replacing, even for list input. Keep useful detail, budgets "
-    "and success. For list_inbox and search_email, omit paths and exception text in _get "
-    "in src/gaia/agents/tools/_email/gmail.py and src/gaia/agents/tools/_email/graph.py. "
-    "Keep exception type and status. In src/gaia/agents/tools/_email/__init__.py mask just "
-    "the URL argument in httpx INFO logs with '[mail request]'. Use existing API base "
-    "constants for Gmail and Graph mail (me/messages, me/mailFolders, me/sendMail). Keep "
-    "the log records, Graph events and unrelated logging. Add a standalone "
-    "MailService.dispatch regression with MockTransport HTTP 404 and caplog.text. Never "
-    "call a provider."
+_MAIL_READS = (("mail-read", "read_email"), ("mail-thread", "get_thread"))
+_MAIL_OPERATIONS = (
+    *_MAIL_READS,
+    ("mail-search", "search_email"),
+    ("inbox", "list_inbox"),
+)
+
+# Append implementation hints to the same scenario the probe and draft use.
+_MAIL_READ_HINT = (
+    "In src/gaia/agents/tools/email_tools.py check _fail, read_email and get_thread. "
+    "Replace raw, encoded and repr IDs with '[id omitted]' in errors, empty threads and "
+    "refusals. Convert identifier to str even for lists. Keep useful detail, budgets and "
+    "success. "
+)
+_MAIL_LIST_HINT = (
+    "Inspect src/gaia/agents/tools/email_tools.py. Have Gmail return empty labels, then "
+    "one synthetic message ID. Fail the detail request. "
+)
+_MAIL_TRANSPORT_HINT = (
+    "For list_inbox and search_email omit paths and exception text in _get in "
+    "src/gaia/agents/tools/_email/gmail.py and src/gaia/agents/tools/_email/graph.py. Keep "
+    "type and status. In src/gaia/agents/tools/_email/__init__.py mask only the httpx INFO "
+    "URL for Gmail and Graph mail (me/messages, me/mailFolders, me/sendMail) with '[mail "
+    "request]'. Keep records, Graph events and unrelated logging."
 )
 
 # Each of these fixed exercises can be recovered later from just the code.
@@ -130,7 +139,7 @@ MAIL_HTTP = {
             "without the identifier and charges no read budget."
         )
     )
-    for area, operation in (("mail-read", "read_email"), ("mail-thread", "get_thread"))
+    for area, operation in _MAIL_READS
     for symptom in ("disclosure", "http-404")
 }
 MAIL_HTTP["inbox/disclosure"] = (
@@ -328,27 +337,40 @@ class Finding:
         if not isinstance(text, str) or not text.strip() or len(text) > 4096:
             raise ValueError("Describe the issue in 1 to 4096 characters")
         lowered = text.casefold()
-        area = _select(_AREA_WORDS, lowered) or (latest.area if latest else None)
+        symptom = _select(_SYMPTOM_WORDS, lowered)
+        # A report can name both the surface showing a leak and the tool
+        # responsible. Retain the operation so even a UI edit gets the probe.
+        area = _select(_MAIL_OPERATIONS, lowered) if symptom == "disclosure" else None
+        area = (
+            area or _select(_AREA_WORDS, lowered) or (latest.area if latest else None)
+        )
         if not area and re.search(r"\bagent\b", lowered):
             area = "response"
         if not area:
             raise ValueError(
                 "Choose the affected feature, such as inbox, skills, files or Agent UI"
             )
-        symptom = _select(_SYMPTOM_WORDS, lowered)
         if not symptom:
             symptom = latest.symptom if latest and latest.area == area else "feedback"
         return cls(area, symptom)
 
     def task(self) -> str:
         if self.code in MAIL_HTTP:
-            if self.symptom == "disclosure":
-                return MAIL_DIAGNOSTIC + " If already correct, report no change."
+            if self.symptom == "http-404":
+                hint = (
+                    "Inspect src/gaia/agents/tools/email_tools.py. Exercise both Gmail "
+                    "and Graph. Preserve successful reads."
+                )
+            elif self.area in ("mail-search", "inbox"):
+                hint = _MAIL_LIST_HINT
+                if self.area == "mail-search":
+                    hint += "For Graph fail the query directly. "
+                hint += _MAIL_TRANSPORT_HINT
+            else:
+                hint = _MAIL_READ_HINT + _MAIL_TRANSPORT_HINT
             return (
-                MAIL_HTTP[self.code]
-                + " Inspect src/gaia/agents/tools/email_tools.py. Inject a GmailReadBackend. "
-                "Preserve successful reads. Never call a real provider. "
-                "If already correct, report no change."
+                f"{MAIL_HTTP[self.code]} {hint} "
+                "Never call a provider. If already correct, report no change."
             )
         if self.code == "developer/disclosure":
             return (

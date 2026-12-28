@@ -354,7 +354,7 @@ def test_only_an_unchanged_verified_ui_build_can_warm_a_preview(
         workers=Workers(keep_previews=True),
     )
     issue = (
-        Finding("mail-read", "disclosure")
+        Finding.feedback("The UI leaked my read_email ID")
         if outcome == "mail_failed"
         else Finding("interface", "layout")
     )

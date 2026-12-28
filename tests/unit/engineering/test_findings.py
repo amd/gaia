@@ -43,6 +43,11 @@ from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
         ("get_thread returned an error", "mail-thread/failed"),
         ("get_thread returned HTTP 404", "mail-thread/http-404"),
         ("read_email returned an HTTP 404 error", "mail-read/http-404"),
+        ("The UI leaked my read_email ID", "mail-read/disclosure"),
+        ("The tool card exposed GET_THREAD data", "mail-thread/disclosure"),
+        ("A window leaked the search_email query", "mail-search/disclosure"),
+        ("The log displayed a private list_inbox ID in the UI", "inbox/disclosure"),
+        ("The read_email button wraps", "interface/layout"),
         ("Error al leer el hilo de correo", "mail-thread/failed"),
         ("Erro na conversa por email", "mail-thread/failed"),
         ("Der E-Mail-Verlauf fehlt", "mail-thread/missing"),
@@ -116,7 +121,12 @@ def test_reported_mail_disclosure_includes_transport_and_log_checks():
     issue = Finding.feedback("My read_email error echoed my private ID abc-marker")
     assert issue.code == "mail-read/disclosure"
     task = issue.task()
-    assert task == Finding("mail-thread", "disclosure").task()
+    assert task.startswith("Call read_email through MailService.dispatch")
+    assert (
+        Finding("mail-thread", "disclosure")
+        .task()
+        .startswith("Call get_thread through MailService.dispatch")
+    )
     assert "httpx INFO" in task and "MockTransport" in task
     assert "unrelated logging" in task and "identifier" in task
     assert "encoded" in task and "Graph" in task

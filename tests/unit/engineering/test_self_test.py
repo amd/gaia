@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from gaia.engineering import checks, publication, self_test
-from gaia.engineering.findings import Finding, Findings
+from gaia.engineering import checks, coder, publication, self_test
+from gaia.engineering.findings import MAIL_HTTP, Finding, Findings
 from gaia.engineering.repairs import Repairs
 from gaia.engineering.repository import Repository
 from gaia.engineering.service import EngineeringService
@@ -149,18 +149,24 @@ def test_http_diagnosis_reaches_the_worker_without_request_details(
     assert result["findings"] == [code]
     assert len(calls) == 1 and calls[0][0] == case and case in checks.CASES
     assert "httpx" in calls[0][1] and "private-8934" not in calls[0][1]
-    assert "404" in calls[0][1] and operation in calls[0][1]
+    assert MAIL_HTTP[code] in calls[0][1] and operation in calls[0][1]
     assert "returns None" not in calls[0][1]
 
 
 @pytest.mark.parametrize(
-    ("area", "method"), [("mail-thread", "get_thread"), ("mail-read", "read_email")]
+    ("code", "method"),
+    [
+        ("mail-read/disclosure", "read_email"),
+        ("mail-thread/disclosure", "get_thread"),
+        ("mail-read/http-404", "read_email"),
+        ("mail-thread/http-404", "get_thread"),
+        ("inbox/disclosure", "list_inbox"),
+        ("mail-search/disclosure", "search_email"),
+    ],
 )
-@pytest.mark.parametrize("symptom", ["disclosure", "http-404"])
 def test_deferred_repair_and_draft_keep_the_http_reproduction(
-    tests, monkeypatch, area, method, symptom
+    tests, monkeypatch, code, method
 ):
-    code = f"{area}/{symptom}"
     monkeypatch.setattr(
         checks,
         "mail_privacy",
@@ -187,10 +193,21 @@ def test_deferred_repair_and_draft_keep_the_http_reproduction(
     assert task == item["task"]
     record.update(checks=[dict(suite="pytest", status="passed", passed=3, failed=0)])
     title, body = publication._description(record)
-    for text in (body, task):
-        assert method in text and "HTTP 404" in text and "MockTransport" in text
+    prompt = coder.brief(task)
+    for text in (body, task, prompt):
+        assert MAIL_HTTP[code] in text and method in text and "MockTransport" in text
+        if method == "search_email":
+            assert "ConnectError" in text and "404" not in text
+        else:
+            assert "HTTP 404" in text
         assert "returns None" not in text and "three-message" not in text
         assert "private-8934" not in text
+    assert "GmailReadBackend" in prompt
+    if method != "list_inbox":
+        assert "OutlookReadBackend" in prompt
+    if method in ("list_inbox", "search_email"):
+        assert "Dispatch read_email" not in prompt
+        assert "message_id='m1'" not in prompt
     assert "private-8934" not in title
 
 

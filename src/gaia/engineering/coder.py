@@ -140,11 +140,11 @@ def brief(problem: str) -> str:
         )
     if "mail" in lowered or "inbox" in lowered:
         fixture = (
-            "For an offline HTTP 404 use MailService() and the existing GmailReadBackend. "
-            "Use httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(404, json={}))) "
-            "as client. Set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "
-            "Dispatch read_email with message_id='m1' and get_thread with thread_id='t1'. "
-            "In tests let the backend build its URLs. Do not call _get or construct URLs in tests. "
+            "For offline HTTP tests use MailService() with "
+            "httpx.Client(transport=httpx.MockTransport(handler), trust_env=False) as client. "
+            "For Gmail set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "
+            "For Graph use OutlookReadBackend the same way. Check caplog.text. "
+            "Do not call _get or construct URLs in tests. "
             if "httpx" in lowered
             else "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
         )
