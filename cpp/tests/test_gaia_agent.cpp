@@ -867,6 +867,34 @@ TEST(GaiaAgentTest, FastConversationsKeepTheVoiceAndOnlyTheSmallToolSetOnEveryTu
     EXPECT_FALSE(agent.tools().hasTool("file_read"));
 }
 
+TEST(GaiaAgentTest, FilteringTheToolsRecomputesWhichConnectorActionsFit) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto& tools = agent.toolRegistry();
+    for (int i = 0; i <= 80; ++i) {
+        const std::string name = i == 80 ? "weather" : "lookup_" + std::to_string(i);
+        ToolInfo t;
+        t.name = std::string("mcp_city_") + name;
+        t.mcpServer = "city";
+        t.mcpToolName = name;
+        t.description = "Forecast.";
+        t.parameters = {{"city", ToolParamType::STRING, true, "Which city"}};
+        t.callback = [](const json&) { return json::object(); };
+        tools.registerTool(std::move(t));
+    }
+    agent.applyLaunchConfig();
+    ASSERT_TRUE(tools.hasDeferredMcp());
+    ASSERT_FALSE(tools.isListed("mcp_city_weather"));
+
+    const std::vector<std::string> keep = {"mcp_city_weather", "search_tools", "call_tool"};
+    tools.allowOnlyTools(keep);
+    agent.offerListedTools(keep);
+    EXPECT_TRUE(tools.isListed("mcp_city_weather"));
+    EXPECT_FALSE(tools.hasDeferredMcp());
+    EXPECT_FALSE(tools.hasTool("mcp_city_lookup_0"));
+}
+
 TEST(GaiaAgentTest, FastDocumentationSearchKeepsInternalCallsHiddenAndPolicyChecked) {
     testsupport::EnvGuard mode("GAIA_FAST");
     mode.set("1");

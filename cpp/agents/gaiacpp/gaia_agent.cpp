@@ -324,11 +324,12 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         std::vector<std::string> named = cfg.allowedTools;
         named.insert(named.end(), flagAllowed.begin(), flagAllowed.end());
         offerListedTools(named);
+    } else {
+        updateMcpPrompt();
     }
     if (listed && !unmatched && toolRegistry().size() == 0 && pendingMcpServers().empty()) {
         std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
     }
-    updateMcpPrompt();
     syncProjectContext();
     return {withheld.begin(), withheld.end()};
 }
@@ -343,7 +344,9 @@ void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
         toolRegistry().setListed(name, true);
         heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name), heldBackTools_.end());
     }
-    rebuildSystemPrompt();
+    // One-shot filters also arrive here after the initial connector list was sized.
+    // A deferred tool may now fit, or the run may no longer have a way to find it.
+    updateMcpPrompt();
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillCommands() const {
