@@ -135,7 +135,7 @@ public:
     /// @return Pointer to ToolInfo if found, nullptr otherwise.
     const ToolInfo* findTool(const std::string& name) const;
 
-    /// Resolve an unrecognized tool name to a registered one.
+    /// The registered tool a call by this name runs: the exact name first, else its one near match.
     /// Handles common LLM mistakes (unprefixed MCP names, case-insensitive match).
     /// Mirrors Python Agent._resolve_tool_name().
     /// @return Resolved name, or empty string if no unique match.
@@ -238,6 +238,8 @@ public:
     /// Enforces policy, argument validation, and confirmation before invoking.
     /// @return Tool execution result as JSON.
     json executeTool(const std::string& name, const json& args);
+    /// Whether the last executeTool() on this thread ended in a tool that threw partway, so it may have acted.
+    static bool lastCallBrokeOff();
 
     /// Validate tool arguments against declared ToolParameter schemas.
     /// Called automatically by executeTool() when no custom validateArgs is set.

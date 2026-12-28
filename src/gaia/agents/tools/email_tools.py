@@ -365,7 +365,7 @@ def _write_scopes(provider: str, operation: str, app: bool = False) -> Tuple[str
         raise MailboxError(
             f"This {name} connection lacks {' '.join(missing)}, which GAIA needs "
             f"to {'send' if operation == OPERATION_SEND else 'draft'} mail. Nothing "
-            f"was changed. Reconnect {name} in Settings -> Connectors and approve "
+            f"was changed. Reconnect {name} under {CONNECTORS_SETTINGS} and approve "
             "reading, composing and sending mail, leaving that option ticked on "
             f"{name}'s consent screen. In a terminal: `gaia connectors connect "
             f"{provider} --scopes {' '.join(union)}`. See {_EMAIL_DOCS_URL}",
@@ -719,11 +719,12 @@ class EmailToolsMixin:
             """Check whether a mailbox is connected and readable.
 
             Call this first when the user asks about email and you are
-            unsure a mailbox is set up, or after an email tool fails.
+            unsure a mailbox is set up, or an email tool fails without
+            naming a fix.
 
             `alternatives` non-empty means another usable mailbox lost on
             precedence; the user switches by removing GAIA's access to the
-            active one under Settings > Connectors.
+            active one under Connectors in the sidebar.
 
             Returns the address and folder counts, or an error naming what
             to fix.

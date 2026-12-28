@@ -280,7 +280,7 @@ def classify_http_failure(status: Optional[int], body: str = "") -> Optional[str
     safe to log.
 
     * A context-window overflow or content-filter rejection is never retried,
-      whatever status it wears.
+      whatever status it wears, nor is an account that is out of credit.
     * The KV cache running out under requests sharing it is retried: it
       clears once the other request ends.
     * 408, 429, 502, 503 and 504 are retried.
@@ -294,12 +294,15 @@ def classify_http_failure(status: Optional[int], body: str = "") -> Optional[str
     from gaia.llm.lemonade_client import (
         is_context_overflow_error,
         is_kv_cache_shared_error,
+        provider_out_of_credit,
     )
 
     text = (body or "").lower()
     if text and is_kv_cache_shared_error(body):
         return KV_CACHE_SHARED_REASON
     if text and is_context_overflow_error(body):
+        return None
+    if provider_out_of_credit(status, body):
         return None
     dropped = any(phrase in text for phrase in _CONNECTION_DROP_PHRASES)
     transient = dropped or any(phrase in text for phrase in _TRANSIENT_PHRASES)
