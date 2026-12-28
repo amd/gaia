@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { log } from './logger';
+import type { PendingPrompt } from '../stores/chatStore';
+
+/** A browser send can't be replayed in the background. Its text can still survive a restart. */
+export function browserOpening(pending: PendingPrompt | null): string {
+    return pending?.browser ? [pending.text, ...(pending.followUps ?? [])].join('\n\n') : '';
+}
 
 /** Text typed but not sent, kept so a restart (an update, a crash) doesn't lose it. */
 

@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { chatDraftKey, readDraft, writeSavedDraft } from '../utils/savedDraft';
 
@@ -28,7 +28,24 @@ export function useSavedDraft(key: string | null, initial = '', privateChat = fa
     return [value, setValue];
 }
 
-/** A chat's composer draft; a private chat's stays in memory only. */
-export function useChatDraft(sessionId: string, isPrivate: boolean | undefined) {
-    return useSavedDraft(chatDraftKey(sessionId), '', isPrivate);
+function afterOpening(saved: string, opening: string): string {
+    if (!opening) return saved;
+    if (saved === opening) return '';
+    return saved.startsWith(opening + '\n\n') ? saved.slice(opening.length + 2) : saved;
+}
+
+/** Keep the whole browser request in the draft until its foreground send
+ * begins. A cancelled handoff or reload simply reveals the whole draft.
+ * During preflight only a follow-up belongs in the editable box.
+ */
+export function useChatDraft(sessionId: string, isPrivate: boolean | undefined, opening = '') {
+    const [saved, setSaved] = useSavedDraft(chatDraftKey(sessionId), opening, isPrivate);
+    const edit = useCallback((change: SetStateAction<string>) => {
+        setSaved((current) => {
+            const next = typeof change === 'function' ? change(afterOpening(current, opening)) : change;
+            return [opening, next].filter(Boolean).join('\n\n');
+        });
+    }, [opening, setSaved]);
+    const consume = useCallback(() => setSaved((current) => afterOpening(current, opening)), [opening, setSaved]);
+    return [afterOpening(saved, opening), edit, consume] as const;
 }

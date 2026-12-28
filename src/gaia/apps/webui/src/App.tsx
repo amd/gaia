@@ -270,17 +270,14 @@ function App() {
     flagshipMissingRef.current = flagshipMissing;
     const [createError, setCreateError] = useState<string | null>(null);
     const [browserDraft, setBrowserDraft] = useState<string | null>(null);
-    // The history request can still be pending after the chat exists. Save
-    // its page request on *any* chat switch, before another opening replaces it.
+    // Page requests are already in the draft while startup or history is pending.
+    // Leaving the chat stops the foreground send, even for a one-tick visit.
     useEffect(() => useChatStore.subscribe((state, previous) => {
         if (state.currentSessionId === previous.currentSessionId) return;
         const pending = previous.pendingPrompt;
         if (!pending?.browser || pending.sessionId !== previous.currentSessionId || state.pendingPrompt !== pending) return;
         const chat = state.sessions.find((s) => s.id === pending.sessionId);
         if (!chat) return;
-        const key = chatDraftKey(chat.id);
-        const text = [pending.text, ...(pending.followUps ?? []), readDraft(key)].filter(Boolean).join('\n\n');
-        writeSavedDraft(key, text, chat.private);
         state.setPendingPrompt(null);
         setBrowserDraft(chat.id);
     }), []);
@@ -861,8 +858,8 @@ function App() {
         // its user. Keep the submitted replies with it until it actually starts.
         const followUps = browser ? origin?.followUps.splice(0) : undefined;
         if (origin) {
-            const refused = modeError || (left && browser) ? [text, ...(followUps ?? [])].join('\n\n') : '';
-            moveNewChatDraft(session.id, privateDraft, refused, origin.departed);
+            const held = modeError || browser ? [text, ...(followUps ?? [])].join('\n\n') : '';
+            moveNewChatDraft(session.id, privateDraft, held, origin.departed);
         } else if (modeError) writeSavedDraft(chatDraftKey(session.id), text, privateDraft);
         addSession(session);
         if (left) {

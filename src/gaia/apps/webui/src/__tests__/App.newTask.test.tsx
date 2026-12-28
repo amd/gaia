@@ -710,6 +710,32 @@ describe('a new chat sent several times before it opens', () => {
         act(() => picks.take());
     });
 
+    it('keeps the page request and selection on a round trip in one render', async () => {
+        const older = session({ id: 'older', title: 'Previous topic', agent_type: 'gaia' });
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        mocked.getMessages.mockImplementationOnce(() => new Promise(() => { /* wait for history */ }));
+        render(<App />);
+        await screen.findByLabelText('Message');
+        const picks = usePickedElementsStore.getState();
+        act(() => picks.applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        await sendFirstMessage('Read this button');
+        await waitFor(() => expect(useChatStore.getState().pendingPrompt?.browser).toBe(true));
+        const store = useChatStore.getState();
+        const id = store.currentSessionId!;
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'And that one' } });
+        act(() => {
+            store.setCurrentSession(older.id);
+            store.setCurrentSession(id);
+        });
+        expect(box).toHaveValue('Read this button\n\nAnd that one');
+        expect(readSavedDraft(chatDraftKey(id))).toBe('Read this button\n\nAnd that one');
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        expect(mocked.deleteSession).not.toHaveBeenCalled();
+        act(() => picks.take());
+        clearSavedDraft(chatDraftKey(id));
+    });
+
     it('keeps the follow-up editable until the first selection goes out after history loads', async () => {
         let loadHistory!: () => void;
         mocked.getMessages.mockImplementationOnce(() => new Promise((resolve) => {

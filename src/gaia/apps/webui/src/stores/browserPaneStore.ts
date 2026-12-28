@@ -29,6 +29,18 @@ export function browserPaneApi(): GaiaBrowserPaneAPI | undefined {
     return typeof window === 'undefined' ? undefined : window.gaiaBrowserPane;
 }
 
+/** A paused tab returns to shared control before a foreground send. */
+export function resumeBrowserForSend(sessionId: string) {
+    const api = browserPaneApi();
+    const pane = useBrowserPaneStore.getState().pane;
+    const active = pane?.chat === sessionId ? pane.tabs.find((tab) => tab.id === pane.activeTabId) : undefined;
+    if (api && active?.control === 'user') {
+        return api.setControl(active.id, 'shared').catch((err) => {
+            log.ui.warn('Could not auto-resume paused browser tab before send', err);
+        });
+    }
+}
+
 function read(key: string): string | null {
     try {
         return window.localStorage.getItem(key);
