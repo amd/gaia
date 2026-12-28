@@ -699,7 +699,7 @@ func (m Model) proceed() (Model, tea.Cmd) {
 		m.ask, m.askRow = askNoFit, r
 		return m, nil
 	}
-	if !m.ackedDisk && m.sel.shortfall(m.freeGB(), m.drive()) != "" {
+	if !m.ackedDisk && m.sel.shortfall(m.disk(), m.drive()) != "" {
 		m.ask = askLowDisk
 		return m, nil
 	}
@@ -1642,12 +1642,14 @@ func (m Model) gpuCmd(action string, setting float64) tea.Cmd {
 
 // --- helpers ----------------------------------------------------------------
 
-func (m Model) freeGB() *float64 {
+func (m Model) disk() setupapi.Disk {
 	if m.plan == nil {
-		return nil
+		return setupapi.Disk{}
 	}
-	return m.plan.Disk.FreeGB
+	return m.plan.Disk
 }
+
+func (m Model) freeGB() *float64 { return m.disk().FreeGB }
 
 func (m Model) drive() string {
 	if m.plan == nil {

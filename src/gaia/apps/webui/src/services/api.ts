@@ -110,11 +110,13 @@ export async function downloadModel(
     modelName: string,
     force = false,
     loadAfter = false,
+    acknowledgeLowDisk = false,
 ): Promise<{ status: string; model: string }> {
     return apiFetch('POST', '/system/download-model', {
         model_name: modelName,
         force,
         load_after: loadAfter,
+        acknowledge_low_disk: acknowledgeLowDisk,
     });
 }
 
