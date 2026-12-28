@@ -4023,7 +4023,9 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     and for a model that passes its `model_id`, `display_name`, `checkpoint`,
     `size_gb`, `architecture` and `llamacpp_version`. The architecture is
     checked against the llama.cpp release Lemonade reports for the backend
-    GAIA uses.
+    GAIA uses. When Hugging Face's repo metadata omits the chat template,
+    architecture or context length, they are read from the chosen file's GGUF
+    header; `chat` fails with the reason if that header can't be read.
   </Accordion>
 
   <Accordion title="POST /api/providers/local/custom">

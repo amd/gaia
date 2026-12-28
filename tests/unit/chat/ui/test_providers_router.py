@@ -38,7 +38,7 @@ from gaia.llm.recommended_models import RECOMMENDED_MODELS, rank
 from gaia.ui.database import ChatDatabase
 from gaia.ui.routers import providers
 
-from ...test_custom_models import ARCH_SOURCE, SYSTEM_INFO
+from ...test_custom_models import ARCH_SOURCE, SYSTEM_INFO, _FileResp, _gguf_file
 from ...test_custom_models import _repo as repo_payload
 from ...test_npu_linux import MEMLOCK, linux_system_info
 
@@ -2861,9 +2861,11 @@ class _Web:
 def hf_web(monkeypatch, tmp_path):
     state = {"repo": repo_payload()}
 
-    def get(url, headers=None):
+    def get(url, headers=None, *, stream=False):
         if url.startswith("https://huggingface.co/api/models/"):
             return _Web(200, state["repo"])
+        if "/resolve/main/" in url and stream:
+            return state["file"]
         return _Web(200, text=ARCH_SOURCE)
 
     monkeypatch.setattr(cm, "_http_get", get)
@@ -2935,6 +2937,7 @@ def test_add_refused_is_422_with_the_reason(
     client, custom_server, hf_web, custom_config
 ):
     hf_web["repo"] = repo_payload(template="")
+    hf_web["file"] = _FileResp(206, _gguf_file(template=""))
     resp = client.post("/api/providers/local/custom", json={"url": CUSTOM_URL})
     assert resp.status_code == 422 and "base model" in resp.json()["detail"]
     assert not custom_config.exists()

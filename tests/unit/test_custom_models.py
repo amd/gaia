@@ -9,8 +9,10 @@ layout of llama.cpp's ``src/llama-arch.cpp``.
 """
 
 import json
+import struct
 
 import pytest
+import requests
 
 from gaia import config as config_mod
 from gaia.llm import custom_models as cm
@@ -82,13 +84,64 @@ class _Resp:
         return self._body
 
 
+class _FileResp:
+    """A streamed GGUF download; counts the bytes read from it."""
+
+    def __init__(self, status, data, error=None):
+        self.status_code, self._data, self._error = status, data, error
+        self.read, self.closed = 0, False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+
+    def iter_content(self, chunk_size):
+        for i in range(0, len(self._data), chunk_size):
+            chunk = self._data[i : i + chunk_size]
+            self.read += len(chunk)
+            yield chunk
+        if self._error:
+            raise self._error
+
+
+def _gguf_str(text):
+    raw = text.encode()
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def _gguf_file(arch="qwen3", template=TEMPLATE, context=40960, tokens=50_000):
+    """A GGUF header laid out as llama.cpp writes it: token lists, then template."""
+    kv = []
+    if arch:
+        kv.append(_gguf_str("general.architecture") + struct.pack("<I", 8))
+        kv[-1] += _gguf_str(arch)
+    if context:
+        kv.append(_gguf_str(f"{arch}.context_length"))
+        kv[-1] += struct.pack("<II", 4, context)
+    kv.append(_gguf_str("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, tokens))
+    kv[-1] += b"".join(_gguf_str(f"token{i}") for i in range(tokens))
+    kv.append(_gguf_str("tokenizer.ggml.token_type"))
+    kv[-1] += struct.pack("<IIQ", 9, 5, tokens) + bytes(4 * tokens)
+    kv.append(_gguf_str("tokenizer.ggml.add_bos_token") + struct.pack("<I?", 7, True))
+    if template:
+        kv.append(_gguf_str("tokenizer.chat_template") + struct.pack("<I", 8))
+        kv[-1] += _gguf_str(template)
+    return b"GGUF" + struct.pack("<IQQ", 3, 10, len(kv)) + b"".join(kv)
+
+
 @pytest.fixture
 def web(monkeypatch, tmp_path):
     """Hugging Face and GitHub, faked; records every URL fetched."""
     state = {"repo": _repo(), "repo_status": 200, "arch": ARCH_SOURCE, "urls": []}
 
-    def get(url, headers=None):
+    def get(url, headers=None, *, stream=False):
         state["urls"].append(url)
+        if "/resolve/main/" in url and "file" in state:
+            # Unstreamed, or without a range, this would download the whole model.
+            assert stream and headers["Range"].startswith("bytes=0-")
+            return state["file"]
         if url.startswith("https://huggingface.co/api/models/"):
             return _Resp(state["repo_status"], state["repo"])
         if url.startswith("https://raw.githubusercontent.com/ggml-org/llama.cpp/"):
@@ -315,8 +368,6 @@ def test_file_link_picks_that_file(web, config_file):
         (_repo(gated="auto"), 200, "repo", "gated"),
         (_repo(), 404, "repo", "no public model"),
         (_repo(siblings=[{"rfilename": "model.safetensors"}]), 200, "gguf", "no GGUF"),
-        (_repo(template=""), 200, "chat", "base model"),
-        (_repo(arch=""), 200, "architecture", "doesn't report"),
     ],
 )
 def test_refusals_name_the_failed_check(web, config_file, repo, status, check, says):
@@ -330,6 +381,94 @@ def test_refusals_name_the_failed_check(web, config_file, repo, status, check, s
         "detail": report["error"],
     }
     assert says in report["error"]
+
+
+#: What Hugging Face reports for a repo whose GGUF files sit in subfolders.
+SIZES_ONLY = {"total": 19105054720, "totalFileSize": 13131253408}
+NESTED = "unsloth/UD-Q2_K_XL/Tiny UD-Q2_K_XL-00001-of-00002.gguf"
+
+
+def _nested_repo(gguf=None):
+    second = NESTED.replace("00001-of", "00002-of")
+    siblings = [{"rfilename": f, "size": 10**9} for f in (second, NESTED)]
+    return _repo(siblings=siblings, gguf=gguf or SIZES_ONLY)
+
+
+def test_metadata_hugging_face_omits_is_read_from_the_file(web, config_file):
+    web["repo"] = _nested_repo()
+    web["file"] = _FileResp(206, _gguf_file() + bytes(5_000_000))
+    report = _inspect()
+    assert report["ok"], report["error"]
+    assert report["architecture"] == "qwen3" and report["context_length"] == 40960
+    assert report["reasoning"] is True and report["tool_calling"] is True
+    # The first shard holds the header; only its start is read.
+    assert web["urls"][1] == (
+        "https://huggingface.co/unsloth/Tiny-GGUF/resolve/main/"
+        "unsloth/UD-Q2_K_XL/Tiny%20UD-Q2_K_XL-00001-of-00002.gguf"
+    )
+    assert web["file"].read < 3_000_000 and web["file"].closed
+
+
+@pytest.mark.parametrize("missing", ["chat_template", "architecture", "context_length"])
+def test_any_one_missing_field_is_read_from_the_file(web, config_file, missing):
+    gguf = dict(_repo()["gguf"])
+    del gguf[missing]
+    web["repo"], web["file"] = _nested_repo(gguf), _FileResp(206, _gguf_file())
+    report = _inspect()
+    assert report["ok"], report["error"]
+    assert report["context_length"] == 40960
+
+
+def test_complete_hugging_face_metadata_needs_no_file_read(web, config_file):
+    assert _inspect()["ok"]
+    assert not any("/resolve/" in u for u in web["urls"])
+
+
+def test_the_header_read_is_of_the_quantization_asked_for(web, config_file):
+    web["repo"] = _repo(gguf=SIZES_ONLY)
+    web["file"] = _FileResp(200, _gguf_file())
+    assert _inspect(variant="Q8_0")["ok"]
+    assert web["urls"][1].endswith("/resolve/main/Tiny-Q8_0.gguf")
+
+
+@pytest.mark.parametrize(
+    "header, check, says",
+    [
+        ({"template": ""}, "chat", "base model"),
+        ({"arch": "", "context": 0}, "architecture", "doesn't name its architecture"),
+        ({"arch": "flint"}, "architecture", "'flint'"),
+    ],
+)
+def test_a_fully_read_header_can_still_refuse(web, config_file, header, check, says):
+    web["repo"] = _nested_repo()
+    web["file"] = _FileResp(206, _gguf_file(**header))
+    report = _inspect()
+    assert report["ok"] is False and report["checks"][-1]["id"] == check
+    assert says in report["error"]
+
+
+@pytest.mark.parametrize(
+    "resp, says",
+    [
+        (_FileResp(503, b""), "HTTP 503"),
+        (_FileResp(206, _gguf_file()[:300_000]), "ended inside its header"),
+        (_FileResp(206, b"<html>not a model</html>"), "not a GGUF file"),
+        (_FileResp(206, b"GGUF" + struct.pack("<I", 1)), "GGUF version 1"),
+        (
+            _FileResp(206, b"GGUF" + struct.pack("<IQQQ", 3, 0, 1, 2**60)),
+            "over 64 MB",
+        ),
+        (
+            _FileResp(206, _gguf_file()[:300_000], requests.ConnectionError("cut")),
+            "internet connection",
+        ),
+    ],
+)
+def test_an_unreadable_header_is_not_called_a_base_model(web, config_file, resp, says):
+    web["repo"], web["file"] = _nested_repo(), resp
+    report = _inspect()
+    assert report["ok"] is False and report["checks"][-1]["id"] == "chat"
+    assert says in report["error"] and "base model" not in report["error"]
 
 
 def test_no_tool_support_is_a_warning(web, config_file):
