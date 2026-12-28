@@ -31,6 +31,7 @@ def source(tmp_path, monkeypatch):
     repo = SimpleNamespace(root=tmp_path)
     job = dict(
         status="verified",
+        revision=REVISION,
         verified=REVISION,
         verification_version=preview.checks.VERIFICATION_VERSION,
     )
@@ -271,6 +272,36 @@ def test_only_verified_current_tree_can_start(source):
         with pytest.raises(ValueError, match="verified"):
             view.start(repairs, KEY, REVISION)
     assert view.status() is None
+
+
+def test_preview_reports_progress_while_git_checks_and_refuses_a_changed_tree(
+    source, monkeypatch
+):
+    repairs, patch = source
+    caller = threading.current_thread()
+    blocked = threading.Event()
+    resume = threading.Event()
+    exported = threading.Event()
+
+    def check(*args):
+        assert threading.current_thread() is not caller
+        blocked.set()
+        assert resume.wait(10)
+        raise ValueError("The repair changed")
+
+    monkeypatch.setattr(preview, "current", check)
+    patch.export = lambda *args: exported.set()
+    view = preview.Preview(lambda path: "unused")
+    try:
+        assert view.start(repairs, KEY, REVISION)["status"] == "building"
+        assert blocked.wait(10)
+        assert view.status()["status"] == "building"
+        with pytest.raises(ValueError, match="unavailable"):
+            view.open(repairs, KEY)
+    finally:
+        resume.set()
+    assert until(view, "failed")["stage"] == "building"
+    assert not exported.is_set() and repairs.workers.preview_build is None
 
 
 @pytest.mark.parametrize("reason", ["stop", "expire", "disable", "crash"])

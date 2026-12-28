@@ -67,15 +67,22 @@ uvicorn.run(app, host="127.0.0.1", port=int(port), access_log=False, log_level="
 """
 
 
-def verified_candidate(repairs, key, revision=None):
-    candidate = current(repairs, key, revision)
+def _require_verified(repairs, key, revision):
     job = repairs.get(key)
     if (
         job["status"] != "verified"
-        or job.get("verified") != candidate.tree
+        or not job.get("verified")
+        or job.get("verified") != job.get("revision")
         or job.get("verification_version") != checks.VERIFICATION_VERSION
     ):
         raise ValueError("Only an unchanged, verified fix can be previewed")
+    if revision != job["verified"]:
+        raise ValueError("Revision does not match the verified fix")
+
+
+def verified_candidate(repairs, key, revision=None):
+    candidate = current(repairs, key, revision)
+    _require_verified(repairs, key, candidate.tree)
     return candidate
 
 
@@ -230,7 +237,9 @@ class Preview:
 
     def start(self, repairs, key: str, revision: str):
         repairs.require()
-        candidate = verified_candidate(repairs, key, revision)
+        # Acknowledge a verified revision promptly. The cancelable worker
+        # must check the actual Git tree before exporting or running anything.
+        _require_verified(repairs, key, revision)
         with self._lock:
             if self._thread and self._thread.is_alive():
                 raise ValueError("Stop the active preview first")
@@ -238,7 +247,7 @@ class Preview:
             self._state = dict(fix_id=key, revision=revision, status="building")
             self._thread = threading.Thread(
                 target=self._run,
-                args=(repairs, candidate),
+                args=(repairs, key, revision),
                 name="gaia-preview",
                 daemon=True,
             )
@@ -280,7 +289,7 @@ class Preview:
         # service workers out of the preview, even on the same browser.
         return f"http://gaia-{key}.localhost:{port}" + path
 
-    def _run(self, repairs, candidate):
+    def _run(self, repairs, key, revision):
         def require():
             if self._cancel.is_set():
                 raise PermissionError("Preview stopped")
@@ -294,6 +303,8 @@ class Preview:
             ):
                 folder = Path(tmp) / "source"
                 repo = repairs.service.repository
+                candidate = verified_candidate(repairs, key, revision)
+                require()
                 candidate.export(repo, folder)
                 require()
                 bundle = repairs.workers.preview_build
