@@ -287,6 +287,24 @@ guarantees a correct result. Agreement on a repeated task can also be
 wrong. The experiments use matched inputs and separate graders to measure
 actual success.
 
+**What durability counts.** A project may use one skill many times in the
+same chat. That counts once for durability. Gaia counts distinct chats
+that still have a teaching example, one of the eight recent records of
+use, or a feedback link pointing to the skill. Older versions count
+when they belong to the same skill. Deleting a chat, using another skill
+later in that chat or starting over after forgetting a skill can remove
+evidence. This is a lower bound on distinct chats. It cannot tell you how
+often a skill solved the task successfully.
+
+In 7,936 controlled practice chats, five skills with 4,096, 2,048, 1,024,
+512 and 256 chats each used to appear tied at 12. Counting feedback links
+along with retained examples and recent uses restored all five counts.
+The two test databases were each 3,432,448 bytes. Each ranking response
+grew by eight bytes. The median time to request a ranking across the five
+sorts was 61 ms before and 67 ms after. Recounting existing links takes
+place during inspection and named removal. Normal task selection still
+looks up one method.
+
 Ask “Rank my skills by reliability” or “Rank my skills by frequency.”
 Each page contains up to twelve entries. The inspection tool also accepts
 `durability`, `usefulness` or `overall` and returns a position for the
@@ -634,6 +652,8 @@ paired trials and records the executable digest.
 | Can the right advice be too much? | Run `learning_preferences.py BINARY --output choices.jsonl`. This inspects which reminders reached the responder. Add `--port PORT` with a new file to grade Qwen4 answers on two projects with opposite preferences. The fresh control has to guess the hidden default, so keep this score separate from general capability. |
 | Does a replacement folder inherit an old answer? | Run `learning_library.py BINARY --projects 24 --replacements --output swaps.jsonl`. Repeat with `--recycle` and a new output file for deletion and recreation. Read `stale_answers` and `reused_ids` in the last row. |
 | What if all 512 places are full? | Run `learning_library.py BINARY --projects 1 --practiced 540 --noise 1024 --output filled.jsonl`. Repeat with `--frequent` and a fresh output file to revisit each of the ten oldest tools two extra times before adding 540 more. |
+| Does a skill used in thousands of chats look new? | Run `learning_library.py BINARY --longevity 4096 --output ranking.jsonl`. Five different skills have successively half as many supporting chats. The test verifies the counts after restart, all five ranking orders and database integrity. |
+| How much does ranking a very long history cost? | With `learning_library.py`, pass `--longevity 256 --simulated 524288` and a fresh output path. This adds 1,015,808 simulated uses to 496 actual practice turns. The first five rankings after restart measure lookup performance. The seeded rows exercise retrieval only. |
 | Do summary requests transfer without opening unrelated files? | Run `learning_projection.py BINARY --data PUBLIC_DATA --whole-files --output reads.jsonl` and inspect the first call for exact content, including the 18 requests that should prepare nothing. |
 | Can a shorter summary still support the answer? | Run `learning_projection.py BINARY --data PUBLIC_DATA --output flights.jsonl`. Use the directory from `learning_public_data.py`. A scripted responder captures twelve complete tables and a missing-value control. Count only the returned tool text when comparing projections. |
 | Can frequent corrections overwhelm old choices? | Add `--mixed --rounds 200 --workspaces 64 --restart 37 --cycles 48` to `learning_lifetime.py BINARY --output heavy.jsonl` for the 12,199-chat replay. |

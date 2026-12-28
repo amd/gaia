@@ -319,6 +319,44 @@ class Pressure(unittest.TestCase):
             self.assertTrue(program)
             self.assertIsNone(late[-1])
 
+    def test_skill_longevity_uses_distinct_counts_above_the_receipt_cap(self):
+        from learning_library import lifespans
+
+        self.assertEqual(lifespans(4096), [4096, 2048, 1024, 512, 256])
+        self.assertEqual(lifespans(257), [257, 128, 64, 32, 16])
+        for size in (-1, 0, 255, 16385):
+            with self.assertRaises(ValueError):
+                lifespans(size)
+
+    def test_extra_feedback_links_have_distinct_session_sources(self):
+        from learning_library import add_usage_links
+
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE conversations (id INTEGER PRIMARY KEY, session_id, role, content, timestamp);
+                CREATE TABLE gaiacpp_routines (id, revision, example, scope, task);
+                INSERT INTO gaiacpp_routines VALUES
+                    (21, 2, 1, 'a', 'first'), (9, 0, 1, 'a', 'first'),
+                    (31, 1, 1, 'b', 'second'), (3, 2, 0, 'b', 'second');
+                CREATE TABLE gaiacpp_routine_links (request, answer, anchor, revision);
+            """)
+            with self.assertRaises(RuntimeError):
+                add_usage_links(db, [9])
+            add_usage_links(db, [3, 1])
+            evidence = db.execute(
+                "SELECT anchor,revision,COUNT(DISTINCT u.session_id) FROM gaiacpp_routine_links "
+                "JOIN conversations u ON u.id=request JOIN conversations a ON a.id=answer "
+                "WHERE u.session_id=a.session_id AND u.role='user' AND a.role='assistant' "
+                "GROUP BY anchor,revision ORDER BY anchor"
+            ).fetchall()
+            self.assertEqual(evidence, [(9, 2, 3), (31, 1, 1)])
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(DISTINCT session_id) FROM conversations"
+                ).fetchone(),
+                (4,),
+            )
+
     def test_skill_page_rejects_repetition_cursor_errors_and_unranked_output(self):
         from learning_library import check_page
 

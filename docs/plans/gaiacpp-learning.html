@@ -495,11 +495,12 @@ draw();
 <tr><td><a href="#interruptions">An unfinished change takes the next undo</a></td><td class="gain">48 mistakes → 0 in 384 checks</td><td>If a chat closes before a preference is saved, Gaia can clear the unfinished request without losing your last real change.</td></tr>
 <tr><td><a href="#commit-titles">Pasted text triggers the wrong skill</a></td><td class="gain">30.4% → 96.7% correct on 415 fresh titles</td><td>Rewriting a headline did not trigger coding advice. Some wording in older titles still suppressed useful reminders on code tasks.</td></tr>
 <tr><td><a href="#field-confusion">A familiar file changes meaning</a></td><td class="gain">72 wrong shortcuts → 0</td><td>Gaia rechecks a suspect shortcut when previously linked columns stop agreeing. A different kind of change can still escape that check.</td></tr>
+<tr><td><a href="#skill-evidence">A well-used skill looks like a new one</a></td><td class="gain">0 of 5 → 5 of 5 counts correct</td><td>All five used to show 12 supporting chats. The ranking now distinguishes 4,096 chats from 256 with no extra history saved.</td></tr>
 <tr><td><a href="#overflow">New work crowds out useful skills</a></td><td class="gain">480 of 550 available, up from 384</td><td>Recent reuse helps a skill survive. The library holds 512 entries. A missing method means doing the work again.</td></tr>
 <tr><td><a href="#extreme">History fills the prompt or the disk</a></td><td>1 million simulated sessions, <span class="loss">3.76 GB on disk</span></td><td>The longest system message stayed the same size in this run. Chat storage still grows. The profile contained about 523 million tokens of saved text.</td></tr>
 <tr><td><a href="#history-live">The model ignores the right reminder</a></td><td>Live Qwen4 scored <b>35 / 40</b> with long history and <b>30 / 40</b> with a short history</td><td>The longer history gained five successes overall, lost three earlier successes and used <span class="loss">9.2% more tokens</span>. Visible answers began 1.96 seconds later at the median.</td></tr>
 </tbody></table></div>
-<p class="small">These tests ask different questions. The first seven rows check the native memory and tool logic with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
+<p class="small">These tests ask different questions. The first eight rows check the native memory and tool logic with controlled responses. Only the last row grades live Qwen4 answers. A repeated check across many projects raises confidence in that specific behavior. It does not cover every way a person could ask.</p>
 </article>
 <p class="kicker">Heavy use · memory and restarts</p>
 <h2>Does a year of work drown out a new instruction?</h2>
@@ -700,6 +701,23 @@ draw();
 <p>These were 550 separately learned jobs with similar account names based on ten operations, including counting distinct items, reading labeled records and sorting values. New inputs were graded independently on return. Equivalent operations across different accounts may give the same answer, so this cannot rule out every possible mix-up. The neighboring-project and correction tests below check different kinds of mistakes.</p>
 <p>The reuse advantage applies to active skills with a passed check and a recent score of at least 60 out of 100. Each of the first three reuses offsets 4,096 newer entries in the learning journal. That is one full library times eight recent receipts. This is a retention rule. User corrections and deletion still take effect immediately.</p>
 </details></article>
+<article class="box pad space" id="skill-evidence">
+<p class="kicker">Ranking skills · 7,936 practice chats · 125 process starts per build</p>
+<h3>Can Gaia tell which skill has stood the test of time?</h3>
+<p class="takeaway"><b>The most widely used skill had 16 times as many supporting chats as the newest one.</b> Gaia used to report a tie. Now it finds the difference by counting evidence it already keeps. The database size was identical in both runs.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Ask “Rank my skills by durability”</th><th>Actual chats</th><th>Old count</th><th>New count</th><th>Coverage before → after</th></tr></thead><tbody>
+<tr><td>Largest reading</td><td>4,096</td><td class="loss">12</td><td class="gain">4,096</td><td class="gain">0.3% → 100%</td></tr>
+<tr><td>Smallest reading</td><td>2,048</td><td class="loss">12</td><td class="gain">2,048</td><td class="gain">0.6% → 100%</td></tr>
+<tr><td>Sum including credits</td><td>1,024</td><td class="loss">12</td><td class="gain">1,024</td><td class="gain">1.2% → 100%</td></tr>
+<tr><td>Count including zeros</td><td>512</td><td class="loss">12</td><td class="gain">512</td><td class="gain">2.3% → 100%</td></tr>
+<tr><td>Distinct items</td><td>256</td><td class="loss">12</td><td class="gain">256</td><td class="gain">4.7% → 100%</td></tr>
+</tbody></table></div>
+<p class="note"><b>What counts?</b> Frequency counts reuse. Durability counts different chats with evidence for that skill, including earlier versions. Using the same skill 20 times in one chat still adds just one supporting chat. Deleted evidence and changes to other skills in the same chat can lower the count. A high count alone does not make a skill reliable.</p>
+<details><summary>Why did every skill show 12? What did the fix cost?</summary>
+<p>Each skill in the experiment had four teaching examples and eight recent records of use. Gaia had trimmed older records. For corrections, it also kept a small link to the last skill used in a chat. The ranking now counts both sources once per chat, including 7,916 links here, without copying any message text. New skills that replace a forgotten one start over.</p>
+<p>These were scripted sessions, each practicing one skill. We exercised all five rankings. Both databases contained 15,882 messages and occupied 3,432,448 bytes. Both peaked at 16,009 system bytes in practice. The five inspection replies grew by eight bytes each to 2,411. Median local inspection took 61 ms before and 67 ms after. A page of results must look up more records as the history grows. These five timings per build are too few to predict the typical wait.</p>
+</details>
+</article>
 <article class="box pad space" id="project-swap">
 <p class="kicker">Mix-ups between teams · 312 project replacements</p>
 <h3>What if a new project takes the old project’s address?</h3>
@@ -1051,7 +1069,7 @@ draw();
 <div><b>Keep checking</b><p>A new kind of input can trigger an immediate check. Gaia also checks periodically without showing the model the predicted result. Disagreement blocks reuse. New examples can lead to a revision or retirement. The user can also reject the previous answer.</p></div>
 </div>
 <p class="small space"><b>General scripts.</b> Longer work, such as combining several real files, can use a normal project script. Gaia can create or edit it, run it through the existing shell permissions and inspect its exit code. A saved script is executable code. It requires the same access as running a shell command. Automatic data transforms use a separate, restricted runner.</p>
-<p class="small space"><b>Choosing among skills.</b> Ask “Rank my skills.” The default ranking combines how reliably checks passed, how recently they passed, how often the skill was reused, how many different sessions still support it and estimated time and tokens saved. Ask specifically for frequency, reliability, durability or usefulness. A check is evidence about a workflow. Only the benchmark independently grades the final answer.</p>
+<p class="small space"><b>Choosing among skills.</b> Ask “Rank my skills.” The default ranking combines how reliably checks passed, how recently they passed, how often the skill was reused, how many different sessions still support it and estimated time and tokens saved. Ask specifically for frequency, reliability, <a href="#skill-evidence">durability</a> or usefulness. A check is evidence about a workflow. Only the benchmark independently grades the final answer.</p>
 <p class="small space"><b>Control a single skill.</b> Ask for the next page if you have more than twelve skills. Each item has a distinct name and a version. To remove one, copy both from the latest list and say “Forget learned skill NAME version 2.” Gaia leaves your conversations and project files alone. Gaia checks the name and version together. If Gaia learns the same task again after removal, the new skill gets a different name. Repeating the old command leaves it alone.</p>
 <h3 class="loose">Three chances to learn</h3>
 <div class="learn-times">

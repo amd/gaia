@@ -2077,6 +2077,41 @@ TEST(LearningRoutine, WorkspaceOptOutOutlivesEvictionAndSkillUpdatesAreCompareAn
     EXPECT_FALSE(record("task520", "session520"));
 }
 
+TEST(LearningRoutine, DurabilityCountsIndependentChatsBeyondEightReceiptsWithoutNewHistory) {
+    Study s;
+    auto& db = s.store;
+    auto record = [&](const std::string& scope, const std::string& session, bool example) {
+        const auto head = db.routine(scope, "export", 0).id;
+        const auto request = db.storeExperiencedTurn(session, "user", "input", std::nullopt);
+        const auto answer = db.storeExperiencedTurn(session, "assistant", "result", std::nullopt);
+        ASSERT_TRUE(db.saveRoutine(scope, "export", head, session, request, answer, 0,
+                                   {{"revision", 1}}, example));
+    };
+    record("project", "first", true);
+    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 1);
+    record("elsewhere", "unrelated", true);
+    record("elsewhere", "one", false);
+    for (int i = 0; i < 64; ++i) record("project", "chat" + std::to_string(i), false);
+    for (int i = 0; i < 16; ++i) record("project", "returning", false);
+    record("project", "first", false);
+    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 66);
+    EXPECT_EQ(db.listRoutines("elsewhere", 0).at(0).at("sessions"), 2);
+    Database writer(s.home.memory());
+    auto count = writer.prepare("SELECT COUNT(*) FROM gaiacpp_routines WHERE scope='project'");
+    ASSERT_TRUE(count.step());
+    EXPECT_EQ(count.columnInt(0), 9);
+    ASSERT_FALSE(count.step());
+    // These uses no longer have full receipts. Neither kind of deletion
+    // should leave a vote behind or destroy the other chats' evidence.
+    writer.execute("DELETE FROM conversations WHERE session_id='chat4'");
+    writer.execute("INSERT INTO deleted_sessions VALUES('chat12','now')");
+    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 64);
+    EXPECT_TRUE(db.rejectLastRoutine("project", "chat1", 0));
+    EXPECT_TRUE(db.listRoutines("project", 0).empty());
+    record("project", "replacement", true);
+    EXPECT_EQ(db.listRoutines("project", 0).at(0).at("sessions"), 1);
+}
+
 TEST(LearningRoutine, OldSessionFeedbackStillWithdrawsTheSameRevisionAfterHeavyUse) {
     for (bool replaced : {false, true}) {
         Study s;

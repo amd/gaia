@@ -12,7 +12,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from learning_endurance import READ, serving
+from learning_endurance import READ, payload, serving
 from learning_eval import query, sidecar
 from learning_interference import CASES, regular
 from learning_transforms import MODEL, decode
@@ -77,6 +77,7 @@ def check_page(page, metric, seen, last, total):
 
 
 def rankings(agent, folder, capture, save, total):
+    durability = []
     known = set()
     for order, metric in SORTS.items():
         seen, last = set(), float("inf")
@@ -126,6 +127,8 @@ def rankings(agent, folder, capture, save, total):
             )
             page = json.loads(payload)
             last = check_page(page, metric, seen, last, total)
+            if order == "durability":
+                durability.extend(item["sessions"] for item in page["skills"])
             save(
                 "inspection",
                 order=order,
@@ -136,6 +139,78 @@ def rankings(agent, folder, capture, save, total):
         if known and known != seen:
             raise RuntimeError("Different skills across rankings")
         known = seen
+    return durability
+
+
+def lifespans(peak):
+    """Place the oldest skill last by recency, first by distinct conversations."""
+    if not 256 <= peak <= 16384:
+        raise ValueError("Expected 256–16,384 sessions for the oldest skill")
+    return [peak >> shift for shift in range(5)]
+
+
+def add_usage_links(db, counts):
+    """Simulate more independent chats for a retrieval test only."""
+    anchors = db.execute(
+        "SELECT MIN(id),MAX(revision) FROM gaiacpp_routines "
+        "WHERE example=1 GROUP BY scope,task ORDER BY MIN(id)"
+    ).fetchall()
+    if len(anchors) != len(counts):
+        raise RuntimeError("Expected one teaching lineage for each skill")
+    for i, ((anchor, version), count) in enumerate(zip(anchors, counts)):
+        for index in range(count):
+            sid = f"simulated-{i}-{index}"
+            evidence = []
+            for role, content in zip(("user", "assistant"), payload(index, 6)):
+                row = db.execute(
+                    "INSERT INTO conversations(session_id,role,content,timestamp) VALUES(?,?,?,datetime('now'))",
+                    (sid, role, content),
+                )
+                evidence.append(row.lastrowid)
+            db.execute(
+                "INSERT INTO gaiacpp_routine_links(request,answer,anchor,revision) VALUES(?,?,?,?)",
+                (*evidence, anchor, version),
+            )
+
+
+def longevity(binary, endpoint, home, project, capture, turn, save, peak, synthetic):
+    """Independent session counts, even after the full receipts have aged out."""
+    expected = lifespans(peak)
+    starts = 0
+    for i, count in enumerate(expected):
+        for first in range(0, count, 64):
+            starts += 1
+            with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+                for phase in range(first, min(first + 64, count)):
+                    event = turn(agent, "practice", *practice(i, phase))
+                    if event in (None, "retired", "ignored", "failed"):
+                        raise RuntimeError(
+                            f"No usable evidence at skill {i}, turn {phase}"
+                        )
+        save("checkpoint", sessions=count, **measure(home))
+    if synthetic:
+        extra = [synthetic >> i for i in range(len(expected))]
+        with closing(sqlite3.connect(home / "memory.db")) as db, db:
+            add_usage_links(db, extra)
+        expected = [n + more for n, more in zip(expected, extra)]
+        save("simulated", added=sum(extra), **measure(home))
+    with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
+        actual = rankings(agent, project, capture, save, len(expected))
+    with closing(sqlite3.connect(home / "memory.db")) as db:
+        links = db.execute("SELECT COUNT(*) FROM gaiacpp_routine_links").fetchone()[0]
+        receipts = db.execute("SELECT COUNT(*) FROM gaiacpp_routines").fetchone()[0]
+    save(
+        "complete",
+        starts=starts + 1,
+        expected=expected,
+        actual=actual,
+        passed=actual == expected,
+        links=links,
+        receipts=receipts,
+        **measure(home),
+    )
+    if actual != expected:
+        raise RuntimeError(f"Expected {expected} supporting sessions, got {actual}")
 
 
 def settlement(i, phase, version=0):
@@ -326,7 +401,9 @@ def run(args):
         save(
             "metadata",
             model="scripted",
-            noise=0 if args.replacements else args.noise,
+            noise=0 if args.replacements or args.longevity else args.noise,
+            longevity=args.longevity,
+            simulated=args.simulated,
             practiced=0 if args.replacements else args.practiced,
             frequent=args.frequent,
             replacements=args.replacements,
@@ -334,6 +411,19 @@ def run(args):
             projects=args.projects,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
         )
+
+        if args.longevity:
+            return longevity(
+                binary,
+                endpoint,
+                home,
+                projects[0],
+                capture,
+                turn,
+                save,
+                args.longevity,
+                args.simulated,
+            )
 
         if args.replacements:
             return replacements(
@@ -432,7 +522,25 @@ if __name__ == "__main__":
         action="store_true",
         help="For --replacements, remove and recreate each empty scratch directory",
     )
+    parser.add_argument(
+        "--longevity",
+        type=int,
+        default=0,
+        help="Compare five skills with descending numbers of independent chats in one project",
+    )
+    parser.add_argument(
+        "--simulated",
+        type=int,
+        default=0,
+        help="For --longevity only, directly insert extra uses for the oldest skill and half as many for each newer skill",
+    )
     args = parser.parse_args()
+    if not 0 <= args.simulated <= 524288 or (args.simulated and not args.longevity):
+        parser.error("--simulated requires --longevity and at most 524,288 extra uses")
+    if args.longevity:
+        if args.replacements or args.practiced or args.frequent:
+            parser.error("--longevity is a separate study")
+        args.projects = 1
     if args.recycle and not args.replacements:
         parser.error("--recycle requires --replacements")
     run(args)

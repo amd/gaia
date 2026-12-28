@@ -2100,10 +2100,21 @@ json MemoryStore::listRoutines(const std::string& scope, std::int64_t epoch) {
     Transaction tx(*db_);
     json result = json::array();
     if (eraseCountOf(*db_) != epoch || !db_->tableExists("gaiacpp_routines")) return result;
-    auto q = db_->prepare("SELECT r.state,h.n,r.task,r.id,h.origin FROM gaiacpp_routines r JOIN (SELECT MAX(id) AS head, "
-                          "COALESCE(MIN(CASE WHEN example=1 THEN id END),MIN(id)) AS origin, "
-                          "COUNT(DISTINCT session) AS n FROM gaiacpp_routines WHERE scope=? GROUP BY task) h "
-                          "ON r.id=h.head WHERE revision>0 ORDER BY r.id DESC LIMIT 512");
+    // Count distinct chats with surviving evidence, including uses whose
+    // full receipt aged out. Feedback links point to the original example
+    // and disappear on deletion. A chat may occur in both sets. Older
+    // databases and new libraries may have no feedback links yet.
+    const std::string linked = db_->tableExists("gaiacpp_routine_links")
+        ? " UNION ALL SELECT c.session_id FROM gaiacpp_routine_links l "
+          "JOIN conversations c ON c.id=l.request WHERE l.anchor=h.origin"
+        : "";
+    auto q = db_->prepare(
+        "SELECT r.state,(SELECT COUNT(DISTINCT session) FROM ("
+        "SELECT session FROM gaiacpp_routines WHERE scope=r.scope AND task=r.task" + linked +
+        ")),r.task,r.id,h.origin FROM gaiacpp_routines r JOIN (SELECT MAX(id) AS head, "
+        "COALESCE(MIN(CASE WHEN example=1 THEN id END),MIN(id)) AS origin "
+        "FROM gaiacpp_routines WHERE scope=? GROUP BY task) h "
+        "ON r.id=h.head WHERE revision>0 ORDER BY r.id DESC LIMIT 512");
     q.bindAll(scope);
     while (q.step()) {
         auto state = json::parse(q.columnText(0));
