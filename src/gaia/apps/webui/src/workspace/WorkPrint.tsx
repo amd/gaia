@@ -7,6 +7,14 @@ import { engineeringPrint } from './workModel';
 /** Inks come from the same print set as the starter examples. */
 function subject(name: string) {
     switch (name) {
+        case 'vector': return <>
+            <path fill="var(--print-ivory)" d="M0 0h266v92H0z"/>
+            <path fill="var(--print-honey)" d="M35 92Q76 4 124 44T233 0v92Z"/>
+            <path d="M37 72C90 72 86 24 134 24S175 67 219 67" fill="none" stroke="currentColor" strokeWidth="5"/>
+            <path d="M86 24h95" stroke="currentColor" strokeWidth="2"/>
+            <circle cx="86" cy="24" r="5"/><circle cx="181" cy="24" r="5"/>
+            <path d="M126 16h16v16h-16Z" fill="var(--print-ivory)" stroke="currentColor" strokeWidth="4"/>
+        </>;
         case 'planner': return <>
                 <path opacity=".13" d="M0 92V46L117 0h112L72 92Zm116 0L266 11v81Z"/>
                 <path d="M29 92 98 17l105 55 24 20Z" opacity=".25"/>

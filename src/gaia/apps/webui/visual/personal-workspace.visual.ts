@@ -492,6 +492,87 @@ test('opening the last deck at phone width reveals its history while the file is
     expect(app.issues).toEqual([]);
 });
 
+test('a slide deck stays in reach beside 29 numbered layers, including after Back', async ({ page }) => {
+    const app = await desktop(page, { chats: [chat(0, 'Board meeting')] });
+    const items = ['Briefing.pptx', ...Array.from({ length: 29 }, (_, i) => 'Layer-' + (30 - i) + '.svg')].map(name => {
+        const path = 'C:/Strategy/' + name;
+        return { key: path, path, session_id: ANSWER_SESSION, message_id: 8, created_at: ago(1) };
+    });
+    await page.route(u => u.pathname === '/api/my-work/creations', r =>
+        r.fulfill({ json: { items, before: null, unreadable: 0 } }));
+    await page.route(u => u.pathname === '/api/my-work/creations/search', r => {
+        const text = r.request().postDataJSON().text;
+        return r.fulfill({ json: { items: items.filter(f => f.path.includes(text)), before: null, unreadable: 0 } });
+    });
+    let loads = 0;
+    await page.route(u => u.pathname.endsWith('/outputs'), r => {
+        loads++;
+        return r.fulfill({ json: { items: [] } });
+    });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Creations', exact: true }).click();
+    const series = panel.getByRole('button', { name: /Layer-2.svg.*Layer-30.svg.*29 files/ });
+    await expect(panel.locator('.work-file')).toHaveCount(2);
+    await expect(panel.getByRole('button', { name: /Briefing.pptx/ })).toBeVisible();
+    const base = loads;
+    await series.press('Enter');
+    const twelve = panel.getByRole('button', { name: 'Layer-12.svg', exact: true });
+    const two = panel.getByRole('button', { name: 'Layer-2.svg', exact: true });
+    const last = panel.getByRole('button', { name: 'Layer-30.svg', exact: true });
+    await page.keyboard.press('Tab');
+    await expect(two).toBeFocused();
+    await two.press('End');
+    await expect(last).toBeFocused();
+    await last.press('Home');
+    await two.press('ArrowRight');
+    await expect(panel.getByRole('button', { name: 'Layer-3.svg', exact: true })).toBeFocused();
+    expect(loads).toBe(base);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await two.press('ArrowDown');
+    const down = await panel.locator('.work-numbers button:focus').textContent();
+    expect(Number(down)).toBeGreaterThan(2);
+    await page.keyboard.press('ArrowUp');
+    await expect(two).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(panel.locator('.work-path')).toHaveText('C:/Strategy/Layer-2.svg');
+    await expect(two).toBeFocused();
+    await expect(two).toBeInViewport({ ratio: 0.99 });
+    await expect(panel.locator('.work-path')).toBeInViewport({ ratio: 0.99 });
+    await two.press('End');
+    await last.press('Enter');
+    await expect(last).toBeInViewport({ ratio: 0.99 });
+    await expect(panel.locator('.work-path')).toHaveText('C:/Strategy/Layer-30.svg');
+    await panel.getByRole('button', { name: '29 files', exact: true }).click();
+    await expect(last).toBeFocused();
+    await expect(last).toBeInViewport({ ratio: 0.99 });
+    await expect(panel.locator('.work-file-detail')).toHaveCount(0);
+    await twelve.click();
+    await expect(panel.locator('.work-path')).toHaveText('C:/Strategy/Layer-12.svg');
+    await expect(panel.locator('.work-file-detail')).toHaveCount(1);
+    await expect(twelve).toBeInViewport({ ratio: 0.99 });
+    expect(await panel.locator('.work-body').evaluate(n => n.scrollWidth - n.clientWidth)).toBeLessThan(2);
+    const save = panel.getByRole('button', { name: 'Save exchange to project' });
+    await save.click();
+    await expect(panel).toContainText('Exchange 8');
+    await panel.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(save).toBeFocused();
+    await expect(twelve).toHaveAttribute('aria-expanded', 'true');
+    await expect(panel.locator('.work-path')).toHaveText('C:/Strategy/Layer-12.svg');
+    await series.click();
+    await expect(panel.locator('.work-file-detail, .work-numbers')).toHaveCount(0);
+    const search = panel.getByRole('searchbox');
+    await search.fill('Layer-');
+    await expect(panel.locator('.work-series')).toHaveCount(0);
+    await expect(panel.locator('.work-file')).toHaveCount(29);
+    await search.fill('Layer-12.svg');
+    await expect(panel.locator('.work-file')).toHaveCount(1);
+    await panel.getByRole('button', { name: /Layer-12.svg/ }).click();
+    await expect(panel.locator('.work-path')).toHaveText('C:/Strategy/Layer-12.svg');
+    expect(app.issues).toEqual([]);
+});
+
 test('Back in a project reopens the deck at the chosen exchange', async ({ page }) => {
     const desk = empty();
     desk.projects.push({

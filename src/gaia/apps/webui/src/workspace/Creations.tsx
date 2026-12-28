@@ -19,6 +19,7 @@ import { useDesk } from './deskContext';
 import { FileStack, WorkList, matchTerms, when, workHit } from './WorkParts';
 import { chatRevision, duplicateFolders, fileGroup, filePrint, folderOf, type Sources } from './workModel';
 import { WorkPrint } from './WorkPrint';
+import { creationLines, CreationSeries } from './CreationSeries';
 
 interface Scope { id: string; wholeChats: string[]; exchanges: WorkLink[] }
 const filename = (path: string) => path.split(/[\\/]/).pop() || path;
@@ -291,29 +292,63 @@ export function CreationRows({ results, scope, query, compact }: {
 }) {
     const { index } = useDesk();
     const t = useT();
-    const [open, setOpen] = useState<string>();
+    const [open, setOpen] = useState<string | { series: string }>();
     const opener = useRef<HTMLButtonElement>(null);
     const { rows, lookup, loading, error, bad, next, more, reload, folders, row, pages, stack, restoring } = results;
-    const returned = rows[row]?.[0].key;
+    const returned = row < 0 ? undefined : rows[row][0].key;
+    const fold = !query && !compact && !stack;
+    const lines = useMemo(() => creationLines(rows, fold), [rows, fold]);
+    const initial = row < 0 ? 0 : lines.findIndex(({ start, series }) =>
+        row >= start && row < start + (series?.files.length ?? 1));
+    const active = returned ?? open;
     useLayoutEffect(() => { if (returned) setOpen(returned); }, [returned]);
     useLayoutEffect(() => {
         // Reveal the first record when the fold opens near the bottom.
         // Back has its own, more precise target inside the file history.
         const button = opener.current;
         opener.current = null;
-        if (open && button) button.closest('.work-file')?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() });
+        if (open && button) {
+            const strip = button.closest('.work-numbers');
+            if (strip && strip.scrollWidth > strip.clientWidth) {
+                button.scrollIntoView({ block: 'start', inline: 'center', behavior: 'instant' });
+            } else {
+                const file = button.closest('.work-file');
+                const body = button.closest('.work-body');
+                const fits = file && body && file.clientHeight <= body.clientHeight;
+                (fits ? file : button).scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() });
+            }
+        }
     }, [open]);
     return <>
         {bad > 0 && <p role="alert">{t('work.partial')}</p>}
-        {!restoring && (rows.length > 0 || (!error && !loading)) && <WorkList items={rows} initialRow={row}
+        {!restoring && (rows.length > 0 || (!error && !loading)) && <WorkList items={lines} initialRow={initial}
             page={compact ? stack ? 8 : 4 : 36} key={scope ? 'project' : query}
             empty={next ? t('work.noRecent') : query && !scope ? undefined : t('work.noCreations')}>
-            {(entries, i) => {
+            {({ start: i, series }) => {
+                const entries = rows[i];
                 const { key, path, created_at } = entries[0];
-                const expanded = (returned ?? open) === key;
+                const expanded = active === key;
                 const name = visibleName(filename(path));
                 const print = filePrint({ filename: name, filepath: path });
                 const date = !results.commonTime && when(recorded(created_at), t);
+                if (series) {
+                    const selected = series.files.find(f => f.key === active);
+                    const unfolded = !!selected || (typeof active === 'object' && active.series === key);
+                    return <article className="work-file" key={key}>
+                        <CreationSeries series={series} path={path} folder={folders[i]} date={date}
+                            expanded={unfolded} selected={selected?.key}
+                            toggle={event => {
+                                opener.current = event.currentTarget;
+                                setOpen(unfolded ? undefined : { series: key });
+                            }}
+                            pick={(id, button) => {
+                                opener.current = button;
+                                setOpen(selected?.key === id ? { series: key } : id);
+                            }} />
+                        {selected && <CreationDetails key={selected.key + ':' + chatRevision(index, entries[0].session_id)}
+                            entries={rows[selected.row]} lookup={lookup} pages={pages} />}
+                    </article>;
+                }
                 return <article className="work-file" key={key}>
                     <button type="button" className="work-main" aria-expanded={expanded} title={visibleName(path)}
                         onClick={event => {

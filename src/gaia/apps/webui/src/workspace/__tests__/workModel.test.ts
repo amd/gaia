@@ -10,6 +10,7 @@ import { translator } from '../../i18n/translator';
 import { activityDetail } from '../Watching';
 import { chatDraftKey } from '../../utils/savedDraft';
 import { creationLabels, groupCreations, recordedDiff } from '../Creations';
+import { creationLines } from '../CreationSeries';
 import { matches, matchTerms } from '../WorkParts';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
@@ -553,6 +554,39 @@ describe('finding work from what I remember', () => {
 });
 
 describe('finding outputs by their actual origin', () => {
+    const run = (numbers: string[], session_id = 'meeting', message_id = 5) => numbers.map(n => {
+        const path = 'C:/Charts/Layer-' + n + '.svg';
+        return [{ path, key: path, session_id, message_id, created_at: time(2) }];
+    });
+
+    it('keeps each file addressable when the newest chart arrives first', () => {
+        const rows = run(['10', '09', '08', '07', '05']);
+        const lines = creationLines(rows, true);
+        expect(lines.map(line => line.start)).toEqual([0, 4]);
+        expect(lines[0].series?.files.map(f => [f.digits, f.row])).toEqual([['07', 3], ['08', 2], ['09', 1], ['10', 0]]);
+        expect(lines[0].series?.title).toBe('Layer-07.svg … Layer-10.svg');
+        expect(creationLines(rows, false)).toEqual(rows.map((_, start) => ({ start })));
+    });
+
+    it('keeps different answers, projects and histories apart, even for adjacent numbers', () => {
+        const rows = run(['1', '2', '3', '4']);
+        const [last] = rows[3];
+        for (const change of [{ session_id: 'elsewhere' }, { message_id: 2 },
+            { path: 'D:/Charts/Layer-4.svg' }, { path: 'C:/Charts/Layer-4.png' },
+            { path: 'C:/Charts/Layer-08.svg' }]) {
+            expect(creationLines([...rows.slice(0, 3), [{ ...last, ...change }]], true)).toHaveLength(4);
+        }
+        expect(creationLines([...rows.slice(0, 3), [last, { ...last, message_id: 2 }]], true)).toHaveLength(4);
+        expect(creationLines(rows, true)).toHaveLength(1);
+    });
+
+    it('does not imply that a missing file exists or make unrelated numbered files into a range', () => {
+        const rows = run(['1', '2', '4', '5', '6', '7', '9', '10']);
+        expect(creationLines(rows, true).map(line => line.start)).toEqual([0, 1, 2, 6, 7]);
+        const other = rows.map(([file], i) => [{ ...file, path: 'C:/Family' + i + '/form.pdf' }]);
+        expect(creationLines(other, true)).toHaveLength(rows.length);
+    });
+
     it('prints the shared board folders once and groups recorded revisions before labeling departments', () => {
         const file = (name: string, message_id: number, session_id = 'meeting'): WorkCreation => {
             const path = 'C:\\Staff\\' + name + '\\Board\\Q3\\Briefing.pptx';

@@ -656,6 +656,118 @@
 /* Leave room for the file status to wrap once the disk check finishes. */
 .work-file { border-bottom: 1px solid var(--border); scroll-margin-block: 6px 3rem; }
 .work-file > button[aria-expanded=true] > svg:last-child { rotate: 180deg; }
+.work-papers {
+    display: grid;
+    position: relative;
+    flex: none;
+    isolation: isolate;
+    margin-block: 3px;
+}
+.work-papers::before, .work-papers::after {
+    content: "";
+    position: absolute;
+    inset: 0 3px 0 1px;
+    z-index: -1;
+    border-radius: 6px;
+    background: var(--print-ivory);
+    box-shadow: var(--shadow-sm);
+    transform: translate(2px, -3px) rotate(4deg);
+}
+.work-papers::before {
+    background: var(--print-honey);
+    transform: translate(-1px, -4px) rotate(-5deg);
+}
+.work-papers .work-mini-print { box-shadow: var(--shadow-sm); transform: rotate(-1deg); }
+.work-series .work-row-text > bdi { white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
+.work-picker {
+    display: flex;
+    gap: 5px;
+    align-items: flex-start;
+    margin: 2px 5px 10px;
+}
+.work-grid-return {
+    display: var(--work-grid-button, none);
+    place-items: center;
+    margin-block-start: 3px;
+    width: 36px;
+    height: 40px;
+    border-radius: 5px;
+    color: var(--text-secondary);
+}
+.work-grid-return:hover { background: var(--bg-hover); }
+.work-numbers {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(max(50px, 5ch), 1fr));
+    gap: 5px;
+    padding: 3px;
+}
+.work-grid-return + .work-numbers {
+    grid-auto-flow: var(--work-number-flow, row);
+    grid-template-columns: var(--work-columns, repeat(auto-fill, minmax(max(50px, 5ch), 1fr)));
+    /* Show complete numbers on either side. Half of "10" can look like "0". */
+    grid-auto-columns: max(5ch, calc((100% + 5px) / var(--tile-count, 3) - 5px));
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
+    scroll-snap-type: inline mandatory;
+}
+.work-grid-return + .work-numbers button { scroll-snap-align: center; }
+@container (width >= 400px) { .work-numbers { --tile-count: 5; } }
+@container (width >= 555px) { .work-numbers { --tile-count: 7; } }
+@container (width >= 720px) { .work-numbers { --tile-count: 9; } }
+@container (width < 680px) {
+    .work-picker { --work-grid-button: grid; --work-number-flow: column; --work-columns: none; }
+}
+@media (height < 740px) {
+    .work-picker { --work-grid-button: grid; --work-number-flow: column; --work-columns: none; }
+}
+.work-numbers button {
+    position: relative;
+    padding: 7px 2px;
+    min-height: 40px;
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 5px 12px 5px 5px;
+    box-shadow: var(--shadow-sm);
+}
+.work-numbers button::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 9px;
+    height: 9px;
+    border-radius: 0 10px 0 2px;
+    background: var(--border);
+}
+.work-numbers button:hover { background: var(--bg-hover); }
+.work-numbers button[aria-expanded=true]::after { background: var(--accent-solid); }
+.work-numbers button[aria-expanded=true] {
+    border-color: var(--accent-solid);
+    box-shadow: inset 0 -3px var(--accent-solid);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .work-papers::before, .work-papers::after, .work-papers .work-mini-print {
+        transition: transform var(--duration-slow) var(--ease-spring);
+    }
+    .work-series:is(:hover, :focus-visible, [aria-expanded=true]) .work-papers::before {
+        transform: translate(-3px, -5px) rotate(-10deg);
+    }
+    .work-series:is(:hover, :focus-visible, [aria-expanded=true]) .work-papers::after {
+        transform: translate(5px, -4px) rotate(10deg);
+    }
+    .work-series:is(:hover, :focus-visible, [aria-expanded=true]) .work-mini-print {
+        transform: translateY(2px) rotate(1deg);
+    }
+    .work-series:active .work-mini-print { transform: translateY(4px); }
+    .work-numbers { animation: work-note-in var(--duration) var(--ease) backwards; }
+    .work-numbers button:active { transform: translateY(1px); box-shadow: var(--shadow-press); }
+}
 .work-file-detail { padding: 7px 18px 13px; border-radius: var(--radius-lg); background: var(--bg-card); margin-bottom: 12px; }
 .work-panel .work-file-note {
     display: flex;
