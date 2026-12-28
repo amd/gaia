@@ -67,6 +67,13 @@ A suggestion is disposable. A user-created project, watch or note is not. Surfac
 
 Exercise each journey with a distinct dataset. Test inconvenient variants too, including wrong grouping, duplicate names, empty and missing data, reversed request order, storage failure, keyboard-only use, long translations, a short screen, both themes and right-to-left text. Verify observable effects, including what was *not* sent, changed or retained.
 
-## Evidence and delivery
+## Review against the app
 
-The accompanying HTML walkthrough compares the production renderer against its starting point. It includes focused visual examples, a short path through the full day, and longer cases for review. The evidence distinguishes simulated user data from live services and renderer captures from native desktop verification. The report lists known limits and decisions still needing a human judgment.
+[Review the implementation and captured screens](https://github.com/kovtcharov/gaia/pull/115).
+
+1. **Restore the order you chose.** Bring the ski weekend to the front. Dismiss the climbing trip, then use Undo. Skiing should still be first. Drag with the pointer or use Alt and the arrow keys. Escape cancels the move. If a new result replaces a card mid-drag, releasing must leave the new hand alone.
+2. **Find a receipt from last spring.** Type “Alpenglow” in My work. In a test library of 4,200 sessions with 100,800 messages, the same May.pdf name appeared in 1,600 public file records. GAIA surfaced the matching folder and the conversation mentioning a signed receipt. All 55 matching private or evaluation sessions stayed out of results.
+3. **Keep a large search interruptible.** The Alpenglow file was on page 17. The interface passed over 16 empty pages automatically. It stops at the first page with results or at 20 pages, then offers a way to continue if more history remains. Changing the query cancels the old search. A request already running on the server may finish.
+4. **Decide what to follow.** A saved follow-up compares recorded activity or brings work back on a date. For an external check, review a scheduled task. Personal suggestions use local rules and feedback. Real service actions still use GAIA’s existing permissions.
+
+The production interface ran in Chrome on Windows with fictional records. The search example used the My work routes and a temporary SQLite database. The desktop shell, a live model and a physical low-resource laptop still need separate checks.
