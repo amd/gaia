@@ -198,6 +198,8 @@ func RunOneShot(
 		// A phase repeats once a second while its count climbs; stderr gets
 		// each phase once, not a line per tick.
 		lastPhase string
+		// The tool the open call_tool runs; its result names only the wrapper.
+		wrapped string
 	)
 
 	handle := func(evt interface{}) {
@@ -223,11 +225,17 @@ func RunOneShot(
 			fmt.Fprint(out, e.Delta)
 
 		case event.CanonicalToolCallEvent:
+			if ran := e.Unwrapped(); ran.Tool != e.Tool {
+				e, wrapped = ran, ran.Tool
+			}
 			debugf("tool_call %s args=%s", e.Tool, rawOrDash(e.Args))
 			lastPhase = ""
 			fmt.Fprintf(errW, "  🔧 %s\n", e.Tool)
 
 		case event.CanonicalToolResultEvent:
+			if e.Tool == event.CallToolName && wrapped != "" {
+				e.Tool, wrapped = wrapped, ""
+			}
 			outcome, toolErr := event.ToolOutcomeOf(e)
 			tools.record(e.Tool, outcome)
 			debugf("tool_result %s outcome=%s render=%q data=%s",

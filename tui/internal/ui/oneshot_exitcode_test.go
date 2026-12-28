@@ -68,6 +68,24 @@ func TestARetriedToolThatSucceedsClearsTheFailure(t *testing.T) {
 	}
 }
 
+// Two tools run through call_tool are still two tools.
+func TestAToolRunThroughCallToolIsJudgedByItsOwnName(t *testing.T) {
+	call := func(name string) event.CanonicalToolCallEvent {
+		return event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool",
+			Args: json.RawMessage(`{"name":"` + name + `","arguments":{}}`)}
+	}
+	res, _, _ := captureOneShot(t,
+		call("list_inbox"),
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(false, "token expired")},
+		call("take_screenshot"),
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(true, `"path": "a.png"`)},
+		event.CanonicalFinalEvent{Type: "final", Answer: "Done."},
+	)
+	if len(res.FailedTools) != 1 || res.FailedTools[0] != "list_inbox" {
+		t.Errorf("FailedTools = %v, want [list_inbox]", res.FailedTools)
+	}
+}
+
 // A DIFFERENT tool succeeding is not evidence that the failed one recovered.
 func TestAnotherToolSucceedingDoesNotClearAFailure(t *testing.T) {
 	res, _, _ := captureOneShot(t,
