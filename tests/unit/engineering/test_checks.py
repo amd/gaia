@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from gaia.engineering import checks, coder, visual
-from gaia.engineering.findings import Finding
+from gaia.engineering.findings import MAIL_HTTP, Finding
 from gaia.engineering.isolation import Workers
 from gaia.engineering.repairs import Repairs, _correction_reason, can_correct
 from gaia.engineering.service import EngineeringService
@@ -62,6 +62,26 @@ def test_rejected_delivery_keeps_only_the_operation_and_a_fixed_correction(
         checks, "run", lambda *args: ("passed", code + " private-marker")
     )
     assert checks.mail_privacy(tmp_path) == checks.Check("mail_privacy", "failed")
+
+
+@pytest.mark.parametrize("code", sorted(MAIL_HTTP))
+def test_daily_proposal_receives_the_newly_diagnosed_mail_exercise(code):
+    check = dict(
+        suite="mail_privacy", status="assertion", finding=code, error="private-marker"
+    )
+    job = dict(
+        status="failed_checks", attempts=1, finding="mail-read/failed", checks=[check]
+    )
+    reason = _correction_reason(job)
+    assert reason == Finding.from_code(code).task()
+    assert "private-marker" not in reason and "returns None" not in reason
+    if code.endswith("/disclosure"):
+        assert "[mail request]" in reason and "unrelated logging" in reason
+    # The worker already received the hints if it started with this diagnosis.
+    assert _correction_reason(dict(job, finding=code)) == MAIL_HTTP[code]
+    for invalid in (code + " private-marker", "source", [], None):
+        check["finding"] = invalid
+        assert _correction_reason(job) is None
 
 
 def test_rejected_thread_with_no_error_is_a_thread_failure(monkeypatch):

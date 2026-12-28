@@ -74,7 +74,14 @@ def _correction_reason(record: dict) -> str | None:
         if check["suite"] == "mail_privacy" and check["status"] == "assertion":
             if "finding" in check:
                 code = check["finding"]
-                return MAIL_HTTP.get(code) if isinstance(code, str) else None
+                if not isinstance(code, str) or code not in MAIL_HTTP:
+                    return None
+                # A failed read in a chat can expose a different problem in
+                # verification. Supply that operation's safe fixture and log
+                # guidance unless the original task already contains it.
+                if code == record.get("finding"):
+                    return MAIL_HTTP[code]
+                return Finding.from_code(code).task()
             return MAIL_READ_CONTRACT
     if "failed" in failures:
         return (
