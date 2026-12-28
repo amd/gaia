@@ -44,9 +44,8 @@
 .repair-state.is-ok { color: var(--accent-green); }
 .repair-state.is-error { color: var(--accent-orange); }
 @media (prefers-reduced-motion: no-preference) {
-    .repair-state .is-running { animation: repair-rotate 1.2s linear infinite; }
+    .repair-state .is-running { animation: spin var(--duration-spin) var(--ease-linear) infinite; }
 }
-@keyframes repair-rotate { to { transform: rotate(360deg); } }
 
 .repair-actions {
     margin: 0;
