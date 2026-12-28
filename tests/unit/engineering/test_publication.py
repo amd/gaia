@@ -445,6 +445,9 @@ def test_public_metadata_describes_the_fixed_scenario_without_personal_context()
     record["finding"] = "inbox/duplicate"
     title, body = publication._description(record)
     assert "duplicate results" in title and "urgent-first" in body
+    record["finding"] = "mail-read/failed"
+    _, body = publication._description(record)
+    assert "missing synthetic message ID" in body and "three-message" not in body
     record["finding"] = "inbox/example-customer-2701"
     with pytest.raises(ValueError):
         publication._description(record)

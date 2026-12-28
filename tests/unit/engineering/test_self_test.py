@@ -68,6 +68,8 @@ def test_quick_repair_prioritizes_the_host_probe_and_merges_duplicate_findings(
     def repair(record, task, **kwargs):
         jobs.append(record["case"])
         assert "without the message ID" in task and "private-8934" not in task
+        assert "read_email" in task and "caplog.text" in task
+        assert "get_thread" not in task and "three-message" not in task
         assert "assertion in tests/" not in task
         assert kwargs["run_tests"] is True
 

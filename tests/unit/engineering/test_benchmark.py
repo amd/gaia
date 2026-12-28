@@ -59,8 +59,19 @@ def test_green_reference_cannot_rescue_unproven_baseline(tmp_path, monkeypatch, 
     results = iter([Check("pytest", reason, 0, 1), Check("pytest", "passed", 1)])
     monkeypatch.setattr(benchmark, "grade", lambda *a: next(results))
     monkeypatch.setattr(benchmark, "trial", lambda *a: pytest.fail("Invalid baseline"))
-    with pytest.raises(RuntimeError, match="Cannot reproduce"):
+    with pytest.raises(RuntimeError, match="Cannot reproduce") as exc:
         benchmark.run(service)
+    assert "Published fix passed (1 passed, 0 failed)" in str(exc.value)
+    if reason == "timeout":
+        assert "Original timeout" in str(exc.value)
+
+
+def test_control_diagnostic_excludes_unknown_status_and_non_numeric_counts():
+    for result in (
+        Check("pytest", "private-output"),
+        Check("pytest", "failed", "private-count", 1),
+    ):
+        assert benchmark._summary(result) == "unknown"
 
 
 def test_search_and_hidden_test_overlay_only_use_pinned_git_objects(tmp_path):

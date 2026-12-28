@@ -22,10 +22,14 @@ CASES = {
 }
 UI_TEST = "src/components/settings/__tests__/DeveloperSettings.test.tsx"
 MAIL_READ_CONTRACT = (
-    "An independent mail check failed. When get_message returns None, "
+    "An independent mail check failed. Inspect read_email in "
+    "src/gaia/agents/tools/email_tools.py at the get_message call. "
+    "When get_message returns None, "
     "read_email must report a useful error without the message ID in any "
     "diagnostic or log, charge no budget and accept a valid empty message next. "
-    "Check your error strings. Assert that the missing ID is absent."
+    "Use a synthetic unknown ID. Assert it is absent from the full returned "
+    "error and caplog.text. Preserve successful reads and thread handling. "
+    "Keep existing tests intact."
 )
 
 

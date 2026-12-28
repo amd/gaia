@@ -167,6 +167,23 @@ def trial(repo, task, explicit: bool):
     return row
 
 
+def _summary(check: checks.Check) -> str:
+    """Explain an unscorable control run without printing any test output."""
+    if check.status not in {
+        "passed",
+        "assertion",
+        "failed",
+        "unavailable",
+        "timeout",
+        "no_tests",
+    } or any(
+        type(count) is not int or not 0 <= count < 1_000_000
+        for count in (check.passed, check.failed)
+    ):
+        return "unknown"
+    return f"{check.status} ({check.passed} passed, {check.failed} failed)"
+
+
 def run(service, *, explicit=False, trials=1, only=None, emit=None):
     def require():
         developer_mode.require(explicit=explicit)
@@ -187,7 +204,8 @@ def run(service, *, explicit=False, trials=1, only=None, emit=None):
                 or reference.status != "passed"
             ):
                 raise RuntimeError(
-                    f"Cannot reproduce {task.id} before and after its published fix"
+                    f"Cannot reproduce {task.id}. Original {_summary(before)}. "
+                    f"Published fix {_summary(reference)}. No trial scored for this case."
                 )
             for number in range(1, trials + 1):
                 require()

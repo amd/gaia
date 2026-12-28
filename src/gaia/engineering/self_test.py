@@ -213,10 +213,12 @@ class SelfTests:
             record["findings"] = [finding.code for finding in problems]
             if record["repair"]:
                 finding = next(iter(problems))
-                exercise = (
+                # The host already isolated a failed single-message read.
+                # The general mail category also covers unrelated thread behavior.
+                task = (
                     MAIL_READ_CONTRACT
                     if problems[finding] == "mail_privacy"
-                    else regression(finding, record["scenes"])
+                    else finding.task() + "\n" + regression(finding, record["scenes"])
                 )
                 job = self.repairs.create(finding, developer_mode.CODER_GAIA)
                 self.repairs.save(job, case=finding.area, expected_base=record["base"])
@@ -225,7 +227,7 @@ class SelfTests:
                 try:
                     self.repairs.repair(
                         job,
-                        finding.task() + "\n" + exercise,
+                        task,
                         model=developer_mode.RECOMMENDED_MODEL,
                         run_tests=True,
                     )
