@@ -822,6 +822,13 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    struct PromptAccess {
+        bool shell;
+        bool reads;
+        bool writes;
+        bool connected;
+    };
+    PromptAccess promptAccess() const;
     bool webAvailable() const;
     std::string memoryBlock() const;
     /// Whether the browser pane's tools are on, as in a desktop chat.

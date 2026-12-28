@@ -4322,6 +4322,40 @@ TEST(GaiaAgentTest, WebLookupInstructionsFollowTheChatSwitchOnEveryTurn) {
     }
 }
 
+TEST(GaiaAgentTest, NonWebConnectorsCanLookThingsUpUnlessTheInternetSwitchIsOff) {
+    bench::MockMcpToolsServer server({"search"});
+    for (const std::string size : {"short", "full"}) {
+        SCOPED_TRACE(size);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponses(answer("Hi."), 3);
+        auto cfg = cfgFor(mock);
+        cfg.promptSize = size;
+        cfg.allowedTools = {"mcp_notes_search"};
+        auto options = optionsFor(w);
+        options.webOff = true;
+        options.internetOff = std::make_shared<std::atomic<bool>>(false);
+        GaiaAgent agent(cfg, options);
+        ASSERT_TRUE(agent.connectMcpServer("notes", server.config()));
+        agent.applyLaunchConfig();
+        size_t requests = 0;
+        for (bool off : {false, true, false}) {
+            options.internetOff->store(off);
+            agent.processQuery("Hello");
+            const auto bodies = mock.receivedBodies();
+            ++requests;
+            ASSERT_EQ(bodies.size(), requests);
+            const std::string prompt = json::parse(bodies.back())["messages"][0]["content"];
+            EXPECT_NE(prompt.find("Web access is off for this run"), std::string::npos);
+            EXPECT_EQ(prompt.find("with web_search"), std::string::npos);
+            EXPECT_EQ(prompt.find("with web_fetch"), std::string::npos);
+            EXPECT_EQ(prompt.find("use a suitable tool if available") == std::string::npos, off);
+            const auto* unavailable = size == "short" ? "can't look up anything" : "can't look them up here";
+            EXPECT_EQ(prompt.find(unavailable) != std::string::npos, off);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ThePromptRespectsIndividualDocumentWebAndPlanSwitches) {
     for (const char* size : {"short", "full"}) {
         SCOPED_TRACE(size);
@@ -4413,6 +4447,55 @@ GaiaAgent::Options appOptions(const Workdir& w) {
     return o;
 }
 }  // namespace
+
+TEST(GaiaAgentTest, FileAndLookupRulesFollowTheToolsLeftAfterLaunch) {
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), skillPython("GAIA_SKILL_PYTHON");
+    gaiaHome.set(home.path.u8string());
+    skillPython.set((home.path / "unused-interpreter").u8string());
+    bench::MockMcpToolsServer server({"search"});
+    const std::vector<std::vector<std::string>> cases = {
+        {"mcp_notes_search"}, {"mcp_notes_search", "web_fetch"}, {"run_skill_tool"}, {"download_file"}, {"file_read"}, {}};
+    for (const std::string size : {"short", "full"}) {
+        SCOPED_TRACE(size);
+        const bool brief = size == "short";
+        for (const auto& allowed : cases) {
+            SCOPED_TRACE(::testing::PrintToString(allowed));
+            Workdir w;
+            CwdGuard cwd(w.path);
+            bench::MockLlmServer mock;
+            mock.pushResponse(answer("Hi."));
+            auto cfg = cfgFor(mock);
+            cfg.promptSize = size;
+            cfg.allowedTools = allowed;
+            if (allowed.empty()) cfg.disallowedTools = {"*"};
+            auto options = appOptions(w);
+            options.desktop = true;
+            options.browser = false;
+            GaiaAgent agent(cfg, options);
+            ASSERT_TRUE(agent.connectMcpServer("notes", server.config()));
+            agent.applyLaunchConfig();
+            agent.processQuery("Hello");
+            ASSERT_EQ(mock.receivedBodies().size(), 1u);
+            const auto sent = toolsSent(mock, 0);
+            ASSERT_EQ(sent, std::set<std::string>(allowed.begin(), allowed.end()));
+            const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+            const bool connected = sent.count("mcp_notes_search") != 0;
+            const bool writes = connected || sent.count("run_skill_tool") || sent.count("download_file");
+            const auto has = [&](const char* text) { return system.find(text) != std::string::npos; };
+            EXPECT_EQ(has(brief ? "Never edit system files" : "System files and settings"), !sent.empty());
+            EXPECT_EQ(has(brief ? "Don't delete, overwrite" : "Do not destroy work"), writes);
+            EXPECT_EQ(has(brief ? "Never edit around a lock" : "A file guarded by a lock"), writes);
+            EXPECT_EQ(has(brief ? "can't look up anything" : "can't look them up here"), !connected);
+            EXPECT_EQ(has("use a suitable tool if available"), connected);
+            EXPECT_EQ(has("with web_fetch"), sent.count("web_fetch") != 0);
+            EXPECT_FALSE(has("Without a link"));
+            EXPECT_FALSE(has("with web_search"));
+            EXPECT_TRUE(has("Missing data is unknown, not zero"));
+            if (brief) EXPECT_TRUE(has("Say what you couldn't verify"));
+        }
+    }
+}
 
 // The full tool list alone is about 5,700 tokens, so in an 8K window every turn failed.
 TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
