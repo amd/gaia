@@ -251,8 +251,15 @@ describe('row status', () => {
         expect(new Set(times).size).toBe(2);
     });
 
-    it('keeps every place and every control at the foot of the sidebar in view', () => {
+    it('keeps the daily destinations and footer in view, with the rest one click away', () => {
         render(<Sidebar onNewChat={vi.fn()} onMobileAccess={vi.fn()} />);
+        const toggle = screen.getByRole('button', { name: 'More tools', expanded: false });
+        for (const name of ['New chat', 'Memory', 'Documents', 'Settings', /Notifications/, /Mobile access/])
+            expect(screen.getAllByRole('button', { name })[0], String(name)).toBeVisible();
+        for (const name of ['Usage', 'Scheduled', 'Connectors', 'Skills'])
+            expect(screen.queryByRole('button', { name }), name).not.toBeInTheDocument();
+        fireEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
         for (const name of ['New chat', 'Memory', 'Usage', 'Scheduled', 'Connectors', 'Documents', 'Skills', 'Settings', /Notifications/, /Mobile access/])
             expect(screen.getAllByRole('button', { name })[0], String(name)).toBeVisible();
     });
