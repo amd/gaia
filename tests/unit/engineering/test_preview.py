@@ -111,7 +111,7 @@ def test_edited_skill_shadows_embedded_copy_only_in_preview(tmp_path, monkeypatc
 
 def test_only_verified_current_tree_can_start(source):
     repairs, _ = source
-    view = preview.Preview()
+    view = preview.Preview(lambda path: "unused")
     with pytest.raises(ValueError, match="Revision"):
         view.start(repairs, KEY, "1" * 40)
     for state, revision in [
@@ -152,7 +152,7 @@ def test_private_preview_grants_cleanup_and_revoke(source, monkeypatch, reason):
         return "/?launch=" + str(len(calls)) * 32
 
     monkeypatch.setattr(preview, "_launch_path", link)
-    view = preview.Preview()
+    view = preview.Preview(lambda path: "synthetic-preview")
     view.start(repairs, KEY, REVISION)
     try:
         assert until(view, "ready") == dict(
@@ -204,7 +204,7 @@ def test_preview_build_failure_never_starts_another_agent(source, monkeypatch):
     monkeypatch.setattr(
         preview, "_start_server", lambda *args: pytest.fail("wrong agent")
     )
-    view = preview.Preview()
+    view = preview.Preview(lambda path: "unused")
     view.start(repairs, KEY, REVISION)
     assert until(view, "failed") == dict(
         fix_id=KEY, revision=REVISION, status="failed", stage="compiling"

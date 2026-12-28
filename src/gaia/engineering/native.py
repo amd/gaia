@@ -211,7 +211,11 @@ def serve(reader, writer):
             return host.execute(params["name"], params["args"])
         raise ValueError("Unknown engineering operation")
 
-    serve_requests(reader, writer, dispatch)
+    try:
+        serve_requests(reader, writer, dispatch)
+    finally:
+        if host is not None:
+            host.repairs.workers.close()
 
 
 if __name__ == "__main__":

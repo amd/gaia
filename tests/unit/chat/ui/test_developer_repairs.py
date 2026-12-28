@@ -3,12 +3,17 @@
 """Only the local authenticated UI can control developer workflows."""
 
 import json
+import sys
+import time
 
+import psutil
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from gaia.engineering.isolation import Workers
 from gaia.engineering.preview import Preview
+from gaia.ui.api_token import load_or_create_secret_file
 from gaia.ui.routers import developer as api
 
 BASE = "/api/developer"
@@ -37,10 +42,12 @@ def private(tmp_path, monkeypatch):
 @pytest.fixture
 def client(private):
     app = FastAPI()
-    app.state.developer_preview = Preview()
+    app.state.developer_preview = Preview(load_or_create_secret_file)
+    app.state.developer_workers = Workers()
     app.include_router(api.router)
     with TestClient(app, client=("127.0.0.1", 15321), headers=HEADER) as local:
         yield local
+    app.state.developer_workers.close()
 
 
 def test_every_route_requires_mode_header_and_local_computer(
@@ -155,13 +162,81 @@ def test_no_execution_without_an_explicit_true(client, grant):
         )
 
 
+@pytest.mark.parametrize("phase", ["tests", "fetch", "repair"])
+def test_host_shutdown_reaps_workers_during_an_active_child(
+    client, tmp_path, monkeypatch, phase
+):
+    from gaia.engineering import coder, repository
+    from gaia.engineering.isolation import isolated_profile
+
+    marker = tmp_path / "child"
+    command = [
+        sys.executable,
+        "-I",
+        "-c",
+        "import os,sys,time,pathlib;pathlib.Path(sys.argv[1]).write_text(str(os.getpid()));time.sleep(50)",
+        str(marker),
+    ]
+
+    def check(self, record):
+        with isolated_profile() as env:
+            if phase == "fetch":
+                repository._run_git(command, env, timeout=40, raw=False)
+            else:
+                api.checks.run(command, tmp_path, env, timeout=40)
+
+    def edit(*args, require_grant, **kwargs):
+        with isolated_profile() as env:
+            return coder._run_coder(
+                command,
+                env=env,
+                cwd=tmp_path,
+                timeout=40,
+                input="",
+                require=require_grant,
+            )
+
+    workers = client.app.state.developer_workers
+    if phase == "repair":
+        monkeypatch.setattr(coder, "start_fix", edit)
+        item = client.post(
+            BASE + "/feedback", json={"text": "Inbox duplicates a thread"}
+        ).json()
+        request = client.post(
+            BASE + "/repair", json={"code": item["code"], "allow_code": True}
+        )
+        field = "fix_id"
+    else:
+        monkeypatch.setattr(api.SelfTests, "_check", check)
+        request = client.post(
+            BASE + "/self-test", json={"suite": "quick", "allow_code": True}
+        )
+        field = "test_id"
+    assert request.status_code == 200
+    key = request.json()[field]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not (
+        marker.exists() and marker.stat().st_size
+    ):
+        time.sleep(0.05)
+    pid = int(marker.read_text())
+    assert psutil.pid_exists(pid)
+    workers.close()
+    assert not psutil.pid_exists(pid)
+    with pytest.raises(PermissionError):
+        workers.start("unexpected", lambda: None)
+    new = api.Repairs(api.EngineeringService(developer_mode=True))
+    status = (new if field == "fix_id" else api.SelfTests(new)).get(key)["status"]
+    assert status == ("failed" if phase == "repair" else "error")
+
+
 def test_self_test_exposes_only_predefined_screenshot_names(client, monkeypatch):
     monkeypatch.setattr(
         api.SelfTests, "start", lambda self, suite, repair: self._create(suite, repair)
     )
     result = client.post(BASE + "/self-test", json=dict(suite="ui", allow_code=True))
     key = result.json()["test_id"]
-    root = api.SelfTests(api._repairs()).root
+    root = api.SelfTests(api._repairs(client)).root
     screen = f"{BASE}/screens/tests/{key}/chat-dark"
     assert client.get(screen).status_code == 404
     path = root / (key + ".json")
@@ -175,7 +250,7 @@ def test_self_test_exposes_only_predefined_screenshot_names(client, monkeypatch)
 
 
 def test_repair_screenshots_belong_to_the_recorded_revision(client):
-    repairs = api._repairs()
+    repairs = api._repairs(client)
     record = repairs.create(None, "gaia")
     key = record["fix_id"]
     path = f"{BASE}/screens/repairs/{key}/chat-dark"

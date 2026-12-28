@@ -14,7 +14,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from gaia.engineering.isolation import current_stop
 from gaia.env import child_env, without_git_overrides
+from gaia.utils import process_tree
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 
 OFFICIAL_REMOTE = "https://github.com/amd/gaia.git"
@@ -46,6 +48,8 @@ def repository_lock(path: Path, timeout: float = 15):
                     raise TimeoutError(
                         "Engineering store is busy; retry after the active operation"
                     ) from None
+                if (stop := current_stop.get()) is not None and stop.is_set():
+                    raise PermissionError("Developer session stopped") from None
                 time.sleep(0.05)
         yield
     finally:
@@ -61,6 +65,51 @@ def repository_lock(path: Path, timeout: float = 15):
                     fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
+
+
+def _run_git(cmd, env, timeout, raw):
+    stop = current_stop.get()
+    errors = "strict" if raw else "replace"
+    if stop is None:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors=errors,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            env=env,
+            check=False,
+            **windows_hidden_popen_kwargs(),
+        )
+    # Background jobs can be stopped even during a clone, a fetch or checkout.
+    if stop.is_set():
+        raise PermissionError("Developer session stopped")
+    with tempfile.TemporaryDirectory(prefix="gaia-git-") as tmp:
+        out, err = Path(tmp) / "out", Path(tmp) / "err"
+        try:
+            code, expired = process_tree.launch(
+                cmd,
+                cwd=Path.cwd(),
+                env=env,
+                timeout_s=timeout,
+                stop=stop,
+                stdout_path=out,
+                stderr_path=err,
+                kill_leftovers=True,
+                hide_window=True,
+            )
+        except process_tree.Stopped:
+            raise PermissionError("Developer session stopped") from None
+        if expired:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(
+            cmd,
+            code,
+            out.read_text(encoding="utf-8", errors=errors),
+            err.read_text(encoding="utf-8", errors=errors),
+        )
 
 
 class Repository:
@@ -98,7 +147,7 @@ class Repository:
         if extra_env:
             env.update(extra_env)
         try:
-            result = subprocess.run(
+            result = _run_git(
                 [
                     binary,
                     "-c",
@@ -113,15 +162,9 @@ class Repository:
                     "checkout.workers=6",
                     *args,
                 ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="strict" if raw else "replace",
-                stdin=subprocess.DEVNULL,
-                timeout=self.timeout,
                 env=env,
-                check=False,
-                **windows_hidden_popen_kwargs(),
+                timeout=self.timeout,
+                raw=raw,
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(

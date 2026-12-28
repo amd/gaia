@@ -59,9 +59,12 @@ router = APIRouter(
 )
 
 
-def _repairs():
+def _repairs(request: Request):
     developer_mode.require()
-    return Repairs(EngineeringService(developer_mode=True))
+    return Repairs(
+        EngineeringService(developer_mode=True),
+        workers=request.app.state.developer_workers,
+    )
 
 
 class _Form(BaseModel):

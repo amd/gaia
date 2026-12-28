@@ -1864,7 +1864,12 @@ async def update_settings(
         security.require_local_pc(http_request)
         await run_in_threadpool(_set_developer_mode, request.developer_mode)
         if not request.developer_mode:
-            http_request.app.state.developer_preview.stop()
+            from gaia.engineering.isolation import Workers
+
+            state = http_request.app.state
+            state.developer_preview.stop()
+            previous, state.developer_workers = state.developer_workers, Workers()
+            await run_in_threadpool(previous.close)
 
     if (
         "developer_coder" in request.model_fields_set

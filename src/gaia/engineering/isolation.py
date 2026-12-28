@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 import tempfile
 import threading
 import time
@@ -16,6 +17,50 @@ from gaia.env import child_env
 # In particular, never inherit key stores, account tokens, proxies, a custom
 # model URL, Git configuration overrides, PYTHONPATH or an existing GAIA home.
 _OS = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE"}
+
+
+class Workers:
+    """Lifetime of one UI host or native chat. No threads until work is requested."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self._threads = set()
+
+    def require(self):
+        if self._closed.is_set():
+            raise PermissionError("The developer session ended")
+
+    def start(self, name, work, *args):
+        def run():
+            try:
+                work(*args)
+            finally:
+                with self._lock:
+                    self._threads.discard(threading.current_thread())
+
+        with self._lock:
+            self.require()
+            thread = threading.Thread(target=run, name=name, daemon=True)
+            self._threads.add(thread)
+            try:
+                thread.start()
+            except RuntimeError:
+                self._threads.remove(thread)
+                raise
+
+    def close(self, timeout=8):
+        """Revoke outstanding grants before allowing a bounded time for cleanup."""
+        with self._lock:
+            self._closed.set()
+            pending = list(self._threads)
+        deadline = time.monotonic() + timeout
+        for thread in pending:
+            thread.join(max(0, deadline - time.monotonic()))
+        if any(thread.is_alive() for thread in pending):
+            logging.getLogger(__name__).warning(
+                "Developer worker cleanup exceeded the shutdown budget"
+            )
 
 
 class Revocation(threading.Event):

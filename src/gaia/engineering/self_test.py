@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import tempfile
-import threading
 import time
 import uuid
 from dataclasses import asdict, replace
@@ -130,9 +129,7 @@ class SelfTests:
 
     def start(self, suite, *, repair=False):
         record = self._create(suite, repair)
-        threading.Thread(
-            target=self._work, args=(record,), name="gaia-self-test", daemon=True
-        ).start()
+        self.repairs.workers.start("gaia-self-test", self._work, record)
         return dict(test_id=record["test_id"], status="running")
 
     def run(self, suite="quick", *, repair=False):

@@ -20,7 +20,6 @@ from gaia.engineering import checks, visual
 from gaia.engineering.candidate import current
 from gaia.engineering.isolation import isolated_profile, while_enabled
 from gaia.gaiacpp_client import find_gaiacpp
-from gaia.ui.api_token import load_or_create_secret_file
 from gaia.utils import process_tree
 
 MAX_LIFETIME = 30 * 60
@@ -157,7 +156,8 @@ def _start_server(folder, env, port, native):
 class Preview:
     """Owned by the local UI. No process IDs, paths or commands are accepted from users."""
 
-    def __init__(self):
+    def __init__(self, create_token):
+        self._create_token = create_token
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self._state = None
@@ -260,7 +260,7 @@ class Preview:
         token_file = Path(env["HOME"]) / "preview-token"
         if token_file.exists() or token_file.is_symlink():
             raise ValueError("Preview must start with a fresh profile")
-        token = load_or_create_secret_file(token_file)
+        token = self._create_token(token_file)
         proc = _start_server(folder, env, port, native)
         try:
             deadline = time.monotonic() + START_TIMEOUT

@@ -654,7 +654,10 @@ def create_app(
         yield
 
         # Shutdown
-        await asyncio.to_thread(app.state.developer_preview.stop, wait=True)
+        await asyncio.gather(
+            asyncio.to_thread(app.state.developer_preview.stop, wait=True),
+            asyncio.to_thread(app.state.developer_workers.close),
+        )
         await app.state.devices.shutdown()
         remove_local_work(active_turns_in_flight)
         # ngrok is its own process: left running, it keeps the public URL open.
@@ -741,9 +744,11 @@ def create_app(
 
     # Store shared state on app.state so routers can access via Depends
     app.state.db = db
+    from gaia.engineering.isolation import Workers
     from gaia.engineering.preview import Preview
 
-    app.state.developer_preview = Preview()
+    app.state.developer_preview = Preview(api_token.load_or_create_secret_file)
+    app.state.developer_workers = Workers()
     app.state.ui_api_token = api_token.load_or_create_token()
     app.state.launch_codes = api_token.LaunchCodes()
     app.state.indexing_tasks = indexing_tasks

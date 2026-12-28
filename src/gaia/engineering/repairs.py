@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import re
-import threading
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -14,6 +13,7 @@ from gaia import developer_mode
 from gaia.engineering import coder
 from gaia.engineering.candidate import capture
 from gaia.engineering.findings import Finding
+from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
 from gaia.engineering.repository import repository_lock
 from gaia.engineering.service import EngineeringService
@@ -40,13 +40,21 @@ def failure_reason(record: dict) -> str | None:
 class Repairs:
     """Only opaque IDs cross chat boundaries. Never persist prompts or model responses."""
 
-    def __init__(self, service: EngineeringService, *, explicit: bool = False):
+    def __init__(
+        self,
+        service: EngineeringService,
+        *,
+        explicit: bool = False,
+        workers: Workers | None = None,
+    ):
         self.service = service
         self.explicit = explicit
+        self.workers = workers or Workers()
         self.require()
         self.root = private_directory(service.root / "repairs")
 
     def require(self):
+        self.workers.require()
         developer_mode.require(explicit=self.explicit)
 
     def path(self, key: str) -> Path:
@@ -109,7 +117,11 @@ class Repairs:
             explicit=self.explicit,
             previous_tree=previous_tree,
             expected_base=record.get("expected_base"),
-            require_grant=Proposals(self).require if record.get("automatic") else None,
+            require_grant=(
+                Proposals(self).require
+                if record.get("automatic")
+                else self.workers.require
+            ),
         )
         revision = None
         if not result.exit_code and record["coder"] == coder.GAIA:
@@ -163,7 +175,10 @@ class Repairs:
         run_tests: bool = False,
     ) -> coder.FixResult:
         key = record["fix_id"]
-        with repository_lock(self.path(key).with_suffix(".active"), timeout=0):
+        with (
+            while_enabled(self.require),
+            repository_lock(self.path(key).with_suffix(".active"), timeout=0),
+        ):
             if self.get(key)["status"] != "running":
                 raise ValueError("Start a new repair for this issue")
             return self._repair(
@@ -292,5 +307,5 @@ class Repairs:
                     error="Cannot run the repair. Check Developer prerequisites.",
                 )
 
-        threading.Thread(target=work, name="gaia-repair", daemon=True).start()
+        self.workers.start("gaia-repair", work)
         return dict(fix_id=record["fix_id"], status="running")
