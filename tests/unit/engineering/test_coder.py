@@ -265,8 +265,22 @@ def test_a_failed_coder_is_reported_as_failed(repo, tmp_path):
 def test_an_empty_problem_and_an_unknown_coder_are_refused(repo, tmp_path):
     with pytest.raises(coder.CoderError, match="description is empty"):
         coder.start_fix("  ", repo=repo, worktrees_dir=tmp_path / "f")
-    with pytest.raises(coder.CoderError, match="Unknown coder 'cursor'"):
+    with pytest.raises(coder.CoderError, match="Unknown coder") as caught:
         coder.start_fix("x", coder="cursor", repo=repo, worktrees_dir=tmp_path / "f")
+    assert "cursor" not in str(caught.value)
+
+
+def test_status_uses_the_same_git_policy_as_the_source_cache(
+    repo, tmp_path, monkeypatch
+):
+    config = tmp_path / "personal-settings"
+    config.write_text("[user]\n\tname = private-marker\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "unrelated"))
+    assert coder._git(repo, "rev-parse", "HEAD") == coder.Repository(repo).git(
+        "-C", str(repo), "rev-parse", "HEAD"
+    )
+    assert "private-marker" not in coder._git(repo, "config", "--list")
 
 
 def test_a_worktree_inside_the_checkout_is_refused(repo):

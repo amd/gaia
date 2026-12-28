@@ -17,8 +17,9 @@ from typing import Callable, List, Optional, Sequence
 from gaia import developer_mode
 from gaia.engineering import preflight
 from gaia.engineering.isolation import Revocation, isolated_profile
+from gaia.engineering.repository import Repository
 from gaia.engineering.service import EngineeringService
-from gaia.env import child_env, without_git_overrides
+from gaia.env import child_env
 from gaia.frozen import is_frozen
 from gaia.gaiacpp_client import find_gaiacpp
 from gaia.llm.local_only import CloudDisabledError, assert_provider_permitted
@@ -30,7 +31,6 @@ CLAUDE_CODE = developer_mode.CODER_CLAUDE_CODE
 CODERS = developer_mode.CODERS
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 DEFAULT_TIME_LIMIT_S = 1800
-GIT_TIMEOUT_S = 120
 BRANCH_PREFIX = "gaia/fix-"
 NATIVE_MODEL = (
     "accounts/fireworks/models/" + developer_mode.RECOMMENDED_MODEL.split(".", 1)[1]
@@ -92,31 +92,14 @@ def running_checkout() -> Path:
 
 
 def _git(repo: Path, *args: str) -> str:
-    git = shutil.which("git")
-    if git is None:
-        raise CoderError("git is not on PATH. Install Git, then try again.")
+    """Use the same Git policy for discovery, status checks and the managed cache."""
     try:
-        proc = subprocess.run(
-            [git, "-C", str(repo), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            timeout=GIT_TIMEOUT_S,
-            check=False,
-            env=without_git_overrides(child_env({"GIT_TERMINAL_PROMPT": "0"})),
-            **windows_hidden_popen_kwargs(),
-        )
-    except subprocess.TimeoutExpired as exc:
+        return Repository(repo).git("-C", str(repo), *args)
+    except RuntimeError as exc:
+        operation = " ".join(args[:2]) if args[0] == "rev-parse" else args[0]
         raise CoderError(
-            f"git {' '.join(args)} did not finish in {GIT_TIMEOUT_S}s in {repo}."
+            f"git {operation} failed. Check Git and the selected source directory."
         ) from exc
-    if proc.returncode != 0:
-        raise CoderError(
-            f"git {' '.join(args)} failed in {repo}: {proc.stderr.strip()[:400]}"
-        )
-    return proc.stdout.strip()
 
 
 def create_worktree(repo: Path, worktrees_dir: Path) -> FixResult:
@@ -240,7 +223,7 @@ def coder_command(
     if coder == CLAUDE_CODE:
         chosen = model or DEFAULT_CLAUDE_MODEL
         return claude_code_command(prompt, chosen), chosen
-    raise CoderError(f"Unknown coder {coder!r}. Choose one of: {', '.join(CODERS)}.")
+    raise CoderError(f"Unknown coder. Choose one of {', '.join(CODERS)}.")
 
 
 def _read_result(result: FixResult, proc: subprocess.CompletedProcess) -> None:
