@@ -873,6 +873,26 @@ textarea:focus-visible {
     font-size: var(--fs-ui);
 }
 
+/* Keep the way back inside the chat column, clear of the sidebar and
+   desktop browser. Only the explanation wraps on a small screen. */
+.page-return {
+    align-self: center;
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
+    flex-wrap: nowrap;
+    padding-block: 4px;
+    gap: 8px;
+    animation: slideUp var(--duration) var(--ease);
+}
+.page-return > svg { flex: none; color: var(--accent); }
+.page-return > span { flex: 1 1 auto; overflow-wrap: anywhere; }
+.page-return .link-btn { flex: none; min-height: 36px; padding-inline: 4px; }
+.page-return .app-notice-close { padding: 8px; }
+@media (max-width: 768px) {
+    .page-return { align-self: stretch; }
+    .page-return > svg { display: none; }
+}
+
 /* The way back after a failed engine update, under its notice. */
 .app-go-back {
     margin: 8px 12px 0;

@@ -23,6 +23,7 @@ function run(what: string, call: Promise<unknown>): void {
 }
 
 interface BrowserToolbarProps {
+    pickingPaused?: boolean;
     pane: PaneState;
     api: GaiaBrowserPaneAPI;
     onClosePane: () => void;
@@ -31,7 +32,7 @@ interface BrowserToolbarProps {
     importSupported?: boolean;
 }
 
-export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChromeImport, importSupported }: BrowserToolbarProps) {
+export function BrowserToolbar({ pane, pickingPaused, api, onClosePane, addressRef, onOpenChromeImport, importSupported }: BrowserToolbarProps) {
     const active = pane.tabs.find((tab) => tab.id === pane.activeTabId) as TabState;
     const hasPage = active.url !== null;
     const t = useT();
@@ -157,8 +158,8 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChrom
                     className={`btn-icon-sm${pane.picking ? ' active' : ''}`}
                     aria-label={t('browserPane.select')}
                     aria-pressed={pane.picking}
-                    title={t.hint(t(pane.picking ? 'browserPane.selectStop' : 'browserPane.selectStart'), formatShortcut(PICK_SHORTCUT))}
-                    disabled={!hasPage}
+                    title={pickingPaused ? t('browserPane.waitToPick') : t.hint(t(pane.picking ? 'browserPane.selectStop' : 'browserPane.selectStart'), formatShortcut(PICK_SHORTCUT))}
+                    disabled={!hasPage || pickingPaused}
                     onClick={() => run('select element', api.togglePicking())}
                 >
                     <SquareDashedMousePointer size={15} />

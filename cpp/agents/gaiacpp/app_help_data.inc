@@ -3454,6 +3454,11 @@ constexpr SectionEntry kSections[] = {
          "  starts with the pane closed and no tabs. Tabs you open on the new-chat\n"
          "  screen move to the chat your first message starts. Sign-ins are shared by\n"
          "  every chat.\n"
+         "- **Switched chats before your first request went out\?** If you were using\n"
+         "  the browser, choose **Open chat** to return to the page. Review the message\n"
+         "  and any follow-ups in the box, then press **Send**. If the chat couldn't\n"
+         "  be created, open **An earlier message was not sent** in New chat and choose\n"
+         "  **Restore draft**.\n"
          "- **Other chats' pages keep running** in the background, so going back to a\n"
          "  chat doesn't reload them. Past 12 open pages across all chats, the pages of\n"
          "  the chat you looked at longest ago close. Its tabs keep their address and\n"
@@ -3463,16 +3468,16 @@ constexpr SectionEntry kSections[] = {
          "  The chat on screen and a chat whose page waits on a box never lose their\n"
          "  pages this way.\n"
          "- **Deleting a chat** closes its tabs and stops the dev servers only it was\n"
-         "  using.\n"
-         "- **Address bar.** Type a full address or just a host. `example.com` opens\n"
-         "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
-         "  open over http, so local dev servers work as typed.\n"
-         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.",
+         "  using.",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
+     "- **Address bar.** Type a full address or just a host. `example.com` opens\n"
+         "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
+         "  open over http, so local dev servers work as typed.\n"
+         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.\n"
+         "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
          "  page, inspecting that page rather than GAIA.\n"
          "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
          "  and height you type, turned sideways with **Rotate**, and in light or dark\n"
@@ -3502,7 +3507,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 Send page elements to the chat",
-     "Point at part of a page and ask about it. Click **Select element** in the pane's toolbar (or press **Cmd+Shift+S** on macOS, **Ctrl+Shift+S** on Windows and Linux), then click an element in the page. A chip such as `button.primary \"Save\"` appears above the message box, and you ask your question.",
+     "Point at part of a page and ask about it. Click **Select element** in the pane's toolbar (or press **Cmd+Shift+S** on macOS, **Ctrl+Shift+S** on Windows and Linux), then click an element in the page. A chip such as `button.primary \"Save\"` appears above the message box, and you ask your question.\n"
+         "\n"
+         "Selected elements stay with their chat while the window is open. Wait for\n"
+         "the chat to open before selecting more. Switching chats won't attach them\n"
+         "to your next conversation.",
      "",
      ""},
     {"agent_ui",

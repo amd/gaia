@@ -97,6 +97,48 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
     await page.evaluate(() => document.fonts.ready);
 }
 
+for (const [locale, width] of [['en', 1366], ['ar', 1024], ['en', 390]] as const) {
+    test(`a browser request waits in the right chat while a new draft stays editable (${locale}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: width < 500 ? 680 : 768 });
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => { release = resolve; });
+        let creating = false;
+        await open(page, '', locale, async (p) => {
+            await withBrowserPane(p);
+            await p.route('**/api/sessions', async (route) => {
+                if (route.request().method() !== 'POST') return route.fallback();
+                creating = true;
+                await waiting;
+                await route.fulfill({ json: { ...SESSIONS[0], id: 'pending-page', title: 'Review the checkout page', message_count: 0 } });
+            });
+            await p.route('**/api/chat/permissions/pending-page', (route) =>
+                route.fulfill({ json: { session_id: 'pending-page', mode: 'ask', grants: [] } }));
+        }, width === 1366 ? 'dark' : 'light');
+        const box = page.locator('.new-chat .composer-input');
+        await box.fill('/browser Review the checkout page');
+        await page.locator('.composer-send').click();
+        await expect.poll(() => creating).toBe(true);
+        await page.keyboard.press('Control+Shift+o');
+        await expect(page.locator('.new-chat .composer-chip-permission')).toBeEnabled();
+        const draft = locale === 'ar' ? 'خطط لرحلة قصيرة' : 'Help me plan a weekend away';
+        await box.fill(draft);
+        release();
+        const notice = page.locator('.page-return[role="status"]');
+        await expect(notice).toBeVisible();
+        await expect(box).toBeFocused();
+        await expect(box).toHaveValue(draft);
+        await expect(notice.locator('.link-btn')).toBeInViewport({ ratio: 1 });
+        await expect(notice.locator('.app-notice-close')).toBeInViewport({ ratio: 1 });
+        if (width < 500) await page.locator('.sidebar-toggle').click({ trial: true });
+        expect(await page.evaluate(() => localStorage.getItem('gaia-chat-message-queues') ?? '')).not.toContain('Review the checkout page');
+        // The closed mobile sidebar lives off screen.
+        expect((await audit(page)).filter((p) => width > 480 || /page-return|notice|composer|scrolls sideways/.test(p))).toEqual([]);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
+        await expect(box).toHaveValue(draft);
+    });
+}
+
 for (const locale of ['en', 'ar']) {
     test(`Full access belongs to the first chat even when it opens late (${locale})`, async ({ page }) => {
         let release!: () => void;

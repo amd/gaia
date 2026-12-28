@@ -14,6 +14,10 @@ vi.mock('../services/memoryApi');
 vi.mock('../services/scheduleApi');
 
 import App from '../App';
+import { useBrowserPaneStore } from '../stores/browserPaneStore';
+import { usePickedElementsStore } from '../stores/pickedElementsStore';
+import type { PickedElement } from '../../services/browser-pane/contract';
+import saveButton from '../../../../../../tests/fixtures/browser_pane/picked/save_button.json';
 import { useModelNeededStore } from '../stores/modelNeededStore';
 import * as api from '../services/api';
 import * as memoryApi from '../services/memoryApi';
@@ -666,6 +670,184 @@ describe('a new chat sent several times before it opens', () => {
         await act(async () => finish());
         expect(useChatStore.getState().currentSessionId).toBe('sess-new-0001');
         expect(useChatStore.getState().messageQueues.first?.map((m) => m.text)).toEqual(['first']);
+    });
+
+    it.each(['directly', 'via another chat'])('holds selected page content for its own chat when leaving %s', async (route) => {
+        let finish!: () => void;
+        const older = session({ id: 'older', agent_type: 'gaia' });
+        const first = session({ id: 'browser-first', title: 'New chat', agent_type: 'gaia', message_count: 0 });
+        mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(first); }));
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        render(<App />);
+        const picks = usePickedElementsStore.getState();
+        await screen.findByLabelText('Message');
+        act(() => picks.applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        await sendFirstMessage('Explain this button');
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        if (route === 'via another chat') await userEvent.click(await screen.findByRole('button', { name: older.title }));
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(screen.queryByRole('list', { name: 'Picked elements' })).toBeNull();
+        const next = await typeFirstMessage('Other project');
+        act(() => picks.applyPick({ run: 2, elements: [{ ...saveButton, ref: 'p2', name: 'Other', crop: null } as PickedElement] }));
+        await act(async () => finish());
+        expect(next).toHaveValue('Other project');
+        expect(usePickedElementsStore.getState().chips.map((c) => c.element.ref)).toEqual(['p2']);
+        expect(useChatStore.getState().messageQueues[first.id]).toBeUndefined();
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        expect(JSON.stringify(localStorage)).not.toContain(saveButton.selector);
+        await userEvent.click(await screen.findByRole('button', { name: 'Open chat' }));
+        expect(await screen.findByLabelText('Message')).toHaveValue('Explain this button');
+        expect(usePickedElementsStore.getState().chips.map((c) => c.element.ref)).toEqual(['p1']);
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+        const [id, message, options] = mocked.sendMessageStream.mock.calls[0];
+        expect([id, message]).toEqual([first.id, 'Explain this button']);
+        expect((options as api.SendExtras).pageElements?.map((el) => el.ref)).toEqual(['p1']);
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('Other project');
+        expect(usePickedElementsStore.getState().chips.map((c) => c.element.ref)).toEqual(['p2']);
+        act(() => picks.take());
+    });
+
+    it('keeps the follow-up editable until the first selection goes out after history loads', async () => {
+        let loadHistory!: () => void;
+        mocked.getMessages.mockImplementationOnce(() => new Promise((resolve) => {
+            loadHistory = () => resolve({ messages: [] } as never);
+        }));
+        render(<App />);
+        await screen.findByLabelText('Message');
+        act(() => usePickedElementsStore.getState().applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        await sendFirstMessage('Review this control');
+        await waitFor(() => expect(useChatStore.getState().pendingPrompt?.browser).toBe(true));
+        const box = await screen.findByLabelText('Message');
+        await userEvent.type(box, 'Check the contrast too{Enter}');
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        expect(box).toHaveValue('Check the contrast too');
+        await act(async () => loadHistory());
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+        const [, message, options] = mocked.sendMessageStream.mock.calls[0];
+        expect(message).toBe('Review this control');
+        expect((options as api.SendExtras).pageElements?.map((el) => el.ref)).toEqual(['p1']);
+        expect(box).toHaveValue('Check the contrast too');
+    });
+
+    it('leaves the original tabs and selected elements together when Personalize opens a chat', async () => {
+        const pane = useBrowserPaneStore.getState();
+        render(<App />);
+        await screen.findByLabelText('Message');
+        act(() => {
+            pane.setOpen(true);
+            usePickedElementsStore.getState().applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] });
+        });
+        act(() => requestPersonalize({ connectorId: 'google', displayName: 'Google' }));
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+        expect(useBrowserPaneStore.getState().draftOpen).toBe(true);
+        expect(useBrowserPaneStore.getState().openChats).not.toContain('sess-new-0001');
+        expect((mocked.sendMessageStream.mock.calls[0][2] as api.SendExtras).pageElements).toBeUndefined();
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(usePickedElementsStore.getState().chips.map((chip) => chip.element.ref)).toEqual(['p1']);
+        act(() => {
+            usePickedElementsStore.getState().take();
+            pane.setOpen(false);
+        });
+    });
+
+    it('restores the page request ahead of any early follow-ups without sending the words alone', async () => {
+        let finish!: () => void;
+        const first = session({ id: 'page-and-follow-up', title: 'New chat', agent_type: 'gaia', message_count: 0 });
+        mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(first); }));
+        render(<App />);
+        const box = await screen.findByLabelText('Message');
+        act(() => usePickedElementsStore.getState().applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        await sendFirstMessage('Explain this button');
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        await userEvent.type(box, 'Also check its label{Enter}');
+        expect(box).toHaveValue('');
+        fireEvent.change(box, { target: { value: 'Keep it brief' } });
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        await act(async () => finish());
+        await userEvent.click(await screen.findByRole('button', { name: 'Open chat' }));
+        const draft = 'Explain this button\n\nAlso check its label\n\nKeep it brief';
+        expect(await screen.findByLabelText('Message')).toHaveValue(draft);
+        expect(useChatStore.getState().messageQueues[first.id]).toBeUndefined();
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+        const [id, message, options] = mocked.sendMessageStream.mock.calls[0];
+        expect([id, message]).toEqual([first.id, draft]);
+        expect((options as api.SendExtras).pageElements?.map((el) => el.ref)).toEqual(['p1']);
+    });
+
+    it('ends selection during chat creation and sends only the original elements, before the follow-up', async () => {
+        let finish!: () => void;
+        const first = session({ id: 'active-page', title: 'New chat', agent_type: 'gaia', message_count: 0 });
+        mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(first); }));
+        render(<App />);
+        const box = await screen.findByLabelText('Message');
+        const picks = usePickedElementsStore.getState();
+        act(() => picks.applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        await sendFirstMessage('Explain this button');
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        act(() => picks.applyPick({ run: 1, elements: [{ ...saveButton, ref: 'p2', crop: null } as PickedElement] }));
+        await userEvent.type(box, 'Then check the label{Enter}');
+        await act(async () => finish());
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledOnce());
+        const [id, message, options] = mocked.sendMessageStream.mock.calls[0];
+        expect([id, message]).toEqual([first.id, 'Explain this button']);
+        expect((options as api.SendExtras).pageElements?.map((el) => el.ref)).toEqual(['p1']);
+        expect(useChatStore.getState().messageQueues[first.id]?.map((m) => m.text)).toEqual(['Then check the label']);
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(usePickedElementsStore.getState().chips).toHaveLength(0);
+    });
+
+    it.each(['New chat', 'the sidebar'])('keeps a private browser request while leaving through %s before history loads', async (route) => {
+        const older = session({ id: 'older', title: 'Previous topic', agent_type: 'gaia' });
+        const first = session({ id: 'private-page', private: true, title: 'New chat', agent_type: 'gaia', message_count: 0 });
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        mocked.createSession.mockResolvedValueOnce(first);
+        mocked.getMessages.mockImplementationOnce(() => new Promise(() => { /* keep history loading */ }));
+        render(<App />);
+        await screen.findByLabelText('Message');
+        act(() => usePickedElementsStore.getState().applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        await sendFirstMessage('Check the private page');
+        await waitFor(() => expect(useChatStore.getState().pendingPrompt?.sessionId).toBe(first.id));
+        if (route === 'the sidebar') await userEvent.click(await screen.findByRole('button', { name: older.title }));
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(await screen.findByLabelText('Message')).toHaveValue('');
+        expect(useChatStore.getState().pendingPrompt).toBeNull();
+        expect(readDraft(chatDraftKey(first.id))).toBe('Check the private page');
+        expect(JSON.stringify(localStorage)).not.toContain('Check the private page');
+        expect(mocked.deleteSession).not.toHaveBeenCalled();
+        await userEvent.click(await screen.findByRole('button', { name: 'Open chat' }));
+        expect(await screen.findByLabelText('Message')).toHaveValue('Check the private page');
+        expect(usePickedElementsStore.getState().chips.map((chip) => chip.element.ref)).toEqual(['p1']);
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        act(() => usePickedElementsStore.getState().take());
+    });
+
+    it('keeps a browser selection until the user restores a failed request', async () => {
+        let fail!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(new Error('connection lost'));
+        }));
+        render(<App />);
+        await screen.findByLabelText('Message');
+        act(() => usePickedElementsStore.getState().applyPick({ run: 1, elements: [{ ...saveButton, crop: null } as PickedElement] }));
+        await sendFirstMessage('Review the form');
+        await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        await act(async () => fail());
+        expect(usePickedElementsStore.getState().chips).toHaveLength(0);
+        await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+        act(() => usePickedElementsStore.getState().applyPick({ run: 2, elements: [{ ...saveButton, ref: 'p2', crop: null } as PickedElement] }));
+        expect(screen.getByRole('button', { name: 'Restore draft' })).toBeDisabled();
+        act(() => usePickedElementsStore.getState().remove('p2'));
+        await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('Review the form');
+        expect(usePickedElementsStore.getState().chips.map((c) => c.element.ref)).toEqual(['p1']);
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+        act(() => usePickedElementsStore.getState().take());
     });
 
     it('finishes a slow creation in the original chat without taking a new private draft', async () => {

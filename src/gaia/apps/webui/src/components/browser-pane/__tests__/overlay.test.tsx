@@ -19,6 +19,7 @@ import { BrowserPane } from '../BrowserPane';
 import { OPEN_CHATS_LIMIT, isPaneOpen, useBrowserPaneStore } from '../../../stores/browserPaneStore';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
 import { useChatStore } from '../../../stores/chatStore';
+import { usePickedElementsStore } from '../../../stores/pickedElementsStore';
 import type { GaiaBrowserPaneAPI, PaneCommand, PaneState, TabId } from '../../../../services/browser-pane/contract';
 
 beforeAll(() => {
@@ -196,6 +197,21 @@ describe('BrowserPane', () => {
         delete window.gaiaBrowserPane;
     });
 
+    it('holds the picker while a new chat takes its selection, then makes it available again', async () => {
+        const { api, raw } = paneApi(PAGE);
+        act(() => useBrowserPaneStore.setState({ draftOpen: true }));
+        render(<BrowserPane api={api} />);
+        const button = await screen.findByRole('button', { name: 'Select element' });
+        expect(button).toBeEnabled();
+        act(() => usePickedElementsStore.setState({ opening: true }));
+        expect(raw.setView).toHaveBeenLastCalledWith(null, true, true);
+        expect(button).toBeDisabled();
+        expect(button).toHaveAttribute('title', 'Wait for the chat to open, then select an element.');
+        act(() => usePickedElementsStore.setState({ opening: false }));
+        expect(raw.setView).toHaveBeenLastCalledWith(null, true);
+        expect(button).toBeEnabled();
+    });
+
     it('swaps the live page for a still frame while an overlay is open', async () => {
         const { api, raw } = paneApi(PAGE);
         act(() => useBrowserPaneStore.setState({ draftOpen: true }));
@@ -354,6 +370,29 @@ describe('open or closed per chat', () => {
         expect(openNow()).toBe(true);
         expect(useBrowserPaneStore.getState().draftOpen).toBe(false);
         expect(stored()).toEqual(['chat-new']);
+    });
+
+    it('claims two pending panes out of order without taking the replacement page', () => {
+        const api = paneApi(PAGE).raw;
+        window.gaiaBrowserPane = api as unknown as GaiaBrowserPaneAPI;
+        const pane = useBrowserPaneStore.getState();
+        pane.setOpen(true);
+        const first = pane.holdDraft()!;
+        expect(useBrowserPaneStore.getState().draftOpen).toBe(false);
+        pane.setOpen(true);
+        const second = pane.holdDraft()!;
+        pane.setOpen(true);
+        pane.finishDraft(second, 'later');
+        pane.finishDraft(first, 'first');
+        expect(useBrowserPaneStore.getState().draftOpen).toBe(true);
+        expect(stored()).toEqual(['first', 'later']);
+        expect(api.claimDraft.mock.calls.map((args) => args[0])).toEqual([
+            { action: 'hold', ticket: first.ticket },
+            { action: 'hold', ticket: second.ticket },
+            { action: 'claim', ticket: second.ticket, sessionId: 'later' },
+            { action: 'claim', ticket: first.ticket, sessionId: 'first' },
+        ]);
+        expect(first.ticket).not.toBe(second.ticket);
     });
 
     it("deleting a chat forgets its pane here and tells main to close its tabs", () => {

@@ -3,6 +3,8 @@
 
 /** Zustand store for GAIA Agent UI state. */
 
+import type { HeldPane } from './browserPaneStore';
+import type { ElementChipState } from './pickedElementsStore';
 import { isResearchMessage } from '../utils/research';
 import { nextActivity } from '../utils/runActivity';
 import { create } from 'zustand';
@@ -178,9 +180,18 @@ function readQueues(): Record<string, QueuedMessage[]> {
     }
 }
 
+export interface DraftBrowser {
+    pane?: HeldPane;
+    elements?: ElementChipState[];
+}
+
 export interface PendingPrompt {
     sessionId: string;
     text: string;
+    /** Desktop pages can only be used while the chat is visible. */
+    browser?: boolean;
+    /** Browser follow-ups can enter the text queue only once the page request has started. */
+    followUps?: string[];
     /** Its chat has scheduled the send; New chat can still take it back until then. */
     sending?: boolean;
 }
@@ -407,7 +418,7 @@ interface ChatState {
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
     /** First sends refused after their composer closed. Only kept in this window. */
-    unsentDrafts: { text: string; privateChat: boolean; files: UploadedAttachment[] }[];
+    unsentDrafts: (DraftBrowser & { text: string; privateChat: boolean; files: UploadedAttachment[] })[];
     /** The next new chat starts with the internet on; off keeps even its first turn offline. */
     draftInternet: boolean;
     /**

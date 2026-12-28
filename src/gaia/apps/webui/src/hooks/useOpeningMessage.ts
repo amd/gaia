@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useChatStore, type PendingPrompt } from '../stores/chatStore';
 import type { Message } from '../types';
 import { log } from '../utils/logger';
-import { enqueueFirst } from '../utils/messageQueue';
+import { enqueueFirst, item } from '../utils/messageQueue';
 import { chatDraftKey, readDraft, writeSavedDraft } from '../utils/savedDraft';
 
 /** A new chat's first message, drawn before it is sent; the sent copy keeps its key, so nothing redraws. */
@@ -27,7 +27,7 @@ interface OpeningOptions {
     isLoadingMessages: boolean;
     initializing: boolean;
     mountedRef: MutableRefObject<boolean>;
-    send: MutableRefObject<(text: string, options: { opening: true }) => Promise<boolean>>;
+    send: MutableRefObject<(text: string, options: { opening: true; browser?: boolean }) => Promise<boolean>>;
     /** Puts a first message the chat didn't send back in its box. */
     keep: (text: string) => void;
     /** Restore a refused first message to a private chat in this window only. */
@@ -50,7 +50,7 @@ export function useOpeningMessage({
     const [openingText, setOpeningText] = useState<string | null>(null);
     useEffect(() => {
         const pending = pendingPrompt?.text;
-        if (pending && initializing && !pendingPrompt.sending) {
+        if (pending && initializing && !pendingPrompt.sending && !pendingPrompt.browser) {
             // The chat's queue is saved, so the message outlives a reload, and can be edited or removed.
             const store = useChatStore.getState();
             store.setPendingPrompt(null);
@@ -75,14 +75,15 @@ export function useOpeningMessage({
             }
             if (!mountedRef.current) {
                 // Left for another chat: it goes out when this one is opened again.
-                store.setPendingPrompt({ sessionId: handed.sessionId, text: handed.text });
+                store.setPendingPrompt(pendingPrompt);
                 return;
             }
             store.setPendingPrompt(null);
             // Refused before it went out (GAIA still starting, its model missing): the text is never dropped.
             const unsent = () => {
+                const text = [handed.text, ...(handed.followUps ?? [])].join('\n\n');
                 if (mountedRef.current) {
-                    keepRef.current(handed.text);
+                    keepRef.current(text);
                     return;
                 }
                 // Closed meanwhile: it waits in that chat's box and never goes out without Send.
@@ -90,13 +91,19 @@ export function useOpeningMessage({
                 if (!session) return; // The chat was deleted while the send was pending.
                 const key = chatDraftKey(handed.sessionId);
                 const current = readDraft(key);
-                const restored = current.trim() ? `${handed.text}\n\n${current}` : handed.text;
+                const restored = current.trim() ? `${text}\n\n${current}` : text;
                 if (!writeSavedDraft(key, restored, privateRef.current || session.private)) {
                     log.chat.error(`The first message of chat ${handed.sessionId} was not sent and could not be saved as its draft`);
                 }
             };
-            void send.current(pending, { opening: true })
-                .then((sent) => { if (!sent) unsent(); }, (err) => {
+            void send.current(pending, { opening: true, ...(handed.browser && { browser: true }) })
+                .then((sent) => {
+                    if (!sent) return unsent();
+                    const replies = handed.followUps;
+                    if (replies?.length) {
+                        store.updateQueue(handed.sessionId, (q) => [...replies.map((text) => item(text, 'queued')), ...q]);
+                    }
+                }, (err) => {
                     log.chat.error(`The first message of chat ${handed.sessionId} could not be sent`, err);
                     unsent();
                 })

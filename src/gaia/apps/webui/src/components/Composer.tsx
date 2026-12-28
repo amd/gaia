@@ -17,7 +17,7 @@ import { SKILL_MENU_ID, SkillCommandMenu, skillOptionId } from './SkillCommandMe
 import { SkillTip, useCloseOnScroll, type TipAnchor } from './SkillMention';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { findSkillCommand, namesASkill } from '../utils/skillCommand';
-import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
+import { expandDesktopCommands, hasGaiaBrowserCommand, mergeWithBuiltinCommands } from '../utils/builtinCommands';
 import { browserPaneApi } from '../stores/browserPaneStore';
 import type { Attachment } from '../types';
 import './Composer.css';
@@ -43,6 +43,8 @@ interface ComposerProps {
     stopping?: boolean;
     /** While streaming, Enter still submits: the message is queued for the next turn. */
     queueWhileStreaming?: boolean;
+    /** The text queue cannot carry selected elements or use a hidden browser tab. */
+    waitingMessages?: boolean;
     /** GAIA is waiting on a question, and Enter sends the text as its answer. */
     answering?: boolean;
     /** Blocks typing and sending, with the reason shown as the placeholder. */
@@ -84,7 +86,7 @@ interface LargePaste {
 export { MAX_MESSAGE_CHARS };
 
 export function Composer({
-    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
+    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
     placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
@@ -115,9 +117,14 @@ export function Composer({
     const batchOpen = !largeBatch || attachments.attachments.some((a) => expandedBatch.has(a.id));
     const hasContent = value.trim().length > 0 || (!creatingChat && attachments.hasUploaded);
     // What is sent: the text plus a link for each attached file.
-    const sentLength = (creatingChat ? value.trim() : attachments.compose(value.trim())).length;
+    const typed = value.trim();
+    const sentText = typed.includes('/') && browserPaneApi() ? expandDesktopCommands(typed) : typed;
+    const sentLength = (creatingChat ? sentText : attachments.compose(sentText)).length;
     const tooLong = sentLength > MAX_MESSAGE_CHARS;
-    const chipsBlock = useElementChipsBlock(streaming || starting);
+    const selectionBlock = useElementChipsBlock(streaming || starting || waitingMessages);
+    const pageWaiting = !answering && (streaming || creatingChat || waitingMessages)
+        && browserPaneApi() && hasGaiaBrowserCommand(sentText);
+    const chipsBlock = selectionBlock ?? (pageWaiting ? t('browserPane.block.streaming') : null);
     // A refused file would silently vanish on send, so it must be removed first.
     const showSummary = manyErrors && !batchOpen;
     // Put failures first on the shelf without changing the order sent to GAIA.
@@ -317,6 +324,9 @@ export function Composer({
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
             <ElementChips />
+            {hasContent && chipsBlock && (pageWaiting || streaming || starting || waitingMessages) && (
+                <p className="composer-page-wait" role="status">{chipsBlock}</p>
+            )}
             {creatingChat && deferredFile && <p className="composer-limit-error" role="status">{t('composer.waitForFiles')}</p>}
             {largeBatch && (
                 <button type="button" className="composer-batch" aria-expanded={batchOpen}

@@ -44,6 +44,7 @@ const {
 
 /** @typedef {import("./contract").TabId} TabId */
 /** @typedef {import("./contract").ChatKey} ChatKey */
+/** @typedef {ChatKey | number} TabOwner Includes a held draft, never a view or an agent id. */
 /** @typedef {import("./contract").TabState} TabState */
 /** @typedef {import("./contract").PaneState} PaneState */
 /** @typedef {import("./contract").RecentPage} RecentPage */
@@ -561,15 +562,15 @@ class PaneHost {
     this.window = deps.window;
     this.presses = new PressGuard();
     /** Every chat's tabs; each record's `chat` says whose. */
-    /** @type {Map<TabId, { chat: ChatKey, state: TabState, view: Electron.WebContentsView | null }>} */
+    /** @type {Map<TabId, { chat: TabOwner, state: TabState, view: Electron.WebContentsView | null }>} */
     this.tabs = new Map();
     /** Each chat's own active tab. A chat with no tabs has no entry. */
-    /** @type {Map<ChatKey, TabId>} */
+    /** @type {Map<TabOwner, TabId>} */
     this.activeByChat = new Map();
     /** @type {ChatKey} The chat the window shows; the bridge's attach answers from it. */
     this.shown = null;
     /** Chats most recently shown first: whose pages to close first past LIVE_VIEW_CAP. */
-    /** @type {ChatKey[]} */
+    /** @type {TabOwner[]} */
     this.recency = [null];
     this.nextId = 1;
     this.visible = false;
@@ -577,7 +578,7 @@ class PaneHost {
     /** @type {Electron.Rectangle | null} */
     this.bounds = null;
     /** Each chat's recent pages, the chat visited last at the end. */
-    /** @type {Map<ChatKey, RecentPage[]>} */
+    /** @type {Map<TabOwner, RecentPage[]>} */
     this.recent = deps.recentStore.load();
     /** Recent pages seeded from imported history: shown, but never written to the plain-text recent file. */
     this.seededRecent = new WeakSet();
@@ -608,6 +609,7 @@ class PaneHost {
     this.gone = deps.goneChats;
     /** @type {{ tabId: TabId, session: PickerSession } | null} */
     this.picker = null;
+    this.pickingPaused = false;
     this.pickRuns = 0;
     this.nextPickRef = 1;
     this._cookieDebounceTimer = null;
@@ -661,8 +663,9 @@ class PaneHost {
    *
    * @param {ChatKey} chat
    * @param {boolean} visible
+   * @param {boolean} [pickingPaused] The first message already owns its selection.
    */
-  setView(chat, visible) {
+  setView(chat, visible, pickingPaused = false) {
     if (chat !== null) this.requireLiveChat(chat);
     const before = this.shown;
     if (chat !== before) {
@@ -673,7 +676,8 @@ class PaneHost {
       for (const tab of this.chatTabs(chat)) if (tab.saved) this.restoreView(tab);
     }
     this.visible = visible;
-    if (!visible) this.stopPicking();
+    this.pickingPaused = pickingPaused;
+    if (!visible || pickingPaused) this.stopPicking();
     if (visible && this.activeTabId === null) this.activeByChat.set(chat, this.addTab(chat));
     this.trimViews(chat);
     this.syncViews();
@@ -681,26 +685,52 @@ class PaneHost {
   }
 
   /**
-   * The new-chat screen's first message made `sessionId`: its tabs, and the
-   * screen itself if it still shows, become that chat's. Idempotent.
-   *
-   * @param {string} sessionId
+   * Transfer the draft in place. A numeric ticket is local to this window.
+   * Neither a real session id nor the next draft (null) can select its tabs.
+   * @param {import("./contract").DraftClaim} claim
    */
-  claimDraft(sessionId) {
-    this.requireLiveChat(sessionId);
-    const moved = this.chatTabs(null);
-    for (const tab of moved) tab.chat = sessionId;
-    const draftActive = this.activeByChat.get(null);
-    this.activeByChat.delete(null);
-    if (draftActive !== undefined && !this.activeByChat.has(sessionId)) this.activeByChat.set(sessionId, draftActive);
-    const draftPages = this.recent.get(null);
-    if (draftPages) {
-      this.recent.delete(null);
-      for (const page of [...draftPages].reverse()) this.remember(sessionId, page.url, page.title);
+  claimDraft(claim) {
+    const direct = typeof claim === "string";
+    const from = direct || claim.action === "hold" ? null : claim.ticket;
+    if (!direct && claim.action === "discard") {
+      for (const tab of this.chatTabs(claim.ticket)) this.dropTab(tab);
+      this.activeByChat.delete(claim.ticket);
+      this.recent.delete(claim.ticket);
+      return;
     }
-    if (this.shown === null) {
-      this.shown = sessionId;
-      this.recency = [sessionId, ...this.recency.filter((c) => c !== sessionId)];
+    const to = direct ? claim : claim.action === "hold" ? claim.ticket : claim.sessionId;
+    if (typeof to === "string") this.requireLiveChat(to);
+    if (typeof to === "number" && this.activeByChat.has(to)) return;
+    const moved = this.chatTabs(from);
+    for (const tab of moved) tab.chat = to;
+    const active = this.activeByChat.get(from);
+    this.activeByChat.delete(from);
+    if (active !== undefined && (to === null || !this.activeByChat.has(to))) {
+      if (to === this.shown) this.stopPicking();
+      this.activeByChat.set(to, active);
+    }
+    // A failed request can be restored into a pane that is already on
+    // screen. No chat switch will reload its pages after memory pressure.
+    if (to === this.shown && moved.length) {
+      for (const tab of moved) if (tab.saved) this.restoreView(tab);
+      this.trimViews(to);
+    }
+    const pages = this.recent.get(from);
+    if (pages) {
+      this.recent.delete(from);
+      const urls = new Set(pages.map((page) => page.url));
+      const rest = (this.recent.get(to) ?? []).filter((page) => !urls.has(page.url));
+      this.recent.set(to, [...pages, ...rest].slice(0, RECENT_LIMIT));
+      this.saveRecent();
+    }
+    if (from === null && this.shown === null) {
+      if (typeof to === "number") {
+        this.stopPicking();
+        this.visible = false;
+      } else {
+        this.shown = to;
+        this.recency = [to, ...this.recency.filter((c) => c !== to)];
+      }
     }
     this.syncViews();
     this.publish();
@@ -764,13 +794,13 @@ class PaneHost {
    * A new tab that becomes `chat`'s active tab, or with `behind` waits in the
    * tab strip. A popup opens in its opener's chat.
    *
-   * @param {ChatKey} chat
+   * @param {TabOwner} chat
    * @param {string | null} url
    * @param {{ behind?: boolean }} [options]
    * @returns {TabId}
    */
   openTabIn(chat, url, { behind = false } = {}) {
-    if (chat !== null) this.requireLiveChat(chat);
+    if (typeof chat === "string") this.requireLiveChat(chat);
     if (chat === this.shown && !behind) this.stopPicking();
     const id = this.addTab(chat);
     if (!behind) this.activeByChat.set(chat, id);
@@ -925,6 +955,7 @@ class PaneHost {
     /** @type {Map<ChatKey, RecentPage[]>} */
     const kept = new Map();
     for (const [chat, list] of this.recent) {
+      if (typeof chat === "number") continue;
       const own = list.filter((page) => !this.seededRecent.has(page));
       if (own.length > 0) kept.set(chat, own);
     }
@@ -1208,6 +1239,7 @@ class PaneHost {
 
   /** Start picking elements on the tab the user is looking at, or end it if it runs. */
   async togglePicking() {
+    if (this.pickingPaused) return;
     if (this.picker) {
       this.stopPicking();
       return;
@@ -1223,7 +1255,9 @@ class PaneHost {
       wc,
       allocateRef: () => `p${this.nextPickRef++}`,
       encodeCrop,
-      onSelection: (elements) => this.deps.onPicked({ run, elements }),
+      onSelection: (elements) => {
+        if (this.picker?.session === session) this.deps.onPicked({ chat: this.shown, run, elements });
+      },
       onEnd: () => {
         if (this.picker && this.picker.session === session) {
           this.picker = null;
@@ -1236,12 +1270,13 @@ class PaneHost {
     try {
       await session.start();
     } catch (err) {
+      if (this.picker?.session !== session) return;
       this.picker = null;
       this.publish();
       throw new Error(`Could not start picking elements on ${tab.state.url}: ${err.message}`);
     }
-    // Arrow keys and Escape reach the picker only when the page has focus.
-    wc.focus();
+    // Switching chats can stop the picker while the page is getting ready.
+    if (this.picker?.session === session) wc.focus();
   }
 
   /** End picking, keeping the chips already made. */
@@ -2472,7 +2507,7 @@ class PaneHost {
   // ── Internals ─────────────────────────────────────────────────────────
 
   /**
-   * @param {ChatKey} chat
+   * @param {TabOwner} chat
    * @returns {TabId}
    */
   addTab(chat) {
@@ -2523,7 +2558,7 @@ class PaneHost {
     return id;
   }
 
-  /** @param {ChatKey} chat The chat's tabs, in the order they opened. */
+  /** @param {TabOwner} chat The chat's tabs, in the order they opened. */
   chatTabs(chat) {
     return [...this.tabs.values()].filter((t) => t.chat === chat);
   }
@@ -2564,7 +2599,7 @@ class PaneHost {
    * shown first. Never the shown chat's, `keep`'s, or a chat whose page is
    * busy with the agent or waiting on a box.
    *
-   * @param {ChatKey} keep
+   * @param {TabOwner} keep
    */
   trimViews(keep) {
     let live = [...this.tabs.values()].filter((t) => t.view).length;

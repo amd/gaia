@@ -72,6 +72,10 @@ function readOpenChats(): string[] {
     }
 }
 
+/** Window-only transfer. Tickets are never session IDs or saved preferences. */
+export interface HeldPane { ticket: number; open: boolean }
+let nextTicket = Date.now();
+
 interface BrowserPaneStore {
     /** The last state main pushed. Only connectBrowserPane writes it. */
     pane: PaneState | null;
@@ -85,6 +89,8 @@ interface BrowserPaneStore {
     toggle: () => void;
     /** The new-chat screen's first message made `sessionId`: the screen's tabs and open pane become that chat's. */
     claimDraft: (sessionId: string) => void;
+    holdDraft: () => HeldPane | undefined;
+    finishDraft: (held: HeldPane, destination: ChatKey | undefined) => void;
     /** The chat was deleted: forget its pane here and in main. */
     forgetChat: (sessionId: string) => void;
     setWidth: (width: number) => void;
@@ -120,6 +126,27 @@ export const useBrowserPaneStore = create<BrowserPaneStore>((set, get) => {
                 saveOpenChats([sessionId, ...get().openChats.filter((id) => id !== sessionId)]);
             }
             browserPaneApi()?.claimDraft(sessionId);
+        },
+        holdDraft: () => {
+            const api = browserPaneApi();
+            const { pane, draftOpen } = get();
+            if (!api || (!draftOpen && !(pane?.chat === null && pane.tabs.length))) return;
+            const ticket = ++nextTicket;
+            api.claimDraft({ action: 'hold', ticket });
+            set({ draftOpen: false });
+            return { ticket, open: draftOpen };
+        },
+        finishDraft: ({ ticket, open }, destination) => {
+            const api = browserPaneApi();
+            if (destination === undefined) {
+                api?.claimDraft({ action: 'discard', ticket });
+                return;
+            }
+            api?.claimDraft({ action: 'claim', ticket, sessionId: destination });
+            if (open && destination === null) get().setOpen(true);
+            if (open && destination !== null) {
+                saveOpenChats([destination, ...get().openChats.filter((id) => id !== destination)]);
+            }
         },
         forgetChat: (sessionId) => {
             if (get().openChats.includes(sessionId)) saveOpenChats(get().openChats.filter((id) => id !== sessionId));

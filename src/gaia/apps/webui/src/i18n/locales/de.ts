@@ -198,8 +198,10 @@ const messages: Messages = {
     'row.nextInLine': 'Als Nächstes dran',
     'row.private': 'Privater Chat',
     'row.draft': 'Entwurf',
+    'newChat.browserWaiting': 'Deine Nachricht und die Seite sind bereit zum Senden.',
+    'newChat.unsentBrowser': 'Beim Wiederherstellen kommen auch Browsertabs oder ausgewählte Elemente zurück. Beim Verwerfen werden die gespeicherten Tabs geschlossen.',
     'newChat.unsent': 'Eine frühere Nachricht wurde nicht gesendet',
-    'newChat.unsentOccupied': 'Sende oder lösche den aktuellen Entwurf und entferne seine Dateien, bevor du diesen Entwurf wiederherstellst.',
+    'newChat.unsentOccupied': 'Sende oder lösche zuerst deinen aktuellen Entwurf und entferne Dateien und ausgewählte Seitenelemente.',
     'newChat.unsentHint': 'Prüfe den Entwurf und die Dateien vor dem Senden. Beim Wiederherstellen wird nichts gesendet.',
     'newChat.restoreDraft': 'Entwurf wiederherstellen',
     'newChat.discardDraft': 'Entwurf verwerfen',
@@ -5623,6 +5625,7 @@ const messages: Messages = {
     'browserPane.stopLoading': 'Laden stoppen',
     'browserPane.reload': 'Neu laden',
     'browserPane.select': 'Element auswählen',
+    'browserPane.waitToPick': 'Warte, bis sich der Chat öffnet, und wähle dann ein Element aus.',
     'browserPane.selectStart': 'Ein Element auswählen, um es an den Chat zu senden',
     'browserPane.selectStop': 'Auswahl beenden',
     'browserPane.devTools': 'Entwicklertools',
@@ -5700,7 +5703,7 @@ const messages: Messages = {
     'browserPane.chip.tooMany': 'Eine Nachricht enthält höchstens {max} ausgewählte Elemente. Entferne {n}.',
     'browserPane.block.tooMany': 'Höchstens {max} ausgewählte Elemente',
     'browserPane.block.uploading': 'Ein ausgewähltes Element wird noch hochgeladen',
-    'browserPane.block.streaming': 'Ausgewählte Elemente werden gesendet, sobald GAIA diese Antwort beendet hat',
+    'browserPane.block.streaming': 'Schließe frühere Nachrichten ab oder entferne sie, bevor du diese Seitenanfrage sendest.',
 
     // Settings search
     'settings.search': 'Einstellungen durchsuchen',

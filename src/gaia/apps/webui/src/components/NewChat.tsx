@@ -13,7 +13,7 @@ import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
 import { DraftMemoryChip, PrivateChip, useDraftPrivateItem } from './PrivateChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
-import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { expandDesktopCommands, hasGaiaBrowserCommand } from '../utils/builtinCommands';
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { TryChips } from './TryChips';
 import { QuickTour, type TourStop } from './QuickTour';
@@ -21,7 +21,8 @@ import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
 import { mayBeStarting } from '../services/statusPoll';
-import { useChatStore } from '../stores/chatStore';
+import { type DraftBrowser, useChatStore } from '../stores/chatStore';
+import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
 import * as messageQueue from '../utils/messageQueue';
 import { setVisibleInterval } from '../utils/visibleInterval';
@@ -40,8 +41,10 @@ import { tEn, useT, type Translate } from '../i18n/useT';
 import { visibleName } from './CalendarApproval';
 
 /** Ties a pending creation to the box that requested it, even after navigation. */
-export interface ChatOrigin {
+export interface ChatOrigin extends DraftBrowser {
     readonly active: boolean;
+    /** Submitted while the first request waits, in the order entered. */
+    readonly followUps: string[];
     departed?: ReturnType<typeof takeNewChatDraft>;
     sessionId?: string;
 }
@@ -231,7 +234,8 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     const hasLibraryFiles = useChatStore((s) => s.draftDocumentIds.length > 0);
     // An ordinary message can resume in a fresh, empty composer. A private
     // one is only shown after the user explicitly asks to see it.
-    const [resume] = useState(() => interrupted && !interrupted.privateChat && !interrupted.files.length && !draftPrivate &&
+    const [resume] = useState(() => interrupted && !interrupted.privateChat && !interrupted.pane && !interrupted.elements &&
+        !interrupted.files.length && !draftPrivate &&
         !hasLibraryFiles && !initialText && !readDraft(NEW_CHAT_DRAFT_KEY) ? interrupted : null);
     const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, resume?.text ?? initialText, draftPrivate);
     useEffect(() => {
@@ -262,7 +266,8 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     const innerRef = useRef<HTMLDivElement | null>(null);
     const composerRef = useRef<HTMLDivElement | null>(null);
     const attachments = useAttachments();
-    const hasLocalFiles = attachments.attachments.length > 0;
+    const picked = usePickedElementsStore((s) => s.chips.length > 0);
+    const hasLocalFiles = attachments.attachments.length > 0 || picked;
     useLayoutEffect(() => {
         if (hasLocalFiles) onFilesAdded?.();
     }, [hasLocalFiles, onFilesAdded]);
@@ -314,6 +319,11 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     const sendingRef = useRef(false);
     // Sent while the chat was still being created: they wait in its queue, never dropped.
     const heldRef = useRef<string[]>([]);
+    useLayoutEffect(() => {
+        if (!sending) return;
+        usePickedElementsStore.setState({ opening: true });
+        return () => usePickedElementsStore.setState({ opening: false });
+    }, [sending]);
     const send = useCallback(async (message: string, draft = '') => {
         if (!message) return;
         if (sendingRef.current) {
@@ -329,18 +339,23 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
         setAgentRefused(false);
         // Cleared now, so anything typed while the chat is created is a new message.
         setText('');
-        const origin: ChatOrigin = { get active() { return live.current; } };
+        const origin: ChatOrigin = {
+            get active() { return live.current; },
+            followUps: heldRef.current,
+            elements: usePickedElementsStore.getState().detach(),
+        };
         const putBack = () => {
             // The first message already includes the upload links. Put back the
             // words alone so removing a chip also removes the file from the next send.
             const unsent = [draft, ...heldRef.current.splice(0), origin.departed?.text].filter(Boolean).join('\n\n');
             if (origin.active && !origin.departed) {
+                if (origin.elements) usePickedElementsStore.getState().restore(null, origin.elements);
                 if (unsent) setText((current) => current ? `${unsent}\n\n${current}` : unsent);
             } else {
                 // Never mix text from a departed composer into a replacement draft.
                 const item = {
                     text: unsent, privateChat: draftPrivate || !!origin.departed?.memoryOnly,
-                    files: attachments.uploadedFiles(),
+                    files: attachments.uploadedFiles(), pane: origin.pane, elements: origin.elements,
                 };
                 useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, item] }));
             }
@@ -380,7 +395,8 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
             return;
         }
         const typed = text.trim();
-        if (browserPaneApi() && hasGaiaBrowserCommand(typed)) {
+        const command = browserPaneApi() ? expandDesktopCommands(typed) : typed;
+        if (browserPaneApi() && hasGaiaBrowserCommand(command)) {
             useBrowserPaneStore.getState().setOpen(true);
         }
         if (readingSkillsRef.current) return;
@@ -398,7 +414,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
             // Edited during the wait: the box now holds the message the user means, so it stays unsent.
             if (!live.current || textNowRef.current !== text) return;
         }
-        await send(attachments.compose(withResearch(typed, null)), typed);
+        await send(attachments.compose(withResearch(command, null)), typed);
     }, [agentProblem, attachments, send, text, t]);
 
     useEffect(() => {
@@ -468,9 +484,11 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                 setDraftPrivate(true);
                 writeSavedDraft(NEW_CHAT_DRAFT_KEY, interrupted.text, true);
             }
+            if (interrupted.elements) usePickedElementsStore.getState().restore(null, interrupted.elements);
             attachments.restoreUploaded(interrupted.files);
             setText(interrupted.text);
         }
+        if (interrupted.pane) useBrowserPaneStore.getState().finishDraft(interrupted.pane, restore ? null : undefined);
         setReviewing(false);
         useChatStore.setState((s) => ({ unsentDrafts: s.unsentDrafts.slice(1) }));
         inputRef.current?.focus();
@@ -544,6 +562,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                                 {interrupted.text}
                                 {interrupted.files.map((f) => <bdi key={f.id}><FileText size={14} aria-hidden="true" />{f.name}</bdi>)}
                             </blockquote>
+                            {(interrupted.pane || interrupted.elements) && <p>{t('newChat.unsentBrowser')}</p>}
                             <p>{t(occupied ? 'newChat.unsentOccupied' : 'newChat.unsentHint')}</p>
                             <div>
                                 <button type="button" className="link-btn" disabled={occupied} onClick={() => finishRecovery(true)}>{t('newChat.restoreDraft')}</button>

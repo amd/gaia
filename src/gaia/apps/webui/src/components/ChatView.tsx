@@ -44,7 +44,8 @@ import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
-import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { usePickedElementsStore } from '../stores/pickedElementsStore';
+import { expandDesktopCommands, hasGaiaBrowserCommand } from '../utils/builtinCommands';
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { HistoryNotice } from './ChatNotices';
 import { PermissionPrompt } from './PermissionPrompt';
@@ -137,6 +138,8 @@ interface SendOptions {
     reconnect?: number;
     /** Opens the chat, so it goes ahead of anything queued. */
     opening?: boolean;
+    /** A desktop page cannot follow a send into a background text queue. */
+    browser?: boolean;
 }
 
 /** Rows a long chat draws in its first frame; the older ones follow in the next task. */
@@ -665,10 +668,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // reconnect=N re-attaches a stream that went silent, replacing the dead one still marked live.
         const reconnect = reattach ? options?.reconnect ?? 0 : 0;
         const fromComposer = !reattach && givenText === undefined;
-        const text = (fromComposer ? input : givenText ?? '').trim();
+        const typed = (fromComposer ? input : givenText ?? '').trim();
+        const text = fromComposer && browserPaneApi() ? expandDesktopCommands(typed) : typed;
+        const hasSelection = fromComposer && usePickedElementsStore.getState().chips.length > 0;
+        const pageRequest = options?.browser || hasSelection || !!(fromComposer && browserPaneApi() && hasGaiaBrowserCommand(text));
         const hasAttachments = fromComposer && attach.hasUploaded;
         const hasImage = fromComposer && attach.hasImage;
-        if (fromComposer && readingSkillsRef.current) return false;
+        if (fromComposer && (readingSkillsRef.current || pendingPrompt?.browser)) return false;
         let leftDuringRead = false;
         if (fromComposer && researchNeedsSkills(text, sessionId)) {
             readingSkillsRef.current = true;
@@ -699,6 +705,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             return composed;
         };
         const queueForLeftChat = async () => {
+            if (pageRequest) return false;
             if (deleteFailure.current !== failureBefore || (hasDeletes() && await flushMessageDelete())) return false;
             const queued = takeDraft();
             if (fromComposer) clearSavedDraft(chatDraftKey(sessionId));
@@ -728,6 +735,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             // Don't double-attach if a stream is already live in this view.
             if (isStreaming && !reconnect) return false;
         } else if (!fromQueue && (text || hasAttachments) && (isInitializing || isStreaming || comparingRef.current || waiting)) {
+            if (pageRequest) return false;
             // Asked now: a queued send skips the check below, and the image would reach a turn that can't see it.
             if (hasImage && !modelKnownReady('vision') && !(await ensureModel('vision'))) return false;
             // Its own turn by default: a model handed a message mid-turn may finish without answering it.
@@ -1514,7 +1522,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (!reattach) {
             const bpApi = browserPaneApi();
             const pane = useBrowserPaneStore.getState().pane;
-            const activeTab = pane?.tabs.find((tab) => tab.id === pane.activeTabId);
+            const activeTab = pane?.chat === sessionId ? pane.tabs.find((tab) => tab.id === pane.activeTabId) : undefined;
             if (bpApi && activeTab && activeTab.control === 'user') {
                 await bpApi.setControl(activeTab.id, 'shared').catch((err) => {
                     log.ui.warn('Could not auto-resume paused browser tab before send', err);
@@ -1529,7 +1537,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         streamController = controller;
         abortRef.current = controller;
         return true;
-    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
+    }, [input, attach, isStreaming, sessionId, session, pendingPrompt?.browser, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
@@ -2250,11 +2258,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         streaming={isStreaming}
                         stopping={stopping}
                         queueWhileStreaming
+                        waitingMessages={queue.length > 0 || comparing || initializing}
                         disabledReason={composerBlocked}
                         starting={initializing}
                         attachments={attach}
                         inputRef={inputRef}
-                        preparing={preparing}
+                        preparing={preparing || pendingPrompt?.browser}
                         onEditLast={retiredAgent || queueReturningToDraft ? undefined : lastQueued ? () => handleEditQueued(lastQueued.id) : !busy ? handleEditLast : undefined}
                         placeholder={answeringId
                             ? t('composer.answerQuestion')

@@ -170,6 +170,12 @@
     outline: none;
 }
 
+.composer-page-wait {
+    color: var(--text-secondary);
+    font-size: var(--fs-ui);
+    margin: 0 0 4px;
+}
+
 .composer-limit-error {
     margin: 4px 0 0;
     overflow-wrap: anywhere;

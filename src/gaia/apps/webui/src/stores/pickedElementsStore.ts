@@ -3,12 +3,13 @@
 
 /**
  * Elements the user picked in the browser pane, as chips in the composer
- * until the next message takes them. The pane belongs to the window, not to
- * one chat, so the chips do too. Each chip's crop uploads as soon as it
+ * until that chat's next message takes them. The window keeps inactive
+ * chips in memory only. Each chip's crop uploads as soon as it
  * arrives and travels like any image attachment.
  */
 
 import { create } from 'zustand';
+import { onSessionRemoved, useChatStore } from './chatStore';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import type { PageElementWire, PickEvent, PickedElement } from '../../services/browser-pane/contract';
@@ -29,6 +30,8 @@ export interface ElementChipState {
 }
 
 interface PickedElementsStore {
+    /** A first send owns the draft until a chat is assigned or the user moves on. */
+    opening: boolean;
     chips: ElementChipState[];
     /** Refs the user removed; a later event of the run that picked them must not bring them back. */
     dismissed: string[];
@@ -37,6 +40,8 @@ interface PickedElementsStore {
     remove: (ref: string) => void;
     /** The chips as the next chat request carries them; clears the composer. */
     take: () => PageElementWire[] | undefined;
+    detach: () => ElementChipState[] | undefined;
+    restore: (chat: string | null, chips: ElementChipState[]) => void;
 }
 
 function cropFile(element: PickedElement): File {
@@ -54,23 +59,36 @@ export function toWire(chip: ElementChipState): PageElementWire {
     };
 }
 
+const waiting = new Map<string | null, ElementChipState[]>();
+
 export const usePickedElementsStore = create<PickedElementsStore>((set, get) => {
-    const update = (ref: string, change: Partial<ElementChipState>) =>
-        set((s) => ({ chips: s.chips.map((c) => (c.element.ref === ref ? { ...c, ...change } : c)) }));
+    const update = (chat: string | null, ref: string, change: Partial<ElementChipState>) => {
+        const active = chat === useChatStore.getState().currentSessionId;
+        const chips = active ? get().chips : waiting.get(chat);
+        if (!chips) return;
+        const next = chips.map((c) => (c.element.ref === ref ? { ...c, ...change } : c));
+        if (active) set({ chips: next });
+        else waiting.set(chat, next);
+    };
 
     const upload = (element: PickedElement) => {
+        const chat = useChatStore.getState().currentSessionId;
         api.uploadFile(cropFile(element))
-            .then((res) => update(element.ref, { uploading: false, cropUrl: res.url }))
+            .then((res) => update(chat, element.ref, { uploading: false, cropUrl: res.url }))
             .catch((err) => {
                 log.chat.error(`Could not upload the picture of picked element ${element.ref}`, err);
-                update(element.ref, { uploading: false, error: err instanceof Error ? err.message : String(err) });
+                update(chat, element.ref, { uploading: false, error: err instanceof Error ? err.message : String(err) });
             });
     };
 
     return {
         chips: [],
+        opening: false,
         dismissed: [],
-        applyPick: ({ run, elements }) => {
+        applyPick: ({ chat, run, elements }) => {
+            const { currentSessionId, pendingPrompt } = useChatStore.getState();
+            if (chat !== undefined && chat !== currentSessionId) return;
+            if (get().opening || (pendingPrompt?.browser && pendingPrompt.sessionId === currentSessionId)) return;
             const before = new Map(get().chips.map((c) => [c.element.ref, c]));
             const fresh: PickedElement[] = [];
             const mine = elements.filter((e) => !get().dismissed.includes(e.ref)).map((element): ElementChipState => {
@@ -98,11 +116,27 @@ export const usePickedElementsStore = create<PickedElementsStore>((set, get) => 
             })),
         remove: (ref) =>
             set((s) => ({ chips: s.chips.filter((c) => c.element.ref !== ref), dismissed: [...s.dismissed, ref] })),
-        take: () => {
+        take: () => get().detach()?.map(toWire),
+        detach: () => {
             const { chips } = get();
             if (chips.length === 0) return undefined;
             set({ chips: [] });
-            return chips.map(toWire);
+            return chips;
+        },
+        restore: (chat, chips) => {
+            if (chat === useChatStore.getState().currentSessionId) set((s) => ({ chips: [...chips, ...s.chips] }));
+            else waiting.set(chat, [...chips, ...(waiting.get(chat) ?? [])]);
         },
     };
 });
+
+useChatStore.subscribe(({ currentSessionId: next }, { currentSessionId: previous }) => {
+    if (next === previous) return;
+    const { chips } = usePickedElementsStore.getState();
+    if (chips.length) waiting.set(previous, chips);
+    const incoming = waiting.get(next);
+    waiting.delete(next);
+    if (chips.length || incoming) usePickedElementsStore.setState({ chips: incoming ?? [] });
+});
+
+onSessionRemoved((id) => waiting.delete(id));

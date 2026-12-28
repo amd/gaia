@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { AppWindow, Menu, X } from 'lucide-react';
 import { Sidebar, type ChatListState } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { NewChat, type ChatOrigin } from './components/NewChat';
@@ -28,6 +28,8 @@ import { WhatsNew } from './components/WhatsNew';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
+import { usePickedElementsStore } from './stores/pickedElementsStore';
+import { hasGaiaBrowserCommand } from './utils/builtinCommands';
 import { researchOn, useChatStore } from './stores/chatStore';
 import { isResearchMessage } from './utils/research';
 import { useUiAuthStore } from './stores/uiAuthStore';
@@ -267,6 +269,25 @@ function App() {
     const flagshipMissingRef = useRef(flagshipMissing);
     flagshipMissingRef.current = flagshipMissing;
     const [createError, setCreateError] = useState<string | null>(null);
+    const [browserDraft, setBrowserDraft] = useState<string | null>(null);
+    // The history request can still be pending after the chat exists. Save
+    // its page request on *any* chat switch, before another opening replaces it.
+    useEffect(() => useChatStore.subscribe((state, previous) => {
+        if (state.currentSessionId === previous.currentSessionId) return;
+        const pending = previous.pendingPrompt;
+        if (!pending?.browser || pending.sessionId !== previous.currentSessionId || state.pendingPrompt !== pending) return;
+        const chat = state.sessions.find((s) => s.id === pending.sessionId);
+        if (!chat) return;
+        const key = chatDraftKey(chat.id);
+        const text = [pending.text, ...(pending.followUps ?? []), readDraft(key)].filter(Boolean).join('\n\n');
+        writeSavedDraft(key, text, chat.private);
+        state.setPendingPrompt(null);
+        setBrowserDraft(chat.id);
+    }), []);
+    const waitingForPage = useChatStore((s) => browserDraft && s.sessions.some((chat) => chat.id === browserDraft));
+    useEffect(() => {
+        if (browserDraft && (!waitingForPage || currentSessionId === browserDraft)) setBrowserDraft(null);
+    }, [browserDraft, waitingForPage, currentSessionId]);
     // The New chat box holds a first message the missing agent refused.
     const [heldForAgent, setHeldForAgent] = useState(false);
     // A task picked at the end of setup that needs the user to finish typing it.
@@ -755,6 +776,7 @@ function App() {
         openingChat.current = null;
         if (!request.origin) return false;
         request.origin.departed = takeNewChatDraft();
+        request.origin.pane = useBrowserPaneStore.getState().holdDraft();
         useChatStore.getState().releaseDraftChoices();
         return true;
     }, []);
@@ -828,15 +850,27 @@ function App() {
         // owns the follow-up, tabs and controls. Honor Send in the original chat.
         const left = openingChat.current !== request || request.external?.edited();
         if (openingChat.current === request) openingChat.current = null;
+        // A hidden chat cannot use the desktop's page. Keep that request with
+        // its tabs for review instead of dispatching it through the text queue.
+        const browser = !!origin && (!!origin.elements || !!origin.pane?.open ||
+            (!!browserPaneApi() && (hasGaiaBrowserCommand(text) || (!left && useBrowserPaneStore.getState().draftOpen))));
+        if (origin?.elements) usePickedElementsStore.getState().restore(session.id, origin.elements);
+        if (origin?.pane) useBrowserPaneStore.getState().finishDraft(origin.pane, session.id);
         const privateDraft = !!session.private || store.draftPrivate;
-        if (origin) moveNewChatDraft(session.id, privateDraft, modeError ? text : '', origin.departed);
-        else if (modeError) writeSavedDraft(chatDraftKey(session.id), text, privateDraft);
+        // A queued reply must never overtake a page request still waiting for
+        // its user. Keep the submitted replies with it until it actually starts.
+        const followUps = browser ? origin?.followUps.splice(0) : undefined;
+        if (origin) {
+            const refused = modeError || (left && browser) ? [text, ...(followUps ?? [])].join('\n\n') : '';
+            moveNewChatDraft(session.id, privateDraft, refused, origin.departed);
+        } else if (modeError) writeSavedDraft(chatDraftKey(session.id), text, privateDraft);
         addSession(session);
         if (left) {
             if (researchOn(store, null) && isResearchMessage(text)) store.setResearch(session.id, true);
-            if (!modeError) store.updateQueue(session.id, (q) => enqueueFirst(q, text));
-            else setCreateError(getT()(internetUnset ? 'newChat.internetFailed' : 'newChat.modeFailed', { error: requestErrorParam(modeError) }));
-            return !modeError;
+            if (modeError) setCreateError(getT()(internetUnset ? 'newChat.internetFailed' : 'newChat.modeFailed', { error: requestErrorParam(modeError) }));
+            else if (browser) setBrowserDraft(session.id);
+            else store.updateQueue(session.id, (q) => enqueueFirst(q, text));
+            return !modeError && !browser;
         }
         if (origin) {
             store.clearDraftDocuments();
@@ -847,7 +881,8 @@ function App() {
             store.resetDraftPermissionMode();
         }
         // Before the switch, so main moves the screen's tabs instead of showing the chat empty.
-        useBrowserPaneStore.getState().claimDraft(session.id);
+        // Setup and Connectors can start their own chats from a populated draft.
+        if (origin) useBrowserPaneStore.getState().claimDraft(session.id);
         setCurrentSession(session.id);
         setMessages([]);
         setDraftText('');
@@ -858,7 +893,7 @@ function App() {
             setCreateError(getT()(key, { error: requestErrorParam(modeError) }));
             return false;
         }
-        setPendingPrompt({ sessionId: session.id, text });
+        setPendingPrompt({ sessionId: session.id, text, ...(browser && { browser: true, followUps }) });
         return true;
     }, [addSession, setCurrentSession, setMessages, setPendingPrompt, loadAgents, loadDefaultPermissionMode]);
 
@@ -904,7 +939,7 @@ function App() {
         let returned: string | undefined;
         // A first message the chat had not sent yet comes back to the new chat's box.
         const unsent = store.pendingPrompt?.sessionId === outgoing ? store.pendingPrompt : null;
-        if (unsent) {
+        if (unsent && !unsent.browser) {
             const key = chatDraftKey(unsent.sessionId);
             const followUp = readDraft(key);
             const privateChat = store.sessions.find((s) => s.id === outgoing)?.private;
@@ -1324,6 +1359,19 @@ function App() {
                         </div>
                         <button type="button" className="app-notice-close" onClick={dismissRestoreNotice} aria-label={t('banner.dismiss')}>
                             <X size={14} />
+                        </button>
+                    </div>
+                )}
+                {browserDraft && waitingForPage && browserDraft !== currentSessionId && !createError && (
+                    <div className="app-notice page-return" role="status">
+                        <AppWindow size={18} aria-hidden="true" />
+                        <span>{t('newChat.browserWaiting')}</span>
+                        <button type="button" className="link-btn" onClick={() => {
+                            openChatFromNotification(browserDraft);
+                            setBrowserDraft(null);
+                        }}>{t('notifications.devices.openChat')}</button>
+                        <button type="button" className="app-notice-close" onClick={() => setBrowserDraft(null)} aria-label={t('banner.dismiss')}>
+                            <X size={16} aria-hidden="true" />
                         </button>
                     </div>
                 )}
