@@ -1569,6 +1569,10 @@ constexpr SectionEntry kSections[] = {
          "| **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |\n"
          "| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |\n"
          "\n"
+         "GAIA searches the title and readable text of a saved HTML page, including table rows.\n"
+         "If JavaScript fills in the page and GAIA finds no readable text, open it in a\n"
+         "browser, print it to PDF and attach the PDF instead.\n"
+         "\n"
          "In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide\n"
          "the values of settings whose names end in a word such as `password`, `secret`,\n"
          "`token` or `credential`, or in a key such as `api_key` or `private_key`, before it\n"
@@ -2963,12 +2967,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices",
-     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
+     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
      "",
      "settings.permissions"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices \342\200\272 Settings \342\206\222 Safety and privacy \342\206\222 Permissions in full",
-     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Auto, Workspace or Full access\n"
+     "**Settings \342\206\222 Safety and privacy \342\206\222 Permissions** lists every chat in Workspace or Full access, in Auto when new chats start in Ask,\n"
          "or with \"always allow\" answers, and lets you turn them off or revoke them; those end\n"
          "when GAIA restarts. Its **Allowed in every chat** list holds the answers kept\n"
          "for every chat, with **Remove** and **Remove all**. A removal applies to the\n"
@@ -3391,7 +3395,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
+     "- **A frozen page doesn't hold you up.** If a page stops answering when you or\n"
+         "  GAIA open another address in its tab, it is ended after about 10 seconds and\n"
+         "  the new page loads. Anything typed into the frozen page is lost. Back, Forward\n"
+         "  and Reload don't end a frozen page; open an address instead.\n"
+         "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
          "  page, inspecting that page rather than GAIA.\n"
          "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
          "  and height you type, turned sideways with **Rotate**, and in light or dark\n"
@@ -3492,8 +3500,10 @@ constexpr SectionEntry kSections[] = {
          "  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n"
          "  pressing Enter, asks the same way on a page that shows such a button.\n"
          "- **The prompt names what GAIA will press.** It reads like *Click the button\n"
-         "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
-         "  own name for the button, so check the site after them. If GAIA can't tell\n"
+         "  \"Open the gate\" on http://localhost:5173*. When several buttons share a name,\n"
+         "  it adds the words beside the one GAIA picked, like *Click the button \"Add to\n"
+         "  cart\" in \"Desk lamp $20\"*. The words in quotes come from the page, so check\n"
+         "  the site after them. If GAIA can't tell\n"
          "  what it would press, or the page has changed since it looked, the prompt says so.\n"
          "- **GAIA doesn't send the same thing twice.** After a press that sent\n"
          "  something, such as an order, it won't press the same button again while the\n"
@@ -3505,14 +3515,14 @@ constexpr SectionEntry kSections[] = {
          "  to open the window.\n"
          "- **GAIA doesn't ask about an address the pane can't open,** such as the port\n"
          "  one of GAIA's own services uses. It is told why and what to use instead.\n"
-         "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
-         "  this chat is read straight away, so previewing what it built just works.\n"
-         "- **Any other site asks first, `localhost` included,** with **Allow once**,",
+         "- **Dev servers GAIA started need no approval.** A server GAIA started for",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
+     "  this chat is read straight away, so previewing what it built just works.\n"
+         "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
+         "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
          "  programs on this PC listen on `localhost` too, so a local page is not\n"
          "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
          "  page moves to another site while GAIA is reading it,\n"
@@ -3898,7 +3908,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings",
      "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
          "| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n"
-         "| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n"
+         "| **Safety and privacy** | **Permissions** | Every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in** | Permissions |\n"
          "|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n"
          "| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n"
          "|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n"
@@ -3996,7 +4006,7 @@ constexpr SectionEntry kSections[] = {
      "settings.images|settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Permissions",
-     "Every chat in Auto, Workspace or Full access or with \"always allow\" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.",
+     "Every chat in Workspace or Full access (and in Auto, when new chats start in Ask) or with \"always allow\" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.",
      "settings.permissions",
      "settings.permissions"},
     {"agent_ui",

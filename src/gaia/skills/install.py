@@ -173,6 +173,7 @@ def install_skill(
     force: bool = False,
     confirm: Optional[Confirmer] = None,
     assume_yes: bool = False,
+    check_only: bool = False,
 ) -> InstallResult:
     """Install ``name[@version-range]`` from the hub into the user skills root.
 
@@ -186,6 +187,9 @@ def install_skill(
         force: Replace an already-installed copy.
         confirm: Prompt callback for dangerous grants at ``community``.
         assume_yes: Pre-approve dangerous grants (``--yes``, for CI).
+        check_only: Run every check and stop before anything is written, so a
+            caller can ask a person about an install only when it would go
+            through. The result describes what the install would do.
 
     Returns:
         An :class:`InstallResult` describing the version, tier, and signature.
@@ -294,6 +298,21 @@ def install_skill(
             confirmer=confirmer,
         )
 
+        result = InstallResult(
+            name=name,
+            version=version,
+            path=target,
+            requested=spec,
+            claimed_tier=claimed,
+            attested_tier=attested,
+            installed_tier=tier,
+            signature=signature,
+            permissions=list(skill.gaia.permissions),
+            replaced_version=previous.version if previous else "",
+        )
+        if check_only:
+            return result
+
         # Built in a staging directory and swapped in whole, so a loader in
         # another process sees the old copy or the new one, never a partial one.
         staging = _staging_dir(destination_root, name)
@@ -384,18 +403,9 @@ def install_skill(
             _remove_staging(staging, target, retired, undo_incomplete)
     resolver.reload()
 
-    return InstallResult(
-        name=name,
-        version=version,
-        path=target,
-        requested=spec,
-        claimed_tier=claimed,
-        attested_tier=attested,
-        installed_tier=tier,
-        signature=signature,
-        permissions=list(skill.gaia.permissions),
-        replaced_version=previous.version if previous else "",
-    )
+    # Read again under the lock: another process may have replaced the copy.
+    result.replaced_version = previous.version if previous else ""
+    return result
 
 
 #: Directory under a skills root holding installs in progress. Discovery reads

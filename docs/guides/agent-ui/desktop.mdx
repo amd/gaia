@@ -147,6 +147,10 @@ The shortcut works while you're typing in a page in the pane too.
   over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC
   open over http, so local dev servers work as typed.
 - **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.
+- **A frozen page doesn't hold you up.** If a page stops answering when you or
+  GAIA open another address in its tab, it is ended after about 10 seconds and
+  the new page loads. Anything typed into the frozen page is lost. Back, Forward
+  and Reload don't end a frozen page; open an address instead.
 - **Developer tools** opens Chromium's DevTools docked at the bottom of the
   page, inspecting that page rather than GAIA.
 - **Responsive** shows the page at a phone, tablet or laptop size, at a width
@@ -251,8 +255,10 @@ browser tool result says which browser answered.
   prompt, even on a page on this PC. Pressing Enter or Space, or typing and
   pressing Enter, asks the same way on a page that shows such a button.
 - **The prompt names what GAIA will press.** It reads like *Click the button
-  "Open the gate" on http://localhost:5173*. The words in quotes are the page's
-  own name for the button, so check the site after them. If GAIA can't tell
+  "Open the gate" on http://localhost:5173*. When several buttons share a name,
+  it adds the words beside the one GAIA picked, like *Click the button "Add to
+  cart" in "Desk lamp $20"*. The words in quotes come from the page, so check
+  the site after them. If GAIA can't tell
   what it would press, or the page has changed since it looked, the prompt says so.
 - **GAIA doesn't send the same thing twice.** After a press that sent
   something, such as an order, it won't press the same button again while the

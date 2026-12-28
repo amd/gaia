@@ -440,7 +440,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         };
         if (testImportError(out["stdout"].get_ref<const std::string&>()) ||
             testImportError(out["stderr"].get_ref<const std::string&>())) {
-            note = "Test imports failed. Check the project's documented runner, working directory and environment "
+            note = "Test imports failed. Check the project's documented runner, working folder and environment "
                    "before editing imports. For pytest projects, python -m pytest from the project root puts the "
                    "current directory on the import path. Check missing dependencies if that still fails.";
         }
@@ -572,7 +572,7 @@ ToolInfo BashTools::getShellState(std::shared_ptr<ShellSession> session) {
     ToolInfo info;
     info.name = "get_shell_state";
     info.description =
-        "Read the shell session's state: its current working directory and starting directory. "
+        "Read the shell session's state: its current working folder and the folder it started in. "
         "Runs no command and reports no environment variables. Shell commands share one session, "
         "so a 'cd' from an earlier command stays in effect.";
     info.parameters = {};

@@ -26,6 +26,7 @@
 #include "gaia/agent.h"
 #include "gaia/api_server.h"
 #include "gaia/process.h"
+#include "gaia/shell_guard.h"
 #include "gaia/types.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
@@ -166,6 +167,23 @@ TEST(LongInput, ScriptChecksReadALongCommandInOnePass) {
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python -c \"import os; for " + words + "\""), "");
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python" + std::string(bytes, ' ') + "-c 'print(1)'"), "");
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("echo python" + std::string(bytes, '3')), "");
+}
+
+TEST(LongInput, APowerShellScriptIsReadInOnePass) {
+    const size_t bytes = 1 << 16;
+    for (const std::string unit : {"$x ", "$(", "$((", "`n", "`", "$? ", "$1 ", "\\", "powershell ", "powershell -ep ",
+                                   "(", "'", "<<E ", "pwsh -c \"$(", "$(a;", "\"$(\" "}) {
+        const std::string many = repeated(unit, bytes);
+        for (const std::string& text : {"powershell -c \"" + many + "\"", many + "; powershell -c \"$_\"",
+                                        "powershell -Command - <<EOF\n" + many + "\nEOF\n"}) {
+            const auto start = Clock::now();
+            const std::string runs = gaia::GaiaAgent::keepScriptDollars(text, many);
+            EXPECT_LT(secondsSince(start), 1.0) << unit << " in " << text.substr(0, 30);
+            const auto judging = Clock::now();
+            gaia::judgeShellCommand(runs, "", {}, nullptr);
+            EXPECT_LT(secondsSince(judging), 2.0) << unit << " in " << text.substr(0, 30);
+        }
+    }
 }
 
 TEST(LongInput, ScriptDollarsTheShellSetsAreLeftAlone) {
