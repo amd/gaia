@@ -2642,6 +2642,27 @@ TEST_F(GaiacppSidecar, ACredentialCommandsCardOffersNoAlways) {
     }
 }
 
+TEST_F(GaiacppSidecar, WaitCardShowsTheProbesFolderWithoutMovingTheShell) {
+    const fs::path sub = work_ / "preview";
+    fs::create_directories(sub);
+    const std::vector<std::string> folders{sub.u8string(), "preview", ""};
+    for (const auto& dir : folders) {
+        json args = {{"command", "python --version"}, {"timeout", 5}};
+        if (!dir.empty()) args["working_directory"] = dir;
+        mock().pushResponse(toolReply("wait_for_condition", args));
+        mock().pushResponse(answerReply("Cancelled."));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.u8string()});
+    for (size_t i = 0; i < folders.size(); ++i) {
+        const auto card = runTurn(*this, port_, "wait-dir-" + std::to_string(i), "preview-folder", allowed, "deny");
+        ASSERT_TRUE(card);
+        EXPECT_EQ(card->value("action", ""), "wait_for_condition") << card->dump();
+        const auto& context = card->at("prompt_context");
+        EXPECT_EQ(fs::u8path(context.value("working_directory", "")), folders[i].empty() ? work_ : sub) << card->dump();
+    }
+}
+
 TEST_F(GaiacppSidecar, ARejectedTurnDoesNotRegisterAnAppPort) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const json bad = queryBody("bad-port-turn", "go", {{"max_steps", 0}, {"app_ports", json::array({8123})}});

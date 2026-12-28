@@ -29,6 +29,9 @@ ToolInfo sleepTool(std::function<bool()> cancelled);
 /// `cancelled` is polled while waiting so Stop ends the wait within a moment.
 ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cancelled);
 
+/// A wait changes folder just for the probe. Show its folder on the card without moving the shell.
+std::string waitPromptFolder(const json& args, const std::string& cwd);
+
 /// The probe's command as the folder checks must judge it: a relative path in it is read
 /// from `working_directory` when one is given, not from the shell's folder.
 std::string waitCommandAsRun(const json& args);

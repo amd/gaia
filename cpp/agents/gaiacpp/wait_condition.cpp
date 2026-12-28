@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <filesystem>
 #include <string>
 #include <thread>
 
@@ -54,12 +55,24 @@ bool intArg(const json& args, const char* key, int fallback, int* out) {
     return false;
 }
 
+std::string waitDirectory(const json& args) {
+    const auto dir = args.find("working_directory");
+    return dir != args.end() && dir->is_string() ? paths::expandUser(dir->get<std::string>()) : "";
+}
+
 }  // namespace
+
+std::string waitPromptFolder(const json& args, const std::string& cwd) {
+    namespace fs = std::filesystem;
+    const std::string directory = waitDirectory(args);
+    if (directory.empty()) return cwd;
+    const auto target = fs::u8path(paths::fromShellPath(directory));
+    return (fs::u8path(cwd) / target).make_preferred().u8string();
+}
 
 std::string waitCommandAsRun(const json& args) {
     const std::string command = args.value("command", "");
-    const auto dir = args.find("working_directory");
-    const std::string directory = dir != args.end() && dir->is_string() ? paths::expandUser(dir->get<std::string>()) : "";
+    const std::string directory = waitDirectory(args);
     return directory.empty() ? command : "cd " + singleQuoted(directory) + " && " + command;
 }
 

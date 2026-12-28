@@ -57,6 +57,7 @@
 #include "model_turns.h"
 #include "path_utils.h"
 #include "stdio_server.h"
+#include "wait_condition.h"
 #include "workspace_command.h"
 #include "question.h"
 #include "wire_util.h"
@@ -1471,7 +1472,8 @@ private:
         }
         if (!card.changes.empty()) ev["changes_scope"] = grantLabel(card.changes);
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
-        const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
+        std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
+        if (tool == "wait_for_condition") runsIn = waitPromptFolder(args, runsIn);
         if (!runsIn.empty()) ev["prompt_context"] = {{"working_directory", runsIn}};
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
         if (tool == "web_fetch" || tool == "download_file") {

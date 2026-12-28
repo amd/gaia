@@ -272,6 +272,23 @@ TEST(WaitForConditionTest, ADeclinedWaitDoesNotRun) {
     EXPECT_FALSE(ran);
 }
 
+TEST(WaitForConditionTest, WaitCardNamesTheSameFolderAsTheProbe) {
+    testsupport::ScopedHome home;
+    const auto folder = [](const std::string& dir) {
+        return fs::u8path(waitPromptFolder({{"working_directory", dir}}, "chat"));
+    };
+    EXPECT_EQ(folder(""), fs::path("chat"));
+    EXPECT_EQ(folder("preview"), fs::path("chat") / "preview");
+    EXPECT_EQ(folder("~/build"), home.path() / "build");
+#ifdef _WIN32
+    for (const auto* dir : {"/D/preview", "/cygdrive/D/preview", R"(D:\preview)"}) {
+        EXPECT_EQ(waitPromptFolder({{"working_directory", dir}}, R"(C:\chat)"), R"(D:\preview)") << dir;
+    }
+#else
+    EXPECT_EQ(folder("/d/preview"), fs::path("/d/preview"));
+#endif
+}
+
 TEST(WaitForConditionTest, AWorkingDirectoryInTheHomeFolderIsWhereTheProbeRuns) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "working_directory needs a POSIX shell";
     testsupport::ScopedHome home;
