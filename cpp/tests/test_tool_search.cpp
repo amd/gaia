@@ -74,10 +74,22 @@ TEST(SearchToolsTest, AnEmptyQueryIsNotRun) {
 
 TEST(SearchToolsTest, AFourthSearchInOneTurnIsRefused) {
     ToolRegistry r = sampleRegistry();
-    ToolInfo t = searchToolsTool(r, nullptr, [] { return kMaxToolSearches; });
-    json out = t.callback(json{{"query", "screenshot"}});
+    int searches = kMaxToolSearches - 1;
+    std::vector<std::string> collected;
+    ToolInfo t = searchToolsTool(
+        r, nullptr, [&] { return searches; },
+        [&](const std::string& query) {
+            collected.push_back(query);
+            return "Still starting: tracker";
+        });
+    const json last = t.callback(json{{"query", "screenshot"}});
+    EXPECT_EQ(last["mcp_servers"], "Still starting: tracker");
+    ++searches;
+    const json out = t.callback(json{{"query", "tracker"}});
     EXPECT_EQ(out["status"], "error");
     EXPECT_EQ(out["executed"], false);
+    EXPECT_FALSE(out.contains("mcp_servers"));
+    EXPECT_EQ(collected, std::vector<std::string>{"screenshot"});
 }
 
 TEST(SearchToolsTest, AHeldBackToolIsFoundAndRunThroughCallTool) {

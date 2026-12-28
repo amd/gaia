@@ -307,6 +307,32 @@ TEST_F(McpStartupTest, ASearchThatNamesAStartingServerWaitsForItWithoutChangingT
     EXPECT_NE(sentStart(ask(*a)).find("mcp_tracker_get_script"), std::string::npos) << "listed from the next message";
 }
 
+TEST_F(McpStartupTest, ARefusedFourthSearchDoesNotWaitForTheServerItNames) {
+    server("tracker", true);
+    auto a = agent();
+    connect(*a);
+    for (const char* query : {"weather", "calendar", "books", "tracker script"}) {
+        mock_.pushResponse(toolCall("search_tools", {{"query", query}}));
+    }
+    mock_.pushResponse(answer("done"));
+
+    // Release the server only once the model sees the refusal, or to unblock a regression.
+    bool replied = false;
+    std::thread later([&] {
+        replied = testsupport::waitUntil([&] { return mock_.requestCount() >= 5; }, "the refused search",
+                                         std::chrono::seconds(10));
+        release("tracker");
+    });
+    a->processQuery("look for the tracker");
+    later.join();
+
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_TRUE(replied);
+    EXPECT_EQ(a->startingMcpServers(), std::vector<std::string>{"tracker"});
+    ASSERT_GE(bodies.size(), 5u);
+    EXPECT_NE(bodies.back().find("Searched 3 times this turn"), std::string::npos);
+}
+
 TEST_F(McpStartupTest, ASearchForSomethingElseDoesNotWait) {
     server("silent", true);
     auto a = agent();

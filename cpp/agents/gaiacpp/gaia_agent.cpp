@@ -1831,7 +1831,7 @@ void GaiaAgent::registerTools() {
     if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
     if (automations_) automations_->registerTools(toolRegistry());
     toolRegistry().registerTool(callToolTool(toolRegistry()));
-    ToolInfo search = searchToolsTool(
+    toolRegistry().registerTool(searchToolsTool(
         toolRegistry(),
         [this] {
             std::map<std::string, std::string> unloaded;
@@ -1848,14 +1848,8 @@ void GaiaAgent::registerTools() {
             int n = 0;
             for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
             return n;
-        });
-    search.callback = [this, find = std::move(search.callback)](const json& args) -> json {
-        const std::string servers = takeInMcpServersFor(args.value("query", ""));
-        json found = find(args);
-        if (!servers.empty()) found["mcp_servers"] = servers;
-        return found;
-    };
-    toolRegistry().registerTool(std::move(search));
+        },
+        [this](const std::string& query) { return takeInMcpServersFor(query); }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||

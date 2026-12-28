@@ -194,7 +194,8 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
 }
 
 ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<std::string, std::string>()> skills,
-                         std::function<int()> searchesThisTurn) {
+                         std::function<int()> searchesThisTurn,
+                         std::function<std::string(const std::string&)> collectServers) {
     ToolInfo info;
     info.name = "search_tools";
     info.description =
@@ -203,16 +204,19 @@ ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<st
     info.parameters = {{"query", ToolParamType::STRING, true, "What you want to do, in plain words."}};
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
-    info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn)](
-                        const json& args) -> json {
+    info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn),
+                     collectServers = std::move(collectServers)](const json& args) -> json {
         if (searchesThisTurn && searchesThisTurn() >= kMaxToolSearches) {
             return {{"status", "error"},
                     {"error", "Searched " + std::to_string(kMaxToolSearches) +
                                   " times this turn. Use a tool from your list, or tell the user what is missing."},
                     {"executed", false}};
         }
-        return searchTools(registry, skills ? skills() : std::map<std::string, std::string>{},
-                           args.value("query", ""));
+        const auto query = args.value("query", "");
+        const std::string servers = collectServers ? collectServers(query) : "";
+        json found = searchTools(registry, skills ? skills() : std::map<std::string, std::string>{}, query);
+        if (!servers.empty()) found["mcp_servers"] = servers;
+        return found;
     };
     return info;
 }

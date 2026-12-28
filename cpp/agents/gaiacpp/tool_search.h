@@ -27,10 +27,12 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
                  const std::string& query);
 
 /// The search_tools tool. `skills` is read at call time; `searchesThisTurn` says how many
-/// searches this turn already ran.
+/// searches this turn already ran. A search within the limit can collect the
+/// tools of a starting server it names before looking up matches.
 ToolInfo searchToolsTool(const ToolRegistry& registry,
                          std::function<std::map<std::string, std::string>()> skills,
-                         std::function<int()> searchesThisTurn);
+                         std::function<int()> searchesThisTurn,
+                         std::function<std::string(const std::string&)> collectServers = nullptr);
 
 /// The one always-listed route to a held-back tool: runs it through the
 /// registry's own checks, so finding a tool never changes the sent list.
