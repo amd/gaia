@@ -352,8 +352,11 @@ UNPARSEABLE = "?? not a page ??"
 MISSING = None
 
 
-def _write_pdf(path, entries, count=None):
-    """A PDF with one page per *entries* item: its text, UNPARSEABLE or MISSING."""
+def _write_pdf(path, entries, count=None, first_contents=None, extra=None):
+    """A PDF with one page per *entries* item: its text, UNPARSEABLE or MISSING.
+
+    *first_contents* replaces page 1's ``/Contents``; *extra* adds objects by number.
+    """
     kids = [4 + 2 * n for n in range(len(entries))]
     objects = {
         1: "<< /Type /Catalog /Pages 2 0 R >>",
@@ -370,6 +373,9 @@ def _write_pdf(path, entries, count=None):
         content = f"BT /F1 12 Tf 72 700 Td ({entry}) Tj ET"
         objects[kid] = PAGE.format(kid + 1)
         objects[kid + 1] = f"<< /Length {len(content)} >>\nstream\n{content}\nendstream"
+    if first_contents is not None:
+        objects[4] = objects[4].replace("5 0 R", first_contents)
+    objects.update(extra or {})
     data = b"%PDF-1.4\n"
     size = max(objects) + 1
     table = ["0000000000 65535 f "] * size
@@ -466,6 +472,90 @@ def test_an_undamaged_file_reports_no_damaged_pages(tmp_path):
     assert result["num_pages"] == 2
     assert "damaged_pages" not in result
     assert "damaged_pages_note" not in result
+
+
+BAD_ASCII85 = "9jqo^{BlbD-BleB1DJ+*~>"
+
+
+# The same table as PartsOfAPagesContent in cpp/tests/test_pdf_text.cpp: both
+# readers must agree. 5 is page 1's text, 20 a damaged stream, 21 null, 22 a number.
+@pytest.mark.parametrize(
+    "contents, text_read, damaged",
+    [
+        ("[5 0 R null]", True, False),
+        ("[null 5 0 R]", True, False),
+        ("[5 0 R 99 0 R]", True, False),
+        ("[5 0 R 21 0 R]", True, False),
+        ("[]", False, False),
+        ("[null]", False, False),
+        ("null", False, False),
+        ("[99 0 R]", False, True),
+        ("99 0 R", False, True),
+        ("[5 0 R 20 0 R]", False, True),
+        ("[20 0 R null]", False, True),
+        ("[5 0 R 22 0 R]", False, True),
+    ],
+)
+def test_parts_of_a_pages_content(tmp_path, contents, text_read, damaged):
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        first_contents=contents,
+        extra={
+            20: f"<< /Length {len(BAD_ASCII85)} /Filter /ASCII85Decode >>\n"
+            f"stream\n{BAD_ASCII85}\nendstream",
+            21: "null",
+            22: "42",
+        },
+    )
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert result["success"], result
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert ("first text" in text) == text_read
+    assert result.get("damaged_pages", []) == ([1] if damaged else [])
+    assert "[Page 2]\nsecond text" in text
+
+
+def test_a_file_saved_before_damaged_pages_were_named_is_read_again(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", MISSING, "third text"])
+    older = ("[Page 1]\nfirst text\n\n[Page 2]\nthird text", {"num_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert not result.get("from_cache")
+    assert result["damaged_pages"] == [2]
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert "[Page 3]\nthird text" in text
+    assert _index(tmp_path, pdf)[0]["from_cache"]
+
+
+def test_saved_captions_follow_their_page_past_a_lost_one(tmp_path):
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", MISSING, "third text"])
+    with patch("gaia.rag.sdk.AgentSDK"):
+        sdk = RAGSDK(RAGConfig(cache_dir=str(tmp_path / "cache")))
+    captions = [{"image_num": 1, "text": "Saved chart"}]
+    page = sdk._merge_page_texts("third text", captions, 2)
+    older = (
+        f"[Page 1]\nfirst text\n\n[Page 2]\n{page}",
+        {"num_pages": 2, "vlm_pages": 1, "total_images": 1},
+    )
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+
+    # The model sees no picture now: the first open retries, the next keeps the caption.
+    assert _index(tmp_path, pdf)[0]["from_cache"]
+    result, sdk = _index(tmp_path, pdf)
+
+    assert not result.get("from_cache")
+    assert result["damaged_pages"] == [2]
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert text.count("Saved chart") == 1
+    assert "[Page 3] ### 🖼️ IMAGE 1" in text
+    assert "[Page 2] ###" not in text
 
 
 def test_page_numbers_are_named_as_ranges():

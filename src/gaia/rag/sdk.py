@@ -65,7 +65,12 @@ from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
-from gaia.rag.pdf_utils import damaged_pages_note, pdf_parse_limits, take_out_lost_pages
+from gaia.rag.pdf_utils import (
+    check_page_content,
+    damaged_pages_note,
+    pdf_parse_limits,
+    take_out_lost_pages,
+)
 from gaia.rag.text_units import (
     SENTENCE_BREAK,
     estimate_tokens,
@@ -105,7 +110,7 @@ from gaia.utils.xlsx_formulas import (
 _SETTINGS_MASK = 2
 
 #: Raise a format's number when its reader's text changes: older indexes are rebuilt.
-_READER_VERSIONS = {".docx": 2, ".pptx": 1, ".xlsx": 2}
+_READER_VERSIONS = {".docx": 2, ".pdf": 1, ".pptx": 1, ".xlsx": 2}
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -464,6 +469,21 @@ _CAPTIONS = re.compile(
 
 def _caption_blocks(text: str) -> Dict[str, str]:
     return {m[1]: m[0].rstrip() for m in _CAPTIONS.finditer(text)}
+
+
+def _captions_after_lost_pages(
+    saved: Dict[str, str], lost: set, total: int
+) -> Dict[str, str]:
+    """Captions saved by the PDF reader before version 1, under today's numbers.
+
+    That reader skipped a lost page, so every later page had a lower number.
+    """
+    kept = [page for page in range(1, total + 1) if page not in lost]
+    return {
+        str(page): saved[str(old)].replace(f"[Page {old}]", f"[Page {page}]")
+        for old, page in enumerate(kept, 1)
+        if str(old) in saved
+    }
 
 
 def _picture_numbers(block: str) -> set:
@@ -2232,6 +2252,8 @@ class RAGSDK:
             extract_start = time_module.time()
             lost_pages = set(take_out_lost_pages(reader))
             total_pages = len(reader.pages) + len(lost_pages)
+            if previous and lost_pages and expected_pages is None:
+                previous = _captions_after_lost_pages(previous, lost_pages, total_pages)
             if expected_pages is not None and total_pages != expected_pages:
                 # A hidden slide can shift all subsequent captions. Fall back
                 # before asking the model to describe any pages twice.
@@ -2326,6 +2348,7 @@ class RAGSDK:
                 # Step 1: Extract text with pypdf
                 text_warning = None
                 try:
+                    check_page_content(page)
                     pypdf_text = normalize_arabic_pdf_text(extract_pdf_page_text(page))
                 except LimitReachedError:
                     raise
@@ -3806,7 +3829,9 @@ These positions indicate where to split the text."""
 
         # PDF files
         if file_type == ".pdf":
-            text, num_pages, pdf_metadata = self._extract_text_from_pdf(file_path)
+            text, num_pages, pdf_metadata = self._extract_text_from_pdf(
+                file_path, previous=previous
+            )
             metadata["num_pages"] = num_pages
             metadata["vlm_pages"] = pdf_metadata.get("vlm_pages", 0)
             metadata["total_images"] = pdf_metadata.get("total_images", 0)

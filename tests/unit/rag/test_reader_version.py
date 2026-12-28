@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""An unchanged Office document is read again after its reader changes."""
+"""An unchanged Office document or PDF is read again after its reader changes."""
 
 from __future__ import annotations
 
@@ -42,6 +42,13 @@ def _xlsx(path):
     workbook.save(str(path))
 
 
+def _pdf(path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    page = canvas.Canvas(str(path))
+    page.drawString(72, 720, NEW_TEXT)
+    page.save()
+
+
 def _image_pptx(path, slides, titled=True):
     """A deck with one picture on each slide."""
     _picture_deck(path, [1] * slides, titled=titled)
@@ -64,7 +71,7 @@ def _picture_deck(path, counts, titled=True):
     deck.save(str(path))
 
 
-_WRITERS = {".docx": _docx, ".pptx": _pptx, ".xlsx": _xlsx}
+_WRITERS = {".docx": _docx, ".pdf": _pdf, ".pptx": _pptx, ".xlsx": _xlsx}
 
 
 @pytest.fixture(params=sorted(_WRITERS))

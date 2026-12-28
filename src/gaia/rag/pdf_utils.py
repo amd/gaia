@@ -156,6 +156,48 @@ def take_out_lost_pages(reader) -> List[int]:
     return [number for number, slot in enumerate(slots, 1) if not slot]
 
 
+def check_page_content(page) -> None:
+    """Raise ``PdfReadError`` when *page* points at content that isn't there.
+
+    pypdf reads such a page as blank. An absent part of a ``/Contents`` array is
+    fine while another part holds content. Same rule as ``PageReader::read`` in
+    ``cpp/src/pdf_text.cpp``.
+    """
+    try:
+        from pypdf.errors import (  # pylint: disable=import-outside-toplevel
+            PdfReadError,
+        )
+        from pypdf.generic import (  # pylint: disable=import-outside-toplevel
+            ArrayObject,
+            IndirectObject,
+            NullObject,
+            PdfObject,
+            StreamObject,
+        )
+    except ImportError:  # pragma: no cover - PyPDF2 reads its pages as it always did
+        return
+
+    source = page.get("/Contents")
+    if not isinstance(source, PdfObject) or isinstance(source, NullObject):
+        return  # a blank page
+    contents = source.get_object()
+    if isinstance(contents, StreamObject):
+        return
+    if not isinstance(contents, ArrayObject):
+        raise PdfReadError("its content is missing")
+    missing = found = False
+    for part in contents:
+        piece = part.get_object()
+        if piece is None or isinstance(piece, NullObject):
+            missing = missing or isinstance(part, IndirectObject)
+        elif isinstance(piece, StreamObject):
+            found = True
+        else:
+            raise PdfReadError("part of its content is not page content")
+    if missing and not found:
+        raise PdfReadError("its content is missing")
+
+
 def prepare_image_for_vlm(image_bytes: bytes) -> dict:
     """Downscale and re-encode an image as the PNG or JPEG the VLM is sent.
 

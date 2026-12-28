@@ -449,6 +449,38 @@ TEST(PdfTextTest, MissingContentIsDamageNotABlankPage) {
     EXPECT_EQ(damaged, std::vector<int>{1});
 }
 
+// The same table as test_parts_of_a_pages_content in tests/unit/rag/test_damaged_pdf_page.py: both
+// readers must agree. 5 is page 1's text, 7 a damaged stream, 8 null, 9 a number, 99 not in the file.
+TEST(PdfTextTest, PartsOfAPagesContent) {
+    struct Case {
+        const char* contents;
+        bool textRead, damaged;
+    };
+    const std::vector<Case> cases = {
+        {"[5 0 R null]", true, false},   {"[null 5 0 R]", true, false},  {"[5 0 R 99 0 R]", true, false},
+        {"[5 0 R 8 0 R]", true, false},  {"[]", false, false},           {"[null]", false, false},
+        {"null", false, false},          {"[99 0 R]", false, true},      {"99 0 R", false, true},
+        {"[5 0 R 7 0 R]", false, true},  {"[7 0 R null]", false, true},  {"[5 0 R 9 0 R]", false, true},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.contents);
+        const std::string page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 10 0 R >> >> /Contents ";
+        const std::string pdf = buildPdf({"<< /Type /Catalog /Pages 2 0 R >>",
+                                          "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                                          page + c.contents + " >>", page + "6 0 R >>",
+                                          stream("BT /F1 12 Tf 72 700 Td (First) Tj ET"),
+                                          stream("BT /F1 12 Tf 72 700 Td (Second) Tj ET"),
+                                          stream("9jqo^{BlbD-BleB1DJ+*~>", " /Filter /ASCII85Decode"), "null", "42",
+                                          kHelvetica});
+        std::vector<int> damaged;
+        const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged));
+        ASSERT_EQ(pages.size(), 2u);
+        EXPECT_EQ(pages[0].find("First") != std::string::npos, c.textRead) << pages[0];
+        EXPECT_EQ(damaged, c.damaged ? std::vector<int>{1} : std::vector<int>{});
+        EXPECT_NE(pages[1].find("Second"), std::string::npos) << pages[1];
+    }
+}
+
 TEST(PdfTextTest, AFormIsStillReadAfterADamagedPageUsedIt) {
     const std::string page = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 8 0 R >> /XObject << /X1 6 0 R /X2 ";
     const std::string pdf = buildPdf(

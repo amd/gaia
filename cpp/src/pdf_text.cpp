@@ -1302,12 +1302,20 @@ public:
         if (contents.t == Obj::T::Stream) {
             data = doc_.streamData(contents);
         } else if (contents.t == Obj::T::Arr) {
+            // Same rule as check_page_content in src/gaia/rag/pdf_utils.py.
+            bool missing = false, found = false;
             for (const Obj& part : *contents.arr) {
                 const Obj piece = doc_.resolve(part);
-                if (piece.t != Obj::T::Stream) throw std::runtime_error("part of its content is missing");
+                if (piece.t == Obj::T::Null) {  // an absent part: the others still hold text
+                    missing = missing || part.t == Obj::T::Ref;
+                    continue;
+                }
+                if (piece.t != Obj::T::Stream) throw std::runtime_error("part of its content is not page content");
+                found = true;
                 data += doc_.streamData(piece);
                 data += '\n';
             }
+            if (missing && !found) throw std::runtime_error("its content is missing");
         }
         State st;
         run(data, resources, st, 0);
