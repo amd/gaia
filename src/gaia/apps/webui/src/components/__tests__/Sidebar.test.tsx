@@ -12,6 +12,7 @@ import type { Document, Session } from '../../types';
 import * as messageQueue from '../../utils/messageQueue';
 import { INDEX_POLL_MS } from '../../utils/documentLibrary.core';
 import { CHAT_DELETE_UNDO_MS } from '../../utils/undo';
+import { chatDraftKey, clearSavedDraft, NEW_CHAT_DRAFT_KEY, writeSavedDraft } from '../../utils/savedDraft';
 
 vi.mock('../../services/api');
 
@@ -32,6 +33,7 @@ const SESSIONS = [
 
 beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem('gaia.sidebar.tools');
     // Only Date is faked, so RTL's async helpers keep real timers.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 8, 29, 12));
@@ -61,6 +63,28 @@ function fakeUndoTimer() {
 }
 
 describe('Sidebar', () => {
+    it('marks unfinished conversations only after leaving them and never reveals the text', () => {
+        const key = chatDraftKey('a');
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const row = screen.getByRole('button', { name: 'Fix the build' });
+        const start = screen.getByRole('button', { name: 'New chat' });
+        act(() => { writeSavedDraft(NEW_CHAT_DRAFT_KEY, 'private notes', true); });
+        expect(start).not.toHaveTextContent('Draft');
+        act(() => useChatStore.setState({ currentSessionId: 'a' }));
+        expect(start).toHaveAccessibleDescription('Draft');
+        act(() => { writeSavedDraft(key, 'change the action'); });
+        expect(row).not.toHaveTextContent('Draft');
+        act(() => useChatStore.setState({ currentSessionId: 'b' }));
+        expect(row).toHaveAccessibleDescription('Draft');
+        expect(row).toHaveTextContent('Draft');
+        expect(document.body).not.toHaveTextContent(/private notes|change the action/);
+        act(() => {
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+            clearSavedDraft(key);
+        });
+        expect(screen.queryByText('Draft')).toBeNull();
+    });
+
     it('groups chats by recency', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         const list = screen.getByRole('navigation', { name: 'Recent chats' });
@@ -80,6 +104,7 @@ describe('Sidebar', () => {
 
     it('Connectors opens the connectors settings pane', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'More tools' }));
         fireEvent.click(screen.getByRole('button', { name: 'Connectors' }));
         expect(useChatStore.getState().settingsSection).toBe('connectors');
     });
@@ -145,10 +170,22 @@ describe('Sidebar', () => {
         expect(onNewChat).toHaveBeenCalledOnce();
     });
 
-    it('Skills opens the skills settings, beside Memory and Scheduled tasks', () => {
+    it('remembers the expanded tools and keeps the everyday actions available either way', () => {
+        const first = render(<Sidebar onNewChat={vi.fn()} />);
+        const tools = () => screen.getByRole('button', { name: 'More tools' });
+        expect(screen.getByRole('button', { name: 'Documents' })).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull();
+        fireEvent.click(tools());
+        first.unmount();
         render(<Sidebar onNewChat={vi.fn()} />);
+        expect(tools()).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByRole('button', { name: 'Scheduled' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Memory' })).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: /Skills/ }));
         expect(useChatStore.getState().settingsSection).toBe('skills');
+        fireEvent.click(tools());
+        expect(screen.getByRole('button', { name: 'Skills' })).toHaveAttribute('aria-current', 'page');
+        expect(screen.queryByRole('button', { name: 'Scheduled' })).toBeNull();
     });
 
     it('opens a chat', () => {

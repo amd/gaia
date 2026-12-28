@@ -162,6 +162,21 @@ def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path):
     assert _index(tmp_path, workbook)[0]["from_cache"]
 
 
+@pytest.mark.parametrize("version", [2, 3])
+def test_docx_cache_without_headers_is_replaced(tmp_path, version):
+    docx = pytest.importorskip("docx")
+    path = tmp_path / "invoice.docx"
+    doc = docx.Document()
+    doc.sections[0].header.paragraphs[0].text = "Invoice GAIA11880"
+    doc.save(path)
+    _cache_older_text(tmp_path, path, reader_version=version)
+
+    result, served = _index(tmp_path, path)
+    assert not result.get("from_cache")
+    assert "Invoice GAIA11880" in served
+    assert _index(tmp_path, path)[0]["from_cache"]
+
+
 def test_raising_a_reader_version_reads_the_file_again(tmp_path, document):
     _index(tmp_path, document)
     assert _index(tmp_path, document)[0]["from_cache"]

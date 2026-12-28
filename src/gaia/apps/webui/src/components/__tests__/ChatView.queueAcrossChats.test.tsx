@@ -11,7 +11,7 @@ import * as messageQueue from '../../utils/messageQueue';
 import type { Session, StreamEvent } from '../../types';
 import * as api from '../../services/api';
 import { QUEUE_BUSY_WAIT_MS, resetQueueDispatch, startQueueDispatcher } from '../../services/queueDispatch';
-import { chatDraftKey, readSavedDraft } from '../../utils/savedDraft';
+import { chatDraftKey, clearSavedDraft, readSavedDraft } from '../../utils/savedDraft';
 
 vi.mock('../../services/api');
 
@@ -177,6 +177,7 @@ describe('leaving a chat while it answers', () => {
         expect(screen.getByLabelText('Message')).toHaveValue('private draft');
         expect(readSavedDraft(chatDraftKey(A))).toBe('');
         expect(queueOf(A)).toEqual([]);
+        clearSavedDraft(chatDraftKey(A));
     });
 
     it('looks up offered messages after Stop before restoring the unsent queue', async () => {

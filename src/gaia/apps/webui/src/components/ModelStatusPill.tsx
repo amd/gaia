@@ -123,7 +123,7 @@ export function ModelStatusPill() {
             <button
                 ref={anchor}
                 type="button"
-                className="sb-location"
+                className={placeText && name ? 'sb-location has-place' : 'sb-location'}
                 onClick={() => setOpen((v) => !v)}
                 aria-haspopup="dialog"
                 aria-expanded={open}
