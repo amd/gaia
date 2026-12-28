@@ -6418,7 +6418,7 @@ def _prompt_user_for_delete(model_name: str) -> bool:
 
 def _check_disk_space(size_gb: float, free_bytes: int, path: str) -> bool:
     """
-    Check that the server's model cache has room for a download.
+    Check that a download leaves the server's model cache room to spare.
 
     Args:
         size_gb: Download size in GB
@@ -6431,14 +6431,17 @@ def _check_disk_space(size_gb: float, free_bytes: int, path: str) -> bool:
     Raises:
         InsufficientDiskSpaceError: If not enough space
     """
-    free_gb = free_bytes / (1024**3)
-    required_gb = size_gb * 1.5  # Need 50% buffer for extraction/temp files
+    from gaia.llm.model_fit import low_disk_text
+    from gaia.llm.surface_hints import TUI_LOW_DISK_HINT
 
-    if free_gb < required_gb:
+    # Decimal GB, like size_gb.
+    short = low_disk_text(
+        size_gb, free_bytes / 1e9, f"Lemonade's model drive ({path})", ", then retry"
+    )
+    if short:
         raise InsufficientDiskSpaceError(
-            f"Insufficient disk space in Lemonade's model cache ({path}): "
-            f"need {required_gb:.1f}GB, have {free_gb:.1f}GB free. "
-            f"Free up space on that drive and retry."
+            f"Not enough disk space to download the model. {short} "
+            f"{TUI_LOW_DISK_HINT}"
         )
     return True
 

@@ -18,6 +18,7 @@ import { MODE_ICONS, RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState,
 import { InfoBubble } from './InfoBubble';
 import { ProviderModelWarning, SupportTag } from './SupportTag';
 import { formatPrice } from './settings/cloudPrice';
+import { useModelDownload } from '../hooks/useModelDownload';
 import { useT, type Translate } from '../i18n/useT';
 import { LOCAL_PROVIDER, providerName, providerNotice, runModeOfModelId, runModeOfProvider, shownInModelMenus } from '../utils/providerText';
 import { lostModelShort, lostModelText } from '../utils/lostModel';
@@ -154,6 +155,7 @@ export function RunModeChip() {
 
 function ModePicker() {
     const t = useT();
+    const { requestDownload, downloadPrompt } = useModelDownload();
     const active = useModelStore((s) => s.active);
     const select = useModelStore((s) => s.select);
     const queued = useModelStore((s) => s.queued);
@@ -431,7 +433,10 @@ function ModePicker() {
         setRequestsPending((n) => n + 1);
         setError(null);
         try {
-            await api.downloadModel(model);
+            if (!(await requestDownload(model))) {
+                setPickAfterDownload((p) => (p?.model === model ? null : p));
+                return;
+            }
             await load(true);
         } catch (err) {
             setPickAfterDownload((p) => (p?.model === model ? null : p));
@@ -440,7 +445,7 @@ function ModePicker() {
             setDownloading(null);
             setRequestsPending((n) => n - 1);
         }
-    }, [load]);
+    }, [load, requestDownload]);
 
     const startDownload = useCallback((model: string, provider: ProviderInfo, pick: boolean) => {
         setPendingDownload(null);
@@ -697,6 +702,7 @@ function ModePicker() {
 
     return (
         <div className="composer-chip-wrap run-mode-chip-wrap">
+            {downloadPrompt}
             <button
                 ref={anchor}
                 type="button"

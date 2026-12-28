@@ -159,6 +159,8 @@ class SetupDisk(WireModel):
 
     path: Optional[str]
     free_gb: Optional[_Number]
+    #: Free space a download should leave there; setup asks before going below it.
+    reserve_gb: _Number
     source: Optional[Literal["lemonade", "local"]]
 
 
@@ -328,6 +330,8 @@ class SetupModelNeedResponse(WireModel):
     needed: bool
     model: Optional[SetupNeedModel]
     disk_free_gb: Optional[_Number]
+    #: The free space a download should leave there; sent with ``model``.
+    disk_reserve_gb: Optional[_Number] = None
     off: Optional[Literal["npu"]] = None
 
 
@@ -805,7 +809,7 @@ def setup_run(
 ) -> Dict[str, Any]:
     """Start ``gaia init --profile gaia --yes``; follow it with ``/api/setup/status``.
 
-    When the selected models need more disk than is free, answers 409
+    When the selected models would leave the model drive too full, answers 409
     ``low_disk`` until ``acknowledge_low_disk`` confirms it.
     """
     return start_run(body, lambda run: agent_ui_chat_model(db, run))
