@@ -134,6 +134,7 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     };
     // A forget result names the memory its call only identified by id.
     if (event.narration) updates.narration = event.narration;
+    if (event.target) updates.params = { target: event.target };
     // Sent only to take a private memory's text off the step.
     if (event.detail) updates.detail = event.detail;
     const denied = denial(event);

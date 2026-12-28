@@ -132,6 +132,20 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
+const BROWSER_STEP_NAMED: Record<string, MessageKey> = {
+    browser_click: 'activity.clickedOn',
+    browser_type: 'activity.typedInto',
+    browser_upload: 'activity.uploadedWith',
+};
+
+/** 'Clicked "Menu"': a browser step that worked, by what it used on the page; null when that is unknown. */
+export function browserStepText(step: AgentStep, t: Translate): string | null {
+    const target = step.params?.target;
+    const key = BROWSER_STEP_NAMED[step.tool ? bareToolName(step.tool) : ''];
+    const ranFine = step.success === true || (step.success == null && !!step.result);
+    return target && key && !step.active && ranFine ? t(key, { name: compactDetail(target) }) : null;
+}
+
 const PRIVATE_MEMORY_RESULTS: MessageKey[] = ['tool.remember.resultPrivate', 'tool.update_memory.resultPrivate', 'tool.forget.resultPrivate'];
 
 /** What an opened step says came back. GAIA's own fixed sentence for a private memory is shown in the UI's language. */
@@ -172,6 +186,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     // A present-tense narration would read as if a call that never ran had run.
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined || step.skipped) && !step.active) return toolFallbackLabel(step, t);
+    const onPage = browserStepText(step, t);
+    if (onPage) return onPage;
     // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
     const bare = step.tool ? bareToolName(step.tool) : undefined;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
@@ -303,8 +319,10 @@ function samePlan(a?: string[], b?: string[]): boolean {
     return !!a && !!b && a.length === b.length && a.every((s, i) => s === b[i]);
 }
 
-function sameCall(a: AgentStep, b: AgentStep): boolean {
-    return a.tool === b.tool && (a.detail ?? '') === (b.detail ?? '') && a.mcpServer === b.mcpServer;
+export function sameCall(a: AgentStep, b: AgentStep): boolean {
+    return a.tool === b.tool && (a.detail ?? '') === (b.detail ?? '') && a.mcpServer === b.mcpServer
+        // A running call has no target yet.
+        && (!!b.active || a.params?.target === b.params?.target);
 }
 
 /** Status of each plan step, from the step being executed and the calls made since. */

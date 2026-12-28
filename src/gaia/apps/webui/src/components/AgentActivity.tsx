@@ -45,8 +45,8 @@ import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
-    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, cutShort,
-    finishedToolNarration, formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableArgRows, readableListValue,
+    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, browserStepText, cutShort,
+    finishedToolNarration, formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableArgRows, readableListValue, sameCall,
     skillName, stageItemStatuses, stageUnderWay, stepResultText, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
 } from '../utils/agentActivity.core';
@@ -283,6 +283,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
+    const onPage = browserStepText(step, t);
+    if (onPage) return onPage;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         const activeKey = `tool.${bare}.active` as MessageKey;
         const present = tEn(activeKey);
@@ -419,10 +421,6 @@ const PLAN_BOOKKEEPING_RE = /^(?:Executing step \d+ of the plan\.?|Following the
 
 function samePlan(a?: string[], b?: string[]): boolean {
     return !!a && !!b && a.length === b.length && a.every((s, i) => s === b[i]);
-}
-
-function sameCall(a: AgentStep, b: AgentStep): boolean {
-    return a.tool === b.tool && (a.detail ?? '') === (b.detail ?? '') && a.mcpServer === b.mcpServer;
 }
 
 /** Status of each plan step, from the step being executed and the calls made since. */

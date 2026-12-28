@@ -167,3 +167,42 @@ def test_resent_plan_without_plain_lines_keeps_the_saved_ones(monkeypatch):
     assert len(plans) == 1
     assert plans[0].currentStep == 1
     assert plans[0].planNarrations == ["Reading file: a.txt", "Reading file: b.txt"]
+
+
+def test_a_reopened_chat_still_names_what_a_browser_step_clicked(monkeypatch):
+    def script(handler):
+        handler._emit({"type": "tool_start", "tool": "browser_click"})
+        handler._emit(
+            {
+                "type": "tool_result",
+                "tool": "browser_click",
+                "success": True,
+                "target": '"MENU"',
+            }
+        )
+
+    steps = _run_turn(monkeypatch, script)
+    clicked = next(s for s in steps if s.tool == "browser_click")
+    assert clicked.params == {"target": '"MENU"'}
+
+
+def test_a_reopened_chat_does_not_name_a_field_from_its_snapshot(monkeypatch):
+    def script(handler):
+        for target in ['"Email address"', None]:
+            relay_module._dispatch_one(
+                handler,
+                {"type": "tool_call", "tool": "browser_type", "args": {"ref": "g1e2"}},
+            )
+            event = {
+                "type": "tool_result",
+                "tool": "browser_type",
+                "data": {"status": "ok", "snapshot": "Comment private draft"},
+            }
+            if target:
+                event["target"] = target
+            relay_module._dispatch_one(handler, event)
+
+    steps = [s for s in _run_turn(monkeypatch, script) if s.tool == "browser_type"]
+    assert steps[0].params == {"target": '"Email address"'}
+    assert not steps[1].params
+    assert "private draft" not in str(steps)

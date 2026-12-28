@@ -3971,6 +3971,8 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
             const bool uncertain = t.dropped || t.reply.value("uncertain", false);
             EXPECT_EQ(res.value("uncertain", false), uncertain) << res.dump();
             EXPECT_EQ(res.value("partial", false), t.reply.contains("did")) << res.dump();
+            const bool named = tool != "browser_scroll" && !uncertain && !t.reply.contains("did");
+            EXPECT_EQ(rig.agent->browserPane()->takeLastActionTarget(), named ? "\"About\"" : "");
             const std::string message = res.value("message", "");
             if (uncertain || t.reply.contains("did")) {
                 EXPECT_EQ(message.find("This step is done"), std::string::npos) << message;
@@ -4089,6 +4091,20 @@ TEST(BrowserPaneActOnceTest, WhatWasPressedLeadsEveryLaterResultOfTheTurn) {
     rig.readError = {"timeout", "Took too long."};
     const auto browse = rig.run("browser_browse", {{"goal", "Order a coffee"}});
     EXPECT_EQ(browse.value("already_pressed", gaia::json()), pressed) << browse.dump();
+}
+
+TEST(BrowserPaneActOnceTest, TheNextTurnInheritsNeitherPressedControlsNorAnUnclaimedTarget) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    const gaia::json pressed = {"GAIA pressed \"About\" on example.com once this turn."};
+    rig.actReply = rig.readReply = {{"pressed", pressed}};
+    ASSERT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "ok");
+    auto pane = rig.agent->browserPane();
+    ASSERT_EQ(pane->pressed(), pressed);
+    // If a cancelled turn never delivered the step, its name is still pending.
+    pane->releaseDialogsIfTouched();
+    EXPECT_TRUE(pane->pressed().empty());
+    EXPECT_TRUE(pane->takeLastActionTarget().empty());
 }
 
 // The same table the browser pane's own tests and the Python client run.

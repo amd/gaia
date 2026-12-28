@@ -124,21 +124,21 @@ constexpr const char* kSnapshotJs = R"JS(
     if (labelledby) {
       const parts = labelledby.split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean)
         .map((n) => n.innerText || n.textContent || '');
-      const joined = clean(parts.join(' '));
+      const joined = squash(parts.join(' '));
       if (joined) return joined;
     }
-    const aria = clean(el.getAttribute('aria-label'));
+    const aria = squash(el.getAttribute('aria-label'));
     if (aria) return aria;
     if (el.id) {
       const lab = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (lab) { const t = clean(lab.innerText); if (t) return t; }
+      if (lab) { const t = squash(lab.innerText); if (t) return t; }
     }
     const wrapping = el.closest('label');
-    if (wrapping) { const t = clean(wrapping.innerText); if (t) return t; }
-    const text = clean(el.innerText || el.textContent);
+    if (wrapping) { const t = squash(wrapping.innerText); if (t) return t; }
+    const text = squash(el.innerText || el.textContent);
     if (text) return text;
     for (const a of ['placeholder', 'title', 'alt', 'value']) {
-      const v = clean(el.getAttribute(a));
+      const v = squash(el.getAttribute(a));
       if (v) return v;
     }
     return '';
@@ -197,7 +197,8 @@ constexpr const char* kSnapshotJs = R"JS(
   for (const el of collect(document, [])) {
     if (!visible(el)) continue;
     const role = roleOf(el);
-    const name = nameOf(el);
+    const fullName = nameOf(el);
+    const name = fullName.slice(0, maxNameChars);
     const tag = el.tagName.toLowerCase();
     let href = '';
     if (tag === 'a') {
@@ -213,6 +214,15 @@ constexpr const char* kSnapshotJs = R"JS(
       }
     }
     if (role === 'link' && !name) continue;
+    // A wrapping label can include the field text. Check before clipping the name,
+    // or the step could still show the first part of a long value.
+    const typed = el.isContentEditable || tag === 'textarea' || (INPUT_ROLES.has(role)
+      && tag !== 'button' && !['checkbox', 'radio', 'switch', 'select'].includes(role));
+    const namedByContent = typed && Boolean(name) &&
+      [el.innerText, el.textContent, el.getAttribute('value'), el.value].some((raw) => {
+        const value = typeof raw === 'string' && squash(raw);
+        return value && fullName.includes(value);
+      });
     if (!name && !href && !INPUT_ROLES.has(role)) continue;
     if ((role === 'button' || role === 'clickable') && name) {
       const key = name.toLowerCase();
@@ -226,6 +236,7 @@ constexpr const char* kSnapshotJs = R"JS(
       const area = Math.max(1, r.width * r.height);
       const prev = seenLinkKey.get(linkKey);
       if (prev) {
+        if (namedByContent) prev.rec.namedByContent = true;
         if (area < prev.area) {
           prev.el.removeAttribute(attr);
           el.setAttribute(attr, prev.ref);
@@ -238,15 +249,17 @@ constexpr const char* kSnapshotJs = R"JS(
       const ref = 'g' + gen + 'e' + (++n);
       el.setAttribute(attr, ref);
       const rec = { ref, role, name, href };
+      if (namedByContent) rec.namedByContent = true;
       if (isDisabled(el)) rec.disabled = true;
       elements.push(rec);
-      seenLinkKey.set(linkKey, { el, ref, area });
+      seenLinkKey.set(linkKey, { el, ref, area, rec });
       continue;
     }
     if (elements.length >= maxElements) { truncated = true; break; }
     const ref = 'g' + gen + 'e' + (++n);
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
+    if (namedByContent) rec.namedByContent = true;
     if (href) rec.href = href;
     if (isDisabled(el)) rec.disabled = true;
     if (el.checked || el.getAttribute('aria-checked') === 'true') rec.checked = true;
@@ -1304,6 +1317,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     "",
+                    el.value("namedByContent", false),
                 };
             }
             filteredElements.push_back(el);
@@ -1331,6 +1345,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     frameOrigin,
+                    el.value("namedByContent", false),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1374,6 +1389,22 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
     }
     return out;
+}
+
+void BrowserPaneSession::noteTarget(const std::optional<RefMeta>& target, const json& reply) {
+    std::string name;
+    // A partial or unconfirmed step is still status "ok" to prevent an automatic repeat.
+    const bool confirmed = !reply.value("uncertain", false) && reply.value("did", "").empty();
+    if (confirmed && target && !target->namedByContent && !detail::trimAllSpace(target->label).empty()) {
+        name = quotedForCard(target->label);
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    lastActionTarget_ = std::move(name);
+}
+
+std::string BrowserPaneSession::takeLastActionTarget() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return std::exchange(lastActionTarget_, {});
 }
 
 std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
@@ -1552,6 +1583,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
         const json reply = postAct(act, {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}, allowed);
         commitClickStreak();
+        noteTarget(targetMeta, reply);
         return readAfterStep(reply, "The click was done.");
     };
 
@@ -1653,10 +1685,12 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
 
     json frameId = nullptr;
     std::vector<std::string> origins;
+    std::optional<RefMeta> targetMeta;
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        if (auto meta = lookupRefMetaLocked(ref); meta && !meta->frameId.empty()) frameId = meta->frameId;
+        targetMeta = lookupRefMetaLocked(ref);
+        if (targetMeta && !targetMeta->frameId.empty()) frameId = targetMeta->frameId;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         lastClickUrl_.clear();
         lastClickSlot_.clear();
@@ -1666,6 +1700,7 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
     json act = {{"kind", "upload"}, {"files", resolvedFiles}};
     if (!cursorLabel.empty()) act["label"] = cursorLabel;
     const json reply = postAct(act, {{"frameId", frameId}, {"selector", refSelector(ref)}}, origins);
+    noteTarget(targetMeta, reply);
     return readAfterStep(reply, "The files were attached.");
 }
 
@@ -1701,6 +1736,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
         const json reply = postAct(act, {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}, allowed);
+        noteTarget(targetMeta, reply);
         return readAfterStep(reply, pressEnter ? "The text was entered and Enter was pressed." : "The text was entered.");
     };
 
@@ -2447,6 +2483,7 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
         std::lock_guard<std::mutex> lock(mu_);
         wasTouched = touched_;
         touched_ = false;
+        lastActionTarget_.clear();
         pressed_ = json::array();
     }
     if (!wasTouched || sessionId_.empty()) return;

@@ -61,7 +61,7 @@ export interface StreamEvent {
     retryable?: boolean;
     /** On `followup_taken`: the message the running turn took. */
     text?: string;
-    /** On `draft`: the file the text is for, when the tool names one. */
+    /** On `draft`: the file the text is for, when the tool names one. On a browser `tool_result`: the quoted name of what was clicked, typed into or used. */
     target?: string;
     /** On `draft`: true when the write adds to the end of the file, so `text` is only the new part. */
     append?: boolean;

@@ -7057,6 +7057,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         tool_step["success"] = event.get("success", True)
                         if event.get("narration"):
                             tool_step["narration"] = event["narration"]
+                        if event.get("target"):
+                            tool_step["params"] = {"target": event["target"]}
                         # Sent only to take a private memory's text off the step.
                         if event.get("detail"):
                             tool_step["detail"] = event["detail"]

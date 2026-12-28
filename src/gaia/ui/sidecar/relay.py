@@ -897,6 +897,9 @@ def _dispatch_one(
         finished = memory_result_narration(tool, data)
         if finished:
             out["narration"] = finished
+        # What a browser step clicked or typed into: its call only had a ref.
+        if isinstance(event.get("target"), str) and event["target"]:
+            out["target"] = event["target"]
         if masked := private_memory_detail(tool, data):
             out["detail"] = _format_tool_args(tool, masked)
         # The call's time, so its row shows it live and in a reopened chat.

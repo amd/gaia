@@ -3,9 +3,11 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AgentActivity, failureText, toolRowText } from '../AgentActivity';
+import { AgentActivity, consolidateSteps, failureText, toolRowText } from '../AgentActivity';
 import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
+import { toolResultUpdates } from '../../utils/toolEvents.core';
+import { toolRowText as phoneRowText } from '../../utils/agentActivity.core';
 
 vi.mock('../../services/api');
 
@@ -309,4 +311,41 @@ it('reads a finished command in past tense and keeps what it ran', () => {
     expect(arabic).toContain('نفّذ أمرًا');
     expect(arabic).toContain('echo hello-from-shell');
     expect(arabic).not.toContain('Running');
+});
+
+it.each([
+    ['browser_click', 'Clicking in the browser', 'Clicked "Menu"', 'Auf "Menu" geklickt'],
+    ['browser_type', 'Typing in the browser', 'Typed into "Menu"', 'In "Menu" getippt'],
+    ['browser_upload', 'Uploading files in the browser', 'Uploaded files with "Menu"', 'Dateien über "Menu" hochgeladen'],
+])('names what a finished %s used', (tool, narration, english, german) => {
+    const done: AgentStep = { ...step(tool), narration, ...toolResultUpdates({ type: 'tool_result', target: '"Menu"' }) };
+    const plain = (text: string) => text.replace(/[\u2066-\u2069]/g, '');
+
+    expect(plain(toolRowText(done))).toBe(english);
+    expect(plain(toolRowText(done, translator('de')))).toBe(german);
+    expect(toolRowText({ ...done, success: false })).not.toContain('Menu');
+    expect(toolRowText({ ...done, params: undefined })).not.toContain('Menu');
+});
+
+it('keeps clicks on different things apart, and groups repeats of one', () => {
+    const click = (id: number, target: string): AgentStep => ({ ...step('browser_click'), id, detail: 'ref: e3', success: true, params: { target } });
+
+    const rows = consolidateSteps([click(1, '"Menu"'), click(2, '"Visit"'), click(3, '"Visit"')], false);
+
+    expect(rows.map((r) => [r.params?.target, r.count ?? 1])).toEqual([['"Menu"', 1], ['"Visit"', 2]]);
+});
+
+it('keeps page text out of an unnamed field step on desktop and phone', () => {
+    const field = (id: number, target?: string): AgentStep => ({
+        ...step('browser_type'), id, detail: 'ref: e3',
+        ...toolResultUpdates({ type: 'tool_result', target, data: { snapshot: 'Comment private draft' } }),
+    });
+    const rows = consolidateSteps([field(1, '"Email address"'), field(2)], false);
+
+    expect(rows).toHaveLength(2);
+    for (const title of [toolRowText, phoneRowText]) {
+        expect(title(rows[0])).toContain('Email address');
+        expect(title(rows[1])).not.toContain('Email address');
+    }
+    expect(JSON.stringify(rows)).not.toContain('private draft');
 });
