@@ -21,8 +21,12 @@ interface Drag {
     moved: boolean;
 }
 
-export function useCardOrder() {
-    const [order, setOrder] = useState([0, 1, 2]);
+export function useCardOrder(count = 3) {
+    const [slots, setSlots] = useState([0, 1, 2]);
+    // Keep the unused positions for the next hand. A drag or Alt+Arrow
+    // can only target a slot that's actually present on the screen.
+    const order = slots.filter((i) => i < count);
+    const setOrder = (shown: number[]) => setSlots([...shown, ...slots.filter((i) => i >= count)]);
     const drag = useRef<Drag | null>(null);
     const suppressClick = useRef(false);
 
@@ -31,6 +35,7 @@ export function useCardOrder() {
         if (e.button !== 0 || !e.isPrimary || drag.current) return;
         const button = e.currentTarget;
         const row = button.parentElement!;
+        if (row.children.length < 2) return;
         const step = (row.children[1] as HTMLElement).offsetLeft - (row.children[0] as HTMLElement).offsetLeft;
         if (!step || row.clientWidth < 480) return;
         const target = (e.target as HTMLElement).closest('button') ?? button;
@@ -107,5 +112,5 @@ export function useCardOrder() {
             },
         };
     }
-    return { order, cardEvents, reset: () => setOrder([0, 1, 2]) };
+    return { order, cardEvents, reset: () => setSlots([0, 1, 2]) };
 }

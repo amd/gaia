@@ -11,15 +11,15 @@ type Availability = Pick<OutputItem, 'state' | 'change' | 'openable' | 'revealab
 /** One recent session per lookup, local to the open list. Keep metadata only
  * for rows in that list. Never cache previews, diffs, or actual open actions. */
 function recent<T>(load: (session: string) => Promise<T>) {
-    let last: { session: string; result: Promise<T>; at: number } | undefined;
-    return (session: string) => {
+    let last: { session: string; revision: string; result: Promise<T>; at: number } | undefined;
+    return (session: string, revision: string) => {
         const at = performance.now();
-        if (last?.session === session && at - last.at < 10_000) return last.result;
+        if (last?.session === session && last.revision === revision && at - last.at < 10_000) return last.result;
         const result = load(session).catch((err) => {
             if (last?.result === result) last = undefined;
             throw err;
         });
-        last = { session, result, at };
+        last = { session, revision, result, at };
         return result;
     };
 }
@@ -45,7 +45,7 @@ export function historyLookup(items: WorkCreation[]) {
         return rows;
     });
     return {
-        output: async (item: WorkCreation) => (await outputs(item.session_id)).get(item.path) ?? null,
-        turn: async (item: WorkCreation) => (await changes(item.session_id)).get(item.message_id + ':' + item.path),
+        output: async (item: WorkCreation, revision = '') => (await outputs(item.session_id, revision)).get(item.path) ?? null,
+        turn: async (item: WorkCreation, revision = '') => (await changes(item.session_id, revision)).get(item.message_id + ':' + item.path),
     };
 }

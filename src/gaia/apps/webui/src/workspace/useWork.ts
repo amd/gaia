@@ -49,13 +49,15 @@ export function useActivity(): Activity {
         [drafts, awaiting, running, queued]);
 }
 
-/** No ticking clock. Re-evaluate on return and at the next requested date. */
+/** No ticking clock. Re-evaluate on return, at a reminder or the next local day. */
 export function useWorkTime(desk: WorkDesk | null) {
     const [now, setNow] = useState(Date.now);
     useEffect(() => {
         const check = () => setNow(Date.now());
+        const midnight = new Date(now);
+        midnight.setHours(24, 0, 0, 0);
         const next = desk?.watches.reduce((at, w) =>
-            !w.paused && w.due && w.due > now ? Math.min(at, w.due) : at, Infinity);
+            !w.paused && w.due && w.due > now ? Math.min(at, w.due) : at, midnight.valueOf());
         const timer = next && Number.isFinite(next)
             ? window.setTimeout(check, Math.max(1, Math.min(2147483647, next - Date.now()))) : undefined;
         window.addEventListener('focus', check);

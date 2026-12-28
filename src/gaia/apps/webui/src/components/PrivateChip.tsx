@@ -18,7 +18,7 @@ export function useDraftPrivateItem(disabled?: boolean): AddItem & { memory: Mem
     const t = useT();
     const on = useChatStore((s) => s.draftPrivate);
     const setOn = useChatStore((s) => s.setDraftPrivate);
-    const memory = useMemoryStatus();
+    const { memory } = useMemoryStatus();
     const off = memory === 'off';
 
     // A hidden Private choice would make the next chat private for good, unseen.

@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { visibleName } from '../utils/calendarApproval.core';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, FileText, FolderOpen, FolderPlus, History, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
@@ -10,7 +11,7 @@ import { creationPage } from '../stores/workStore';
 import type { WorkCreation, WorkLink } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { WorkList, when } from './WorkParts';
-import { folderOf, topic, type Sources } from './workModel';
+import { chatRevision, folderOf, topic, type Sources } from './workModel';
 import { WorkPrint } from './WorkPrint';
 
 interface Scope { id: string; wholeChats: string[]; exchanges: WorkLink[] }
@@ -38,6 +39,7 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
     const t = useT();
     const latest = entries[0];
     const { path, session_id } = latest;
+    const revision = chatRevision(index, session_id);
     const [output, setOutput] = useState<Awaited<ReturnType<Lookup['output']>>>();
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
@@ -53,18 +55,18 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
     useEffect(() => {
         let stopped = false;
         void run(async () => {
-            const current = await lookup.output(latest);
+            const current = await lookup.output(latest, revision);
             if (!stopped) setOutput(current);
         });
         return () => { stopped = true; };
-    }, [latest, lookup]);
+    }, [latest, lookup, revision]);
     const showFile = () => run(async () => {
         const file = await api.previewFile(path, 35, session_id);
         setPreview(file.is_text ? file.preview_lines.join('\n').slice(0, 12000) || t('work.blank')
             : [file.size_display, file.extension, t('work.noPreview')].join(' · '));
     });
     const compare = (entry: WorkCreation) => run(async () => {
-        const turnId = await lookup.turn(entry);
+        const turnId = await lookup.turn(entry, chatRevision(index, entry.session_id));
         if (!turnId) return setDiff({ id: entry.message_id, code: t('work.noDiff') });
         const result = await api.getTurnDiff(entry.session_id, turnId);
         const file = result.files.find((f) => f.path === entry.path);
@@ -74,7 +76,7 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
     });
     const live = output && output.state === 'present' && output.change !== 'deleted';
     return <div className="work-file-detail">
-        <p className="work-path" dir="ltr">{path}</p>
+        <p className="work-path" dir="ltr">{visibleName(path)}</p>
         {error && <p role="alert" className="work-hint">{error}</p>}
         {busy && <p role="status">{t('work.loading')}</p>}
         {output !== undefined && !live && <p role="status">{t(output?.state === 'undone' ? 'work.undone' : 'work.gone')}</p>}
@@ -151,8 +153,7 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
         return () => { window.clearTimeout(timer); controller.abort(); };
     }, [cursor, attempt, project, query]);
 
-    // A new chat snapshot can change privacy or the last turn for this path.
-    const lookup = useMemo(() => historyLookup(items), [items, index.chats]);
+    const lookup = useMemo(() => historyLookup(items), [items]);
     const rows = useMemo(() => groupCreations(items, index, scope), [items, index, scope]);
     return <div>
         {!scope && <div className="work-row work-section"><h2>{t('work.tab.creations')}</h2></div>}
@@ -169,13 +170,14 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
                         <span className="work-mini-print">
                             {topic(filename(path)) === 'conversation' ? <FileText size={22} /> : <WorkPrint name={topic(filename(path))} />}
                         </span>
-                        <span className="work-row-text"><bdi>{filename(path)}</bdi>
+                        <span className="work-row-text"><bdi>{visibleName(filename(path))}</bdi>
                             <small><bdi>{folderOf(path)}</bdi> · {when(recorded(created_at), t)}</small>
                         </span>
                         {entries.length > 1 && <span className="work-caption"><History size={14} /> {entries.length}</span>}
                         <ChevronDown size={16} />
                     </button>
-                    {expanded && <CreationDetails key={entries[0].session_id + ':' + entries[0].message_id} entries={entries} lookup={lookup} />}
+                    {expanded && <CreationDetails key={chatRevision(index, entries[0].session_id) + ':' + entries[0].message_id}
+                        entries={entries} lookup={lookup} />}
                 </article>;
             }}
         </WorkList>}

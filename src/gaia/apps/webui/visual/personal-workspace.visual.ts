@@ -455,3 +455,108 @@ test('a parent puts a reminder away, sees why it returns and finishes it without
     expect(app.chats[0].title).toBe(title);
     expect(app.issues).toEqual([]);
 });
+
+test('an archive in flight blocks a second handoff on the same book', async ({ page }) => {
+    const hold = gate();
+    const project = { id: 'a', name: 'Studio', notes: '', next_step: 'Get quotes', archived: false,
+        updated: NOW.getTime(), links: [] };
+    const app = await desktop(page, { saveGate: hold.wait, desk: { ...empty(), projects: [project] } });
+    // Open directly so no recommendation feedback precedes the archive.
+    await openWork(page);
+    const panel = pane(page);
+    await panel.locator('.work-folder').first().click();
+    await panel.getByRole('button', { name: 'More project actions' }).click();
+    await page.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(panel.locator('.work-book .work-primary')).toBeDisabled();
+    await expect(panel.locator('.work-page')).toHaveAttribute('inert', '');
+    hold.release();
+    await expect.poll(() => app.desk.projects[0].archived).toBe(true);
+    await expect(panel.locator('.work-tabs [aria-current]')).toHaveText('Archive');
+    expect(app.issues).toEqual([]);
+});
+
+test('a proposal survives a failed Memory recheck and returns after retry', async ({ page }) => {
+    const chats = [chat(0, 'Print run', 1, ['proof']), chat(1, 'Paper stock', 2, ['proof'])];
+    const app = await desktop(page, { chats, docs: [file('proof', 'Proof.pdf', 'Press')] });
+    await page.locator('.day-paper[data-kind=group] .day-face').click();
+    const panel = pane(page);
+    await panel.locator('textarea').fill('Use uncoated stock.');
+    let offline = true;
+    await page.route(u => u.pathname === '/api/memory/settings', r => offline
+        ? r.fulfill({ status: 503, json: { detail: 'offline' } }) : r.fulfill({ json: { memory_enabled: true } }));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(panel.getByRole('alert')).toContainText('check Memory');
+    await expect(panel).not.toContainText('Proof.pdf');
+    await expect(panel.locator('textarea')).toHaveCount(0);
+    offline = false;
+    await panel.getByRole('button', { name: 'Try again' }).click();
+    await expect(panel.locator('textarea')).toHaveValue('Use uncoated stock.');
+    await expect(panel.locator('.work-selection')).toContainText('Proof.pdf');
+    expect(app.desk.projects).toHaveLength(0);
+    expect(app.issues).toEqual([]);
+});
+
+test('watching can tell apart two chats and two invoices with the same names', async ({ page }) => {
+    const chats = [chat(0, 'Invoice review', 1), chat(1, 'Invoice review', 2)];
+    const docs = [file('a', 'May.pdf', 'Retail/Invoices'), file('b', 'May.pdf', 'Studio/Invoices')];
+    const watches = docs.map(d => ({ id: d.id, kind: 'document' as const, seen: '', due: NOW.getTime() - 1000,
+        note: '', paused: false, shelved: false }));
+    const app = await desktop(page, { chats, docs, desk: { ...empty(), watches } });
+    await expect(page.getByRole('button', { name: /Back today.*Retail/ })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: /Back today.*Studio/ })).toHaveCount(1);
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: /Watching/ }).click();
+    await expect(panel.getByRole('button', { name: /May.pdf.*Retail/ })).toHaveCount(1);
+    await panel.getByRole('button', { name: 'Follow something' }).click();
+    const tag = '#' + chats[1].id.slice(-6);
+    await panel.getByRole('searchbox').fill(tag);
+    await expect(panel.getByRole('button', { name: /Invoice review/ })).toHaveCount(1);
+    await panel.getByRole('button', { name: /Invoice review/ }).click();
+    await expect(panel.locator('.work-sheet')).toContainText(tag);
+    expect(app.issues).toEqual([]);
+});
+
+test('two related cards can trade places with no hidden target or accidental open', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 850 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const title = 'Climbing at Index';
+    const app = await desktop(page, { chats: [chat(0, title, 1), chat(1, 'Ski Crystal', 2)] });
+    const buttons = page.locator('.day-face');
+    await expect(buttons).toHaveCount(2);
+    await expect(page.locator('[data-topic=climb]')).toHaveCount(1);
+    await expect(page.locator('[data-topic=ski]')).toHaveCount(1);
+    const box = await buttons.first().boundingBox();
+    if (!box) throw new Error('Missing first card');
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 2 * box.width, y, { steps: 12 });
+    await page.mouse.up();
+    await expect(buttons.last()).toContainText(title);
+    await expect(buttons.first()).toContainText('Ski Crystal');
+    await buttons.last().press('Alt+ArrowLeft');
+    await expect(buttons.first()).toContainText(title);
+    await expect(buttons.first()).toBeFocused();
+    await expect(page.locator('.new-chat')).toBeVisible();
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('one follow-up gets its own space, and a new deal keeps the draft untouched', async ({ page }) => {
+    const app = await desktop(page, { chats: [chat(0, 'School pickup')] });
+    await expect(page.locator('.day-face')).toHaveCount(1);
+    await expect(page.locator('.day-follow')).toBeVisible();
+    await composer(page).fill('Pick up before 3');
+    await page.getByRole('button', { name: 'More ideas' }).click();
+    await expect(page.locator('.day-face')).toHaveCount(3);
+    await expect(page.locator('.day-face')).not.toContainText(['School pickup']);
+    await page.locator('.day-back').locator('..').click();
+    await expect(page.locator('.day-face')).toHaveCount(1);
+    await expect(composer(page)).toHaveValue('Pick up before 3');
+    await page.locator('.day-follow').click();
+    await expect(pane(page).locator('.work-sheet')).toContainText('School pickup');
+    expect(app.desk.watches).toEqual([]);
+    expect(app.issues).toEqual([]);
+});

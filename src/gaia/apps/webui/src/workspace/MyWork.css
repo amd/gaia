@@ -27,7 +27,7 @@
     padding-inline: var(--work-gutter);
 }
 .work-head { padding-block: 19px 13px; gap: 6px; flex-wrap: wrap; }
-.work-head h1 { margin: 0; margin-inline-end: auto; font: 500 27px/1.2 var(--font-greeting); }
+.work-head h1 { margin: 0; margin-inline-end: auto; font: var(--fw-title) 27px/1.2 var(--font-greeting); }
 .work-back:dir(rtl) { transform: scaleX(-1); }
 .work-search {
     padding-inline: 11px;
@@ -48,8 +48,7 @@
     padding: 6px 0;
     font: inherit;
 }
-.work-search input:focus-visible { outline: none; }
-.work-search:focus-within, .work-field :is(input, textarea):focus-visible {
+.work-search input:focus-visible, .work-field :is(input, textarea):focus-visible {
     outline: 2px solid var(--accent-solid);
     outline-offset: 1px;
 }
@@ -75,8 +74,8 @@
 }
 .work-body { overflow: auto; flex: 1; min-height: 0; padding: 0 var(--work-gutter) 26px; overscroll-behavior: contain; }
 .work-page { padding-top: 23px; }
-.work-panel h2 { font: 480 24px/1.25 var(--font-greeting); overflow-wrap: anywhere; margin: 0; }
-.work-panel h3 { font-size: var(--fs-body); font-weight: 600; margin: 0 0 6px; }
+.work-panel h2 { font: var(--fw-title) 24px/1.25 var(--font-greeting); overflow-wrap: anywhere; margin: 0; }
+.work-panel h3 { font-size: var(--fs-body); font-weight: var(--fw-strong); margin: 0 0 6px; }
 .work-panel p { margin: 0; overflow-wrap: anywhere; }
 .work-panel :is(small, .work-caption, .work-hint, .work-empty) {
     color: var(--text-secondary);
@@ -89,7 +88,7 @@
 .work-primary, .work-secondary {
     gap: 7px;
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     justify-content: center;
     border-radius: var(--radius-md);
     padding: 7px 12px;
@@ -192,7 +191,7 @@
     position: absolute;
     inset: 2px;
     border-radius: 7px;
-    background: color-mix(in srgb, var(--sky, var(--print-sage)) 69%, var(--bg-primary));
+    background: color-mix(in srgb, var(--sky) 69%, var(--bg-primary));
     border: 1px solid var(--border-light);
     transform-origin: 50% 95%;
     box-shadow: var(--shadow-sm);
@@ -232,7 +231,7 @@
     background: var(--bg-primary);
 }
 .work-panel .work-memo h3 { color: var(--text-secondary); font-size: var(--fs-label); }
-.work-panel .work-memo p.work-note { margin: 0; font: 500 22px/1.35 var(--font-greeting); }
+.work-panel .work-memo p.work-note { margin: 0; font: var(--fw-title) 22px/1.35 var(--font-greeting); }
 .work-signature, .work-signature button, .work-proofs, .work-return {
     display: flex;
     align-items: center;
@@ -290,10 +289,10 @@
 .work-choice:has(input:checked) { border-color: var(--accent-solid); }
 .work-choice small { display: block; margin-top: 3px; }
 .work-choice input { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--accent); }
-.work-field { display: block; font-size: var(--fs-ui); font-weight: 500; margin-bottom: 14px; }
+.work-field { display: block; font-size: var(--fs-ui); font-weight: var(--fw-text); margin-bottom: 14px; }
 .work-field input, .work-field textarea, .work-brief textarea {
     display: block;
-    font: 400 var(--fs-body)/1.5 var(--font-sans);
+    font: var(--fw-text) var(--fs-body)/1.5 var(--font-sans);
     margin-top: 6px;
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
@@ -353,9 +352,13 @@
 }
 .work-proposal:hover { box-shadow: var(--shadow-md); }
 .work-detail-link { color: var(--accent); gap: 4px; }
+.work-panel {
+    --sky: var(--print-sage);
+    --ink: var(--print-pine);
+}
 .work-mini-print, .work-book-print, .work-insert {
-    background: var(--sky, var(--print-sage));
-    color: var(--ink, var(--print-pine));
+    background: var(--sky);
+    color: var(--ink);
     display: grid;
     place-items: center;
     border-radius: 7px;
@@ -419,7 +422,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
 }
-.work-cover strong { font: 500 19px/1.3 var(--font-greeting); }
+.work-cover strong { font: var(--fw-title) 19px/1.3 var(--font-greeting); }
 .work-cover > span { margin-block-end: 9px; font-size: var(--fs-ui); color: var(--text-secondary); }
 .work-cover small { margin-top: auto; }
 .work-file { border-bottom: 1px solid var(--border); }

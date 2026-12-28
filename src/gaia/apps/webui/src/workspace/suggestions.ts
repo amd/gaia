@@ -1,16 +1,28 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { visibleName } from '../utils/calendarApproval.core';
 import type { WorkDesk } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { proposedGroups } from './groups';
 import {
-    changedLink, DAY, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
+    changedLink, DAY, distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
     type Activity, type Print, type Sources, type Suggestion,
 } from './workModel';
 
+function filePrint(doc: { filename: string; filepath: string }): Print {
+    const subject = topic(doc.filename);
+    if (subject !== 'document-brief' && subject !== 'conversation') return subject;
+    // A generic May.pdf can be an invoice when its folder says so. Don't
+    // infer from arbitrary ancestors such as a user's home directory.
+    const parts = doc.filepath.split(/[\\/]/);
+    const folder = parts[parts.length - 2];
+    const context = folder && topic(folder);
+    return context && context !== 'conversation' ? context : subject;
+}
+
 export const canRepeat = (print: Print) =>
-    ['invoice', 'deck', 'code', 'travel', 'family', 'ski', 'inbox-triage', 'product'].includes(print);
+    ['invoice', 'deck', 'code', 'travel', 'family', 'ski', 'climb', 'inbox-triage', 'product'].includes(print);
 
 /** Ranking is explainable, bounded and local. No file or message reads, even
  * for large accounts. No automatic return is allowed to preempt a real ask. */
@@ -42,7 +54,8 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
     }
 
     // A later privacy change also applies to saved follow-ups and projects.
-    const hiddenFile = (id: string) => index.docs.has(id) && !index.publicFiles.has(id);
+    // Unknown files are ineligible until both the library and owner list arrive.
+    const hiddenFile = (id: string) => !index.publicFiles.has(id);
     const hiddenProjects = new Set<string>();
     for (const p of index.projects.values()) {
         if (p.links.some(l => l.kind === 'document' ? hiddenFile(l.id) : !index.chats.has(l.id))) hiddenProjects.add(p.id);
@@ -58,11 +71,13 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
             const project = watch.kind === 'project' ? index.projects.get(watch.id) : undefined;
             if (watch.kind === 'chat' && activity.awaiting[watch.id]) continue;
             if (link) watching.add(sourceKey(link));
-            const detail = (link && titleOf(link, index)) || watch.note || project?.next_step;
+            const detail = [distinguish(watch, index), (link && titleOf(link, index)) || watch.note || project?.next_step]
+                .filter(Boolean).join(' · ');
             const key = sourceKey(watch);
             watching.add(key);
             offer({ kind: 'watch', id: key, key: 'watch:' + key, reason: state,
-                title, detail, print: topic(title, watch.kind === 'chat' ? index.chats.get(watch.id)?.icon : undefined),
+                title, detail, print: watch.kind === 'document' ? filePrint(index.docs.get(watch.id)!)
+                    : topic(title, watch.kind === 'chat' ? index.chats.get(watch.id)?.icon : undefined),
                 rank: 112, at: watch.due ?? now });
         } else if (watch.shelved && !watch.paused && state !== 'missing') away.add(sourceKey(watch));
     }
@@ -120,10 +135,10 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
         const at = stamp(doc.last_accessed_at || doc.indexed_at);
         const group = groups.get(id);
         if (group && now - group.at <= 60 * DAY) {
-            offer({ key: 'group:' + id, kind: 'group', id, title: doc.filename, count: group.count,
-                print: topic(doc.filename), reason: 'group', at: group.at, rank: 65 });
+            offer({ key: 'group:' + id, kind: 'group', id, title: visibleName(doc.filename), count: group.count,
+                print: filePrint(doc), reason: 'group', at: group.at, rank: 65 });
         } else if (now - at < 30 * DAY && !attached.has(id)) {
-            offer({ key, kind: 'document', id, title: doc.filename, print: topic(doc.filename),
+            offer({ key, kind: 'document', id, title: visibleName(doc.filename), print: filePrint(doc),
                 reason: 'file', at, rank: 40, detail: folderOf(doc.filepath) });
         }
     }

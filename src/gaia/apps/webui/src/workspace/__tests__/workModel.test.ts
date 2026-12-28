@@ -58,10 +58,10 @@ describe('the hand GAIA deals on return', () => {
         }
     });
 
-    it('withdraws a due file and its project when the last ordinary chat becomes private', () => {
+    it.each([false, true])('withdraws a private file and its project even during startup (files loaded %s)', (loaded) => {
         const index = workSources([
             chat('alpha'), chat('former', { private: true, document_ids: ['beta'] }),
-        ], [file('beta')], [], [project]);
+        ], loaded ? [file('beta')] : [], [], [project]);
         const watches = [
             follow(index, { kind: 'document', id: 'beta' }, { due: now }),
             follow(index, { kind: 'project', id: project.id }, { due: now }),
@@ -70,6 +70,16 @@ describe('the hand GAIA deals on return', () => {
             const ideas = suggestions(index, { ...home, projects: [project], watches: set }, quiet, now);
             expect(ideas.some(s => s.id.includes('beta') || s.id.includes(project.id))).toBe(false);
         }
+    });
+
+    it('preserves the identifying part of every same-name follow-up on the day it returns', () => {
+        const index = workSources(['a', 'b'].map(id => chat(id, { title: 'Pricing' })), [file('east'), file('west')], [], []);
+        const watches = [
+            ...['a', 'b'].map(id => follow(index, { kind: 'chat', id }, { due: now })),
+            ...['east', 'west'].map(id => follow(index, { kind: 'document', id }, { due: now, note: 'Pay invoice' })),
+        ];
+        const ideas = suggestions(index, { ...home, watches }, quiet, now);
+        expect(ideas.map(s => s.detail)).toEqual(['#a', '#b', 'east · Pay invoice', 'west · Pay invoice']);
     });
 
     it('keeps private and unattended work and their files out of every automatic suggestion', () => {
@@ -237,7 +247,7 @@ describe('finding outputs by their actual origin', () => {
         expect(stamp('2026-01-01 01:02:03')).toBe(Date.parse('2026-01-01T01:02:03Z'));
     });
     it.each([
-        ['Climbing in Index', 'ski'], ['Expenses', 'invoice'], ['Plan the school trip', 'family'],
+        ['Climbing in Index', 'climb'], ['Ski weekend', 'ski'], ['Expenses', 'invoice'], ['Plan the school trip', 'family'],
         ['Website launch', 'code'], ['PR #123', 'code'], ['Design sprint', 'product'],
         ['Q3.pptx', 'deck'], ['table.csv', 'data-analysis'], ['Rezept', 'cards.try.recipe'],
         ['Grocery checkout', 'conversation'], ['Flu test', 'conversation'], ['فاتورة', 'invoice'],

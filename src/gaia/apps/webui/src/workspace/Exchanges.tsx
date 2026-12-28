@@ -6,7 +6,7 @@ import { Bookmark, ChevronDown } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { exchangePage } from '../stores/workStore';
 import type { WorkExchange, WorkLink } from '../types/api.gen';
-import { linkKey } from './workModel';
+import { chatRevision, linkKey } from './workModel';
 import { useDesk } from './deskContext';
 import { when } from './WorkParts';
 
@@ -31,10 +31,12 @@ function useExchanges(query: Request | null) {
 /** Only fetch the selected answers when their project is opened. */
 export function useCollectedAnswers(links: WorkLink[]) {
     const { index } = useDesk();
-    const request = useMemo(() => {
-        const selected = links.flatMap((l) => l.message_id && index.chats.has(l.id) ? [l.message_id] : []);
-        return selected.length ? { chat: null, selected, before: null } : null;
-    }, [links, index.chats]);
+    const chosen = links.filter((l) => l.kind === 'chat' && l.message_id && index.chats.has(l.id));
+    const selection = chosen.map(l => l.message_id).join(',');
+    const versions = chosen.map(l => chatRevision(index, l.id)).join(',');
+    const request = useMemo(() => selection ? {
+        chat: null, selected: selection.split(',').map(Number), before: null,
+    } : null, [selection, versions]);
     const { page, error, retry } = useExchanges(request);
     const excerpts = useMemo(() => new Map(page?.items.map((v) => [
         linkKey({ kind: 'chat', id: v.session_id, message_id: v.message_id }), v.excerpt,

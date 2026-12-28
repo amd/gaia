@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { visibleName } from '../utils/calendarApproval.core';
 import { useState } from 'react';
 import { ArrowUpRight, CalendarClock, Check, Eye, Pause, Play, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
@@ -8,7 +9,7 @@ import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
 import { Forward, LinkedRow, WorkList, matches, when } from './WorkParts';
-import { changedLink, observed, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
+import { changedLink, distinguish, observed, sourceKey, titleOf, watchState, withWatch, type Source } from './workModel';
 
 function localDay(time: number): string {
     const d = new Date(time);
@@ -25,13 +26,17 @@ export function Watching() {
     const t = useT();
     const { desk, index, query, navigate, now, schedule } = useDesk();
     const [choosing, setChoosing] = useState(false);
-    const watches = desk.watches.filter((w) => matches(query, titleOf(w, index), w.note));
+    const detail = (s: Source) => s.kind === 'document' ? visibleName(index.docs.get(s.id)?.filepath ?? '')
+        : s.kind === 'chat' && index.repeatedTitles.has(s.id)
+            ? [distinguish(s, index), when(index.chats.get(s.id)?.updated_at ?? null, t)].filter(Boolean).join(' · ')
+            : undefined;
+    const watches = desk.watches.filter((w) => matches(query, titleOf(w, index), w.note, detail(w)));
     const schedules = [...index.schedules.values()].filter((s) => matches(query, s.name));
     const list: Source[] = choosing ? [
         ...desk.projects.filter((p) => !p.archived).map(({ id }) => ({ kind: 'project' as const, id })),
         ...[...index.chats.keys()].map((id) => ({ kind: 'chat' as const, id })),
         ...[...index.docs.keys()].map((id) => ({ kind: 'document' as const, id })),
-    ].filter((s) => matches(query, titleOf(s, index))) : [];
+    ].filter((s) => matches(query, titleOf(s, index), detail(s))) : [];
     const due = (w: WorkWatch) => ['changed', 'due'].includes(watchState(w, index, now));
     return <>
         <div className="work-editor-head">
@@ -43,7 +48,7 @@ export function Watching() {
         <p className="work-hint">{t('work.watchHelp')}</p>
         {choosing ? <WorkList items={list} key={query}>
             {(s) => <Forward title={titleOf(s, index) ?? t('work.unavailable')} key={sourceKey(s)}
-                detail={s.kind === 'document' ? index.docs.get(s.id)?.filepath : t(`work.kind.${s.kind}`)}
+                detail={detail(s) || t(`work.kind.${s.kind}`)}
                 go={() => navigate({ view: 'watch', source: s })} />}
         </WorkList> : <>
             <WorkList items={watches.sort((a, b) => Number(due(b)) - Number(due(a)) || (a.due ?? Infinity) - (b.due ?? Infinity))}
@@ -57,7 +62,7 @@ export function Watching() {
                             <Eye size={17} />
                             <span className="work-row-text">
                                 <bdi>{title || t('work.unavailable')}</bdi>
-                                <small>{[w.shelved && t('work.away'), w.note, next && titleOf(next, index), when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
+                                <small>{[distinguish(w, index), w.shelved && t('work.away'), w.note, next && titleOf(next, index), when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
                             </span>
                             <span className={due(w) ? 'work-changed' : 'work-caption'}>{t(`work.state.${state}`)}</span>
                         </button>
@@ -116,7 +121,9 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     return <section className="work-sheet">
         <span className="work-caption">{t(away ? 'work.shelve' : 'work.watch')}</span>
         <h2><bdi>{title || t('work.unavailable')}</bdi></h2>
-        {source.kind === 'document' && <small><bdi>{index.docs.get(source.id)?.filepath}</bdi></small>}
+        {source.kind === 'chat' && index.repeatedTitles.has(source.id) &&
+            <small><bdi>{distinguish(source, index)}</bdi> · {when(index.chats.get(source.id)?.updated_at ?? null, t)}</small>}
+        {source.kind === 'document' && <small><bdi>{visibleName(index.docs.get(source.id)?.filepath ?? '')}</bdi></small>}
         {existing && <div className="work-status">
             <span>{t(`work.state.${state!}`)} {when(existing.due, t)}</span>
             {ready && !edited && <button type="button" className="work-secondary" disabled={saving}

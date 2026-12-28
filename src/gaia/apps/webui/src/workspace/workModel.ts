@@ -1,12 +1,13 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { visibleName } from '../utils/calendarApproval.core';
 /** Only metadata already listed by GAIA. No transcript reads, network calls or file access. */
 import type { Document, Schedule, Session } from '../types';
 import type { WorkDesk, WorkLink, WorkProject, WorkWatch } from '../types/api.gen';
 
 export type Source = Pick<WorkWatch, 'kind' | 'id'>;
-export type Print = 'product' | 'deck' | 'code' | 'invoice' | 'family' | 'ski' | 'travel' |
+export type Print = 'product' | 'deck' | 'code' | 'invoice' | 'family' | 'ski' | 'climb' | 'travel' |
     'inbox-triage' | 'cards.try.recipe' | 'data-analysis' | 'document-brief' | 'cards.try.checklist' |
     'research-report' | 'check-in' | 'conversation';
 export type Reason = 'input' | 'draft' | 'finished' | 'failed' | 'pinned' | 'resume' | 'file' |
@@ -77,17 +78,33 @@ export function workSources(sessions: Session[], documents: Document[], schedule
         projects: new Map(projects.map((p) => [p.id, p])) };
 }
 
+/** Scope reads to the source session. Polling other chats, schedules or
+ * files should never cause a history lookup or clear an open preview. */
+export function chatRevision(index: Sources, id: string): string {
+    const chat = index.chats.get(id);
+    return chat ? [id, chat.updated_at, chat.message_count].join('/') : '';
+}
+
+export function distinguish(source: Source, index: Sources) {
+    if (source.kind === 'document') return index.folders.get(source.id);
+    if (source.kind === 'chat' && index.repeatedTitles.has(source.id)) return '#' + source.id.slice(-6);
+    return undefined;
+}
+
 export function titleOf(source: Source, index: Sources): string | undefined {
     switch (source.kind) {
         case 'chat': return index.chats.get(source.id)?.title;
-        case 'document': return index.docs.get(source.id)?.filename;
+        case 'document': {
+            const doc = index.docs.get(source.id);
+            return doc ? visibleName(doc.filename) : undefined;
+        }
         case 'schedule': return index.schedules.get(source.id)?.name;
         case 'project': return index.projects.get(source.id)?.name;
     }
 }
 
 export function folderOf(path: string) {
-    return path.split(/[\\/]/).slice(0, -1).filter(Boolean).slice(-2).join(' / ');
+    return visibleName(path.split(/[\\/]/).slice(0, -1).filter(Boolean).slice(-2).join(' / '));
 }
 
 /** Use the shortest parent suffix that distinguishes repeated filenames,
@@ -109,8 +126,8 @@ export function duplicateFolders(docs: Iterable<Document>) {
             const repeated = new Set<string>();
             for (const { id, parts } of paths) {
                 const value = parts.slice(-n).join(' / ');
-                labels.set(id, value);
-                const key = value.toLowerCase();
+                labels.set(id, visibleName(value));
+                const key = labels.get(id)!.toLowerCase();
                 if (labelsHere.has(key)) repeated.add(key);
                 labelsHere.add(key);
             }
@@ -191,7 +208,8 @@ const art: Record<string, Print> = {
 
 /** A neutral conversation print for unknown subjects. Never guess who a person is. */
 export function topic(name: string, icon?: string): Print {
-    if (/\b(ski(?:ing|s)?|climb(?:ing)?|snowboard|crags?|alpine|hiking|esqu[ií]|escalada|klettern)\b/i.test(name)) return 'ski';
+    if (/\b(climb(?:ing)?|bouldering|crags?|escalada|klettern)\b|تسلق/i.test(name)) return 'climb';
+    if (/\b(ski(?:ing|s)?|snowboard(?:ing)?|alpine|hiking|esqu[ií])\b|تزلج/i.test(name)) return 'ski';
     if (/\b(invoice[s]?|expenses?|receipts?|bills?|facturas?|rechnung|faturas?|ledger)\b|فاتورة/i.test(name)) return 'invoice';
     if (/\b(slides?|deck|presentation|pptx?|keynote|präsentation|apresentação)\b|عرض تقديمي/i.test(name)) return 'deck';
     if (/\b(github|git|debug|unit tests?|compiler|pull request|website|repo|commit|pr #?\d+)\b|\.(tsx?|jsx?|cpp|py|html|go|rs|java|css|sql)$/i.test(name)) return 'code';

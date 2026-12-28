@@ -19,7 +19,7 @@ import { expandDesktopCommands, hasGaiaBrowserCommand } from '../utils/builtinCo
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { useHoldComposer } from '../workspace/composer';
 import { useWorkStore } from '../stores/workStore';
-import { restoreProject, takeDraftProject } from '../workspace/projectLink';
+import { restoreProject, takeDraftProject, useRecoveryProject } from '../workspace/projectLink';
 import { duplicateFolders } from '../workspace/workModel';
 import { DraftProject } from '../workspace/DraftProject';
 import { DayCards } from '../workspace/DayCards';
@@ -200,14 +200,15 @@ const LibraryDocuments = memo(function LibraryDocuments({ hideOffer }: { hideOff
                     aria-label={t('newChat.docs.forChat')}
                 >
                     {shown.map((d) => (
-                        <li key={d.id} className="new-chat-doc" title={d.filepath}>
+                        <li key={d.id} className="new-chat-doc" title={visibleName(d.filepath)}>
                             <FileText size={12} aria-hidden="true" />
-                            <span dir="ltr">{visibleName(d.filename)}{labels.has(d.id) && ' · ' + labels.get(d.id)}</span>
+                            <span dir="ltr">{visibleName(d.filename)}{labels.has(d.id) && ' · ' + visibleName(labels.get(d.id)!)}</span>
                             <button
                                 type="button"
                                 className="new-chat-doc-remove"
                                 onClick={() => removeDraftDocument(d.id)}
-                                aria-label={t('newChat.docs.dontAttach', { name: visibleName(d.filename) })}
+                                aria-label={t('newChat.docs.dontAttach', { name: visibleName(d.filename) }) +
+                                    (labels.has(d.id) ? ' · ' + visibleName(labels.get(d.id)!) : '')}
                             >
                                 <X size={12} aria-hidden="true" />
                             </button>
@@ -588,15 +589,16 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const privacy = useDraftPrivateItem(sending);
     const [reviewing, setReviewing] = useState(false);
     const library = useDraftLibrary(reviewing && interrupted?.choices.draftDocumentIds.length ? interrupted : undefined);
-    const occupied = !!text || hasLocalFiles || hasLibraryFiles;
-    const cannotRestore = occupied || library.waiting || library.failed;
-    const finishRecovery = (restore: boolean) => {
-        if (!interrupted || sending || (restore && cannotRestore)) return;
+    const check = useRecoveryProject(reviewing && !!interrupted?.project && !draftPrivate && !interrupted.privateChat);
+    const occupied = !!text || hasLocalFiles || hasLibraryFiles || hasProject;
+    const cannotRestore = occupied || library.waiting || library.failed || check.waiting;
+    const finishRecovery = (restore: boolean, withoutProject = false) => {
+        if (!interrupted || sending || (restore && (cannotRestore || (check.failed && !withoutProject)))) return;
         if ((!restore || draftPrivate) && !forgetInterrupted(interrupted)) return setError(t('newChat.unsavedStorage'));
         if (restore) {
             const choices = library.kept ? { ...interrupted.choices, draftDocumentIds: library.kept } : interrupted.choices;
             restoreDraftChoices(choices, interrupted.privateChat);
-            const link = draftPrivate || interrupted.privateChat ? undefined : interrupted.project;
+            const link = withoutProject || draftPrivate || interrupted.privateChat ? undefined : interrupted.project;
             const project = restoreProject(link);
             if (!draftPrivate) editInterrupted({ ...interrupted, choices: draftChoices(), project });
             const warnings = [
@@ -699,8 +701,14 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                                 <button type="button" className="link-btn" onClick={library.retry}>{t('agentNotice.retry')}</button>
                             </p>}
                             {library.missing && <p role="status">{t('newChat.unsentMissing')}</p>}
+                            {check.waiting && <p role="status">{t('work.checkProject')}</p>}
+                            {check.failed && <p role="alert">{t('work.checkFailed')}{' '}
+                                <button type="button" className="link-btn" onClick={check.retry}>{t('agentNotice.retry')}</button>
+                            </p>}
                             <div>
-                                <button type="button" className="link-btn" disabled={cannotRestore} onClick={() => finishRecovery(true)}>{t('newChat.restoreDraft')}</button>
+                                <button type="button" className="link-btn" disabled={cannotRestore} onClick={() => finishRecovery(true, check.failed)}>
+                                    {t(check.failed ? 'work.withoutProject' : 'newChat.restoreDraft')}
+                                </button>
                                 <button type="button" className="link-btn" onClick={() => finishRecovery(false)}>{t('newChat.discardDraft')}</button>
                             </div>
                         </>}

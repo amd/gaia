@@ -6,6 +6,47 @@ import { StarterPrint } from '../components/StarterPrint';
 /** Inks come from the same print set as the starter examples. */
 function subject(name: string) {
     switch (name) {
+        case 'climb': return <>
+                <circle fill="var(--print-sun)" cx="64" cy="32" r="21"/>
+                <path opacity=".17" d="M0 44 34 33l36 18 51-14 67 17 78-19v57H0Z"/>
+                <path opacity=".33" d="M0 60 38 48l30 22 48-13 46 4 59-20 45 8v43H0Z"/>
+                <path d="M266 0h-74l-11 11-33-2-8 7 9 16-7 8 5 12-16 4-9 20-28 6-8 10h180Z"/>
+                <path fill="var(--sky)" opacity=".35" d="m177 14 17-4 10 10-22 20-9 26-27 15 14-25-1-15 16-5zm46 0 19 13-28 41-7-20z"/>
+                <path d="M134 92c-19-30 9-35 4-51q-3-10 3-23" className="ink-stroke" pathLength="1"
+                    stroke="var(--print-honey)" strokeWidth="2.5" fill="none"/>
+                <path d="m129 53-15 4-8 13m21-17 12-1 6 7m-18-6-6-15 5-11m-4 13 9-7 9-2"
+                    stroke="currentColor" strokeLinecap="round" strokeWidth="4" fill="none"/>
+                <path d="m118 38 7-3 7 15-8 4Z" fill="var(--print-honey)"/>
+                <circle cx="116" cy="32" r="5"/><path d="M110 32q-2-9 8-6l5 6z" fill="var(--print-ivory)"/>
+                <path d="M0 70q29 8 94 22H0zM57 92l9-35 12 35zM44 92l7-23 9 23z"/>
+            </>;
+        case 'collection': return <>
+                <path opacity=".12" d="M0 0h123L21 92H0zm266 7L162 92h104Z"/>
+                <g transform="rotate(-5 131 53)">
+                    <path d="M65 19h53l8 8h70v52H65Z"/>
+                    <path d="M74 26h99v47H74Z" fill="var(--print-honey)"/>
+                    <path d="M101 16h84v56h-84z" fill="var(--print-ivory)"/>
+                    <path d="M112 25h37v4h-37zm0 10h57v2h-57zm0 8h48v2h-48Z"/>
+                    <path d="M65 79 53 40h63l8 8h62l10 31Z" fill="var(--print-ivory)" stroke="currentColor" strokeWidth="2"/>
+                    <path d="M79 60h34v6H79Z"/>
+                    <path className="ink-lift" d="M168 46V27q0-14 12-14t12 14v32q0 10-8 10t-8-10V29"
+                        fill="none" stroke="var(--print-honey)" strokeWidth="4" strokeLinecap="round"/>
+                </g>
+                <path d="M202 24l7-8m-4 19 12-2" stroke="currentColor" strokeWidth="2"/>
+            </>;
+        case 'ledger': return <>
+                <path fill="currentColor" opacity=".16" d="M0 67h266v25H0z"/>
+                <g transform="rotate(7 140 45)">
+                    <rect x="115" y="11" width="88" height="70" rx="3" fill="currentColor"/>
+                    <path d="M119 14h76v62h-76z" fill="var(--print-ivory)"/>
+                    <path d="M134 22h23v5h-23zm1 11h50v2h-50zm0 11h50v2h-50zm0 11h50v2h-50zm26 8h24v3h-24Z"/>
+                    <path stroke="currentColor" strokeWidth="3" strokeDasharray="3 6" d="M124 20v51"/>
+                </g>
+                <path d="M75 39v33c0 9 39 9 39 0V39Z"/>
+                <path d="M75 50q18 13 39 0m-39 11q18 13 39 0" stroke="var(--print-ivory)" strokeWidth="2" fill="none"/>
+                <ellipse cx="94.5" cy="39" rx="19.5" ry="7" fill="var(--print-honey)" className="ink-lift"/>
+                <path d="m133 66 44-44 4 4-44 44-8 3Z" fill="var(--print-honey)" className="ink-slide"/>
+            </>;
         case 'product': return <>
                 <path fill="currentColor" opacity=".15" d="M0 37 110 0v92H0zm246 55H124L266 3v70z"/>
                 <g transform="rotate(-10 123 50)">

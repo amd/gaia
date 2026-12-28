@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { visibleName } from '../utils/calendarApproval.core';
 import { useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronRight, Eye, FileText, FolderPlus, MessagesSquare } from 'lucide-react';
 import type { WorkLink } from '../types/api.gen';
@@ -66,7 +67,7 @@ export function SourceInfo({ link, detail }: { link: WorkLink; detail?: string }
     const sub = repeated ? [hint, time !== hint && time, '#' + link.id.slice(-6)].filter(Boolean).join(' · ') : hint;
     return <>
         {link.kind === 'document' ? <FileText size={17} /> : <MessagesSquare size={17} />}
-        <span className="work-row-text" title={doc?.filepath}>
+        <span className="work-row-text" title={doc ? visibleName(doc.filepath) : undefined}>
             <bdi>{name || t('work.unavailable')}</bdi>
             {name && sub && <small className={link.message_id && detail ? 'work-quote' : undefined}><bdi>{sub}</bdi></small>}
         </span>
@@ -101,12 +102,12 @@ export function LinkedRow({ link, detail, canAdd = false, watch = true }: {
                     <SourceInfo link={link} detail={detail} /><ArrowUpRight size={15} />
                 </button>
             ) : doc && readyFile(doc) ? (
-                <button className="work-main" title={doc.filepath}
+                <button className="work-main" title={visibleName(doc.filepath)}
                     onClick={() => navigate({ view: 'brief', file: doc.id })}>
                     <SourceInfo link={link} detail={detail} /><ArrowUpRight size={15} />
                 </button>
             ) : (
-                <span className="work-main" title={doc?.filepath}>
+                <span className="work-main" title={doc ? visibleName(doc.filepath) : undefined}>
                     <SourceInfo link={link} detail={detail} />
                 </span>
             )}

@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { visibleName } from '../utils/calendarApproval.core';
 import { useMemo, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUpRight, CalendarClock, Check, ChevronDown, ChevronRight, Files, FolderPlus, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { MoreMenu } from '../components/MoreMenu';
@@ -107,7 +108,7 @@ export function ProjectBook({ id }: { id: string }) {
                             <ArchiveRestore size={15} />{t('work.restore')}
                         </button>
                     ) : <>
-                        <button type="button" className="work-primary" onClick={() => navigate({ view: 'brief', project: id })}>
+                        <button type="button" className="work-primary" disabled={saving} onClick={() => navigate({ view: 'brief', project: id })}>
                             <ArrowUpRight size={15} />{t('work.projectStart')}
                         </button>
                         <WatchButton source={source} />
@@ -216,7 +217,7 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
         const document = proposal && index.docs.get(proposal.id);
         return existing ?? {
             id: crypto.randomUUID(),
-            name: document?.filename.replace(/\.[^.]+$/, '').slice(0, 120) ?? '',
+            name: document ? visibleName(document.filename.replace(/\.[^.]+$/, '')).slice(0, 120) : '',
             notes: '', next_step: '', updated: 0, archived: false,
             links: proposal ? [{ kind: 'document' as const, id: proposal.id, message_id: null }, ...proposal.links]
                 : page.add ? [page.add] : [],
@@ -236,7 +237,9 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
         dirty(true);
         setForm((p) => ({ ...p, ...next }));
     };
-    if (page.group && !learn) return <p role="alert">{t('work.noMemory')}</p>;
+    // MyWork presents the permission check. Keep this component mounted
+    // through rechecks so the user's edits survive an interrupted request.
+    if (page.group && !learn) return null;
     if (page.group && !start.links.length) return <p role="alert">{t('work.unavailable')}</p>;
     if (page.id && (!existing || existing.archived)) return <p>{t('work.unavailable')}</p>;
     const submit = async () => {

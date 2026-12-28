@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { useEffect } from 'react';
 import { editingDraft, editInterrupted } from '../utils/interruptedDrafts';
 import { updateDraftChoices } from '../utils/savedDraft';
 import { useChatStore } from '../stores/chatStore';
@@ -24,6 +25,19 @@ export function unlinkDraftProject() {
         updateDraftChoices(draft.choices);
     }
     takeDraftProject();
+}
+
+/** Never overwrite a recovery record just because the profile is late. */
+export function useRecoveryProject(required: boolean) {
+    const status = useWorkStore((s) => {
+        if (!required) return 'ready';
+        if (s.loading) return 'waiting';
+        if (s.unavailable || s.problem === 'load' || s.problem === 'conflict') return 'failed';
+        return s.desk ? 'ready' : 'request';
+    });
+    const retry = useWorkStore((s) => s.load);
+    useEffect(() => { if (status === 'request') void retry(); }, [status, retry]);
+    return { retry, failed: status === 'failed', waiting: status === 'request' || status === 'waiting' };
 }
 
 export function restoreProject(id?: string) {

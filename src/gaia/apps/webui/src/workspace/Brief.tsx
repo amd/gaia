@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { visibleName } from '../utils/calendarApproval.core';
 import { useMemo, useState } from 'react';
 import { ArrowUpRight, FileText } from 'lucide-react';
 import { useT } from '../i18n/useT';
@@ -39,8 +40,8 @@ export function Brief({ page }: { page: Extract<Page, { view: 'brief' }> }) {
     if (!project && !file) return <p role="alert">{t('work.unavailable')}</p>;
     return <section className="work-sheet work-brief">
         <span className="work-caption">{t('work.suggestContext')}</span>
-        <h2><bdi>{project?.name || file?.filename}</bdi></h2>
-        {file && <small><bdi>{file.filepath}</bdi></small>}
+        <h2><bdi>{project?.name || (file && visibleName(file.filename))}</bdi></h2>
+        {file && <small><bdi>{visibleName(file.filepath)}</bdi></small>}
         <p className="work-hint">{t('work.chooseContext')}</p>
         <textarea data-focus rows={6} aria-label={t('work.suggestContext')} dir="auto" value={text}
             onChange={(e) => { dirty(true); setText(e.target.value); }} />

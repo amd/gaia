@@ -20,6 +20,16 @@ describe('file history metadata', () => {
         vi.resetAllMocks();
     });
 
+    it('invalidates the selected history as soon as its source revision changes', async () => {
+        vi.mocked(getOutputs).mockResolvedValue(outputs as never);
+        const lookup = historyLookup([deck]);
+        await lookup.output(deck, 'board/1');
+        await lookup.output(deck, 'board/1');
+        vi.mocked(getOutputs).mockResolvedValueOnce({ items: [] } as never);
+        expect(await lookup.output(deck, 'board/2')).toBeNull();
+        expect(getOutputs).toHaveBeenCalledTimes(2);
+    });
+
     it('shares one read across a session, only keeps visible rows and expires it', async () => {
         const clock = vi.spyOn(performance, 'now').mockReturnValue(42);
         vi.mocked(getOutputs).mockResolvedValue(outputs as never);

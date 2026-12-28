@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { visibleName } from '../utils/calendarApproval.core';
 import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, MoreHorizontal, Shuffle, SlidersHorizontal, Undo2, X } from 'lucide-react';
 import { TryChips, starterChoices } from '../components/TryChips';
@@ -61,8 +62,8 @@ function takeCard(button: HTMLElement, opening: boolean) {
     const ghost = paper.cloneNode(true) as SVGElement;
     const style = getComputedStyle(paper);
     const start = { width: rect.width + 'px', height: rect.height + 'px', left: rect.left + 'px', top: rect.top + 'px' };
-    Object.assign(ghost.style, start, { position: 'fixed', pointerEvents: 'none', zIndex: '2', borderRadius: '8px',
-        color: style.color, backgroundColor: style.backgroundColor, boxShadow: 'var(--shadow-md)' });
+    ghost.classList.add('day-taken');
+    Object.assign(ghost.style, start, { color: style.color, backgroundColor: style.backgroundColor });
     ghost.setAttribute('aria-hidden', 'true');
     document.body.append(ghost);
     const input = button.closest('.new-chat')?.querySelector('textarea')?.getBoundingClientRect();
@@ -99,10 +100,10 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
         [index, activity, desk, now, choices]);
     const defaults = starterChoices(cards, t);
     const more = useRef<HTMLButtonElement>(null);
-    const { order, cardEvents, reset } = useCardOrder();
-    const deck: Card[] = ideas.map((s) => ({
+    const deck: Card[] = ideas.map((s, i) => ({
         id: s.key,
-        topic: s.print,
+        topic: s.kind === 'group' ? 'collection' :
+            s.print === 'invoice' && i % 2 && ideas[i - 1].print === 'invoice' ? 'ledger' : s.print,
         title: s.kind === 'repeat' ? t.bare(('work.again.' + s.print) as MessageKey) : s.title,
         prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.print) as MessageKey) : undefined,
         label: s.weekly ? t.bare('work.weekly') : t.bare(`work.reason.${s.reason}`),
@@ -113,11 +114,13 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
         id: 'example:' + i + ':' + d.topic, topic: d.topic, title: d.title, prompt: d.prompt,
         label: t.bare('work.reason.example'), why: d.preview,
     }));
-    // Complete the last hand with examples. Never wrap to a card the user
-    // just put away. Going back reverses exactly one deal.
+    // Let a single reminder fill the row. Examples have a hand of their
+    // own so an unrelated prompt never competes with real work.
     const hands = Math.ceil(ideas.length / 3) + 1;
     const hand = Math.min(offset, hands - 1);
     const start = Math.min(hand * 3, ideas.length);
+    const size = start < ideas.length ? Math.min(3, ideas.length - start) : 3;
+    const { order, cardEvents, reset } = useCardOrder(size);
     const shown = order.map((i) => deck[start + i]);
     const reasons = shown.map((c) => c.suggestion?.reason);
     const observation = () => {
@@ -156,6 +159,7 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
         }
         else if (s?.kind === 'watch') {
             const watch = desk.watches.find((w) => sourceKey(w) === s.id);
+            if (watch) takeCard(event.currentTarget, true);
             if (watch) open(watch.kind === 'project' ? { project: watch.id } : { tab: 'watching', watch });
         } else if (s?.kind === 'document') {
             if (!store.documents.some((d) => d.id === s.id && readyFile(d))) return setNotice('work.unavailable');
@@ -235,18 +239,23 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
                     <SlidersHorizontal size={15} />
                 </button>
             </div>
-            <div key={offset} id={handId} className="day-hand" hidden={folded} role="group" aria-label={t('newChat.cardsLabel')} data-deal={offset > 0 || undefined}>
+            <div key={offset} id={handId} className="day-hand" hidden={folded} data-size={size} role="group" aria-label={t('newChat.cardsLabel')} data-deal={offset > 0 || undefined}>
                 {!folded && shown.map((card, pos) => {
                     const s = card.suggestion;
                     const back = flip === card.id;
+                    const follow = size === 1 && s && (s.kind === 'chat' || s.kind === 'project' || s.kind === 'document')
+                        ? { kind: s.kind, id: s.id } : null;
                     const repeated = s?.kind === 'chat' && index.repeatedTitles.has(s.id);
                     const detail = s && repeated ? '#' + s.id.slice(-6) : s?.kind === 'group' ? s.detail || t.plural('work.chatCount', s.count ?? 0) : s?.detail || (s?.at && s.kind !== 'repeat'
                         ? new Date(s.at).toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric' }) : '');
-                    const path = s?.kind === 'document' || s?.kind === 'group' ? index.docs.get(s.id)?.filepath : undefined;
+                    const watch = s?.kind === 'watch' ? desk.watches.find(w => sourceKey(w) === s.id) : undefined;
+                    const file = watch?.kind === 'document' ? watch.id
+                        : s?.kind === 'document' || s?.kind === 'group' ? s.id : undefined;
+                    const path = file && visibleName(index.docs.get(file)?.filepath ?? '');
                     const hint = [card.title, card.label, path || detail, card.why].filter(Boolean).join(' · ');
                     return (
                         <article key={card.id} className="day-paper" data-scene={order[pos]} data-kind={s?.kind} data-topic={card.topic} data-reason={s?.reason}
-                            data-flip={back || undefined} {...cardEvents(pos)}>
+                            data-flip={back || undefined} data-follow={follow ? true : undefined} {...cardEvents(pos)}>
                             <button className="day-face" type="button" title={hint} onClick={(event) => pick(event, card)}
                                 aria-label={[card.label, card.title, path || detail].filter(Boolean).join(' · ')} inert={back || undefined}>
                                 <span className="day-art"><WorkPrint name={card.topic} /></span>
@@ -257,8 +266,12 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
                                     {detail && <bdi>{detail}</bdi>}
                                 </span>
                             </button>
+                            {follow && !back && <button type="button" data-no-drag className="day-follow"
+                                onClick={() => open({ watch: follow })}>
+                                <Eye size={15} />{t('work.watch')}
+                            </button>}
                             <button type="button" data-no-drag className="day-turn" aria-expanded={back}
-                                title={t(back ? 'work.back' : 'work.why')} aria-label={t(back ? 'work.back' : 'work.why') + ' · ' + card.title}
+                                title={t(back ? 'work.back' : 'work.why')} aria-label={[t(back ? 'work.back' : 'work.why'), card.title, path || detail].filter(Boolean).join(' · ')}
                                 onClick={() => setFlip(back ? undefined : card.id)}>
                                 {back ? <ChevronLeft size={16} /> : <MoreHorizontal size={17} />}
                             </button>

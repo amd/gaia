@@ -658,7 +658,7 @@ describe('a new chat sent several times before it opens', () => {
         expect(mocked.uploadFile).toHaveBeenCalledOnce();
     });
 
-    it.each(['active', 'archived', 'unlink'])('rechecks the project on return after a failed handoff (%s)', async (state) => {
+    it.each(['active', 'archived', 'unlink', 'retry'])('rechecks the project on return after a failed handoff (%s)', async (state) => {
         const older = session({ id: 'other', title: 'Other work', agent_type: 'gaia' });
         const project = { id: 'p', name: 'Move house', updated: 1, next_step: '', notes: '', archived: false, links: [] };
         const desk = { projects: [project], mode: 'personal' as const, revision: 0, choices: [], watches: [], dismissed: [] };
@@ -682,12 +682,24 @@ describe('a new chat sent several times before it opens', () => {
             const record = records.find(d => d.text === 'Book the truck');
             expect(record?.project).toBe('p');
             const current = state === 'archived' ? { ...desk, projects: [{ ...project, archived: true }] } : desk;
+            let reject!: () => void;
+            if (state === 'retry') mocked.apiFetch.mockImplementationOnce(() => new Promise((_, fail) => {
+                reject = () => fail(new Error('offline'));
+            }));
             act(() => {
-                useWorkStore.setState({ desk: current });
+                useWorkStore.setState({ desk: state === 'retry' ? null : current });
                 useChatStore.setState({ unsentDrafts: [record!] });
             });
             await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
             await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+            if (state === 'retry') {
+                expect(screen.getByRole('button', { name: 'Restore draft' })).toBeDisabled();
+                await act(async () => reject());
+                expect(await screen.findByRole('button', { name: 'Restore without project' })).toBeEnabled();
+                expect(interruptedDrafts().find(d => d.saved === record?.saved)?.project).toBe('p');
+                await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+                await waitFor(() => expect(screen.getByRole('button', { name: 'Restore draft' })).toBeEnabled());
+            }
             await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
             expect(screen.getByLabelText('Message')).toHaveValue('Book the truck');
             if (state === 'archived') {
@@ -697,7 +709,7 @@ describe('a new chat sent several times before it opens', () => {
                 expect(interruptedDrafts().find(d => d.saved === record?.saved)?.project).toBe('p');
                 if (state === 'unlink') await userEvent.click(screen.getByRole('button', { name: /Move house/ }));
             }
-            if (state !== 'active') {
+            if (state !== 'active' && state !== 'retry') {
                 expect(useWorkStore.getState().draftProject).toBeNull();
                 expect(interruptedDrafts().find(d => d.saved === record?.saved)?.project).toBeUndefined();
             }
@@ -707,7 +719,7 @@ describe('a new chat sent several times before it opens', () => {
             await waitFor(() => expect(mocked.createSession).toHaveBeenCalledTimes(2));
             await waitFor(() => expect(useChatStore.getState().currentSessionId).toBe('sess-new-0001'));
             const collected = () => useWorkStore.getState().desk?.projects[0].links;
-            if (state === 'active') await waitFor(() => expect(collected()).toEqual([
+            if (state === 'active' || state === 'retry') await waitFor(() => expect(collected()).toEqual([
                 { kind: 'chat', id: 'sess-new-0001', message_id: null },
             ]));
             else expect(collected()).toEqual([]);

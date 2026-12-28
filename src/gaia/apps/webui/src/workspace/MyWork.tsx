@@ -98,11 +98,10 @@ export function MyWork({ onOpen, onPrepare }: {
     const [status, setStatus] = useState('');
     const [editing, setEditing] = useState(false);
     const [confirm, setConfirm] = useState<{ go: () => void } | null>(null);
-    const memory = useMemoryStatus();
+    const { memory, retry: retryMemory } = useMemoryStatus();
     // Wait on first open only. A later check can hide a proposal without
     // unmounting a project form and dropping the user's unsaved changes.
-    const checked = useRef(false);
-    if (memory !== null) checked.current = true;
+    const checked = useRef<Page | null>(null);
     const privateChat = useChatStore((s) => s.draftPrivate || !!s.sessions.find((c) => c.id === s.currentSessionId)?.private);
     const changed = useMemo(() => desk?.watches.some((w) => {
         const state = watchState(w, index, now);
@@ -171,7 +170,10 @@ export function MyWork({ onOpen, onPrepare }: {
         desk, index, active, now, query: text.trim(), save, saving, navigate,
         dirty: setEditing, cancel: exit, openChat, prepare, schedule, notice: setStatus, learn: ready && memory === 'on' && !privateChat,
     };
-    const checkingGroup = page.view === 'edit' && page.group && !checked.current;
+    const proposal = page.view === 'edit' && !!page.group;
+    if (proposal && actions?.learn) checked.current = page;
+    const gateGroup = proposal && !actions?.learn;
+    const checking = memory === null || (!ready && memory === 'on' && !privateChat);
     const select = (tab: WorkTab) => {
         setStatus('');
         setTrail([{ view: 'list', tab }]);
@@ -219,9 +221,17 @@ export function MyWork({ onOpen, onPrepare }: {
                     }}>{t('work.discard')}</button>
                 </div>}
                 <div className="work-body" ref={body} tabIndex={-1}>
-                    {checkingGroup ? <p role="status">{t('work.loading')}</p> : actions ? <DeskContext.Provider value={actions}>
-                        <div className="work-page" key={page.view === 'list' ? page.tab : page.view}>{content(page)}</div>
-                    </DeskContext.Provider> : loading && <p role="status">{t('work.loading')}</p>}
+                    {gateGroup && checking && <p role="status">{t('work.loading')}</p>}
+                    {gateGroup && !checking && <div className="work-status" role="alert">
+                        <span>{t(memory === 'unknown' ? 'work.memoryFailed' : 'work.noMemory')}</span>
+                        <button type="button" className="work-secondary" onClick={retryMemory}>{t('agentNotice.retry')}</button>
+                    </div>}
+                    {(!gateGroup || checked.current === page) && (actions ? <DeskContext.Provider value={actions}>
+                        <div className="work-page" key={page.view === 'list' ? page.tab : page.view}
+                            inert={page.view === 'project' && saving || undefined} aria-busy={saving}>
+                            {content(page)}
+                        </div>
+                    </DeskContext.Provider> : loading && <p role="status">{t('work.loading')}</p>)}
                 </div>
             </div>
         </div>
