@@ -1160,13 +1160,15 @@ def test_hard_job_repair_passes_when_the_bugs_are_fixed(tmp_path):
 
 
 def test_hard_jobs_count_repeated_and_failed_calls(tmp_path):
-    call = {"type": "tool_use", "name": "bash", "input": {"command": "ls"}}
-    failed = {"type": "tool_result", "is_error": True}
+    call = {"kind": "tool", "name": "bash_execute", "args": '{"command":"ls"}'}
+    call.update(args_bytes=16, ok=True, step=1)
+    failed = {**call, "name": "file_read", "ok": False, "error": "no such file"}
+    status = {"kind": "status", "phase": "compacting", "message": "Summarizing"}
     log = tmp_path / "x.jsonl"
-    lines = [json.dumps({"message": {"content": [b]}}) for b in (call, call, failed)]
+    lines = [json.dumps(e) for e in (status, {"kind": "llm"}, call, call, failed)]
     log.write_text("\n".join(lines + ["not json"]), encoding="utf-8")
     assert hard_jobs.summarize(log) == {
-        "tool_calls": 2,
+        "tool_calls": 3,
         "failed_calls": 1,
         "repeated_calls": 1,
     }

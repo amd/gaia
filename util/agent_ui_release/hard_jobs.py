@@ -572,19 +572,19 @@ JOBS = {
 
 
 def summarize(log: Path) -> dict:
-    """Tool calls, failed calls and exact repeats in a stream-json log."""
+    """Tool calls, failed calls and exact repeats in a gaiacpp stream-json log."""
     calls, failed, seen = [], 0, collections.Counter()
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        blocks = (event.get("message") or {}).get("content")
-        for block in blocks if isinstance(blocks, list) else []:
-            if block.get("type") == "tool_use":
-                calls.append(block.get("name"))
-                seen[json.dumps([block.get("name"), block.get("input")])] += 1
-            failed += block.get("type") == "tool_result" and bool(block.get("is_error"))
+        if not isinstance(event, dict) or event.get("kind") != "tool":
+            continue
+        calls.append(event.get("name"))
+        # Long args are clipped in the log; their full size still tells calls apart.
+        seen[json.dumps([event.get(k) for k in ("name", "args", "args_bytes")])] += 1
+        failed += not event.get("ok")
     return {
         "tool_calls": len(calls),
         "failed_calls": failed,
