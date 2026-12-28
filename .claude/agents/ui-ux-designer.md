@@ -40,8 +40,9 @@ response that fully answers.
 
 ## Design principles
 
+0. **Trust comes first** — transparency, control and reliability, per [`CLAUDE.md`](../../CLAUDE.md#core-principles-earn-the-users-trust). A redesign keeps every control: list them before, show where each one is after
 1. **Local-first reassurance** — users should feel their data stays on their machine; surface provenance (which model, which hardware)
-2. **Progressive disclosure** — advanced controls (model, context size, MCP servers) hidden until needed
+2. **Progressive disclosure** — critical controls (permission mode, model and where it runs, harness mode, context use, stop) stay in view; secondary options sit one obvious click away, never removed
 3. **Voice-capable from the start** — voice is P0 per the roadmap (#702)
 4. **Accessibility as default** — keyboard-navigable, screen-reader-friendly, respect reduced-motion
 5. **Honest loading states** — local LLMs cold-start slowly; show what's happening

@@ -28,6 +28,12 @@ say each point once. The prompt text itself is always shown in full.
 - Code-level logic around prompts → `python-developer`
 - Docs about prompting → `api-documenter`
 
+## Trust comes first
+
+Prompts carry [`CLAUDE.md`](../../CLAUDE.md#core-principles-earn-the-users-trust) → "Core Principles" into the agent's behaviour: it says
+what it did and did not do, never claims unchecked work is done, and asks before acting
+where the user expects a say.
+
 ## Where prompts live in GAIA
 
 | Surface | Location |

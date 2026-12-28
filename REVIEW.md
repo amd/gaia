@@ -44,6 +44,13 @@ with `Follow-up:` and a one-line issue title, and don't let it alone decide Requ
 The author fixes it or files that issue before merge. Three of these, posted as 🟢 on #6598,
 #6599 and #6602, were fixed only because someone reread the reviews after merge (#6609, #6610).
 
+## User trust
+
+Check any user-visible change against [Core Principles](CLAUDE.md#core-principles-earn-the-users-trust). An option, control
+or status that a user had before and can no longer find is a 🔴, unless the PR says a
+maintainer asked for its removal. Dollars shown for a local model, a hidden failure, or a
+"done" that wasn't checked is a 🟡 or higher.
+
 ## Licences
 
 GAIA ships no AGPL, GPL or LGPL code (or SSPL, EUPL or non-commercial / share-alike

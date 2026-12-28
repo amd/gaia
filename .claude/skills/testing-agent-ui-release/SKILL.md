@@ -41,6 +41,9 @@ These come from earlier passes that went wrong:
   happened twice: a test wrote into the real `memory.db`, and an "isolated" home
   copied in nine real memories. Always run through `launch_isolated.py`, and check
   `isolation` when you stop.
+- **Test for trust, not only for function.** Check that the user can see what happened,
+  stop or undo it, and find every control the last release had
+  ([Core Principles](../../../CLAUDE.md#core-principles-earn-the-users-trust)). A missing or buried control is a high-severity finding.
 - **One GPU user at a time.** Other sessions' `llama-server`s and evals may be running.
   Loading a model in your test can evict theirs, and theirs can evict yours. Check
   `app_state.py find` and the running evals first (CLAUDE.md, "Run agent evals

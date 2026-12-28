@@ -39,6 +39,7 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
   # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
   # SPDX-License-Identifier: MIT
   ```
+- **User trust** — a user-visible change keeps every control and status it had ([Core Principles](../../CLAUDE.md#core-principles-earn-the-users-trust))
 - **Logger** — `from gaia.logger import get_logger`, not stdlib `logging`
 - **Agent pattern** — inherits `gaia.agents.base.agent.Agent`; tools registered inside `_register_tools` after `_TOOL_REGISTRY.clear()`
 - **Mixin reuse** — if similar logic already exists in `agents/base/` or `agents/tools/`, use it instead of reimplementing
