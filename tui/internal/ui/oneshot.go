@@ -181,8 +181,9 @@ func (l *toolLedger) finishCall(wire string, outcome event.ToolOutcome, detail s
 				l.outcomes[runSkillTool] = outcome
 			}
 		}
-		// A name no tool has ran nothing: a malformed call, not a failed tool.
-		if wire != event.CallToolName || detail != "Tool '"+call.name+"' not found" {
+		// An unknown name ran nothing. The registry may append a skill hint.
+		missing := "Tool '" + call.name + "' not found"
+		if wire != event.CallToolName || (detail != missing && !strings.HasPrefix(detail, missing+". ")) {
 			name = call.name
 		}
 		break

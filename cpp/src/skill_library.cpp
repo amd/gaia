@@ -756,6 +756,34 @@ bool renamedHere(const std::string& tool) {
 }
 }  // namespace
 
+bool SkillLibrary::runsToolsOf(const Skill& skill) const {
+    return !skill.isInstructionOnly() && (skill.root == "user" || skill.root == "agent-bundled") && !skill.readOnly &&
+           registry_ && registry_->isEnabled("run_skill_tool");
+}
+
+std::string SkillLibrary::skillToolHint(const std::string& name) const {
+    if (toolRunnerCheck_ && !toolRunnerCheck_()) return "";
+    const auto open = loadedDirectories();  // the list run_skill_tool checks
+    std::string hint;
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& [skillName, skill] : skills_) {
+        if (std::find(open.begin(), open.end(), skill.directory()) == open.end() || !runsToolsOf(skill)) continue;
+        for (const auto& tool : skill.gaia.tools) {
+            if (name != tool.name && name != skillName + "/" + tool.name) continue;
+            // Several open skills can declare the same bare name. Never pick one by map order.
+            if (!hint.empty()) return "";
+            std::string parameters;
+            for (const auto& [parameter, spec] : tool.parameters.items()) {
+                const bool required = spec.is_object() && spec.contains("required") && spec["required"] == true;
+                parameters += (parameters.empty() ? "" : ", ") + (required ? parameter : "[" + parameter + "]");
+            }
+            hint = "It belongs to the " + skillName + " skill: call run_skill_tool with skill=" + skillName + ", tool=" +
+                   tool.name + ", arguments={" + parameters + "}.";
+        }
+    }
+    return hint;
+}
+
 std::string SkillLibrary::toolsNotice(const Skill& skill) const {
     std::string names;
     std::set<std::string> builtIn;
@@ -769,8 +797,11 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
         }
     }
     std::string notice = skill.missingToolsNotice(builtIn);
-    if (!skill.isInstructionOnly() && (skill.root == "user" || skill.root == "agent-bundled") && !skill.readOnly &&
-        registry_ && registry_->isEnabled("run_skill_tool")) {
+    const bool hasRunner = runsToolsOf(skill);
+    if (hasRunner && toolRunnerCheck_ && !toolRunnerCheck_()) {
+        notice = "Internet access is off for this chat. This skill's Python tools are unavailable while it is off. "
+                 "Do not run tools.py yourself. Use the rest of the instructions with the tools you have.";
+    } else if (hasRunner) {
         notice = "For this skill's Python tools call run_skill_tool with skill=" + skill.name +
                  ", tool=<bare name>, arguments=<object>. GAIA asks the user when a call needs it. "
                  "If refused, do not run tools.py yourself. Declared tools:";
@@ -1414,6 +1445,7 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
     registry_ = &registry;
+    registry.setMissingToolHint([this](const std::string& name) { return skillToolHint(name); });
     ToolInfo list;
     list.name = "list_skills";
     list.description =

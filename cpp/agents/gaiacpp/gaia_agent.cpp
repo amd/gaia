@@ -172,6 +172,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
         skills_->setBundleVerifier(isEmbeddedSkill);
+        skills_->setToolRunnerCheck([off = options_.internetOff] { return !off || !off->load(); });
         skills_->setCatalogEnabled(skillSuggester_->settings.discovery);
         setSkillLoader(skills_.get());
         // Read per call: the model, and with it the feature tier, can change between turns.
