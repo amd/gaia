@@ -2784,6 +2784,8 @@ const messages: Messages = {
     'settings.repair.original': 'Código original',
     'settings.repair.reproduced': 'Falhas reproduzidas · {count}',
     'settings.repair.notReproduced': 'Não foi possível reproduzir',
+    'settings.repair.changedTest': 'Um teste existente foi alterado. Mantenha o original e adicione um teste de regressão separado.',
+    'settings.repair.missingTest': 'Falta um teste de regressão executável.',
     'settings.repair.screens': 'Capturas de tela',
     'settings.repair.diff': 'Ver alterações',
     'settings.repair.reviewTitle': 'Revise tudo que ficará público',

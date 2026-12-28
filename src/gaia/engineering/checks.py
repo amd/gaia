@@ -395,6 +395,10 @@ def paired_tests(repo, candidate: Candidate) -> list[str]:
     return sorted(paired)
 
 
+class _ChangedTest(ValueError):
+    """A candidate modified a protected suite, even if it also added a new test."""
+
+
 def _contract(source: str):
     """Ignore only expected scalar values in equality checks, never their subject or operator."""
     tree = ast.parse(source)
@@ -430,7 +434,7 @@ def _expectation_changes(repo, candidate, name):
     original, old_values = _contract(read(candidate.base))
     patched, new_values = _contract(read(candidate.tree))
     if original != patched:
-        raise ValueError("Preserve the original test and add a separate regression")
+        raise _ChangedTest("Preserve the original test and add a separate regression")
     return sum(a != b for a, b in zip(old_values, new_values))
 
 
@@ -460,7 +464,7 @@ def include_existing(repo, candidate, selected):
             line.startswith("-") and line[1:].strip()
             for line in section.partition("\n@@ ")[2].splitlines()[1:]
         ):
-            raise ValueError("Existing tests must be preserved")
+            raise _ChangedTest("Existing tests must be preserved")
     return before, updated
 
 
@@ -563,16 +567,22 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
                 case = record.get("case")
                 # Deferred repairs must retain the original browser checks too.
                 if case == "interface" or record.get("finding") in BROWSER_LAYOUTS:
-                    if not selected["ui"] or UI + UI_TEST in candidate.files:
-                        raise ValueError("Preserve the original browser regression")
+                    if UI + UI_TEST in candidate.files:
+                        raise _ChangedTest("Preserve the original browser regression")
+                    if not selected["ui"]:
+                        raise ValueError("A browser regression is required")
                     selected["vitest"].append(UI_TEST)
                 elif case:
-                    if CASES[case] in candidate.files or not selected["pytest"]:
-                        raise ValueError("Preserve the original failing suite")
+                    if CASES[case] in candidate.files:
+                        raise _ChangedTest("Preserve the original failing suite")
+                    if not selected["pytest"]:
+                        raise ValueError("A Python regression is required")
                     selected["pytest"].append(CASES[case])
                 record["paired"], record["changed_expectations"] = include_existing(
                     repo, candidate, selected
                 )
+            except _ChangedTest:
+                results.append(Check("regression", "changed_test"))
             except ValueError:
                 results.append(Check("regression", "no_tests"))
             else:

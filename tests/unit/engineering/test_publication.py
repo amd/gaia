@@ -292,7 +292,23 @@ def test_an_existing_suite_can_veto_a_green_new_regression(managed):
     m.repairs.save(result, revision=snapshot.tree)
     result = checks.verify(m.repairs, m.key, snapshot.tree)
     assert result["status"] == "failed_checks" and result["verified"] is None
-    assert result["checks"][0]["status"] == "no_tests"
+    assert result["checks"][0]["status"] == "changed_test"
+
+
+@pytest.mark.parametrize("managed", ["paired"], indirect=True)
+def test_appending_to_a_protected_python_suite_is_not_a_missing_test(managed):
+    m = managed
+    target = m.folder / "tests/unit/test_fixture.py"
+    target.write_text(target.read_text() + "\ndef test_extra(): assert False\n")
+    snapshot = candidate.capture(m.repo, m.key, m.base)
+    m.repairs.save(m.repairs.get(m.key), revision=snapshot.tree)
+    result = checks.verify(m.repairs, m.key, snapshot.tree)
+    assert result["status"] == "failed_checks" and result["verified"] is None
+    assert result["checks"] == [
+        dict(suite="regression", status="changed_test", passed=0, failed=0)
+    ]
+    with pytest.raises(ValueError, match="verified"):
+        publication.preview(m.repairs, m.key)
 
 
 @pytest.mark.parametrize("managed", ["paired"], indirect=True)

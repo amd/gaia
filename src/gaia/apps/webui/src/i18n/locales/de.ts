@@ -2530,6 +2530,8 @@ const messages: Messages = {
     'settings.repair.original': 'Ursprünglicher Code',
     'settings.repair.reproduced': 'Reproduzierte Fehler · {count}',
     'settings.repair.notReproduced': 'Nicht reproduzierbar',
+    'settings.repair.changedTest': 'Ein vorhandener Test wurde geändert. Behalte das Original bei und füge einen separaten Regressionstest hinzu.',
+    'settings.repair.missingTest': 'Ein ausführbarer Regressionstest fehlt.',
     'settings.repair.screens': 'Screenshots',
     'settings.repair.diff': 'Änderungen anzeigen',
     'settings.repair.reviewTitle': 'Alle öffentlichen Angaben prüfen',

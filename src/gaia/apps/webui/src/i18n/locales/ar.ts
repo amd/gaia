@@ -2828,6 +2828,8 @@ const messages: Messages = {
     'settings.repair.original': 'الكود الأصلي',
     'settings.repair.reproduced': 'الأخطاء التي تكررت · {count}',
     'settings.repair.notReproduced': 'تعذّر تكرار المشكلة',
+    'settings.repair.changedTest': 'تم تعديل اختبار موجود. احتفظ بالاختبار الأصلي وأضف اختبار انحدار منفصلًا.',
+    'settings.repair.missingTest': 'لا يوجد اختبار انحدار قابل للتشغيل.',
     'settings.repair.screens': 'لقطات الشاشة',
     'settings.repair.diff': 'عرض التغييرات',
     'settings.repair.reviewTitle': 'راجِع كل ما سيصبح علنيًا',

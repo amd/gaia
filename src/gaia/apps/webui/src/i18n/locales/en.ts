@@ -2830,6 +2830,8 @@ export const enMessages = {
     'settings.repair.original': 'Original code',
     'settings.repair.reproduced': 'Failures reproduced · {count}',
     'settings.repair.notReproduced': 'Could not reproduce',
+    'settings.repair.changedTest': 'Existing test changed. Keep the original and add a separate regression test.',
+    'settings.repair.missingTest': 'Missing a runnable regression test.',
     'settings.repair.screens': 'Screenshots',
     'settings.repair.diff': 'View changes',
     'settings.repair.reviewTitle': 'Review everything that will become public',

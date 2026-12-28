@@ -112,7 +112,9 @@ function CheckResult({ item }: { item: Check }) {
             ? item.status === 'passed' && <span>{t('settings.repair.reproduced', { count: item.passed })}</span>
             : <span>{t('settings.repair.totals', { passed: item.passed, failed: item.failed })}</span>}
         {item.status !== 'passed' && <bdi className="settings-error">
-            {item.status === 'not_reproduced' ? t('settings.repair.notReproduced')
+            {item.status === 'changed_test' ? t('settings.repair.changedTest')
+                : item.status === 'no_tests' ? t('settings.repair.missingTest')
+                : item.status === 'not_reproduced' ? t('settings.repair.notReproduced')
                 : item.status === 'assertion' ? t('settings.repair.assertion') : item.status}
         </bdi>}
     </li>;

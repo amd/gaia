@@ -489,9 +489,11 @@ class Finding:
         if self.code == "developer/disclosure":
             return (
                 "Developer settings. Check env_override in src/gaia/developer_mode.py. "
-                "Use a synthetic invalid GAIA_DEVELOPER_MODE value named marker. The error must reject it "
-                "without echoing the value and must still explain how to select 1, 0 or unset. "
-                "If already correct, make no change. Otherwise add a small standalone Python regression."
+                "Reject an invalid GAIA_DEVELOPER_MODE value without echoing it. "
+                "Keep the wording 'must be 1 (on) or 0 (off)' checked by tests/unit/test_developer_mode.py "
+                "and the instructions for unsetting the variable. Leave the settings API unchanged. "
+                "If already correct, make no change. Otherwise use a synthetic marker to test "
+                "env_override directly in a new standalone Python test file."
             )
         case = REPRODUCTIONS.get(self.code, SYMPTOMS[self.symptom])
         return (

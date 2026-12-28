@@ -31,6 +31,17 @@ def test_a_real_regression_check_is_required(names):
         checks.plan(SimpleNamespace(files=names))
 
 
+def test_protected_suite_rejection_does_not_ask_for_more_tests_or_quote_output():
+    check = dict(suite="regression", status="changed_test", error="private-marker")
+    job = dict(status="failed_checks", attempts=1, checks=[check])
+    reason = _correction_reason(job)
+    assert "Restore" in reason and "new tests/unit/test_*.py" in reason
+    assert "private-marker" not in reason
+    assert _correction_reason(dict(job, attempts=2)) is None
+    check["status"] = "no_tests"
+    assert "no runnable" in _correction_reason(job)
+
+
 def test_missing_mail_identifier_is_checked_on_the_export_only(tmp_path):
     # The installed service cannot stand in for a missing candidate module.
     assert checks.mail_privacy(tmp_path).status == "failed"

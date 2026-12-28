@@ -56,10 +56,17 @@ def _correction_reason(record: dict) -> str | None:
     if not failures or not failures <= {
         "failed",
         "assertion",
+        "changed_test",
         "no_tests",
         "not_reproduced",
     }:
         return None
+    if "changed_test" in failures:
+        return (
+            "The host rejected changes to an existing test suite before running tests. "
+            "Restore its original assertions and logic. Move Python additions into a new "
+            "tests/unit/test_*.py file. Leave the original failing suite untouched."
+        )
     if "not_reproduced" in failures:
         return "The new test did not demonstrate the bug on the unchanged parent. Test the original behavior directly."
     if "no_tests" in failures:
@@ -378,7 +385,8 @@ class Repairs:
             "This is the final correction attempt. "
             + reason
             + " Review the existing worktree edits. "
-            "Preserve every existing test. For Python or skill changes include a tests/unit/test_*.py regression. "
+            "Preserve every existing test. Never append to existing Python tests. "
+            "For Python or skill changes use a new tests/unit/test_*.py regression. "
             "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
         )
         result = self.edit(

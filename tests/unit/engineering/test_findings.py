@@ -124,6 +124,18 @@ def test_synthetic_reproductions_keep_the_feature_constraints():
     assert "five items" in inbox and "informational" in inbox
 
 
+def test_private_switch_problem_preserves_the_existing_public_contract():
+    issue = Finding.feedback(
+        "The GAIA_DEVELOPER_MODE error showed my value fake-example"
+    )
+    task = issue.task()
+    assert "fake-example" not in task
+    assert "env_override" in task and "new standalone Python test file" in task
+    assert "must be 1 (on) or 0 (off)" in task and "unsetting" in task
+    assert "tests/unit/test_developer_mode.py" in task
+    assert "Leave the settings API unchanged" in task
+
+
 def test_daily_mail_reports_scope_one_operation_without_claiming_a_probe_ran():
     one = Finding.from_code("mail-read/failed").task()
     thread = Finding.from_code("mail-thread/failed").task()

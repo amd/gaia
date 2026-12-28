@@ -267,6 +267,21 @@ describe('Local repair controls', () => {
         expect(screen.queryByText('Review draft PR')).not.toBeInTheDocument();
     });
 
+    it.each([
+        ['changed_test', 'Existing test changed. Keep the original and add a separate regression test.'],
+        ['no_tests', 'Missing a runnable regression test.'],
+    ])('explains %s without displaying internal codes or claiming that a test ran', async (status, label) => {
+        data.repairs = [{ ...fix, status: 'failed_checks', checks: [
+            { suite: 'regression', status, passed: 0, failed: 0 },
+        ] }];
+        render(<DeveloperWorkspace native />);
+        await panel(/^Fixes/);
+        expect(screen.getByText(label)).toBeInTheDocument();
+        expect(screen.queryByText(status)).not.toBeInTheDocument();
+        expect(screen.queryByText('0 passed · 0 failed')).not.toBeInTheDocument();
+        expect(screen.queryByText('Review draft PR')).not.toBeInTheDocument();
+    });
+
     it('distinguishes leftover temporary files from a build failure', async () => {
         data.preview = { fix_id: id, revision, status: 'failed', stage: 'cleanup' };
         render(<DeveloperWorkspace native />);
