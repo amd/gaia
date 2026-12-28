@@ -87,6 +87,53 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             assert not result.is_error
             assert "inbox/duplicate" in result.content[0].text
             assert "violet-otter-92" not in result.content[0].text
+            # Specialized findings use the same closed vocabulary as GAIA's
+            # own repair worker, including evidence added after the grant.
+            problem = Finding.handoff(
+                "The empty email thread message got mangled violet-otter-92"
+            )
+            thread = service.share(backend, *problem)
+            for index, finding in enumerate(
+                (
+                    Finding("mail-thread", "empty-guidance"),
+                    Finding("mail-thread", "read-limit"),
+                    Finding("mail-read", "read-limit"),
+                ),
+                1,
+            ):
+                if index > 1:
+                    service.append(thread["id"], finding.task())
+                for name, args in (
+                    ("get_context", {"after_seq": index - 1}),
+                    ("get_evidence", {"evidence_id": str(index)}),
+                ):
+                    item = await session.call_tool(
+                        name, {"job_id": thread["id"], **args}
+                    )
+                    assert not item.is_error, item.content[0].text
+                    assert "violet-otter-92" not in item.content[0].text
+                    payload = json.loads(item.content[0].text)
+                    if name == "get_context":
+                        assert payload["summary"] == "mail-thread/empty-guidance"
+                        assert payload["next_seq"] == index
+                        (payload,) = payload["evidence"]
+                    assert payload == {
+                        "id": str(index),
+                        "seq": index,
+                        "text": finding.task(),
+                    }
+            service.append(thread["id"], "violet-otter-92")
+            for name, args in (
+                ("get_context", {"after_seq": 3}),
+                ("get_evidence", {"evidence_id": "4"}),
+            ):
+                blocked = await session.call_tool(
+                    name, {"job_id": thread["id"], **args}
+                )
+                assert (
+                    blocked.is_error
+                    and "violet-otter-92" not in blocked.content[0].text
+                )
             for name, args in (
                 ("get_context", {}),
                 ("get_evidence", {"evidence_id": "1"}),

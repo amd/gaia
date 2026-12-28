@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from gaia import developer_mode as mode
-from gaia.engineering.findings import AREAS, SYMPTOMS, Finding
+from gaia.engineering.findings import Finding
 from gaia.engineering.handoff import ENGINEERING_TOKEN_ENV_VAR
 from gaia.engineering.service import EngineeringService
 
@@ -31,6 +31,7 @@ def create_engineering_mcp(
     from mcp.server.mcpserver.exceptions import ToolError
 
     server = MCPServer(name="gaia-engineering")
+    allowed = frozenset(item.task() for item in Finding.catalog())
 
     def authorize():
         mode.require()
@@ -40,15 +41,28 @@ def create_engineering_mcp(
         # Older pairing files may still point to free-form jobs. Never send
         # those, or saved machine paths and app reports, through this bridge.
         context = service.store.context(job_id, backend, after_seq)
-        allowed = {
-            Finding(area, symptom).task() for area in AREAS for symptom in SYMPTOMS
-        }
         try:
             Finding.from_code(context["summary"])
         except ValueError as exc:
             raise PermissionError("Create a new synthetic handoff in GAIA") from exc
-        if any(item["text"] not in allowed for item in context["evidence"]):
+        if (
+            type(context["revision"]) is not int
+            or type(context["code_approved"]) is not bool
+        ):
             raise PermissionError("Create a new synthetic handoff in GAIA")
+        # Send only a generated sequence and the exact approved template.
+        # Local timestamps, hashes and any future evidence fields stay local.
+        evidence = []
+        for seq, item in enumerate(context["evidence"], after_seq + 1):
+            text = item.get("text")
+            if (
+                item.get("seq") != seq
+                or not isinstance(text, str)
+                or text not in allowed
+            ):
+                raise PermissionError("Create a new synthetic handoff in GAIA")
+            evidence.append({"id": str(seq), "seq": seq, "text": text})
+        context["evidence"] = evidence
         return {
             key: context[key]
             for key in (

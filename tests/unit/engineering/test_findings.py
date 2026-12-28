@@ -176,21 +176,19 @@ def test_preview_problem_never_sends_the_persons_description_or_process_details(
 
 
 def test_every_synthetic_task_is_finite_and_has_a_reproduction():
-    for code in MAIL_GUIDANCE:
-        item = Finding.from_code(code)
-        assert item.code == code
+    catalog = list(Finding.catalog())
+    assert len(catalog) == len(AREAS) * len(SYMPTOMS) + len(MAIL_GUIDANCE)
+    assert {item.code for item in catalog} == set(MAIL_GUIDANCE) | {
+        f"{area}/{symptom}" for area in AREAS for symptom in SYMPTOMS
+    }
+    for item in catalog:
+        assert Finding.from_code(item.code) == item
         assert 220 < len(item.task()) < 1024
         assert "synthetic" in item.task()
     with pytest.raises(ValueError):
         Finding.from_code("inbox/read-limit")
     with pytest.raises(ValueError):
         Finding.from_code("mail-read/empty-guidance")
-    for area in AREAS:
-        for symptom in SYMPTOMS:
-            item = Finding(area, symptom)
-            assert Finding.from_code(item.code) == item
-            assert 220 < len(item.task()) < 1024
-            assert "synthetic" in item.task()
 
 
 def test_counts_are_bounded_locked_and_deduplicated_per_turn(tmp_path):

@@ -10,6 +10,7 @@ that boundary. A new category needs a synthetic example and a test.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -400,6 +401,15 @@ class Finding:
         if not isinstance(code, str) or code.count("/") != 1:
             raise ValueError("Invalid developer finding")
         return cls(*code.split("/"))
+
+    @classmethod
+    def catalog(cls) -> Iterator[Finding]:
+        """Enumerate every allowed task, including operation-specific symptoms."""
+        for area in AREAS:
+            for symptom in SYMPTOMS:
+                yield cls(area, symptom)
+        for code in MAIL_GUIDANCE:
+            yield cls.from_code(code)
 
     @classmethod
     def feedback(cls, text: str, latest: Finding | None = None) -> Finding:

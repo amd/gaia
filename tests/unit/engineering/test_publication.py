@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from gaia.engineering import candidate, checks, coder, preflight, publication
-from gaia.engineering.findings import AREAS, SYMPTOMS, Finding
+from gaia.engineering.findings import AREAS, Finding
 from gaia.engineering.repairs import Repairs, can_correct
 from gaia.engineering.repository import OFFICIAL_REMOTE
 from gaia.engineering.service import EngineeringService
@@ -498,17 +498,16 @@ def test_public_metadata_describes_the_fixed_scenario_without_personal_context()
         error="test.person@example.invalid",
         summary="user-authored private context",
     )
-    for area in AREAS:
-        for symptom in SYMPTOMS:
-            record["finding"] = Finding(area, symptom).code
-            title, body = publication._description(record)
-            assert title.startswith("fix(gaia): ") and len(title) <= 72
-            assert "Synthetic reproduction" in body
-            assert "pytest passed 3 checks" in body
-            assert not any(
-                record[field] in title + body
-                for field in ("conversation", "feedback", "error", "summary")
-            )
+    for item in Finding.catalog():
+        record["finding"] = item.code
+        title, body = publication._description(record)
+        assert title.startswith("fix(gaia): ") and len(title) <= 72
+        assert "Synthetic reproduction" in body
+        assert "pytest passed 3 checks" in body
+        assert not any(
+            record[field] in title + body
+            for field in ("conversation", "feedback", "error", "summary")
+        )
     record["finding"] = "inbox/duplicate"
     title, body = publication._description(record)
     assert "duplicate results" in title and "urgent-first" in body
