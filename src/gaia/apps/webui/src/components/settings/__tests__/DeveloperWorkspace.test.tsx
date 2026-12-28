@@ -106,6 +106,20 @@ describe('Local repair controls', () => {
         expect(button('Run self-test')).toBeDisabled();
     });
 
+    it('uses current local setup after checking the GitHub account', async () => {
+        api.doctor.mockResolvedValue({ ...ready, writable_fork: true, github_signed_in: true });
+        render(<DeveloperWorkspace native />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Check access' }));
+        await waitFor(() => expect(button('Check access')).toBeEnabled());
+        data.readiness = { ...ready, git: false, repair_prerequisites: false, missing: ['git'] };
+        await panel(/Self-test/);
+        expect(await screen.findByText('Install Git and add it to PATH.')).toBeInTheDocument();
+        expect(button('Run self-test')).toBeDisabled();
+        await panel(/Findings/);
+        expect(button('Propose a fix')).toBeDisabled();
+        expect(api.doctor).toHaveBeenCalledOnce();
+    });
+
     it('allows tests without sending code to a different coder', async () => {
         api.selfTest.mockResolvedValue({ test_id: id });
         render(<DeveloperWorkspace native={false} />);
@@ -146,6 +160,26 @@ describe('Local repair controls', () => {
         await panel(/^Fixes/);
         expect(await screen.findByText(expected)).toBeInTheDocument();
         expect(screen.queryByText('Review draft PR')).not.toBeInTheDocument();
+    });
+
+    it('releases the prior screenshot when the same revision is checked again', async () => {
+        const scene = { scene: 'phone-dark', width: 390, height: 844, checked: 20, issues: [], clipped: 0, overflow: 0 };
+        data.repairs = [{ ...fix, scenes: [{ ...scene, image_id: 'a'.repeat(64) }] }];
+        api.screenshot.mockResolvedValueOnce('blob:before').mockResolvedValue('blob:after');
+        api.verify.mockImplementation(async () => {
+            data.repairs = [{ ...fix, scenes: [{ ...scene, image_id: 'b'.repeat(64), checked: 24 }] }];
+            return data.repairs[0];
+        });
+        const release = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+        render(<DeveloperWorkspace native />);
+        await panel(/^Fixes/);
+        expect(await screen.findByAltText('phone-dark')).toHaveAttribute('src', 'blob:before');
+        fireEvent.click(button('View changes'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Run tests' }));
+        expect(await screen.findByText(/24 elements/)).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByAltText('phone-dark')).toHaveAttribute('src', 'blob:after'));
+        expect(release).toHaveBeenCalledWith('blob:before');
+        release.mockRestore();
     });
 
     it('requires a review before testing an unverified proposal', async () => {

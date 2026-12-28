@@ -11,7 +11,7 @@ import { getApiBase } from '../utils/apiBase';
 import { UI_HEADER } from './apiFetch';
 
 export type Suite = DeveloperSuite['suite'];
-export type Scene = { scene: string; issues: string[]; width: number; height: number; checked: number; clipped: number; overflow: number };
+export type Scene = { scene: string; image_id?: string; issues: string[]; width: number; height: number; checked: number; clipped: number; overflow: number };
 export type Check = { suite: string; status: string; passed: number; failed: number };
 export type Finding = { code: string; task: string; count: number };
 export type Run = { test_id: string; suite: Suite; status: string; checks: Check[]; scenes: Scene[]; fix_id?: string };

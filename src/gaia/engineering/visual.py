@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -191,12 +192,14 @@ def assessments(output: Path) -> list[dict]:
             or not set(issues).issubset(ISSUES)
         ):
             raise ValueError("Invalid visual assessment")
-        issue = _image_issue(
-            screenshot(output, name), name, counts["width"], counts["height"]
-        )
+        image = screenshot(output, name)
+        issue = _image_issue(image, name, counts["width"], counts["height"])
         if issue and issue not in issues:
             issues.append(issue)
-        results.append(dict(scene=name, issues=issues, **counts))
+        # A repeated check can capture new pixels for the same revision and
+        # scene. Let the UI reuse a blob URL only when the image is identical.
+        image_id = hashlib.sha256(image.read_bytes()).hexdigest()
+        results.append(dict(scene=name, image_id=image_id, issues=issues, **counts))
     return results
 
 

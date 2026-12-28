@@ -435,6 +435,10 @@ def test_visual_results_are_bounded_and_never_return_dom_text(tmp_path):
     image.save(png)
     inspected = visual.assessments(tmp_path)
     assert inspected[0]["issues"] == ["layout"] and "private-name" not in str(inspected)
+    assert inspected[0]["image_id"] == visual.assessments(tmp_path)[0]["image_id"]
+    image.paste("black", (20, 70, 180, 100))
+    image.save(png)
+    assert inspected[0]["image_id"] != visual.assessments(tmp_path)[0]["image_id"]
     file.write_text(json.dumps(dict(data, issues=["untrusted-detail"])))
     with pytest.raises(ValueError, match="Invalid visual"):
         visual.assessments(tmp_path)

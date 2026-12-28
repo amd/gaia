@@ -42,9 +42,16 @@ function State({ value }: { value: string }) {
     </span>;
 }
 
-function Requirements({ info, check, busy }: { info: Readiness; check: () => void; busy: boolean }) {
+type AccountCheck = Pick<Readiness, 'github_signed_in' | 'writable_fork'>;
+
+function Requirements({ info, account, check, busy }: {
+    info: Readiness; account?: AccountCheck; check: () => void; busy: boolean;
+}) {
     const t = useT();
-    const github = info.gh ? info.writable_fork : false;
+    const github = info.gh ? account?.writable_fork ?? info.writable_fork : false;
+    const missing = new Set(info.missing);
+    if (account?.github_signed_in === false) missing.add('auth');
+    else if (account?.writable_fork === false) missing.add('fork');
     return <>
         <div className="repair-row">
             <div className="repair-tools">
@@ -58,8 +65,8 @@ function Requirements({ info, check, busy }: { info: Readiness; check: () => voi
             </div>
             <button className="link-btn" type="button" disabled={busy} onClick={check}>{t('settings.repair.doctor')}</button>
         </div>
-        {!!info.missing?.length && <ul className="repair-actions">
-            {info.missing.map(key => <li key={key}>{t(`settings.repair.need.${key}`)}</li>)}
+        {missing.size > 0 && <ul className="repair-actions">
+            {[...missing].map(key => <li key={key}>{t(`settings.repair.need.${key}`)}</li>)}
         </ul>}
     </>;
 }
@@ -98,6 +105,7 @@ function Evidence({ checks, scenes, kind, id }: {
 }) {
     const t = useT();
     const [index, setIndex] = useState(0);
+    const scene = scenes?.[index] ?? scenes?.[0];
     return <>
         {!!checks?.length && <ul className="repair-checks">
             {checks.map(item => <li key={item.suite}>
@@ -106,14 +114,14 @@ function Evidence({ checks, scenes, kind, id }: {
                 {item.status !== 'passed' && <bdi className="settings-error">{item.status}</bdi>}
             </li>)}
         </ul>}
-        {!!scenes?.length && <div className="repair-scenes">
+        {scene && scenes && <div className="repair-scenes">
             <label>
                 {t('settings.repair.screens')}
-                <select value={index} onChange={event => setIndex(Number(event.currentTarget.value))}>
+                <select value={scenes[index] ? index : 0} onChange={event => setIndex(Number(event.currentTarget.value))}>
                     {scenes.map((scene, i) => <option key={scene.scene} value={i}>{scene.scene}</option>)}
                 </select>
             </label>
-            <Capture kind={kind} id={id} scene={scenes[index] ?? scenes[0]} />
+            <Capture key={scene.image_id ?? scene.scene} kind={kind} id={id} scene={scene} />
         </div>}
     </>;
 }
@@ -263,7 +271,7 @@ export function DeveloperWorkspace({ native }: { native: boolean }) {
     const t = useT();
     const [panel, setPanel] = useState<Panel>('findings');
     const [workspace, setWorkspace] = useState<Workspace>();
-    const [account, setAccount] = useState<Readiness>();
+    const [account, setAccount] = useState<AccountCheck>();
     const [busy, setBusy] = useState(false);
     const [version, setVersion] = useState(0);
     const [problem, setProblem] = useState('');
@@ -285,6 +293,7 @@ export function DeveloperWorkspace({ native }: { native: boolean }) {
             const data = await developer.status(controller.signal);
             if (!controller.signal.aborted) {
                 setWorkspace(data);
+                if (!data.readiness.gh || data.readiness.missing?.includes('policy')) setAccount(undefined);
                 setIssue(current => current === 'settings.repair.unavailable' ? undefined : current);
             }
         } catch {
@@ -332,7 +341,7 @@ export function DeveloperWorkspace({ native }: { native: boolean }) {
             : <span role="status">{t('settings.repair.loading')}</span>}
     </section>;
 
-    const ready = account ?? workspace.readiness;
+    const ready = workspace.readiness;
     const canRepair = native && ready.repair_prerequisites;
     const finding = workspace.findings.find(f => f.code === selected) ?? workspace.findings[0];
     const execute = canRepair && !!finding && grant === finding.code;
@@ -354,7 +363,11 @@ export function DeveloperWorkspace({ native }: { native: boolean }) {
             <strong id="repair-heading">{t('settings.repair.title')}</strong>
             <span className="repair-state"><ShieldCheck size={15} aria-hidden="true" />{t('settings.repair.private')}</span>
         </div>
-        <Requirements info={ready} busy={busy} check={() => act(async () => setAccount(await developer.doctor()))} />
+        <Requirements info={ready} account={account} busy={busy} check={() => act(async () => {
+            setAccount(undefined);
+            const { github_signed_in, writable_fork } = await developer.doctor();
+            setAccount({ github_signed_in, writable_fork });
+        })} />
         <div className="segmented repair-panels" role="group" aria-label={t('settings.repair.title')}>
             {(['findings', 'tests', 'fixes'] as const).map(tab => {
                 const count = tab === 'findings' ? workspace.findings.length : tab === 'fixes' ? workspace.repairs.length : 0;
