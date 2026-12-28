@@ -18,6 +18,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/computeruse"
 	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/gaiainit"
@@ -311,6 +312,9 @@ type ChatModel struct {
 	// autonomy ON is a two-step confirmation; turning it OFF is one key, and
 	// never gated.
 	fullAccessArmed bool
+	// computerUseArmed is the level /computer-use system|apps explained and
+	// /computer-use confirm would save; any other input clears it.
+	computerUseArmed computeruse.Level
 	// fullAccessUnlocked is set once full access has been turned on this
 	// session — by the launch flag, a saved default, or /full-access confirm.
 	// Only then does Shift+Tab switch straight into it; before, it explains.
@@ -1879,6 +1883,9 @@ func (m *ChatModel) restoreToComposer(text string) {
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	query = normalizeCommand(query)
+	if !isComputerUseCommand(query) {
+		m.computerUseArmed = ""
+	}
 	if isQuitCommand(query) {
 		return m, tea.Quit
 	}
@@ -1903,6 +1910,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	}
 	if isFeaturesCommand(query) {
 		return m.runFeaturesCommand(commandArg(query, featuresCommand))
+	}
+	if isComputerUseCommand(query) {
+		return m.runComputerUseCommand(commandArg(query, computerUseCommand))
 	}
 	if isRetentionCommand(query) {
 		return m.runRetentionCommand(commandArg(query, retentionCommand))

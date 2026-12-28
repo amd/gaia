@@ -845,6 +845,53 @@ func TestSkillRewriteRequiresReadingTheEntireReplacement(t *testing.T) {
 	}
 }
 
+func TestConnectorQuestionShowsTheLastActionBeforeApproval(t *testing.T) {
+	question := strings.Repeat("Read the window\n", 19) + "20. Submit the report"
+	m := NewConfirmationModel("r", "connector_question", question, "").WithLiveChannel("c", "")
+	m.SetMaxRows(12)
+	if strings.Contains(m.View(), "20. Submit") || !pressKey(m, "y").Pending() {
+		t.Fatal("approved a connector request before its last action was visible")
+	}
+	if pressKey(m, "n").Pending() {
+		t.Fatal("could not decline immediately")
+	}
+	for i := 0; i < 20 && m.unread(); i++ {
+		m = pressKey(m, "pgdown")
+	}
+	if !strings.Contains(m.View(), "20. Submit") || pressKey(m, "y").Pending() {
+		t.Fatal("could not approve after reading the last action")
+	}
+}
+
+func TestNarrowConnectorQuestionKeepsSpacesAndWrapsAnUnbrokenValue(t *testing.T) {
+	value := "A    B " + strings.Repeat("x", 600)
+	m := NewConfirmationModel("r", "connector_question", value+"\n20. Save changes", "").WithLiveChannel("c", "")
+	m.SetWidth(40)
+	m.SetMaxRows(12)
+	shown := func() string { return ansi.Strip(m.View()) }
+	if !strings.Contains(shown(), "A    B") || strings.Contains(shown(), "20. Save") {
+		t.Fatal("the first page must preserve the value without fitting the final action")
+	}
+	lines := m.textLines()
+	if strings.Join(lines, "") != value+"20. Save changes" {
+		t.Fatal("reflowing the approval changed the text")
+	}
+	for _, line := range lines {
+		if lipgloss.Width(line) > m.innerWidth() {
+			t.Fatal("the read counter treats a clipped value as one visible line")
+		}
+	}
+	for i := 0; i < len(lines) && !strings.Contains(shown(), "20. Save"); i++ {
+		if !pressKey(m, "y").Pending() {
+			t.Fatal("approved before showing the last step")
+		}
+		m = pressKey(m, "pgdown")
+	}
+	if !strings.Contains(shown(), "20. Save") || pressKey(m, "y").Pending() {
+		t.Fatal("a fully visible approval could not be accepted")
+	}
+}
+
 func TestLongEmailCannotBeApprovedUntilAllOfItWasShown(t *testing.T) {
 	m := NewConfirmationModel("r", "send_now", longMail(40), "").WithLiveChannel("c", "")
 	m.SetMaxRows(10)

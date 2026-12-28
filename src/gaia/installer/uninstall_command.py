@@ -244,6 +244,8 @@ _USER_DATA_NAMES = (
     "whats_new.json",
     # The agent browser's saved website sign-ins.
     "browser",
+    # Computer-use history includes the targets and values of past actions.
+    "computer",
     # Undo copies of files the agent changed — the user's own file contents.
     "snapshots",
     "agents",
@@ -442,6 +444,7 @@ def _credential_deleters() -> List[tuple]:
     # pylint: disable=import-outside-toplevel
     # Registers the providers.
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.computer.store import clear_saved_level
     from gaia.config import GaiaConfigError
     from gaia.connectors import accounts, store
     from gaia.connectors.registry import REGISTRY
@@ -484,6 +487,7 @@ def _credential_deleters() -> List[tuple]:
         ("Lemonade API key", lambda: store.delete_secret(API_KEY_SECRET_NAME))
     )
     deleters.append(("Slack tokens", slack_credentials.clear))
+    deleters.append(("Saved computer-use level", clear_saved_level))
     return deleters
 
 
@@ -537,7 +541,8 @@ def _clear_credentials(printer: Callable[[str], None] = print) -> bool:
         _print(f"  [error] credential store: {failure}", printer=printer)
     if not failed:
         _print(
-            f"  [removed] GAIA's sign-ins and API keys ({CREDENTIAL_SERVICE})",
+            f"  [removed] GAIA's sign-ins and API keys ({CREDENTIAL_SERVICE}) "
+            "and saved computer-use level",
             printer=printer,
         )
     return not failed
@@ -1017,7 +1022,8 @@ def build_plan(
         plan.clear_credentials = _purges_installer_home(home)
         if not plan.clear_credentials:
             plan.notes.append(
-                f"GAIA's saved sign-ins and API keys ({CREDENTIAL_SERVICE}) are "
+                f"GAIA's saved sign-ins and API keys ({CREDENTIAL_SERVICE}) and "
+                "computer-use level are "
                 f"shared with {default_gaia_home(home)}, so a purge of another "
                 "GAIA home leaves them alone."
             )
@@ -1192,7 +1198,7 @@ def _print_plan(
     if plan.clear_credentials:
         _print(
             f"  (--purge) GAIA's sign-ins and API keys in the OS credential store "
-            f"({CREDENTIAL_SERVICE})",
+            f"({CREDENTIAL_SERVICE}) and the saved computer-use level",
             printer=printer,
         )
     if plan.shim_path is not None:
@@ -1961,7 +1967,8 @@ def register_subparser(
             "caches + embedded Lemonade + electron config and logs + installer "
             "binaries (~/.gaia/bin) + traces + daemon state (~/.gaia/host, "
             "stopping the daemon first) + GAIA's sign-ins and API keys in the OS "
-            "credential store + the desktop app's ~/.local/bin/gaia shim, and "
+            "credential store + computer-use history and saved level + the "
+            "desktop app's ~/.local/bin/gaia shim, and "
             "the installer's shell rc / user PATH edits. Keeps ~/.gaia itself, "
             "mcp_servers.json, connectors/ and skills/. Implies --venv."
         ),

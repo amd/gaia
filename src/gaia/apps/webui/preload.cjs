@@ -63,6 +63,11 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
     pickFolder: (defaultPath) => ipcRenderer.invoke("dialog:pick-folder", defaultPath),
   },
 
+  // ── Turning computer use on: asked in a native dialog, saved by the app ──
+  computerUse: {
+    raise: (level) => ipcRenderer.invoke("computer-use:raise", level),
+  },
+
   // ── GAIA's backend process: restarts after a crash, and its new port ──
   backend: {
     getState: () => ipcRenderer.invoke("backend:get-state"),

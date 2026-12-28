@@ -1188,6 +1188,7 @@ private:
             }
         }
         o.visionOff = opts_.noVision;
+        o.computerUse = opts_.computerUse;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
@@ -1444,7 +1445,9 @@ private:
         const std::string shownTool = visible(shownCall.tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
         const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
-        if (s.bypass.load() && !personal) {
+        // After a no to a server's question, no switch answers for the person.
+        const bool personOnly = s.agent && s.agent->toolRegistry().askingPersonOnly();
+        if (s.bypass.load() && !personal && !personOnly) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1455,7 +1458,7 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool") {
+        if (!personOnly && (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool")) {
             std::lock_guard<std::mutex> lock(s.workspaceMu);
             if (!s.workspaceFolders.empty() && acceptsEdit(tool, args, s.workspaceFolders)) {
                 run->push({{"type", "status"}, {"level", "warning"},
@@ -1468,7 +1471,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal && !personOnly) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1496,6 +1499,7 @@ private:
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
+        const bool question = tool == kMcpQuestionPrompt;
         std::string browserSummary;
         if (tool == "browser_open") {
             const std::string url = visible(args.value("url", ""), Shown::Line);
@@ -1560,7 +1564,7 @@ private:
         const auto fileText = fileChange ? fileApprovalText(tool, args) : std::pair<std::string, std::string>{};
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : fileChange              ? fileText.first
-                                    : pathAccess || standalone || isDesktopTool(tool) || tool == "download_file" ||
+                                    : pathAccess || question || standalone || isDesktopTool(tool) || tool == "download_file" ||
                                           tool == "add_watch_directory"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
@@ -1579,17 +1583,18 @@ private:
         if (tool == "run_skill_tool") {
             if (const std::string full = approvalFullSummary(tool, args); !full.empty()) ev["full_summary"] = full;
         }
-        if (personal) ev["needs_person"] = true;
+        if (personal || personOnly) ev["needs_person"] = true;
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
-            ev["tool_label"] = shownTool;
+            // The desktop app words its heading from this: "Allow answering ...?".
+            ev["tool_label"] = question ? "answering a question from an MCP server" : shownTool;
         }
         // Which connector an MCP tool belongs to, so the card names it.
         if (info && info->mcpServer) {
             ev["mcp_server"] = *info->mcpServer;
             if (info->mcpToolName) ev["mcp_tool"] = *info->mcpToolName;
         }
-        if (!key.empty()) {
+        if (!key.empty() && !personOnly) {
             const std::string folder = changedFolder(key);
             // The desktop app words a folder grant from the Python agent's phrase.
             const bool ofFiles = pathAccess || card.outside;

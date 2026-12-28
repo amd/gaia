@@ -137,6 +137,9 @@ async def send_message(
     request.agent_type = flagship_only(http_request, request.agent_type, stored)
     if problem := eval_provider_problem(request.agent_type or stored):
         raise HTTPException(status_code=400, detail=problem)
+    from .computer_use import apply_pending_restart
+
+    await apply_pending_restart()
     if not request.stream:
         refuse_unstreamed_sidecar_chat(request.agent_type, stored=stored)
     if request.replace_from is not None:

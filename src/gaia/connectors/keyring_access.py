@@ -131,3 +131,13 @@ def delete(service: str, username: str) -> None:
     """
     check_delete()
     keyring.delete_password(service, username)
+
+
+def delete_if_present(service: str, username: str) -> None:
+    """Remove one optional entry without exposing its value to the caller.
+
+    Ignore only a confirmed absence. Errors reading or deleting the entry
+    must reach the caller so a purge cannot report a false success.
+    """
+    if read_for_delete(service, username) is not None:
+        delete(service, username)

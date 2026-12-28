@@ -977,6 +977,31 @@ TEST_F(ToolPreviewTest, ACheckThatThrowsRefusesTheCall) {
     EXPECT_FALSE(ran);
 }
 
+TEST_F(CallGateTest, SettingsAreCheckedAgainAfterPersonOnlyApproval) {
+    ToolInfo info;
+    info.name = "fetch";
+    info.policy = ToolPolicy::CONFIRM;
+    info.callback = [this](const json&) -> json { ran = true; return json::object(); };
+    registry.registerTool(std::move(info));
+
+    bool off = false;
+    registry.setSettingsCheck([&](const ToolInfo&, const json&) -> std::optional<json> {
+        if (off) return json{{"status", "error"}, {"error", "switched off"}};
+        return std::nullopt;
+    });
+    registry.setPersonOnlyWindow(
+        [](const ToolInfo&) { return "Please confirm in person"; },
+        [&](const std::string&, const json&) {
+            EXPECT_TRUE(registry.askingPersonOnly());
+            off = true;
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+    EXPECT_EQ(registry.executeTool("fetch", json::object()).value("error", ""), "switched off");
+    EXPECT_TRUE(off);
+    EXPECT_FALSE(ran);
+    EXPECT_FALSE(registry.askingPersonOnly());
+}
+
 TEST_F(CallGateTest, SettingsAreCheckedAgainAfterTheYes) {
     ToolInfo info;
     info.name = "fetch";

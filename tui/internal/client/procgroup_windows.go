@@ -6,6 +6,7 @@
 package client
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -125,6 +126,29 @@ func resumeProcess(pid uint32) error {
 		return fmt.Errorf("agent process %d has no threads to start", pid)
 	}
 	return nil
+}
+
+// OutputInJob runs a short helper such as the Windows shell ancestry probe.
+// Assign it before resuming, so closing the TUI also stops a stalled helper.
+func OutputInJob(cmd *exec.Cmd) ([]byte, error) {
+	group, err := newProcessGroup()
+	if err != nil {
+		return nil, err
+	}
+	defer group.close()
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	group.prepare(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	if err := group.attach(cmd); err != nil {
+		return nil, errors.Join(err, cmd.Process.Kill(), cmd.Wait())
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
 }
 
 // terminate kills every process in the job. Terminating a job whose members
