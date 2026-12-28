@@ -28,6 +28,14 @@ PYTEST = re.compile(r"tests/unit/(?:[^/]+/)*test_[^/]+\.py")
 VITEST = re.compile(r"src/gaia/apps/webui/src/.*\.(?:test|spec)\.tsx?")
 GTEST = re.compile(r"cpp/tests/test_[^/]+\.cpp")
 VERIFICATION_VERSION = 2
+# Some error text and defaults are also part of the public settings API.
+# Only these pinned unit-test class names may supplement filename matches.
+DEVELOPER_SETTINGS = "tests/unit/chat/ui/test_server.py::TestDeveloperModeSetting"
+ADJACENT = {
+    "src/gaia/developer_mode.py": DEVELOPER_SETTINGS,
+    "src/gaia/agents/base/model_features.py": DEVELOPER_SETTINGS,
+    "src/gaia/ui/routers/system.py": DEVELOPER_SETTINGS,
+}
 
 
 @dataclass(frozen=True)
@@ -297,13 +305,19 @@ def paired_tests(repo, candidate: Candidate) -> list[str]:
         UI + "src",
         raw=True,
     )
-    return sorted(
+    paired = {
         name
         for name in names.split("\0")
         if name.rsplit("/", 1)[-1] in expected
         and SAFE_PATH.fullmatch(name)
         and any(pattern.fullmatch(name) for pattern in (PYTEST, GTEST, VITEST))
-    )
+    }
+    available = set(names.split("\0"))
+    for path in candidate.files:
+        if node := ADJACENT.get(path):
+            if node.split("::")[0] in available:
+                paired.add(node)
+    return sorted(paired)
 
 
 def _contract(source: str):
@@ -349,7 +363,7 @@ def include_existing(repo, candidate, selected):
     """Preserve previous assertions and run companion suites even for new test files."""
     before = paired_tests(repo, candidate)
     for name in before:
-        if PYTEST.fullmatch(name):
+        if PYTEST.fullmatch(name) or name in ADJACENT.values():
             selected["pytest"].append(name)
         elif GTEST.fullmatch(name):
             selected["gtest"].append(name)

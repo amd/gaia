@@ -108,7 +108,7 @@ describe('DeveloperSettings', () => {
     });
 
     it('shows why a saved developer setting cannot be used', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings({ developer_settings_error: "developer_coder must be one of gaia, claude-code, got 'cursor'." }));
+        mockedApi.getSettings.mockResolvedValue(settings({ developer_settings_error: "developer_coder must be one of gaia, claude-code. Choose one in Settings." }));
         render(<DeveloperSettings />);
         expect(await screen.findByText(/must be one of gaia, claude-code/)).toBeInTheDocument();
     });

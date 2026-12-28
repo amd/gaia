@@ -151,7 +151,7 @@ def check_coder(name: object) -> str:
     """*name* when it is a coder GAIA can run, else a ValueError naming them."""
     if name not in CODERS:
         raise ValueError(
-            f"{CODER_CONFIG_KEY} must be one of {', '.join(CODERS)}, got {name!r}. "
+            f"{CODER_CONFIG_KEY} must be one of {', '.join(CODERS)}. "
             "Choose one in Settings › Advanced, or with "
             f"`gaia config set {CODER_CONFIG_KEY} {DEFAULT_CODER}`."
         )
@@ -169,8 +169,8 @@ def check_coder_model(model_id: object) -> str:
     """*model_id* when GAIA may fix on it, else a ValueError naming the choices."""
     if model_id not in CODER_MODELS:
         raise ValueError(
-            f"{CODER_MODEL_CONFIG_KEY} must be one of {', '.join(CODER_MODELS)}, "
-            f"got {model_id!r}. Choose one in Settings › Advanced, or with "
+            f"{CODER_MODEL_CONFIG_KEY} must be one of {', '.join(CODER_MODELS)}. "
+            "Choose one in Settings › Advanced, or with "
             f"`gaia config set {CODER_MODEL_CONFIG_KEY} {RECOMMENDED_MODEL}`."
         )
     return str(model_id)

@@ -26,6 +26,8 @@ from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
         ("developer settings failed", "developer/failed"),
         ("The GAIA_DEVELOPER_MODE error showed my value", "developer/disclosure"),
         ("Developer mode printed the input in an error", "developer/disclosure"),
+        ("The developer_coder_model error leaked private text", "coder/disclosure"),
+        ("The coder selection printed the invalid value", "coder/disclosure"),
         ("The file details leaked my path", "files/disclosure"),
         ("Document lookup was too slow", "documents/slow"),
         ("My UI button wraps", "interface/layout"),

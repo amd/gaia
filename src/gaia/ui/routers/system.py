@@ -1447,10 +1447,10 @@ def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, A
     )
     if tier not in ("", *TIERS):
         problems.append(
-            f"The saved tool set {tier!r} is not one GAIA has; choose one below."
+            "The saved tool set is invalid. Choose one below."
             if not tier_locked
-            else f"GAIA_FEATURE_TIER={tier!r} is not a tool set GAIA has; "
-            f"set it to one of {', '.join(sorted(TIERS))} or unset it."
+            else "GAIA_FEATURE_TIER is invalid. "
+            f"Set it to one of {', '.join(sorted(TIERS))} or unset it."
         )
         tier = ""
     return {

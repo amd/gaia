@@ -69,6 +69,12 @@ AREAS = {
         "Use synthetic saved settings, explicit overrides and a missing account. "
         "Keep Developer mode off by default. Never echo a setting value or credential.",
     ),
+    "coder": (
+        "Repair settings",
+        "Inspect check_coder and check_coder_model in src/gaia/developer_mode.py. "
+        "Use synthetic invalid selections for both the coder and the model. "
+        "Preserve the allowed choices, configuration instructions and explicit errors.",
+    ),
     "response": (
         "Agent responses",
         "Inspect the native turn loop in cpp/src/agent.cpp and related mocked tests. "
@@ -96,6 +102,11 @@ SYMPTOMS = {
 # Keep all five Agent UI locales on this side of the privacy boundary. We do
 # not ask a provider to translate or summarize the person's feedback.
 _AREA_WORDS = (
+    (
+        "coder",
+        r"developer_coder(?:_model)?|coder(?: model| setting| selection)?|repair model|"
+        r"coding agent|modelo de reparaci[oó]n|modelo de correção|reparaturmodell|نموذج الإصلاح",
+    ),
     (
         "activity",
         r"activity|tool card|tool (?:row|history)|step history|atividades?|actividad(?:es)?|aktivität\w*|(?:ال)?نشاط",

@@ -101,7 +101,7 @@ def tier_override() -> Tuple[str, bool]:
     if tier:
         if tier not in TIERS:
             raise ValueError(
-                f"{TIER_ENV}={os.environ[TIER_ENV]!r} is not a feature tier; set it "
+                f"{TIER_ENV} is invalid. Set it "
                 f"to one of {sorted(TIERS)}, or unset it to follow the model."
             )
         return tier, True
@@ -118,8 +118,8 @@ def saved_tier(saved: str) -> str:
     """Validate the selected profile's tier after checking developer mode."""
     if saved not in TIERS:
         raise ValueError(
-            f"{TIER_CONFIG_KEY} in ~/.gaia/config.json is {saved!r}, not a feature "
-            f"tier; set it to one of {sorted(TIERS)} in Settings › Advanced, or "
+            f"{TIER_CONFIG_KEY} in ~/.gaia/config.json is invalid. "
+            f"Set it to one of {sorted(TIERS)} in Settings › Advanced, or "
             "remove it to follow the model."
         )
     return saved

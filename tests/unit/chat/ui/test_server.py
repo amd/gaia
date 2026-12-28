@@ -1505,8 +1505,18 @@ class TestDeveloperModeSetting:
         assert data.status_code == 200
         body = data.json()
         assert body["developer_coder"] == "gaia" and body["feature_tier"] == ""
-        assert "cursor" in body["developer_settings_error"]
-        assert "huge" in body["developer_settings_error"]
+        issue = body["developer_settings_error"]
+        assert "cursor" not in issue and "huge" not in issue
+        assert "developer_coder must be one of gaia, claude-code" in issue
+        assert "saved tool set" in issue and "Choose one" in issue
+
+    def test_bad_environment_tier_still_identifies_the_setting(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setenv("GAIA_FEATURE_TIER", "private-example")
+        issue = client.get("/api/settings").json()["developer_settings_error"]
+        assert "private-example" not in issue
+        assert "GAIA_FEATURE_TIER" in issue and "unset" in issue
 
     def test_a_tier_gaia_does_not_have_is_refused(self, client):
         assert (

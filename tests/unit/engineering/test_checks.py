@@ -50,6 +50,26 @@ def test_allowlisted_host_plans_use_only_matching_test_files():
     )
 
 
+def test_existing_api_contract_also_runs_for_a_developer_setting_change():
+    test = "tests/unit/chat/ui/test_server.py"
+    companion = "tests/unit/test_developer_mode.py"
+    files = ("src/gaia/developer_mode.py", "tests/unit/test_regression.py")
+    candidate = SimpleNamespace(base="a" * 40, files=files, diff="")
+    selected = checks.plan(candidate)
+    repo = SimpleNamespace(
+        repo="cache",
+        git=lambda *args, **kwargs: "\0".join(
+            [test, companion, "tests/unit/unrelated.py"]
+        ),
+    )
+    checks.include_existing(repo, candidate, selected)
+    assert set(selected["pytest"]) == {
+        files[1],
+        companion,
+        test + "::TestDeveloperModeSetting",
+    }
+
+
 @pytest.mark.parametrize(
     "replacement",
     [
