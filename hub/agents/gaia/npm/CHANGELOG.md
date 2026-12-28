@@ -44,7 +44,7 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 ### Fixed
 
 - **The first word comes sooner on a small PC.** `gaiacpp` now starts Gemma 4 E4B and
-  the Qwen3.5 models with a short set of rules and the core tools: about 4,500 tokens
+  the Qwen3.5 models with a short set of rules and the core tools: about 5,000 tokens
   to read instead of 11,000. Larger and cloud models start with fewer tools too. The
   rest are found with `search_tools`. `--prompt-size full` brings the long rules back.
 - **A long chat no longer re-reads old tool results on every message.** Shortened
