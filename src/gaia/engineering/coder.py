@@ -147,6 +147,8 @@ def brief(problem: str) -> str:
             "Use short synthetic IDs like 'a1b2c3' and 'd4e5f6'. Avoid long numbers, even in tests. "
             "Do not call _get or construct URLs in tests. "
             "Use the existing GMAIL_API_BASE and GRAPH_API_BASE constants in production. "
+            "Keep _get callers and route literals untouched. Fix shared error handling in _get "
+            "instead of adding a flag to individual requests. "
             "Mask every Gmail request at its base, including Gmail threads. "
             "Resource restrictions apply to Graph only. "
             "The privacy check rejects literal URLs and account paths even in log filters and comments. "
