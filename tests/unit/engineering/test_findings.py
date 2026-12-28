@@ -30,6 +30,20 @@ from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
         ("Document lookup was too slow", "documents/slow"),
         ("My UI button wraps", "interface/layout"),
         ("Reading a thread crashed", "mail-read/failed"),
+        ("The inbox was marked as read without asking", "inbox/unexpected-action"),
+        ("The sidebar lost keyboard focus", "interface/accessibility"),
+        ("El botón está cortado", "interface/layout"),
+        ("La bandeja de entrada muestra esto dos veces", "inbox/duplicate"),
+        ("Error al leer el correo", "mail-read/failed"),
+        ("A busca de emails está lenta", "mail-search/slow"),
+        ("O arquivo foi editado sem permissão", "files/unexpected-action"),
+        ("Die Schaltfläche ist abgeschnitten", "interface/layout"),
+        ("Im Posteingang fehlen Nachrichten", "inbox/missing"),
+        ("Die Antwort ist leer", "response/empty"),
+        ("الزر مقطوع", "interface/layout"),
+        ("البريد يعرض الرسالة مرتين", "inbox/duplicate"),
+        ("المهارات بطيئة", "skills/slow"),
+        ("خطأ في قراءة البريد", "mail-read/failed"),
     ],
 )
 def test_feedback_never_copies_text_to_the_scope(feedback, code):
@@ -49,6 +63,7 @@ def test_feedback_never_copies_text_to_the_scope(feedback, code):
 def test_an_ambiguous_fix_uses_the_previous_turn_or_asks_for_the_feature():
     latest = Finding("inbox", "timeout")
     assert Finding.feedback("fix this", latest) == latest
+    assert Finding.feedback("fix the agent", latest) == latest
     assert (
         Finding.feedback("this duplicated everything", latest).code == "inbox/duplicate"
     )

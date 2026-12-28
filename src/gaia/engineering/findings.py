@@ -87,46 +87,101 @@ SYMPTOMS = {
     "duplicate": "Results were repeated. Test stable ordering and deduplication without dropping distinct items.",
     "missing": "An expected item was absent. Check pagination, truncation and truthful partial results.",
     "layout": "A control or text was clipped. Reproduce overflow and verify narrow and desktop layouts.",
+    "accessibility": "A control was unreachable. Check keyboard order, activation, visible focus, accessible name and focus restoration after dismissal.",
+    "unexpected-action": "A read-only step changed state. Use a recording fake and verify no write-side operation runs without a distinct explicit request and required approval.",
     "feedback": "The reported behavior did not match expectations. Check the synthetic case against existing tests.",
 }
 
 # Keyword matches select constants. They never supply values to a template.
+# Keep all five Agent UI locales on this side of the privacy boundary. We do
+# not ask a provider to translate or summarize the person's feedback.
 _AREA_WORDS = (
-    ("activity", r"activity|tool card|tool (?:row|history)|step history"),
-    ("developer", r"developer|dev mode|developer_mode|gaia_developer_mode"),
+    (
+        "activity",
+        r"activity|tool card|tool (?:row|history)|step history|atividades?|actividad(?:es)?|aktivität\w*|(?:ال)?نشاط",
+    ),
+    (
+        "developer",
+        r"developer|dev mode|developer_mode|gaia_developer_mode|desarrollador|desenvolvedor|entwickler\w*|(?:ال)?مطور",
+    ),
     (
         "interface",
-        r"layout|screen|window|mobile|interface|ui|ux|button|sidebar|composer|overflow|wrap|clipp\w*",
+        r"layout|screen|window|mobile|interface|ui|ux|button|sidebar|composer|overflow|wrap|clipp\w*|"
+        r"pantalla|ventana|botón|interfaz|tela|janela|botão|barra lateral|"
+        r"bildschirm|fenster|schaltfläche|seitenleiste|oberfläche|(?:ال)?(?:شاشة|زر|واجهة|نافذة)",
     ),
     (
         "mail-search",
-        r"search_email|search(?:ing)? (?:my )?(?:mail|email|inbox)|mail search",
+        r"search_email|search(?:ing)? (?:my )?(?:mail|email|inbox)|mail search|"
+        r"(?:busca\w*|pesquisa\w*|búsqueda) (?:de |en |no )?(?:correos?|e-?mails?)|"
+        r"(?:e-?)?mail-?suche|(?:ال)?بحث في البريد",
     ),
     (
         "mail-read",
-        r"read_email|get_thread|read(?:ing)? (?:an? )?(?:email|thread)|mail thread",
+        r"read_email|get_thread|read(?:ing)? (?:an? )?(?:email|thread)|mail thread|"
+        r"(?:leer|ler) (?:el |o )?(?:correo|e-?mail)|(?:e-?)?mail-?verlauf|قراءة البريد",
     ),
-    ("inbox", r"inbox|triag\w*|e-?mails?|mailbox|mail|outlook|gmail|list_inbox"),
-    ("skills", r"skills?|load_skill|run_skill_tool"),
-    ("documents", r"documents?|pdf|rag|indexing"),
-    ("files", r"files?|folders?|file_read|file_search|file_write|file_edit"),
-    ("response", r"response|answers?|stream\w*|provider|assistant|agent"),
+    (
+        "inbox",
+        r"inbox|triag\w*|e-?mails?|mailbox|mail|outlook|gmail|list_inbox|"
+        r"bandeja de entrada|correos?|caixa de entrada|posteingang|postfach|(?:ال)?بريد|(?:ال)?وارد",
+    ),
+    (
+        "skills",
+        r"skills?|load_skill|run_skill_tool|habilidad(?:e|es)?|fähigkeit(?:en)?|(?:ال)?مهار(?:ة|ات)",
+    ),
+    ("documents", r"documento?s?|pdf|rag|indexing|dokument\w*|(?:ال)?مستند(?:ات)?"),
+    (
+        "files",
+        r"files?|folders?|file_read|file_search|file_write|file_edit|archivos?|carpetas?|arquivos?|pastas?|datei(?:en)?|ordner|(?:ال)?ملف(?:ات)?",
+    ),
+    (
+        "response",
+        r"responses?|answers?|stream\w*|provider|assistant|respuestas?|respostas?|antwort\w*|(?:ال)?(?:رد|إجابة)",
+    ),
 )
 _SYMPTOM_WORDS = (
     (
         "disclosure",
-        r"leak\w*|disclos\w*|expos\w*|redact\w*|echo\w*|"
+        r"leak\w*|disclos\w*|expos\w*|redact\w*|echo\w*|filtró|vazou|verriet|veröffentlicht|سرّب|كشف|"
         r"(?:print\w*|reveal\w*|show\w*|display\w*|includ\w*|log\w*)\b.{0,60}"
         r"\b(?:input|value|secret|credential\w*|key|personal|private|address)",
     ),
-    ("duplicate", r"duplicat\w*|twice|dedup\w*|repeat(?:s|ed)?"),
-    ("layout", r"clipp\w*|overflow\w*|overlap\w*|cut off|wrap\w*|offscreen|cropp\w*"),
-    ("empty", r"empty|no results?|nothing"),
-    ("missing", r"miss\w*|skipp\w*|absent|lost|truncat\w*"),
-    ("timeout", r"tim(?:e|ed)[ -]?out|stalled|hung|hang\w*"),
-    ("slow", r"slow\w*|latency|lag\w*|too long"),
-    ("repeated", r"retry|retries|loop\w*"),
-    ("failed", r"error\w*|fail\w*|crash\w*|exception\w*"),
+    (
+        "unexpected-action",
+        r"without (?:asking|permission|approval)|marked as read|sin permiso|sem permissão|ohne erlaubnis|بدون إذن",
+    ),
+    (
+        "duplicate",
+        r"duplica\w*|twice|dedup\w*|repeat(?:s|ed)?|dos veces|duas vezes|doppelt\w*|zweimal|مكرر\w*|مرتين",
+    ),
+    (
+        "accessibility",
+        r"keyboard|screen reader|focus|tab key|teclado|lector de pantalla|leitor de tela|tastatur|screenreader|fokus|لوحة المفاتيح",
+    ),
+    (
+        "layout",
+        r"clipp\w*|overflow\w*|overlap\w*|cut off|wrap\w*|offscreen|cropp\w*|"
+        r"(?:re)?cortad\w*|superpo\w*|abgeschnitten|überlapp\w*|مقطوع\w*|متداخل\w*",
+    ),
+    (
+        "empty",
+        r"empty|no results?|nothing|vací[oa]s?|vazi[oa]s?|ist leer|leer(?:e|es|er)|فارغ\w*",
+    ),
+    (
+        "missing",
+        r"miss\w*|skipp\w*|absent|lost|truncat\w*|falta\w*|fehlt|fehlen|مفقود\w*",
+    ),
+    (
+        "timeout",
+        r"tim(?:e|ed)[ -]?out|stalled|hung|hang\w*|tiempo de espera|tempo limite|zeitüberschreitung|انتهت المهلة",
+    ),
+    ("slow", r"slow\w*|latency|lag\w*|too long|lent[oa]s?|langsam\w*|بط[يئ]\w*"),
+    ("repeated", r"retry|retries|loop\w*|bucle|schleife|حلقة"),
+    (
+        "failed",
+        r"error\w*|fail\w*|crash\w*|exception\w*|falló|falla\w*|erro|falh\w*|fehler\w*|abgestürzt|خطأ|فشل\w*",
+    ),
 )
 
 
@@ -163,6 +218,8 @@ class Finding:
             raise ValueError("Describe the issue in 1 to 4096 characters")
         lowered = text.casefold()
         area = _select(_AREA_WORDS, lowered) or (latest.area if latest else None)
+        if not area and re.search(r"\bagent\b", lowered):
+            area = "response"
         if not area:
             raise ValueError(
                 "Choose the affected feature, such as inbox, skills, files or Agent UI"
