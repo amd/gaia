@@ -33,7 +33,12 @@ async function run() {
       GAIA_MEMORY_DB: path.join(home, "memory.db"), GAIACPP: path.resolve(process.env.GAIACPP),
       USER_DATA: path.join(home, "app"), FOLDER: folder,
     };
-    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, timeout: 300_000 });
+    // SIGKILL: on SIGTERM Electron quits, which waits on a box a page left open.
+    const limits = { timeout: 300_000, killSignal: "SIGKILL" };
+    const { stdout } = await promisify(execFile)(electron, [FIXTURE, "--no-sandbox"], { env, ...limits }).catch((err) => {
+      if (!err.killed) throw err;
+      throw new Error(`Electron did not finish in ${limits.timeout / 1000} s, so it was stopped:\n${err.stdout}${err.stderr}`);
+    });
     const line = stdout.split(/\r?\n/).find((l) => l.startsWith("FIXTURE "));
     assert.ok(line, `Electron printed no result:\n${stdout}`);
     return JSON.parse(line.slice("FIXTURE ".length));
@@ -188,4 +193,16 @@ test("a repeated control is named by its own row, heading or label, and never by
   assert.deepEqual(named('button "Go"'), [' in "Icon"', ' in "Plain"']);
   assert.deepEqual(named('button "Add"'), [' in "Lamp $5 Add"', ' in "Chair $5 Add"']);
   assert.deepEqual(named('button "Refund"'), [' in "Ann order 9, paid in full by card Refund"', ' in "Bob order 4, paid in full by card Refund"']);
+});
+
+test("an embedded page is read like the rest, and one from another site once the user agrees", async () => {
+  const { framed, framesPort, cardPort } = await ran();
+  const other = `http://127.0.0.1:${cardPort}`;
+  assert.match(framed.opened.said.join(), /Welcome[^]*Booking open/);
+  assert.match(framed.opened.said.join(), new RegExp(`content from ${other}, which the user hasn't approved`));
+  assert.doesNotMatch(framed.opened.said.join(), /card number/);
+  assert.match(framed.clicked.said.join(), /Booking confirmed/);
+  assert.match(framed.found.said.join(), /Booking confirmed/);
+  assert.deepEqual(framed.approved.asked, [`Read content from ${other} embedded in http://127.0.0.1:${framesPort}`]);
+  assert.match(framed.approved.said.join(), /card number, please/);
 });

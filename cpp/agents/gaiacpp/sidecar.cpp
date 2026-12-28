@@ -60,6 +60,7 @@
 #include "gaia_setup.h"
 #include "model_turns.h"
 #include "path_utils.h"
+#include "pdf_text.h"
 #include "stdio_server.h"
 #include "workspace_command.h"
 #include "question.h"
@@ -1504,6 +1505,16 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
+            if (const std::string site = args.value("frame_site", ""); !site.empty()) {
+                std::string embedded;
+                try {
+                    embedded = browserOriginOf(normalizeBrowserUrl(site));
+                } catch (const std::exception&) {
+                    // The tool refuses an address it can't parse without asking.
+                }
+                browserSummary = "Read content from " + visible(embedded.empty() ? "an unknown site" : embedded, Shown::Line) +
+                                 " embedded in " + (origin.empty() ? "the page" : origin);
+            }
         } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
             browserSummary = s.agent->browserPane()->actSummary(tool, args);
         } else if (tool == "browser_upload") {
@@ -2973,6 +2984,7 @@ private:
                     }
                 } clearFollowupHook{*run, liveAgent};
                 liveAgent->toolRegistry().setChangeRecorder(changes);
+                if (changes) changes->setOwnFolder(liveAgent->scratchDir());
                 liveAgent->setHeldDocumentNote(heldNote);
                 json r = s->agent->processQuery(text, maxSteps);
                 if (changes) {
@@ -3092,7 +3104,7 @@ private:
             if (changes) {
                 if (s->agent) s->agent->toolRegistry().setChangeRecorder(nullptr);
                 try {
-                    changes->finish();
+                    changes->finish(answerForFileChanges(terminal));
                 } catch (const std::exception& e) {
                     // The work is done and answered; only undoing it is lost.
                     std::cerr << "turn " << run->id << ": could not finish undo history: " << e.what() << std::endl;
@@ -3345,6 +3357,7 @@ private:
         bool announced = false;
         json indexed = json::array();
         json failed = json::array();
+        std::string damaged;
         size_t totalChunks = 0;
         DocumentIndex* docs = s.agent->documents();
         for (const auto& d : pending) {
@@ -3382,6 +3395,10 @@ private:
                 const size_t chunks = r.value("chunks", size_t{0});
                 totalChunks += chunks;
                 indexed.push_back({{"document", name}, {"file", d}, {"chunks", chunks}});
+                if (const auto pages = docs ? docs->damagedPages(d) : std::vector<int>(); !pages.empty()) {
+                    indexed.back()["pages_damaged"] = gaia::detail::pageRanges(pages);
+                    damaged += "\n- " + name + ": " + gaia::detail::damagedPagesText(pages);
+                }
                 continue;
             }
             std::string err = r.value("error", "");
@@ -3457,6 +3474,7 @@ private:
                        (failed.size() == 1 ? " document:" : " documents:");
             for (const auto& f : failed) summary += bulletDetail(f);
         }
+        summary += damaged;
         json data = {{"status", status}, {"indexed", indexed}, {"failed", failed},
                      {"summary", summary}, {"display_message", summary}};
         data["search_mode"] = docs && docs->usesEmbeddings() ? "hybrid" : "keyword";

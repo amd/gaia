@@ -5653,6 +5653,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::vector<Message> raw(messages.begin(), messages.begin() + turnStart);
         dropTurnsThatDoNotFit(messages, turnStart, raw, 0, budget / perByte, removedFront);
     }
+    if (removedFront) onHistoryTrimmed(messages, turnStart);
     // A small local window can reserve half its tokens for a default reply.
     // Let a large system prompt borrow that room, even with summaries off.
     // A user-specified limit still follows the history folding policy.
@@ -6499,6 +6500,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // A fresh user message has no GAIA prefix to strip.
                 if (drop == turnStart) openWith(trial.front(), block + hs::kHiddenTurnsNote + "\n\n");
                 else openWithHiddenTurnsNote(trial.front(), block);
+                onHistoryTrimmed(trial, turnStart - drop);
                 LlmResult reply;
                 try {
                     reply = ask(trial);
@@ -6513,10 +6515,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     // overflowed, so editing it or a prior message invalidates the cut.
                     auto raw = this->history();
                     if (raw.size() == removedFront + turnStart) {
-                        // The sidecar returns the framed question, including the
-                        // turn's time note, with any image data stripped.
-                        for (size_t i = turnStart; i < messages.size(); ++i) {
-                            raw.push_back(stripImageParts(messages[i]));
+                        // The sidecar returns the accepted question, including any
+                        // restored notes, without images or the history prefix.
+                        for (size_t i = turnStart - drop; i < trial.size(); ++i) {
+                            raw.push_back(stripImageParts(trial[i]));
+                            if (i == 0) stripOpening(raw.back());
                         }
                         failedPrefix_ = FailedPrefix{raw.size(), prefixHash(raw, raw.size()),
                                                      removedFront + drop, block, evictWindow};

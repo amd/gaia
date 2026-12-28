@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
-import { flushSync } from 'react-dom';
 import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
@@ -44,8 +43,9 @@ import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
-import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
-import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
+import { usePickedElementsStore } from '../stores/pickedElementsStore';
+import { expandDesktopCommands, hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, resumeBrowserForSend, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { HistoryNotice } from './ChatNotices';
 import { PermissionPrompt } from './PermissionPrompt';
 import { QueuedMessages } from './QueuedMessages';
@@ -62,7 +62,6 @@ import { PrivateChatButton } from './PrivateChatButton';
 import { PrivateChip } from './PrivateChip';
 import { useChatInternetItem } from './InternetChip';
 import type { AddItem } from './AddMenu';
-import { flyIntoChat } from '../utils/sendFlight';
 import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
@@ -73,7 +72,7 @@ import { useLiveSpeedStore } from '../stores/liveSpeedStore';
 import { useAttachments } from '../hooks/useAttachments';
 import { useAnswerComparison } from '../hooks/useAnswerComparison';
 import { useContextUsage } from '../hooks/useContextUsage';
-import { useJumpToMessage } from '../hooks/useJumpToMessage';
+import { useSendFlight, useTranscriptRows } from '../hooks/useTranscriptRows';
 import { useFollowScroll } from '../hooks/useFollowScroll';
 import { useChatExport } from '../hooks/useChatExport';
 import { CLAIMS_ESCAPE, isEscapeClaimed } from '../hooks/useEscapeToClose';
@@ -88,12 +87,12 @@ import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants'
 import { scrollBehavior } from '../utils/motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
-import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../stores/slideDraftStore';
+import { followSlideEvent, leaveSlideDraft, settleSlideDraft } from '../stores/slideDraftStore';
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
-import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
+import { browserOpening, chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 import { stripToolCallJson } from '../utils/toolCallJson';
-import { useOpeningMessage } from '../hooks/useOpeningMessage';
+import { type BrowserOpening, useOpeningMessage } from '../hooks/useOpeningMessage';
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
@@ -137,18 +136,8 @@ interface SendOptions {
     reconnect?: number;
     /** Opens the chat, so it goes ahead of anything queued. */
     opening?: boolean;
-}
-
-/** Rows a long chat draws in its first frame; the older ones follow in the next task. */
-const FIRST_ROWS = 24;
-
-/** Run `fn` in a task of its own, after pending input; returns a cancel. A timer would do
- *  the same, but Chromium slows timers to once a second in a hidden window. */
-function nextTask(fn: () => void): () => void {
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => fn();
-    channel.port2.postMessage(null);
-    return () => { channel.port1.onmessage = null; channel.port1.close(); };
+    /** A desktop page cannot follow a send into a background text queue. */
+    browser?: BrowserOpening;
 }
 
 /** How long the note about the closed resource strip stays up. */
@@ -198,7 +187,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     const session = sessions.find((s) => s.id === sessionId);
     const sessionKnown = session !== undefined;
-    const [input, setInput] = useChatDraft(sessionId, session?.private);
+    const [input, setInput, consumeOpening] = useChatDraft(sessionId, session?.private, browserOpening(pendingPrompt));
     const inputNowRef = useRef(input);
     inputNowRef.current = input;
     const [editingTitle, setEditingTitle] = useState(false);
@@ -435,21 +424,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
         sessionId, pendingPrompt, messages, messageCount: session?.message_count ?? 0,
         isLoadingMessages, initializing, mountedRef, send: sendMessageRef,
         keep: (text) => setInput((current) => (current.trim() ? `${text}\n\n${current}` : text)),
-        isPrivate: session?.private,
+        isPrivate: session?.private, consumeOpening,
     });
-    // Opening a long chat draws its end first, so the reply the user came for paints at once;
-    // older turns follow in one render on the next task. Each commit costs in proportion
-    // to the whole transcript, so drawing them in batches takes far longer overall.
-    const [shownCount, setShownCount] = useState(FIRST_ROWS);
-    const allRows = shownCount >= rows.length;
-    const allRowsRef = useRef(allRows);
-    allRowsRef.current = allRows;
-    useEffect(() => {
-        if (allRows) return;
-        return nextTask(() => setShownCount(Number.MAX_SAFE_INTEGER));
-    }, [allRows, shownCount]);
-    const firstShown = Math.max(0, rows.length - shownCount);
-    const shownRows = firstShown ? rows.slice(firstShown) : rows;
+    const { allRows, firstShown, shownRows, jumpToMessage } = useTranscriptRows(rows, messagesScrollRef, isNearBottomRef);
 
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
@@ -477,23 +454,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         scrollTimerRef.current = setTimeout(doScroll, THROTTLE_MS);
     }, [messages, streamingContent, agentSteps, isStreaming, allRows]);
 
-    // A new chat's first message left the box on the start screen, which sits where this one does.
-    useLayoutEffect(() => {
-        if (openingShown) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
-        // Only as the chat opens.
-    }, []);
-    // A message just sent travels from the box to its place in the chat. After the scroll above, so its place is final.
-    const endFlightRef = useRef<() => void>(() => {});
-    useLayoutEffect(() => {
-        const from = sentFromRef.current;
-        const row = from && [...(messagesScrollRef.current?.querySelectorAll('[data-role="user"]') ?? [])].pop();
-        if (!from || !row) return;
-        sentFromRef.current = null;
-        messagesEndRef.current?.scrollIntoView?.({ behavior: 'instant' });
-        endFlightRef.current();
-        endFlightRef.current = flyIntoChat(from, row);
-    }, [rows]);
-    useEffect(() => () => endFlightRef.current(), []);
+    useSendFlight(rows, openingShown, inputRef, messagesScrollRef, messagesEndRef, sentFromRef);
 
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
@@ -537,6 +498,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             streamBufferRef.current = '';
             // Clear this view's live turn now, before the next view's effects re-attach theirs.
             leaveDocumentTurn(sessionId);
+            leaveSlideDraft(sessionId);
             useChatStore.getState().resetStreaming();
         };
     }, [sessionId]);
@@ -589,15 +551,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const timer = window.setTimeout(() => setResourcesClosedNote(false), RESOURCES_NOTE_MS);
         return () => window.clearTimeout(timer);
     }, [resourcesClosedNote, showResources]);
-
-    const jumpToLoaded = useJumpToMessage(messagesScrollRef, isNearBottomRef);
-    const jumpToMessage = useCallback((messageId: number): boolean => {
-        if (jumpToLoaded(messageId)) return true;
-        if (allRowsRef.current) return false;
-        // An older turn not drawn yet: draw the rest now, then jump.
-        flushSync(() => setShownCount(Number.MAX_SAFE_INTEGER));
-        return jumpToLoaded(messageId);
-    }, [jumpToLoaded]);
 
     const scrollToBottom = useCallback(() => {
         isNearBottomRef.current = true;
@@ -664,10 +617,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // reconnect=N re-attaches a stream that went silent, replacing the dead one still marked live.
         const reconnect = reattach ? options?.reconnect ?? 0 : 0;
         const fromComposer = !reattach && givenText === undefined;
-        const text = (fromComposer ? input : givenText ?? '').trim();
+        const typed = (fromComposer ? input : givenText ?? '').trim();
+        const text = fromComposer && browserPaneApi() ? expandDesktopCommands(typed) : typed;
+        const hasSelection = fromComposer && usePickedElementsStore.getState().chips.length > 0;
+        const pageRequest = options?.browser || hasSelection || !!(fromComposer && browserPaneApi() && hasGaiaBrowserCommand(text));
         const hasAttachments = fromComposer && attach.hasUploaded;
         const hasImage = fromComposer && attach.hasImage;
-        if (fromComposer && readingSkillsRef.current) return false;
+        if (fromComposer && (readingSkillsRef.current || pendingPrompt?.browser)) return false;
         let leftDuringRead = false;
         if (fromComposer && researchNeedsSkills(text, sessionId)) {
             readingSkillsRef.current = true;
@@ -698,9 +654,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
             return composed;
         };
         const queueForLeftChat = async () => {
+            if (pageRequest) return false;
             if (deleteFailure.current !== failureBefore || (hasDeletes() && await flushMessageDelete())) return false;
             const queued = takeDraft();
-            if (fromComposer && !session?.private) clearSavedDraft(chatDraftKey(sessionId));
+            if (fromComposer) clearSavedDraft(chatDraftKey(sessionId));
             setQueue((q) => messageQueue.enqueue(q, queued, 'queued'));
             return true;
         };
@@ -727,6 +684,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             // Don't double-attach if a stream is already live in this view.
             if (isStreaming && !reconnect) return false;
         } else if (!fromQueue && (text || hasAttachments) && (isInitializing || isStreaming || comparingRef.current || waiting)) {
+            if (pageRequest) return false;
             // Asked now: a queued send skips the check below, and the image would reach a turn that can't see it.
             if (hasImage && !modelKnownReady('vision') && !(await ensureModel('vision'))) return false;
             // Its own turn by default: a model handed a message mid-turn may finish without answering it.
@@ -784,10 +742,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
             }
         }
 
+        if (options?.browser) {
+            if (!options.browser.current()) return false;
+            const resuming = resumeBrowserForSend(sessionId);
+            if (resuming) await resuming;
+            if (!options.browser.current()) return false;
+            options.browser.begin();
+        }
         // Build message text with attachment references
         let messageText = text;
         let optimisticUser: Message | null = null;
-        const page_elements = reattach || fromQueue ? undefined : attach.takeElements();
+        const page_elements = !reattach && !fromQueue && (fromComposer || options?.browser) ? attach.takeElements() : undefined;
         if (!reattach) {
             if (fromComposer) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
             messageText = takeDraft();
@@ -996,7 +961,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 if (!(event.type === 'status' && event.phase === 'waiting')) accepted();
                 followDocumentEvent(sessionId, event, reattach);
                 // A draft event is only the preview's; nothing else draws it.
-                if (SLIDE_PREVIEW_ENABLED ? followSlideEvent(sessionId, event) : event.type === 'draft') return;
+                if (followSlideEvent(sessionId, event)) return;
                 // The queue is this chat's, so it stays current even after the view moved on.
                 if (event.type === 'followup_taken' && event.text) {
                     const takenText = event.text;
@@ -1510,15 +1475,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
             },
         };
 
-        if (!reattach) {
-            const bpApi = browserPaneApi();
-            const pane = useBrowserPaneStore.getState().pane;
-            const activeTab = pane?.tabs.find((tab) => tab.id === pane.activeTabId);
-            if (bpApi && activeTab && activeTab.control === 'user') {
-                await bpApi.setControl(activeTab.id, 'shared').catch((err) => {
-                    log.ui.warn('Could not auto-resume paused browser tab before send', err);
-                });
-            }
+        if (!reattach && !options?.browser) {
+            const resuming = resumeBrowserForSend(sessionId);
+            if (resuming) await resuming;
         }
 
         const controller = reattach
@@ -1528,7 +1487,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         streamController = controller;
         abortRef.current = controller;
         return true;
-    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
+    }, [input, attach, isStreaming, sessionId, session, pendingPrompt?.browser, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
@@ -1705,7 +1664,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             if (texts.length) {
                 const draft = [inputNowRef.current.trim(), ...texts].filter(Boolean).join('\n\n');
                 // Preserve the queue until the replacement draft is saved.
-                if (!session?.private && !writeSavedDraft(chatDraftKey(sessionId), draft)) {
+                if (!writeSavedDraft(chatDraftKey(sessionId), draft, session?.private)) {
                     setActionError(t('queue.restoreDraftFailed'));
                     return;
                 }
@@ -2141,7 +2100,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     {isStreaming && liveHistoryNotice && <HistoryNotice text={liveHistoryNotice} />}
                     {isStreaming && <RecordingProgress />}
                     {/* Gone the moment the finished answer is in the list, which takes its place as it stands. */}
-                    {(isStreaming || !!openingShown) && (
+                    {initializing && pendingPrompt?.browser && !isStreaming ? (
+                        <p className="queued-message-state" role="status">{t('queue.starting')}</p>
+                    ) : (isStreaming || !!openingShown) && (
                         <div className="streaming-bubble stream-active">
                             <MessageBubble
                                 message={{
@@ -2239,6 +2200,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         replying={isStreaming}
                         busyRetry={!!queueHold}
                         starting={!gaiaReady}
+                        windowOnly={session?.private}
                     />
                     <Composer
                         value={input}
@@ -2249,11 +2211,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         streaming={isStreaming}
                         stopping={stopping}
                         queueWhileStreaming
+                        waitingMessages={queue.length > 0 || comparing || initializing}
                         disabledReason={composerBlocked}
                         starting={initializing}
                         attachments={attach}
                         inputRef={inputRef}
-                        preparing={preparing}
+                        preparing={preparing || pendingPrompt?.browser}
                         onEditLast={retiredAgent || queueReturningToDraft ? undefined : lastQueued ? () => handleEditQueued(lastQueued.id) : !busy ? handleEditLast : undefined}
                         placeholder={answeringId
                             ? t('composer.answerQuestion')

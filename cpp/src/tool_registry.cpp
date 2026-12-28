@@ -151,6 +151,12 @@ const ToolInfo* ToolRegistry::findTool(const std::string& name) const {
 }
 
 std::string ToolRegistry::resolveName(const std::string& name) const {
+    bool ambiguous = false;
+    return resolveNameForCall(name, ambiguous);
+}
+
+std::string ToolRegistry::resolveNameForCall(const std::string& name, bool& ambiguous) const {
+    ambiguous = false;
     if (tools_.count(name)) return name;
     if (isKeptOut(name)) return "";
 
@@ -166,6 +172,7 @@ std::string ToolRegistry::resolveName(const std::string& name) const {
     const auto& matches = same.empty() ? ending : same;
     if (matches.size() == 1) return matches[0];
 
+    ambiguous = matches.size() > 1;
     return "";
 }
 
@@ -391,6 +398,7 @@ void ToolRegistry::clear() {
     deferredMcp_.clear();
     compactMcp_ = mcpOverLimit_ = false;
     tools_.clear();
+    missingToolHint_ = {};
     preApproved_.clear();
 }
 
@@ -441,25 +449,22 @@ json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
     return executeTool(name, args);
 }
 
+std::string toolSignature(const ToolInfo& tool) {
+    std::string out = tool.name + "(";
+    for (const auto& param : tool.parameters) {
+        if (out.back() != '(') out += ", ";
+        out += param.name + (param.required ? "" : "?") + ": " + paramTypeToString(param.type);
+    }
+    return out + ")";
+}
+
 namespace {
 std::string promptDescription(const std::string& text, bool compact, size_t maxBytes) {
     return compact && text.size() > maxBytes ? utf8Clip(text, maxBytes - 3) + "..." : text;
 }
 
 void promptLine(std::ostream& oss, const ToolInfo& tool, bool withDescriptions, bool compact = false) {
-    oss << "- " << tool.name << "(";
-
-    bool first = true;
-    for (const auto& param : tool.parameters) {
-        if (!first) oss << ", ";
-        first = false;
-
-        oss << param.name;
-        if (!param.required) oss << "?";
-        oss << ": " << paramTypeToString(param.type);
-    }
-
-    oss << ")";
+    oss << "- " << toolSignature(tool);
     if (withDescriptions) oss << ": " << promptDescription(tool.description, compact, 512);
     oss << "\n";
 }
@@ -615,9 +620,10 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     }
     const json notAvailable = {{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
     if (isKeptOut(name)) return notAvailable;
+    bool ambiguous = false;
     const ToolInfo* tool = findTool(name);
     if (!tool) {
-        std::string resolved = resolveName(name);
+        const std::string resolved = resolveNameForCall(name, ambiguous);
         if (!resolved.empty()) {
             tool = findTool(resolved);
             if (const std::string refusal = guessRefusal(name, *tool, args); !refusal.empty()) {
@@ -634,7 +640,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return !matchesAny(allowed, name, GlobOptions{false, true});
             });
         if (outsideAllowList) return notAvailable;
-        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found"}};
+        const std::string hint = !ambiguous && missingToolHint_ ? missingToolHint_(name) : "";
+        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found" + (hint.empty() ? "" : ". " + hint)}};
     }
     if (isWithheld(tool->name)) return notAvailable;
 

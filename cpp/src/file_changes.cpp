@@ -14,6 +14,8 @@
 #include <fstream>
 #include <iterator>
 
+#include <httplib.h>
+
 #include "gaia/security.h"
 #include "gaia/types.h"
 #include "gaia/utf8.h"
@@ -350,6 +352,15 @@ std::optional<Listing> walkFolder(const fs::path& folder, const FolderWatchLimit
         if (ec) return std::nullopt;
     }
     return found;
+}
+
+// A picture, recording or document: what a person asks for, not a script or a log.
+bool isResultFile(const fs::path& path) {
+    static const std::set<std::string> kinds = {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".pdf", ".docx", ".xlsx", ".pptx",
+        ".csv", ".tsv", ".odt", ".ods", ".odp", ".rtf", ".md", ".markdown", ".mdx", ".txt", ".html",
+        ".htm", ".wav", ".mp3", ".srt", ".vtt", ".glb"};
+    return kinds.count(detail::lowerAscii(path.extension().u8string())) != 0;
 }
 
 }  // namespace
@@ -891,6 +902,7 @@ void TurnRecorder::notePublished(const std::string& path, const std::string& too
         rereads_.erase(key);
         shellFrom_.erase(key);
     }
+    published_.insert(key);
     saveNote();
 }
 
@@ -904,6 +916,57 @@ void TurnRecorder::noteUntracked(const std::string& kind, const std::string& det
     all.push_back({{"kind", kind}, {"detail", text}, {"paths", json::array()}, {"may_write", true}});
     if (uncertain) all.back()["uncertain"] = true;
     saveNote();
+}
+
+TurnRecorder::OutputStamps TurnRecorder::recentOutputs(const std::vector<std::string>& folders,
+                                                        fs::file_time_type start) {
+    // Bound all entries visited, including unrelated logs. Walk outside the recorder lock.
+    constexpr std::size_t kMaxEntries = 4096;
+    std::size_t left = kMaxEntries;
+    OutputStamps outputs;
+    for (const auto& folder : folders) {
+        if (!left) break;
+        std::error_code ec;
+        const fs::path real = realPath(fs::u8path(folder));
+        for (fs::directory_iterator it(real, ec), end; !ec && it != end && left; it.increment(ec)) {
+            --left;
+            const fs::path& path = it->path();
+            std::error_code gone;
+            if (!isResultFile(path) || !fs::is_regular_file(it->symlink_status(gone)) || gone) continue;
+            // A file only moved here keeps its older time.
+            const auto written = it->last_write_time(gone);
+            if (gone || written < start) continue;
+            const auto size = it->file_size(gone);
+            if (gone) continue;
+            const auto name = path.u8string();
+            if (cleanUtf8(name) == name) outputs.emplace(name, std::make_pair(written, size));
+        }
+    }
+    return outputs;
+}
+
+void TurnRecorder::noteUntrackedOutputs(const std::string& kind, const std::string& detail,
+                                         const OutputStamps& before, const OutputStamps& after) {
+    constexpr std::size_t kMaxListed = 50;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) return;
+    const std::string text = utf8Clip(cleanUtf8(detail), kMaxDetailBytes);
+    json& all = manifest_["untracked"];
+    const auto note = std::find_if(all.rbegin(), all.rend(),
+                                   [&](const json& u) { return u["kind"] == kind && u["detail"] == text; });
+    if (note == all.rend()) return;
+    json& paths = (*note)["paths"];
+    const std::size_t had = paths.size();
+    for (const auto& [name, stamp] : after) {
+        if (paths.size() >= kMaxListed) break;
+        // The time tolerance also includes inputs touched just before the command.
+        const auto old = before.find(name);
+        if (old != before.end() && old->second == stamp) continue;
+        const auto key = keyOf(fs::u8path(name));
+        if (known_.count(key) || (!ownFolder_.empty() && key.rfind(ownFolder_, 0) == 0)) continue;
+        if (std::find(paths.begin(), paths.end(), json(name)) == paths.end()) paths.push_back(name);
+    }
+    if (paths.size() != had) saveNote();
 }
 
 void TurnRecorder::saveResult(json& entry, const std::string& name, const PublishedBytes* expected) {
@@ -938,6 +1001,108 @@ void TurnRecorder::saveResult(json& entry, const std::string& name, const Publis
     entry = std::move(result);
 }
 
+void TurnRecorder::setOwnFolder(const std::string& folder) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ownFolderPath_ = folder;
+    ownFolder_ = folder.empty() ? "" : keyOf(realPath(fs::u8path(folder)) / "");
+}
+
+std::string TurnRecorder::ownFolder() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ownFolderPath_;
+}
+
+void TurnRecorder::markTemporary(const std::string& answer) {
+    if (ownFolder_.empty() || answer.empty()) return;
+    // An answer writes a path with either slash or with an escaped underscore.
+    const auto plain = [](std::string text) {
+        const std::pair<const char*, const char*> spellings[] = {{"\\_", "_"}, {"\\", "/"}};
+        for (const auto& [from, to] : spellings)
+            for (std::size_t at = 0; (at = text.find(from, at)) != std::string::npos; ++at)
+                text.replace(at, std::string(from).size(), to);
+        return detail::lowerAscii(text);
+    };
+    const std::string said = plain(answer);
+    // Match links as well as literal names. Decode the answer once, never the paths on disk.
+    const std::string linked = answer.find('%') == std::string::npos ? "" : plain(httplib::decode_uri_component(answer));
+    const auto mentions = [&](const std::string& path) {
+        return said.find(path) != std::string::npos || linked.find(path) != std::string::npos;
+    };
+    std::set<std::string> elsewhere;  // names the person also has in a folder of theirs
+    const auto own = [&](const json& entry) {
+        return keyOf(fs::u8path(entry["path"].get<std::string>())).rfind(ownFolder_, 0) == 0;
+    };
+    const auto nameOf = [&](const json& entry) {
+        return plain(fs::u8path(entry["path"].get<std::string>()).filename().u8string());
+    };
+    // Match the app's change list. A deletion or an unchanged file cannot
+    // be the result. A re-read can also leave the original Undo point.
+    const auto changed = [](const json& entry) {
+        if (entry["after_exists"] != true) return false;
+        const auto differs = [&](const json& before) {
+            return before["existed"] == false || before["before_sha256"] != entry["after_sha256"];
+        };
+        return differs(entry) || (entry.contains("turn_start") && differs(entry["turn_start"]));
+    };
+    for (const auto& entry : manifest_["files"])
+        if (!own(entry) && changed(entry)) elsewhere.insert(nameOf(entry));
+
+    // Unlike a tracked delivery, an untracked result is only a hint. Suppress its
+    // scratch twin only if both name and bytes match. Leave an uncertain copy visible.
+    std::multimap<std::string, fs::path> outside;
+    for (const auto& note : manifest_["untracked"]) {
+        for (const auto& path : note["paths"]) {
+            const auto file = fs::u8path(path.get<std::string>());
+            outside.emplace(plain(file.filename().u8string()), file);
+        }
+    }
+    std::uintmax_t left = kMaxAfterCopyBytes;
+    const auto duplicate = [&](const json& entry, const std::string& name) {
+        const auto range = outside.equal_range(name);
+        for (auto it = range.first; it != range.second; ++it) {
+            std::error_code ec;
+            const auto& file = it->second;
+            if (!fs::is_regular_file(fs::symlink_status(file, ec)) || ec) continue;
+            const auto size = fs::file_size(file, ec);
+            if (ec || size > left || size != entry["after_size"]) continue;
+            left -= size;
+            std::ifstream in(file, std::ios::binary);
+            std::string bytes(static_cast<std::size_t>(size), '\0');
+            if (!in.read(bytes.data(), static_cast<std::streamsize>(size)) || in.peek() != EOF || in.bad()) continue;
+            Digest digest;
+            digest.update(bytes.data(), bytes.size());
+            if (digest.hex() == entry["after_sha256"]) return true;
+        }
+        return false;
+    };
+    const auto result = [&](const json& entry) { return isResultFile(fs::u8path(nameOf(entry))); };
+    // Explicitly published media and transcripts are outputs even when the
+    // answer just says "Done". A script may likewise leave its only result
+    // here. Keep that result visible without listing the script beside it.
+    // An outside helper script is not a delivery that replaces the only chart.
+    bool delivered = std::any_of(elsewhere.begin(), elsewhere.end(), [](const auto& name) {
+        return isResultFile(fs::u8path(name));
+    });
+    std::vector<json*> unnamed;
+    for (auto& entry : manifest_["files"]) {
+        if (!own(entry)) continue;
+        const auto name = nameOf(entry);
+        const auto path = entry["path"].get<std::string>();
+        const bool published = published_.count(keyOf(fs::u8path(path))) != 0;
+        const bool named = published || mentions(plain(path));
+        if (!named && changed(entry) && duplicate(entry, name)) {
+            entry["temporary"] = true;
+        } else if (named || (!elsewhere.count(name) && mentions(name))) {
+            if (changed(entry) && (published || result(entry))) delivered = true;
+        } else {
+            unnamed.push_back(&entry);
+        }
+    }
+    for (auto* entry : unnamed) {
+        if (delivered || !changed(*entry) || !result(*entry)) (*entry)["temporary"] = true;
+    }
+}
+
 void TurnRecorder::dropUnchangedWatched() {
     json kept = json::array();
     for (auto& entry : manifest_["files"]) {
@@ -956,7 +1121,7 @@ void TurnRecorder::dropUnchangedWatched() {
     manifest_["files"] = std::move(kept);
 }
 
-void TurnRecorder::finish() {
+void TurnRecorder::finish(const std::string& answer) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) return;
     closed_ = true;
@@ -971,6 +1136,7 @@ void TurnRecorder::finish() {
         if (entry["after_exists"].is_null()) saveResult(entry, blobName(position, "after"));
         ++position;
     }
+    markTemporary(answer);
     manifest_["finished_at"] = nowIso();
     save();
 }

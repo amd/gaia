@@ -49,6 +49,7 @@
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/pdf_with_damaged_pages.h"
 #include "support/wait_until.h"
 
 using gaia::json;
@@ -7173,7 +7174,9 @@ TEST_F(GaiacppSidecar, AppChatWithNothingAttachedSaysToAttachALibraryDocumentNot
 // The Agent UI's request for a chat with nothing attached: it works in GAIA's folder named "documents",
 // which a model asked about the "document library" took for the library and reported empty.
 TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldItIsNotTheLibrary) {
-    const fs::path documents = root_ / "home" / "documents";
+    // Keep GAIA's folder distinct from ~/Documents even on a case-insensitive filesystem.
+    const auto home = root_ / "home" / ".gaia";
+    const auto documents = home / "documents";
     fs::create_directories(documents);
     const auto lookThere = [&] {
         mock().pushResponse(toolReply("file_search", {{"pattern", "*"}, {"path", documents.string()}}));
@@ -7184,7 +7187,8 @@ TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldIt
     };
     lookThere();
     lookThere();
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HOME", home.string()},
+                                         {"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
     const std::string question = "What does the document in my document library say?";
     const auto chat = [&](const std::string& id, const std::string& surface) {
         return json{{"session_id", id},
@@ -7209,21 +7213,59 @@ TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldIt
             const auto& m = req["messages"][i];
             if (!m.contains("content") || !m["content"].is_string()) continue;
             const std::string text = m["content"].get<std::string>();
-            for (size_t at = text.find("not the user's Document library"); at != std::string::npos;
-                 at = text.find("not the user's Document library", at + 1)) {
+            for (size_t at = text.find("not the user's Documents folder or Document library"); at != std::string::npos;
+                 at = text.find("not the user's Documents folder or Document library", at + 1)) {
                 ++n;
             }
         }
         return n;
     };
     const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
-    EXPECT_NE(appSystem.find("it is not the user's Document library"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("(GAIA's own folder, not the user's Documents folder or Document library)"), std::string::npos) << appSystem;
     EXPECT_NE(appSystem.find("not a folder"), std::string::npos) << appSystem;
     EXPECT_EQ(notesAfterSystem(reqs[3]), 3u) << "the file search and both listings say so: " << reqs[3].dump();
 
     const std::string cliSystem = reqs[4]["messages"][0]["content"].get<std::string>();
     EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
     EXPECT_EQ(notesAfterSystem(reqs[7]), 0u) << reqs[7].dump();
+}
+
+TEST_F(GaiacppSidecar, ListingTheUsersDocumentsFromGaiasFolderDoesNotCallTheListingGaiasOwn) {
+    const auto home = root_ / "home" / ".gaia";
+    const auto own = home / "documents", personal = root_ / "home" / "Documents";
+    fs::create_directories(own);
+    fs::create_directories(personal);
+    std::ofstream(personal / "budget-marker.csv") << "item,amount\n";
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    const std::string listing =
+        posix ? "ls \"" + personal.generic_string() + "\"" : "dir /b \"" + personal.string() + "\"";
+    // The same listing, once from GAIA's working directory and once from the user's.
+    for (int i = 0; i < 2; ++i) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", listing}}));
+        mock().pushResponse(answerReply("I found a budget file."));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HOME", home.string()},
+                                         {"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    for (const auto& cwd : {own, personal}) {
+        const std::string id = cwd == own ? "from-gaia" : "from-personal";
+        const json chat = {{"session_id", "chat-" + id},
+                           {"surface", "agent_ui"},
+                           {"working_directory", cwd.string()},
+                           {"allowed_paths", json::array({own.string(), personal.string()})}};
+        Turn t(port_, queryBody("run-" + id, "List the files in my Documents folder.", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 4u);
+    const auto result = [&](size_t i) { return reqs[i]["messages"].back()["content"].get<std::string>(); };
+    const auto fromGaia = result(1), fromPersonal = result(3);
+    EXPECT_NE(fromGaia.find("budget-marker.csv"), std::string::npos) << fromGaia;
+    EXPECT_NE(fromGaia.find("The documents folder under GAIA's home"), std::string::npos) << fromGaia;
+    EXPECT_EQ(fromGaia.find("This is GAIA's own folder"), std::string::npos) << fromGaia;
+    EXPECT_NE(fromPersonal.find("budget-marker.csv"), std::string::npos) << fromPersonal;
+    EXPECT_EQ(fromPersonal.find("library_note"), std::string::npos) << fromPersonal;
+    EXPECT_EQ(reqs[2]["messages"][0]["content"].get<std::string>().find("GAIA's own folder"), std::string::npos);
 }
 
 // rc15, Agent UI, nothing attached: list_indexed_documents came back empty and the model answered with two
@@ -7891,6 +7933,29 @@ TEST_F(GaiacppSidecar, AFailedPdfReaderReportsItsExitCodeWithoutLeakingDiagnosti
     EXPECT_EQ(summary.find('/'), std::string::npos) << summary;
     EXPECT_EQ(summary.find("partial"), std::string::npos) << summary;
 }
+
+#ifndef __APPLE__
+TEST_F(GaiacppSidecar, AnAttachedPdfWithADamagedPageIsReadAndThePageIsNamed) {
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(up);
+    fs::create_directories(root_ / "emptybin");
+    const fs::path pdf = up / "report.pdf";
+    std::ofstream(pdf, std::ios::binary) << gaia::test::pdfWithDamagedPages(25, {23});
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", (root_ / "emptybin").string()}}));
+    Turn t(port_, queryBody("run-idx-damaged", "check the file",
+                            {{"session_id", "chat-idx-damaged"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
+    EXPECT_EQ(data["indexed"][0].value("pages_damaged", ""), "23") << data.dump();
+    EXPECT_NE(data.value("summary", "").find("page 23 is damaged and couldn't be read"), std::string::npos) << data.dump();
+}
+#endif
 
 TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
@@ -9648,7 +9713,8 @@ TEST_F(GaiacppBrowserCards, TheSiteIsTheOneOpenNowNotTheOneThePageClaims) {
 
 TEST_F(GaiacppBrowserCards, AnItemInAnotherSitesFrameNamesThatSite) {
     FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Next")})},
-                  json::array({{{"frameId", "7:1"}, {"url", "https://pay.example/form"}, {"ok", true},
+                  json::array({{{"frameId", "7:1"}, {"url", "https://pay.example/form"}, {"origin", "https://pay.example"},
+                                {"ok", true},
                                 {"value", {{"elements", json::array({pageElement("g1e1", "button", "Pay")})}}}}}));
     const auto cards = cardsFor({{"browser_click", {{"ref", "f1g1e1"}}}});
     EXPECT_EQ(cards[0],

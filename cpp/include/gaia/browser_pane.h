@@ -91,11 +91,21 @@ public:
     /// Why the pane would refuse `url` whoever approves it, or "". Ask before the user is asked.
     std::string openRefusal(const std::string& url) const;
 
+    /// How to get at an embedded page that was not read, for a model that has browser_snapshot.
+    static constexpr const char* kFrameSiteHint =
+        " If the task needs it, call browser_snapshot with frame_site set to that address, which asks the user first.";
+
+    /// Why browser_snapshot can't read an embedded page from `site`, or "" when the page embeds one.
+    std::string frameRefusal(const std::string& site) const;
+
     /// The web or file address the link `ref` leads to, or "" when it isn't such a link.
     std::string linkTarget(const std::string& ref) const;
 
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
     json snapshot(const std::string& cursorLabel = "");
+
+    /// Approve the embedded pages from `site` and read the active tab with them. Ask the user first.
+    json snapshotWithFrame(const std::string& site);
 
     /// Click an element by snapshot ref ("g1e3") or picked ref ("p1").
     json click(const std::string& ref, const std::string& cursorLabel = "");
@@ -149,6 +159,9 @@ public:
     /// True if clicking `ref` needs the user's yes every time, whatever they allowed for the site.
     bool isDestructiveRef(const std::string& ref) const;
 
+    /// True if `ref` is in an embedded page from a site other than `site` with no standing grant of its own.
+    bool inUngrantedFrame(const std::string& ref, const std::string& site) const;
+
     /// Why pressing Enter in `ref` needs the user's yes every time, as a sentence for the card, or "".
     std::string enterRisk(const std::string& ref) const;
 
@@ -192,7 +205,7 @@ private:
         std::string label;
         std::string role;
         std::string href;
-        std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        std::string frameOrigin;  // the site the desktop app says it acts as; "" in the main frame or when it has none
         std::string shown;        // the visible text, when `label` says something else
         bool leads = false;       // an <a> with an address, not a script
         std::string whole;        // all its words, when `label` or `shown` had to be cut
