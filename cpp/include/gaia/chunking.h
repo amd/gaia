@@ -61,9 +61,11 @@ struct GAIA_API ExtractedText {
 ///     from its PDF/PPTX extractors, which are out of scope here (see
 ///     extractFile), so text that carries them verbatim is the one input where
 ///     the two runtimes chunk differently.
-///   - A paragraph with no sentence breaks (a PDF table, one row per line) is
-///     cut at its line breaks; Python keeps it as one oversized chunk. A
-///     single line longer than the budget stays whole in both.
+///   - A sentence that spans several lines and is longer than the budget (a PDF
+///     table, one row per line) is cut at its line breaks here; Python may group
+///     the same rows differently. A single line longer than the budget is cut the
+///     same way in both: at whitespace, else after `,` `;` `}` `]` or `>`, else
+///     between two characters.
 ///   - An unusable config throws instead of degrading: Python accepts
 ///     chunkOverlap >= chunkSize and produces chunks that never advance.
 ///   - The uppercase table is pinned to one Unicode release (see
