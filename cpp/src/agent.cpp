@@ -4604,27 +4604,51 @@ std::optional<std::string> toolFailure(const json& r) {
     return std::nullopt;
 }
 
-// What a failed call reported, without the parts a small edit to the command moves. Empty: it said nothing.
-std::string failureFingerprint(const std::string& tool, const json& result) {
-    std::string text;
-    if (const auto failure = toolFailure(result)) {
-        text = *failure;
-    } else {
-        // A program names its error on the last line it prints.
-        for (const char* stream : {"stderr", "stdout"}) {
-            if (!result.is_object() || !result.contains(stream) || !result[stream].is_string()) continue;
-            std::istringstream lines(result[stream].get<std::string>());
-            for (std::string line; std::getline(lines, line);) {
-                if (line.find_first_not_of(" \t\r") != std::string::npos) text = line;
-            }
-            if (!text.empty()) break;
+// Python ends a traceback with the exception. A test runner or build often ends
+// with a pass count or target instead, so compare the diagnostic as a whole.
+std::string failureFingerprint(const std::string& error, const std::string& commandFailure, const json& result) {
+    constexpr size_t kMaxDiagnostic = 4096;
+    if (commandFailure.empty()) {
+        if (error.size() > kMaxDiagnostic || error == "the tool reported a failure without a message") return {};
+        return detail::trim(error);
+    }
+    const auto stream = [&](const char* key) -> const std::string& {
+        static const std::string empty;
+        const auto it = result.find(key);
+        return it != result.end() && it->is_string() ? it->get_ref<const std::string&>() : empty;
+    };
+    const auto& err = stream("stderr");
+    const auto& out = stream("stdout");
+    // Keep the exception even when printed debugging values or line numbers move.
+    const auto& trace = err.empty() ? out : err;
+    if (trace.rfind("Traceback (most recent call last):", 0) == 0) {
+        const auto end = trace.find_last_not_of(" \t\r\n");
+        const auto nl = trace.rfind('\n', end);
+        if (nl != std::string::npos && end - nl <= kMaxDiagnostic) {
+            const auto line = trace.substr(nl + 1, end - nl);
+            static const std::regex exception(R"(^[\w.]+(?:Error|Exception)(?::|$))");
+            if (std::regex_search(line, exception)) return commandFailure + '\n' + line;
         }
     }
-    if (text.empty()) return "";
-    text.resize(utf8Boundary(text, (std::min)(text.size(), size_t{400})));
-    static const std::regex moves(R"(\bline \d+|:\d+(?=:)|gaia_shell_\w+|\b\d+(?:\.\d+)?m?s\b)");
-    return tool + '\n' + std::regex_replace(text, moves, "");
+    // A long common prefix, progress marks and totals do not identify the failure.
+    if (err.size() + out.size() > kMaxDiagnostic) return {};
+    static const std::regex noise(
+        R"([.FsExXu]+(?: +\[ *\d+%\])?|[-=_]+|Ran \d+ tests? in [\d.]+s|FAILED(?: \(.*\))?)"
+        R"(|[= ]*\d+ failed\b.*|\S*make(?:\[\d+\])?: \*\*\* .+ Error \d+)");
+    std::string diagnostic;
+    std::istringstream lines(err + '\n' + out);
+    for (std::string line; std::getline(lines, line);) {
+        line = detail::trim(line);
+        if (line.empty() || (line.size() <= 256 && std::regex_match(line, noise))) continue;
+        diagnostic += '\n' + line;
+    }
+    return diagnostic.empty() ? "" : commandFailure + diagnostic;
 }
+
+struct FailureStreak {
+    std::string diagnostic;
+    int count = 0;
+};
 
 constexpr int kSameFailureNote = 3;  // told at this many, and again at each multiple
 
@@ -5302,7 +5326,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     detail::VisibleFileReads fileReads;
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
-    std::map<std::string, int> sameFailures;  // times each failure was seen this turn
+    std::map<std::string, FailureStreak> failures;  // consecutive failures by tool in this turn
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
     auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
@@ -5326,9 +5350,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
         if (call.executed && !call.ok()) {
-            const std::string failure = failureFingerprint(call.name, result);
-            const int times = failure.empty() ? 0 : ++sameFailures[failure];
-            if (times > 0 && times % kSameFailureNote == 0) msg.content += sameFailureNote(times);
+            auto& streak = failures[call.name];
+            auto diagnostic = failureFingerprint(call.error, call.commandFailure, result);
+            if (diagnostic != streak.diagnostic) streak = {std::move(diagnostic), 0};
+            if (!streak.diagnostic.empty() && ++streak.count % kSameFailureNote == 0) {
+                msg.content += sameFailureNote(streak.count);
+            }
+        } else if (call.executed && failures.count(call.name)) {
+            // Moving between folders is not a successful retry of a failing command.
+            const auto field = call.args.find("command");
+            const auto command = call.name == "bash_execute" && field != call.args.end() && field->is_string()
+                                     ? field->get<std::string>() : "";
+            if (command.rfind("cd ", 0) != 0 || command.find_first_of(";&|\n") != std::string::npos) {
+                failures.erase(call.name);
+            }
         }
         messages.push_back(std::move(msg));
     };

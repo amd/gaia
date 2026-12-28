@@ -7199,6 +7199,8 @@ namespace {
 class RepeatAgent : public Agent {
 public:
     using Agent::Agent;
+    std::vector<json> scriptedCommands;
+    size_t nextCommand = 0;
     std::vector<std::string> executed;  // "name args" of every call that ran
     std::string cwd = "/work";
 
@@ -7248,10 +7250,11 @@ protected:
         sh.callback = [this, ran](const json& args) -> json {
             ran("bash_execute", args);
             const std::string c = args.value("command", "");
+            if (nextCommand < scriptedCommands.size()) return scriptedCommands[nextCommand++];
             if (c.rfind("python ", 0) == 0) {  // "python <line> <error>"
                 const size_t at = c.find(' ', 7);
                 return json{{"stdout", ""},
-                            {"stderr", "Traceback\n  File \"<stdin>\", line " + c.substr(7, at - 7) + "\n" + c.substr(at + 1) + "\n"},
+                            {"stderr", "Traceback (most recent call last):\n  File \"<stdin>\", line " + c.substr(7, at - 7) + "\n" + c.substr(at + 1) + "\n"},
                             {"exit_code", 1},
                             {"cwd", cwd}};
             }
@@ -7375,6 +7378,54 @@ TEST(RepeatedFailures, DifferentErrorsAreOrdinaryDebugging) {
 
     agent.processQuery("match the invoices");
     for (const auto& reply : toolReplies(mock)) EXPECT_EQ(reply.find("same error"), std::string::npos) << reply;
+}
+
+TEST(RepeatedFailures, ASharedSummaryDoesNotIdentifyTheError) {
+    const auto check = [](const std::vector<json>& results, std::vector<int> expected) {
+        bench::MockLlmServer mock;
+        for (size_t i = 0; i < results.size(); ++i) {
+            const auto n = std::to_string(i + 1);
+            mock.pushResponse(call("c" + n, "bash_execute", json{{"command", "python run" + n + ".py"}}.dump()));
+        }
+        mock.pushResponse(answer("done"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxSteps = 20;
+        RepeatAgent agent(cfg);
+        agent.scriptedCommands = results;
+        agent.initForTest();
+        agent.processQuery("check the build");
+        const auto replies = toolReplies(mock);
+        ASSERT_EQ(replies.size(), results.size());
+        std::vector<int> noted;
+        for (size_t i = 0; i < replies.size(); ++i) {
+            if (replies[i].find("same error") != std::string::npos) noted.push_back(static_cast<int>(i + 1));
+        }
+        EXPECT_EQ(noted, expected);
+    };
+    const auto fail = [](const std::string& message, int code = 1) {
+        return json{{"stdout", ""}, {"stderr", message}, {"exit_code", code}};
+    };
+    for (const auto& summary : {"FAILED (failures=1)", "1 failed, 3 passed in 0.43s", "make: *** [Makefile:12: app.o] Error 1"}) {
+        const auto a = fail(std::string("FAIL: test_a\n") + summary);
+        const auto b = fail(std::string("FAIL: test_b\n") + summary);
+        const auto c = fail(std::string("FAIL: test_c\n") + summary);
+        check({a, b, c}, {});
+        check({a, a, a}, {3});
+        check({fail(summary), fail(summary), fail(summary)}, {});
+    }
+    const auto progress = fail("F...\n1 failed, 3 passed in 0.64s");
+    const auto totals = fail("Ran 1 test in 0.001s\n\nFAILED (failures=1)");
+    check({progress, progress, progress}, {});
+    check({totals, totals, totals}, {});
+    check({fail("FAIL: test_a\nRan 1 test in 0.1s\nFAILED (failures=1)"),
+           fail("FAIL: test_a\nRan 1 test in 0.2s\nFAILED (failures=1)"),
+           fail("FAIL: test_a\nRan 1 test in 0.3s\nFAILED (failures=1)")}, {3});
+    const auto bad = fail("missing invoice");
+    check({bad, bad, fail("different"), bad, bad}, {});
+    check({bad, bad, fail("", 0), bad, bad}, {});
+    check({bad, bad, fail("missing invoice", 2)}, {});
+    const std::string prefix(500, 'x');
+    check({fail(prefix + "A"), fail(prefix + "B"), fail(prefix + "C")}, {});
 }
 
 TEST(RepeatedFailures, CallsTheUserDeclinedAreNotFailures) {
