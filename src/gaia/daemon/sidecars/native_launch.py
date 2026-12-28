@@ -164,7 +164,7 @@ def external_key_env(
     }
 
 
-def _launch_options(argv: Sequence[str]) -> Tuple[Dict[str, str], int]:
+def launch_options(argv: Sequence[str]) -> Tuple[Dict[str, str], int]:
     """Return the switches and where defaults can go before the prompt."""
     options = {}
     i = 1
@@ -362,7 +362,7 @@ def prepare_launch(
                 overrides.setdefault(name, os.environ[name])
     try:
         env = child_env(overrides)
-        options, index = _launch_options(command)
+        options, index = launch_options(command)
         profile = _alternate_profile(options, env)
         if profile is not None:
             for name in (

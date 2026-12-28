@@ -503,6 +503,37 @@ def native_command(argv: Sequence[str]) -> Tuple[List[str], Dict[str, str]]:
         raise HarnessLaunchError(str(exc)) from exc
 
 
+def _explain_print_usage_error(argv: Sequence[str]) -> None:
+    """Only probe a rejected command. Never retry the prompt with fewer restrictions."""
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import PlatformError
+    from gaia.daemon.sidecars.native_launch import launch_options
+    from gaia.print_mode import _emit_failure
+
+    options, _ = launch_options(argv)
+    if "-p" not in options or "--deny-gated" not in options:
+        return
+    binary = Path(argv[0])
+    try:
+        if "--deny-gated" in fetch.native_flagship_flags(binary):
+            return
+    except (PlatformError, UnicodeDecodeError) as exc:
+        print(
+            f"gaia: could not check the installed gaiacpp options: {exc}",
+            file=sys.stderr,
+        )
+        return
+
+    # v0.28.2 exits at argument parsing, before it can print a JSON result.
+    _emit_failure(
+        options.get("--output-format", "text"),
+        f"The gaiacpp at {binary} lacks --deny-gated, required for this run. "
+        "Update it with `gaia agent-program download` or point GAIA_GAIACPP_PATH "
+        "at a matching build.",
+        code=2,
+    )
+
+
 def run_program(argv: Sequence[str]) -> int:
     """Run *argv* on this terminal and return its exit code."""
     command, env = native_command(argv)
@@ -511,7 +542,10 @@ def run_program(argv: Sequence[str]) -> int:
     except OSError as e:
         raise HarnessLaunchError(f"could not start {argv[0]}: {e}") from e
     try:
-        return proc.wait()
+        code = proc.wait()
+        if code == 2 and "--deny-gated" in argv:
+            _explain_print_usage_error(argv)
+        return code
     except KeyboardInterrupt:
         # Ctrl+C reached the child too; give it a moment to finish its own exit.
         try:
