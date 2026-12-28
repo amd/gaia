@@ -108,6 +108,45 @@ def test_describe_lists_the_repo_with_a_drafted_message(
     assert "- app.py" in r["draft"]["body"] and "- util.py" in r["draft"]["body"]
 
 
+def test_status_and_commit_keep_both_paths_of_a_rename(client, session_id, repo):
+    old = repo / "app.py"
+    new = repo / "résumé 2026.py"
+    with fs.recording_turn(session_id) as rec:
+        fs.before_change(old, "delete_file")
+        fs.before_change(new, "write_file")
+        old.rename(new)
+    rec.link_message(client.app.state.db.add_message(session_id, "assistant", "Done."))
+    (repo / "mine.txt").write_text("unrelated staged edit\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    url = f"/api/sessions/{session_id}/changes/git"
+    (state,) = client.get(url).json()["repos"]
+    assert (
+        sorted(state["uncommitted"]) == sorted(state["files"]) == [old.name, new.name]
+    )
+    response = client.post(
+        f"{url}/commit",
+        json={"root": str(repo), "message": "Rename the file", "confirmed": True},
+    )
+    assert response.status_code == 200, response.text
+    assert sorted(response.json()["files"]) == [old.name, new.name]
+    assert _git(repo, "diff", "--cached", "--name-only").strip() == "mine.txt"
+
+    # The chat still remembers the old path after it disappears from HEAD.
+    with fs.recording_turn(session_id) as edit:
+        fs.before_change(new, "edit_file")
+        new.write_text("x = 3\n", encoding="utf-8")
+    edit.link_message(
+        client.app.state.db.add_message(session_id, "assistant", "Updated.")
+    )
+    response = client.post(
+        f"{url}/commit",
+        json={"root": str(repo), "message": "Edit again", "confirmed": True},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["files"] == [new.name]
+    assert _git(repo, "diff", "--cached", "--name-only").strip() == "mine.txt"
+
+
 def test_commit_without_confirmation_runs_nothing(client, session_id, repo, chat_edit):
     before = _git(repo, "rev-parse", "HEAD")
     resp = client.post(

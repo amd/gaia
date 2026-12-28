@@ -5424,6 +5424,97 @@ async function withCodingPanel(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
+    test(`review and git dialogs sit above the sidebar and restore focus (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1200, height: 790 });
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const changes = page.locator('.sp-changes');
+        const review = changes.getByRole('button', { name: translateBare(locale, 'chg.review') });
+        const git = changes.locator('.sp-git button');
+        for (const action of [review, git.first(), git.last()]) {
+            await action.click();
+            const modal = page.locator('.modal-overlay:visible').last();
+            await expect(modal).toBeVisible();
+            // Geometry alone misses a fixed dialog behind the sidebar's stacking context.
+            await expect.poll(() => modal.evaluate((el) => [20, innerWidth - 20].every((x) =>
+                el.contains(document.elementFromPoint(x, innerHeight / 2))))).toBe(true);
+            if (action === review) {
+                const filter = modal.getByRole('searchbox');
+                await expect(filter).toBeFocused();
+                await filter.fill('tests/');
+                await expect(modal.locator('.changes-review-file')).toHaveCount(1);
+                await expect(modal.locator('.changes-review-file')).toContainText('upload.test.ts');
+            } else {
+                await expect(modal.locator('.sp-git-dialog')).toBeInViewport({ ratio: 1 });
+                await modal.locator('input').fill('Weekend service');
+            }
+            // Crossing the docked/overlay breakpoint used to discard the draft.
+            await page.setViewportSize({ width: 390, height: 680 });
+            await expect(page.locator('.session-panel.is-overlay')).toBeVisible();
+            await expect(modal.locator('input')).toHaveValue(action === review ? 'tests/' : 'Weekend service');
+            await expect(modal.locator('.modal-panel')).toBeInViewport({ ratio: 0.99 });
+            await page.setViewportSize({ width: 1200, height: 790 });
+            await expect(page.locator('.session-panel')).toBeVisible();
+            await expect(modal.locator('input')).toBeFocused();
+            await page.keyboard.press('Escape');
+            await expect(action).toBeFocused();
+        }
+    });
+
+    test(`the folder picker keeps a typed path when narrowing the window (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1200, height: 790 });
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            await p.route('**/api/files/browse*', json({ current_path: '/home/you', entries: [], quick_links: [] }));
+        });
+        const env = page.locator('[data-section="environment"]');
+        await expect(env).toBeVisible();
+        const expand = env.locator('button[aria-expanded="false"]').first();
+        if (await expand.isVisible()) await expand.click();
+        await env.getByRole('button', { name: translateBare(locale, 'env.addFolder') }).click();
+        const path = page.locator('.sp-picker-path input');
+        await expect(path).toHaveValue('/home/you');
+        await path.fill('/home/you/Harbor');
+        await page.setViewportSize({ width: 390, height: 680 });
+        await expect(page.locator('.session-panel.is-overlay')).toBeVisible();
+        await expect(path).toHaveValue('/home/you/Harbor');
+        await expect(page.locator('.sp-picker .btn-primary')).toBeDisabled();
+        await page.route('**/api/files/browse*', json({ current_path: '/home/you/Harbor', entries: [], quick_links: [] }));
+        await path.press('Enter');
+        await page.route('**/api/sessions/*/environment/folders', (route) =>
+            route.fulfill({ status: 400, json: { detail: 'Harbor folder unavailable' } }));
+        await page.locator('.sp-picker .btn-primary').click();
+        await expect(page.locator('.sp-picker')).toHaveCount(0);
+        await expect(env.getByText(/Harbor folder unavailable/)).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.session-panel')).toHaveCount(0);
+    });
+
+    test(`a PR confirmed after narrowing keeps the result in view (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1200, height: 790 });
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const url = 'https://github.com/example/kestrel/pull/7';
+        let calls = 0;
+        await page.route('**/api/sessions/*/changes/git/pr', (route) => {
+            calls++;
+            return route.fulfill({ json: { root: '/home/you/projects/kestrel', url } });
+        });
+        const action = page.locator('.sp-git button').last();
+        await action.click();
+        await page.setViewportSize({ width: 390, height: 680 });
+        await expect(page.locator('.session-panel.is-overlay')).toBeVisible();
+        await page.locator('.sp-git-dialog .btn-primary').click();
+        const result = page.locator('.sp-git .sp-ok');
+        await expect(result).toContainText(url);
+        await expect(result).toBeInViewport();
+        await expect(action).toBeFocused();
+        await page.setViewportSize({ width: 1200, height: 790 });
+        await expect(result).toBeVisible();
+        expect(calls).toBe(1);
+    });
+
     test(`Undo all offers the originals and names the saved copies (${locale})`, async ({ page }) => {
         await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
@@ -8354,7 +8445,9 @@ for (const locale of ['ar', 'en']) {
     test.describe(`scheduled tasks (${locale})`, () => {
         const openSchedules = async (page: Page, schedules?: unknown[], theme: 'light' | 'dark' = 'light') => {
             await open(page, '', locale, (p) => withSchedules(p, schedules), theme);
-            await page.locator('.sb-tools-toggle').click();
+            const tools = page.locator('.sb-tools-toggle');
+            await expect(tools).toBeVisible();
+            if (await tools.getAttribute('aria-expanded') === 'false') await tools.click();
             await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-modal')).toBeVisible();
         };

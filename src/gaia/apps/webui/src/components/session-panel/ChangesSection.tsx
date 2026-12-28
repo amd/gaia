@@ -9,14 +9,14 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CornerDownRight, FileDiff as FileDiffIcon, GitBranch, GitCommit, GitPullRequest, Loader2, Undo2, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, ArrowRight, CornerDownRight, FileDiff as FileDiffIcon, GitBranch, GitCommit, GitPullRequest, Loader2, Undo2, X } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
 import { requestErrorParam, requestErrorText } from '../../utils/requestErrors';
 import { log } from '../../utils/logger';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
-import { useEscapeToClose } from '../../hooks/useEscapeToClose';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { usePanelDialog } from './usePanelDialog';
 import { refreshTurnChanges } from '../../hooks/useTurnChanges';
 import { keptCopiesNote } from '../../utils/keptCopies';
 import { announceUndo, useUndoEvents } from '../../utils/undoEvents';
@@ -49,13 +49,6 @@ export function totalText(changes: SessionChanges, t: Translate = tEn): string {
     const { files, additions, deletions } = changes.totals;
     return t('chg.total', { files: filesRef(files), add: additions, del: deletions });
 }
-
-/** The badge the (English-only) review dialog shows. */
-const CHANGE_BADGE: Record<ChatFileChange['change'], string> = {
-    edited: 'Edited',
-    created: 'Created',
-    deleted: 'Deleted',
-};
 
 const CHANGE_LABEL: Record<ChatFileChange['change'], MessageKey> = {
     edited: 'chg.edited',
@@ -288,10 +281,11 @@ function ChangesBody({ sessionId, busy, changes, unlisted, onChanged, onUndone, 
     );
 }
 
-function note(file: ChatFileChange): string | undefined {
-    if (file.too_large) return `Too large to show: ${file.before_size} → ${file.after_size} bytes.`;
-    if (file.binary) return `Binary file: ${file.before_size} → ${file.after_size} bytes. No text diff.`;
-    if (file.truncated) return 'Diff shortened: the change is too long to show in full.';
+function note(file: ChatFileChange, t: Translate): string | undefined {
+    const sizes = { before: file.before_size, after: file.after_size };
+    if (file.too_large) return t('changes.tooLarge', sizes);
+    if (file.binary) return t('changes.binary', sizes);
+    if (file.truncated) return t('changes.truncated');
     return undefined;
 }
 
@@ -302,15 +296,14 @@ function ChatChangesReview({ changes, onClose }: { changes: SessionChanges; onCl
     const bodyRef = useRef<HTMLDivElement>(null);
     const query = filter.trim().toLowerCase();
     const files = changes.files.filter((file) => visibleName(file.path).toLowerCase().includes(query));
-    useEscapeToClose(true, onClose);
-    const dialogRef = useRef<HTMLDivElement>(null);
-    useFocusTrap(dialogRef, true);
-    return (
-        <div ref={dialogRef} className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label="Review this chat's changes">
-            <div className="modal-panel changes-review" onClick={(e) => e.stopPropagation()}>
+    const dialogRef = usePanelDialog(onClose);
+    // The panel stacks below the sidebar. Let the whole window own its dialogs.
+    return createPortal(
+        <div ref={dialogRef} className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label={t('chg.review')}>
+            <div className={`modal-panel changes-review${changes.files.length > 3 ? ' is-long' : ''}`} onClick={(e) => e.stopPropagation()}>
                 <div className="modal-header">
-                    <h3>Changes in this chat · {totalText(changes)}</h3>
-                    <button type="button" className="btn-icon" onClick={onClose} aria-label="Close">
+                    <h3>{t('chg.title')} · {totalText(changes, t)}</h3>
+                    <button type="button" className="btn-icon" onClick={onClose} aria-label={t('changes.close')}>
                         <X size={18} />
                     </button>
                 </div>
@@ -321,17 +314,18 @@ function ChatChangesReview({ changes, onClose }: { changes: SessionChanges; onCl
                                 if (bodyRef.current) bodyRef.current.scrollTop = 0;
                                 setFilter(e.target.value);
                             }} />
-                        <span role="status">{files.length} / {changes.files.length}</span>
+                        <bdi dir="ltr" role="status">{files.length} / {changes.files.length}</bdi>
                     </label>
                 )}
                 <div className="modal-body changes-review-body" ref={bodyRef}>
+                    {!files.length && query && <p className="settings-hint">{t('fileBrowser.noFiles')}</p>}
                     {files.map((file) => (
                         <section key={file.path} className="changes-review-file">
                             <DiffCard
                                 data={{
                                     path: file.path,
-                                    badge: CHANGE_BADGE[file.change],
-                                    note: note(file),
+                                    badge: t(`changes.${file.change}`),
+                                    note: note(file, t),
                                     unified: file.binary || file.too_large ? '' : file.unified,
                                 }}
                             />
@@ -339,7 +333,8 @@ function ChatChangesReview({ changes, onClose }: { changes: SessionChanges; onCl
                     ))}
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body,
     );
 }
 
@@ -349,6 +344,10 @@ function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy:
     const [error, setError] = useState<Param | null>(null);
     const [dialog, setDialog] = useState<{ kind: 'commit' | 'pr'; repo: GitRepo } | null>(null);
     const [done, setDone] = useState<string | null>(null);
+    const result = useRef<HTMLParagraphElement>(null);
+    useEffect(() => {
+        if (done) result.current?.scrollIntoView?.({ block: 'nearest' });
+    }, [done]);
 
     const load = useCallback(() => {
         Promise.resolve()
@@ -372,7 +371,7 @@ function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy:
                 <div key={repo.root} className="sp-git-repo">
                     <span className="sp-meta" title={visibleName(repo.root)}>
                         <GitBranch size={12} aria-hidden="true" /> {visibleName(baseName(repo.root))} · {visibleName(repo.branch)}
-                        {!repo.status_unchecked && repo.uncommitted.length === 0 && repo.files.length > 0 && ' · committed'}
+                        {!repo.status_unchecked && repo.uncommitted.length === 0 && repo.files.length > 0 && <> · {t('chatGit.committed')}</>}
                     </span>
                     <span className="sp-actions-row">
                         <button
@@ -381,7 +380,7 @@ function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy:
                             disabled={busy || (repo.uncommitted.length === 0 && !repo.status_unchecked)}
                             onClick={() => { setDone(null); setDialog({ kind: 'commit', repo }); }}
                         >
-                            <GitCommit size={12} aria-hidden="true" /> Commit…
+                            <GitCommit size={12} aria-hidden="true" /> {t('chatGit.commit')}
                         </button>
                         <button
                             type="button"
@@ -390,14 +389,14 @@ function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy:
                             title={repo.pr_blocked ?? undefined}
                             onClick={() => { setDone(null); setDialog({ kind: 'pr', repo }); }}
                         >
-                            <GitPullRequest size={12} aria-hidden="true" /> Create PR…
+                            <GitPullRequest size={12} aria-hidden="true" /> {t('chatGit.createPr')}
                         </button>
                     </span>
                     {repo.pr_blocked && <span className="sp-meta">{repo.pr_blocked}</span>}
                     {repo.status_unchecked && <span className="sp-meta">{repo.status_unchecked}</span>}
                 </div>
             ))}
-            {done && <p className="sp-ok" role="status">{done}</p>}
+            {done && <p ref={result} className="sp-ok" role="status">{done}</p>}
             {dialog && (
                 <GitDialog
                     sessionId={sessionId}
@@ -419,13 +418,13 @@ function GitDialog({ sessionId, kind, repo, onClose, onDone }: {
     onClose: () => void;
     onDone: (text: string) => void;
 }) {
+    const t = useT();
+    const heading = t(kind === 'commit' ? 'chatGit.commitTitle' : 'chatGit.prTitle');
     const [title, setTitle] = useState(repo.draft.title);
     const [body, setBody] = useState(repo.draft.body);
     const [running, setRunning] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    useEscapeToClose(true, onClose, !running);
-    const dialogRef = useRef<HTMLDivElement>(null);
-    useFocusTrap(dialogRef, true);
+    const dialogRef = usePanelDialog(onClose, !running);
 
     const run = async () => {
         setRunning(true);
@@ -433,10 +432,10 @@ function GitDialog({ sessionId, kind, repo, onClose, onDone }: {
         try {
             if (kind === 'commit') {
                 const res = await api.commitChanges(sessionId, repo.root, `${title.trim()}\n\n${body.trim()}`.trim());
-                onDone(`Committed ${plural(res.files.length, 'file')} as ${res.commit}.`);
+                onDone(t('chatGit.saved', { files: filesRef(res.files.length), id: res.commit }));
             } else {
                 const res = await api.createPullRequest(sessionId, repo.root, title, body);
-                onDone(`Opened ${res.url}`);
+                onDone(t('chatGit.opened', { url: res.url }));
             }
         } catch (err) {
             setError(requestErrorText(err));
@@ -444,56 +443,77 @@ function GitDialog({ sessionId, kind, repo, onClose, onDone }: {
         }
     };
 
-    const files = kind === 'commit' && !repo.status_unchecked ? repo.uncommitted : repo.files;
-    return (
+    // Git rechecks all eligible chat paths at commit time. Dirty paths
+    // describe the last status read, not a limit on what can be included.
+    const files = repo.files;
+    const pending = new Set(repo.uncommitted);
+    const allPending = !repo.status_unchecked && files.every((file) => pending.has(file));
+    return createPortal(
         <div className="modal-overlay" onClick={running ? undefined : onClose}>
             <div
                 ref={dialogRef}
                 className="modal-panel sp-git-dialog"
                 role="dialog"
                 aria-modal="true"
-                aria-label={kind === 'commit' ? 'Commit this chat’s changes' : 'Create a pull request'}
+                aria-label={heading}
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="modal-header">
-                    <h3>{kind === 'commit' ? 'Commit this chat’s changes' : 'Create a pull request'}</h3>
-                    <button type="button" className="btn-icon" onClick={onClose} disabled={running} aria-label="Close">
+                    <h3>{heading}</h3>
+                    <button type="button" className="btn-icon" onClick={onClose} disabled={running} aria-label={t('changes.close')}>
                         <X size={18} />
                     </button>
                 </div>
                 <div className="modal-body sp-git-body">
-                    <p className="sp-meta">
-                        {kind === 'commit'
-                            ? `In ${visibleName(repo.root)} on ${visibleName(repo.branch)}. Only the files below are committed; anything else you changed stays as it is.`
-                            : `Pushes ${visibleName(repo.branch)} to ${repo.remote} (never forced), then opens a pull request with GitHub's gh tool.`}
-                    </p>
+                    {kind === 'pr' && (
+                        <div className="git-route" dir="ltr">
+                            <GitBranch size={15} aria-hidden="true" /><bdi>{visibleName(repo.branch)}</bdi>
+                            <ArrowRight size={15} aria-hidden="true" /><bdi>{visibleName(repo.remote ?? '')}</bdi>
+                        </div>
+                    )}
+                    <p className="sp-meta">{kind === 'commit'
+                        ? t('chatGit.commitHelp', { root: visibleName(repo.root), branch: visibleName(repo.branch) })
+                        : t('chatGit.prHelp')}</p>
+                    {repo.status_unchecked ? <p className="sp-warn-text">{repo.status_unchecked}</p>
+                        : kind === 'pr' && pending.size > 0 && (
+                            <p className="sp-warn-text"><AlertTriangle size={14} aria-hidden="true" /> {t('chatGit.localEdits')}</p>
+                        )}
                     <label className="sp-field">
-                        <span>{kind === 'commit' ? 'Summary' : 'Title'}</span>
-                        <input value={title} onChange={(e) => setTitle(e.target.value)} disabled={running} />
+                        <span>{t(kind === 'commit' ? 'chatGit.summary' : 'chatGit.title')}</span>
+                        <input dir="auto" value={title} onChange={(e) => setTitle(e.target.value)} disabled={running} />
                     </label>
                     <label className="sp-field">
-                        <span>{kind === 'commit' ? 'Details' : 'Description'}</span>
-                        <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={7} disabled={running} />
+                        <span>{t(kind === 'commit' ? 'newChat.details' : 'chatGit.body')}</span>
+                        <textarea dir="auto" value={body} onChange={(e) => setBody(e.target.value)} rows={5} disabled={running} />
                     </label>
                     <details className="sp-meta git-files" open={files.length <= 5}>
-                        <summary>{plural(files.length, 'file')}</summary>
-                        <ul>{files.map((file) => <li key={file}><bdi>{visibleName(file)}</bdi></li>)}</ul>
+                        <summary>{kind === 'pr' ? t('chatGit.changedHere', { n: files.length }) : t.plural('chg.files', files.length)}</summary>
+                        <ul>{files.map((file) => (
+                            <li key={file}>
+                                <bdi dir="ltr">{visibleName(file)}</bdi>
+                                {!repo.status_unchecked && pending.has(file) && (kind === 'pr' || !allPending)
+                                    && <span>{t('chatGit.uncommitted')}</span>}
+                            </li>
+                        ))}</ul>
                     </details>
                     {kind === 'commit' && repo.ignored.length > 0 && (
                         <div className="sp-meta">
-                            Left out, because git ignores {repo.ignored.length === 1 ? 'it' : 'them'}: {repo.ignored.join(', ')}
+                            {t('chatGit.ignore')} · <bdi dir="ltr">{repo.ignored.map(visibleName).join(', ')}</bdi>
                         </div>
                     )}
                     {error && <p className="sp-error" role="alert">{error}</p>}
                 </div>
                 <div className="sp-picker-actions">
-                    <button type="button" className="btn-secondary" onClick={onClose} disabled={running}>Cancel</button>
+                    <button type="button" className="btn-secondary" onClick={onClose} disabled={running}>{t('turnChanges.cancel')}</button>
                     <button type="button" className="btn-primary" onClick={() => void run()} disabled={running || !title.trim()}>
                         {running && <Loader2 size={13} className="spin" aria-hidden="true" />}
-                        {kind === 'commit' ? `Commit ${plural(files.length, 'file')}` : 'Push and open PR'}
+                        {kind === 'pr' ? t('chatGit.publish') : allPending
+                            ? t('chatGit.commitFiles', { files: filesRef(files.length) })
+                            : t('chatGit.commitNow')}
                     </button>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body,
     );
 }

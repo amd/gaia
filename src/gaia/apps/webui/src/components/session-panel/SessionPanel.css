@@ -8,6 +8,7 @@
  * tokens, not markup. The folder picker also opens from the new-chat page.
  */
 .task-view,
+.sp-git-dialog,
 .sp-picker {
     --sp-top: 48px;
     --sp-fs-title: 12px;

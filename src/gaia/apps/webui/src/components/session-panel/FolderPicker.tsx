@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowUp, Folder, Loader2, X } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
-import { useEscapeToClose } from '../../hooks/useEscapeToClose';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { usePanelDialog } from './usePanelDialog';
 import type { MessageKey } from '../../i18n/registry';
 import { useT } from '../../i18n/useT';
 import type { BrowseResponse, FolderRefusalCode } from '../../types';
@@ -55,22 +55,23 @@ export function FolderPicker({ onPick, onClose }: { onPick: (path: string) => vo
     const [error, setError] = useState<BrowseError | null>(null);
     const [loading, setLoading] = useState(false);
     const [showHidden, setShowHidden] = useState(false);
-    useEscapeToClose(true, onClose);
-    const dialogRef = useRef<HTMLDivElement>(null);
-    useFocusTrap(dialogRef, true);
+    const dialogRef = usePanelDialog(onClose);
+    const request = useRef(0);
 
     const open = useCallback((path?: string) => {
+        const id = ++request.current;
         setLoading(true);
         setError(null);
         Promise.resolve()
             .then(() => api.browseFiles(path))
             .then((res) => {
+                if (id !== request.current) return;
                 const listing = expectShape(res, (r) => Array.isArray(r.entries), 'folder listing');
                 setListing(listing);
                 setTyped(listing.current_path);
             })
-            .catch((err: unknown) => setError(toBrowseError(err)))
-            .finally(() => setLoading(false));
+            .catch((err: unknown) => { if (id === request.current) setError(toBrowseError(err)); })
+            .finally(() => { if (id === request.current) setLoading(false); });
     }, []);
     useEffect(() => open(), [open]);
 
@@ -85,7 +86,7 @@ export function FolderPicker({ onPick, onClose }: { onPick: (path: string) => vo
 
     const allFolders = listing?.entries.filter((e) => e.type === 'folder') ?? [];
     const folders = showHidden ? allFolders : allFolders.filter((f) => !isHiddenName(f.name));
-    return (
+    return createPortal(
         <div className="modal-overlay" onClick={onClose}>
             <div
                 ref={dialogRef}
@@ -109,7 +110,13 @@ export function FolderPicker({ onPick, onClose }: { onPick: (path: string) => vo
                     >
                         <input
                             value={typed}
-                            onChange={(e) => setTyped(e.target.value)}
+                            onChange={(e) => {
+                                // An earlier folder read must not replace a path being typed.
+                                request.current++;
+                                setLoading(false);
+                                setError(null);
+                                setTyped(e.target.value);
+                            }}
                             aria-label={t('pick.path')}
                             spellCheck={false}
                             dir="ltr"
@@ -165,13 +172,15 @@ export function FolderPicker({ onPick, onClose }: { onPick: (path: string) => vo
                     <button
                         type="button"
                         className="btn-primary"
-                        disabled={!listing || !!(listing.folder_refusal || listing.folder_refusal_detail)}
+                        disabled={!listing || loading || !!error || typed !== listing.current_path
+                            || !!(listing.folder_refusal || listing.folder_refusal_detail)}
                         onClick={() => listing && onPick(listing.current_path)}
                     >
                         {t('pick.use')}
                     </button>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body,
     );
 }

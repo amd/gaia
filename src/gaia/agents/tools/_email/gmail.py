@@ -718,7 +718,7 @@ class GmailWriteBackend(GmailReadBackend):
             if reason in ("insufficientPermissions", "PERMISSION_DENIED"):
                 raise MailboxAuthError(
                     "Gmail refused this because the connection can't write mail "
-                    "(403). Reconnect Google under Connectors in the sidebar and approve "
+                    "(403). Reconnect Google under Settings > Connectors and approve "
                     f"reading, composing and sending. (request: {where})"
                 )
         if resp.status_code not in (200, 204):

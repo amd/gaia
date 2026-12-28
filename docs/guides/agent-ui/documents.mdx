@@ -431,12 +431,15 @@ apply only to that turn.
   a message drafted from your requests in this chat, which you can edit.
   Expand the file count to check the paths in a large change.
   Nothing runs until you press the button in that dialog, whatever the
-  permission mode. Commit includes only the files this chat changed, and
-  leaves out any that git ignores (the dialog names them) or that sit in a
-  folder you removed.
-  Create PR pushes the current branch (never forced) and opens the pull
-  request with GitHub's `gh` tool; it isn't offered from the default branch
-  or while the chat's internet is off.
+  permission mode. **Commit** includes current edits to the files this chat
+  changed, even edits you made outside GAIA. It leaves out files Git
+  ignores (the dialog names them) and files in folders you removed.
+  **Create PR** shows the branch and remote. The list shows files touched
+  in this chat. **Push and open PR** pushes the branch's commits, including
+  commits made outside the chat. Uncommitted edits stay on your PC, so
+  commit them first if you want them included. GAIA uses GitHub's `gh`
+  tool and never force-pushes. You can't open a PR from the default
+  branch or while the chat's internet is off.
 
 </Accordion>
 
