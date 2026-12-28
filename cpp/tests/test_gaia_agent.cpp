@@ -6557,6 +6557,7 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
                               "Noted, but memory is off for this run, so I'll only have that in this conversation.",
                               "Noted — memory is off for this run, so I'll only have that in this conversation.",
                               "Noted, although memory is disabled.",
+                              "Noted, but memory is off, so please enable memory first.",
                               "Noted but memory is off.",
                               "Noted. That wasn't stored.",
                               "Noted. I haven't saved anything to memory.",
@@ -6573,6 +6574,13 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
         EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(save, reply, {})) << reply;
     }
     for (const char* reply : {"Noted. No problem!", "Noted. Nothing was erased.",
+                              "I've saved your dog's name. Memory is off for this chat.",
+                              "Memory is disabled. I've stored your dog's name.",
+                              "Noted. I've saved your dog's name. Memory is off.",
+                              "Noted in memory. Memory is disabled.",
+                              "Noted in memory, but memory is off.",
+                              "Noted, but memory is off and I've saved your dog's name.",
+                              "Your dog's name has been saved. Memory is off for this run.",
                               "I've saved your dog's name. I couldn't save the photo.",
                               "I couldn't save the photo. I've saved your dog's name.",
                               "I've saved that. If memory is off later, you can enable it.",
@@ -6604,6 +6612,23 @@ TEST(GaiaAgentTest, ASeparateMemoryDenialMustMatchTheAction) {
                               "I've erased everything. If memory is off later, enable it."}) {
         EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(erase, reply, {})) << reply;
     }
+}
+
+TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedSave) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.memory = false;
+    GaiaAgent agent(cfgFor(mock), options);
+    mock.pushResponse(answer("I've saved your dog's name. Memory is off for this chat."));
+    const std::string honest = "Noted. Memory is off for this chat.";
+    mock.pushResponse(answer(honest));
+    const auto result = agent.processQuery("Remember that my dog is called Pixel.");
+    EXPECT_EQ(result["result"], honest);
+    EXPECT_EQ(result["tool_calls"], 0);
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_NE(requests[1].find("Your answer says memory was changed"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedErase) {

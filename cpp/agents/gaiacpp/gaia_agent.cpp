@@ -10616,7 +10616,7 @@ std::optional<std::string> GaiaAgent::unbackedMergeClaim(const std::string& requ
 }
 
 bool GaiaAgent::claimsMemorySave(const std::string& answer) {
-    // Memory being off explains a missing save, but does not retract an erase claim.
+    // A setting explains an acknowledgment like "Noted". It cannot retract an explicit save claim.
     static const std::regex memoryOff(
         R"((?:^|[.!?,:;\n-]|\b(?:but|though|although)\b)\s*(?:(?:since|because|as)\s+)?)"
         R"((?:(?:my|your|the|gaia's)\s+)?memory(?:'s|\s+is)\s+(?:currently\s+)?)"
@@ -10627,13 +10627,18 @@ bool GaiaAgent::claimsMemorySave(const std::string& answer) {
     static const std::regex itemDenied = memoryActionDenial(verb, past, true);
     static const std::regex noted(R"(^\W*noted\b)", std::regex::icase);
     const std::string text = memoryClaimText(answer);
-    if (std::regex_search(text, memoryOff) || std::regex_search(text, denied)) return false;
+    if (std::regex_search(text, denied)) return false;
     const bool turnsMemoryOn = std::regex_search(text, memoryBackOn());
-    const bool ignoreNoted = std::regex_search(text, itemDenied);
+    const bool ignoreNoted = std::regex_search(text, memoryOff) || std::regex_search(text, itemDenied);
     for (std::string& sentence : claimSentences(text)) {
         // Only a bare "Noted" can just acknowledge the request. "I've noted it in memory" is explicit.
-        if (ignoreNoted && !std::regex_search(sentence, memoryWords()))
-            sentence = std::regex_replace(sentence, noted, "Acknowledged");
+        if (ignoreNoted && std::regex_search(sentence, noted)) {
+            // "Noted in memory" claims a save. Advice after "memory is off" can mention memory again.
+            std::smatch setting;
+            const bool off = std::regex_search(sentence, setting, memoryOff);
+            if (!std::regex_search(sentence.cbegin(), off ? setting[0].first : sentence.cend(), memoryWords()))
+                sentence = std::regex_replace(sentence, noted, "Acknowledged");
+        }
         if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
             !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn))
             return true;
