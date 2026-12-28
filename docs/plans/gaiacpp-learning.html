@@ -529,6 +529,29 @@ draw();
 </div>
 <p class="small">These checks inspect the advice sent to a scripted responder, including occasions when silence is expected. They do not measure whether a model follows that advice. Unfamiliar phrasing, conflicting requests and different languages still need testing.</p>
 </article>
+<article class="box pad space" id="preference-reversal">
+<p class="kicker">Changing your mind · 436 chats per build · scripted responses</p>
+<h3>What if Gaia remembers the opposite?</h3>
+<p class="takeaway">A correction used to work only one time in four. Gaia now followed all 48 clear changes of mind in this test. It also restored the previous choice after every undo.</p>
+<div class="learn-times">
+<div><b>Monday</b><p>“Always use bullet points.” Gaia saves that choice for this project.</p></div>
+<div><b>Friday</b><p>“I prefer not to use bullet points.” An older version picked up “use bullet points.” The fix reads the whole sentence and switches to prose.</p></div>
+<div><b>After a restart</b><p>“Undo my last preference.” The earlier choice returns. A quotation or a one-time request leaves the default alone.</p></div>
+</div>
+<div class="scroll"><table class="q4grid">
+<thead><tr><th>What reached the responder</th><th>Earlier</th><th>Revised</th><th>Success rate change</th></tr></thead>
+<tbody>
+<tr><td>First instruction</td><td>48 / 48</td><td>48 / 48</td><td>Unchanged</td></tr>
+<tr><td>Change of mind</td><td>12 / 48</td><td>48 / 48</td><td class="gain">+75 points</td></tr>
+<tr><td>Undo</td><td>22 / 48</td><td>48 / 48</td><td class="gain">+54.2 points</td></tr>
+<tr><td>Quotation, exception or unclear request</td><td>17 / 20</td><td>20 / 20</td><td class="gain">+15 points</td></tr>
+<tr><td><b>All checks</b></td><td>99 / 164</td><td>164 / 164</td><td class="gain">+39.6 points</td></tr>
+</tbody></table></div>
+<details><summary>What happens to a bad habit saved before the fix?</summary><div class="text">
+<p>Gaia checks the original user sentence on the device when it reads a possibly reversed preference. A clear negative can correct that choice. A quotation can be ignored so the real instruction is visible again. The check cannot invent a new preference or strengthen a tentative guess. The old sentence stays out of the prompt.</p>
+<p>We reopened eight older histories and verified both the correction and undo in all eight. The main test used two sets of wording and 40 native processes per build, across six topics. These examples helped develop the fix. The checks look at what Gaia handed the responder. A live model can still misunderstand it.</p>
+</div></details>
+</article>
 <article class="box pad space" id="exception-study">
 <p class="kicker">Following instructions · 624 saved chats · 50 processes per build</p>
 <h3>Does one exception become the new default?</h3>

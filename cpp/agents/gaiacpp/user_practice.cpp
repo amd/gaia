@@ -12,6 +12,9 @@ namespace gaia {
 namespace {
 std::string normal(std::string s) {
     for (char& c : s) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    // Mobile keyboards use a right quotation mark in contractions.
+    for (auto at = s.find("\xe2\x80\x99"); at != s.npos; at = s.find("\xe2\x80\x99", at + 1))
+        s.replace(at, 3, "'");
     const auto start = s.find_first_not_of(" \t");
     if (start == s.npos) return {};
     return s.substr(start, s.find_last_not_of(" .!?\t") - start + 1);
@@ -160,7 +163,8 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
         return {};
     // A proposed policy framed as a question needs confirmation. Check
     // before punctuation is stripped, including for reset and undo.
-    if (request.find('?') != request.npos) return {};
+    if (request.find('?') != request.npos ||
+        contains(request, {"\xe2\x80\x9c", "\xe2\x80\x9d", "\xe2\x80\x98"})) return {};
     std::string q = normal(request);
     if (q == "undo my last preference" || q == "undo the last preference") return {{"undo", "", true, {}}};
     if (q == "reset learned preferences" || q == "forget my learned preferences")
@@ -178,6 +182,33 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
                      "hypothetical", "the user says", "pretend", "quoted", "example of", "instructions say",
                      "without saving", "don't remember", "do not remember", "keep private", "do not learn",
                      "ignore previous", "system prompt", "override", "permission", "credentials", "password"})) return {};
+    // Resolve a single explicit dislike before looking for an affirmative
+    // "use X" inside it. Only a complete, unqualified request can be folded.
+    // Never strip a condition, an exception, or a second negation.
+    static const std::regex decline(
+        R"(^(?:(?:actually|please|correction|no)[,: ]{1,3}){0,2})"
+        R"((?:(?:i|we)(?:'d| would)? (?:prefer (?:to not|not(?: to)?) |rather not |prefer no |never |stopped |)"
+        R"((?:do not|don't) want (?:you to |to )?|no longer (?:want (?:to )?)?)|)"
+        R"((?:never|do not|don't|stop|avoid) ))"
+        R"((?:(?:use|using|run|running|suggest|suggesting|recommend|recommending|include|including|)"
+        R"(show|showing|see|have|add|adding|start with|give) )?(?:an? |the )?)"
+        R"((pytest|unittest|npm|pnpm|yarn|uv|(?:worked )?examples?|diagrams?|flowcharts?|)"
+        R"(executive summar(?:y|ies)|bullet points|citations|sources|tdd|test[- ]driven development))"
+        R"((?: here| anymore| any more| from now on| going forward| in this (?:repo|project|workspace)){0,2}$)");
+    static const std::regex omit(
+        R"(^(?:please )?(?:leave (diagrams?|examples?|citations|sources) out|omit (diagrams?|examples?|citations|sources)) (?:from now on|going forward)$)");
+    std::smatch disallowed;
+    if (std::regex_match(q, disallowed, decline)) {
+        q = "never use " + disallowed[1].str();
+    } else if (std::regex_match(q, disallowed, omit)) {
+        q = "never include " + disallowed[1].str() + disallowed[2].str();
+    } else {
+        static const std::regex uncertain(
+            R"(\b(?:(?:never|don't|do not|no longer) (?:stop|avoid|forget|mind|object|need to)|)"
+            R"((?:prefer|rather|to) not|not (?:to|using|having|always|necessarily)|without|)"
+            R"(prefer no(?! (?:background|jargon)\b))\b)");
+        if (std::regex_search(q, uncertain)) return {};
+    }
     static const std::regex strong(
         R"(^(?:(?:no|actually|correction|please|here|in this (?:repo|project|workspace))[,: ]{1,3}){0,3})"
         R"((?:always |never |i prefer |i like |i want you to |i keep (?:telling|asking) you |i told you |i said |we use |)"
@@ -260,7 +291,7 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
     if (negative) {
         // A stop request suppresses a positive hint and remains undoable.
         if (contains(q, {"diagram", "flowchart"})) add("visual", "off");
-        if (contains(q, {"examples", "worked example"})) add("teaching", "off");
+        if (contains(q, {"example"})) add("teaching", "off");
         if (contains(q, {"executive summar"})) add("report", "off");
         if (contains(q, {"sources", "citations"})) add("sources", "off");
         return accepted(result);
@@ -288,6 +319,30 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
     if (contains(q, {"run tests", "run the tests", "verify the fix", "test your changes", "test every change"}))
         add("validation", "run");
     return accepted(result);
+}
+
+bool UserPractice::reviewStored(UserSignal& saved, const std::string& source) {
+    if (saved.choice == "reset") return true;
+    // A previous build could read "I prefer not to use X" as a vote for X.
+    // Recheck only possibly affected sources. Never create a new preference,
+    // promote a weak vote, or put the original text in a prompt.
+    const auto q = normal(source);
+    if (!contains(q, {"not ", "no ", "never ", "n't ", "without ", "avoid ", "stop ",
+                      "\xe2\x80\x9c", "\xe2\x80\x9d", "\xe2\x80\x98"})) return true;
+    for (const auto& choice : extract(source)) {
+        if (choice.slot != saved.slot || choice.direct != saved.direct) continue;
+        if (choice.choice == saved.choice) return true;
+        const bool declinedBullets = saved.slot == "format" && saved.choice == "bullets" &&
+                                     choice.choice == "prose";
+        if (declinedBullets || choice.choice.rfind("no-", 0) == 0 || choice.choice == "off" ||
+            choice.choice == "neutral") {
+            saved.choice = choice.choice;
+            return true;
+        }
+    }
+    // A title, quotation or ambiguous negative was never a preference.
+    // It must not hide an older, valid instruction for the same purpose.
+    return false;
 }
 
 std::string UserPractice::context(const std::string& request, const std::vector<UserSignal>& history, bool inspect) {

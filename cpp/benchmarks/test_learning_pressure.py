@@ -21,6 +21,7 @@ from learning_evidence import checkpoints
 from learning_interference import BOUNDARIES, CASES, regular, variation
 from learning_lifetime import (
     RULES,
+    correction_scenario,
     exception_scenario,
     identity,
     mixed_scenario,
@@ -37,6 +38,29 @@ from learning_public_data import digest, get
 
 
 class Pressure(unittest.TestCase):
+    def test_negative_preference_controls_revisit_the_original_after_undo(self):
+        first, second = [list(correction_scenario(0, 8, alt)) for alt in (False, True)]
+        for cases in (first, second):
+            self.assertEqual(len(cases), 218)
+            self.assertEqual(sum(row[3] is not None for row in cases), 82)
+            for i in range(0, 168, 7):
+                group = cases[i : i + 7]
+                self.assertEqual({r[0] for r in group}, {group[0][0]})
+                self.assertEqual(group[2][2:], group[-1][2:])
+                self.assertNotEqual(group[2][3], group[4][3])
+                self.assertEqual(group[5][2], "Undo my last preference.")
+            for *_, labels in cases:
+                self.assertFalse(set(labels or ()) - RULES.keys())
+
+        def variants(cases):
+            return {
+                q for _, t, q, _ in cases if t.startswith("change-") or t == "ambiguous"
+            }
+
+        self.assertEqual(len(variants(first)), 34)
+        self.assertEqual(len(variants(second)), 34)
+        self.assertTrue(variants(first).isdisjoint(variants(second)))
+
     def test_archive_validates_both_oracles_and_copies_only_matching_history(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
             root = Path(d)

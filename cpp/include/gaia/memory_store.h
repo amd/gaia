@@ -203,7 +203,12 @@ public:
                            const PromptTrial& trial, const std::function<PromptDecision(const PromptHistory&)>& decide);
     bool retirePrompt(const std::string& scope, std::int64_t version, std::int64_t epoch, const std::string& reason);
 
-    std::vector<UserSignal> userSignals(const std::string& scope, std::int64_t epoch);
+    // A pure local reviewer can correct a stale choice against its source
+    // or return false to ignore an invalid vote. The source text and the
+    // temporary correction never become part of the stored revision.
+    using SignalReview = bool (*)(UserSignal&, const std::string&);
+    std::vector<UserSignal> userSignals(const std::string& scope, std::int64_t epoch,
+                                        SignalReview review = nullptr);
     bool saveUserSignals(const std::string& scope, std::int64_t epoch, const std::string& session,
                          std::int64_t request, const std::vector<UserSignal>& signals);
 

@@ -13,6 +13,7 @@ struct UserPractice {
     static std::vector<UserSignal> extract(const std::string& request);
     static std::string context(const std::string& request, const std::vector<UserSignal>& newestFirst,
                                bool inspect = false);
+    static bool reviewStored(UserSignal& saved, const std::string& source);
     static bool inspecting(const std::string& request);
 };
 

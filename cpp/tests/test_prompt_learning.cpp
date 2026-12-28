@@ -733,6 +733,95 @@ TEST(LearningRoutine, ExplicitIntentSurvivesWeakNoiseButYieldsToCurrentDirection
               std::string::npos);
 }
 
+TEST(LearningRoutine, NegativePreferencesCannotReinforceTheRejectedHabit) {
+    for (const auto* q : {"I prefer not to use pytest.", "I prefer to not use pytest.",
+                          "We never use pytest here.", "I don't want you to use pytest anymore.",
+                          "I\xe2\x80\x99" "d rather not use pytest.", "Please avoid pytest."}) {
+        const auto signals = UserPractice::extract(q);
+        ASSERT_EQ(signals.size(), 1u) << q;
+        EXPECT_EQ(signals.front().choice, "no-pytest") << q;
+        EXPECT_TRUE(signals.front().direct);
+        const auto advice = UserPractice::context("Fix this Python bug.", signals);
+        EXPECT_NE(advice.find("Avoid pytest."), std::string::npos);
+        EXPECT_EQ(advice.find("failing test"), std::string::npos);
+    }
+    for (const auto* q : {"I prefer not to stop using pytest.", "Never stop using pytest.",
+                          "I prefer not to include diagrams for customer A.",
+                          "I don't mind using pytest.", "We never use pytest except at home.",
+                          "I prefer using pytest without diagrams.",
+                          "Always title the section \xe2\x80\x9cuse pytest\xe2\x80\x9d."})
+        EXPECT_TRUE(UserPractice::extract(q).empty()) << q;
+    for (const auto* q : {"Do not include examples.", "I prefer no diagrams.",
+                          "I no longer want executive summaries."}) {
+        const auto corrections = UserPractice::extract(q);
+        ASSERT_EQ(corrections.size(), 1u);
+        EXPECT_TRUE(corrections.front().direct) << q;
+        EXPECT_EQ(corrections.front().choice, "off");
+    }
+    EXPECT_FALSE(UserPractice::extract("I prefer no jargon.").empty());
+}
+
+TEST(LearningRoutine, PriorInvertedVotesCanBeSilencedOnReopenAndUndoneAtTheSource) {
+    Study s;
+    const std::string prompt = "Fix the bug in invoices.py.";
+    auto& db = s.store;
+    const auto old = db.storeExperiencedTurn("early", "user", "Always use unittest.", std::nullopt);
+    const auto newer = db.storeExperiencedTurn("later", "user", "I prefer not to use pytest.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "early", old, {{"runner", "unittest", true, {}}}));
+    // Simulate a choice written by the previous extractor.
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "later", newer, {{"runner", "pytest", true, {}}}));
+    MemoryStore reopened(s.home.memory());
+    const auto choices = reopened.userSignals("p", 0, UserPractice::reviewStored);
+    ASSERT_EQ(choices.size(), 2u);
+    EXPECT_EQ(choices.front().session, "later");
+    EXPECT_EQ(choices.front().choice, "no-pytest");
+    const auto advice = UserPractice::context(prompt, choices);
+    EXPECT_NE(advice.find("Avoid pytest."), std::string::npos);
+    EXPECT_EQ(advice.find("Use pytest"), std::string::npos);
+    EXPECT_EQ(advice.find("I prefer"), std::string::npos);
+    EXPECT_TRUE(reopened.userSignals("other", 0, UserPractice::reviewStored).empty());
+    const auto undo = reopened.storeExperiencedTurn("undo", "user", "Undo my last preference.", std::nullopt);
+    ASSERT_TRUE(reopened.saveUserSignals("p", 0, "undo", undo, {{"undo", "", true, {}}}));
+    const auto restored = db.userSignals("p", 0, UserPractice::reviewStored);
+    ASSERT_EQ(restored.size(), 1u);
+    EXPECT_EQ(restored.front().choice, "unittest");
+    UserSignal weak{"runner", "pytest", false, "older"};
+    EXPECT_FALSE(UserPractice::reviewStored(weak, "I prefer not to use pytest."));
+    EXPECT_FALSE(weak.direct);
+    UserSignal invalid{"runner", "pytest", true, "legacy"};
+    const auto title = "Always include the heading \xe2\x80\x9cuse pytest\xe2\x80\x9d.";
+    EXPECT_FALSE(UserPractice::reviewStored(invalid, title));
+    const auto id = db.storeExperiencedTurn("legacy", "user", title, std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("p", 0, "legacy", id, {invalid}));
+    const auto remaining = reopened.userSignals("p", 0, UserPractice::reviewStored);
+    ASSERT_EQ(remaining.size(), 1u);
+    EXPECT_EQ(remaining.front().choice, "unittest");
+    EXPECT_EQ(remaining.front().session, "early");
+}
+
+TEST(LearningRoutine, DeclinedBulletsRemainDeclinedAfterUpgradeUnlessUndone) {
+    Study s;
+    auto& db = s.store;
+    const auto early = db.storeExperiencedTurn("old", "user", "Always use bullet points.", std::nullopt);
+    const auto late = db.storeExperiencedTurn("new", "user", "I prefer not to use bullet points.", std::nullopt);
+    ASSERT_TRUE(db.saveUserSignals("reports", 0, "old", early, {{"format", "bullets", true, {}}}));
+    ASSERT_TRUE(db.saveUserSignals("reports", 0, "new", late, {{"format", "bullets", true, {}}}));
+    MemoryStore next(s.home.memory());
+    const auto choices = next.userSignals("reports", 0, UserPractice::reviewStored);
+    ASSERT_EQ(choices.size(), 2u);
+    EXPECT_EQ(choices.front().choice, "prose");
+    const std::string prompt = "Describe the delivery process.";
+    const auto advice = UserPractice::context(prompt, choices);
+    EXPECT_NE(advice.find("Use prose."), std::string::npos);
+    EXPECT_EQ(advice.find("Use bullet points."), std::string::npos);
+    const auto undo = next.storeExperiencedTurn("undo", "user", "Undo my last preference.", std::nullopt);
+    ASSERT_TRUE(next.saveUserSignals("reports", 0, "undo", undo, {{"undo", "", true, {}}}));
+    const auto restored = db.userSignals("reports", 0, UserPractice::reviewStored);
+    ASSERT_EQ(restored.size(), 1u);
+    EXPECT_EQ(restored.front().session, "old");
+    EXPECT_NE(UserPractice::context(prompt, restored).find("Use bullet points."), std::string::npos);
+}
+
 TEST(LearningRoutine, WordsThatResembleCodeAreNotProgrammingTasks) {
     const auto habits = std::vector<UserSignal>{{"runner","pytest",true,"a"},
         {"order","test-first",true,"b"},{"package","pnpm",true,"c"}};

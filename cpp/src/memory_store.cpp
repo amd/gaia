@@ -1505,7 +1505,7 @@ bool MemoryStore::recordPromptTrial(const std::string& scope, const std::string&
     return true;
 }
 
-std::vector<UserSignal> MemoryStore::userSignals(const std::string& scope, std::int64_t epoch) {
+std::vector<UserSignal> MemoryStore::userSignals(const std::string& scope, std::int64_t epoch, SignalReview review) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction tx(*db_);
     std::vector<UserSignal> result;
@@ -1516,13 +1516,15 @@ std::vector<UserSignal> MemoryStore::userSignals(const std::string& scope, std::
     // intent. Expire them after 30 days. Direct choices survive until a
     // correction, deletion or reset. Never treat a stale hint as policy.
     auto q = db_->prepare("SELECT CASE WHEN s.slot='report' AND s.choice='evidence' THEN 'sources' ELSE s.slot END,"
-                          "s.choice,s.direct,s.session FROM gaiacpp_user_signals s "
+                          "s.choice,s.direct,s.session,u.content FROM gaiacpp_user_signals s "
                           "JOIN conversations u ON u.id=s.request WHERE s.scope=? AND "
                           "(s.direct=1 OR datetime(u.timestamp)>=datetime('now','-30 days')) "
                           "ORDER BY s.request DESC,s.slot LIMIT 128");
     q.bindAll(scope);
-    while (q.step())
+    while (q.step()) {
         result.push_back({q.columnText(0), q.columnText(1), q.columnInt(2) != 0, q.columnText(3)});
+        if (review && !review(result.back(), q.columnText(4))) result.pop_back();
+    }
     tx.commit();
     return result;
 }

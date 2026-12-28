@@ -313,6 +313,36 @@ whose slower requests got worse. The practical limit includes available
 disk space and the cost of storing conversations. Keeping the learning
 library small still leaves the user in control of deleting chat history.
 
+### What if Gaia remembers the opposite?
+
+**A clear change of mind should replace an old habit.** Imagine you
+first said “Always use bullet points” and later “I prefer not to use
+bullet points.” An older version noticed the words “use bullet points”
+and reinforced the wrong habit. The new version recognizes the whole
+instruction. If you undo it, the first choice returns.
+
+| Check | Earlier | Revised |
+|---|---:|---:|
+| First instruction applied | 48/48 | 48/48 |
+| Changed preference applied | 12/48 | 48/48 |
+| Undo restored the prior choice | 22/48 | 48/48 |
+| Quoted, limited or ambiguous wording left the default intact | 17/20 | 20/20 |
+| **All checks** | **99/164** | **164/164** |
+
+Each build handled 436 chats in 40 fresh native processes. The two sets
+use different wording across six kinds of preference. This checks the
+advice sent to a scripted responder. These examples helped develop the
+fix, so they measure regression coverage.
+
+For old records, Gaia checks the saved user sentence in local memory
+when reading a potentially affected preference. It can correct a
+reversed choice or ignore a quotation. The check cannot add a new
+preference or turn a guess into an instruction. No extra copy of the
+user's words is saved or inserted into the prompt. Reopening eight
+older histories recovered the intended advice in all eight. Undo worked
+in all eight too. Unfamiliar wording and complex conditions can still
+require a clearer instruction.
+
 ### Does an exception become the new default?
 
 “Use pytest instead of unittest for integration tests” applies now.
@@ -411,6 +441,7 @@ paired trials and records the executable digest.
 | Can a shorter summary still support the answer? | Run `learning_projection.py BINARY --data PUBLIC_DATA --output flights.jsonl`. Use the directory from `learning_public_data.py`. A scripted responder captures twelve complete tables and a missing-value control. Count only the returned tool text when comparing projections. |
 | Can frequent corrections overwhelm old choices? | Add `--mixed --rounds 200 --workspaces 64 --restart 37 --cycles 48` to `learning_lifetime.py BINARY --output heavy.jsonl` for the 12,199-chat replay. |
 | Will a busy project pull in unrelated habits? | `learning_lifetime.py BINARY --rounds 8 --workspaces 4 --restart 17 --output lifetime.jsonl` saves all 251 chats through the sidecar with a scripted responder. Use 128 rounds, 32 workspaces, a restart every 31 chats and `--cycles 48` for a longer test. |
+| Does the agent get a negative preference backwards? | Run `learning_lifetime.py BINARY --corrections initial --rounds 1 --workspaces 8 --restart 11 --cycles 1 --output initial.jsonl`. Repeat with `--corrections alternate` and a different output path. Each set checks 82 new chats, including the original default and undo. |
 | Will an overfitted tool be withdrawn? | `learning_interference.py BINARY --output shift.jsonl` interleaves ten deliberately misleading sets of examples, nine processes and 80 graded checks. A scripted teacher supplies the bad programs and possible repairs. Add `--port PORT` to give Qwen4 all four stages after the controlled setup, including code repair. Use `--boundaries` to run four additional threshold and label challenges separately. |
 | Can a tool transfer to new data? | `learning_transforms.py BINARY --port PORT --seed 31257 --repeats 6 --output tools.jsonl` gives each of 12 operations four examples and six new inputs. |
 | How quickly does practice help? | `learning_suite.py BINARY --port PORT --balanced --paired-summary --checkpoints 0 2 5 --repeats 4 --seed 88121 --output suite.jsonl` scores the same 40 requests at three points across ten families. Only first and last scores contribute to the main comparison. |

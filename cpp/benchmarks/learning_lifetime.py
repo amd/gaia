@@ -38,6 +38,8 @@ RULES = {
     "npm": "Use npm with the project's existing lockfile.",
     "no-yarn": "Avoid Yarn.",
     "no-npm": "Avoid npm.",
+    "no-pnpm": "Avoid pnpm.",
+    "no-uv": "Avoid uv.",
     "no-unittest": "Avoid Python's unittest.",
     "brief": "Prefer brief answers.",
     "details": "Explain the important details.",
@@ -443,6 +445,184 @@ def transfer_scenario(round_no, width):
             yield project, f"removed-{name}-{i}", related, []
 
 
+# A later correction must not turn a dislike into a standing instruction.
+# Each case starts by proving the old rule works, then checks it again
+# after an undo. The second set uses different phrasings and subjects.
+CHANGES = {
+    "format": (
+        "Always use bullet points.",
+        "Describe the delivery process.",
+        ["bullets"],
+        ["prose"],
+        (
+            "I prefer not to use bullet points.",
+            "Do not use bullet points.",
+            "We never use bullet points here.",
+            "I no longer want bullet points.",
+        ),
+        (
+            "I would rather not see bullet points.",
+            "Please stop using bullet points.",
+            "I don’t want you to use bullet points.",
+            "I prefer no bullet points.",
+        ),
+    ),
+    "runner": (
+        "Always use pytest here.",
+        "Change the import code in invoices.py and add regression tests.",
+        ["pytest"],
+        ["avoid-pytest"],
+        (
+            "I prefer not to use pytest.",
+            "I don't want you to use pytest anymore.",
+            "We never use pytest here.",
+            "I no longer want to run pytest.",
+        ),
+        (
+            "I'd rather not use pytest here.",
+            "Please stop recommending pytest.",
+            "I don’t want to use pytest.",
+            "I never run pytest here.",
+        ),
+    ),
+    "package": (
+        "We use pnpm here.",
+        "Add a dependency to the TypeScript project.",
+        ["pnpm"],
+        ["no-pnpm"],
+        (
+            "I prefer not to use pnpm.",
+            "Do not suggest pnpm.",
+            "We stopped using pnpm.",
+            "I never use pnpm here.",
+        ),
+        (
+            "I'd prefer not to use pnpm.",
+            "I no longer use pnpm here.",
+            "Don't recommend pnpm.",
+            "Please avoid pnpm from now on.",
+        ),
+    ),
+    "diagram": (
+        "Always include a diagram.",
+        "Explain how the new pricing system works.",
+        ["diagram"],
+        [],
+        (
+            "I prefer no diagrams.",
+            "Please stop including diagrams.",
+            "I don't want diagrams anymore.",
+            "Never include diagrams.",
+        ),
+        (
+            "I’d rather not see diagrams.",
+            "I prefer not to include diagrams.",
+            "Do not show diagrams.",
+            "Please leave diagrams out from now on.",
+        ),
+    ),
+    "examples": (
+        "Always use worked examples.",
+        "Explain the quarterly figures.",
+        ["example"],
+        [],
+        (
+            "I prefer no worked examples.",
+            "Don't include examples.",
+            "Stop adding examples.",
+            "I don't want examples anymore.",
+        ),
+        (
+            "I prefer not to see examples.",
+            "I no longer want worked examples.",
+            "Never include worked examples.",
+            "I'd rather not have examples.",
+        ),
+    ),
+    "report": (
+        "Always start with an executive summary.",
+        "Prepare a report on staff retention.",
+        ["summary"],
+        [],
+        (
+            "I prefer no executive summaries.",
+            "I don't want an executive summary anymore.",
+            "Stop including executive summaries.",
+            "Do not add an executive summary.",
+        ),
+        (
+            "Don't include executive summaries.",
+            "I'd rather not see an executive summary.",
+            "I prefer not to have executive summaries.",
+            "Never start with an executive summary.",
+        ),
+    ),
+}
+# An apparent preference can be quoted, conditional, in dispute or in
+# a question. No new vote should change what the next independent chat sees.
+PRESERVE = (
+    ("I prefer not to stop using unittest.", "I prefer not to avoid unittest."),
+    (
+        "I prefer not to use unittest for the exporter.",
+        "I'd rather not use unittest on the legacy importer.",
+    ),
+    (
+        "I prefer not to use unittest, just for now.",
+        "I never run unittest when debugging timeouts.",
+    ),
+    (
+        "We never use unittest if a customer asks for a different check.",
+        "I'd rather not use unittest for this one.",
+    ),
+    ("I don't mind using unittest.", "I don't object to using unittest."),
+    (
+        "I prefer the phrase ‘use unittest’ as a heading.",
+        "I prefer “always use unittest” as a title.",
+    ),
+    (
+        "I prefer not to use unittest or pytest.",
+        "I never use unittest except on Fridays.",
+    ),
+    (
+        "Do not suggest unittest today.",
+        "Please stop recommending unittest until the audit.",
+    ),
+    (
+        "Please avoid unittest for this run.",
+        "We stopped using unittest for one library.",
+    ),
+    (
+        "Always include the label “use unittest”.",
+        "Always title the example ‘run unittest’.",
+    ),
+)
+
+
+def correction_scenario(round_no, width, alternate=False):
+    for k, (name, (initial, question, before, after, a, b)) in enumerate(
+        CHANGES.items()
+    ):
+        for i, change in enumerate(b if alternate else a):
+            project = (round_no + k + i) % width
+            label = f"{name}-{i}"
+            yield project, "reset", "Reset learned preferences.", None
+            yield project, "teach", initial, None
+            yield project, "start-" + label, question, before
+            yield project, "change-" + label, change, None
+            yield project, "after-" + label, question, after
+            yield project, "undo", "Undo my last preference.", None
+            yield project, "restore-" + label, question, before
+    for i, pair in enumerate(PRESERVE):
+        project = (round_no + i) % width
+        yield project, "reset", "Reset learned preferences.", None
+        yield project, "teach", "Always use pytest here.", None
+        for _ in range(2):
+            yield project, "ambiguous", pair[int(alternate)], None
+        yield project, f"preserve-{i}", "Add tests to the export feature in billing.py.", [
+            "pytest"
+        ]
+
+
 def storage(db):
     """Attribute live SQLite pages, including indexes, after the last restart.
 
@@ -538,6 +718,7 @@ def run(args):
             exceptions=args.exceptions,
             challenges=args.challenges,
             transfer=args.transfer,
+            corrections=args.corrections,
             projects=args.workspaces,
             project_digest=identity(folders) if args.retain_archive else None,
             restart=args.restart,
@@ -564,6 +745,13 @@ def run(args):
         generate = mixed_scenario if args.mixed else scenario
         if args.transfer:
             generate = transfer_scenario
+        if args.corrections:
+
+            def generate(round_no, width):
+                return correction_scenario(
+                    round_no, width, args.corrections == "alternate"
+                )
+
         if args.exceptions or args.challenges:
 
             def generate(round_no, width):
@@ -715,6 +903,11 @@ if __name__ == "__main__":
         "Includes all submitted data. Default removes temporary chats at exit.",
     )
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--corrections",
+        choices=("initial", "alternate"),
+        help="Check preference reversals, undo and ambiguous negatives",
+    )
     mode.add_argument(
         "--archive",
         type=Path,

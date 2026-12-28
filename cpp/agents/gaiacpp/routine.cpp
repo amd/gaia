@@ -410,7 +410,8 @@ void GaiaAgent::beginRoutine() {
             t.signals = UserPractice::extract(question);
             const bool inspect = UserPractice::inspecting(question);
             if (t.signals.empty()) {
-                t.preferences = UserPractice::context(question, memory_->userSignals(t.scope, epoch), inspect);
+                const auto choices = memory_->userSignals(t.scope, epoch, UserPractice::reviewStored);
+                t.preferences = UserPractice::context(question, choices, inspect);
                 if (inspect) t.event = "inspected";
             }
         }
