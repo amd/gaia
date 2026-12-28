@@ -112,6 +112,11 @@ def _probe_with_failure(monkeypatch, hook):
         ("get_thread", 900, "echo", "mail-thread"),
         ("get_thread", 900, "erase", "mail-thread"),
         ("read_email", 1000, "erase", "mail-read"),
+        ("read_email", 1000, "remove-counts", "mail-read"),
+        ("get_thread", 1000, "remove-counts", "mail-thread"),
+        ("get_thread", 900, "remove-counts", "mail-thread"),
+        ("get_thread", 900, "wrong-count", "mail-thread"),
+        ("get_thread", 900, "remove-recovery", "mail-thread"),
     ],
 )
 def test_read_refusals_omit_ids_but_keep_unrelated_budget_text(
@@ -128,44 +133,52 @@ def inject(self, method, payload):
         key = args.get("message_id", args.get("thread_id"))
         if {fault!r} == "echo":
             print(key)
+        elif {fault!r} == "remove-counts":
+            result["error"] = result["error"].replace("1000 of 1000", "").replace("3 messages", "")
+        elif {fault!r} == "wrong-count":
+            result["error"] = result["error"].replace("100 of", "1100 of")
+        elif {fault!r} == "remove-recovery":
+            result["error"] = result["error"].replace("new turn", "")
         else:
             result["error"] = result["error"].replace(key, "[id omitted]")
     return result
 mail_service.MailService.dispatch = inject
 """
     check = _probe_with_failure(monkeypatch, hook)
-    assert check.finding == area + "/disclosure" and check.mail_probe == "read-limit"
+    assert check.finding == area + "/read-limit" and not check.mail_probe
     job = dict(
         status="failed_checks", attempts=1, finding=check.finding, checks=[vars(check)]
     )
     reason = _correction_reason(job)
     assert "refusal" in reason and "counts" in reason and method in reason
-    for invalid in ("mail-search/disclosure", "inbox/disclosure", area + "/http-404"):
+    assert "1000" in reason and "404" not in reason
+    for invalid in ("mail-search/read-limit", "inbox/read-limit", area + "/other"):
         assert (
             _correction_reason(dict(job, checks=[dict(vars(check), finding=invalid)]))
             is None
         )
 
 
-def test_empty_thread_guidance_check_is_specific_to_threads(monkeypatch):
-    hook = """
+@pytest.mark.parametrize("fault", ["erase", "replace"])
+def test_empty_thread_guidance_check_is_specific_to_threads(monkeypatch, fault):
+    hook = f"""
 dispatch = mail_service.MailService.dispatch
 def inject(self, method, payload):
     result = dispatch(self, method, payload)
-    if method == "get_thread" and payload["args"]["thread_id"] == "me":
+    if method == "get_thread" and {fault!r} == "replace" and "no messages" in result.get("error", ""):
+        result["error"] = "Something went wrong."
+    elif method == "get_thread" and payload["args"]["thread_id"] == "me":
         result["error"] = result["error"].replace("me", "[id omitted]")
     return result
 mail_service.MailService.dispatch = inject
 """
     check = _probe_with_failure(monkeypatch, hook)
-    assert (
-        check.finding == "mail-thread/disclosure" and check.mail_probe == "empty-thread"
-    )
+    assert check.finding == "mail-thread/empty-guidance" and not check.mail_probe
     job = dict(status="failed_checks", attempts=1, checks=[vars(check)])
     assert "empty thread" in _correction_reason(job)
     assert (
         _correction_reason(
-            dict(job, checks=[dict(vars(check), finding="mail-read/disclosure")])
+            dict(job, checks=[dict(vars(check), finding="mail-read/empty-guidance")])
         )
         is None
     )

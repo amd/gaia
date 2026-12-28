@@ -17,7 +17,14 @@ import time
 from gaia.engineering import preflight
 from gaia.engineering.candidate import SHA, current
 from gaia.engineering.checks import VERIFICATION_VERSION
-from gaia.engineering.findings import AREAS, MAIL_HTTP, REPRODUCTIONS, SYMPTOMS, Finding
+from gaia.engineering.findings import (
+    AREAS,
+    MAIL_GUIDANCE,
+    MAIL_HTTP,
+    REPRODUCTIONS,
+    SYMPTOMS,
+    Finding,
+)
 from gaia.engineering.privacy import check_public
 from gaia.engineering.repository import (
     OFFICIAL_REMOTE,
@@ -43,6 +50,8 @@ CHECKS = {
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 _CHANGE = {
+    "empty-guidance": "preserve empty thread guidance",
+    "read-limit": "keep read limits clear and private",
     "http-404": "handle HTTP 404 responses",
     "cleanup": "stop background work on exit",
     "disclosure": "omit private input from diagnostics",
@@ -68,7 +77,9 @@ def _description(record: dict) -> tuple[str, str]:
         finding = Finding.from_code(record["finding"])
         area, exercise = AREAS[finding.area]
         title = f"fix(gaia): {_CHANGE[finding.symptom]} in {area}"
-        if finding.code in MAIL_HTTP:
+        if finding.code in MAIL_GUIDANCE:
+            reproduction = MAIL_GUIDANCE[finding.code]
+        elif finding.code in MAIL_HTTP:
             reproduction = MAIL_HTTP[finding.code]
         else:
             symptom = REPRODUCTIONS.get(finding.code, SYMPTOMS[finding.symptom])

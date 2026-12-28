@@ -10,7 +10,7 @@ import pytest
 
 from gaia import developer_mode
 from gaia.engineering import native
-from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
+from gaia.engineering.findings import AREAS, MAIL_GUIDANCE, SYMPTOMS, Finding, Findings
 
 
 @pytest.mark.parametrize(
@@ -47,6 +47,11 @@ from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
         ("get_thread returned HTTP 404", "mail-thread/http-404"),
         ("read_email returned an HTTP 404 error", "mail-read/http-404"),
         ("The UI leaked my read_email ID", "mail-read/disclosure"),
+        ("The read_email budget refusal lost the numbers", "mail-read/read-limit"),
+        ("The get_thread read limit is missing a count", "mail-thread/read-limit"),
+        ("The empty email thread message got mangled", "mail-thread/empty-guidance"),
+        ("An empty thread in get_thread", "mail-thread/empty"),
+        ("The read_email budget refusal leaked my ID", "mail-read/disclosure"),
         ("The tool card exposed GET_THREAD data", "mail-thread/disclosure"),
         ("A window leaked the search_email query", "mail-search/disclosure"),
         ("The log displayed a private list_inbox ID in the UI", "inbox/disclosure"),
@@ -171,6 +176,15 @@ def test_preview_problem_never_sends_the_persons_description_or_process_details(
 
 
 def test_every_synthetic_task_is_finite_and_has_a_reproduction():
+    for code in MAIL_GUIDANCE:
+        item = Finding.from_code(code)
+        assert item.code == code
+        assert 220 < len(item.task()) < 1024
+        assert "synthetic" in item.task()
+    with pytest.raises(ValueError):
+        Finding.from_code("inbox/read-limit")
+    with pytest.raises(ValueError):
+        Finding.from_code("mail-read/empty-guidance")
     for area in AREAS:
         for symptom in SYMPTOMS:
             item = Finding(area, symptom)

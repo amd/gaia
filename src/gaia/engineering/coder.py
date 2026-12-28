@@ -141,9 +141,7 @@ def brief(problem: str) -> str:
         )
     if "mail" in lowered or "inbox" in lowered:
         fixture = (
-            "For offline HTTP tests use 'from gaia.mail_service import MailService' and "
-            "service = MailService(). Never build a custom registry or subclass the mixin. Use "
-            "httpx.Client(transport=httpx.MockTransport(handler), trust_env=False) as client. "
+            "Use httpx.Client(transport=httpx.MockTransport(handler), trust_env=False) as client. "
             "For Gmail set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "
             "For Graph use OutlookReadBackend the same way. Check caplog.text. "
             "Use short synthetic IDs like 'a1b2c3' and 'd4e5f6'. Avoid long numbers, even in tests. "
@@ -151,18 +149,21 @@ def brief(problem: str) -> str:
             "Use the existing GMAIL_API_BASE and GRAPH_API_BASE constants in production. "
             "Mask every Gmail request at its base, including Gmail threads. "
             "Resource restrictions apply to Graph only. "
-            "Leave correct code alone. Never scrub numbers or words from an ID-free budget refusal. "
             "The privacy check rejects literal URLs and account paths even in log filters and comments. "
             if "httpx" in lowered
             else "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
         )
         mail = (
-            fixture
+            "For offline tests use 'from gaia.mail_service import MailService' and "
+            "service = MailService(). Never build a custom registry or subclass the mixin. "
+            + fixture
             + 'Use service.dispatch(method, {"turn": 1, "surface": "cli", "args": args}) on that instance. '
             "Its tools are private to the service. Do not use the global tool registry. "
             "In tests omit contact fields, headers, addresses and provider routes, even invented ones. "
             "Never include account paths. "
             "Treat message and thread IDs as private. Never echo them in diagnostics or logs. "
+            "Keep provider error redaction. For local empty threads and read limits, pass ID-free "
+            "text directly to _fail without hide. Preserve refusal flags, counts and recovery advice. "
             "Keep the test at the tool boundary unless the defect is in a specific backend. "
         )
     return (

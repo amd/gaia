@@ -96,6 +96,8 @@ def test_mail_repairs_use_a_fixture_without_contact_or_provider_details(area):
     task = Finding(area, "failed").task()
     prompt = coder.brief(task)
     assert "MailService._email_call" in prompt
+    assert "from gaia.mail_service import MailService" in prompt
+    assert "service = MailService()" in prompt and "subclass" in prompt
     assert "service.dispatch(" in prompt and "global tool registry" in prompt
     assert "provider routes" in prompt and "even invented" in prompt
     assert "message and thread IDs as private" in prompt

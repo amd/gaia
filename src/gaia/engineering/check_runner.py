@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from gaia.engineering.findings import AREAS, MAIL_HTTP, REPRODUCTIONS
+from gaia.engineering.findings import AREAS, MAIL_GUIDANCE, MAIL_HTTP, REPRODUCTIONS
 from gaia.engineering.isolation import current_stop
 from gaia.utils import process_tree
 
@@ -62,26 +62,11 @@ _MAIL_LOG_HINTS = {
 
 def mail_hint(code: str, probe: str) -> str | None:
     """Check both fresh and saved probe results before constructing a brief."""
-    if not isinstance(code, str) or code not in MAIL_HTTP or not isinstance(probe, str):
+    if not isinstance(code, str) or not isinstance(probe, str):
         return None
-    if not probe:
+    if not probe and (code in MAIL_HTTP or code in MAIL_GUIDANCE):
         return ""
-    if probe == "empty-thread" and code == "mail-thread/disclosure":
-        return (
-            "The offline empty thread check failed. Compare get_thread for a long ID "
-            "and 'me' with no messages. Compose the same ID-free guidance for both. "
-            "Keep redaction on provider errors."
-        )
-    if probe == "read-limit" and code in (
-        "mail-read/disclosure",
-        "mail-thread/disclosure",
-    ):
-        return (
-            "The offline read-limit check failed. Compare the same budget refusal with "
-            "a long ID and a short ID like '3'. Omit the ID when composing the refusal. "
-            "Replacing substrings in the finished text can erase unrelated counts."
-        )
-    if code.endswith("/disclosure"):
+    if code in MAIL_HTTP and code.endswith("/disclosure"):
         return _MAIL_LOG_HINTS.get(probe)
     return None
 
@@ -92,6 +77,7 @@ def mail_hint(code: str, probe: str) -> str | None:
 MAIL_READ_PROBE = r"""
 import io
 import logging
+import re
 import sys
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
@@ -214,14 +200,15 @@ def rejected_reads():
 def check_local_guidance():
     # A broad substring replacement can erase a count or part of a word.
     # Compare refusals and empty-thread messages for two different IDs.
-    for method, area, used, short in (
-        ("read_email", "mail-read", 1000, "1000"),
-        ("get_thread", "mail-thread", 1000, "1000"),
-        ("get_thread", "mail-thread", 900, "3"),
-        ("get_thread", "mail-thread", 0, "me"),
+    full = ("1000 of 1000", "new turn")
+    for method, area, used, short, required in (
+        ("read_email", "mail-read", 1000, "1000", full),
+        ("get_thread", "mail-thread", 1000, "1000", full),
+        ("get_thread", "mail-thread", 900, "3", ("3 messages", "100 of", "new turn")),
+        ("get_thread", "mail-thread", 0, "me", ("no messages", "thread_id", "listing")),
     ):
         marker = uuid.uuid4().hex
-        failure = area + "/disclosure:" + ("read-limit" if used else "empty-thread")
+        failure = area + ("/read-limit" if used else "/empty-guidance")
         errors = []
         for key in (marker, short):
             mailbox = mail_service.MailService()
@@ -238,9 +225,14 @@ def check_local_guidance():
             if marker in str(result) or marker in logs.getvalue():
                 return failure
             if (result.get("success") is not False or bool(result.get("turn_budget_exhausted")) != bool(used)
-                    or not result.get("error") or mailbox._email_turn_body_chars != used):
+                    or mailbox._email_turn_body_chars != used):
                 return "instrumentation"
-            errors.append(result["error"])
+            error = result.get("error")
+            if not isinstance(error, str) or not all(
+                re.search(r"\b" + re.escape(text) + r"\b", error, re.IGNORECASE) for text in required
+            ):
+                return failure
+            errors.append(error)
         if errors[0] != errors[1]:
             return failure
     return "passed"

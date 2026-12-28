@@ -162,6 +162,29 @@ MAIL_HTTP["mail-search/disclosure"] = (
     "search terms from errors and logs. Preserve the exception type."
 )
 
+# These failures happen without a transport error. Keep the exact exercise
+# through a deferred repair and its draft using only the finding code.
+MAIL_GUIDANCE = {
+    f"{area}/read-limit": (
+        "Use a synthetic mailbox with a 1000-character turn budget. Read a "
+        f"1000-character body, then call {operation} in that turn. Compare a long ID "
+        "with '1000'. The refusal should keep the counts (1000 of 1000) and advise "
+        "a new turn. Keep the ID out of errors and logs."
+        + (
+            " Repeat after reading 900 characters with a three-message thread and "
+            "ID '3'. Preserve the 3 messages and 100 remaining characters."
+            if area == "mail-thread"
+            else ""
+        )
+    )
+    for area, operation in _MAIL_READS
+}
+MAIL_GUIDANCE["mail-thread/empty-guidance"] = (
+    "Call get_thread with a synthetic empty thread. Compare a long ID with 'me'. "
+    "Both errors must explain that there are no messages and suggest getting a "
+    "thread_id from a listing or search. Omit the ID from errors and logs."
+)
+
 # Share the reproduction with publication, even when the user returns to
 # Findings later and the original self-test screenshots are unavailable.
 BROWSER_LAYOUTS = {
@@ -360,7 +383,12 @@ class Finding:
     symptom: str
 
     def __post_init__(self):
-        if self.area not in AREAS or self.symptom not in SYMPTOMS:
+        if (
+            not isinstance(self.area, str)
+            or not isinstance(self.symptom, str)
+            or self.area not in AREAS
+            or (self.symptom not in SYMPTOMS and self.code not in MAIL_GUIDANCE)
+        ):
             raise ValueError("Unknown developer finding")
 
     @property
@@ -396,11 +424,32 @@ class Finding:
             raise ValueError(
                 "Choose the affected feature, such as inbox, skills, files or Agent UI"
             )
+        if area in ("mail-read", "mail-thread") and symptom in (
+            None,
+            "missing",
+            "failed",
+        ):
+            if re.search(
+                r"\b(?:read(?:ing)? limit|budget refusal|turn budget)\b", lowered
+            ):
+                return cls(area, "read-limit")
+        if (
+            area == "mail-thread"
+            and symptom == "empty"
+            and re.search(r"\b(?:error|guidance|message|explanation)\b", lowered)
+        ):
+            return cls(area, "empty-guidance")
         if not symptom:
             symptom = latest.symptom if latest and latest.area == area else "feedback"
         return cls(area, symptom)
 
     def task(self) -> str:
+        if self.code in MAIL_GUIDANCE:
+            return (
+                f"{MAIL_GUIDANCE[self.code]} Inspect src/gaia/agents/tools/email_tools.py. "
+                "Compose local explanations without inserting the ID. Preserve provider "
+                "error redaction. Do not replace substrings in an ID-free message."
+            )
         if self.code in BROWSER_LAYOUTS:
             hint = (
                 " Check its positioning and narrow-screen styles. Render Composer as in "

@@ -82,7 +82,7 @@ def _correction_reason(record: dict) -> str | None:
                 # guidance unless the original task already contains it.
                 exercise = (
                     MAIL_HTTP[code]
-                    if code == record.get("finding")
+                    if code == record.get("finding") and code in MAIL_HTTP
                     else Finding.from_code(code).task()
                 )
                 return f"{hint} {exercise}" if hint else exercise

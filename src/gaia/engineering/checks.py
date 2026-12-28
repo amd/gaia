@@ -46,9 +46,10 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Version 13 verifies that budget refusals omit IDs and preserve counts.
+# Version 14 requires the counts and recovery instructions even when two
+# different IDs yield the same damaged message.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 13
+VERIFICATION_VERSION = 14
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.

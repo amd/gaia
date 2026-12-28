@@ -169,9 +169,12 @@ def test_http_diagnosis_reaches_the_worker_without_request_details(
         ("mail-thread/http-404", "get_thread"),
         ("inbox/disclosure", "list_inbox"),
         ("mail-search/disclosure", "search_email"),
+        ("mail-thread/empty-guidance", "get_thread"),
+        ("mail-thread/read-limit", "get_thread"),
+        ("mail-read/read-limit", "read_email"),
     ],
 )
-def test_deferred_repair_and_draft_keep_the_http_reproduction(
+def test_deferred_repair_and_draft_keep_the_mail_reproduction(
     tests, monkeypatch, code, method
 ):
     monkeypatch.setattr(
@@ -201,6 +204,18 @@ def test_deferred_repair_and_draft_keep_the_http_reproduction(
     record.update(checks=[dict(suite="pytest", status="passed", passed=3, failed=0)])
     title, body = publication._description(record)
     prompt = coder.brief(task)
+    if code.endswith(("/read-limit", "/empty-guidance")):
+        for text in (body, task, prompt):
+            assert method in text and "synthetic" in text and "private-8934" not in text
+            assert "404" not in text and "MockTransport" not in text
+            if code.endswith("/empty-guidance"):
+                assert "empty thread" in text and "'me'" in text
+                assert "listing" in text and "long" in text
+            else:
+                assert "1000" in text and "new turn" in text
+                if method == "get_thread":
+                    assert "'3'" in text and "900" in text
+        return
     for text in (body, task, prompt):
         assert MAIL_HTTP[code] in text and method in text and "MockTransport" in text
         if method == "search_email":
