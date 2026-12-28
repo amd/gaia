@@ -27,7 +27,7 @@ def git(folder, *args):
 
 
 @pytest.fixture
-def managed(tmp_path, monkeypatch):
+def managed(tmp_path, monkeypatch, request):
     monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
     monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
     monkeypatch.setenv("GAIA_PRIVATE_EXCEPTION", "private-example")
@@ -35,6 +35,12 @@ def managed(tmp_path, monkeypatch):
     (source / "src/gaia").mkdir(parents=True)
     (source / "tests/unit").mkdir(parents=True)
     (source / "src/gaia/fixture.py").write_text("VALUE = 1\n")
+    if getattr(request, "param", None) == "paired":
+        (source / "tests/unit/test_fixture.py").write_text(
+            "from pathlib import Path\n"
+            "def test_compatibility():\n"
+            "    assert 'VALUE = 1' in Path('src/gaia/fixture.py').read_text()\n"
+        )
     (source / ".gitignore").write_text("scratch/\n")
     git(source, "init", "-b", "main")
     git(source, "add", ".")
@@ -63,6 +69,8 @@ def managed(tmp_path, monkeypatch):
     repo.remote = OFFICIAL_REMOTE
     (folder / "src/gaia/fixture.py").write_text("VALUE = 2\n")
     test = folder / "tests/unit/test_fixture.py"
+    if test.exists():
+        test = test.with_name("test_correction.py")
     test.parent.mkdir(exist_ok=True, parents=True)
     test.write_text(
         "import os\nfrom pathlib import Path\n\n"
@@ -101,7 +109,8 @@ def test_export_and_verify_ignore_private_files_and_the_real_index(managed):
     result = checks.verify(m.repairs, m.key, m.frozen.tree)
     assert result["status"] == "verified" and result["verified"] == m.frozen.tree
     assert result["checks"] == [
-        dict(suite="pytest", status="passed", passed=1, failed=0)
+        dict(suite="pytest", status="passed", passed=1, failed=0),
+        dict(suite="regression", status="passed", passed=1, failed=0),
     ]
     assert not git(m.folder, "diff", "--cached")
     assert not (m.folder / "tests/unit/__pycache__").exists()
@@ -114,6 +123,7 @@ def test_checks_reject_skips_empty_coverage_and_broken_regressions(managed):
         "def helper(): pass\n",
         "import pytest\n@pytest.mark.skip(reason='fixture')\ndef test_skip(): pass\n",
         "def bad syntax()\n",
+        "def test_vacuous(): assert True\n",
     ):
         m.test.write_text(text)
         snapshot = candidate.capture(m.repo, m.key, m.base)
@@ -122,6 +132,27 @@ def test_checks_reject_skips_empty_coverage_and_broken_regressions(managed):
         assert result["status"] == "failed_checks" and result["verified"] is None
         with pytest.raises(ValueError, match="verified"):
             publication.preview(m.repairs, m.key)
+    assert result["checks"][-1]["status"] == "not_reproduced"
+
+
+@pytest.mark.parametrize("managed", ["paired"], indirect=True)
+def test_an_existing_suite_can_veto_a_green_new_regression(managed):
+    m = managed
+    result = checks.verify(m.repairs, m.key, m.frozen.tree)
+    assert result["status"] == "failed_checks" and result["verified"] is None
+    assert result["checks"] == [
+        dict(suite="pytest", status="assertion", passed=1, failed=1)
+    ]
+    assert result["paired"] == ["tests/unit/test_fixture.py"]
+    # Trying to weaken this existing assertion cannot make the repair pass.
+    (m.folder / result["paired"][0]).write_text(
+        "def test_compatibility(): assert True\n"
+    )
+    snapshot = candidate.capture(m.repo, m.key, m.base)
+    m.repairs.save(result, revision=snapshot.tree)
+    result = checks.verify(m.repairs, m.key, snapshot.tree)
+    assert result["status"] == "failed_checks" and result["verified"] is None
+    assert result["checks"][0]["status"] == "no_tests"
 
 
 def test_unexpected_files_changes_and_links_cannot_pass_review(managed):
@@ -244,6 +275,7 @@ def destination(managed, monkeypatch, tmp_path):
         m.repairs.get(m.key),
         status="verified",
         verified=m.frozen.tree,
+        verification_version=checks.VERIFICATION_VERSION,
         checks=[dict(suite="pytest", status="passed", passed=1, failed=0)],
     )
     return state

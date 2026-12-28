@@ -16,7 +16,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from gaia.engineering.candidate import Candidate, current
+from gaia.engineering.candidate import SAFE_PATH, Candidate, current, export_tree
 from gaia.engineering.isolation import current_stop, isolated_profile, while_enabled
 from gaia.engineering.repository import repository_lock
 from gaia.frozen import is_frozen
@@ -26,6 +26,7 @@ UI = "src/gaia/apps/webui/"
 PYTEST = re.compile(r"tests/unit/(?:[^/]+/)*test_[^/]+\.py")
 VITEST = re.compile(r"src/gaia/apps/webui/src/.*\.(?:test|spec)\.tsx?")
 GTEST = re.compile(r"cpp/tests/test_[^/]+\.cpp")
+VERIFICATION_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,13 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
     passed = counts.pop("passed", 0)
     failed = sum(counts.values())
     if not passed or failed or status != "passed":
-        status = "assertion" if "AssertionError" in tail else "failed"
+        # Distinguish a collected test failing from a broken runner, skip or
+        # import error. Only the former can demonstrate a regression on main.
+        status = (
+            "assertion"
+            if status == "failed" and failed and set(counts) == {"failed"}
+            else "failed"
+        )
     return Check("pytest", status, passed, failed)
 
 
@@ -207,10 +214,101 @@ def plan(candidate: Candidate) -> dict:
         and not tests
         or core
         and not native
+        or ui
+        and not web
+        or web
+        and not ui
         or not (python or core or ui or skill)
     ):
         raise ValueError("Include a source or skill fix with focused regression tests")
     return dict(pytest=tests, gtest=native, vitest=web, ui=ui)
+
+
+def paired_tests(repo, candidate: Candidate) -> list[str]:
+    """Look up existing suites by source stem in the original tree, never in worker output."""
+    expected = set()
+    for name in candidate.files:
+        path = Path(name)
+        if name.startswith(("src/gaia/", "hub/skills/")) and path.suffix == ".py":
+            expected.add(f"test_{path.stem}.py")
+        elif name.startswith("cpp/") and not name.startswith("cpp/tests/"):
+            expected.add(f"test_{path.stem}.cpp")
+        elif name.startswith(UI + "src/") and not VITEST.fullmatch(name):
+            for kind in ("test", "spec"):
+                for suffix in ("tsx", "ts"):
+                    expected.add(f"{path.stem}.{kind}.{suffix}")
+    names = repo.git(
+        "--git-dir",
+        str(repo.repo),
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        candidate.base,
+        "--",
+        "tests/unit",
+        "cpp/tests",
+        UI + "src",
+        raw=True,
+    )
+    return sorted(
+        name
+        for name in names.split("\0")
+        if name.rsplit("/", 1)[-1] in expected
+        and SAFE_PATH.fullmatch(name)
+        and any(pattern.fullmatch(name) for pattern in (PYTEST, GTEST, VITEST))
+    )
+
+
+def include_existing(repo, candidate, selected):
+    """Preserve previous assertions and run companion suites even for new test files."""
+    before = paired_tests(repo, candidate)
+    for name in before:
+        if PYTEST.fullmatch(name):
+            selected["pytest"].append(name)
+        elif GTEST.fullmatch(name):
+            selected["gtest"].append(name)
+        else:
+            selected["vitest"].append(name[len(UI) :])
+    for suite in ("pytest", "gtest", "vitest"):
+        selected[suite] = list(dict.fromkeys(selected[suite]))
+    # New tests can be appended to a suite. Removing or replacing existing
+    # assertions is outside the scope of automatic repairs.
+    for section in re.split(r"^diff --git ", candidate.diff, flags=re.MULTILINE)[1:]:
+        name = section.splitlines()[0].split(" b/", 1)[-1]
+        if any(p.fullmatch(name) for p in (PYTEST, VITEST, GTEST)) and any(
+            line.startswith("-") and line[1:].strip()
+            for line in section.partition("\n@@ ")[2].splitlines()[1:]
+        ):
+            raise ValueError("Existing tests must be preserved")
+    return before
+
+
+def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
+    """Put the patch's tests alone on the pristine parent in a second disposable profile."""
+    with (
+        tempfile.TemporaryDirectory(prefix="gaia-before-") as tmp,
+        isolated_profile() as env,
+    ):
+        folder = Path(tmp) / "source"
+        export_tree(repo, candidate.base, folder)
+        for name in tests:
+            path = folder / name
+            if path.resolve() != path:
+                raise ValueError("Invalid test path")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            source = repo.git(
+                "--git-dir",
+                str(repo.repo),
+                "show",
+                f"{candidate.tree}:{name}",
+                raw=True,
+            )
+            path.write_bytes(source.encode("utf-8"))
+        before = python_tests(folder, tests, env)
+        if before.status == "assertion" and before.failed:
+            return Check("regression", "passed", before.failed)
+        return Check("regression", "not_reproduced", failed=1)
 
 
 def verify(repairs, key: str, revision: str) -> dict:
@@ -225,11 +323,21 @@ def verify(repairs, key: str, revision: str) -> dict:
         if record["status"] in ("checking", "publishing"):
             raise ValueError("The repair is busy")
         started = time.monotonic()
-        repairs.save(record, status="checking", verified=None, checks=[], scenes=[])
+        repairs.save(
+            record,
+            status="checking",
+            verified=None,
+            verification_version=None,
+            checks=[],
+            scenes=[],
+            paired=[],
+        )
+        repo = repairs.service.repository
         results = []
         try:
             try:
                 selected = plan(candidate)
+                regressions = selected["pytest"].copy()
                 if case := record.get("case"):
                     from gaia.engineering.self_test import CASES, UI_TEST
 
@@ -241,6 +349,7 @@ def verify(repairs, key: str, revision: str) -> dict:
                         if CASES[case] in candidate.files or not selected["pytest"]:
                             raise ValueError("Preserve the original failing suite")
                         selected["pytest"].append(CASES[case])
+                record["paired"] = include_existing(repo, candidate, selected)
             except ValueError:
                 results.append(Check("regression", "no_tests"))
             else:
@@ -256,6 +365,9 @@ def verify(repairs, key: str, revision: str) -> dict:
                     if selected["pytest"]:
                         repairs.require()
                         results.append(python_tests(folder, selected["pytest"], env))
+                        if results[-1].status == "passed":
+                            repairs.require()
+                            results.append(demonstrate(repo, candidate, regressions))
                     if selected["gtest"]:
                         repairs.require()
                         results.append(native_tests(folder, selected["gtest"], env))
@@ -296,6 +408,7 @@ def verify(repairs, key: str, revision: str) -> dict:
             record,
             status="verified" if passed else "failed_checks",
             verified=revision if passed else None,
+            verification_version=VERIFICATION_VERSION if passed else None,
             checks=[asdict(c) for c in results],
             check_seconds=round(time.monotonic() - started, 2),
         )

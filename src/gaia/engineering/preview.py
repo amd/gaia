@@ -60,7 +60,11 @@ uvicorn.run(app, host="127.0.0.1", port=int(port), access_log=False, log_level="
 def _verified(repairs, key, revision):
     candidate = current(repairs, key, revision)
     job = repairs.get(key)
-    if job["status"] != "verified" or job.get("verified") != candidate.tree:
+    if (
+        job["status"] != "verified"
+        or job.get("verified") != candidate.tree
+        or job.get("verification_version") != checks.VERIFICATION_VERSION
+    ):
         raise ValueError("Only an unchanged, verified fix can be previewed")
     return candidate
 

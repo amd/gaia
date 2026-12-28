@@ -27,7 +27,11 @@ def source(tmp_path, monkeypatch):
             raise PermissionError("Off")
 
     repo = SimpleNamespace(root=tmp_path)
-    job = dict(status="verified", verified=REVISION)
+    job = dict(
+        status="verified",
+        verified=REVISION,
+        verification_version=preview.checks.VERIFICATION_VERSION,
+    )
     repairs = SimpleNamespace(
         require=require,
         active=active,

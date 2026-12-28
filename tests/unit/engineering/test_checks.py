@@ -16,6 +16,7 @@ from gaia.engineering.service import EngineeringService
     "names",
     [
         ("src/gaia/app.py",),
+        ("src/gaia/apps/webui/src/app.tsx",),
         ("cpp/src/agent.cpp", "tests/unit/test_example.py"),
         ("hub/skills/inbox-triage/SKILL.md",),
         ("tests/unit/test_example.py",),

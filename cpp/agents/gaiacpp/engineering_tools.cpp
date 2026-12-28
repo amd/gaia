@@ -87,6 +87,19 @@ void makeRepairPathsRelative(json& result, const std::string& root) {
 // boundaries, preserving the full-file hash and an exact continuation.
 void compactRepairResult(const std::string& tool, const json& args, json& result) {
     if (!result.is_object() || result.contains("error")) return;
+    if (tool == "list_files") {
+        for (const auto* kind : {"files", "directories", "other"}) {
+            auto it = result.find(kind);
+            if (it == result.end() || !it->is_array()) continue;
+            if (it->size() > 64) {
+                it->erase(it->begin() + 64, it->end());
+                result["truncated"] = true;
+                result["hint"] = "First 64 per group. Use file_search with a narrow path and filename glob.";
+                result.erase("file_sizes");
+            }
+        }
+        return;
+    }
     if (tool == "file_search" && !args.contains("max_results") && result.contains("matches")) {
         auto& matches = result["matches"];
         if (matches.is_array() && matches.size() > 16) {

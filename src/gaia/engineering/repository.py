@@ -87,7 +87,14 @@ class Repository:
         if not binary:
             raise RuntimeError("Install Git and put git on PATH, then retry setup.")
         env = without_git_overrides(child_env({"GIT_TERMINAL_PROMPT": "0"}))
-        env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_LITERAL_PATHSPECS="1")
+        # The source is public. A personal checkout's URL rewrites, global
+        # attributes, external filters and credential helpers do not belong here.
+        env.update(
+            GIT_NO_REPLACE_OBJECTS="1",
+            GIT_LITERAL_PATHSPECS="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+        )
         if extra_env:
             env.update(extra_env)
         try:
@@ -100,6 +107,10 @@ class Repository:
                     "core.fsmonitor=false",
                     "-c",
                     "core.longpaths=true",
+                    "-c",
+                    "core.autocrlf=input",
+                    "-c",
+                    "checkout.workers=6",
                     *args,
                 ],
                 capture_output=True,

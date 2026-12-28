@@ -16,12 +16,13 @@ import time
 
 from gaia.engineering import preflight
 from gaia.engineering.candidate import SHA, current
+from gaia.engineering.checks import VERIFICATION_VERSION
 from gaia.engineering.findings import AREAS, Finding
 from gaia.engineering.repository import OFFICIAL_REMOTE, repository_lock
 from gaia.llm.local_only import assert_provider_permitted
 
 URL = re.compile(r"https://github\.com/amd/gaia/pull/[1-9][0-9]*")
-CHECKS = {"pytest", "gtest", "vitest", "ui", "build", "skills"}
+CHECKS = {"pytest", "gtest", "vitest", "ui", "build", "skills", "regression"}
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
@@ -43,7 +44,10 @@ def _description(record: dict) -> tuple[str, str]:
             or check.get("failed") != 0
         ):
             raise ValueError("Invalid verification record")
-        lines.append(f"- {suite} passed {passed} checks")
+        if suite == "regression":
+            lines.append(f"- Reproduced {passed} failing tests on the original source")
+        else:
+            lines.append(f"- {suite} passed {passed} checks")
     if not lines:
         raise ValueError("Verification is missing")
     return (
@@ -68,6 +72,7 @@ def preview(repairs, key: str) -> dict:
     record = repairs.get(key)
     if (
         record.get("status") not in ("verified", "publishing")
+        or record.get("verification_version") != VERIFICATION_VERSION
         or not record.get("verified")
         or record["verified"] != record.get("revision")
     ):

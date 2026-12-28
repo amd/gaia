@@ -264,6 +264,17 @@ TEST(EngineeringTools, RepairSearchOpensOneExactRelativeFile) {
     EXPECT_TRUE(fs::remove(dir));
 }
 
+TEST(EngineeringTools, RepairLimitsLargeDirectoryListingsAndSizeMaps) {
+    json results{{"files", std::vector<std::string>(1200, "file.py")},
+                 {"directories", {"nested"}}, {"file_sizes", {{"file.py", 99}}}, {"total", 1201}};
+    compactRepairResult("list_files", json::object(), results);
+    EXPECT_EQ(results["files"].size(), 64);
+    EXPECT_EQ(results["directories"].size(), 1);
+    EXPECT_EQ(results["total"], 1201);
+    EXPECT_TRUE(results["truncated"]);
+    EXPECT_FALSE(results.contains("file_sizes"));
+}
+
 TEST(EngineeringTools, RepairSearchKeepsTotalAndHonorsExplicitLimits) {
     json results{{"matches", std::vector<int>(50, 1)}, {"total", 123}};
     compactRepairResult("file_search", {{"max_results", 50}}, results);

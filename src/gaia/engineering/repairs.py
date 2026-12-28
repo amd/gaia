@@ -161,12 +161,29 @@ class Repairs:
                 for item in outcome["checks"]
                 if item["status"] != "passed"
             }
-            if failures and failures.issubset({"failed", "assertion", "no_tests"}):
+            if failures and failures.issubset(
+                {"failed", "assertion", "no_tests", "not_reproduced"}
+            ):
                 reason = (
                     "The host found no runnable focused regression test. Add one."
                     if "no_tests" in failures
                     else "An independent test failed. Check your assertions against the implementation and correct the defect."
                 )
+                if "not_reproduced" in failures:
+                    reason = "The new test did not demonstrate the bug on the unchanged parent. Test the original behavior directly."
+                if outcome.get("paired"):
+                    # Resolve paths afresh from the pinned Git parent. Never
+                    # copy a local status field or subprocess text to the model.
+                    from gaia.engineering.candidate import current
+                    from gaia.engineering.checks import paired_tests
+
+                    candidate = current(self, record["fix_id"], record["revision"])
+                    paired = paired_tests(self.service.repository, candidate)
+                    reason += (
+                        " Inspect the existing assertions in "
+                        + ", ".join(paired[:6])
+                        + "."
+                    )
                 guidance = (
                     "This is the final correction attempt. "
                     + reason
