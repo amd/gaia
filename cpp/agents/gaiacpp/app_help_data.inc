@@ -2957,9 +2957,8 @@ constexpr SectionEntry kSections[] = {
          "- **Decks and workbooks.** A starter skill's new file in the chat's folder is\n"
          "  saved like any other file. Changing a deck or workbook GAIA didn't make in\n"
          "  this chat, or that changed since, still asks.\n"
-         "- **Smaller models ask more.** On a small local model such as Qwen3.5-2B,\n"
-         "  Auto asks about some routine commands too. It errs toward asking, never\n"
-         "  toward running something risky.\n"
+         "- **Smaller models ask more.** Qwen3.5-2B may ask about routine commands.\n"
+         "  When the model gives no clear reason, you see **Auto mode flagged this action.**\n"
          "- **Always asked in Auto:** widening the chat's folders, trusting a project\n"
          "  folder's instructions, installing or signing in to a tool's CLI, saving a\n"
          "  skill, sharing with a coding app, erasing memory, anything GAIA's own checks\n"
@@ -3223,7 +3222,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Memory",
-     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the Agent Memory guide.",
+     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. **Delete all** counts all saved memories, including those hidden by filters, and asks before clearing them, conversation history in memory and tool logs. If the count changes, GAIA deletes nothing and asks again with the new total. Learned skills stay. This cannot be undone. See the Agent Memory guide.",
      "",
      "settings.memory"},
     {"agent_ui",
