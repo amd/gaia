@@ -9,7 +9,10 @@ import { SaveError } from './SaveError';
 
 type Preference = Pick<Settings, 'learning_enabled' | 'learning_locked'>;
 
-export function LearningSetting({ memoryOn }: { memoryOn: boolean }) {
+export function LearningSetting({ memoryOn, loadSettings = api.getSettings }: {
+    memoryOn: boolean;
+    loadSettings?: typeof api.getSettings;
+}) {
     const t = useT();
     const [preference, setPreference] = useState<Preference | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -17,13 +20,13 @@ export function LearningSetting({ memoryOn }: { memoryOn: boolean }) {
 
     useEffect(() => {
         let live = true;
-        api.getSettings().then((settings) => {
+        loadSettings().then((settings) => {
             if (live) setPreference(settings);
         }).catch((err) => {
             if (live) setError(err instanceof Error ? err.message : String(err));
         });
         return () => { live = false; };
-    }, []);
+    }, [loadSettings]);
 
     async function toggle() {
         if (!memoryOn || saving || !preference || preference.learning_locked) return;

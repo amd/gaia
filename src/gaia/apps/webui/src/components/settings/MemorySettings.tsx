@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from '../../services/api';
 import * as memoryApi from '../../services/memoryApi';
 import { useChatStore } from '../../stores/chatStore';
@@ -21,6 +21,14 @@ export function MemorySettings() {
     const [error, setError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
     const [offInFeatures, setOffInFeatures] = useState(false);
+
+    // Both switches start from the same response. A new visit gets a fresh
+    // request, and a save only updates the switch the user changed.
+    const initial = useRef<ReturnType<typeof api.getSettings> | null>(null);
+    const loadSettings = useCallback(() => {
+        initial.current ??= api.getSettings();
+        return initial.current;
+    }, []);
 
     useEffect(() => {
         memoryApi.getMemorySettings()
@@ -89,8 +97,8 @@ export function MemorySettings() {
                     </button>
                 </div>
             </section>
-            <LearningSetting memoryOn={!!settings?.memory_enabled && !offInFeatures} />
-            <ChatSummarySetting />
+            <LearningSetting loadSettings={loadSettings} memoryOn={!!settings?.memory_enabled && !offInFeatures} />
+            <ChatSummarySetting loadSettings={loadSettings} />
             <section className="settings-card" aria-label={t('settings.memory.embedder.label')}>
                 <EmbedderSetting />
             </section>
