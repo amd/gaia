@@ -128,7 +128,7 @@ func (m ChatModel) contextBreakdown() string {
 				"from the provider for an online model, from Lemonade for a local one. " +
 				"Another local model server doesn't send a count GAIA can use."
 		}
-		return "No context report yet. It arrives with the agent's first answer."
+		return "No context report yet. It arrives during the agent's first turn."
 	}
 	r := c.report
 	rows := [][2]string{
