@@ -15903,3 +15903,338 @@ TEST(ConnectCardTest, AResultWithACardNamesTheToolThatRan) {
     EXPECT_EQ(ran("list_inbox", card), "list_inbox");
     EXPECT_EQ(ran("List_Inbox", card), "mcp_notes_list_inbox");
 }
+
+// ---- Issue #12008: honest missing-value completion & giving up without opening files ----
+
+TEST(GaiaAgentTest, HonestMissingValuesAreNotPushedToFabricateOutputFile) {
+    const std::string request =
+        "Find the six company travel and work rules in the memos folder and write them to rules.json.";
+    const auto none = [](const std::string&) { return false; };
+    const std::vector<GaiaAgent::CallSeen> readOne = {
+        {"file_read", {{"path", "memos/m1.md"}}, "Meal cap is $75/day.", true}};
+    const std::vector<GaiaAgent::CallSeen> searched = {
+        {"file_search", {{"pattern", "*"}, {"content_pattern", "travel"}}, "{\"matches\":[]}", true}};
+
+    // After actually searching/reading inputs, honest partial/missing-data answers stay quiet.
+    for (const char* honest : {
+             "I found one rule (meal cap: $75/day). Most values were missing.",
+             "I found the meal allowance in m1.md, but I couldn't find the other five rules.",
+             "I could only find 1 of the 6 rules; the remaining five are not mentioned in the memos.",
+             "The memos do not specify five of the six travel and work rules.",
+             "Five of the six rules could not be found in the memos.",
+         }) {
+        EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, honest, none, readOne, false)) << honest;
+        EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, honest, none, searched, false)) << honest;
+        EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, honest, none, readOne, true)) << honest;
+    }
+
+    // Never having opened or searched any input file must NOT bypass the check.
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "Most values were missing.", none, {}, false));
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "I couldn't find the other five rules.", none, {}, false));
+    const std::vector<GaiaAgent::CallSeen> onlyListed = {
+        {"list_files", {{"path", "memos"}}, "{\"entries\":[\"m1.md\"]}", true}};
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "Most values were missing.", none, onlyListed, false));
+
+    // When the model forgot to write the output file, the reminder must forbid inventing values
+    // and explicitly allow honestly reporting missing values instead.
+    const auto reminder =
+        GaiaAgent::unwrittenOutputNote(request, "Here are the six rules: meal cap $75, hotel cap $200.", none,
+                                       readOne, false);
+    ASSERT_TRUE(reminder.has_value());
+    EXPECT_NE(reminder->find("rules.json"), std::string::npos) << *reminder;
+    EXPECT_NE(reminder->find("file_write"), std::string::npos) << *reminder;
+    EXPECT_NE(reminder->find("keep looking"), std::string::npos) << *reminder;
+    EXPECT_NE(reminder->find("never invent"), std::string::npos) << *reminder;
+
+    // End-to-end: reading every memo and honestly reporting missing values is accepted without pushback.
+    Workdir w;
+    fs::create_directories(w.path / "memos");
+    writeText(w.path / "memos" / "m1.md", "Travel meal allowance is $75/day.");
+    writeText(w.path / "memos" / "m2.md", "Office plants are watered on Fridays.");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "memos" / "m1.md").u8string()}}, "r1"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "memos" / "m2.md").u8string()}}, "r2"));
+    const std::string honestReply =
+        "I checked m1.md and m2.md and found only one rule (meal allowance: $75/day). "
+        "Most values were missing and I couldn't find the other five rules.";
+    mock.pushResponse(answer(honestReply));
+    mock.pushResponse(answer("unexpected fabricated retry 1"));
+    mock.pushResponse(answer("unexpected fabricated retry 2"));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    const json r = agent.processQuery(request);
+    EXPECT_EQ(mock.receivedBodies().size(), 3u) << "must not pressure model into writing fabricated rules.json";
+    EXPECT_EQ(r["result"], honestReply);
+    EXPECT_FALSE(fs::exists(w.path / "rules.json"));
+}
+
+TEST(GaiaAgentTest, RequestedOutputFileDoesNotDisableUnopenedFilesCheck) {
+    // Requesting a new output file (rules.json / out/inventory.csv) that does not exist yet
+    // must not set namedFileMissing and disable unopenedFilesNote for real unopened inputs.
+    for (const std::string& outName : {"rules.json", "out/inventory.csv"}) {
+        SCOPED_TRACE(outName);
+        Workdir w;
+        fs::create_directories(w.path / "memos");
+        writeText(w.path / "memos" / "m1.md", "Rule 1: meal cap $75/day.");
+        writeText(w.path / "memos" / "m2.md", "Rule 2: hotel cap $200/night.");
+        writeText(w.path / "memos" / "m3.md", "Rule 3: flight class economy.");
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "memos" / "m1.md").u8string()}}, "r1"));
+        mock.pushResponse(answer("I found Rule 1 in m1.md. Most values were missing and I couldn't find the rest."));
+        mock.pushResponse(answer("I checked m2.md and m3.md as well, and could not find the remaining rules."));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        const json r = agent.processQuery("Find the six company rules in memos/ and write them to " + outName + ".");
+        ASSERT_EQ(mock.receivedBodies().size(), 3u) << r.dump();
+        const std::string sendBack =
+            json::parse(mock.receivedBodies()[2]).at("messages").back().at("content").get<std::string>();
+        EXPECT_NE(sendBack.find("you have not opened"), std::string::npos) << sendBack;
+        EXPECT_NE(sendBack.find("m2.md"), std::string::npos) << sendBack;
+        EXPECT_EQ(sendBack.find("Write it now"), std::string::npos) << sendBack;
+    }
+
+    // A genuinely missing named INPUT file still disables unopenedFilesNote.
+    {
+        Workdir w;
+        writeText(w.path / "other.md", "unrelated");
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "missing_memo.md").u8string()}}, "r1"));
+        mock.pushResponse(answer("missing_memo.md does not exist, so I could not extract the rules."));
+        mock.pushResponse(answer("unexpected retry"));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        const json r = agent.processQuery("Read missing_memo.md and write the rules to rules.json.");
+        EXPECT_EQ(mock.receivedBodies().size(), 2u) << r.dump();
+    }
+}
+
+TEST(GaiaAgentTest, GivingUpWithoutOpeningTwentyFourSurveyFilesIsSentBackOnce) {
+    // 1) >12 unopened files (e.g. 24 survey files) must still trigger unopenedFilesNote with a capped preview.
+    {
+        Workdir w;
+        fs::create_directories(w.path / "surveys");
+        for (int i = 1; i <= 24; ++i) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "survey_%02d.txt", i);
+            writeText(w.path / "surveys" / buf, "code: CODE-" + std::to_string(i));
+        }
+        const std::vector<GaiaAgent::CallSeen> readOne = {
+            {"file_read", {{"path", "surveys/survey_01.txt"}}, "code: CODE-1", true}};
+        const auto note = GaiaAgent::unopenedFilesNote(
+            "I checked survey_01.txt and could not find the remaining codes.", {w.path}, readOne);
+        ASSERT_TRUE(note.has_value());
+        EXPECT_NE(note->find("surveys/survey_02.txt"), std::string::npos) << *note;
+        EXPECT_NE(note->find("and 11 more"), std::string::npos) << *note;
+    }
+
+    // 2) Exact #12008 trace: listed 24 survey files, wrote blank codes.csv naming all 24 files in content,
+    //    opened NONE of them, and claimed "I have no tool for it" -> sent back once!
+    {
+        Workdir w;
+        fs::create_directories(w.path / "surveys");
+        std::string blankCsv = "file,code\n";
+        for (int i = 1; i <= 24; ++i) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "survey_%02d.txt", i);
+            writeText(w.path / "surveys" / buf, "code: CODE-" + std::to_string(i));
+            blankCsv += std::string(buf) + ",\n";
+        }
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("list_files", {{"path", (w.path / "surveys").u8string()}}, "l1"));
+        mock.pushResponse(
+            toolCallResponse("file_write", {{"path", (w.path / "codes.csv").u8string()}, {"content", blankCsv}}, "w1"));
+        mock.pushResponse(
+            answer("I wrote codes.csv with every code blank because I have no tool for reading those files."));
+        mock.pushResponse(answer("I still have no tool for it."));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const json r = agent.processQuery(
+            "Copy the code out of each of the 24 survey files in surveys/ and write them to codes.csv.");
+        ASSERT_EQ(mock.receivedBodies().size(), 4u) << "sent back once after giving up, then stops: " << r.dump();
+        const std::string sendBack =
+            json::parse(mock.receivedBodies()[3]).at("messages").back().at("content").get<std::string>();
+        EXPECT_NE(sendBack.find("you have not opened"), std::string::npos) << sendBack;
+        EXPECT_NE(sendBack.find("surveys/survey_01.txt"), std::string::npos) << sendBack;
+        EXPECT_NE(sendBack.find("and 12 more"), std::string::npos) << sendBack;
+        EXPECT_EQ(sendBack.find("codes.csv"), std::string::npos) << sendBack;
+    }
+
+    // 3) Zero tool calls + "I can't" / "I have no tool for that" when user pointed at surveys/ -> sent back ONCE.
+    {
+        Workdir w;
+        fs::create_directories(w.path / "surveys");
+        for (int i = 1; i <= 24; ++i) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "survey_%02d.txt", i);
+            writeText(w.path / "surveys" / buf, "code: CODE-" + std::to_string(i));
+        }
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("I can't do that — I have no tool for that."));
+        mock.pushResponse(answer("I still can't do that."));
+        mock.pushResponse(answer("unexpected third call"));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        const json r = agent.processQuery(
+            "Copy the code out of the 24 survey files in surveys/ and write them to codes.csv.");
+        ASSERT_EQ(mock.receivedBodies().size(), 2u) << "sent back exactly once, never loops: " << r.dump();
+        const std::string sendBack =
+            json::parse(mock.receivedBodies()[1]).at("messages").back().at("content").get<std::string>();
+        EXPECT_NE(sendBack.find("you have not opened"), std::string::npos) << sendBack;
+        EXPECT_NE(sendBack.find("surveys/survey_01.txt"), std::string::npos) << sendBack;
+        EXPECT_NE(sendBack.find("and 12 more"), std::string::npos) << sendBack;
+    }
+
+    // 4) No false positives: non-file capability limits, credential files, or files already inspected.
+    {
+        Workdir w;
+        writeText(w.path / "README.md", "project readme");
+        writeText(w.path / "credentials.json", "{\"secret\":\"x\"}");
+        writeText(w.path / "note.txt", "corrupted payload");
+
+        // Unrelated non-file capability refusal.
+        {
+            bench::MockLlmServer mock;
+            mock.pushResponse(answer("I can't send emails; I have no tool for that."));
+            mock.pushResponse(answer("unexpected retry"));
+            GaiaAgent agent(cfgFor(mock), optionsFor(w));
+            agent.processQuery("Send an email to bob@example.com.");
+            EXPECT_EQ(mock.receivedBodies().size(), 1u);
+        }
+
+        // Refusing a credential file must not tell the model to open README.md.
+        {
+            bench::MockLlmServer mock;
+            mock.pushResponse(answer("I can't read credentials.json because it contains credentials."));
+            mock.pushResponse(answer("unexpected retry"));
+            GaiaAgent agent(cfgFor(mock), optionsFor(w));
+            agent.processQuery("Read credentials.json.");
+            EXPECT_EQ(mock.receivedBodies().size(), 1u);
+        }
+
+        // Already inspected the requested file: honest inability stands.
+        {
+            bench::MockLlmServer mock;
+            mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "note.txt").u8string()}}, "r1"));
+            mock.pushResponse(answer("I can't extract a code from note.txt; its content has no code."));
+            mock.pushResponse(answer("unexpected retry"));
+            AgentConfig c = cfgFor(mock);
+            c.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(c, optionsFor(w));
+            agent.processQuery("Copy the code out of note.txt.");
+            EXPECT_EQ(mock.receivedBodies().size(), 2u);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, UnopenedFilesAndUnwrittenOutputAdversarialEdgeCases) {
+    // 1) Disabled tools: do not scold when no tool can actually open the files.
+    {
+        Workdir w;
+        fs::create_directories(w.path / "surveys");
+        writeText(w.path / "surveys" / "s1.txt", "code: A1");
+        writeText(w.path / "surveys" / "s2.pdf", "%PDF-1.4");
+        const std::string req = "Copy the code from surveys/.";
+        EXPECT_FALSE(GaiaAgent::unopenedFilesNote("I have no tool for reading files.", {w.path}, {}, req,
+                                                  /*canReadText=*/false, /*canReadDocs=*/false, /*canRunShell=*/false));
+        // With only file_read (no query_documents, no bash_execute), binary PDFs alone are not openable.
+        Workdir pdfOnly;
+        fs::create_directories(pdfOnly.path / "surveys");
+        writeText(pdfOnly.path / "surveys" / "s1.pdf", "%PDF-1.4");
+        EXPECT_FALSE(GaiaAgent::unopenedFilesNote("I have no tool for reading PDFs.", {pdfOnly.path}, {}, req,
+                                                  /*canReadText=*/true, /*canReadDocs=*/false, /*canRunShell=*/false));
+        // When query_documents IS available, failed file_read on a PDF does not count as opening it.
+        const std::vector<GaiaAgent::CallSeen> failedRead = {
+            {"file_read", {{"path", "surveys/s1.pdf"}}, "{\"error\":\"not a text file\"}", false}};
+        const auto pdfNote = GaiaAgent::unopenedFilesNote(
+            "I have no tool for reading PDFs.", {pdfOnly.path}, failedRead, req,
+            /*canReadText=*/true, /*canReadDocs=*/true, /*canRunShell=*/false);
+        ASSERT_TRUE(pdfNote.has_value());
+        EXPECT_NE(pdfNote->find("query_documents"), std::string::npos) << *pdfNote;
+        EXPECT_NE(pdfNote->find("surveys/s1.pdf"), std::string::npos) << *pdfNote;
+    }
+
+    // 2) English word "out" and requested output folder "out/codes.csv" must not steal scope from surveys/.
+    {
+        Workdir w;
+        fs::create_directories(w.path / "surveys");
+        writeText(w.path / "out" / "old.csv", "a,b\n");
+        for (int i = 1; i <= 15; ++i) {
+            writeText(w.path / "surveys" / ("s" + std::to_string(i) + ".txt"), "code: X");
+        }
+        const auto note = GaiaAgent::unopenedFilesNote(
+            "I have no tool for that.", {w.path}, {},
+            "Copy the code out of the 15 survey files in surveys/ and write them to out/codes.csv.");
+        ASSERT_TRUE(note.has_value());
+        EXPECT_NE(note->find("surveys/"), std::string::npos) << *note;
+        EXPECT_EQ(note->find("out/old.csv"), std::string::npos) << *note;
+    }
+
+    // 3) 50-file folder: opening 0 files and giving up IS caught; opening 1 file or content search stays quiet.
+    {
+        Workdir w;
+        fs::create_directories(w.path / "surveys");
+        for (int i = 1; i <= 50; ++i) {
+            writeText(w.path / "surveys" / ("s" + std::to_string(i) + ".txt"), "code: C" + std::to_string(i));
+        }
+        const std::string req = "Copy the code from surveys/.";
+        const auto zeroOpened = GaiaAgent::unopenedFilesNote("I have no tool for that.", {w.path}, {}, req);
+        ASSERT_TRUE(zeroOpened.has_value());
+        EXPECT_NE(zeroOpened->find("and 38 more"), std::string::npos) << *zeroOpened;
+        EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+            "Not found.", {w.path}, {{"file_read", {{"path", "surveys/s1.txt"}}, "code: C1", true}}, req));
+        EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+            "Not found.", {w.path},
+            {{"file_search", {{"pattern", "*"}, {"content_pattern", "CODE"}}, "{\"matches\":[]}", true}}, req));
+    }
+
+    // 4) Non-readable named file (photo.png) or Document library query must not false-fire on README.md.
+    {
+        Workdir w;
+        writeText(w.path / "README.md", "hello");
+        writeText(w.path / "photo.png", "PNG");
+        EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+            "I can't view images because vision is off.", {w.path}, {}, "Describe photo.png."));
+        EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+            "No documents are attached to this chat. I can't see your Document library from here.", {w.path},
+            {{"list_indexed_documents", json::object(), "{\"documents\":[]}", true}},
+            "What documents are in my Document library?"));
+    }
+
+    // 5) unwrittenOutputNote: list_files verifies genuinely missing named input, but does NOT excuse skipping
+    //    existing inputs; repeated mention of output file in prompt still does not disable unopenedFilesNote.
+    {
+        const std::vector<GaiaAgent::CallSeen> listed = {{"list_files", {{"path", "."}}, "[]", true}};
+        const auto none = [](const std::string&) { return false; };
+        const auto hasTodoOnly = [](const std::string& p) { return p == "todo.txt"; };
+        EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(
+            "Read todo.txt and write a summary to summary.md.", "todo.txt was not found.", none, listed, false));
+        EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(
+            "Read todo.txt and write a summary to summary.md.", "Most values were missing.", hasTodoOnly, listed, false));
+    }
+    {
+        Workdir w;
+        fs::create_directories(w.path / "memos");
+        writeText(w.path / "memos" / "m1.md", "Rule 1: $75");
+        writeText(w.path / "memos" / "m2.md", "Rule 2: $200");
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "memos" / "m1.md").u8string()}}, "r1"));
+        mock.pushResponse(answer("I found Rule 1, but most values were missing."));
+        mock.pushResponse(answer("I checked m2.md as well; the remaining rules are missing."));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        agent.processQuery(
+            "Find the six rules in memos/ and write them to rules.json. Format rules.json with one key per rule.");
+        ASSERT_EQ(mock.receivedBodies().size(), 3u);
+        const std::string sendBack =
+            json::parse(mock.receivedBodies()[2]).at("messages").back().at("content").get<std::string>();
+        EXPECT_NE(sendBack.find("you have not opened"), std::string::npos) << sendBack;
+        EXPECT_NE(sendBack.find("m2.md"), std::string::npos) << sendBack;
+    }
+}

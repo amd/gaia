@@ -688,11 +688,15 @@ public:
     /// True when a saved preference asks for short answers.
     static bool prefersShortAnswers(const std::string& preference);
 
-    /// The answer says something is absent while files under roots that could
-    /// hold it were never opened: names them.
+    /// The answer says something is absent, or gives up ("I can't" / "no tool"),
+    /// while files under roots that could hold it were never opened: names them.
     static std::optional<std::string> unopenedFilesNote(const std::string& answer,
                                                         const std::vector<std::filesystem::path>& roots,
-                                                        const std::vector<CallSeen>& calls);
+                                                        const std::vector<CallSeen>& calls,
+                                                        const std::string& request = "",
+                                                        bool canReadText = true,
+                                                        bool canReadDocs = true,
+                                                        bool canRunShell = true);
 
     /// The answer says something is absent, no lookup tool ran, and the turn is about a
     /// local or tool-checkable target rather than general knowledge or prose.

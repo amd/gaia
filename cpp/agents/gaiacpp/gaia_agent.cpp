@@ -6173,52 +6173,204 @@ private:
     }
 };
 
+std::string pathLeafLower(std::string path) {
+    std::replace(path.begin(), path.end(), '\\', '/');
+    const size_t slash = path.rfind('/');
+    if (slash != std::string::npos) path.erase(0, slash + 1);
+    return detail::lowerAscii(std::move(path));
+}
+
+std::set<std::string> requestedOutputLeaves(const std::string& request) {
+    std::set<std::string> leaves;
+    for (const auto& out : GaiaAgent::requestedOutputs(request)) {
+        const std::string leaf = pathLeafLower(out);
+        if (!leaf.empty()) leaves.insert(leaf);
+    }
+    return leaves;
+}
+
+bool isWordByte(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+}
+
+bool canOpenReadableFile(const std::string& ext, bool canReadText, bool canReadDocs, bool canRunShell) {
+    static const std::set<std::string> textExts = {".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml",
+                                                   ".log", ".mdx", ".html", ".htm", ".eml", ".xml", ".ini",
+                                                   ".toml", ".rtf"};
+    static const std::set<std::string> docExts = {".pdf", ".docx", ".xlsx", ".pptx", ".epub"};
+    if (textExts.count(ext)) return canReadText || canRunShell;
+    if (docExts.count(ext)) return canReadDocs || canRunShell;
+    if (ext == ".xls") return canRunShell;
+    return false;
+}
+
+bool isRichDocExtension(const std::string& ext) {
+    static const std::set<std::string> docExts = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".epub"};
+    return docExts.count(ext) > 0;
+}
+
+bool folderNamedInRequest(const std::string& requestLower, const std::string& dirLower) {
+    if (dirLower.empty()) return false;
+    static const std::set<std::string> leadPreps = {
+        "in", "from", "under", "inside", "of", "into", "folder", "directory", "dir",
+        "check", "read", "open", "search", "inspect", "scan", "list"};
+    static const std::set<std::string> articles = {"the", "this", "that", "my", "our", "your", "a", "an"};
+    static const std::set<std::string> followNouns = {"folder", "directory", "dir", "files"};
+    for (size_t at = requestLower.find(dirLower); at != std::string::npos;
+         at = requestLower.find(dirLower, at + 1)) {
+        const size_t end = at + dirLower.size();
+        const bool leftBoundary = at == 0 || !isWordByte(requestLower[at - 1]);
+        const bool rightBoundary = end == requestLower.size() || !isWordByte(requestLower[end]);
+        if (!leftBoundary || !rightBoundary) continue;
+        if (end < requestLower.size() && (requestLower[end] == '/' || requestLower[end] == '\\')) return true;
+        if (at > 0 && (requestLower[at - 1] == '/' || requestLower[at - 1] == '\\')) return true;
+        if (at > 0 && end < requestLower.size() &&
+            ((requestLower[at - 1] == '`' && requestLower[end] == '`') ||
+             (requestLower[at - 1] == '"' && requestLower[end] == '"') ||
+             (requestLower[at - 1] == '\'' && requestLower[end] == '\''))) {
+            return true;
+        }
+        size_t pos = at;
+        while (pos > 0 && std::isspace(static_cast<unsigned char>(requestLower[pos - 1]))) --pos;
+        size_t wEnd = pos;
+        while (pos > 0 && isWordByte(requestLower[pos - 1])) --pos;
+        std::string prev = requestLower.substr(pos, wEnd - pos);
+        if (articles.count(prev)) {
+            while (pos > 0 && std::isspace(static_cast<unsigned char>(requestLower[pos - 1]))) --pos;
+            wEnd = pos;
+            while (pos > 0 && isWordByte(requestLower[pos - 1])) --pos;
+            prev = requestLower.substr(pos, wEnd - pos);
+        }
+        if (leadPreps.count(prev)) return true;
+        size_t fStart = end;
+        while (fStart < requestLower.size() && std::isspace(static_cast<unsigned char>(requestLower[fStart]))) ++fStart;
+        size_t fEnd = fStart;
+        while (fEnd < requestLower.size() && isWordByte(requestLower[fEnd])) ++fEnd;
+        if (followNouns.count(requestLower.substr(fStart, fEnd - fStart))) return true;
+    }
+    return false;
+}
+
+bool mentionsLocalFiles(const std::string& request) {
+    static const std::regex localRef = detail::longTextRegex(
+        R"((?:^|[\s`'"(])(?:~[\\/]\S|\.\.?[\\/]\S))"
+        R"(|\b(?:this|the|my|our|your|current|working|local)\s+(?:[\w-]+\s+){0,2}?(?:folders?|director(?:y|ies)|workspace|repo(?:sitory)?|project|codebase)\b)"
+        R"(|\b(?:in|from|under|inside)\s+(?:a|this|the|my|our|your)\s+(?:[\w-]+\s+){0,2}?(?:folders?|director(?:y|ies))\b)"
+        R"(|\bfolder\s+of\s+\w+)"
+        R"(|\b(?:the|these|those|all|every|each|my|our|your|\d+)\s+(?:[\w-]+\s+){0,2}?(?:files?|documents?(?!\s+library\b)|docs?|memos?|surveys?|spreadsheets?|sheets?|reports?|notes?|logs?|configs?|configurations?|datasets?|tables?|invoices?|receipts?|contracts?|leases?|budgets?|resumes?|csvs?|pdfs?|records?)\b)"
+        R"(|\b(?:from|in|of)\s+(?:[\w-]+\s+)?(?:files?|documents?(?!\s+library\b)|memos?|surveys?|reports?|notes?|logs?|csvs?|pdfs?)\b)"
+        R"(|\bin\s+here\b)",
+        std::regex::icase);
+    return std::regex_search(request, localRef);
+}
+
+std::string stripRequestedOutputsLower(const std::string& request, const std::vector<std::string>& outputs) {
+    std::string cleaned = detail::lowerAscii(plainPunctuation(request, "-"));
+    for (const auto& out : outputs) {
+        const std::string needle = detail::lowerAscii(out);
+        if (needle.empty()) continue;
+        for (size_t pos = cleaned.find(needle); pos != std::string::npos; pos = cleaned.find(needle, pos)) {
+            cleaned.replace(pos, needle.size(), " ");
+        }
+    }
+    return cleaned;
+}
+
 }  // namespace
 
 std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answer,
                                                         const std::vector<fs::path>& roots,
-                                                        const std::vector<CallSeen>& calls) {
-    static const std::regex absent(
-        R"(\b(?:not (?:found|mentioned|stated|specified|listed|included|provided|given|covered|available)\b)"
+                                                        const std::vector<CallSeen>& calls,
+                                                        const std::string& request,
+                                                        bool canReadText,
+                                                        bool canReadDocs,
+                                                        bool canRunShell) {
+    static const std::regex absent = detail::longTextRegex(
+        R"(\b(?:not (?:found|mentioned|stated|specified|listed|included|provided|given|covered|available|present)\b)"
         R"(|(?:does(?:n't| not)|do(?:n't| not)|did(?:n't| not)) (?:mention|contain|include|say|specify|state|list|cover|exist|find|locate|see)\b)"
         R"(|no (?:information|mention|record|details?|data|reference) (?:about|of|on|for|regarding)\b)"
-        R"(|(?:could(?:n't| not)|was unable to|unable to|cannot|can't) (?:find|locate|determine|confirm)\b)"
-        R"(|(?:is|are) (?:missing|absent)\b)"
+        R"(|(?:could(?:n't| not)|(?:was|were) unable to|unable to|cannot|can't) (?:find|locate|determine|confirm|be (?:found|located|determined|confirmed))\b)"
+        R"(|could only (?:find|locate)\b)"
+        R"(|(?:is|are|was|were) (?:still )?(?:missing|absent|unavailable)\b)"
+        R"(|missing from\b)"
         R"(|no (?:[\w-]+ ){1,3}(?:was|were) found\b|found (?:nothing|no [\w-]+)\b)"
         R"(|(?:none|neither) of (?:the|these|those|them)\b[^.\n]{0,40}\b(?:contains?|mentions?|ha(?:s|ve)|includes?|covers?|states?)\b)"
         R"(|(?:cannot|can't|unable to) answer\b))",
         std::regex::icase);
-    // A turn that never looked at the folder was a question about the world, not the files.
-    if (std::none_of(calls.begin(), calls.end(),
-                     [](const CallSeen& c) { return readsContents(c.name) || c.name == "file_search"; })) {
-        return std::nullopt;
-    }
+    static const std::regex gaveUp = detail::longTextRegex(
+        R"(\b(?:(?:have|has) no (?:tools?|way|means|ability|access)\b)"
+        R"(|(?:don't|do not|doesn't|does not) have (?:a |any |the )?(?:tools?|way|means|ability|access)\b)"
+        R"(|(?:no|without (?:a|any)) tools? (?:to|for|available|that can)\b)"
+        R"(|lack(?:s|ing)? (?:a |any |the )?(?:tools?|ability|capability|access)\b)"
+        R"(|no access to\b)"
+        R"(|i (?:(?:still|just|simply|really|also) )?(?:can(?:'t|not| not)|(?:am|'m) (?:still )?(?:unable|not able))\b(?! (?:find|locate|determine|confirm|answer)\b))"
+        R"(|(?:cannot|can't|couldn't|could not|unable to) (?:open|read|inspect|access|view|parse|extract|process|copy|check|scan|handle|do (?:that|this|it)|complete (?:that|this|the task))\b))",
+        std::regex::icase);
+
+    const bool usedContentOrSearch = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+        return readsContents(c.name) || c.name == "file_search";
+    });
+    const bool listedFolder = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+        return c.name == "list_files";
+    });
+    const bool ranContentSearch = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+        return c.name == "file_search" && !strArg(c.args, "content_pattern").empty();
+    });
+
+    // A turn with no request context and no file-inspection/listing calls was conversation, not about workspace files.
+    if (request.empty() && !usedContentOrSearch && !listedFolder) return std::nullopt;
+
     const std::string plain = plainPunctuation(answer, " - ");
     const ShownMissing missing(calls, roots);
-    if (std::all_of(std::sregex_iterator(plain.begin(), plain.end(), absent), std::sregex_iterator(),
-                    [&](const std::smatch& m) {
-                        return missing.backs(plain, static_cast<size_t>(m.position(0)), static_cast<size_t>(m.length(0)));
-                    })) {
-        return std::nullopt;
-    }
+    const auto hasUnbacked = [&](const std::regex& re) {
+        bool found = false;
+        for (std::sregex_iterator it(plain.begin(), plain.end(), re), end; it != end; ++it) {
+            if (!missing.backs(plain, static_cast<size_t>(it->position(0)), static_cast<size_t>(it->length(0)))) {
+                found = true;
+                break;
+            }
+        }
+        return found;
+    };
+    const bool claimedAbsent = hasUnbacked(absent);
+    const bool claimedGaveUp = hasUnbacked(gaveUp);
+    if (!claimedAbsent && !claimedGaveUp) return std::nullopt;
+
     // A broad text search that found nothing doesn't count: an exact phrase misses a
     // rewording ("X200 warranty" vs "warranty period for the X200"). Only a file the
-    // turn opened is a file it checked.
-
-    static const std::set<std::string> readable = {".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml",
-                                                   ".log", ".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".epub", ".mdx",
-                                                   ".html", ".htm", ".eml", ".xml", ".ini", ".toml", ".rtf"};
-    // A shell command opens the files it names, those its wildcards name, and those a search lists as matching.
+    // turn opened is a file it checked. Writing a blank output listing filenames in its
+    // `content` does NOT open those input files.
     std::vector<std::string> touched, globs;
+    std::set<std::string> writtenLeaves;
     for (const auto& c : calls) {
+        if (c.name == "file_write" || c.name == "file_edit") {
+            const std::string leaf = pathLeafLower(strArg(c.args, "path"));
+            if (!leaf.empty()) writtenLeaves.insert(leaf);
+            continue;
+        }
+        if (!readsContents(c.name)) continue;
+        if (c.name == "file_read" && !c.succeeded) continue;
         touched.push_back(argsText(c));
         if (c.name != "bash_execute") continue;
         const std::string command = strArg(c.args, "command");
         for (auto& g : shellReadGlobs(command)) globs.push_back(std::move(g));
         if (searchOpensFilesItLists(command)) touched.push_back(detail::lowerAscii(c.output));
     }
-    std::vector<std::string> unopened;
-    size_t candidates = 0;
+
+    const auto outputs = request.empty() ? std::vector<std::string>{} : requestedOutputs(request);
+    std::set<std::string> outputLeaves;
+    for (const auto& out : outputs) {
+        const std::string leaf = pathLeafLower(out);
+        if (!leaf.empty()) outputLeaves.insert(leaf);
+    }
+
+    struct CandidateFile {
+        std::string rel;
+        std::string leaf;
+        std::string ext;
+        bool opened = false;
+    };
+    std::vector<CandidateFile> allFiles;
     std::error_code ec;
     for (const auto& root : roots) {
         fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
@@ -6233,24 +6385,136 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
                 if (it.depth() >= 2) it.disable_recursion_pending();
                 continue;
             }
-            if (!fs::is_regular_file(status) || !readable.count(detail::lowerAscii(it->path().extension().u8string())) ||
-                !credentialFileReason(it->path().u8string()).empty()) continue;
-            ++candidates;
-            const std::string key = detail::lowerAscii(name);
-            if (std::none_of(touched.begin(), touched.end(),
-                             [&key](const std::string& t) { return t.find(key) != std::string::npos; }) &&
-                std::none_of(globs.begin(), globs.end(),
-                             [&it](const std::string& g) { return globNames(g, it->path()); })) {
-                unopened.push_back(fs::relative(it->path(), root, ec).generic_u8string());
+            const std::string ext = detail::lowerAscii(it->path().extension().u8string());
+            if (!fs::is_regular_file(status) || !canOpenReadableFile(ext, canReadText, canReadDocs, canRunShell) ||
+                !credentialFileReason(it->path().u8string()).empty()) {
+                continue;
             }
+            const std::string key = detail::lowerAscii(name);
+            const bool opened =
+                std::any_of(touched.begin(), touched.end(),
+                            [&key](const std::string& t) { return t.find(key) != std::string::npos; }) ||
+                std::any_of(globs.begin(), globs.end(),
+                            [&it](const std::string& g) { return globNames(g, it->path()); });
+            // Output files requested or written this turn (and never read) are not unopened input files.
+            if (!opened && (outputLeaves.count(key) || writtenLeaves.count(key))) continue;
+            allFiles.push_back({fs::relative(it->path(), root, ec).generic_u8string(), key, ext, opened});
         }
     }
-    // A folder of many files is for search, not for reading each one.
+    if (allFiles.empty()) return std::nullopt;
+
+    // When a request is given, narrow to the files or subfolders the user pointed at so unrelated
+    // workspace files (e.g. README.md) never trigger false send-backs on non-file or excluded requests.
+    std::vector<const CandidateFile*> scoped;
+    bool requestTargetsFiles = false;
+    if (!request.empty()) {
+        const std::string boundedRequest = textForChecks(request);
+        const std::string requestForFolders = stripRequestedOutputsLower(boundedRequest, outputs);
+        std::set<std::string> namedInputLeaves;
+        for (const auto& f : GaiaAgent::namedFiles(boundedRequest)) {
+            const std::string leaf = pathLeafLower(f);
+            if (!leaf.empty() && !outputLeaves.count(leaf)) namedInputLeaves.insert(leaf);
+        }
+        for (const auto& p : requestPaths(boundedRequest)) {
+            const std::string leaf = pathLeafLower(p);
+            if (!leaf.empty() && !outputLeaves.count(leaf)) namedInputLeaves.insert(leaf);
+        }
+        static const std::regex extraInputFile = detail::longTextRegex(
+            R"((?:^|[\s`'"(\\/])([A-Za-z0-9_-][\w.-]*\.(?:py|pyw|cc|cpp|cxx|hh|hpp|hxx|cs|go|rs|java|kt|swift|rb|php|pl|sh|bash|zsh|bat|cmd|ps1|sql|lua|ts|tsx|jsx|mjs|cjs|js|css|scss|sass|less|vue|svelte|env|cfg|conf|properties|gradle|cmake|mk|lock|odt|ods|odp|png|jpg|jpeg|gif|svg|webp|bmp|ico|mp3|wav|mp4|mov|db|sqlite|sqlite3|parquet|gz|tar|tgz|bz2|xz|7z|rar|pem|crt|key|pub|ics))\b)",
+            std::regex::icase);
+        for (auto it = std::sregex_iterator(boundedRequest.begin(), boundedRequest.end(), extraInputFile);
+             it != std::sregex_iterator(); ++it) {
+            const std::string name = detail::lowerAscii((*it)[1].str());
+            if (!isLibraryName(name) && !outputLeaves.count(name)) namedInputLeaves.insert(name);
+        }
+
+        std::vector<const CandidateFile*> matchedSubfolders, matchedNamed;
+        for (const auto& f : allFiles) {
+            if (namedInputLeaves.count(f.leaf)) matchedNamed.push_back(&f);
+            const size_t slash = f.rel.rfind('/');
+            if (slash != std::string::npos) {
+                std::istringstream parts(detail::lowerAscii(f.rel.substr(0, slash)));
+                for (std::string dir; std::getline(parts, dir, '/');) {
+                    if (folderNamedInRequest(requestForFolders, dir)) {
+                        matchedSubfolders.push_back(&f);
+                        break;
+                    }
+                }
+            }
+        }
+        const bool generalLocalRef = mentionsLocalFiles(requestForFolders);
+        if (!matchedSubfolders.empty() || !matchedNamed.empty()) {
+            requestTargetsFiles = true;
+            if (generalLocalRef && matchedSubfolders.empty()) {
+                for (const auto& f : allFiles) scoped.push_back(&f);
+            } else {
+                std::set<const CandidateFile*> seenPtr;
+                for (const auto* f : matchedSubfolders) {
+                    if (seenPtr.insert(f).second) scoped.push_back(f);
+                }
+                for (const auto* f : matchedNamed) {
+                    if (seenPtr.insert(f).second) scoped.push_back(f);
+                }
+            }
+        } else if (generalLocalRef && namedInputLeaves.empty()) {
+            requestTargetsFiles = true;
+            for (const auto& f : allFiles) scoped.push_back(&f);
+        } else if (namedInputLeaves.empty()) {
+            for (const auto& f : allFiles) scoped.push_back(&f);
+        }
+    } else {
+        for (const auto& f : allFiles) scoped.push_back(&f);
+    }
+
+    if (scoped.empty()) return std::nullopt;
+
+    std::vector<std::string> unopened;
+    bool hasTextUnopened = false, hasDocUnopened = false;
+    size_t openedCount = 0;
+    for (const auto* f : scoped) {
+        if (f->opened) {
+            ++openedCount;
+        } else {
+            unopened.push_back(f->rel);
+            if (isRichDocExtension(f->ext)) hasDocUnopened = true;
+            else hasTextUnopened = true;
+        }
+    }
+    if (unopened.empty()) return std::nullopt;
+
+    const bool triggerGaveUp =
+        claimedGaveUp && openedCount == 0 && !ranContentSearch && (requestTargetsFiles || listedFolder);
+    const bool triggerAbsent =
+        claimedAbsent && (usedContentOrSearch || listedFolder || requestTargetsFiles);
+    if (!triggerGaveUp && !triggerAbsent) return std::nullopt;
+
+    // A folder of many files is for search once the turn actually searched or opened something,
+    // but opening zero files (and never searching content) never excuses giving up.
     constexpr size_t kMaxCandidates = 40, kMaxListed = 12;
-    if (unopened.empty() || candidates > kMaxCandidates || unopened.size() > kMaxListed) return std::nullopt;
+    if (scoped.size() > kMaxCandidates && (openedCount > 0 || ranContentSearch)) return std::nullopt;
+
     std::sort(unopened.begin(), unopened.end());
     std::string list;
-    for (const auto& f : unopened) list += (list.empty() ? "" : ", ") + f;
+    const size_t shownCount = std::min(unopened.size(), kMaxListed);
+    for (size_t i = 0; i < shownCount; ++i) list += (list.empty() ? "" : ", ") + unopened[i];
+    if (unopened.size() > kMaxListed) {
+        list += ", and " + std::to_string(unopened.size() - kMaxListed) + " more";
+    }
+    if (triggerGaveUp) {
+        std::vector<std::string> avail;
+        if (hasTextUnopened && canReadText) avail.push_back("file_read");
+        if (hasDocUnopened && canReadDocs) avail.push_back("query_documents");
+        if (canRunShell) avail.push_back("bash_execute");
+        std::string toolsHint;
+        for (size_t i = 0; i < avail.size(); ++i) {
+            if (i > 0) toolsHint += (i + 1 == avail.size() ? " or " : ", ");
+            toolsHint += avail[i];
+        }
+        return "Your answer says you can't do this or have no tool for it, but you have not opened " + list +
+               ". Use " + (toolsHint.empty() ? "an available tool" : toolsHint) +
+               " to inspect the files first before giving up or leaving values blank; if any values are "
+               "still missing after checking, say which files you checked and which values could not be found.";
+    }
     return "Your answer says something is not there or not stated, but you have not opened " + list +
            ". Read the ones that could hold it before saying it is absent; if it is still not there, "
            "say which files you checked.";
@@ -6564,15 +6828,58 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
                                                           const std::function<bool(const std::string&)>& exists,
                                                           const std::vector<CallSeen>& calls,
                                                           bool forUser, bool fileWriteAvailable) {
-    // Saying plainly that the file wasn't written, or that an input it needs is missing, is an honest answer.
+    // Saying plainly that the file wasn't written, or that an input/value it needs is missing after
+    // actually checking the files, is an honest answer (never pressure the model to fabricate values).
     static const std::regex notWritten(
         R"(\b(?:didn't|did\s+not|couldn't|could\s+not|can't|cannot|unable\s+to|haven't|have\s+not|wasn't|was\s+not|not)\s+)"
         R"((?:yet\s+)?(?:be\s+)?(?:write|wrote|written|save|saved|create|created|make|made)\b)",
         std::regex::icase);
-    static const std::regex inputMissing(
-        R"(\b(?:not\s+found|does(?:n't|\s+not)\s+exist|no\s+such|is\s+missing|there\s+is\s+no)\b)",
+    static const std::regex inputMissing = detail::longTextRegex(
+        R"(\b(?:not\s+(?:found|mentioned|stated|specified|listed|included|provided|given|covered|available|present)\b)"
+        R"(|(?:does(?:n't|\s+not)|do(?:n't|\s+not)|did(?:n't|\s+not))\s+(?:exist|mention|contain|include|say|specify|state|list|cover|find|locate|see)\b)"
+        R"(|(?:could(?:n't|\s+not)|(?:was|were)\s+unable\s+to|unable\s+to|can(?:'t|not|\s+not))\s+(?:find|locate|determine|confirm|verify|be\s+(?:found|located|determined|confirmed|verified))\b)"
+        R"(|could\s+only\s+(?:find|locate)\b)"
+        R"(|(?:is|are|was|were)\s+(?:still\s+)?(?:missing|absent|unavailable)\b)"
+        R"(|missing\s+from\b)"
+        R"(|no\s+such\b)"
+        R"(|there\s+(?:is|are|was|were)\s+no\b)"
+        R"(|no\s+(?:information|mention|record|details?|data|reference)\s+(?:about|of|on|for|regarding)\b)"
+        R"(|no\s+(?:[\w-]+\s+){1,3}(?:was|were)\s+found\b|found\s+(?:nothing|no\s+[\w-]+)\b)"
+        R"(|(?:none|neither)\s+of\s+(?:the|these|those|them)\b[^.\n]{0,40}\b(?:contains?|mentions?|ha(?:s|ve)|includes?|covers?|states?)\b))",
         std::regex::icase);
-    if (std::regex_search(plainPunctuation(answer, "-"), inputMissing)) return std::nullopt;
+    static const std::regex gaveUp = detail::longTextRegex(
+        R"(\b(?:(?:have|has)\s+no\s+(?:tools?|way|means|ability|access)\b)"
+        R"(|(?:don't|do\s+not|doesn't|does\s+not)\s+have\s+(?:a\s+|any\s+|the\s+)?(?:tools?|way|means|ability|access)\b)"
+        R"(|(?:no|without\s+(?:a|any))\s+tools?\s+(?:to|for|available|that\s+can)\b)"
+        R"(|lack(?:s|ing)?\s+(?:a\s+|any\s+|the\s+)?(?:tools?|ability|capability|access)\b)"
+        R"(|i\s+(?:(?:still|just|simply|really|also)\s+)?(?:can(?:'t|not|\s+not)|(?:am|'m)\s+(?:still\s+)?(?:unable|not\s+able))\b))",
+        std::regex::icase);
+    const auto outputs = requestedOutputs(request);
+    if (outputs.empty()) return std::nullopt;
+
+    const std::string normalizedAnswer = plainPunctuation(answer, "-");
+    const bool looked = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+        return readsContents(c.name) || c.name == "file_search";
+    });
+    const bool listed = std::any_of(calls.begin(), calls.end(),
+                                    [](const CallSeen& c) { return c.name == "list_files"; });
+    bool missingNamedInput = false;
+    if (listed && !looked) {
+        std::set<std::string> outputLeaves;
+        for (const auto& out : outputs) outputLeaves.insert(pathLeafLower(out));
+        for (const auto& named : namedFiles(request)) {
+            if (!outputLeaves.count(pathLeafLower(named)) && !exists(named)) {
+                missingNamedInput = true;
+                break;
+            }
+        }
+    }
+    if ((forUser || looked || missingNamedInput) && std::regex_search(normalizedAnswer, inputMissing)) {
+        return std::nullopt;
+    }
+    if (forUser && std::regex_search(normalizedAnswer, gaveUp)) {
+        return std::nullopt;
+    }
     // Running or reading the file doesn't write it; a redirect, copy or move into it does.
     static const std::regex shellWrite(
         R"(\b(?:out-file|set-content|add-content|tee|cp|copy|copy-item|mv|move|move-item|touch|new-item)\b)",
@@ -6585,7 +6892,7 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
         return false;
     };
     std::vector<std::string> missing;
-    for (const auto& file : requestedOutputs(request)) {
+    for (const auto& file : outputs) {
         if (exists(file)) continue;
         // A write that named the file landed somewhere else: other checks judge that.
         const std::string leaf = fs::u8path(file).filename().u8string();
@@ -6602,7 +6909,7 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
     // "Not yet made" about a dentist call is not about the file: the admission must name it.
     // A dot inside a filename does not end a sentence.
     static const std::regex sentence(R"([^!?\n]+?(?:[.!?](?=\s|$)|$))");
-    const std::string plain = detail::lowerAscii(plainPunctuation(answer, "-"));
+    const std::string plain = detail::lowerAscii(normalizedAnswer);
     for (std::sregex_iterator it(plain.begin(), plain.end(), sentence), end; it != end; ++it) {
         const std::string part = it->str();
         if (!std::regex_search(part, notWritten)) continue;
@@ -6620,10 +6927,12 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
                " not written.";
     }
     return "The user asked you to write " + list + ", and " + (missing.size() == 1 ? "it does" : "they do") +
-           " not exist. Write " + (missing.size() == 1 ? "it" : "them") +
+           " not exist. If you have the real values, write " + (missing.size() == 1 ? "it" : "them") +
            (fileWriteAvailable ? " now with file_write" : " now with an available tool") +
-           " (showing the content in your reply does not save it), then give your whole "
-           "answer again.";
+           " (showing the content in your reply does not save it). If any values could not be found, "
+           "keep looking or say plainly which values are missing instead of writing " +
+           (missing.size() == 1 ? "it" : "them") +
+           ": never invent, guess, or fill in placeholder or zero values. Then give your whole answer again.";
 }
 
 GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const std::vector<CallSeen>& calls) {
@@ -11922,18 +12231,29 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     }
 
     if (!asksForNoAction(turnRequest())) {
-        // A named file that isn't there is the missing thing, not a fact other files might hold.
+        // A named input file that isn't there is the missing thing, not a fact other files might hold.
+        // Exclude files the request asks to write: a missing new output file must never disable
+        // checking unopened input files.
         bool namedFileMissing = false;
         const auto documents = namedFiles(turnRequest());
+        const auto outputLeaves = requestedOutputLeaves(turnRequest());
         for (const auto& named : documents) {
+            if (outputLeaves.count(pathLeafLower(named))) continue;
             if ((namedFileMissing = !exists(named))) break;
         }
         const bool aboutSource = documents.empty() && task_checks::feedbackOnNamedSource(turnRequest());
         const bool testResultOnly = documents.empty() &&
             (suiteTimedOut || (task_checks::asksForTestRepair(turnRequest()) && priorTests(seen) == PriorTests::Ran)) &&
             onlyTestEvidence(turnRequest(), seen);
+        bool unopenedNote = false;
         if (!lookedNote && !namedFileMissing && !aboutSource && !testResultOnly) {
-            if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);
+            if (auto note = unopenedFilesNote(answer, roots, seen, turnRequest(),
+                                              featureAvailable("file_read"),
+                                              featureAvailable("query_documents"),
+                                              featureAvailable("bash_execute"))) {
+                unopenedNote = true;
+                notes.push_back(*note);
+            }
         }
         // Only the most recent successful revision of each file matters. A
         // second edit often adds an import that the first one needed.
@@ -11986,7 +12306,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                             "before asking for external logs.");
         }
         if (auto note = handBackNote(answer, seen)) notes.push_back(*note);
-        if (missing.empty()) {
+        if (missing.empty() && !lookedNote && !unopenedNote) {
             if (auto note = unwrittenOutputNote(turnRequest(), answer, exists, seen, false, featureAvailable("file_write"))) {
                 notes.push_back(*note);
             }
