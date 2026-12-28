@@ -3455,6 +3455,17 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    if (engineeringAction(name) && tools().isEnabled(name)) {
+        const bool denied = result.is_object() && result.contains("status") &&
+                            result["status"].is_string() &&
+                            result["status"].get_ref<const std::string&>() == "denied";
+        if (denied) {
+            developerTurn_ = DeveloperTurn::Declined;
+            result["hint"] = "The user declined this action. Stop here and respect the user's decision.";
+        } else if (developerTurn_ != DeveloperTurn::Declined) {
+            developerTurn_ = DeveloperTurn::Managed;
+        }
+    }
     if (options_.inboxBenchmark) {
         // Confirm which copy was exercised before hiding the directory and any
         // helper diagnostics. An embedded copy cannot stand in for the candidate.
@@ -3661,6 +3672,7 @@ void GaiaAgent::onTurnEnd() {
             std::cerr << "gaiacpp: could not record Developer mode counters. Check Developer settings.\n";
         }
     }
+    developerTurn_ = DeveloperTurn::Ordinary;
     if (code_ && isCancelled()) code_->cancelBackground();
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
@@ -3672,11 +3684,6 @@ void GaiaAgent::onTurnEnd() {
 }
 
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
-    // Once the host has been asked to act, keep this turn in the managed
-    // worktree even for a follow-up such as "fix that" in any language.
-    if (developerTurn_ != DeveloperTurn::Declined && engineeringAction(call.name) && tools().isEnabled(call.name)) {
-        developerTurn_ = call.executed ? DeveloperTurn::Managed : DeveloperTurn::Declined;
-    }
     if (call.name == "bash_execute") {
         std::optional<ShellCheck> check;
         std::set<fs::path> missing;

@@ -3583,18 +3583,20 @@ def test_native_engineering_keeps_a_self_repair_out_of_personal_files(
 
 
 @pytest.mark.parametrize(
-    "action,arguments",
+    "action,arguments,wrapped",
     [
-        ("start_gaia_fix", {"problem": "Duplicate inbox results"}),
-        ("start_gaia_self_test", {"suite": "quick", "repair": True}),
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, False),
+        ("start_gaia_fix", {"problem": "Duplicate inbox results"}, True),
+        ("start_gaia_self_test", {"suite": "quick", "repair": True}, False),
         (
             "share_engineering_context",
             {"backend": "codex", "summary": "Inbox duplicates", "context": "Inbox"},
+            False,
         ),
     ],
 )
 def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
-    pc, service_python, tmp_path, model_script, action, arguments
+    pc, service_python, tmp_path, model_script, action, arguments, wrapped
 ):
     from gaia import developer_mode
 
@@ -3627,6 +3629,16 @@ def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
         ],
         "then": "Stopped.",
     }
+    if wrapped:
+        # A routing error is not a refusal. Block unrelated work but let
+        # the direct call ask the user once.
+        rule["tool_sequence"][:0] = [
+            {
+                "name": "call_tool",
+                "arguments": {"name": action, "arguments": arguments},
+            },
+            {"name": "file_read", "arguments": {"path": "sample.txt"}},
+        ]
     with Session(
         on_confirmation=lambda event: asked.append(event) or "deny", **common
     ) as agent:
@@ -3635,10 +3647,16 @@ def test_declined_engineering_action_stops_other_tools_only_for_this_turn(
             denied = agent.ask("try the previous issue", timeout=90)
         finally:
             model_script.write_bytes(original)
+        assert [event["action"] for event in asked] == [action]
+        # Agent UI indexes the next attachment before the next turn starts.
+        agent.reindex_file(work / "sample.txt")
         normal = agent.ask("Now read the scripted repair file.", timeout=90)
     assert denied.ok and normal.ok
     results = [e for e in denied.events if e["type"] == "tool_result"]
     assert "file_read" in [e["tool"] for e in results]
+    if wrapped:
+        assert "call it directly" in str(results[0]["data"])
+    assert "Carry on with the task" not in str(results)
     assert marker not in str(results)
     assert not (work / "unwanted.txt").exists()
     assert [event["action"] for event in asked] == [action]
