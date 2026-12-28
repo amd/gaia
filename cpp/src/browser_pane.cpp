@@ -2064,6 +2064,18 @@ bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
     return isDestructiveBrowserLabel(meta->label);
 }
 
+bool BrowserPaneSession::inUngrantedFrame(const std::string& ref, const std::string& site) const {
+    std::optional<RefMeta> meta;
+    std::function<bool(const std::string&)> always;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        meta = lookupRefMetaLocked(ref);
+        always = isOriginAlwaysAllowed_;
+    }
+    if (!meta || meta->frameId.empty() || meta->frameOrigin == site) return false;
+    return meta->frameOrigin.empty() || !always || !always(meta->frameOrigin);
+}
+
 std::string BrowserPaneSession::actSummary(const std::string& tool, const json& args) {
     const std::string ref = args.value("ref", "");
     std::string site;
@@ -2233,6 +2245,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
+                if (inUngrantedFrame(ref, curOrigin)) {
+                    stoppedReason = "Element " + ref + " is in an embedded page from another site; call browser_click directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
                 const std::string lbl = labelForRef(ref);
                 if (isDestructiveRef(ref)) {
                     stoppedReason = "Element " + ref + " (\"" + lbl + "\") requires fresh confirmation; call browser_click directly.";
@@ -2254,6 +2271,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 const std::string curOrigin = currentOrigin();
                 if (!curOrigin.empty() && !originApproved(curOrigin)) {
                     stoppedReason = "Origin " + curOrigin + " is not approved yet; call browser_type directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
+                if (inUngrantedFrame(ref, curOrigin)) {
+                    stoppedReason = "Element " + ref + " is in an embedded page from another site; call browser_type directly to request approval.";
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
@@ -2455,7 +2477,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
             try {
                 const std::string origin = session->currentOrigin();
-                return origin.empty() ? "" : "site:" + origin;
+                return origin.empty() || session->inUngrantedFrame(ref, origin) ? "" : "site:" + origin;
             } catch (...) {
                 return "";
             }
@@ -2479,10 +2501,11 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
-        info.grantScope = [session](const json&) -> std::string {
+        info.grantScope = [session](const json& args) -> std::string {
+            const std::string ref = detail::trimAllSpace(args.value("ref", ""));
             try {
                 const std::string origin = session->currentOrigin();
-                return origin.empty() ? "" : "site:" + origin;
+                return origin.empty() || session->inUngrantedFrame(ref, origin) ? "" : "site:" + origin;
             } catch (...) {
                 return "";
             }

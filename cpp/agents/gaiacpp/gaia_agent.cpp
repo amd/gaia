@@ -12775,7 +12775,8 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const std::string ref = actionRef;
                 const std::string curOrigin = browserPane_->currentOrigin();
                 const bool needsGate =
-                    browserPane_->isDestructiveRef(ref) || (!curOrigin.empty() && !isOriginApproved(curOrigin));
+                    browserPane_->isDestructiveRef(ref) || (!curOrigin.empty() && !isOriginApproved(curOrigin)) ||
+                    browserPane_->inUngrantedFrame(ref, curOrigin);
                 const std::string pill = shortCursorPill(thoughtLine, "Clicking");
                 json res = needsGate
                                ? toolRegistry().executeTool("browser_click", {{"ref", ref}})
@@ -12786,7 +12787,8 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const std::string text = cmd.value("text", "");
                 const bool pressEnter = cmd.value("press_enter", false);
                 const std::string curOrigin = browserPane_->currentOrigin();
-                const bool needsGate = !curOrigin.empty() && !isOriginApproved(curOrigin);
+                const bool needsGate = (!curOrigin.empty() && !isOriginApproved(curOrigin)) ||
+                                       browserPane_->inUngrantedFrame(ref, curOrigin);
                 const std::string pill = shortCursorPill(thoughtLine, "Typing");
                 json res = needsGate
                                ? toolRegistry().executeTool(

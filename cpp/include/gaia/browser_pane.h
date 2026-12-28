@@ -143,6 +143,9 @@ public:
     /// True if clicking `ref` should require fresh confirmation (destructive button/action, never a navigation link).
     bool isDestructiveRef(const std::string& ref) const;
 
+    /// True if `ref` is in an embedded page from a site other than `site` with no standing grant of its own.
+    bool inUngrantedFrame(const std::string& ref, const std::string& site) const;
+
     /// The approval card's sentence for a browser_click or browser_type call: the element as the latest
     /// snapshot named it, quoted and capped, on the site the desktop app says is open.
     std::string actSummary(const std::string& tool, const json& args);

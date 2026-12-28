@@ -4238,3 +4238,47 @@ TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly
     std::error_code ec;
     fs::remove(disc, ec);
 }
+
+TEST(BrowserPaneEmbeddedSiteTest, AsksForTheEmbeddedSiteBeforeActingInIt) {
+    using gaia::json;
+    RefusalRig rig;
+    const auto frame = [](const json& id, const std::string& url) {
+        const json field = {{"ref", "g1e1"}, {"role", "textbox"}, {"name", "Name"}};
+        const json value = {{"url", url}, {"title", ""}, {"text", "x"}, {"truncated", false},
+                            {"text_truncated", false}, {"elements", json::array({field})}};
+        return json{{"frameId", id}, {"url", url}, {"ok", true}, {"value", value}};
+    };
+    rig.readReply = {{"frames", json::array({frame(nullptr, "https://example.com/"),
+                                             frame("frame-1", "https://widget.example/form"),
+                                             frame("frame-2", "https://example.com/help")})}};
+    std::set<std::string> standing = {"https://example.com"};
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-refuse");
+    gaia::ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return gaia::ToolConfirmResult::ALLOW_ONCE; });
+    gaia::BrowserPaneSession::registerTools(reg, session, [&standing](const std::string& o) { return standing.count(o) > 0; });
+    ASSERT_EQ(reg.executeTool("browser_snapshot", json::object()).value("status", ""), "ok");
+
+    // An empty key is a call no standing answer covers, so it asks.
+    const auto key = [&reg](const char* tool, const char* ref) {
+        return gaia::grantKeyOf(*reg.findTool(tool), json{{"ref", ref}, {"text", "Ada"}});
+    };
+    const auto batch = [&reg](const char* tool) {
+        const json step = {{"tool", tool}, {"args", {{"ref", "f1g1e1"}, {"text", "Ada"}}}};
+        return reg.executeTool("browser_batch", {{"steps", json::array({step})}});
+    };
+    for (const char* tool : {"browser_click", "browser_type"}) {
+        EXPECT_NE(key(tool, "g1e1"), "") << tool;
+        EXPECT_NE(key(tool, "f2g1e1"), "") << tool << ": the same site, embedded";
+        EXPECT_EQ(key(tool, "f1g1e1"), "") << tool << ": another site, embedded";
+    }
+    for (const char* step : {"click", "type"}) {
+        const json res = batch(step);
+        EXPECT_NE(res.value("stopped_reason", "").find("embedded page from another site"), std::string::npos) << res.dump();
+    }
+    EXPECT_EQ(rig.acts, 0);
+
+    standing.insert("https://widget.example");
+    for (const char* tool : {"browser_click", "browser_type"}) EXPECT_NE(key(tool, "f1g1e1"), "") << tool;
+    EXPECT_EQ(batch("click").value("completed_steps", 0), 1);
+    EXPECT_EQ(rig.acts, 1);
+}
