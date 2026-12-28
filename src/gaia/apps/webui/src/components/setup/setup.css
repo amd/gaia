@@ -568,6 +568,8 @@
 
 /* ── Ready summary ─────────────────────────────────────────────── */
 /* One label column for every row, so the values line up. */
+.setup-model-details summary { color: var(--text-secondary); font-size: var(--fs-label); cursor: pointer; padding-block: 8px; }
+.setup-model-details summary:hover { color: var(--text-primary); }
 .setup-summary-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; font-size: 13px; }
 .setup-summary-list > div { display: contents; }
 .setup-summary-list dt { color: var(--text-secondary); }

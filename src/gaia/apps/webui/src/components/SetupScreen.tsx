@@ -12,6 +12,7 @@ import { scrollBehavior } from '../utils/motion';
 import './settings/CloudSpending.css';
 import { ModelsStep, ReadySummary } from './SetupSteps';
 import { StartCards } from './StartCards';
+import { TourMap } from './setup/TourMap';
 import { useGatewayNetwork } from '../hooks/useGatewayNetwork';
 import { tEn, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
@@ -160,7 +161,7 @@ function RunError({ run }: { run: SetupRunStatus }) {
 
 interface SetupScreenProps {
     /** Setup is done; `first` is a task the user picked to start with. */
-    onReady: (first?: StartCard) => void;
+    onReady: (first?: StartCard, tour?: boolean) => void;
     /** Opened from Settings (run setup again, or add local models): offers a way back, and ends with the installed model in use. */
     onClose?: () => void;
 }
@@ -860,7 +861,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const canFinish = installed && queued.length === 0;
     const answering = cloud ? cloudModel : fullRun?.chat_model ?? (plan && !plan.decided_after_server ? plan.chat_model.id : null);
 
-    const finish = useCallback(async (first?: StartCard) => {
+    const finish = useCallback(async (first?: StartCard, tour = false) => {
         setActionError(null);
         try {
             // Chat opens on the model setup set up and tested, not an older pick; a cloud setup keeps its model.
@@ -870,7 +871,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             setActionError(errorText(err));
             return;
         }
-        onReady(first);
+        if (tour) onReady(undefined, true);
+        else onReady(first);
     }, [answering, cloud, onReady, refreshModel, selectModel]);
 
     useEffect(() => {
@@ -1627,6 +1629,17 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         </p>
                                     )}
                                 </div>
+                                {!again && (
+                                    <button type="button" className="setup-tour" aria-label={t('tour.title')}
+                                        aria-describedby="setup-tour-hint" onClick={() => void finish(undefined, true)}>
+                                        <TourMap />
+                                        <span>
+                                            <strong>{t('tour.title')}</strong>
+                                            <span id="setup-tour-hint">{t('tour.invite')}</span>
+                                        </span>
+                                        <ChevronRight size={18} aria-hidden="true" />
+                                    </button>
+                                )}
                                 <SetupFooter>
                                     <button type="button" className="btn-primary" onClick={() => void finish()} autoFocus>
                                         {t('setup.ready.start')}
