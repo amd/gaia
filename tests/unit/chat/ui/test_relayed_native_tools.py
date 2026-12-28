@@ -23,6 +23,7 @@ from gaia.ui.sidecar.native_tools import (
     skill_tool_call,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
+from gaia.ui.turn_summary import TurnLedger
 
 _FIXTURE = Path(__file__).resolve().parents[3] / "fixtures" / "gaiacpp_tools.json"
 
@@ -33,6 +34,7 @@ class _Handler:
     def __init__(self):
         self.events = []
         self.started = []
+        self.turn_ledger = TurnLedger()
 
     def _emit(self, event):
         self.events.append(event)
@@ -45,12 +47,13 @@ class _Handler:
 
     def record_tool_started(self, tool):
         self.started.append(tool)
+        self.turn_ledger.tool_started(tool)
 
     def record_tool_args(self, args):
-        pass
+        self.turn_ledger.tool_args(args)
 
     def record_tool_result(self, data, success):
-        pass
+        self.turn_ledger.tool_result(data, success)
 
 
 def _relay(*events):
@@ -64,6 +67,49 @@ def _relay(*events):
             offers_always=True,
         )
     return handler
+
+
+def test_only_a_matching_successful_skill_save_reaches_outputs(tmp_path):
+    target = str(tmp_path / "Board report.xlsx")
+    original = str(tmp_path / "source.xlsx")
+    name = "report-from-sources/chart_into_workbook"
+    start = {
+        "type": "tool_call",
+        "tool": "run_skill_tool",
+        "args": {
+            "skill": "report-from-sources",
+            "tool": "chart_into_workbook",
+            "arguments": {"path": original},
+        },
+    }
+    saved = {
+        "type": "status",
+        "phase": "skill_files",
+        "skill_tool": name,
+        "saved_files": [target, None, "relative.xlsx", target + "\x00", target],
+    }
+    data = {
+        "skill_tool": name,
+        "status": "success",
+        "result": {"path": original, "saved_files": [original]},
+    }
+    end = {"type": "tool_result", "tool": "run_skill_tool", "data": data}
+    handler = _relay(start, saved, end)
+    assert handler.turn_ledger.has_file_results()
+    assert handler.turn_ledger.written_files() == [target]
+    assert handler.events == _relay(start, end).events  # No extra chat activity.
+    for events in [
+        (start, end),
+        (start, saved),
+        (start, saved, start, end),
+        (start, dict(saved, skill_tool="different"), end),
+        (start, saved, dict(end, tool="different")),
+        (start, saved, dict(end, data=dict(data, skill_tool="different"))),
+        (start, saved, dict(end, data=dict(data, status="denied")), start, end),
+        (start, saved, dict(end, data=dict(data, acted=False))),
+        (start, saved, dict(end, data=dict(data, uncertain=True))),
+    ]:
+        assert not _relay(*events).turn_ledger.written_files()
 
 
 def test_a_skill_tool_reads_as_itself_not_as_its_runner():

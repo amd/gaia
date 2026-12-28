@@ -204,6 +204,20 @@ class TurnLedger:
         if self._calls and not self._calls[-1]["done"]:
             self._calls[-1]["args"] = dict(args)
 
+    def skill_files(self, tool: str, paths: List[Any]) -> None:
+        """Attach the worker's confirmed writes only to that open skill call."""
+        if (
+            not self._calls
+            or self._calls[-1]["done"]
+            or self._calls[-1]["tool"] != tool
+        ):
+            return
+        self._calls[-1]["skill_files"] = [
+            path
+            for path in paths
+            if isinstance(path, str) and "\x00" not in path and os.path.isabs(path)
+        ]
+
     def tool_result(self, data: Any, success: bool) -> None:
         if not self._calls or self._calls[-1]["done"]:
             return
@@ -333,6 +347,7 @@ class TurnLedger:
                 call["tool"] in WRITE_TOOLS
                 or call["tool"] in _INDEX_TOOLS
                 or call["tool"] == "generate_3d_model"
+                or call.get("skill_files")
             )
             for call in self._finished()
         )
@@ -373,6 +388,7 @@ class TurnLedger:
         for call in self._finished():
             if not call["success"]:
                 continue
+            paths.extend(call.get("skill_files", ()))
             data = call["data"]
             if call["tool"] == "generate_3d_model":
                 # Only the saved GLB belongs in Outputs, never the input image.

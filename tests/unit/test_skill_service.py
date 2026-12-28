@@ -430,6 +430,7 @@ def check_ledger(file_path: str):
 
 
 def test_skill_tool_uses_bound_workspace_and_audited_bytes(packages, installed_tool):
+    installed_tool.update(surface="agent_ui", report_saved_files=True)
     response = call_tool(packages, installed_tool)
     assert response == {
         "status": "success",

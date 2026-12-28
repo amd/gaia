@@ -31,6 +31,7 @@ public:
     }
     json request(const std::string& method, const json& params) { return service_.request(method, params); }
     std::string untracked;
+    bool reportFiles = false;
 
 private:
     // A dev server may take five minutes to answer. Stop ends any call sooner.
@@ -78,7 +79,7 @@ json skillCallParams(SkillLibrary& skills, json params, const json& args) {
 }
 
 ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::function<json()> context,
-                   std::function<bool()> cancelled) {
+                   std::function<bool()> cancelled, std::function<void(const json&)> reportSaved) {
     struct State {
         std::weak_ptr<SkillCall> checked;
         json uncertain = json::array();  // sends that may have gone out, for their next card
@@ -96,17 +97,21 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
     // Only the check below sets _grant, for a starter tool that says "always" may cover it.
     tool.grantScope = [](const json& args) { return args.value("_grant", ""); };
     tool.atomic = true;
-    tool.preview = [state, python, context, cancelled, &skills](const json& args) {
+    tool.preview = [state, python, context, cancelled, &skills, report = bool(reportSaved)](const json& args) {
         json params = skillCallParams(skills, context(), args);
         params["uncertain"] = state->uncertain;
         params["made"] = state->made;
         auto call = std::make_shared<SkillCall>(python, cancelled);
+        // Only our compiled-in tool's worker can supply evidence for the desktop's Outputs.
+        call->reportFiles = report && params.contains("starter") && params.value("surface", "") == "agent_ui";
+        if (call->reportFiles) params["report_saved_files"] = true;
         const json checked = call->request("prepare_skill_tool", params);
         ToolPreview preview;
         if (checked.contains("refused")) {
             preview.refused = checked["refused"];
             preview.refused->erase("uncertain");
             preview.refused->erase("made");
+            preview.refused->erase("saved_files");
             return preview;
         }
         preview.asks = checked.value("asks", true);
@@ -129,7 +134,7 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
         preview.held = call;
         return preview;
     };
-    tool.callback = [state](const json&) -> json {
+    tool.callback = [state, reportSaved = std::move(reportSaved)](const json&) -> json {
         const auto call = state->checked.lock();
         if (!call) throw std::runtime_error("This skill call was not checked, so it did not run");
         // The Python worker cannot record file snapshots in the desktop turn.
@@ -152,6 +157,15 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
         if (result.value("may_have_acted", false)) result["uncertain"] = true;
         result.erase("may_have_acted");
         recordSkillOutcome(call->untracked, result);
+        // Keep the worker's private, per-call report out of model history. The tool's
+        // own return value (including any paths it claims to have saved) lives in result.result.
+        if (result.contains("saved_files")) {
+            if (call->reportFiles && !call->untracked.empty() && result["saved_files"].is_array() &&
+                result.value("skill_tool", "") == call->untracked && result.value("status", "") == "success" &&
+                Agent::callOutcome(result) == Agent::CallOutcome::Acted)
+                reportSaved({{"skill_tool", call->untracked}, {"saved_files", result["saved_files"]}});
+            result.erase("saved_files");
+        }
         return result;
     };
     return tool;
@@ -176,7 +190,8 @@ void recordSkillOutcome(const std::string& kind, const json& result) {
 }
 
 std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary& skills, bool web,
-                                             std::function<json()> context, std::function<bool()> cancelled) {
+                                             std::function<json()> context, std::function<bool()> cancelled,
+                                             std::function<void(const json&)> reportSaved) {
     const auto python = getEnvVar("GAIA_SKILL_PYTHON");
     if (!std::filesystem::u8path(python).is_absolute()) return {};
     // Verification failures stay with the service for the life of this chat.
@@ -240,7 +255,7 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
     };
     const ToolParameter name{"name", ToolParamType::STRING, true, "Bare skill name."};
     if (web) {
-        registry.registerTool(skillTool(python, skills, context, std::move(cancelled)));
+        registry.registerTool(skillTool(python, skills, context, std::move(cancelled), std::move(reportSaved)));
         add("search_skill_hub", "Search published GAIA skills. An empty query lists them all.",
             {{"query", ToolParamType::STRING, false, "Words in the name, description or tools."}});
         add("install_skill", "Install a verified skill in the user library. Check list_skills next turn.",

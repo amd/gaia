@@ -546,6 +546,14 @@ def test_auto_saves_and_extends_a_new_deck_without_asking(world, chat):
     assert len(Presentation(mine).slides) == 2
     assert cards(_deck("add_slide", deck_path=str(theirs), slide=slide)) == 1
     assert len(Presentation(theirs).slides) == 0
+    # Two answers made the deck. The declined edit never produced a file.
+    creations = world.api("GET", "/api/my-work/creations").json()["items"]
+    saves = [row for row in creations if row["session_id"] == session]
+    assert [Path(row["path"]) for row in saves] == [mine, mine]
+    assert saves[0]["message_id"] > saves[1]["message_id"]
+    outputs = world.api("GET", f"/api/sessions/{session}/outputs").json()["items"]
+    assert {Path(row["path"]) for row in outputs} == {mine}
+    assert outputs[0]["state"] == "present"
 
 
 def test_always_answers_the_next_deck_style_change_in_this_chat_only(world, chat):

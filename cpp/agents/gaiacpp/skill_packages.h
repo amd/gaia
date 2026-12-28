@@ -15,5 +15,6 @@ void recordSkillOutcome(const std::string& kind, const json& result);
 
 std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary& skills, bool web,
                                              std::function<json()> context,
-                                             std::function<bool()> cancelled = {});
+                                             std::function<bool()> cancelled = {},
+                                             std::function<void(const json&)> reportSaved = {});
 }  // namespace gaia
