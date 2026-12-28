@@ -206,6 +206,7 @@ def _hub_installed_binary(cache: Path, platform_key: str) -> Optional[FetchResul
             f"  expected {sentinel.artifact_sha256}\n  actual   {actual}\n"
             "The install is corrupt or was tampered with — reinstall the agent."
         )
+    _ensure_executable(binary_path)
     logger.info(
         "sidecar fetch: using hub-installed verified binary %s (v%s)",
         binary_path,
