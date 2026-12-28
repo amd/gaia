@@ -11,6 +11,7 @@ Works with bubblewrap in Linux or in a named WSL distribution on Windows.
 import os
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -101,6 +102,43 @@ os.chdir('/work/project')
         timeout=timeout,
         check=False,
     )
+
+
+@contextmanager
+def staged_project(project, base):
+    """Use one real working directory across turns and replace its contents.
+
+    Each driver stages a pristine project under its own disposable run root.
+    Keep the directory identity fixed for both arms, just as a user would
+    reuse an analysis workspace. Return the files to the original scratch
+    folder for independent grading. Never mount another trial's files.
+    """
+    base = base.resolve(strict=True)
+    if project.is_symlink() or project.parent.is_symlink() or not project.is_dir():
+        raise ValueError("Expected an isolated project directory")
+    project = project.resolve(strict=True)
+    work = base / "active-workspace"
+    if (
+        base.parent == base
+        or project.parent.parent != base
+        or project.name != "project"
+        or project.parent == work
+        or work.is_symlink()
+    ):
+        raise ValueError("Expected this run's scratch tree")
+    work.mkdir(exist_ok=True)
+    if work.resolve(strict=True) != work or any(work.iterdir()):
+        raise ValueError("Workspace contains another trial's files")
+    try:
+        for child in list(project.iterdir()):
+            child.rename(work / child.name)
+        yield work
+    finally:
+        for child in list(work.iterdir()):
+            target = project / child.name
+            if target.exists() or target.is_symlink():
+                raise RuntimeError("Scratch contents changed during the trial")
+            child.rename(target)
 
 
 def agent_turn(

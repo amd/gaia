@@ -17,7 +17,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from learning_isolation import agent_turn
+from learning_isolation import agent_turn, staged_project
 from learning_projects import read_regular
 from learning_transforms import MODEL
 
@@ -217,16 +217,17 @@ def run(args):
                         case.stage(project)
                         home = base / "history" if arm == "full" else scratch / "cold"
                         home.mkdir(exist_ok=True)
-                        row = agent_turn(
-                            binary,
-                            project,
-                            home,
-                            case.prompt,
-                            arm == "full",
-                            surface=case.surface,
-                            tools=args.tools,
-                            steps=args.steps,
-                        )
+                        with staged_project(project, base) as working:
+                            row = agent_turn(
+                                binary,
+                                working,
+                                home,
+                                case.prompt,
+                                arm == "full",
+                                surface=case.surface,
+                                tools=args.tools,
+                                steps=args.steps,
+                            )
                         tag = secrets.token_hex(10)
                         if args.suite == "office":
                             changed, artifacts = case.observe(project, archive / tag)

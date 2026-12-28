@@ -550,6 +550,15 @@ endif()
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
 if(GAIA_BUILD_GAIA_AGENT OR GAIA_BUILD_TESTS)
+    # MSVC otherwise decodes a BOM-less UTF-8 source using the local
+    # code page. That changes literal bullet markers and even the measured
+    # lengths of the multilingual passages used to test document retrieval.
+    if(MSVC)
+        set_property(SOURCE agents/gaiacpp/prompt_learning.cpp
+                            tests/test_prompt_learning.cpp tests/test_document_index.cpp
+                     APPEND PROPERTY COMPILE_OPTIONS /utf-8)
+    endif()
+
     # Private, text-only interpreter for learned transforms. No package loader,
     # OS, I/O or debug library. Compile as C++ so protected Lua errors unwind
     # C++ guards. Nothing from Lua is exposed by the installed SDK.

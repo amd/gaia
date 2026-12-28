@@ -661,7 +661,7 @@ std::optional<TurnExperience> GaiaAgent::observation(const std::string& request)
     if (!experienceEpoch_ || !experienceAllowed() || request != turnRequest() || turnHadFollowup())
         return std::nullopt;
     const auto& workspace = experienceWorkspace_;
-    if (workspace != sectionDigest(workingFolder())) return std::nullopt;
+    if (workspace != Experience::workspace(workingFolder())) return std::nullopt;
     const auto preference = options_.autoSkills ? std::string{} : Experience::preference(request);
     if (!preference.empty()) return TurnExperience{workspace, "style", preference, *experienceEpoch_};
     const auto topic = Experience::topic(request);
@@ -689,7 +689,7 @@ std::vector<std::string> GaiaAgent::learnedSteps(std::vector<TurnExperience>* ev
     if (!experienceEpoch_ || !experienceAllowed() || *experienceEpoch_ != memory_->eraseCount()) return {};
     const auto topic = Experience::topic(turnRequest());
     if (topic.empty()) return {};
-    if (experienceWorkspace_ != sectionDigest(workingFolder())) return {};
+    if (experienceWorkspace_ != Experience::workspace(workingFolder())) return {};
     const auto traces = memory_->recentTraces(experienceWorkspace_, topic);
     if (traces.size() < 2) return {};
     if (evidence) *evidence = traces;
@@ -701,7 +701,7 @@ std::vector<std::string> GaiaAgent::learnedSteps(std::vector<TurnExperience>* ev
 
 std::string GaiaAgent::experienceContext() const {
     std::string context;
-    if (*experienceEpoch_ != memory_->eraseCount() || experienceWorkspace_ != sectionDigest(workingFolder())) return {};
+    if (*experienceEpoch_ != memory_->eraseCount() || experienceWorkspace_ != Experience::workspace(workingFolder())) return {};
     const auto style = memory_->recentTraces(experienceWorkspace_, "style");
     const auto hint = options_.autoSkills || style.empty() || !Experience::preference(turnRequest()).empty()
                           ? ""
@@ -4289,8 +4289,16 @@ void GaiaAgent::onTurnStart() {
     }
     // Learning follows the chat's memory switch and the model's tier, both of which can change between turns.
     const bool learn = learningAllowed();
+    experienceWorkspace_.clear();
+    if ((experienceEpoch_ && experienceAllowed()) || (turnEraseCount_ && routineAllowed())) {
+        experienceWorkspace_ = Experience::workspace(workingFolder());
+        if (experienceWorkspace_.empty()) {
+            experienceEpoch_.reset();
+            std::cerr << "learning: cannot identify the working directory, project learning disabled for this turn"
+                      << std::endl;
+        }
+    }
     if (experienceEpoch_ && experienceAllowed()) {
-        experienceWorkspace_ = sectionDigest(workingFolder());
         try {
             std::vector<TurnExperience> traces;
             offeredSteps_ = learnedSteps(&traces);

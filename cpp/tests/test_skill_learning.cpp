@@ -1701,7 +1701,7 @@ TEST(ExperienceBenchmark, DocumentCoverageRequiresCompleteSingleSource) {
     MemoryStore store(home.memory());
     for (int i = 0; i < 2; ++i)
         store.storeExperiencedTurn("demo", "user", "Query the document",
-            TurnExperience{sectionDigest(folder.u8string()), "documents", "query_documents", 0, 2});
+            TurnExperience{Experience::workspace(folder.u8string()), "documents", "query_documents", 0, 2});
     ASSERT_NE(agent.documents(), nullptr);
     for (const auto* file : {"report.txt", "other.txt"}) {
         const auto path = folder / file;
@@ -1729,7 +1729,7 @@ TEST(ExperienceBenchmark, LearnedFileSearchRestoresOrdinaryToolsAndNeverReadsAnA
     MemoryStore store(home.memory());
     for (int i = 0; i < 2; ++i)
         store.storeExperiencedTurn("session", "user", "Find and read a file",
-                                   TurnExperience{sectionDigest(folder), "files", "file_search file_read", 0, 4});
+                                   TurnExperience{Experience::workspace(folder), "files", "file_search file_read", 0, 4});
     // The real file tools are confined to the temporary workspace.
     const fs::path before = fs::current_path();
     struct Restore {

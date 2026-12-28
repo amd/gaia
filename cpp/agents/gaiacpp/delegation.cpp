@@ -710,10 +710,26 @@ json GaiaAgent::delegateTasks(const json& args) {
     const bool firstInBatch = turnToolCalls().empty() || turnToolCalls().back().step != turnStep();
     if (firstInBatch && capacity.recipe != "cloud" && !isHostedModel(cfg.modelId, cfg.baseUrl) &&
         options_.maxHelpers <= 0) {
+        // Respect explicit read-only assignments on the first call, including
+        // before learning. A different batch still gets the direct-read hint.
+        const bool requested = [&] {
+            if (turnHadFollowup() || pendingFollowupCount()) return false;
+            const auto files = PromptCoach::requestedAssignments(turnRequest());
+            const auto folder = fs::u8path(baseFolder);
+            if (files.size() != tasks.size() || !folder.is_absolute()) return false;
+            std::vector<std::string> expected, actual;
+            for (const auto& file : files)
+                expected.push_back((folder / fs::u8path(file)).lexically_normal().u8string());
+            for (const auto& task : tasks) {
+                if (task.paths.size() != 1) return false;
+                actual.push_back(task.paths.front());
+            }
+            return std::is_permutation(expected.begin(), expected.end(), actual.begin());
+        }();
         // At about four bytes per token, one byte per free token is a quarter of the room.
         const auto room = roomForToolResults().value_or(cfg.budgetWindow());
         std::uintmax_t left = static_cast<std::uintmax_t>((std::max)(room, 0L));
-        const bool fits = room > 0 && std::all_of(tasks.begin(), tasks.end(), [&](const Task& task) {
+        const bool fits = !requested && room > 0 && std::all_of(tasks.begin(), tasks.end(), [&](const Task& task) {
             if (task.paths.empty()) return false;
             for (const auto& path : task.paths) {
                 std::error_code ec;

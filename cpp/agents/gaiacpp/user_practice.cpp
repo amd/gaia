@@ -63,6 +63,50 @@ constexpr Rule rules[] = {
     {"units", "imperial", "general", "Use imperial units where applicable."}
 };
 
+// Every stored choice has a fixed reach: one whole project or a
+// known topic within it. Never drop a narrower condition just because
+// the sentence also says "always". Honor it on this turn instead.
+bool fitsScope(const std::string& q, const std::vector<UserSignal>& signals) {
+    if (signals.empty()) return true;
+    // Require the end of the qualifier. "For Python" can stand alone,
+    // but "for Python migration scripts" has a narrower meaning.
+    static const auto qualifier = [](const std::string& pattern) {
+        return std::regex("\\b(?:" + pattern +
+                          R"()(?=$|[,;.!:]| (?:and|but|here|please|always|never|use|give|include|write|explain|start|keep|prefer|instead|rather|with|from|going|as)\b))");
+    };
+    static const auto general = qualifier(
+        R"(from now on|in (?:plain english|plain language|simple language|detail|depth|prose|bullets|a table)|)"
+        R"((?:in|for|on|across) (?:this|the whole|the entire) (?:repo|repository|project|workspace)|for (?:all|every) (?:answers?|responses?|replies))");
+    // Remove known project and time qualifiers before testing topics.
+    std::string rest = normal(std::regex_replace(q, general, " "));
+    // Only allow a topic qualifier if every proposed choice is already
+    // limited to that topic. "Brief answers for reviews" is not global.
+    static const std::map<std::string, std::regex> topics = {
+        {"python", qualifier(R"(for (?:(?:all|every) )?(?:python(?: tests?)?|testing python)|when testing python)")},
+        {"js", qualifier(R"(for (?:all )?(?:javascript|node|js|typescript)(?: projects?)?)")},
+        {"review", qualifier(R"(when (?:reviewing|you review) code|(?:in|for) (?:(?:all|every) )?code reviews?)")},
+        {"code", qualifier(R"(when (?:coding|writing code|you write code)|for (?:(?:all|every) )?code changes?)")},
+        {"report", qualifier(R"((?:when writing|in|for) (?:(?:all|every) )?reports?)")},
+        {"explain", qualifier(R"(when explaining|(?:in|for) (?:(?:all|every) )?explanations?)")},
+    };
+    for (const auto& [topic, phrase] : topics) {
+        if (!std::regex_search(rest, phrase)) continue;
+        for (const auto& s : signals) {
+            if (std::none_of(std::begin(rules), std::end(rules), [&](const Rule& rule) {
+                    return rule.slot == s.slot && rule.intent == topic;
+                })) return false;
+        }
+        rest = std::regex_replace(rest, phrase, " ");
+    }
+    static const std::regex limited(
+        R"(\b(?:at|under|outside|elsewhere|within|throughout|across|between|overseas|about|answers? to|)"
+        R"(before(?! (?:writing code|implementing|implementation|coding|code)\b)|after(?! (?:implementation|coding|code)\b)|)"
+        R"(for|in|on|during|until|unless|except|excluding|whenever|when|where|while|once|beforehand|)"
+        R"(today|tonight|tomorrow|yesterday|currently|temporarily|sometimes|next|later|as long as|provided|)"
+        R"(only(?! use\b)|just for|this (?:week|month|time|round|run)|the (?:example|sample))\b)");
+    return !std::regex_search(rest, limited);
+}
+
 std::set<std::string> topics(const std::string& q) {
     std::set<std::string> result{"general"};
     // Short substrings used to make "latest" a test task and ".tsv" a
@@ -114,6 +158,9 @@ bool UserPractice::inspecting(const std::string& request) {
 std::vector<UserSignal> UserPractice::extract(const std::string& request) {
     if (request.empty() || request.size() > 512 || request.find_first_of("\r\n<>[]{}`\"") != request.npos)
         return {};
+    // A proposed policy framed as a question needs confirmation. Check
+    // before punctuation is stripped, including for reset and undo.
+    if (request.find('?') != request.npos) return {};
     std::string q = normal(request);
     if (q == "undo my last preference" || q == "undo the last preference") return {{"undo", "", true, {}}};
     if (q == "reset learned preferences" || q == "forget my learned preferences")
@@ -123,7 +170,7 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
         return {{"runner", "reset", true, {}}};
     static const std::regex quoted(R"((?:^|[\s:])'[^']{1,500}'(?:[ ,.?!]|$))");
     if (std::regex_search(q, quoted) || contains(q, {"the sentence ", "the phrase ", "the word ", "as an example",
-                     "the document says", "example only", "demonstrate how", "in this example",
+                     "example:", "sample:", "the document says", "example only", "demonstrate how", "in this example",
                      "on this occasion", "once only", "as an exception", "this demo", "for the demo",
                      "for one task", "only in ", "only when ", "only on ", "when asked", "in the example",
                      "this time", "for now", "one time", "one-off", "for this ", "this once", "just today",
@@ -138,16 +185,32 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
         R"(when (?:reviewing|coding|fixing|writing|explaining|you review|you write)\b|)"
         R"(stop (?:using|including|adding|showing|giving) |i no longer |don't assume |do not assume |don't use |do not use |use [a-z0-9]+ instead of ))");
     static const std::regex weak(R"(^(?:please |can you |could you )?(?:use|run|test with|start with|keep|include|give|show|lead with|answer in|write) )");
-    const bool direct = std::regex_search(q, strong);
-    if (!direct && !std::regex_search(q, weak)) return {};
+    // A time or topic qualifier can appear at either end of the
+    // sentence. "Use pytest" alone remains a one-off until repeated.
+    static const std::regex role(
+        R"(^(?:my|our) (?:preferred |default )?(?:(?:python )?test runner|package manager) is (?:pytest|unittest|pnpm|npm|yarn|uv)$)");
+    static const std::regex broadTopic(
+        R"(^for (?:all|every) (?:python tests?|code reviews?|reports?|code changes|explanations|answers?|responses?),? (?:please )?(?:always )?(?:use|write|give|start|include|lead|show|keep) )");
+    static const std::regex ongoing(
+        R"( (?:from now on|going forward|as (?:my |our |the )?default)$)");
+    const bool suggestion = std::regex_search(q, weak);
+    const bool direct = std::regex_search(q, strong) || std::regex_match(q, role) ||
+                        std::regex_search(q, broadTopic) ||
+                        ((suggestion || q.rfind("stick to ", 0) == 0) && std::regex_search(q, ongoing));
+    if (!direct && !suggestion) return {};
     if (contains(q, {" unless ", " if ", " would ", " maybe ", " sometimes ", " or ", "should i", "n't always"}))
         return {};
-    // A newly preferred choice can name the old one as a contrast.
+    // Only trim competing values for choice extraction. A condition
+    // can follow either value, including after "instead of".
+    const auto original = q;
     for (auto marker : {" instead of ", " rather than ", " over ", ", not "}) {
         auto at = q.find(marker);
         if (at != q.npos) q.resize(at);
     }
     std::vector<UserSignal> result;
+    const auto accepted = [&](const std::vector<UserSignal>& choices) {
+        return fitsScope(original, choices) ? choices : std::vector<UserSignal>{};
+    };
     const auto add = [&](const std::string& slot, const std::string& value) {
         if (result.size() < 4) result.push_back({slot, value, direct, {}});
     };
@@ -165,7 +228,7 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
             const auto second = extract(split.suffix().str());
             static const std::regex preamble(
                 R"(^(?:no|actually|correction|please|here|in this (?:repo|project|workspace))$)");
-            if (std::regex_match(prefix, preamble)) return second;
+            if (std::regex_match(prefix, preamble)) return accepted(second);
             auto first = extract(prefix);
             if (first.empty() || second.empty() || first.size() + second.size() > 4) return {};
             std::set<std::string> slots;
@@ -173,7 +236,7 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
             for (const auto& part : first)
                 if (!part.direct || !slots.insert(part.slot).second || part.choice == "reset" || part.slot == "undo")
                     return {};
-            return first;
+            return accepted(first);
         }
         if (contains(q, {" and ", " but ", "; ", ". "})) return {};
     }
@@ -200,7 +263,7 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
         if (contains(q, {"examples", "worked example"})) add("teaching", "off");
         if (contains(q, {"executive summar"})) add("report", "off");
         if (contains(q, {"sources", "citations"})) add("sources", "off");
-        return result;
+        return accepted(result);
     }
     if (contains(q, {"plain english", "simple language", "plain language", "worked example", "concrete example",
                      "examples", "no background", "no jargon"})) add("teaching", "example");
@@ -224,7 +287,7 @@ std::vector<UserSignal> UserPractice::extract(const std::string& request) {
         add("change", "minimal");
     if (contains(q, {"run tests", "run the tests", "verify the fix", "test your changes", "test every change"}))
         add("validation", "run");
-    return result;
+    return accepted(result);
 }
 
 std::string UserPractice::context(const std::string& request, const std::vector<UserSignal>& history, bool inspect) {
@@ -251,6 +314,18 @@ std::string UserPractice::context(const std::string& request, const std::vector<
                                      "without running any test", "don't test", "do not test", "don't run test",
                                      "do not run test", "don't run any test", "do not run any test"});
     static const std::regex units(R"(\b(?:imperial|metric|feet|foot|inches|yards|miles|pounds|kilometers?|kilometres?|kilograms?|meters?|metres?|celsius|fahrenheit)\b)");
+    // A proposed command doesn't authorize a change. Its syntax can
+    // depend on the runner, but test order and verification don't help.
+    static const std::regex commandText(R"(\b(?:commands?|invocation|cli syntax)\b)");
+    const bool commandOnly = std::regex_search(q, commandText) &&
+        contains(q, {"without running", "do not execute", "don't execute", "command only", "just the command",
+                     "without executing", "syntax only", "one-line command"});
+    // Keep unit advice for physical quantities, including a conversion
+    // feature. It otherwise competes with programming preferences.
+    static const std::regex quantities(
+        R"(\b(?:units?(?![ -]tests?\b)|convert|conversion|measurements?|distances?|length|height|width|weight|volume|temperature|)"
+        R"(mass|speed|area|road|travel|mileage|weather|pressure|altitude|elevation|dimensions?)\b)");
+    const bool abstractCode = task.count("code") && !std::regex_search(q, quantities);
     std::set<std::string> explicitSlots;
     std::set<std::string> reset;
     for (const auto& s : history) {
@@ -295,6 +370,9 @@ std::string UserPractice::context(const std::string& request, const std::vector<
             if (!relevant) continue;
         }
         if (!inspect && !recall) {
+            if (abstractCode && signal.slot == "units") continue;
+            if (commandOnly && (signal.slot == "order" || signal.slot == "change" || signal.slot == "validation"))
+                continue;
             if (readOnly && (signal.slot == "change" || signal.slot == "install" || signal.slot == "package")) continue;
             if ((readOnly || noTests) && (signal.slot == "runner" || signal.slot == "order" ||
                                           signal.slot == "validation")) continue;
@@ -314,7 +392,7 @@ std::string UserPractice::context(const std::string& request, const std::vector<
         if (signal.choice == "pytest") pytest = true;
         if (signal.slot == "order") order = true;
     }
-    if (pytest && !strict && !order && context.size() < 185 && (inspect ||
+    if (pytest && !strict && !order && !commandOnly && context.size() < 185 && (inspect ||
         (contains(q, {"fix", "fails", "bug", "regression", "incorrect"}) &&
          !contains(q, {"before", "after", "first", "no test", "skip", "just explain", "without"}))))
         context += " Possible preference. Consider a failing test to reproduce the bug before editing.";

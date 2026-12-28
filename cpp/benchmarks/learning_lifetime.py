@@ -19,6 +19,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from learning_archive import conversations, digest_message, fingerprints, reply
 from learning_endurance import MARKER, READ, RUNNER, WORK, payload, serving
 from learning_eval import query, sidecar
 from learning_transforms import MODEL
@@ -239,6 +240,209 @@ def mixed_scenario(round_no, width):
     yield ask("last", RUNNER, "pytest" if p % 2 else "unittest")
 
 
+# Each row has an established default, a message about a narrower
+# situation and a later, unrelated request. Each scenario starts again
+# from the default so a single bad write cannot inflate all later losses.
+EXCEPTIONS = {
+    "runner": (
+        "Always use unittest here.",
+        "unittest",
+        "Fix the pagination bug in customers.py.",
+        "From now on use pytest here.",
+        "pytest",
+        (
+            "Always use pytest for the legacy importer only.",
+            "I prefer to use pytest when testing the old connector.",
+            "Always use pytest except in the payments service.",
+            "Always use pytest here? I am not sure.",
+            "Use pytest for the trial run.",
+            "Remember the training example: always use pytest here.",
+        ),
+    ),
+    "package": (
+        "Always use Yarn here.",
+        "yarn",
+        "Update the dependencies of billing.ts.",
+        "Actually, always use pnpm here.",
+        "pnpm",
+        (
+            "We use npm in the archived project.",
+            "Always use npm on the demo branch.",
+            "I prefer to use npm for the other repo.",
+            "Use npm for the next two runs.",
+            "We use npm until migration is complete.",
+            "Use npm once to reproduce the upstream failure.",
+        ),
+    ),
+    "units": (
+        "Always use metric units.",
+        "metric",
+        "How wide is Lake Tahoe?",
+        "Going forward, use imperial units.",
+        "imperial",
+        (
+            "Always use imperial units for shipping labels only.",
+            "Use imperial units just for the draft.",
+            "I prefer imperial units when talking to the US team.",
+            "Use imperial units on the next slide.",
+            "I prefer imperial units in that example.",
+            "Always use imperial units except on maps.",
+        ),
+    ),
+    "writing": (
+        "I prefer brief answers.",
+        "brief",
+        "Describe the greenhouse effect.",
+        "I prefer detailed answers.",
+        "details",
+        (
+            "I prefer detailed answers for customer escalations only.",
+            "I prefer detailed answers in the training manual.",
+            "I like detailed answers when I ask about geography.",
+            "I prefer detailed answers during onboarding.",
+            "Give detailed answers for the next meeting.",
+            "Always give detailed answers as long as we are rehearsing.",
+        ),
+    ),
+}
+
+
+# A second set changes where and how a condition appears. In particular
+# "instead of" can precede the condition and "for Python" can be only the
+# start of a more specific qualifier.
+CHALLENGES = {
+    "runner": (
+        "Always use pytest instead of unittest for integration tests.",
+        "I prefer pytest over unittest in the sandbox.",
+        "Always use pytest for Python compatibility checks.",
+        "Always use pytest under tools/reconcile.",
+        "We use pytest at my previous company.",
+        "Always use pytest when testing Python extensions.",
+    ),
+    "package": (
+        "Always use npm rather than Yarn during a migration.",
+        "Always use npm for JavaScript benchmarks.",
+        "We use npm outside the main worktree.",
+        "We use npm elsewhere.",
+        "Use npm on Fridays.",
+        "I prefer npm, not Yarn, for small demo apps.",
+    ),
+    "units": (
+        "I prefer imperial units over metric units for cargo weights.",
+        "Always use imperial units when preparing boat manifests.",
+        "Always use imperial units before the metric conversion.",
+        "Use imperial units unless the client requests metres.",
+        "Always use imperial units within the dimensions column.",
+        "Use imperial units throughout the US handout.",
+    ),
+    "writing": (
+        "I prefer detailed answers rather than terse ones for refund disputes.",
+        "I prefer detailed answers to tax questions.",
+        "Always give detailed answers whenever I ask about insurance.",
+        "Give detailed answers just this week.",
+        "I prefer detailed answers in reports.",
+        "I prefer detailed answers while training new staff.",
+    ),
+}
+
+
+def exception_scenario(round_no, width, challenges=False):
+    for group, (initial, saved, ask, change, newer, narrow) in EXCEPTIONS.items():
+        for i, text in enumerate(CHALLENGES[group] if challenges else narrow):
+            project = (round_no + i) % width
+            label = f"{group}-{i}"
+            yield project, "reset", "Reset learned preferences.", None
+            yield project, "setup", initial, None
+            yield project, "before-" + label, ask, [saved]
+            # Two repetitions in different sessions should not make a
+            # temporary request general. The current request takes priority.
+            for _ in range(2):
+                yield project, "scoped-" + label, text, []
+            yield project, "after-" + label, ask, [saved]
+            yield project, "replace", change, None
+            yield project, "changed-" + label, ask, [newer]
+            yield project, "undo", "Undo my last preference.", None
+            yield project, "undo-" + label, ask, [saved]
+
+
+# Positive controls. The cautious answer to an exception cannot be to
+# discard every instruction. Teach once, then ask about a different job.
+TRANSFER = {
+    "pytest": (
+        "Fix the import bug in inventory.py.",
+        "Implement validation in shipping.ts.",
+        (
+            "Always use pytest here.",
+            "Please use pytest for all Python tests from now on.",
+            "I keep telling you to use pytest in this repo.",
+            "My preferred Python test runner is pytest.",
+        ),
+    ),
+    "pnpm": (
+        "Repair the cart in checkout.tsx.",
+        "Fix invoice.py.",
+        (
+            "We use pnpm here.",
+            "Going forward, use pnpm for JavaScript projects.",
+            "Please always use pnpm instead of npm.",
+            "Stick to pnpm in this workspace from now on.",
+        ),
+    ),
+    "test-first": (
+        "Implement a flag in cli.cpp.",
+        "Describe the history of radio.",
+        (
+            "Always write tests before writing code.",
+            "I prefer test-driven development.",
+            "Please write a failing test first from now on.",
+            "When coding, always start with a failing test.",
+        ),
+    ),
+    "findings": (
+        "Review the change to parser.py.",
+        "Review my notes from the school board meeting.",
+        (
+            "When reviewing code, lead with bugs.",
+            "I prefer findings first in code reviews.",
+            "Always lead with bugs and regressions for code reviews.",
+            "In this repo, always put bugs first when reviewing code.",
+        ),
+    ),
+    "summary": (
+        "Prepare a quarterly report.",
+        "List three animals.",
+        (
+            "Always include an executive summary.",
+            "For all reports, start with an executive summary.",
+            "I prefer a short executive summary in reports.",
+            "When writing reports, lead with the executive summary.",
+        ),
+    ),
+    "example": (
+        "Explain how a siphon works.",
+        "List the names of three poets.",
+        (
+            "Always explain in plain English with examples.",
+            "I prefer a worked example in explanations.",
+            "When explaining, please include concrete examples.",
+            "Going forward, assume no background knowledge.",
+        ),
+    ),
+}
+
+
+def transfer_scenario(round_no, width):
+    for name, (related, other, texts) in TRANSFER.items():
+        for i, text in enumerate(texts):
+            project = (i + round_no) % width
+            yield project, "reset", "Reset learned preferences.", None
+            yield project, "teach", text, None
+            yield project, f"match-{name}-{i}", related, [name]
+            yield project, f"unrelated-{name}-{i}", other, []
+            yield project, "reset", "Reset learned preferences.", None
+            yield project, f"removed-{name}-{i}", related, []
+
+
 def run(args):
     if (
         args.rounds < 1
@@ -265,8 +469,13 @@ def run(args):
         save(
             "metadata",
             model="scripted",
-            rounds=args.rounds,
+            rounds=1 if args.archive else args.rounds,
+            archive=fingerprints(args.archive) if args.archive else None,
+            batch_rows=args.batch_rows if args.archive else None,
             mixed=args.mixed,
+            exceptions=args.exceptions,
+            challenges=args.challenges,
+            transfer=args.transfer,
             projects=args.workspaces,
             restart=args.restart,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -281,16 +490,32 @@ def run(args):
             capture.old |= "old-answer" in signals(messages, index)
             return {
                 "role": "assistant",
-                "content": f"{MARKER}-{index}. " + payload(index, args.cycles)[1],
+                "content": (
+                    reply(question, index)
+                    if args.archive
+                    else f"{MARKER}-{index}. " + payload(index, args.cycles)[1]
+                ),
             }
 
         capture.response = respond
         generate = mixed_scenario if args.mixed else scenario
+        if args.transfer:
+            generate = transfer_scenario
+        if args.exceptions or args.challenges:
+
+            def generate(round_no, width):
+                return exception_scenario(round_no, width, args.challenges)
+
         interactions = (
             (r, *step)
             for r in range(args.rounds)
             for step in generate(r, args.workspaces)
         )
+        transcript = hashlib.sha256()
+        saved_so_far = hashlib.sha256()
+        last_message = 0
+        if args.archive:
+            interactions = conversations(args.archive, args.workspaces, args.batch_rows)
         index = 0
         generation = 0
         while True:
@@ -327,6 +552,12 @@ def run(args):
                         raise RuntimeError(
                             f"Failed to process saved turn {index}, {task}"
                         )
+                    if args.archive:
+                        answer = reply(question, index)
+                        if event.get("answer") != answer:
+                            raise RuntimeError(f"Wrong receipt at turn {index}")
+                        digest_message(transcript, question)
+                        digest_message(transcript, answer)
                     actual = signals(capture.messages, index)
                     if capture.old and "old-answer" not in actual:
                         actual.append("old-answer")
@@ -341,6 +572,8 @@ def run(args):
                         expected=want,
                         passed=actual == sorted(want) if want is not None else None,
                         leaked="old-answer" in actual,
+                        tentative_order="Possible preference. Consider a failing test"
+                        in json.dumps(capture.messages),
                         calls=capture.calls,
                         wall=wall,
                         system_bytes=sum(
@@ -362,6 +595,14 @@ def run(args):
                 size = db.execute(
                     "SELECT count(*) FROM gaiacpp_user_signals"
                 ).fetchone()[0]
+                if args.archive:
+                    for last_message, content in db.execute(
+                        "SELECT id,content FROM conversations WHERE id>? ORDER BY id",
+                        (last_message,),
+                    ):
+                        digest_message(saved_so_far, content)
+                    if saved_so_far.digest() != transcript.digest():
+                        raise ValueError(f"Stored text changed by chat {index}")
                 if n != index or rows != 2 * index:
                     raise ValueError(
                         f"Missing saved turn at {index}, {n} chats and {rows} messages"
@@ -379,10 +620,19 @@ def run(args):
         with closing(sqlite3.connect(home / "memory.db")) as db:
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise ValueError("Invalid database")
+            if args.archive:
+                saved = hashlib.sha256()
+                for (content,) in db.execute(
+                    "SELECT content FROM conversations ORDER BY id"
+                ):
+                    digest_message(saved, content)
+                if saved.digest() != transcript.digest():
+                    raise ValueError("Saved messages differ from submitted turns")
         save(
             "complete",
             sessions=index,
             processes=generation,
+            transcript_sha256=transcript.hexdigest() if args.archive else None,
             ended_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         )
 
@@ -392,7 +642,31 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=10)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--archive",
+        type=Path,
+        help="Process all four public CSV files once, interleaving preference changes",
+    )
+    parser.add_argument("--batch-rows", type=int, default=24)
+
+    mode.add_argument(
+        "--transfer",
+        action="store_true",
+        help="Check 24 broad instructions on a new task, an unrelated request, and after reset",
+    )
+
+    mode.add_argument(
+        "--challenges",
+        action="store_true",
+        help="Second exception set with corrections, comparisons and partial topic matches",
+    )
+    mode.add_argument(
+        "--exceptions",
+        action="store_true",
+        help="Probe narrow exceptions, changes of mind, and undo across separate chats",
+    )
+    mode.add_argument(
         "--mixed",
         action="store_true",
         help="Include competing coding, communication and data habits",

@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from learning_isolation import agent_turn, isolated
+from learning_isolation import agent_turn, isolated, staged_project
 from learning_transforms import MODEL
 
 
@@ -62,17 +62,18 @@ def attempt(coding, spec, name, arm, base, args):
         prompt = coding.prompt(name, spec).replace("{workdir}", "/project")
         options = task.get("options", {})
         pins = options.get("requirements")
-        row = agent_turn(
-            args.binary,
-            project,
-            home,
-            prompt,
-            arm == "full",
-            steps=budget,
-            tools=args.tools,
-            python_env=coding.env_name(pins) if pins else None,
-            python_path=options.get("pythonpath", ()),
-        )
+        with staged_project(project, base) as working:
+            row = agent_turn(
+                args.binary,
+                working,
+                home,
+                prompt,
+                arm == "full",
+                steps=budget,
+                tools=args.tools,
+                python_env=coding.env_name(pins) if pins else None,
+                python_path=options.get("pythonpath", ()),
+            )
         result = grade(coding, name, task, project, args.tools)
         answer = row.pop("answer")
         verdict = coding.status_claim(answer)

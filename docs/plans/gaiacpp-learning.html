@@ -151,6 +151,10 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 .q4grid td b{display:inline-block;border-radius:5px;padding:3px 7px;background:#eef1ee;color:#485c60}
 .q4grid td b.win{color:var(--good);background:var(--faint)}
 .q4grid td b.loss{color:var(--bad);background:var(--sand)}
+.q4grid td.gain,.q4grid td.loss{font-weight:700}
+.q4grid td.gain{color:var(--good);background:var(--faint)}
+.q4grid td.loss{color:var(--bad);background:var(--sand)}
+.q4grid tbody tr:hover td:not(.gain):not(.loss){background:#f5faf8}
 #q4list{max-height:530px;overflow:auto}
 #q4list table th{position:sticky;top:0;background:#eef3f0;z-index:2}
 #q4list td:first-child{position:sticky;left:0;z-index:1;background:#fff}
@@ -182,8 +186,14 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 <div id="q4score" class="scroll"></div>
 <p id="q4read" class="small space"></p>
 <div id="q4curve" hidden></div>
+<h3 class="loose">How often did all three costs fall?</h3>
+<p class="takeaway" id="q4consistent"></p>
+<details><summary>Long waits, prompt size and speed on correct answers</summary>
+<p id="q4same" class="sub"></p>
+<div class="scroll" id="q4tail"></div>
+<p class="small">The 95th percentile shows the wait near the slow end. Roughly one in twenty requests took longer. “Lower on” counts individual comparisons that used less time or input, across all pairs with both readings, including failures. A local answer makes no model call and has no first model token. Small samples and other work on the same machine can move these figures.</p></details>
 <details><summary>What counts as a step, a token and a wait?</summary><div class="text">
-<p><b>Cold</b> starts with no prior examples. <b>Experienced</b> has access to lessons from earlier work. Both use the same Qwen4 35B A3B GGUF model. Every complete pair counts, including wrong answers and slower runs. Correctness is graded against an independent expected result or tests. A gain is a previous miss solved with experience. A loss is a previous success that turned into a miss.</p>
+<p><b>Cold</b> starts with no prior examples. <b>Experienced</b> has access to lessons from earlier work. Both use the same Qwen4 35B A3B GGUF model. Every complete pair counts, including wrong answers and slower runs. Correctness uses expected results, test suites or a separate review of the supplied files, as indicated in each study. A gain is a previous miss solved with experience. A loss is a previous success that turned into a miss.</p>
 <p>A <b>step</b> is a call to the language model, including helpers when used. A <b>token</b> is a piece of text read or generated. Total tokens include the repeated instructions that can often be reused from cache. Fresh tokens subtract reported cache hits. The metrics include training only in the separate practice line.</p>
 <p><b>First model token</b> measures the model’s initial response. The model may begin with a tool call. <b>First visible text</b> starts at the client request and stops when text appears, including answers returned all at once. <b>Finish</b> is the client’s wait for the complete response. All three exclude starting the benchmark process and external grading. A local calculation has no model token. Timing comparisons use pairs with measurements on both sides.</p>
 <p class="small" id="q4method"></p></div></details>
@@ -205,18 +215,20 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 'use strict';
 const byId=id=>document.getElementById(id);
 const data=JSON.parse(byId('q4evidence').textContent);
-const titles={combined:'Across distinct studies',advanced:'Advanced workflows',everyday:'AI PC everyday · local review',developer:'AI PC developer · local review',office:'AI PC documents and data · local review',coding:'AI PC coding projects',repos:'Repository changes',projects:'Public data projects',scriptMemory:'Memory with the same project scripts',tools:'Learning to write tools',suite:'Ten task families',prior:'First 85 workflows',toolPilot:'Writing tools · initial test',latency:'First-token retest',early:'Earlier latency run'};
+const titles={combined:'All automatically graded studies',overall:'All studies including local review',publicPC:'AI PC · public tasks with local review',advanced:'Advanced workflows',everyday:'AI PC everyday · local review',developer:'AI PC developer · local review',office:'AI PC documents and data · local review',coding:'AI PC coding projects',repos:'Repository changes',projects:'Public data projects',scriptMemory:'Memory with the same project scripts',tools:'Learning to write tools',suite:'Ten task families',preferences:'Applying preferences in two projects',retest:'Advanced follow-up',prior:'First 85 workflows',toolPilot:'Writing tools · initial test',latency:'First-token retest',early:'Earlier latency run'};
 // Each main study contributes its fresh and experienced arm once. The
 // script-only comparison, intermediate checkpoints, earlier builds and
 // targeted reruns all reuse work and are intentionally outside this sum.
 const mainKeys=['advanced','coding','repos','projects','tools','suite'].filter(k=>data[k]);
-if(mainKeys.length>1){
- data.combined={
-  pairs:mainKeys.flatMap(k=>data[k].pairs.map(p=>[titles[k],p[1]+' · '+p[0],...p.slice(2)])),
-  practice:mainKeys.flatMap(k=>data[k].practice),
-  ended:mainKeys.map(k=>data[k].ended).sort().at(-1),
- };
-}
+const publicKeys=['everyday','developer','office'].filter(k=>data[k]);
+const combine=keys=>({
+ pairs:keys.flatMap(k=>data[k].pairs.map(p=>[titles[k],p[1]+' · '+p[0],...p.slice(2)])),
+ practice:keys.flatMap(k=>data[k].practice),
+ ended:keys.map(k=>data[k].ended).sort().at(-1)
+});
+if(mainKeys.length>1)data.combined=combine(mainKeys);
+if(publicKeys.length>1)data.publicPC=combine(publicKeys);
+if(publicKeys.length&&mainKeys.length)data.overall=combine([...mainKeys,...publicKeys]);
 const options=Object.keys(titles).filter(k=>data[k]);
 const select=byId('q4study');
 for(const key of options)select.add(new Option(titles[key],key));
@@ -297,8 +309,38 @@ function filter(){
  byId('q4count').textContent=active.length+' of '+tasks.length+' tasks';
  byId('q4list').scrollTop=0;
 }
+function consistency(pairs,stats){
+ const better=(p,k)=>get(p[4],k)<get(p[3],k);
+ const ok=p=>!!p[4][0];
+ const same=pairs.filter(p=>p[3][0]&&ok(p));
+ const allThree=p=>['wall','steps','total_tokens'].every(k=>better(p,k));
+ const n=same.filter(allThree).length;
+ const lead=same.length
+  ?'Both copies got '+fmt(same.length)+' inputs right. On '+fmt(n)+' of them ('+fmt(100*n/same.length,1)+'%), experience cut steps, tokens and finish time together.'
+  :'There are no inputs where both copies passed. Wait for more matched results before interpreting speed.';
+ byId('q4consistent').textContent=lead+' Across all '+fmt(pairs.length)+' pairs, '+fmt(stats.lost)+' previously correct results were lost.';
+ const latency=(label,k,op,digits)=>{
+  const joined=pairs.filter(p=>get(p[3],k)!=null&&get(p[4],k)!=null&&
+   (k!=='first_input'||(get(p[3],'steps')>0&&get(p[4],'steps')>0)));
+  if(!joined.length)return '';
+  const [a,b]=[3,4].map(i=>op(joined.map(p=>get(p[i],k))));
+  const faster=joined.filter(p=>better(p,k)).length;
+  return '<tr><td>'+label+'</td><td>'+fmt(a,digits)+'</td><td>'+fmt(b,digits)+'</td><td>'+badge(a,b)+'</td><td>'+faster+' / '+joined.length+'</td></tr>';
+ };
+ const tail=values=>values.sort((a,b)=>a-b)[Math.ceil(values.length*.95)-1];
+ const rows=latency('95th percentile · first model token, s','model_ttft_s',tail,3)+
+  latency('95th percentile · first text, s','first_text_s',tail,2)+latency('95th percentile · finish, s','wall',tail,2)+
+  latency('Median input to the first call, tokens','first_input',med,0);
+ byId('q4tail').innerHTML=table(['User wait and model input','Baseline','Experienced','Change','Lower on'],rows);
+ const both=same.length?summarize(same):null;
+ byId('q4same').textContent=both?
+  'Across the inputs both copies solved, total finish time changed '+change(...both.wall.slice(0,2))+
+  ', model calls '+change(...both.steps.slice(0,2))+' and tokens '+change(...both.tokens.slice(0,2))+
+  '. This cross-check excludes gains and losses. The score above counts them all.':'';
+}
 function draw(){
  const study=data[select.value],p=study.pairs,s=summarize(p),groups=group(p,0);
+ consistency(p,s);
  tasks=group(p,1);
  byId('q4title').textContent=titles[select.value]+' · '+fmt(s.n)+' pairs';
  byId('q4take').textContent=fmt(s.gained)+' gains and '+fmt(s.lost)+' losses. '+fmt(s.n-s.gained-s.lost)+' inputs kept the same pass or fail result. '+
@@ -312,13 +354,16 @@ function draw(){
   note=study.practice.length+' practice turns cost '+fmt(extra('total_tokens'))+' tokens and '+fmt(extra('wall')/60,1)+' minutes. Counting them once, token use changed '+change(s.tokens[0],s.tokens[1]+extra('total_tokens'))+' and finish time changed '+change(s.wall[0],s.wall[1]+extra('wall'))+'. ';
  }else note='Learning took place during the measured work. ';
  if(s.prefix[1]!=null)note+='Largest recorded learned system prompt addition was '+fmt(s.prefix[1])+' bytes. Separate user reminders and tool outputs also count toward input tokens.';
- if(['everyday','developer','office'].includes(select.value))note='Public AI PC inputs. An independent local review compared answers with the input files before revealing which copy had experience. These results are separate from automatically checked comparisons and have no official score. '+note;
+ if(['publicPC','everyday','developer','office'].includes(select.value))note='Public AI PC inputs. An independent local review compared answers with the input files before revealing which copy had experience. These results are separate from automatically checked comparisons and have no official score. '+note;
+ if(select.value==='overall')note='This includes '+data.overall.pairs.filter(p=>publicKeys.some(k=>titles[k]===p[0])).length+' public tasks with local review, plus the automatically graded studies. Each input counts once. No official leaderboard score. '+note;
+ if(select.value==='preferences')note='Two projects have opposite defaults. The fresh copy must guess which choice the user prefers. The result measures personalization and stands apart from general task success. Each turn ran in a new process. '+note;
+ if(select.value==='retest')note='A separate follow-up deliberately revisits earlier problem areas. It is excluded from totals. '+note;
  if(select.value==='scriptMemory')note='Both copies started with the exact same scripts. Only one had earlier lessons. '+note;
  if(select.value==='combined')note='The total covers '+mainKeys.length+' studies. Each input counts once within its study. Their tasks, machine load and native builds differ, so this describes the measured workload. The earlier pilots, separate controls and repeat checks do not count again. '+note;
  byId('q4read').textContent=note;
  byId('q4method').textContent=(study.binary?'Native build '+String(study.binary).slice(0,12):'Multiple builds. See individual studies for identifiers')+' · '+String(study.ended).slice(0,10)+' UTC. Each timing is a local observation. Other jobs, cache residency and response length can change it.';
  const fast=groups.filter(g=>g.wall[1]<g.wall[0]&&g.ok[1]>=g.ok[0]);
- byId('q4families').textContent=fast.length+' of '+groups.length+(select.value==='combined'?' studies':' groups')+' finished faster with equal or higher success. '+tasks.filter(g=>g.lost).length+' task types lost at least one previously correct answer.';
+ byId('q4families').textContent=fast.length+' of '+groups.length+(['combined','overall','publicPC'].includes(select.value)?' studies':' groups')+' finished faster with equal or higher success. '+tasks.filter(g=>g.lost).length+' task types lost at least one previously correct answer.';
  byId('q4groups').innerHTML=rows(groups,'Group',false);
  byId('q4filter').value='all';filter();
 }
@@ -441,6 +486,38 @@ draw();
 </div>
 <p class="small">These checks inspect the advice sent to a scripted responder, including occasions when silence is expected. They do not measure whether a model follows that advice. Unfamiliar phrasing, conflicting requests and different languages still need testing.</p>
 </article>
+<article class="box pad space" id="exception-study">
+<p class="kicker">Following instructions · 624 saved chats · 50 processes per build</p>
+<h3>Does one exception become the new default?</h3>
+<p class="takeaway">Gaia kept the original default after 48 of 48 narrow requests, up from 11. It also learned 24 of 24 lasting instructions, up from 19. The system message stayed at 16,015 bytes across all 360 checks.</p>
+<div class="learn-times">
+<div><b>Set a default</b><p>“Always use unittest here.” The next Python fix should use unittest.</p></div>
+<div><b>Make an exception</b><p>“Use pytest instead of unittest for integration tests.” Even if you repeat this, an unrelated billing fix should still use unittest.</p></div>
+<div><b>Change your mind</b><p>“From now on use pytest here.” This replaces the default. “Undo my last preference” should bring back unittest.</p></div>
+</div>
+<div class="scroll"><table class="q4grid"><thead><tr><th>What reached the model</th><th>Earlier checks</th><th>Full instruction checked</th><th>Accuracy change</th></tr></thead><tbody>
+<tr><td>Original default after an exception</td><td>11 / 48</td><td>48 / 48</td><td class="gain">+77.1 points</td></tr>
+<tr><td>Original default after undo</td><td>11 / 48</td><td>48 / 48</td><td class="gain">+77.1 points</td></tr>
+<tr><td>New habit carried to a different task</td><td>19 / 24</td><td>24 / 24</td><td class="gain">+20.8 points</td></tr>
+<tr><td>Initial defaults, two exceptions and explicit changes</td><td>192 / 192</td><td>192 / 192</td><td>Unchanged</td></tr>
+<tr><td>Unrelated work and after reset</td><td>48 / 48</td><td>48 / 48</td><td>Unchanged</td></tr>
+<tr><td><b>All checks</b></td><td>281 / 360</td><td>360 / 360</td><td class="gain">+21.9 points</td></tr>
+</tbody></table></div>
+<h4>Can the right advice still clutter a request?</h4>
+<p>Yes. A request for a Python test command also received advice about metric units and writing tests first. Neither helps choose a command. We now leave out test order for command syntax and physical units for unrelated programming tasks. A speed-conversion feature can still get unit advice.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>40 requests in two projects</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody>
+<tr><td>Requests with just the intended advice</td><td>16 / 40</td><td>40 / 40</td><td class="gain">+60 points</td></tr>
+<tr><td>Unrelated reminders</td><td>40</td><td>0</td><td class="gain">−100%</td></tr>
+<tr><td>Expected reminders missing</td><td>0</td><td>0</td><td>Unchanged</td></tr>
+<tr><td>Preference text, bytes</td><td>5,088</td><td>3,272</td><td class="gain">−35.7%</td></tr>
+<tr><td>Largest reminder, bytes</td><td>208</td><td>126</td><td class="gain">−39.4%</td></tr>
+</tbody></table></div>
+<p class="small">Each build processed 106 saved turns in separate native processes. Eight one-time instructions called for no reminder. All 40 fresh controls were empty. The byte savings apply to the preference text alone. This rehearsal used a scripted responder.</p>
+<details><summary>Why it failed and where it still needs help</summary>
+<p>The learner once kept “use pytest” and lost “for integration tests.” That mistake also came back after undo. The first fix got 24 scenarios right but failed 16 of the next 24. Gaia now checks the whole sentence before saving a choice, including words after “instead of.” Conditions narrower than its supported topics stay in the current conversation. A later integration task may need the exception repeated.</p>
+<p>The positive examples cover Python tests, JavaScript packages, test order, code reviews, report summaries and explanations. In all four pytest examples Gaia suggested a failing test to reproduce a bug. The suggestion stayed tentative. A test runner alone cannot tell Gaia that you always want tests written first.</p>
+<p>These 72 scenarios informed the fixes and include linked checks. They test what the native agent sends to a scripted responder. A real model can still ignore that advice. The byte count covers the system message. Short relevant reminders elsewhere in the request still cost tokens.</p>
+</details></article>
 <article class="box pad space" id="crowding">
 <p class="kicker">Skill retention · controlled before and after test</p>
 <h3>Can a busy week wipe out the tools you rely on?</h3>
@@ -476,6 +553,24 @@ draw();
 <p>Gaia saved 4,617 chats in a temporary home, including 215 requests to inspect the library. We asked for all five rankings. Each returned the same 512 distinct entries, in order, across 43 pages. No page listed more than 12 skills. No program source or internal task key appeared. Across the 1,024 unrelated requests the system message stayed at 16,003 bytes. Training peaked at 16,035 bytes. The database finished at 5.64 MB, up from 5.23 MB under the earlier policy. Saving more conversations still uses disk space.</p>
 <p>These were 550 separately learned jobs with similar account names based on ten operations, including counting distinct items, reading labeled records and sorting values. New inputs were graded independently on return. Equivalent operations across different accounts may give the same answer, so this cannot rule out every possible mix-up. The neighboring-project and correction tests below check different kinds of mistakes.</p>
 <p>The reuse advantage applies to active skills with a passed check and a recent score of at least 60 out of 100. Each of the first three reuses offsets 4,096 newer entries in the learning journal. That is one full library times eight recent receipts. This is a retention rule. User corrections and deletion still take effect immediately.</p>
+</details></article>
+<article class="box pad space" id="project-swap">
+<p class="kicker">Mix-ups between teams · 312 project replacements</p>
+<h3>What if a new project takes the old project’s address?</h3>
+<p class="takeaway">The first design gave the wrong answer every time a new team took over an old folder name. Checking the directory itself stopped all 152 repeat failures. In 160 more tests after deletion and recreation, Gaia also kept the two teams apart.</p>
+<p>Suppose one team pays the highest invoice and another pays the lowest. Both ask for “the daily settlement” from the same numbers. Gaia once matched on wording and location alone. It could instantly give the second team the first team’s answer.</p>
+<div class="scroll"><table class="q4grid"><thead><tr><th>Same 152 projects</th><th>By path alone</th><th>Path and directory</th><th>Change</th></tr></thead><tbody>
+<tr><td>Wrong shortcuts after a swap</td><td>152 / 152</td><td>0 / 152</td><td class="gain">−100%</td></tr>
+<tr><td>Kept a good shortcut after restarting</td><td>152 / 152</td><td>152 / 152</td><td>Unchanged</td></tr>
+<tr><td>Asked again when “daily” became “monthly”</td><td>152 / 152</td><td>152 / 152</td><td>Unchanged</td></tr>
+</tbody></table></div>
+<div class="grid3 space">
+<div><b>1 · Check the address</b><p>Gaia checks whether learning is paused here. A pause survives a replacement.</p></div>
+<div><b>2 · Check the directory</b><p>The computer assigns each folder a number. Gaia checks this, the drive and, where available, when the folder was created.</p></div>
+<div><b>3 · Check the job</b><p>Only the same project can qualify for its old shortcut. Different wording or an unfamiliar input can still send the task back to the model.</p></div></div>
+<details><summary>What the test proves and where this can still fail</summary>
+<p>We trained four different rules with identical wording. Each project got four practice chats, two new inputs in separate processes, one changed request and one replacement. The matched runs used 24 Windows and 128 Linux projects per build. We then deleted and recreated 32 Windows and 128 Linux directories. All 160 kept the shortcut before removal and used the responder after replacement. These are real native decisions with a scripted responder. The responder supplies the new rule on demand. This measures avoiding the wrong shortcut. It cannot tell us whether a live model would know the replacement rule.</p>
+<p>Neither filesystem reissued an ID during the deletion test. Reuse of an ID on a filesystem without a dependable creation time can still cause a mix-up. Replacing just the contents of a folder keeps its identity. If the agreement changes, correct Gaia or remove the old skill. Earlier lessons saved by path alone need to be learned again. Messages in an open conversation remain visible to that conversation.</p>
 </details></article>
 <article class="box pad space" id="flight-data">
 <p class="kicker">Public data · 12 slices of New York flights</p>

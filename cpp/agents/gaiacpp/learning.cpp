@@ -30,6 +30,7 @@
 #else
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -1030,6 +1031,46 @@ bool gaiacppBusyOtherThan(long long self) noexcept {
         sayOnce(said, "could not tell whether another gaiacpp is mid-turn");
     }
     return false;
+}
+
+std::string Experience::workspace(const std::string& folder) {
+    if (folder.empty()) return {};
+    // Directory identity survives edits and process restarts. A different
+    // directory can occupy exactly the same path, even within one chat.
+    // Do not persist file names, project contents or identifying metadata.
+    std::ostringstream identity;
+    identity << "project-v2\n" << folder << '\n';
+#ifdef _WIN32
+    const auto path = fs::u8path(folder);
+    const HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool read = GetFileInformationByHandle(handle, &info) != 0;
+    CloseHandle(handle);
+    if (!read || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (!info.nFileIndexHigh && !info.nFileIndexLow)) return {};
+    identity << info.dwVolumeSerialNumber << ':' << info.nFileIndexHigh << ':' << info.nFileIndexLow << ':'
+             << info.ftCreationTime.dwHighDateTime << ':' << info.ftCreationTime.dwLowDateTime;
+#else
+    struct stat info{};
+    if (::stat(folder.c_str(), &info) || !S_ISDIR(info.st_mode) || !info.st_ino) return {};
+    identity << info.st_dev << ':' << info.st_ino;
+    // Some filesystems recycle inode numbers immediately after removal.
+    // Birth time is independent of the modification time of directory entries.
+#if defined(__linux__) && defined(STATX_BTIME)
+    struct statx birth{};
+    if (!::statx(AT_FDCWD, folder.c_str(), 0, STATX_BTIME | STATX_INO, &birth)) {
+        if ((birth.stx_mask & STATX_INO) && birth.stx_ino != info.st_ino) return {};
+        if (birth.stx_mask & STATX_BTIME)
+            identity << ':' << birth.stx_btime.tv_sec << ':' << birth.stx_btime.tv_nsec;
+    }
+#elif defined(__APPLE__)
+    identity << ':' << info.st_birthtimespec.tv_sec << ':' << info.st_birthtimespec.tv_nsec;
+#endif
+#endif
+    return sectionDigest(identity.str());
 }
 
 std::string Experience::topic(const std::string& request) {

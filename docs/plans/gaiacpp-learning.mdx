@@ -284,8 +284,84 @@ Timing from request to first contact with the responder changed from
 95th percentile fell from 246 to 229 ms. Both reflect the load on the
 shared machine. The report also shows a separate 4,063-chat workload
 whose slower requests got worse. The practical limit includes available
-disk space, the cost of storing conversations and what happens when
-substantially different projects reuse the same path.
+disk space and the cost of storing conversations. Keeping the learning
+library small still leaves the user in control of deleting chat history.
+
+### Does an exception become the new default?
+
+“Use pytest instead of unittest for integration tests” applies now.
+Gaia cannot currently store a rule just for integration tests. It
+leaves the previous project default alone, even if the exception is
+repeated in another chat. “From now on use pytest here” replaces the
+default. “Undo my last preference” restores its predecessor.
+
+Gaia checks the whole sentence for conditions. The supported topic must
+fit every choice in it. It can limit a test runner to Python or an
+opening summary to reports. Time limits, smaller groups and ambiguous
+questions can keep a request out of memory. These are language rules.
+You may need to repeat conditional preferences or rephrase unfamiliar
+wording. Ask “What have you learned about me?” to see the active choices.
+
+Each of two builds handled 624 saved chats across 50 native processes.
+The old build sent the right advice on 281 of 360 checks. A narrower
+instruction distorted the next default in 37 of 48 scenarios and came
+back after undo in the same 37. The new build passed all 360 checks,
+including 24 positive examples of teaching a lasting habit. The system
+message was 16,015 bytes throughout. These are regression tests of advice
+sent to a scripted responder. They do not grade answers from a live model.
+
+A preference also needs to be relevant. Asking for a Python test command
+can call for the test runner. It does not need a reminder to use metric
+units or to write the tests first. A speed converter can still need unit
+advice. Suppressing unrelated reminders reduced preference text from
+5,088 to 3,272 bytes across 40 saved requests, without dropping any
+expected advice. All 40 clean controls had no advice. This measures
+preference bytes, one part of the model input.
+
+### Can another project inherit my shortcuts?
+
+A different folder at the same address starts fresh. Imagine two teams
+that both ask for the daily settlement. One pays the largest amount, the
+other pays the smallest. At the same address and with identical wording,
+the first version of the learner paid the wrong amount on **152 of 152**
+replacement projects. Relying on the path alone was a mistake.
+
+```mermaid
+flowchart TD
+    A["Open a saved chat"] --> B{"Has learning been paused at this address?"}
+    B -->|Yes| C["Keep learning paused"]
+    B -->|No| D{"Same address and same directory?"}
+    D -->|Yes| E["Check the model, request, data and prior results"]
+    D -->|No| F["Ignore the old project's lessons"]
+    E -->|All checks pass| G["Use the tested method on the new input"]
+    E -->|Uncertain| H["Ask the model to handle the task"]
+    F --> H
+```
+
+Gaia combines the working path with a directory number supplied by the
+operating system, its drive or device and a creation time where available.
+It stores a digest of those details. It checks again before relying on
+the match. Editing files keeps the identity. Moving or replacing the
+directory breaks it. If the directory cannot be identified, automatic
+project learning sits out that turn. The pause setting follows the address
+so replacing a folder never silently turns learning back on.
+
+The new test repeated 152 swaps and also deleted and recreated 160 empty
+test directories. Across all 312 projects Gaia kept the local shortcut
+after a restart and stopped using it on a different directory or a
+different instruction. The agent and database were real. A script
+supplied answers on model calls, so the test measures the decision to
+reuse a shortcut. The script cannot show whether a model understands the
+new team's agreement.
+
+There are limits. Neither filesystem immediately reused a directory
+number in these runs. A filesystem without reliable birth times may
+reissue a number. Replacing all files **inside** the same directory
+keeps that identity. Tell Gaia when the rule changes, remove the obsolete
+skill or start in a separate directory. Chat messages are separate from
+these project lessons. A continued chat can still contain the previous
+conversation. Project lessons from earlier builds of this draft that
+only recorded the path have to be learned again.
 
 ### Repeating the stress tests
 
@@ -302,6 +378,9 @@ paired trials and records the executable digest.
 | What happens when all old tasks resemble this one? | `learning_endurance.py BINARY --sizes 100000 --cycles 2 --busy 16 --output busy.jsonl` puts every earlier attempt under the same workflow. The new requests start fresh chats in separate processes with a scripted responder. |
 | Do simultaneous preferences conflict? | `learning_lifetime.py BINARY --mixed --rounds 2 --workspaces 2 --restart 11 --output mixed.jsonl` checks 69 decisions across 121 saved chats, including corrections, one-off instructions, reporting style, code reviews and unrelated topics. |
 | Can new work displace every tested tool? | `learning_library.py BINARY --noise 600 --projects 16 --output library.jsonl` tests ten different programs on fresh inputs before and after 600 one-off jobs. |
+| Do exceptions, new defaults and undo stay separate? | Run `learning_lifetime.py BINARY --rounds 1 --workspaces 6 --restart 13 --cycles 1 --exceptions --output first.jsonl`. Repeat separately with `--challenges` and `--transfer` using fresh output files. Transfer checks standing choices, unrelated requests and resets. |
+| Can the right advice be too much? | Run `learning_preferences.py BINARY --output choices.jsonl`. This inspects which reminders reached the responder. Add `--port PORT` with a new file to grade Qwen4 answers on two projects with opposite preferences. The fresh control has to guess the hidden default, so keep this score separate from general capability. |
+| Does a replacement folder inherit an old answer? | Run `learning_library.py BINARY --projects 24 --replacements --output swaps.jsonl`. Repeat with `--recycle` and a new output file for deletion and recreation. Read `stale_answers` and `reused_ids` in the last row. |
 | What if all 512 places are full? | Run `learning_library.py BINARY --projects 1 --practiced 540 --noise 1024 --output filled.jsonl`. Repeat with `--frequent` and a fresh output file to revisit each of the ten oldest tools two extra times before adding 540 more. |
 | Can a shorter summary still support the answer? | Run `learning_projection.py BINARY --data PUBLIC_DATA --output flights.jsonl`. Use the directory from `learning_public_data.py`. A scripted responder captures twelve complete tables and a missing-value control. Count only the returned tool text when comparing projections. |
 | Can frequent corrections overwhelm old choices? | Add `--mixed --rounds 200 --workspaces 64 --restart 37 --cycles 48` to `learning_lifetime.py BINARY --output heavy.jsonl` for the 12,199-chat replay. |

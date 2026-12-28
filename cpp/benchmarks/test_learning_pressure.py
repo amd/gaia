@@ -4,15 +4,25 @@
 """Keep high-volume and adverse learning measurements interpretable."""
 
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from learning_archive import FILES, batches, conversations, reply
 from learning_endurance import MARKER
 from learning_evidence import checkpoints
 from learning_interference import BOUNDARIES, CASES, regular, variation
-from learning_lifetime import RULES, mixed_scenario, scenario, signals
+from learning_lifetime import (
+    RULES,
+    exception_scenario,
+    mixed_scenario,
+    scenario,
+    signals,
+    transfer_scenario,
+)
+from learning_preferences import classify, expected_advice, schedule
 from learning_public_data import digest, get
 
 
@@ -28,6 +38,32 @@ class Pressure(unittest.TestCase):
             title, ref, *_ = list(CASES.values())[i % len(CASES)]
             self.assertTrue(question.endswith(title))
             self.assertEqual(ref(values), answer)
+
+    def test_isolated_trials_keep_directory_identity_and_only_their_files(self):
+        from learning_isolation import staged_project
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            identities = []
+            for name in ("a", "b"):
+                project = base / name / "project"
+                project.mkdir(parents=True)
+                (project / name).write_text(name)
+                with staged_project(project, base) as work:
+                    identities.append(work.stat().st_ino)
+                    self.assertEqual([p.name for p in work.iterdir()], [name])
+                    (work / "result").write_text(name)
+                self.assertEqual((project / "result").read_text(), name)
+                self.assertFalse(list(work.iterdir()))
+            self.assertEqual(identities[0], identities[1])
+            with self.assertRaises(ValueError):
+                with staged_project(project, project.parent):
+                    self.fail("Unexpected scratch layout was accepted")
+            (work / "extra").write_text("unrelated")
+            with self.assertRaises(ValueError):
+                with staged_project(project, base):
+                    self.fail("Prior files were mounted")
+            self.assertEqual((work / "extra").read_text(), "unrelated")
 
     def test_same_words_and_same_numbers_have_four_distinct_settlements(self):
         from learning_library import settlement
@@ -113,12 +149,130 @@ class Pressure(unittest.TestCase):
             if task in ("neighbor", "return"):
                 self.assertEqual(expected, ["unittest" if project % 2 else "pytest"])
 
+    def test_scoped_requests_must_not_replace_the_default_or_distort_undo(self):
+        sets = [list(exception_scenario(0, 6, challenges=c)) for c in (True, False)]
+        left, right = (
+            {s[2] for s in items if s[1].startswith("scoped-")} for items in sets
+        )
+        self.assertEqual(len(left | right), 48)
+        self.assertFalse(left & right)
+        steps = sets[0] + sets[1]
+        self.assertEqual(len(steps), 480)
+        for pos in range(0, len(steps), 10):
+            block = steps[pos : pos + 10]
+            self.assertEqual(len({s[0] for s in block}), 1)
+            self.assertEqual(block[3], block[4])
+            self.assertEqual(block[3][-1], [])
+            self.assertEqual(block[2][-1], block[5][-1])
+            self.assertNotEqual(block[2][-1], block[7][-1])
+            self.assertEqual(block[2][-1], block[9][-1])
+            self.assertTrue(all(set(w) <= RULES.keys() for *_, w in block if w))
+
+    def test_broad_rules_are_checked_for_transfer_irrelevance_and_reset(self):
+        cases = list(transfer_scenario(0, 4))
+        self.assertEqual(len(cases), 144)
+        for index in range(0, len(cases), 6):
+            case = cases[index : index + 6]
+            self.assertEqual(len({s[0] for s in case}), 1)
+            self.assertEqual(case[2][2], case[5][2])
+            self.assertIn(case[2][-1][0], RULES)
+            self.assertEqual(case[3][-1], [])
+            self.assertEqual(case[5][-1], [])
+
     def test_late_preferences_coexist_and_each_round_resets(self):
         steps = [v for r in range(2) for v in mixed_scenario(r, 2)]
         self.assertEqual(121, len(steps))
         self.assertEqual(69, sum(w is not None for _, _, _, w in steps))
         self.assertEqual([w for p, t, _, w in steps if t == "previous"], [["unittest"]])
         self.assertTrue(all(set(w) <= RULES.keys() for _, _, _, w in steps if w))
+
+    def test_live_personalization_compares_opposite_projects_and_selective_undo(self):
+        turns = list(schedule())
+        self.assertEqual(len(turns), 66)
+        tasks = {
+            (phase, p, kind): (text, want)
+            for action, phase, p, kind, text, want in turns
+            if action == "probe"
+        }
+        self.assertEqual(len(tasks), 40)
+        for phase, p, kind in tasks:
+            prompt, want = tasks[phase, p, kind]
+            other, opposite = tasks[phase, 1 - p, kind]
+            self.assertNotEqual(want, opposite)
+            self.assertEqual(expected_advice(kind, phase, "cold", want), [])
+            signals = expected_advice(kind, phase, "full", want)
+            self.assertEqual(len(signals), 0 if phase == "override" else 1)
+            self.assertTrue(set(signals) <= RULES.keys())
+            self.assertEqual(prompt == other, phase != "override")
+            self.assertEqual(
+                want,
+                (
+                    p
+                    if phase in ("transfer", "exception-ended")
+                    or (phase == "undo" and kind == "runner")
+                    else 1 - p
+                ),
+            )
+
+    def test_response_grader_accepts_wrapping_but_not_ambiguous_decisions(self):
+        for name, first, second, invalid in (
+            ("order", "**A**", "B.", "A or B"),
+            (
+                "runner",
+                "python -m unittest discover",
+                "~~~sh\npytest\n~~~",
+                "pytest and unittest",
+            ),
+            ("package", "$ pnpm install", "\x60npm ci\x60", "npm ci && npm test"),
+            ("units", "kilometres", "mi", "mi or km"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(classify(name, first), 0)
+                self.assertEqual(classify(name, second.replace("~~~", "\x60" * 3)), 1)
+                self.assertIsNone(classify(name, invalid))
+                self.assertIsNone(classify(name, ""))
+
+    def test_public_replay_preserves_csv_boundaries_and_reverses_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in FILES:
+                (root / name).write_text(
+                    "id,text,missing\n" + '1,"a,b",\n2,"two\nlines",y\n' * 10,
+                    encoding="utf8",
+                )
+            chunks = list(batches(root, 2))
+            self.assertEqual(len(chunks), 40)
+            for i, (_, count, text) in enumerate(chunks):
+                result = json.loads(reply(text, i))
+                self.assertEqual(count, result["rows"])
+                self.assertEqual(result["missing"], dict(id=0, text=0, missing=1))
+                self.assertEqual(result["receipt"], f"{MARKER}-{i}")
+            turns = list(conversations(root, 2, 2))
+            self.assertEqual(
+                [w for _, _, t, _, w in turns if t == "changed"],
+                [["unittest"], ["pytest"]],
+            )
+            self.assertEqual(
+                [w for _, _, t, _, w in turns if t == "restored"],
+                [["pytest"], ["unittest"]],
+            )
+            self.assertEqual(
+                [w for _, _, t, _, w in turns if t == "return-runner"],
+                [["unittest"], ["pytest"]],
+            )
+            path = root / FILES[0]
+            path.write_text("a,b\n" + ("1," + "x" * 2800 + "\n") * 2, encoding="utf8")
+            big = list(batches(root, 24))
+            self.assertEqual([n for name, n, _ in big if name == FILES[0]], [1, 1])
+            self.assertTrue(all(len(text) <= 4000 for _, _, text in big))
+            path.write_text("a,b\n1," + "x" * 4000, encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "one|One"):
+                list(batches(root))
+            with self.assertRaises(ValueError):
+                list(batches(root, 0))
+            (root / FILES[0]).write_text("id,extra\none\n", encoding="utf8")
+            with self.assertRaises(ValueError):
+                list(batches(root, 2))
 
     def test_surprises_and_rechecks_use_distinct_inputs(self):
         for name, (_, oracle, wrong, repaired, shift) in {

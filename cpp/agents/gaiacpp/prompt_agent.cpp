@@ -144,7 +144,7 @@ std::string GaiaAgent::promptScope(const std::string& profile) const {
 
 bool GaiaAgent::promptLive() const {
     if (!experienceEpoch_ || !experienceAllowed() || promptTurn_.base.empty() || memorySessionId_.empty() ||
-        experienceWorkspace_ != sectionDigest(workingFolder())) return false;
+        experienceWorkspace_ != Experience::workspace(workingFolder())) return false;
     try {
         return memory_->eraseCount() == *experienceEpoch_ && !memory_->sessionDeleted(memorySessionId_);
     } catch (const std::exception& e) {

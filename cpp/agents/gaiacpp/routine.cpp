@@ -12,6 +12,7 @@
 
 #include <gaia/json_utils.h>
 
+#include "learning.h"
 #include "prompt_learning.h"
 #include "transform.h"
 #include "user_practice.h"
@@ -340,6 +341,10 @@ bool GaiaAgent::routineLive() const {
     if (routine_.scope.empty() || (!control && !routineAllowed()) || !turnEraseCount_ || memorySessionId_.empty() ||
         isCancelled() || turnHadFollowup() || pendingFollowupCount() || !turnResearchBrief_.empty() ||
         routine_.folder != sectionDigest(workingFolder())) return false;
+    // Keep an explicit pause tied to the path across replacements. Only
+    // advice and automatic tools require the original directory to exist.
+    if (!control && (experienceWorkspace_.empty() ||
+                     experienceWorkspace_ != Experience::workspace(workingFolder()))) return false;
     try {
         return memory_->routineCurrent(routine_.scope, routine_.key, routine_.prior.id,
                                        memorySessionId_, routine_.folder, *turnEraseCount_);
@@ -389,12 +394,14 @@ void GaiaAgent::beginRoutine() {
     for (const char* name : {"build_transform", "inspect_learned_skills"}) {
         if (toolRegistry().isEnabled(name)) toolRegistry().setEnabled(name, false);
     }
-    if (!turnEraseCount_ || !routineAllowed() || memorySessionId_.empty() || routineText_.empty() ||
+    if (!turnEraseCount_ || !routineAllowed() || experienceWorkspace_.empty() ||
+        memorySessionId_.empty() || routineText_.empty() ||
         !turnResearchBrief_.empty() || !turnBrowserBrief_.empty()) return;
     try {
         auto& t = routine_;
         t.folder = sectionDigest(workingFolder());
-        t.scope = sectionDigest(json::array({"routine-1", config().modelId, t.folder, authoredSystemPrompt()}).dump());
+        t.scope = sectionDigest(json::array({"routine-2", config().modelId, experienceWorkspace_,
+                                             authoredSystemPrompt()}).dump());
         const auto& question = routineText_;
         const auto prefix = lower(trimmed(question.substr(0, 2048)));
         const auto epoch = *turnEraseCount_;

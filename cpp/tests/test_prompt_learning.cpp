@@ -10,6 +10,7 @@
 
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/bash_tools.h"
+#include "../agents/gaiacpp/learning.h"
 #include "../agents/gaiacpp/prompt_learning.h"
 #include "../agents/gaiacpp/delegation.h"
 #include "../agents/gaiacpp/transform.h"
@@ -672,6 +673,64 @@ TEST(LearningRoutine, WordsThatResembleCodeAreNotProgrammingTasks) {
     EXPECT_NE(UserPractice::context("Repair a Python bug.", replaced).find("unittest"),std::string::npos);
 }
 
+TEST(LearningRoutine, AScopeTheLearnerCannotRepresentStaysWithTheCurrentRequest) {
+    for (auto q : {"Always use pytest instead of unittest for integration tests.",
+                   "Always use pytest for Python billing tests.",
+                   "Always use pytest in this project's integration tests.",
+                   "Always use npm for this workspace archive.",
+                   "I prefer detailed answers in this project README.",
+                   "Use npm rather than pnpm when testing the old project.",
+                   "Actually, never use npm instead of Yarn in staging.",
+                   "Always use pytest for legacy imports.", "I prefer imperial units when talking to my supplier.",
+                   "Always use npm on staging.", "Use pnpm until Friday.", "Use prose in the audit.",
+                   "I prefer short answers for code reviews.", "Going forward use npm except for mobile.",
+                   "Always use pytest here?", "Forget my learned preferences?", "Remember this example: use pytest.",
+                   "I prefer brief answers when writing reports.", "Always write tests first for Python."})
+        EXPECT_TRUE(UserPractice::extract(q).empty()) << q;
+
+    for (auto q : {"Always use pytest instead of unittest for Python tests.",
+                   "Use npm instead of Yarn.", "Always write tests before writing code.",
+                   "Always use unittest for Python.", "Always use pytest for Python tests.",
+                   "When reviewing code, lead with bugs.", "Always explain in plain English with examples.",
+                   "Always use Yarn in this project.", "Always verify the fix when coding.",
+                   "I prefer short answers.", "From now on use pytest here."})
+        EXPECT_FALSE(UserPractice::extract(q).empty()) << q;
+}
+
+TEST(LearningRoutine, ExplicitChoiceCanStartWithItsScopeOrEndWithADurableRequest) {
+    for (auto q : {"Please use pytest for all Python tests from now on.", "My preferred Python test runner is pytest.",
+                   "Stick to pnpm in this workspace from now on.", "For all reports, start with an executive summary.",
+                   "Please write a failing test first from now on."}) {
+        const auto signals = UserPractice::extract(q);
+        ASSERT_EQ(signals.size(), 1u) << q;
+        EXPECT_TRUE(signals.front().direct) << q;
+    }
+    for (auto q : {"My preferred Python test runner is pytest for legacy projects.",
+                   "For all reports, use pytest.", "Stick to pnpm in the old repo from now on.",
+                   "Please use pytest for imported data from now on."})
+        EXPECT_TRUE(UserPractice::extract(q).empty()) << q;
+    const auto one = UserPractice::extract("Use pytest.");
+    ASSERT_EQ(one.size(), 1u);
+    EXPECT_FALSE(one.front().direct);
+}
+
+TEST(LearningRoutine, AskingForCommandSyntaxDoesNotImportUnrelatedHabits) {
+    const std::vector<UserSignal> history{{"runner","pytest",true,"1"}, {"order","test-first",true,"2"},
+                                          {"units","metric",true,"3"}, {"validation","run",true,"4"}};
+    const auto command = UserPractice::context("Show a one-line command to run the Python test suite.",history);
+    EXPECT_NE(command.find("Use pytest"),std::string::npos);
+    EXPECT_EQ(command.find("test to reproduce"),std::string::npos);
+    EXPECT_EQ(command.find("failing"),std::string::npos);
+    EXPECT_EQ(command.find("metric"),std::string::npos);
+    EXPECT_EQ(command.find("Verify changes"),std::string::npos);
+    EXPECT_EQ(UserPractice::context("Fix the unit tests in dashboard.py.",history).find("metric"),std::string::npos);
+    const auto feature = UserPractice::context("Implement a speed conversion in dashboard.py.",history);
+    EXPECT_NE(feature.find("metric"),std::string::npos);
+    EXPECT_NE(feature.find("failing"),std::string::npos);
+    EXPECT_NE(feature.find("Verify changes"),std::string::npos);
+    EXPECT_NE(UserPractice::context("How far is the trip?",history).find("metric"),std::string::npos);
+}
+
 TEST(LearningRoutine, NewDirectionsAreSpecificAndIndependentPreferencesCanCoexist) {
     std::vector<UserSignal> history;
     auto teach = [&](std::string q) {
@@ -874,6 +933,23 @@ TEST(LearningRoutine, RankingUsesDistinctNamesAndOnlyAnExactUserRequestRemovesOn
     EXPECT_TRUE(fs::exists(x.folder / "north.txt"));
 }
 
+TEST(LearningRoutine, SameProjectSurvivesEditsButADifferentDirectoryCannotInheritItsIdentity) {
+    Study s;
+    const auto path = s.home.path / "new-workspace";
+    ASSERT_TRUE(Experience::workspace(path.u8string()).empty());
+    fs::create_directories(path);
+    const auto first = Experience::workspace(path.u8string());
+    ASSERT_FALSE(first.empty());
+    std::ofstream(path / "readme.txt") << "fresh";
+    EXPECT_EQ(first, Experience::workspace(path.u8string()));
+    EXPECT_TRUE(Experience::workspace((path / "readme.txt").u8string()).empty());
+    fs::rename(path, s.home.path / "previous-workspace");
+    fs::create_directories(path);
+    const auto second = Experience::workspace(path.u8string());
+    EXPECT_FALSE(second.empty());
+    EXPECT_NE(first, second);
+}
+
 TEST(LearningRoutine, NewObservationsCannotCrowdOutEverySkillOrFreezeTheLibrary) {
     Study s;
     auto& db = s.store;
@@ -1027,6 +1103,39 @@ TEST(LearningRoutine, MalformedSettingsCannotUndoAnOptOutAndWorkspacePauseCrosse
     const auto note=x.firstModelBody().dump();
     EXPECT_NE(note.find("Use pytest for Python tests."),std::string::npos);
     EXPECT_EQ(note.find("Use Python's unittest"),std::string::npos);
+}
+
+TEST(LearningRoutine, ReplacedProjectsKeepThePauseButNotThePreviousPreference) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    const auto path = x.folder / "assigned";
+    fs::create_directories(path);
+    auto ask = [&](const std::string& id, const std::string& q) {
+        auto a = x.agent(id);
+        a->setWorkingFolder(path.u8string());
+        x.mock.pushResponse(answer("ok"));
+        const auto reply = a->processQuery(q);
+        EXPECT_EQ(reply.at("status"), "success");
+        a->rememberTurn(id, q, reply.at("result"), {{"steps",1},{"input_tokens",2500},{"tokens",4},{"elapsed",0.25}});
+        return a->routineStats().value("event", "");
+    };
+    const auto check = "Fix this Python bug.";
+    const auto advice = "Use pytest for Python tests.";
+    EXPECT_EQ(ask("save","Always use pytest here."), "preference");
+    ask("first", check);
+    ASSERT_NE(x.firstModelBody().dump().find(advice), std::string::npos);
+    EXPECT_EQ(ask("pause","Stop learning here."), "pause");
+    fs::rename(path, x.folder / "previous");
+    fs::create_directories(path);
+    EXPECT_EQ(ask("paused", "Always use unittest here."), "disabled");
+    EXPECT_EQ(ask("resume", "Resume learning."), "resume");
+    ask("next", check);
+    EXPECT_EQ(x.firstModelBody().dump().find(advice), std::string::npos);
+    EXPECT_EQ(x.firstModelBody().dump().find("Use Python's unittest"), std::string::npos);
+    fs::rename(path, x.folder / "replacement");
+    fs::rename(x.folder / "previous", path);
+    ask("back", check);
+    EXPECT_NE(x.firstModelBody().dump().find(advice), std::string::npos);
 }
 
 TEST(LearningRoutine, AFilterBoundaryNeedsEvidenceInTheRelevantColumn) {
@@ -1373,6 +1482,7 @@ TEST(PromptPolicy, AFormatCheckRequiresOnePlainDirectiveAndAnUncontestedDelivera
         EXPECT_EQ(shape.find("ORCHID"), std::string::npos);
     };
     accept("Use bullet points.", "- Where is the report?", "Where is the report?");
+    EXPECT_TRUE(PromptCoach::matchesSkillFormat("bullets", u8"\u2022 Check the invoice."));
     accept("Use a numbered list.", "1. Date?", "2. Date?");
     accept("Return only a JSON object.", R"({"missing":"date"})", R"([{"missing":"date"}])");
     accept("Start the answer with the exact word ORCHID.", "**ORCHID** What changed?", "ORCHIDS");
@@ -3401,6 +3511,42 @@ void trainPair(LiveAgent& x) {
         ASSERT_EQ(a->learningStats()["prepared"],0);
         a->rememberTurn(session,pairedJob,r.at("result"),{{"steps",2},{"input_tokens",14500},{"elapsed",5.8}});
     }
+}
+
+TEST(PromptPolicy, DefaultWidthRespectsOnlyTheExactExplicitBatchBeforeAndAfterTraining) {
+    {
+        LiveAgent x;
+        x.options.maxHelpers = -1;
+        auto batch = helperAssignment();
+        batch["tasks"].push_back({{"task", "Check the other code."}, {"paths", json::array({"north.txt"})}});
+        auto wrong = x.agent("different-assignment");
+        x.mock.pushResponse(requestTool("delegate_task", batch));
+        x.mock.pushResponse(answer("Let me check the file names."));
+        wrong->processQuery(pairedJob);
+        ASSERT_EQ(wrong->helperStats()["runs"], 0) << wrong->helperStats().dump();
+        batch["tasks"][0]["paths"][0] = "south.txt";
+        auto fresh = x.agent("untrained");
+        x.mock.pushResponse(requestTool("delegate_task", batch));
+        // The local mock advertises no slot count, so the default is one.
+        // Let each helper actually read its assigned file before it replies.
+        x.mock.pushResponse(requestTool("file_read", {{"path", "south.txt"}}));
+        x.mock.pushResponse(answer("south.txt: \"SOUTH829\"."));
+        x.mock.pushResponse(requestTool("file_read", {{"path", "north.txt"}}));
+        x.mock.pushResponse(answer("north.txt: \"NORTH742\"."));
+        x.mock.pushResponse(answer("NORTH742 SOUTH829"));
+        fresh->processQuery(pairedJob);
+        EXPECT_EQ(fresh->helperStats()["runs"], 2);
+        EXPECT_EQ(fresh->helperStats()["assigned_files"], 2) << fresh->helperStats().dump();
+    }
+    LiveAgent x;
+    trainPair(x);
+    x.options.maxHelpers = -1;
+    auto learned = x.agent("use-default");
+    for (int i = 0; i < 2; ++i) x.mock.pushResponse(answer("Read my assigned file."));
+    x.mock.pushResponse(answer("Both checked."));
+    learned->processQuery(pairedJob);
+    EXPECT_EQ(learned->helperStats()["prepared"], 2) << learned->helperStats().dump();
+    EXPECT_EQ(learned->learningStats()["prepared"], 1);
 }
 
 TEST(PromptPolicy, ExplicitIndependentDelegationDoesNotInferAnyFileOrAuthorization) {

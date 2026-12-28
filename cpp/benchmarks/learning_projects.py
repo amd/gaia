@@ -25,7 +25,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from learning_isolation import agent_turn
+from learning_isolation import agent_turn, staged_project
 from learning_transforms import MODEL
 
 INPUTS = {
@@ -243,15 +243,16 @@ def attempt(base, args, group, stage, arm, previous, prompt, target, hashes):
             shutil.copyfile(args.data / name, project / name)
         for name, source in previous.items():
             (project / name).write_bytes(source)
-        row = agent_turn(
-            args.binary,
-            project,
-            home,
-            prompt,
-            arm == "full",
-            steps=args.steps,
-            tools=args.tools,
-        )
+        with staged_project(project, base) as working:
+            row = agent_turn(
+                args.binary,
+                working,
+                home,
+                prompt,
+                arm == "full",
+                steps=args.steps,
+                tools=args.tools,
+            )
         row.pop("answer")
         status = grade(project, target)
         for name in INPUTS[group]:

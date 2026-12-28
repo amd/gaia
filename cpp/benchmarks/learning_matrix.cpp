@@ -234,7 +234,8 @@ std::string oracle(const std::string& family, const Case& c, const Fixture& f) {
 void seedStore(MemoryStore& store, const Case& c, const std::string& folder, int count, const std::string& arm) {
     const bool style = c.topic == "style";
     if (arm == "off" || (arm == "preferences" && !style) || (style && (arm == "tools" || arm == "hints"))) return;
-    const auto workspace = sectionDigest(folder);
+    const auto workspace = Experience::workspace(folder);
+    ASSERT_FALSE(workspace.empty()) << "Cannot identify the benchmark project";
     const auto epoch = store.eraseCount();
     for (int i = 0; i < count; ++i) {
         auto pattern = c.pattern;

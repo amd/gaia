@@ -153,7 +153,7 @@ def settlement(i, phase, version=0):
     )
 
 
-def replacements(binary, endpoint, home, projects, turn, save):
+def replacements(binary, endpoint, home, projects, turn, save, recycle=False):
     # Use every agreement at least twice before reusing a pathname. Each
     # pass starts another native process. All work is under the temporary root.
     def batch(stage, phase, version=0):
@@ -177,9 +177,10 @@ def replacements(binary, endpoint, home, projects, turn, save):
                 {"need": "terms"},
             )
 
+    reused = 0
     for i, folder in enumerate(projects):
-        # Keep the old directory alive so neither a reused inode nor
-        # post-deletion filesystem metadata caching can explain a collision.
+        # A rename rules out inode reuse. Deleting the empty directory
+        # instead lets the filesystem recycle inode numbers immediately.
         root = home.resolve().parent
         previous = root / f"previous-{i}"
         if (
@@ -188,10 +189,15 @@ def replacements(binary, endpoint, home, projects, turn, save):
             or previous.resolve().parent != root
         ):
             raise RuntimeError("Expected isolated workspace")
-        folder.rename(previous)
+        before = folder.stat()
+        if recycle:
+            folder.rmdir()
+        else:
+            folder.rename(previous)
         folder.mkdir()
+        reused += before.st_ino == folder.stat().st_ino
     batch("replaced", 7, 1)
-    save("complete", **measure(home))
+    save("complete", reused_ids=reused, **measure(home))
 
 
 def measure(home):
@@ -324,12 +330,15 @@ def run(args):
             practiced=0 if args.replacements else args.practiced,
             frequent=args.frequent,
             replacements=args.replacements,
+            recycle=args.recycle,
             projects=args.projects,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
         )
 
         if args.replacements:
-            return replacements(binary, endpoint, home, projects, turn, save)
+            return replacements(
+                binary, endpoint, home, projects, turn, save, args.recycle
+            )
 
         def check(phase, label=None):
             with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
@@ -418,4 +427,12 @@ if __name__ == "__main__":
         action="store_true",
         help="Instead run conflicting agreements and replace each directory at its old path",
     )
-    run(parser.parse_args())
+    parser.add_argument(
+        "--recycle",
+        action="store_true",
+        help="For --replacements, remove and recreate each empty scratch directory",
+    )
+    args = parser.parse_args()
+    if args.recycle and not args.replacements:
+        parser.error("--recycle requires --replacements")
+    run(args)

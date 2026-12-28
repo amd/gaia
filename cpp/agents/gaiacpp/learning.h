@@ -27,6 +27,9 @@ namespace gaia {
 
 /// Recipes carry no user data. File searches always take new arguments from the current turn.
 struct Experience {
+    /// Bind learned behavior to a specific directory, not a recycled path.
+    /// An empty result disables project learning for this turn.
+    static std::string workspace(const std::string& folder);
     static std::string topic(const std::string& request);
     static std::string preference(const std::string& request);
     static std::string step(const std::string& name, const json& args);
