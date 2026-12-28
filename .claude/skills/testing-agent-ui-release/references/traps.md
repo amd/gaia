@@ -180,3 +180,7 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   set when none was. Read `automations.json`, the file or the database.
 - **Four tries can invent a difference.** One comparison went from 3 right against 0 to 7 against 5
   at ten tries each. Run more before you blame a fix.
+- **Read the failed count, not the passed line.** "279 passed" sat beside "285 ran": four tests had
+  failed. For each failure this PC "always has", run the same test on a build without the change.
+- **Read the failed steps of a right answer.** Four of seven good-looking spreadsheets had a checker
+  call that heard only "not found", and one workbook went out unchecked.
