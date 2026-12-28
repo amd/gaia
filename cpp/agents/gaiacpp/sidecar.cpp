@@ -1506,6 +1506,16 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
+            if (const std::string site = args.value("frame_site", ""); !site.empty()) {
+                std::string embedded;
+                try {
+                    embedded = browserOriginOf(normalizeBrowserUrl(site));
+                } catch (const std::exception&) {
+                    // The tool refuses an address it can't parse without asking.
+                }
+                browserSummary = "Read content from " + visible(embedded.empty() ? "an unknown site" : embedded, Shown::Line) +
+                                 " embedded in " + (origin.empty() ? "the page" : origin);
+            }
         } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
             browserSummary = s.agent->browserPane()->actSummary(tool, args);
         } else if (tool == "browser_upload") {

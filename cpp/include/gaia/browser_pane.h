@@ -91,11 +91,21 @@ public:
     /// Why the pane would refuse `url` whoever approves it, or "". Ask before the user is asked.
     std::string openRefusal(const std::string& url) const;
 
+    /// How to get at an embedded page that was not read, for a model that has browser_snapshot.
+    static constexpr const char* kFrameSiteHint =
+        " If the task needs it, call browser_snapshot with frame_site set to that address, which asks the user first.";
+
+    /// Why browser_snapshot can't read an embedded page from `site`, or "" when the page embeds one.
+    std::string frameRefusal(const std::string& site) const;
+
     /// The web or file address the link `ref` leads to, or "" when it isn't such a link.
     std::string linkTarget(const std::string& ref) const;
 
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
     json snapshot(const std::string& cursorLabel = "");
+
+    /// Approve the embedded pages from `site` and read the active tab with them. Ask the user first.
+    json snapshotWithFrame(const std::string& site);
 
     /// Click an element by snapshot ref ("g1e3") or picked ref ("p1").
     json click(const std::string& ref, const std::string& cursorLabel = "");

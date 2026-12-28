@@ -483,7 +483,7 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Command-line tools | `sign_in_cli` | Ask | Interactive desktop sessions with web access. Uses the sign-in command from `check_cli_setup` |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
-| Other | `call_tool` (runs a held-back tool `search_tools` found, by name, with its arguments; every check a direct call gets applies) | Free | Always |
+| Other | `call_tool` runs a tool named beside the request or found by `search_tools`. Pass its name and arguments. The same checks apply as for a direct call. | Free | Always |
 | Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | Other | `update_plan` (the step list the app shows over a multi-step task) | Free | In the Agent UI and the TUI (`--stdio`) |

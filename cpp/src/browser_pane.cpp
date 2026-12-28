@@ -32,6 +32,7 @@
 #include "gaia/http_client.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/utf8.h"
 #include "gaia/visible_text.h"
 
 namespace gaia {
@@ -359,7 +360,8 @@ R"JS(  // What tells one of several same-named controls from the rest, or '' whe
     }
     elements.push(rec);
   }
-  const rawText = squash(((document.body && document.body.innerText) || '') + ' ' + shadowText(document));
+  const hiddenFrame = window !== window.top && (window.innerWidth < 2 || window.innerHeight < 2);
+  const rawText = hiddenFrame ? '' : squash(((document.body && document.body.innerText) || '') + ' ' + shadowText(document));
   const page = {
     url: window.location.href,
     title: document.title || '',
@@ -458,7 +460,8 @@ constexpr const char* kFindJs = R"JS(
   };
   const body = (((document.body && document.body.innerText) || '') + ' ' + shadowText(document))
     .replace(/\s+/g, ' ').trim();
-  if (!q || !body) return { url: window.location.href, title: document.title || '', matches: [] };
+  const hiddenFrame = window !== window.top && (window.innerWidth < 2 || window.innerHeight < 2);
+  if (!q || !body || hiddenFrame) return { url: window.location.href, title: document.title || '', matches: [] };
   const lower = body.toLowerCase();
   const matches = [];
   let idx = 0;
@@ -473,6 +476,44 @@ constexpr const char* kFindJs = R"JS(
   return { url: window.location.href, title: document.title || '', matches };
 }
 )JS";
+
+constexpr size_t kMaxFrameTextChars = 4000;  // for all of a page's frames together
+
+/// The site a frame acts as, or "" when it has none. Never from "url": a srcdoc or blank frame has no site in it,
+/// and a sandboxed one does not act as that site.
+std::string frameSiteOf(const json& frame) {
+    return frame.contains("origin") && frame["origin"].is_string() ? browserOriginOf(frame["origin"].get<std::string>()) : "";
+}
+
+/// Which embedded pages were left out of a read and how to read them, or "" when none were.
+std::string unreadFramesNote(const json& frames) {
+    constexpr size_t kMaxSites = 5;
+    std::vector<std::string> sites;
+    bool siteless = false;
+    bool failed = false;
+    for (size_t i = 1; i < frames.size(); ++i) {
+        const json& f = frames[i];
+        if (f.value("ok", false)) continue;
+        if (!f.contains("unapproved")) {
+            failed = true;
+        } else if (!f["unapproved"].is_string()) {
+            siteless = true;
+        } else if (const std::string site = browserOriginOf(f["unapproved"].get<std::string>());
+                   !site.empty() && std::find(sites.begin(), sites.end(), site) == sites.end()) {
+            sites.push_back(site);
+        }
+    }
+    std::string note;
+    if (!sites.empty()) {
+        note += "\nNot read: this page embeds content from ";
+        for (size_t i = 0; i < std::min(sites.size(), kMaxSites); ++i) note += (i ? ", " : "") + sites[i];
+        if (sites.size() > kMaxSites) note += " and " + std::to_string(sites.size() - kMaxSites) + " more";
+        note += ", which the user hasn't approved." + std::string(BrowserPaneSession::kFrameSiteHint);
+    }
+    if (siteless) note += "\nNot read: an embedded page with no site of its own, which GAIA can't read.";
+    if (failed) note += "\nNot read: an embedded page that didn't answer.";
+    return note;
+}
 
 json cancelledLogin(const std::string& lastUrl) {
     return {{"status", "ok"}, {"resumed", false}, {"cancelled", true}, {"url", lastUrl}};
@@ -717,6 +758,13 @@ uint32_t nextUtf8Codepoint(const std::string& s, size_t& pos) {
     }
     ++pos;
     return 0xFFFD;
+}
+
+/// The first `left` characters of `text`, taken off `left`.
+std::string clipCharacters(const std::string& text, size_t& left) {
+    size_t pos = 0;
+    for (; pos < text.size() && left > 0; --left) nextUtf8Codepoint(text, pos);
+    return text.substr(0, pos);
 }
 
 bool isDroppedInvisibleOrCombining(uint32_t cp) {
@@ -1449,6 +1497,26 @@ json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
     return takeSnapshot(cursorLabel.empty() ? "Observing page..." : cursorLabel);
 }
 
+std::string BrowserPaneSession::frameRefusal(const std::string& rawSite) const {
+    try {
+        const std::string site = browserOriginOf(normalizeBrowserUrl(rawSite));
+        checkInternetPolicy(site);
+        const json page = postBridge("origin", {{"sessionId", requireSessionId()}, {"tabId", nullptr}});
+        const json sites = page.value("frameOrigins", json::array());
+        if (!site.empty() && std::find(sites.begin(), sites.end(), json(site)) != sites.end()) return "";
+        return "The page embeds nothing from " + rawSite + ". Call browser_snapshot without frame_site to read the page.";
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
+json BrowserPaneSession::snapshotWithFrame(const std::string& rawSite) {
+    // Again after the card: the page can change while it is open.
+    if (const std::string why = frameRefusal(rawSite); !why.empty()) throw std::invalid_argument(why);
+    allowOrigin(browserOriginOf(normalizeBrowserUrl(rawSite)));
+    return snapshot();
+}
+
 json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     const std::string sid = sessionId_;
     int gen = 0;
@@ -1525,14 +1593,22 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         }
     }
 
+    json frameTexts = json::array();
+    size_t frameChars = kMaxFrameTextChars;
     for (size_t i = 1; i < res["frames"].size(); ++i) {
         const json& sf = res["frames"][i];
         if (!sf.value("ok", false) || !sf.contains("value") || !sf["value"].is_object()) continue;
         const std::string fid = sf.contains("frameId") && sf["frameId"].is_string() ? sf["frameId"].get<std::string>() : "";
-        // Never from "url": a srcdoc or blank frame has no site in it, and a sandboxed one does not act as that site.
-        const std::string frameOrigin =
-            sf.contains("origin") && sf["origin"].is_string() ? browserOriginOf(sf["origin"].get<std::string>()) : "";
+        const std::string frameOrigin = frameSiteOf(sf);
         const json& val = sf["value"];
+        if (val.value("truncated", false)) merged["truncated"] = true;
+        if (const std::string text = val.value("text", ""); !text.empty() && frameChars == 0) {
+            merged["frames_left_out"] = true;
+        } else if (!text.empty()) {
+            const std::string shown = clipCharacters(text, frameChars);
+            frameTexts.push_back({{"site", frameOrigin}, {"text", shown}, {"start", val.value("page_start", text)},
+                                  {"truncated", shown.size() < text.size() || val.value("text_truncated", false)}});
+        }
         if (val.contains("elements") && val["elements"].is_array()) {
             for (const auto& el : val["elements"]) {
                 if (!keepElement(el)) continue;
@@ -1558,6 +1634,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         }
     }
     merged["elements"] = std::move(filteredElements);
+    merged["frame_texts"] = std::move(frameTexts);
 
     const std::string url = merged.value("url", "");
     const std::string title = merged.value("title", "");
@@ -1577,6 +1654,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         // Scrolling shows other text, but it isn't a new page.
         std::string shows = merged.value("page_start", merged.value("text", ""));
         for (const auto& label : merged.value("known", json::array())) shows += "\n" + label.get<std::string>();
+        for (const auto& frame : merged["frame_texts"]) shows += "\n" + frame.value("start", "");
         for (const auto& el : merged["elements"]) {
             if (merged.contains("known") && el.value("ref", "").rfind("f", 0) != 0) continue;
             shows += "\n" + el.value("name", "") + "\t" + el.value("value", "") + (el.value("checked", false) ? "x" : "");
@@ -1591,7 +1669,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         {"status", "ok"},
         {"url", url},
         {"title", title},
-        {"snapshot", formatSnapshot(merged)},
+        {"snapshot", formatSnapshot(merged) + unreadFramesNote(res["frames"])},
     };
     if (const json sent = pressed(); !sent.empty()) out["already_pressed"] = sent;
     if (userInteracted) {
@@ -1646,6 +1724,13 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
         body << "Page text:\n" << text;
         if (merged.value("text_truncated", false)) body << "\n(text truncated; scroll down for more)";
     }
+    for (const auto& frame : merged.value("frame_texts", json::array())) {
+        if (body.tellp() > 0) body << "\n\n";
+        const std::string site = frame.value("site", "");
+        body << "Text of an embedded page" << (site.empty() ? "" : " from " + site) << ":\n" << frame.value("text", "");
+        if (frame.value("truncated", false)) body << "\n(text truncated)";
+    }
+    if (merged.value("frames_left_out", false)) body << "\n\n(more embedded pages have text; use browser_find to search it)";
     const std::string page = fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
     if (!body.str().empty()) return page;
     return page + "\nThe page shows nothing GAIA can read yet. It may still be filling in, so read it again before "
@@ -1986,7 +2071,7 @@ json BrowserPaneSession::find(const std::string& text) {
         {"tabId", nullptr},
         {"script", kFindJs},
         {"args", json::array({text, 160})},
-        {"frames", "main"},
+        {"frames", "all"},
         {"allowedOrigins", json(origins)},
     });
     if (!res.contains("frames") || !res["frames"].is_array() || res["frames"].empty() ||
@@ -1994,16 +2079,33 @@ json BrowserPaneSession::find(const std::string& text) {
         throw std::runtime_error("Could not search the page in the browser pane.");
     }
     const json& val = res["frames"][0]["value"];
+    constexpr size_t kMaxMatches = 10;
     std::ostringstream body;
-    if (val.contains("matches") && val["matches"].is_array() && !val["matches"].empty()) {
-        for (const auto& m : val["matches"]) body << "- " << m.get<std::string>() << "\n";
-    } else {
-        body << "No matches found for \"" << text << "\".";
+    std::vector<std::string> found;
+    size_t inPage = 0;
+    for (size_t i = 0; i < res["frames"].size(); ++i) {
+        const json& frame = res["frames"][i];
+        if (!frame.value("ok", false) || !frame.contains("value") || !frame["value"].is_object()) continue;
+        const std::string site = frameSiteOf(frame);
+        for (const auto& m : frame["value"].value("matches", json::array())) {
+            found.push_back((i == 0 ? "- " : "- (embedded page" + (site.empty() ? "" : " from " + site) + ") ") +
+                            m.get<std::string>() + "\n");
+        }
+        if (i == 0) inPage = found.size();
     }
+    // Half the places are kept for embedded pages, so a long page can't hide what one of them says.
+    const size_t kept = kMaxMatches - std::min(found.size() - inPage, kMaxMatches / 2);
+    if (inPage > kept) found.erase(found.begin() + kept, found.begin() + inPage);
+    const bool leftOut = inPage > kept || found.size() > kMaxMatches;
+    if (found.size() > kMaxMatches) found.resize(kMaxMatches);
+    for (const std::string& line : found) body << line;
+    if (leftOut) body << "(more matches left out; search for a longer phrase)\n";
+    if (found.empty()) body << "No matches found for \"" << text << "\".";
     return {
         {"status", "ok"},
         {"url", val.value("url", "")},
-        {"result", fenceBrowserPage(val.value("url", ""), val.value("title", ""), body.str())},
+        {"result", fenceBrowserPage(val.value("url", ""), val.value("title", ""), body.str()) +
+                       unreadFramesNote(res["frames"])},
     };
 }
 
@@ -2800,12 +2902,22 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     // 2. browser_snapshot
     {
         ToolInfo info;
+        const auto frameSite = [](const json& args) { return detail::trimAllSpace(args.value("frame_site", "")); };
         info.name = "browser_snapshot";
         info.description = "Read the active page in GAIA's side browser pane and return its interactive element refs and visible text.";
+        info.parameters = {
+            {"frame_site", ToolParamType::STRING, false,
+             "Only to also read an embedded page that an earlier result listed as not read: its address, "
+             "e.g. https://pay.example."},
+        };
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
-        info.needsConfirm = [session](const json&) {
+        info.needsConfirm = [session, frameSite, originScope](const json& args) {
+            if (const std::string site = frameSite(args); !site.empty()) {
+                const std::string scope = originScope(site);
+                return !scope.empty() && !session->isOriginAllowed(scope.substr(5));
+            }
             try {
                 const std::string origin = session->currentOrigin();
                 return !origin.empty() && !session->isOriginAllowed(origin);
@@ -2813,7 +2925,8 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 return false;
             }
         };
-        info.grantScope = [session](const json&) -> std::string {
+        info.grantScope = [session, frameSite, originScope](const json& args) -> std::string {
+            if (const std::string site = frameSite(args); !site.empty()) return originScope(site);
             try {
                 const std::string origin = session->currentOrigin();
                 return origin.empty() ? "" : "site:" + origin;
@@ -2821,7 +2934,8 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 return "";
             }
         };
-        info.callback = [session](const json&) -> json {
+        info.callback = [session, frameSite](const json& args) -> json {
+            if (const std::string site = frameSite(args); !site.empty()) return session->snapshotWithFrame(site);
             try {
                 const std::string origin = session->currentOrigin();
                 if (!origin.empty()) session->allowOrigin(origin);

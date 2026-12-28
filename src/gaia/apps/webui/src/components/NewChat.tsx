@@ -540,7 +540,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
         if (restore) {
             const choices = library.kept ? { ...interrupted.choices, draftDocumentIds: library.kept } : interrupted.choices;
             restoreDraftChoices(choices, interrupted.privateChat);
-            if (!draftPrivate) editInterrupted({ ...interrupted, choices });
+            if (!draftPrivate) editInterrupted({ ...interrupted, choices: draftChoices() });
             if (library.missing) setError(t('newChat.unsentMissing'));
             if (interrupted.privateChat) {
                 writeSavedDraft(NEW_CHAT_DRAFT_KEY, interrupted.text, true);

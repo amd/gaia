@@ -94,7 +94,7 @@ var toolPhrases = map[string]toolPhrase{
 	"sign_in_cli":              {Without: "Signing in to GitHub CLI"},
 	"install_cli":              {With: "Installing %s", Without: "Installing a tool", Arg: "binary"},
 	"search_tools":             {With: "Looking for a tool to %s", Without: "Looking for a tool", Arg: "query"},
-	"call_tool":                {With: "Running the %s tool GAIA looked up", Without: "Running a looked-up tool", Arg: "name"},
+	"call_tool":                {With: "Running %s", Without: "Running a tool", Arg: "name"},
 	"unload_skill":             {With: "Unloading the %s skill", Without: "Unloading a skill", Arg: "name"},
 
 	// Documents / RAG
