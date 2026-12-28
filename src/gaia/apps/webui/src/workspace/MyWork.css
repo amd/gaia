@@ -417,6 +417,12 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+/* Wrap before the filename when possible, even if it contains spaces or hyphens. */
+.work-path > span {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: top;
+}
 .work-panel p.work-note { font-size: var(--fs-body); margin: 2px 0 22px; }
 .work-choice {
     padding: 13px 12px;

@@ -145,8 +145,10 @@ function CreationDetails({ entries, lookup, pages }: { entries: WorkCreation[]; 
     const live = output && output.state === 'present' && output.change !== 'deleted';
     const notice = useId();
     const observed = live && output.observed_only ? notice : undefined;
+    const shownPath = visibleName(path);
+    const name = filename(shownPath);
     return <div className="work-file-detail">
-        <p className="work-path" dir="ltr">{visibleName(path)}</p>
+        <p className="work-path" dir="ltr">{shownPath.slice(0, -name.length)}<span>{name}</span></p>
         {fileError && <p role="alert" className="work-hint">{fileError}</p>}
         {error && <p role="alert" className="work-hint">{error}</p>}
         {output === undefined && !fileError && <p role="status">{t('work.state.checking')}</p>}

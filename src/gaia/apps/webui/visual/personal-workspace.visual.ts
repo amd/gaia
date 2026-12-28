@@ -1056,12 +1056,12 @@ test('an engineer checks a diff then jumps to its answer in a long chat with a d
 
 test('a replacement at the old report path is identified before previewing it', async ({ page }) => {
     const app = await desktop(page, { chats: [chat(0, 'Sales report')] });
-    const path = 'C:/Files/Report.txt';
+    const path = 'C:/Work/Strategy/Board/Q3/Sales-report.txt';
     const original = { path, key: path, session_id: app.chats[0].id, message_id: 7, created_at: ago(3) };
     await page.route(u => u.pathname === '/api/my-work/creations', r =>
         r.fulfill({ json: { items: [original], before: null, unreadable: 0 } }));
     await page.route(u => u.pathname.endsWith('/outputs'), r => r.fulfill({ json: {
-        items: [{ path: 'c:\\files\\report.txt', message_id: 19, state: 'present', change: null,
+        items: [{ path: path.toLowerCase().replaceAll('/', '\\'), message_id: 19, state: 'present', change: null,
             observed_only: true, revealable: true, openable: true }],
     } }));
     await page.route(u => u.pathname === '/api/files/preview', r =>
@@ -1076,6 +1076,16 @@ test('a replacement at the old report path is identified before previewing it', 
     }
     await expect(panel.locator('.work-record')).toHaveCount(1);
     await expect(panel.getByTitle('Go to source')).toContainText('Sales report');
+    await page.setViewportSize({ width: 320, height: 580 });
+    const label = panel.locator('.work-path');
+    await expect(label).toHaveText(path);
+    const filename = label.getByText('Sales-report.txt', { exact: true });
+    await expect(filename).toBeVisible();
+    expect(await filename.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects().length;
+    })).toBe(1);
     await panel.getByRole('button', { name: 'Preview current file' }).press('Enter');
     await expect(panel.locator('.work-preview')).toHaveText('Revised in another editor');
     expect(app.issues).toEqual([]);
