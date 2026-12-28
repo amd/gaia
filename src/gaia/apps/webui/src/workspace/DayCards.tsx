@@ -4,12 +4,12 @@
 import { visibleName } from '../utils/calendarApproval.core';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
-    ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, MessageCircleQuestion,
-    MessageSquareText, MoreHorizontal, Shield, Shuffle, SlidersHorizontal, Undo2, X,
+    ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, History, MessageCircleQuestion,
+    MessageSquareText, MoreHorizontal, PencilLine, Shield, Shuffle, SlidersHorizontal, Undo2, X,
 } from 'lucide-react';
 import { TryChips, starterChoices } from '../components/TryChips';
 import { useCardOrder } from '../hooks/useCardOrder';
-import { useT } from '../i18n/useT';
+import { plainTranslator, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import { dateLocale } from '../i18n/translator';
 import { useChatStore } from '../stores/chatStore';
@@ -18,7 +18,7 @@ import type { StartCard } from '../types';
 import type { WorkDesk } from '../types/api.gen';
 import { durationMs, prefersReducedMotion } from '../utils/motion';
 import { WorkPrint } from './WorkPrint';
-import { isChat, readyFile, sourceKey, type Suggestion } from './workModel';
+import { isChat, readyFile, sourceKey, stamp, type Suggestion } from './workModel';
 import { suggestions } from './suggestions';
 import { useActivity, useSources, useWorkTime } from './useWork';
 import './DayCards.css';
@@ -64,7 +64,7 @@ interface Card {
 /** Hand the paper to the composer or open it into the conversation. The
  * animation never holds up navigation, sends text or touches a real file. */
 function takeCard(button: HTMLElement, opening: boolean) {
-    const paper = button.querySelector('svg');
+    const paper = button.closest('.day-paper')?.querySelector<SVGElement>('.day-art svg');
     if (prefersReducedMotion() || !paper?.animate) return;
     const rect = paper.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return;
@@ -113,21 +113,26 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, off
     const defaults = starterChoices(cards, t);
     const more = useRef<HTMLButtonElement>(null);
     const toggle = useRef<HTMLButtonElement>(null);
-    // The request can be resolved in another window. Hand focus back
-    // just before removal, without interrupting someone typing elsewhere.
-    const recallFocus = useCallback((button: HTMLButtonElement | null) => {
+    // Another window can remove a source or answer a request. Only
+    // restore focus if this control was focused and nothing took its place.
+    const restoreFocus = useCallback((button: HTMLButtonElement | null) => {
         if (!button) return;
         return () => {
-            if (document.activeElement === button) toggle.current?.focus({ preventScroll: true });
+            if (document.activeElement !== button) return;
+            const back = button.closest('.day-paper')?.querySelector<HTMLButtonElement>('.day-turn');
+            queueMicrotask(() => {
+                if (document.activeElement !== document.body) return;
+                (back?.isConnected ? back : toggle.current)?.focus({ preventScroll: true });
+            });
         };
     }, []);
     const deck: Card[] = ideas.map((s, i) => ({
         id: s.key,
-        topic: s.kind === 'group' || (s.print === 'conversation' &&
+        topic: s.kind === 'repeat' ? s.id : s.kind === 'group' || (s.print === 'conversation' &&
             (s.kind === 'project' || (s.kind === 'watch' && s.id.startsWith('project:')))) ? 'collection' :
             s.print === 'invoice' && i % 2 && ideas[i - 1].print === 'invoice' ? 'ledger' : s.print,
-        title: s.kind === 'repeat' ? t.bare(('work.again.' + s.print) as MessageKey) : s.title,
-        prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.print) as MessageKey) : undefined,
+        title: s.kind === 'repeat' ? t.bare(('work.again.' + s.id) as MessageKey) : s.title,
+        prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.id) as MessageKey) : undefined,
         label: s.reason === 'input' && activity.awaiting[s.id] === 'permission' ? t.bare('row.status.waiting') :
             s.reason === 'input' && activity.awaiting[s.id] === 'question' ? t.bare('row.status.question') :
             s.kind === 'watch' && s.count && s.count > 1 ? t('work.sourceChanges', { count: s.count }) :
@@ -177,14 +182,15 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, off
         reset();
     }
 
-    function pick(event: MouseEvent<HTMLButtonElement>, card: Card) {
+    function pick(event: MouseEvent<HTMLButtonElement>, card: Card, previous?: string) {
         const s = card.suggestion;
         const store = useChatStore.getState();
-        if (s?.kind === 'chat') {
+        const chat = previous ?? (s?.kind === 'chat' ? s.id : undefined);
+        if (chat) {
             if (blocked) return setNotice('work.holdFiles');
-            if (!store.sessions.some((c) => c.id === s.id && isChat(c))) return setNotice('work.unavailable');
+            if (!store.sessions.some((c) => c.id === chat && isChat(c))) return setNotice('work.unavailable');
             takeCard(event.currentTarget, true);
-            onOpen(s.id);
+            onOpen(chat);
         } else if (s?.kind === 'project' || s?.kind === 'group') {
             takeCard(event.currentTarget, true);
             open(s.kind === 'project' ? { project: s.id } : { group: s.id });
@@ -199,11 +205,32 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, off
             takeCard(event.currentTarget, true);
             open({ file: s.id });
         } else if (card.prompt) {
+            setFlip(undefined);
             takeCard(event.currentTarget, false);
             onPick(card.prompt);
         }
         setNotice(undefined);
         if (s) void save((d) => ({ ...d, choices: [s.print, ...d.choices].slice(0, 40) }), 'feedback');
+    }
+
+    function earlier(card: Card, ids: string[]) {
+        return <div className="day-clue day-earlier">
+            <bdi>{t.bare('work.fromChats')}</bdi>
+            {ids.map(id => {
+                const chat = index.chats.get(id);
+                if (!chat) return null;
+                const at = new Date(stamp(chat.updated_at));
+                const locale = dateLocale(t);
+                const date = at.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric' });
+                return <button key={id} ref={restoreFocus} type="button" data-no-drag title={chat.title}
+                    aria-label={[t.bare('work.openChat'), chat.title, date].join(' · ')}
+                    onClick={event => pick(event, card, id)}>
+                    <time><span>{date}</span><span>{at.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })}</span></time>
+                    <bdi>{chat.title}</bdi>
+                    <ArrowUpRight size={13} />
+                </button>;
+            })}
+        </div>;
     }
 
     async function dismiss(key: string) {
@@ -257,7 +284,7 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, off
         }}>
             <div className="day-heading">
                 <h2 aria-live="polite" aria-atomic="true">
-                    {recall && <button ref={recallFocus} type="button" className="day-recall" aria-controls={handId}
+                    {recall && <button ref={restoreFocus} type="button" className="day-recall" aria-controls={handId}
                         title={[recall.title, recall.label].join(' · ')} aria-label={[action, recall.title, recall.label].join(' · ')}
                         onClick={() => {
                             deal(-hand);
@@ -293,8 +320,10 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, off
                 {!folded && shown.map((card, pos) => {
                     const s = card.suggestion;
                     const back = flip === card.id;
+                    const history = s?.previous;
+                    const turn = back ? t('work.back') : history ? plainTranslator(t.locale).plural('work.chatCount', history.length) : t('work.why');
                     const Signal = s?.reason === 'input' ? activity.awaiting[s.id] === 'permission' ? Shield : MessageCircleQuestion
-                        : s?.reason === 'finished' ? MessageSquareText : s?.kind === 'watch' ? Bell : ArrowUpRight;
+                        : history ? PencilLine : s?.reason === 'finished' ? MessageSquareText : s?.kind === 'watch' ? Bell : ArrowUpRight;
                     const follow = size === 1 && s && (s.kind === 'chat' || s.kind === 'project' || s.kind === 'document')
                         ? { kind: s.kind, id: s.id } : null;
                     const repeated = s?.kind === 'chat' && index.repeatedTitles.has(s.id);
@@ -324,17 +353,23 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, off
                                 <Eye size={15} />{t('work.watch')}
                             </button>}
                             <button type="button" data-no-drag className="day-turn" aria-expanded={back}
-                                title={t(back ? 'work.back' : 'work.why')} aria-label={[t(back ? 'work.back' : 'work.why'), card.title, path || detail].filter(Boolean).join(' · ')}
+                                data-history={history && !back ? true : undefined}
+                                title={back ? turn : t('work.why')} aria-label={[turn, card.title, path || detail].filter(Boolean).join(' · ')}
                                 onClick={() => setFlip(back ? undefined : card.id)}>
-                                {back ? <ChevronLeft size={16} /> : <MoreHorizontal size={17} />}
+                                {back ? <ChevronLeft size={16} /> : history ? <><History size={14} />{turn}</> : <MoreHorizontal size={17} />}
                             </button>
                             <div className="day-reverse" inert={!back || undefined}>
-                                <div className="day-clue">
+                                {history ? back && earlier(card, history) : <div className="day-clue">
                                     <bdi>{card.title}</bdi>
                                     <p>{card.why}</p>
                                     {detail && <small><bdi>{detail}</bdi></small>}
+                                </div>}
+                                <div className="day-tools">
+                                    {history && <button type="button" data-no-drag onClick={event => pick(event, card)}>
+                                        <PencilLine size={14} />{t.bare('work.reason.repeat')}
+                                    </button>}
+                                    {actions(s)}
                                 </div>
-                                <div className="day-tools">{actions(s)}</div>
                             </div>
                         </article>
                     );

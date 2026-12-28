@@ -6,16 +6,26 @@ import type { WorkDesk } from '../types/api.gen';
 import { chatDraftKey } from '../utils/savedDraft';
 import { proposedGroups } from './groups';
 import {
-    changedLinks, completedKey, DAY, distinguish, filePrint, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
+    changedLinks, completedKey, DAY, distinguish, engineeringPrint, filePrint, folderOf, readyFile, sourceKey, stamp, titleOf, topic, watchState,
     type Activity, type Print, type Sources, type Suggestion,
 } from './workModel';
 
 export const canRepeat = (print: Print) =>
     ['invoice', 'deck', 'code', 'travel', 'family', 'ski', 'climb', 'inbox-triage', 'product'].includes(print);
 
+// A website and a code review are both coding work but doing one of
+// each is no evidence for a weekly code review.
+function routine(print: Print, title: string) {
+    if (print !== 'code') return print;
+    const task = engineeringPrint(title);
+    return !task || task === 'patch' ? print : task;
+}
+
 /** Ranking is explainable, bounded and local. No file or message reads, even
  * for large accounts. No automatic return is allowed to preempt a real ask. */
-export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, now: number): Suggestion[] {
+export function suggestions(
+    index: Sources, desk: WorkDesk, activity: Activity, now: number, surface: 'home' | 'project' = 'home',
+): Suggestion[] {
     if (desk.mode !== 'personal') return [];
     const hidden = new Set(desk.dismissed);
     const completed = (kind: 'project' | 'document' | 'chat', id: string) =>
@@ -25,8 +35,10 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
     const attached = new Set<string>();
     const active = new Set<string>();
     const watching = new Set<string>();
-    const habits = new Map<Print, { days: Set<string>; weekly: number }>();
+    type Visit = { id: string; at: number; sameWeekday: boolean };
+    const habits = new Map<string, { print: Print; visits: Map<string, Visit> }>();
     const today = new Date(now);
+    const todayKey = today.toDateString();
     const groups = new Map(proposedGroups(desk, index, now, true).map((g) => [g.id, g]));
     const recent = new Map<string, number>();
     desk.choices.slice(0, 20).forEach((key, i) => recent.set(key, (recent.get(key) ?? 0) + (i < 6 ? 3 : 1)));
@@ -110,17 +122,23 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
             s.unread && s.last_run_status === 'done' ? 'finished' : s.pinned ? 'pinned' : 'resume';
         if ((reason === 'resume' || reason === 'pinned') && completed('chat', s.id)) continue;
         const print = topic(s.title, s.icon);
-        if (!hidden.has(key) && age >= 0 && age < 56 * DAY && s.message_count > 0 && canRepeat(print)) {
-            // A hundred threads on one afternoon do not make a weekly routine.
+        if (surface === 'home' && !hidden.has(key) && age >= 0 && age < 56 * DAY && s.message_count > 0 && canRepeat(print)) {
+            // One public example per local day. A fresh draft, a failure or a
+            // request belongs on its own card, never inside a routine.
             const date = new Date(at);
             const day = date.toDateString();
-            let habit = habits.get(print);
-            if (!habit) {
-                habit = { days: new Set<string>(), weekly: 0 };
-                habits.set(print, habit);
+            if (day === todayKey || (reason === 'resume' && !active.has(key))) {
+                const task = routine(print, s.title);
+                let habit = habits.get(task);
+                if (!habit) {
+                    habit = { print, visits: new Map() };
+                    habits.set(task, habit);
+                }
+                const latest = habit.visits.get(day);
+                if (!latest || at > latest.at) {
+                    habit.visits.set(day, { id: s.id, at, sameWeekday: date.getDay() === today.getDay() });
+                }
             }
-            if (!habit.days.has(day) && date.getDay() === today.getDay() && day !== today.toDateString()) habit.weekly++;
-            habit.days.add(day);
         }
         if (reason === 'resume' && age > 21 * DAY) continue;
         if (reason === 'resume' && active.has(key)) continue;
@@ -142,12 +160,19 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
                 reason: 'file', at, rank: 40, detail: folderOf(doc.filepath) });
         }
     }
-    for (const [print, habit] of habits) {
-        if (habit.days.size < 2 || habit.days.has(today.toDateString())) continue;
-        const weekly = habit.weekly >= 2;
-        const count = weekly ? habit.weekly : habit.days.size;
-        offer({ key: 'repeat:' + print, kind: 'repeat', id: print, title: '', count, print, weekly,
-            reason: 'repeat', at: now, rank: weekly ? 71 : Math.min(57, 44 + count) });
+    for (const [task, { print, visits }] of habits) {
+        if (visits.size < 2 || visits.has(todayKey) || hidden.has('repeat:' + print)) continue;
+        const days = [...visits.values()];
+        const matching = days.filter(v => v.sameWeekday);
+        const weekly = matching.length >= 2;
+        const previous = weekly ? matching : days;
+        const count = previous.length;
+        const recent = previous.sort((a, b) => b.at - a.at).slice(0, 2).map(v => v.id);
+        // Legacy repeat:code dismissals apply to the whole family. A new
+        // review dismissal must leave other software routines available.
+        const key = task === 'code' ? 'repeat:review' : 'repeat:' + task;
+        offer({ key, kind: 'repeat', id: task, title: '', count, print, weekly,
+            reason: 'repeat', at: now, rank: weekly ? 71 : Math.min(57, 44 + count), previous: recent });
     }
     if (ideas.some(s => s.kind === 'document' || s.kind === 'group')) {
         const labels = index.folders;
@@ -155,5 +180,28 @@ export function suggestions(index: Sources, desk: WorkDesk, activity: Activity, 
             if ((s.kind === 'document' || s.kind === 'group') && labels.has(s.id)) s.detail = labels.get(s.id);
         }
     }
-    return ideas;
+    if (surface === 'project') return ideas;
+
+    // Two past Fridays and the suggestion they explain should only take
+    // one slot. A dismissal or a rank cutoff keeps the original chats.
+    const grouped = new Set<string>();
+    for (const s of ideas) if (s.weekly) s.previous?.forEach(id => grouped.add(id));
+    // Make space for a different task in the first three places. Only
+    // ordinary continuations can wait. Keep their relative order afterward.
+    const seen = new Set<string>();
+    const first: Suggestion[] = [];
+    const others: Suggestion[] = [];
+    for (const s of ideas) {
+        if (s.reason === 'resume' && grouped.has(s.id)) continue;
+        if (first.length < 3) {
+            const task = s.kind === 'repeat' ? s.id : routine(s.print, s.title);
+            if (s.reason !== 'resume' || !canRepeat(s.print) || !seen.has(task)) {
+                first.push(s);
+                seen.add(task);
+                continue;
+            }
+        }
+        others.push(s);
+    }
+    return first.concat(others);
 }

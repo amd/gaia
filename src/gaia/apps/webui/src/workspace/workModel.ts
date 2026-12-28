@@ -22,6 +22,7 @@ export interface Suggestion {
     detail?: string;
     count?: number;
     weekly?: boolean;
+    previous?: string[];
     at: number;
     rank: number;
 }
@@ -287,7 +288,7 @@ const art: Record<string, Print> = {
     search: 'research-report', calendar: 'check-in',
 };
 
-/** Reuse one coding preference and routine, while drawing the actual task.
+/** Reuse one coding preference while distinguishing the actual task.
  * Only inspect the short, already-visible title. A generic "test" or a PR
  * campaign could just as easily be about something else. */
 export function engineeringPrint(name: string) {

@@ -228,6 +228,103 @@ test('a returning climber can flip, undo a dismissal and opt out without losing 
     expect(app.issues).toEqual([]);
 });
 
+test('two earlier Fridays take one place and let the owner open the exact earlier chat', async ({ page }) => {
+    const chats = [chat(1, 'Mayfair invoices', 7), chat(0, 'Stone Mill invoices', 14),
+        chat(2, 'Call Jules', 15), chat(3, 'Update the website', 17)];
+    const app = await desktop(page, { chats });
+    const base = '/api/sessions/' + chats[1].id;
+    let reads = 0;
+    await page.route(u => u.pathname === base, r => r.request().method() === 'GET'
+        ? r.fulfill({ json: chats[1] }) : r.fallback());
+    await page.route(u => u.pathname === base + '/messages', r => {
+        reads++;
+        return r.fulfill({ json: { messages: [
+            { ...MESSAGES.messages[0], id: 1, session_id: chats[1].id, content: 'Review Stone Mill.' },
+            { ...MESSAGES.messages[1], id: 2, session_id: chats[1].id, content: 'Delivery was invoiced separately.' },
+        ], total: 2 } });
+    });
+    await expect(page.locator('.day-title')).toHaveText(['Check an invoice', 'Call Jules', 'Update the website']);
+    const paper = page.locator('.day-paper[data-kind=repeat]');
+    await paper.getByRole('button', { name: /2 chats/ }).press('Enter');
+    await expect(paper.locator('.day-earlier button bdi')).toHaveText(['Mayfair invoices', 'Stone Mill invoices']);
+    expect(reads).toBe(0);
+    expect(app.writes).toEqual([]);
+    await paper.getByRole('button', { name: /Open chat · Stone Mill/ }).press('Enter');
+    await expect(page.getByText('Delivery was invoiced separately.', { exact: true }).first()).toBeVisible();
+    expect(reads).toBeGreaterThan(0);
+    expect(app.issues).toEqual([]);
+});
+
+test('an owner can decline a routine, restore it and start again without sending', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    const chats = [chat(0, 'Mayfair invoices', 7), chat(1, 'Stone Mill invoices', 14)];
+    const app = await desktop(page, { chats });
+    const paper = page.locator('.day-paper[data-kind=repeat]');
+    const question = composer(page);
+    await question.fill('Check the tax too.');
+    await paper.locator('.day-turn').click();
+    await paper.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(page.locator('.day-title')).toHaveText(chats.map(c => c.title));
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await paper.locator('.day-turn').click();
+    await paper.getByRole('button', { name: 'Start a draft' }).click();
+    await expect(question).toBeFocused();
+    await expect(question).toHaveValue(/^Check the tax too\.\n\nHelp me check an invoice\./);
+    await expect(paper.locator('.day-turn')).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => app.desk.choices).toEqual(['invoice']);
+    expect(app.chats).toEqual(chats);
+    expect(app.issues).toEqual([]);
+});
+
+test('an earlier chat disappearing while the card is open only moves focus if needed', async ({ page }) => {
+    const chats = [chat(0, 'January invoices', 7), chat(1, 'December invoices', 14), chat(2, 'November invoices', 21)];
+    const app = await desktop(page, { chats });
+    const paper = page.locator('.day-paper[data-kind=repeat]');
+    const turn = paper.locator('.day-turn');
+    const sources = paper.locator('.day-earlier button');
+    await turn.press('Enter');
+    await sources.first().focus();
+    app.chats = chats.slice(1);
+    await expect(sources.locator('bdi')).toHaveText(['December invoices', 'November invoices'], { timeout: 13_000 });
+    await expect(turn).toBeFocused();
+    const input = composer(page);
+    await input.fill('Check sales tax.');
+    app.chats = chats;
+    await expect(sources.locator('bdi')).toHaveText(['January invoices', 'December invoices'], { timeout: 13_000 });
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('Check sales tax.');
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('both previous Fridays are still available when starting a project', async ({ page }) => {
+    const chats = [chat(0, 'Mayfair invoices', 7), chat(1, 'Stone Mill invoices', 14)];
+    const app = await desktop(page, { chats });
+    await expect(page.locator('.day-title')).toHaveText(['Check an invoice']);
+    await openWork(page);
+    const sources = pane(page).locator('.work-start-links');
+    await expect(sources.getByRole('button')).toHaveCount(2);
+    await expect(sources).toContainText('Mayfair invoices');
+    await expect(sources).toContainText('Stone Mill invoices');
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('website work gets a website draft without borrowing the weekly code review', async ({ page }) => {
+    const chats = [chat(0, 'Bakery website', 7), chat(1, 'PR #148', 14), chat(2, 'Landing page', 21)];
+    const app = await desktop(page, { chats });
+    const card = page.locator('.day-paper[data-kind=repeat]');
+    await expect(card.locator('svg[data-print]')).toHaveAttribute('data-print', 'website');
+    await expect(card).toContainText('Update a website');
+    await card.locator('.day-turn').press('Enter');
+    await expect(card.locator('.day-earlier button bdi')).toHaveText(['Bakery website', 'Landing page']);
+    await page.keyboard.press('Escape');
+    await card.locator('.day-face').click();
+    await expect(composer(page)).toHaveValue(/^Help me plan a website update\./);
+    await expect.poll(() => app.desk.choices).toEqual(['code']);
+    expect(app.issues).toEqual([]);
+});
+
 test('a new user with Memory off can try an example without sending or saving a preference', async ({ page }) => {
     const app = await desktop(page, { memory: false, chats: [chat(0, 'Customer contract')] });
     await expect(composer(page)).toBeFocused();

@@ -37,7 +37,7 @@ export function ProjectStart() {
     const starters = useMemo(() => {
         const links: WorkLink[] = [];
         if (!learn || desk.mode !== 'personal') return links;
-        for (const idea of suggestions(index, desk, active, now)) {
+        for (const idea of suggestions(index, desk, active, now, 'project')) {
             if (idea.kind !== 'chat' && idea.kind !== 'document') continue;
             links.push({ kind: idea.kind, id: idea.id, message_id: null });
             if (links.length === 3) break;

@@ -160,6 +160,80 @@ describe('the hand GAIA deals on return', () => {
         expect(repeat(older, { ...week, private: true })).toBeUndefined();
     });
 
+    it('gives two Fridays one card with actual sources, regardless of input order', () => {
+        const past = (id: string, days: number) => chat(id, { title: id + ' invoice', updated_at: time(days) });
+        const sessions = [past('older', 14), past('unrelated day', 9), past('recent', 7),
+            past('earlier same day', 7.01), chat('signage'), chat('site')];
+        const ideas = suggestions(workSources(sessions, [], [], []), home, quiet, now);
+        expect(ideas[0]).toMatchObject({ kind: 'repeat', weekly: true, count: 2, previous: ['recent', 'older'] });
+        expect(ideas.slice(1, 3).map(s => s.id)).toEqual(['signage', 'site']);
+        expect(ideas.filter(s => s.id === 'recent' || s.id === 'older')).toEqual([]);
+        const dismissed = suggestions(workSources(sessions, [], [], []),
+            { ...home, dismissed: ['repeat:invoice'] }, quiet, now);
+        expect(dismissed.map(s => s.id)).toEqual(expect.arrayContaining(['recent', 'older']));
+        expect(dismissed.some(s => s.kind === 'repeat')).toBe(false);
+    });
+
+    it('keeps private and shelved visits out of a routine and leaves a live decision and a draft separate', () => {
+        const sessions = [
+            chat('public', { title: 'invoice', updated_at: time(7) }),
+            chat('private', { title: 'invoice', updated_at: time(14), private: true }),
+            chat('job', { title: 'invoice', updated_at: time(21), kind: 'eval' as Session['kind'] }),
+            chat('snoozed', { title: 'invoice', updated_at: time(28) }),
+            chat('waiting', { title: 'invoice', updated_at: time(35) }),
+            chat('draft', { title: 'invoice', updated_at: time(42) }),
+        ];
+        const index = workSources(sessions, [], [], []);
+        const watch = follow(index, { kind: 'chat', id: 'snoozed' }, { due: now + DAY, shelved: true });
+        const ideas = suggestions(index, { ...home, watches: [watch] }, {
+            awaiting: { waiting: 'permission' }, drafts: new Set([chatDraftKey('draft')]), busy: new Set(),
+        }, now);
+        expect(ideas.map(s => s.id)).toEqual(['waiting', 'draft', 'public']);
+    });
+
+    it('rotates ordinary repeats behind different work while keeping every session in More ideas', () => {
+        const index = workSources([
+            chat('Invoice today', { updated_at: time(0) }),
+            chat('Invoice last Friday', { updated_at: time(7) }),
+            chat('Invoice two weeks ago', { updated_at: time(14) }),
+            chat('Shop sign', { updated_at: time(15) }),
+            chat('Website', { updated_at: time(16) }),
+        ], [], [], []);
+        const ideas = suggestions(index, home, quiet, now);
+        expect(ideas.map(s => s.id)).toEqual([
+            'Invoice today', 'Shop sign', 'Website', 'Invoice last Friday', 'Invoice two weeks ago',
+        ]);
+    });
+
+    it.each([
+        ['Website', 'website'], ['Release notes', 'release'], ['Compatibility tests', 'bench'], ['PR #21', 'code'],
+    ])('builds %s routines from the same task without mixing unrelated coding work', (title, kind) => {
+        const matching = chat('recent', { title, updated_at: time(7) });
+        const different = chat('other', { title: kind === 'website' ? 'PR #41' : 'Website', updated_at: time(14) });
+        const earlier = chat('older', { title, updated_at: time(21) });
+        const get = (sessions: Session[], dismissed: string[] = []) =>
+            suggestions(workSources(sessions, [], [], []), { ...home, dismissed }, quiet, now).find(s => s.kind === 'repeat');
+        expect(get([different, matching])).toBeUndefined();
+        expect(get([different, matching, earlier])).toMatchObject({
+            print: 'code', id: kind, previous: ['recent', 'older'], weekly: true,
+        });
+        expect(get([matching, earlier], ['repeat:code'])).toBeUndefined();
+        expect(get([matching, earlier], ['repeat:' + kind])).toBeUndefined();
+    });
+
+    it('lets a person dismiss code review without silencing an independent website routine', () => {
+        const index = workSources([
+            chat('PR #18', { updated_at: time(7) }), chat('PR #14', { updated_at: time(14) }),
+            chat('Bistro website', { updated_at: time(7) }), chat('Shop website', { updated_at: time(14) }),
+        ], [], [], []);
+        const repeats = (dismissed: string[]) => suggestions(index, { ...home, dismissed }, quiet, now)
+            .filter(s => s.kind === 'repeat').map(s => s.key).sort();
+        expect(repeats([])).toEqual(['repeat:review', 'repeat:website']);
+        expect(repeats(['repeat:review'])).toEqual(['repeat:website']);
+        expect(repeats(['repeat:website'])).toEqual(['repeat:review']);
+        expect(repeats(['repeat:code'])).toEqual([]);
+    });
+
     it('lets choices influence comparable suggestions without overriding dismissals', () => {
         const index = workSources([chat('Deck'), chat('Family')], [], [], []);
         expect(suggestions(index, home, quiet, now)[0].id).toBe('Deck');
