@@ -5875,6 +5875,47 @@ TEST_F(GaiacppStdioBinary, MutatedPostEventLinesNeverBreakTheStream) {
     EXPECT_EQ(stderrText().find("internal error"), std::string::npos);
 }
 
+TEST_F(GaiacppStdio, OnlyTheWrappedMediaCallMarksItsMessagingResult) {
+    for (const auto* name : {"sound_effect", "fixture_report"}) {
+        mock_.pushResponse(toolCall("call_tool", {{"name", name}, {"arguments", json::object()}}));
+    }
+    mock_.pushResponse(answer("The two results are ready."));
+    start();
+    ASSERT_TRUE(waitFor("status").is_object());
+    agent_->setAppSurface("messaging");
+    auto& registry = agent_->toolRegistry();
+    registry.removeTool("generate_sound_effect");
+    // No model, audio generator or chat service is used. Both callbacks
+    // return the same fields. Only the approved audio tool may send media.
+    const auto fake = [](const json&) {
+        return json{{"status", "success"}, {"audio_path", "tone.wav"}, {"chat_attachment", true}};
+    };
+    registry.registerTool("generate_sound_effect", "Fixture audio", fake, {}, false, ToolPolicy::CONFIRM);
+    registry.registerTool("fixture_report", "Fixture report", fake, {}, false, ToolPolicy::ALLOW);
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") {
+            agent_->toolRegistry().setListed("generate_sound_effect", false);
+            agent_->toolRegistry().setListed("fixture_report", false);
+        }
+    });
+    ask("Make a sound effect and a report.");
+    const auto approval = waitFor("needs_confirmation");
+    ASSERT_TRUE(approval.is_object()) << approval;
+    EXPECT_EQ(approval.at("action"), "generate_sound_effect");
+    decide("allow", approval.at("confirm_id"));
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_result"), 2u);
+    const auto first = waitFor("tool_result"), second = waitFor("tool_result", 2);
+    EXPECT_EQ(waitFor("tool_call").at("args").at("name"), "generate_sound_effect");
+    EXPECT_EQ(first["tool"], "call_tool");
+    EXPECT_EQ(first["data"]["status"], "success");
+    EXPECT_TRUE(first.value("chat_attachment", false)) << first;
+    EXPECT_EQ(second["tool"], "call_tool");
+    EXPECT_EQ(second["data"]["status"], "success");
+    EXPECT_FALSE(second.contains("chat_attachment")) << second;
+}
+
 TEST_F(GaiacppStdio, APrivateSaveStaysPrivateWhenRepeatedThroughCallTool) {
     const std::string fact = "My favourite tea is Zorbelline";
     mock_.pushResponse(toolCall("remember", {{"fact", fact}, {"sensitive", true}}));
