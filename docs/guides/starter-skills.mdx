@@ -212,10 +212,14 @@ check. It pairs with `office-docs` and `slide-decks`, which write the file.
     subfolder, or pass one data file as `folder`, for the full detail.
   - `series_from_workbook(file_path, labels)`: named series matched by label,
     values exactly as stored, each cited to its cell, with units, footnote
-    flags and a provenance line. The default is `periods="last 12"`;
-    `periods_available` says how many periods the file has. It reads wide
-    tables (periods across, including a year over its quarters) and long ones
-    (periods down). It never guesses:
+    flags and a provenance line. The default `periods="last 12"` selects the
+    last 12 periods with data. `periods_available` gives the total count.
+    A formula with no saved result leaves a gap in the series. Check `notes`
+    for the affected cells. Gaps can extend the chart beyond 12 periods.
+    Use `periods="2025Q1, 2025"` to read a quarter and the annual total
+    together. Make separate charts for quarters and years.
+    The tool reads wide tables (periods across, including a year over its
+    quarters) and long ones (periods down). It never guesses:
     - two close labels come back as ambiguous, a missing one with its nearest
       labels;
     - one period over several columns (2024 Actual and 2024 Budget) comes back

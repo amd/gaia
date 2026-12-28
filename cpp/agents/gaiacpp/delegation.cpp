@@ -20,9 +20,9 @@
 #include <gaia/model_registry.h>
 #include <gaia/security.h>
 #include <gaia/utf8.h>
-#include <gaia/web_tools.h>
 
 #include "gaia_agent.h"
+#include "html_text.h"
 #include "path_utils.h"
 #include "text_util.h"
 
@@ -172,11 +172,6 @@ std::string unwrapQuote(const std::string& quote) {
     return q;
 }
 
-bool isHtmlPath(const std::string& path) {
-    const std::string ext = detail::lowerAscii(fs::u8path(path).extension().u8string());
-    return ext == ".html" || ext == ".htm" || ext == ".xhtml";
-}
-
 void stringsIn(const json& value, std::vector<std::string>& out) {
     if (value.is_string()) {
         out.push_back(value.get<std::string>());
@@ -323,7 +318,13 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         raw = decodeLegacyText(raw);
         std::string text = fold(raw);
         // A helper may quote a web page as it reads, without its tags and entities.
-        if (isHtmlPath(path)) text += "\x1f" + fold(WebTools::htmlToText(raw));
+        const auto ext = detail::lowerAscii(fs::u8path(path).extension().u8string());
+        if (ext == ".html" || ext == ".htm" || ext == ".xhtml") {
+            std::string title;
+            auto page = detail::htmlPageText(raw, ext == ".xhtml", &title);
+            if (!title.empty()) page.insert(0, "# " + title + "\n\n");
+            text += "\x1f" + fold(page);
+        }
         return texts.emplace(path, std::move(text)).first->second;
     };
 
@@ -464,7 +465,7 @@ std::string HelperAgent::getSystemPrompt() const {
         "and line, quoting the words that prove it. Say which files you read in full, and state "
         "plainly what you could not find or read: the agent that asked will rely on your answer "
         "and will not read the files again. Keep it short.\n\n"
-        "## Environment\n- Working directory: " +
+        "## Environment\n- Working folder: " +
         dir + "\n";
     if (workspace_ && !workspace_->roots().empty()) {
         prompt += "- Folders you may read:";

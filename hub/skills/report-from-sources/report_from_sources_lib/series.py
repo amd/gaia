@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from gaia.logger import get_logger
-from gaia.skills.context import open_read
 
 from .periods import (
     FREQ_NAMES,
@@ -58,6 +57,7 @@ from .tables import (
     is_text,
     open_tables,
     read_number,
+    uncalculated_cells,
     units_from_text,
     units_scale,
 )
@@ -478,6 +478,7 @@ class Point:
     marker: Optional[str]
     percent: bool
     blank: bool
+    formula: Optional[str] = None
 
 
 @dataclass
@@ -490,10 +491,6 @@ class SeriesData:
     duplicates: List[str] = field(default_factory=list)
     filter_desc: str = ""
     units: Optional[str] = None
-
-
-def _point(num: CellNumber, cell: str) -> Point:
-    return Point(num.value, cell, num.raw, num.marker, num.percent, num.blank)
 
 
 def _period_reader(idx: TableIndex):
@@ -556,7 +553,14 @@ def _parse_filters(filters: Any, idx: TableIndex) -> Dict[int, str]:
     return out
 
 
-def _period_columns(idx: TableIndex, filters: Any) -> Tuple[Dict[int, Period], str]:
+def _requested_frequencies(spec: PeriodSpec) -> set[str]:
+    """The frequencies named by an explicit list or range, if any."""
+    return {p.freq for p in (*spec.items, spec.start, spec.end) if p is not None}
+
+
+def _period_columns(
+    idx: TableIndex, filters: Any, spec: PeriodSpec
+) -> Tuple[Dict[int, Period], str]:
     """The columns to read from a wide sheet, one per period, and a note.
 
     A period that heads several columns ("2024" under "Actual" and under
@@ -569,7 +573,6 @@ def _period_columns(idx: TableIndex, filters: Any) -> Tuple[Dict[int, Period], s
     layout = idx.layout
     sheet = idx.table.name
     banner = layout.banner_text
-    groups = list(dict.fromkeys(banner[c] for c in sorted(banner) if banner[c]))
     items = _filter_items(filters)
 
     def chosen(c: int) -> bool:
@@ -583,7 +586,20 @@ def _period_columns(idx: TableIndex, filters: Any) -> Tuple[Dict[int, Period], s
                 return False
         return True
 
-    cols = dict(layout.period_cols)
+    # Select the axis before filtering so repeated annual totals in a
+    # quarterly table get the same ambiguity check as repeated quarters.
+    wanted = _requested_frequencies(spec)
+    other = layout.other_period_cols
+    if spec.kind == "list" and len(wanted) > 1:
+        # A named quarter and a named total can live on different axes.
+        cols = {
+            c: p for c, p in (layout.period_cols | other).items() if p.freq in wanted
+        } or dict(layout.period_cols)
+    elif wanted and wanted.issubset(p.freq for p in other.values()):
+        cols = {c: p for c, p in other.items() if p.freq in wanted}
+    else:
+        cols = dict(layout.period_cols)
+    groups = list(dict.fromkeys(banner[c] for c in sorted(cols) if banner.get(c)))
     note = ""
     by_column = any(normalize_label(k) == "column" for k, _ in items)
     if items and not groups and not by_column:
@@ -653,9 +669,24 @@ def _period_columns(idx: TableIndex, filters: Any) -> Tuple[Dict[int, Period], s
     )
 
 
-def read_values(selected: List[SeriesData], filters: Any = None) -> List[str]:
-    """Fill each series' points with one pass per table. Returns notes."""
+def read_values(
+    selected: List[SeriesData], filters: Any, spec: PeriodSpec
+) -> List[str]:
+    """Read each series and recheck apparent Excel blanks for unsaved results."""
     notes: List[str] = []
+    # Check just the apparent blanks in the requested rows and columns.
+    blanks: Dict[str, Dict[Tuple[int, int], List[Point]]] = {}
+    repeated_blanks: List[Tuple[SeriesData, Period, Point]] = []
+
+    def make_point(table: Table, num: CellNumber, row: int, col: int) -> Point:
+        point = Point(
+            num.value, cell_ref(row, col), num.raw, num.marker, num.percent, num.blank
+        )
+        if table.kind == "xlsx" and num.raw is None:
+            cells = blanks.setdefault(table.name, {})
+            cells.setdefault((row, col), []).append(point)
+        return point
+
     by_table: Dict[int, List[SeriesData]] = {}
     for s in selected:
         by_table.setdefault(id(s.index), []).append(s)
@@ -667,7 +698,7 @@ def read_values(selected: List[SeriesData], filters: Any = None) -> List[str]:
             wanted: Dict[int, List[SeriesData]] = {}
             for s in group:
                 wanted.setdefault(s.match.candidate.row, []).append(s)
-            period_cols, note = _period_columns(idx, filters)
+            period_cols, note = _period_columns(idx, filters, spec)
             if note:
                 notes.append(note)
             for number, row in idx.table.rows():
@@ -676,12 +707,9 @@ def read_values(selected: List[SeriesData], filters: Any = None) -> List[str]:
                 for s in wanted[number]:
                     for c in sorted(period_cols):
                         v = row[c] if c < len(row) else None
-                        s.points[period_cols[c]] = _point(
-                            read_number(v), cell_ref(number, c)
-                        )
-                    for c, p in layout.other_period_cols.items():
-                        v = row[c] if c < len(row) else None
-                        s.other_points[p] = _point(read_number(v), cell_ref(number, c))
+                        p = period_cols[c]
+                        target = s.points if p.freq == layout.freq else s.other_points
+                        target[p] = make_point(idx.table, read_number(v), number, c)
                 if number >= max(wanted):
                     break
             continue
@@ -724,7 +752,7 @@ def read_values(selected: List[SeriesData], filters: Any = None) -> List[str]:
                     ):
                         dim_seen[c].add(str(row[c]).strip())
                 num = read_number(row[col] if col < len(row) else None)
-                point = _point(num, cell_ref(number, col))
+                point = make_point(idx.table, num, number, col)
                 target = s.points if p.freq == layout.freq else s.other_points
                 if p in target:
                     old = target[p]
@@ -732,6 +760,9 @@ def read_values(selected: List[SeriesData], filters: Any = None) -> List[str]:
                         s.duplicates.append(
                             f"{p.label}: {old.cell}={old.raw!r} and {point.cell}={point.raw!r}"
                         )
+                    elif point.value is None and idx.table.kind == "xlsx":
+                        # Two apparent blanks can hide different formulas.
+                        repeated_blanks.append((s, p, point))
                     continue
                 target[p] = point
             if layout.units_col is not None:
@@ -780,6 +811,27 @@ def read_values(selected: List[SeriesData], filters: Any = None) -> List[str]:
                     found + fix,
                     {"query": s.query, "status": "duplicate_periods", "split_by": dims},
                 )
+    tables = [group[0].index.table for group in by_table.values()]
+    upto = {name: max(cells)[0] for name, cells in blanks.items()}
+    for name, row, col, formula in uncalculated_cells(tables, upto):
+        for point in blanks[name].get((row, col), []):
+            point.formula = formula
+    for s, p, point in repeated_blanks:
+        target = s.points if p.freq == s.index.layout.freq else s.other_points
+        old = target[p]
+        if old.formula is None and point.formula is None:
+            continue
+        if old.formula is None and old.raw is None:
+            # Keep the formula's own cell citation in either row order.
+            target[p] = point
+        elif point.formula is not None or point.raw is not None:
+            raise SeriesLookupError(
+                f"{s.match.candidate.label!r} has two entries for {p.label} in "
+                f"sheet {s.index.table.name!r} ({old.cell} and {point.cell}). "
+                "At least one formula has no saved result. Filter to one row "
+                "or recalculate and save in Excel or LibreOffice.",
+                {"query": s.query, "status": "duplicate_periods"},
+            )
     return notes
 
 
@@ -879,7 +931,7 @@ def extract_series(
                 {"sheets": {i.table.name: i.layout.reason for i in indexes}},
             )
         if not usable:
-            stale = _uncalculated_sheets(path, indexes)
+            stale = _uncalculated_sheets(indexes)
             raise SeriesLookupError(
                 f"No sheet of {path.name} has period labels across a header row or "
                 "down a column ("
@@ -909,7 +961,7 @@ def extract_series(
         loose = [s for s in selected if s.match.how not in ("exact", "exact_path")]
         if loose or any(p["status"] == "not_found" for p in problems):
             # The row may exist with formulas the file holds no results for.
-            stale = uncalculated_series(path, usable)
+            stale = uncalculated_series(usable)
 
             def stale_hit(query: str, exact: bool) -> Optional[Dict[str, Any]]:
                 hit = resolve_label(query, stale)[0] if stale else None
@@ -942,41 +994,11 @@ def extract_series(
                     ],
                 },
             )
-        notes = read_values(selected, filters)
+        notes = read_values(selected, filters, spec)
         return _assemble(path, selected, spec, notes)
 
 
-def _formula_cells(path: Path, upto: Dict[str, int]) -> Dict[str, Dict[int, set]]:
-    """Per sheet, ``{row: {columns holding a formula}}`` down to ``upto[sheet]``."""
-    from openpyxl import load_workbook
-
-    out: Dict[str, Dict[int, set]] = {}
-    with open_read(path, "rb") as f:
-        wb = load_workbook(f, read_only=True, data_only=False)
-        try:
-            for ws in wb.worksheets:
-                if ws.title not in upto:
-                    continue
-                rows = out.setdefault(ws.title, {})
-                for row in ws.iter_rows(max_row=upto[ws.title]):
-                    number = next(
-                        (c.row for c in row if getattr(c, "row", None) is not None),
-                        None,
-                    )
-                    cols = {
-                        i
-                        for i, c in enumerate(row)
-                        if isinstance(getattr(c, "value", None), str)
-                        and c.value.startswith("=")
-                    }
-                    if number is not None and cols:
-                        rows[number] = cols
-        finally:
-            wb.close()
-    return out
-
-
-def uncalculated_series(path: Path, indexes: Sequence[TableIndex]) -> List[Candidate]:
+def uncalculated_series(indexes: Sequence[TableIndex]) -> List[Candidate]:
     """Rows and columns whose formulas the workbook holds no results for.
 
     A workbook written by a program and never opened in Excel stores formulas
@@ -992,7 +1014,9 @@ def uncalculated_series(path: Path, indexes: Sequence[TableIndex]) -> List[Candi
             upto[idx.table.name] = idx.layout.first_data_row + 50
     if not upto:
         return []
-    formulas = _formula_cells(path, upto)
+    formulas: Dict[str, Dict[int, set]] = {}
+    for name, row, col, _ in uncalculated_cells([i.table for i in indexes], upto):
+        formulas.setdefault(name, {}).setdefault(row, set()).add(col)
     out: List[Candidate] = []
     for idx in indexes:
         rows = formulas.get(idx.table.name) or {}
@@ -1018,32 +1042,11 @@ def uncalculated_series(path: Path, indexes: Sequence[TableIndex]) -> List[Candi
     return out
 
 
-def _uncalculated_sheets(path: Path, indexes: Sequence[TableIndex]) -> List[str]:
+def _uncalculated_sheets(indexes: Sequence[TableIndex]) -> List[str]:
     """Sheets with no readable layout whose top rows are formulas without results."""
-    names = [
-        i.table.name
-        for i in indexes
-        if i.table.kind == "xlsx" and i.layout.kind == "unknown"
-    ]
-    if not names:
-        return []
-    formulas = _formula_cells(path, {n: SAMPLE_ROWS for n in names})
-    out = []
-    for idx in indexes:
-        rows = formulas.get(idx.table.name)
-        if not rows or idx.table.name not in names:
-            continue
-        grid = idx.table.sample(SAMPLE_ROWS)
-        empty = sum(
-            1
-            for number, cols in rows.items()
-            for c in cols
-            if number <= len(grid)
-            and (c >= len(grid[number - 1]) or grid[number - 1][c] is None)
-        )
-        if empty:
-            out.append(idx.table.name)
-    return out
+    tables = [i.table for i in indexes if i.layout.kind == "unknown"]
+    upto = {table.name: SAMPLE_ROWS for table in tables}
+    return list(dict.fromkeys(name for name, *_ in uncalculated_cells(tables, upto)))
 
 
 _NOT_CALCULATED = (
@@ -1107,21 +1110,51 @@ def chart_names(entries: Sequence[Dict[str, Any]]) -> List[str]:
 def _assemble(
     path: Path, selected: List[SeriesData], spec: PeriodSpec, notes: List[str]
 ) -> Dict[str, Any]:
-    # Which frequency: the sheet's own, unless the request names periods only another has.
-    use_other = False
-    if spec.kind in ("list", "range"):
-        wanted = list(spec.items) or [p for p in (spec.start, spec.end) if p]
-        main_freqs = {p.freq for s in selected for p in s.points}
-        other_freqs = {p.freq for s in selected for p in s.other_points}
-        if wanted and all(
-            w.freq in other_freqs and w.freq not in main_freqs for w in wanted
-        ):
-            use_other = True
-    pts = [(s.other_points if use_other else s.points) for s in selected]
+    # A year can be the main axis on one sheet and a total beside quarters
+    # on another. If any sheet has years, keep every series on that axis.
+    wanted = _requested_frequencies(spec)
+    pts = []
+    if spec.kind == "list" and len(wanted) > 1:
+        pts = [
+            {
+                p: pt
+                for bucket in (s.points, s.other_points)
+                for p, pt in bucket.items()
+                if p.freq in wanted
+            }
+            for s in selected
+        ]
+    elif wanted:
+        pts = [
+            (
+                s.points
+                if s.index.layout.freq in wanted
+                else {p: pt for p, pt in s.other_points.items() if p.freq in wanted}
+            )
+            for s in selected
+        ]
+    if not any(pts):
+        # With no yearly totals, "2025" still selects the quarters in 2025.
+        pts = [s.points for s in selected]
     with_data = {
         p for series in pts for p, pt in series.items() if pt.value is not None
     }
     if not with_data:
+        # A filter may have isolated a column whose only entry is a formula.
+        for s, series in zip(selected, pts):
+            for p, pt in series.items():
+                if pt.formula is not None:
+                    sheet = s.index.table.name
+                    raise SeriesLookupError(
+                        f"{sheet}!{pt.cell} ({p.label}) has no saved result for "
+                        "its formula. Recalculate and save in Excel or LibreOffice.",
+                        {
+                            "status": "formulas_not_calculated",
+                            "sheet": sheet,
+                            "cell": pt.cell,
+                            "formula": pt.formula,
+                        },
+                    )
         raise SeriesLookupError(
             "The matched series have no numeric values: "
             + ", ".join(f"{s.match.candidate.label!r}" for s in selected)
@@ -1130,7 +1163,19 @@ def _assemble(
             {"status": "no_values"},
         )
     available = sorted(with_data, key=lambda p: p.sort_key)
+    # A missing calculation is still a period in the source. Preserve its
+    # place on the chart without counting it as a stored numeric result.
+    gaps = {p for series in pts for p, pt in series.items() if pt.formula is not None}
     chosen, missing = select_periods(available, spec)
+    if gaps:
+        if spec.kind == "last":
+            # "Last N" promises N periods with data. Gaps on that axis
+            # must not displace the earliest stored number.
+            first = chosen[0].sort_key if len(chosen) == spec.count else None
+            extra = {p for p in gaps if first is None or p.sort_key >= first}
+            chosen = sorted(set(chosen) | extra, key=lambda p: p.sort_key)
+        else:
+            chosen, missing = select_periods(list(with_data | gaps), spec)
     if spec.kind == "range" or spec.kind == "list":
         # Ranges may include periods that exist but are blank for every series.
         every = {p for series in pts for p in series}
@@ -1148,6 +1193,7 @@ def _assemble(
     last_data = max(with_data, key=lambda p: p.sort_key)
     trailing = [p.label for p in all_periods if p.sort_key > last_data.sort_key]
     out_series = []
+    uncalculated = []
     footnotes_all: Dict[str, str] = {}
     sheets = []
     for s, series in zip(selected, pts):
@@ -1169,7 +1215,17 @@ def _assemble(
             cells.append(pt.cell)
             if pt.value is None:
                 blank.append(p.label)
-                if pt.raw not in (None, ""):
+                if pt.formula is not None:
+                    uncalculated.append(f"{cand.table}!{pt.cell} ({p.label})")
+                    flags.append(
+                        {
+                            "period": p.label,
+                            "cell": pt.cell,
+                            "raw": pt.formula,
+                            "meaning": "formula has no saved result",
+                        }
+                    )
+                elif pt.raw not in (None, ""):
                     flags.append(
                         {
                             "period": p.label,
@@ -1249,6 +1305,15 @@ def _assemble(
     units = {e["units"] for e in out_series if e.get("units")}
     if len(units) == 1:
         provenance += f"; {next(iter(units))}"
+    if uncalculated:
+        cells = ", ".join(uncalculated[:3])
+        if len(uncalculated) > 3:
+            cells += f" and {len(uncalculated) - 3} more"
+        noun = "formula" if len(uncalculated) == 1 else "formulas"
+        warning = f"The file has no saved result for the {noun} in {cells}."
+        notes.append(warning + " Recalculate and save in Excel or LibreOffice.")
+        provenance += ". " + warning
+    mixed = len({p.freq for p in chosen}) > 1
     result: Dict[str, Any] = {
         "status": "success",
         "file": str(path),
@@ -1258,7 +1323,9 @@ def _assemble(
             "first": available[0].label,
             "last": available[-1].label,
         },
-        "frequency": FREQ_NAMES.get(chosen[0].freq, chosen[0].freq),
+        "frequency": (
+            "mixed" if mixed else FREQ_NAMES.get(chosen[0].freq, chosen[0].freq)
+        ),
         "selection": spec.describe(),
         "series": out_series,
         "provenance": provenance,
@@ -1267,14 +1334,22 @@ def _assemble(
             for i in {id(s.index): s.index for s in selected}.values()
         },
     }
-    # The fields a slide-decks chart slide takes: categories, series, source.
-    result["chart_input"] = {
-        "categories": result["periods"],
-        "series": {
-            name: e["values"] for name, e in zip(chart_names(out_series), out_series)
-        },
-        "source": provenance,
-    }
+    if mixed:
+        result["chart_error"] = (
+            "The selected periods have different frequencies. Use separate charts "
+            "for each frequency, for example one for quarters and one for years."
+        )
+        notes.append(result["chart_error"])
+    else:
+        # The fields a slide-decks chart slide takes: categories, series, source.
+        result["chart_input"] = {
+            "categories": result["periods"],
+            "series": {
+                name: e["values"]
+                for name, e in zip(chart_names(out_series), out_series)
+            },
+            "source": provenance,
+        }
     if trailing:
         result["trailing_periods_without_data"] = trailing[:12]
     if footnotes_all:

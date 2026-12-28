@@ -47,6 +47,7 @@ class TurnMarker;
 class SkillSuggester;
 class ProjectContext;
 class ProjectIndex;
+enum class ServerPane;
 
 class GaiaAgent : public Agent {
 public:
@@ -774,6 +775,7 @@ private:
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
     bool canReachTool(const std::string& name) const;
+    ServerPane devServerPane() const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
@@ -980,6 +982,7 @@ private:
     std::string ownFilesReadNote(const std::string& command, const std::function<std::string()>& outsidePlace);
     /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
     bool holdsOnlyOurs(const std::string& folder) const;
+    bool suggestScratchInstead() const;
     bool folderAnswered(const char* family, const std::string& target) const;
     /// True when this call's file outside the folders is allowed, or will be asked about on its own card.
     bool settlesOutsideFile(const ToolInfo& tool, const json& args);

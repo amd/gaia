@@ -1751,6 +1751,57 @@ TEST(DocumentIndexTest, EpubUsesTheSpineOnceInReadingOrder) {
     EXPECT_TRUE(idx.pageCoverage(book, idx.exportRevision(book), 0).missing.empty());
 }
 
+TEST(DocumentIndexTest, ASavedWebPageIsIndexedAsItsReadableText) {
+    TempDir d;
+    const std::string page =
+        "<!DOCTYPE html><html><head><!-- <title>Draft</title> -->"
+        "<title lang='en'>Invoice 4471 &amp; fees</title><style>.x{color:red}</style>"
+        "<script>var secret = \"JSVAR\";</script></head><body>\n"
+        "<!-- old price > 12 -->\n"
+        "<h1 data-mw='{\"wt\":\"<b>ATTRVALUE</b>\"}'>Plans &amp; fees</h1>\n"
+        "<table class=\"wide\">\n<tr>\n<th>Plan</th>\n<th>Fee</th>\n</tr>\n"
+        "<tr>\n<td><p>Gold</p></td>\n<td>\n<span title=\"a > b\">&euro;49.90</span></td>\n</tr>\n"
+        "<tr>\n<td>Silver</td>\n<td>&#8364;19.90</td>\n</tr>\n</table>\n"
+        "<ul><li>Ask for <a href=\"https://example.com/LINKTARGET\">Maren&nbsp;B&uuml;low</a></li></ul>\n"
+        "<svg><text>SHAPE</text></svg></body></html>";
+    const std::string euro = "\xE2\x82\xAC";
+    for (const char* name : {"page.html", "page.htm", "page.xhtml", "PAGE2.HTML"}) {
+        const auto pages = DocumentIndex::extractPages(d.write(name, page));
+        ASSERT_EQ(pages.size(), 1u);
+        const std::string& text = pages[0].second;
+        EXPECT_EQ(text.find("# Invoice 4471 & fees\n\n"), 0u) << name << ": " << text;
+        EXPECT_NE(text.find("Plans & fees"), std::string::npos) << name << ": " << text;
+        EXPECT_NE(text.find("Gold\t" + euro + "49.90\n"), std::string::npos) << name << ": " << text;
+        EXPECT_NE(text.find("Silver\t" + euro + "19.90"), std::string::npos) << name << ": " << text;
+        EXPECT_NE(text.find("Ask for Maren B\xC3\xBClow"), std::string::npos) << name << ": " << text;
+        for (const char* hidden : {"JSVAR", "color:red", "ATTRVALUE", "LINKTARGET", "12 --", "SHAPE", "title=", "<"}) {
+            EXPECT_EQ(text.find(hidden), std::string::npos) << name << " kept " << hidden << ": " << text;
+        }
+    }
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    ASSERT_EQ(reg.executeTool("index_document", {{"path", d.path.string()}})["indexed"].size(), 4u);
+    const auto found = reg.executeTool("query_documents", {{"query", "gold plan fee"}});
+    ASSERT_GE(found["results"].size(), 1u) << found;
+    EXPECT_NE(found["results"][0]["text"].get<std::string>().find(euro + "49.90"), std::string::npos) << found;
+    const auto invoice = reg.executeTool("query_documents", {{"query", "4471"}});
+    ASSERT_GE(invoice["results"].size(), 1u) << invoice;
+    EXPECT_NE(invoice["results"][0]["text"].get<std::string>().find("Invoice 4471 & fees"), std::string::npos) << invoice;
+}
+
+TEST(DocumentIndexTest, AWebPageWithNoReadableTextSaysSo) {
+    TempDir d;
+    const auto file = d.write("app.html", "<html><head><title>Dashboard</title></head>"
+                                         "<body><div id=root></div><script>render()</script></body></html>");
+    try {
+        DocumentIndex::extractPages(file);
+        FAIL() << "an empty page must not be indexed as if it had been read";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("no readable text"), std::string::npos) << e.what();
+    }
+}
+
 TEST(DocumentIndexTest, EpubRejectsMissingEncryptedAndUnreadableChapters) {
     TempDir d;
     auto check = [&](const std::string& href, const std::string& body, const std::string& encryption,

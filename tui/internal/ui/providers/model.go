@@ -1197,6 +1197,9 @@ func (m Model) View() string {
 			} else if selected.Selectable() && !selected.Fits && selected.Reason != "" {
 				lines = append(lines, dim.Render(selected.Reason))
 			}
+			if selected.Selectable() && selected.LowDisk != "" {
+				lines = append(lines, lipgloss.NewStyle().Foreground(theme.Warning).Render(selected.LowDisk))
+			}
 			if evidence := lemonade.Evidence(selected.Model.ID); evidence != "" {
 				lines = append(lines, "Measured: "+evidence)
 			}
