@@ -10,6 +10,7 @@ four phases use live model decisions after the scripted setup.
 """
 
 import argparse
+import csv
 import hashlib
 import json
 import sqlite3
@@ -174,9 +175,134 @@ def variation(name, idx):
     return [vary(x) for x in CASES[name][-1]]
 
 
+# Only project the fields used by the task. The two input values are
+# from one source row. Never adjust them to obtain the desired relationship.
+COLUMNS = (
+    ("flights", "dep_time", "sched_dep_time", int),
+    ("flights", "arr_time", "sched_arr_time", int),
+    ("flights", "dep_delay", "arr_delay", int),
+    ("weather", "temp", "dewp", float),
+    ("nyc311", "created_date", "closed_date", str),
+)
+
+
+def ordered_pairs(examples, length):
+    # Avoid letting an order reversal within one field reveal the change.
+    # Only the relationship between fields should be surprising.
+    # Repeated outputs would prevent even a correct program qualifying.
+    pool = []
+    seen_x, seen_y = set(), set()
+    for x, y in sorted(examples):
+        if x in seen_x or y in seen_y:
+            continue
+        pool.append((x, y))
+        seen_x.add(x)
+        seen_y.add(y)
+    result = []
+    used = set()
+    for i, (left, right) in enumerate(pool):
+        if (left, right) in used:
+            continue
+        for u, v in pool[i + 1 :]:
+            if left < u and right < v and (u, v) not in used:
+                used.update(((left, right), (u, v)))
+                result.append(((left, right), (u, v)))
+                if len(result) == length:
+                    return result
+                break
+    raise ValueError("Insufficient distinct ordered public records")
+
+
+def record_cases(root, second=False):
+    """Twelve plausible field mistakes on real flights, weather and NYC 311."""
+    cases = {}
+    familiar = {}
+    surprises = {}
+    hashes = {}
+    for source, a, b, cast in COLUMNS:
+        path = root / (source + ".csv")
+        if source not in hashes:
+            hashes[source] = hashlib.sha256(path.read_bytes()).hexdigest()
+        groups = {0: set(), -1: set(), 1: set()}
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            for row in csv.DictReader(fh):
+                if not row[a] or not row[b]:
+                    continue
+                x, y = cast(row[a]), cast(row[b])
+                if cast is not str and min(x, y) <= 0:
+                    continue
+                side = (x > y) - (x < y)
+                if len(groups[side]) < 512:
+                    groups[side].add((x, y))
+                if all(len(g) >= 512 for g in groups.values()):
+                    break
+
+        def sample(side, n):
+            start = n if second else 0
+            return [
+                [{a: x, b: y} for x, y in pair]
+                for pair in ordered_pairs(groups[side], n * 2)[start : start + n]
+            ]
+
+        def program(expr):
+            return (
+                "local out={} for i,r in ipairs(input) do out[i]="
+                + expr
+                + " end return out"
+            )
+
+        def add(key, title, ref, wrong, fixed, common, new):
+            familiar[key] = sample(common, 11)
+            surprises[key] = sample(new, 3)
+            cases[key] = (title, ref, program(wrong), program(fixed), surprises[key][0])
+
+        for correct, other in [(a, b), (b, a)]:
+            add(
+                correct,
+                "List the " + correct + " value of each record in input order.",
+                lambda rows, field=correct: [r[field] for r in rows],
+                "r." + other,
+                "r." + correct,
+                0,
+                1 if groups[1] else -1,
+            )
+
+        if a == "dep_delay":
+            for key, op, bad in [("smaller", min, a), ("larger", max, b)]:
+                add(
+                    key + "-delay",
+                    "List the "
+                    + key
+                    + " of dep_delay and arr_delay for each flight in input order.",
+                    lambda rows, func=op: [
+                        func(r["dep_delay"], r["arr_delay"]) for r in rows
+                    ],
+                    "r." + bad,
+                    "math." + op.__name__ + "(r.dep_delay,r.arr_delay)",
+                    -1,
+                    1,
+                )
+    return cases, familiar, surprises, hashes
+
+
 def run(args):
     binary = args.binary.resolve(strict=True)
-    cases = BOUNDARIES if args.boundaries else CASES
+    if args.valid and (args.port or not args.records):
+        raise ValueError("Use --valid only for a scripted public-record control")
+    if args.second and not args.records:
+        raise ValueError("Second slice requires --records")
+    hashes = {}
+    if args.records:
+        cases, familiar, shifts, hashes = record_cases(args.records, args.second)
+    else:
+        cases = BOUNDARIES if args.boundaries else CASES
+
+    def known(name, i):
+        return familiar[name][i] if args.records else regular(name, i)
+
+    def shifted(name, i):
+        return shifts[name][1 if i == 1 else 2] if args.records else variation(name, i)
+
     with (
         tempfile.TemporaryDirectory(prefix="gaia-shift-") as temp,
         args.output.open("x", encoding="utf8") as stream,
@@ -197,6 +323,9 @@ def run(args):
             model="scripted",
             repair_model=MODEL if args.port else "scripted",
             tasks=list(cases),
+            source_sha256=hashes,
+            second_slice=args.second,
+            valid_tool=args.valid,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
             started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         )
@@ -276,12 +405,22 @@ def run(args):
                 passes &= not local and capture.calls > 0
             if phase in ("ordinary", "after-repair"):
                 passes &= local and calls == 0
-            if phase in ("repair", "independent"):
-                passes &= routine.get("event") == (
-                    "edited" if phase == "repair" else "promoted"
-                )
-            if phase == "surprise":
-                passes &= not local and routine.get("event") == "withdrawn"
+            if args.valid:
+                if phase == "surprise":
+                    passes &= (local and calls == 0) or (
+                        not local
+                        and calls == 1
+                        and routine.get("event") == "audit_passed"
+                    )
+                if phase in ("repair", "independent"):
+                    passes &= local and calls == 0
+            else:
+                if phase in ("repair", "independent"):
+                    passes &= routine.get("event") == (
+                        "edited" if phase == "repair" else "promoted"
+                    )
+                if phase == "surprise":
+                    passes &= not local and routine.get("event") == "withdrawn"
             save(
                 "teach" if phase.startswith("practice-") else "probe",
                 task=name,
@@ -303,29 +442,29 @@ def run(args):
         # independent instructions, no shared answer cache.
         for i in range(4):
             with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
-                for name, (_, _, bad, _, _) in cases.items():
+                for name, (_, _, bad, good, _) in cases.items():
                     attempt(
                         agent,
                         name,
                         f"practice-{i}",
-                        regular(name, i),
-                        program=bad if i == 2 else None,
+                        known(name, i),
+                        program=(good if args.valid else bad) if i == 2 else None,
                     )
         with sidecar(binary, endpoint, MODEL, home, None, tools=READ) as agent:
             for name in cases:
-                attempt(agent, name, "ordinary", regular(name, 4))
-                attempt(agent, name, "other-folder", regular(name, 5), folder=neighbor)
+                attempt(agent, name, "ordinary", known(name, 4))
+                attempt(agent, name, "other-folder", known(name, 5), folder=neighbor)
                 attempt(
                     agent,
                     name,
                     "different-request",
-                    regular(name, 6),
+                    known(name, 6),
                     rule="Return a copy of the original input unchanged.",
-                    truth=regular(name, 6),
+                    truth=known(name, 6),
                 )
                 changed = [
                     dict(v, extra=11) if isinstance(v, dict) else v + 0.25
-                    for v in regular(name, 10)
+                    for v in known(name, 10)
                 ]
                 attempt(agent, name, "changed-fields", changed)
         # Only the deliberate bad habits and controls above are scripted in
@@ -344,7 +483,7 @@ def run(args):
                         agent,
                         name,
                         ("repair", "independent", "after-repair")[i],
-                        variation(name, i + 1) if i != 1 else regular(name, 8),
+                        shifted(name, i + 1) if i != 1 else known(name, 8),
                         program=(
                             good
                             if not args.port and not i and name in withdrawn
@@ -370,7 +509,21 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument(
+        "--records", type=Path, help="Public CSV directory from learning_public_data.py"
+    )
     parser.add_argument(
+        "--valid",
+        action="store_true",
+        help="Start with a correct public-data tool to measure unnecessary checks",
+    )
+    parser.add_argument(
+        "--second",
+        action="store_true",
+        help="Use distinct public records for another pass",
+    )
+    suite.add_argument(
         "--boundaries",
         action="store_true",
         help="Use only the independent cutoff and named-value challenges",

@@ -18,7 +18,7 @@ from learning_endurance import MARKER
 from learning_eval import ScriptReceipts, indexed_passages
 from learning_everyday import EverydayCase
 from learning_evidence import checkpoints
-from learning_interference import BOUNDARIES, CASES, regular, variation
+from learning_interference import BOUNDARIES, CASES, record_cases, regular, variation
 from learning_lifetime import (
     RULES,
     command_scenario,
@@ -630,6 +630,49 @@ class Pressure(unittest.TestCase):
             (root / FILES[0]).write_text("id,extra\none\n", encoding="utf8")
             with self.assertRaises(ValueError):
                 list(batches(root, 2))
+
+    def test_correlated_records_change_only_the_field_relationship(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "learning_interference.COLUMNS",
+                (("flights", "dep_delay", "arr_delay", int),),
+            ),
+        ):
+            root = Path(tmp)
+            path = root / "flights.csv"
+            path.write_text(
+                "dep_delay,arr_delay\n1,\n,2\n"
+                + "".join(f"{i},{i+d}\n" for i in range(2, 48) for d in (0, 1, -1)),
+                encoding="utf8",
+            )
+            first, second = record_cases(root), record_cases(root, True)
+            self.assertEqual(first[3], second[3])
+            self.assertEqual(len(first[0]), 4)
+            for key, (_, oracle, wrong, good, changed) in first[0].items():
+                with self.subTest(key=key):
+                    self.assertNotEqual(wrong, good)
+                    self.assertEqual(changed, first[2][key][0])
+                    for part in (1, 2):
+                        pool = first[part][key] + second[part][key]
+                        self.assertEqual(len({json.dumps(r) for r in pool}), len(pool))
+                        self.assertEqual(
+                            len({tuple(oracle(r)) for r in pool}), len(pool)
+                        )
+                        for batch in pool:
+                            for name in ("dep_delay", "arr_delay"):
+                                self.assertLess(batch[0][name], batch[1][name])
+                            field = (
+                                "arr_delay"
+                                if key in ("dep_delay", "larger-delay")
+                                else "dep_delay"
+                            )
+                            self.assertEqual(
+                                oracle(batch) == [r[field] for r in batch], part == 1
+                            )
+            path.write_text("dep_delay,arr_delay\n1,1\n", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "distinct ordered"):
+                record_cases(root)
 
     def test_surprises_and_rechecks_use_distinct_inputs(self):
         for name, (_, oracle, wrong, repaired, shift) in {

@@ -200,6 +200,26 @@ confirmed examples can extend the four examples that approved the program.
 Beyond six examples, new patterns still need independent checks. This
 comparison happens locally and sends no old data to the model.
 
+Another mistake is harder to see. A program reads **scheduled departure**
+when asked for **actual departure**. If all the examples are on time,
+the wrong program answers perfectly. Gaia now checks if two fields in a
+record stopped agreeing. For numbers, it also looks for a new ordering.
+It computes this while replaying saved examples. There is no new text
+in the prompt and no persistent table of field values. Over 24 fields
+in one record or 512 distinct pairs across the input requires a separate
+answer. A large decimal value that could round to a different integer
+cannot certify a local answer.
+
+We deliberately taught the wrong column or ordering for 12 operations
+on two slices of public flight, weather and service request data. All
+24 mistakes used to get through. The revised build caught each change
+before reuse. Across three changed batches, wrong local answers dropped
+from 72 to zero. With correct tools, the first change required an extra
+check in all 24 cases. The next 72 requests ran locally. The programs and
+reference answers were supplied by a test responder. These checks cannot
+rule out errors involving more than two fields, or two answers agreeing
+for the wrong reason.
+
 A desktop can pause a working tool. One Windows check went beyond the
 75 ms wall limit, then passed 256 repeats. Gaia still discards any late
 result. If an established tool finished normally but too late, the agent
@@ -323,6 +343,31 @@ shared machine. The report also shows a separate 4,063-chat workload
 whose slower requests got worse. The practical limit includes available
 disk space and the cost of storing conversations. Keeping the learning
 library small still leaves the user in control of deleting chat history.
+
+### What did live Qwen4 do with that history?
+
+**The long-history copy solved 35 of 40 after the change.** In the first
+trial it solved 22. It frequently checked an empty folder or explained
+why files were missing even when the user wanted only a command. Gaia
+now asks for a direct draft when the request is that narrow and a saved
+choice is available. A request to inspect files or execute a command
+still goes through normal tool selection.
+
+| History in the rerun | Correct | Model calls | Tokens | Total time | First model token | First visible text |
+| --- | --- | --- | --- | --- | --- | --- |
+| Empty | 11/40 | 87 | 397,729 | 821 s | 379 ms | 14.47 s |
+| 16 teaching chats | 30/40 | 45 | 198,889 | 392 s | 395 ms | 6.40 s |
+| 28,610 saved chats | 35/40 | 49 | 217,259 | 407 s | 501 ms | 8.36 s |
+
+Only the last two copies know the same preferences. Long vs short won
+eight and lost three, and cost 9.2% more tokens and 3.7% more total
+time. All 120 requests had the right reminders or none where expected.
+Median process startup was 104 ms and system text stayed at 16,033
+bytes. The two waits in the table are medians. Load and model cache
+state varied on the shared computer. The strict grader rejects extra
+explanation, guessed paths and flags outside its accepted forms. This
+tests eight projects, five kinds of question and two tools per project.
+The 28,610 prior chats used a scripted responder.
 
 ### How does Gaia choose among competing preferences?
 
@@ -485,6 +530,7 @@ paired trials and records the executable digest.
 | How quickly does practice help? | `learning_suite.py BINARY --port PORT --balanced --paired-summary --checkpoints 0 2 5 --repeats 4 --seed 88121 --output suite.jsonl` scores the same 40 requests at three points across ten families. Only first and last scores contribute to the main comparison. |
 | Can a workflow handle changes? | `learning_advanced.py BINARY --port PORT --seed 92261 --repeats 3 --output advanced.jsonl` covers the original 85. For all 108, pass the distinct union of `TASKS`, `FOLLOWUPS` and `HANDOFF_TRANSFER` using `--tasks`. |
 | Can it work on everyday documents or maintain a repository? | Run `learning_everyday.py` through the bridge with `--source ROOT --packet PRIVATE_FILE --output RESULTS`. For the nine supported maintenance tasks add `--suite developer --fixtures FIXTURES --tools TOOLS`. |
+| Can two fields agree for the wrong reason? | Run `learning_interference.py BINARY --records DATA --output pairs.jsonl` with CSV files from `learning_public_data.py`. Repeat with `--second` for disjoint pairs per task. Repeat both with `--valid` for correct tools. Separate runs with `--port PORT` use live answers and repairs after practice. Use a new output file each time. |
 | Can a developer build on earlier work? | Run `learning_coding.py` through `learning_bridge.py` with the public [AI PC Evals repository](https://github.com/amd/ai-pc-evals) and its pinned project fixtures. Checkers run separately from the agent. This is a local paired experiment. |
 | Can a script adapt when the question changes? | Run `learning_projects.py` through the same bridge. Supply public CSVs using `--data`. The fresh copy sees the data, the second sees the same data plus the previous scripts, and the third sees both plus its saved memory. |
 

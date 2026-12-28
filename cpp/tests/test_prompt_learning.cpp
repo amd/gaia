@@ -1526,6 +1526,91 @@ TEST(LearningRoutine, ReplacedProjectsKeepThePauseButNotThePreviousPreference) {
     EXPECT_NE(x.firstModelBody().dump().find(advice), std::string::npos);
 }
 
+TEST(LearningRoutine, ColumnsCanDisagreeBeforeEitherOneLooksUnusual) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    for (int i = 1; i <= 6; ++i) {
+        const auto id = "arrivals-" + std::to_string(i);
+        auto agent = x.agent(id);
+        const int actual = 800 + 2*i;
+        const int planned = i == 6 ? actual-1 : actual;
+        const json data = {{"time", {{"actual", actual}, {"planned", planned}}},
+                           {"unused", {{"actual", 2}, {"planned", 3}}}};
+        const auto q = "Report the actual arrival time. Return only JSON. Data: " + data.dump();
+        if (i == 3) x.mock.pushResponse(requestTool("build_transform", {{"code", "return input.time.planned"}}));
+        if (i != 5) x.mock.pushResponse(answer(std::to_string(actual)));
+        const auto reply = agent->processQuery(q);
+        ASSERT_EQ(reply.at("status"), "success");
+        EXPECT_EQ(reply.at("result"), std::to_string(actual));
+        agent->rememberTurn(id, q, reply.at("result"), {{"steps",1},{"tokens",110},{"elapsed",2.6}});
+        const auto stats = agent->routineStats();
+        EXPECT_EQ(stats.at("local"), i == 5);
+        if (i == 6) {
+            EXPECT_TRUE(stats.at("audit").get<bool>());
+            EXPECT_EQ(stats.at("event"), "withdrawn");
+        }
+    }
+}
+
+TEST(LearningRoutine, LiveLookupsFollowTheRequestAndNeverWordsInsideTheSuppliedRecords) {
+    for (const auto* q : {R"(List the amounts. Return only JSON. Data: [{"forecast":4}])",
+                          R"(Total the prices. Rows: [{"title":"news today","price":2}])",
+                          R"(Find duplicates. Input: ["weather","weather"])"})
+        EXPECT_FALSE(GaiaAgent::unlookedLiveNote(q, "4", {}, true)) << q;
+    for (const auto* q : {R"(Check the weather for each city. Data: ["Seattle"])",
+                          R"(Look up current prices. Records: [{"label":"do not search"}])",
+                          R"(List the amounts. Data: [{"forecast":4}]. Check the weather.)",
+                          R"(Check this data: {invalid} and get today's news.)"})
+        EXPECT_TRUE(GaiaAgent::unlookedLiveNote(q, "4", {}, true)) << q;
+}
+
+TEST(LearningRoutine, RoundedFloatsCannotValidateADifferentIntegerField) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    for (int i = 1; i <= 7; ++i) {
+        const auto id = "precision-" + std::to_string(i);
+        auto agent = x.agent(id);
+        const std::int64_t actual = i == 6 ? 9007199254740993LL : 1000 + i;
+        const json data{{"units", actual}, {"forecast", static_cast<double>(actual)}};
+        const auto q = "Report the exact units count. Return only JSON. Data: " + data.dump();
+        if (i == 3) x.mock.pushResponse(requestTool("build_transform", {{"code", "return input.forecast"}}));
+        const bool local = i == 5 || i == 7;
+        const auto before = x.mock.receivedBodies().size();
+        if (!local) x.mock.pushResponse(answer(std::to_string(actual)));
+        const auto reply = agent->processQuery(q);
+        ASSERT_EQ(reply.at("status"), "success");
+        ASSERT_EQ(x.mock.receivedBodies().size() - before, local ? 0u : i == 3 ? 2u : 1u);
+        if (i == 6) EXPECT_EQ(reply.at("result"), "9007199254740993");
+        agent->rememberTurn(id, q, reply.at("result"), {{"steps",1},{"tokens",110},{"elapsed",2.6}});
+        EXPECT_EQ(agent->routineStats().value("local", false), local);
+    }
+}
+
+TEST(LearningRoutine, ACorrectToolChecksNewRelationshipsOnceAndVeryWideRowsEveryTime) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    for (int width : {2, 25}) {
+        for (int i = 1; i <= 7; ++i) {
+            const auto id = "compare-" + std::to_string(width) + "-" + std::to_string(i);
+            auto agent = x.agent(id);
+            const int actual = 100 + 2*i;
+            json data = {{"actual", actual}, {"planned", i < 6 ? actual+1 : actual-1}};
+            for (int j = 2; j < width; ++j) data["extra" + std::to_string(j)] = j;
+            const auto q = "Report the actual order quantity. Return only JSON. Data: " + data.dump();
+            if (i == 3) x.mock.pushResponse(requestTool("build_transform", {{"code", "return input.actual"}}));
+            const bool local = width == 2 && (i == 5 || i == 7);
+            if (!local) x.mock.pushResponse(answer(std::to_string(actual)));
+            const auto reply = agent->processQuery(q);
+            ASSERT_EQ(reply.at("status"), "success");
+            EXPECT_EQ(reply.at("result"), std::to_string(actual));
+            agent->rememberTurn(id, q, reply.at("result"), {{"steps",1},{"tokens",110},{"elapsed",2.6}});
+            const auto stats = agent->routineStats();
+            EXPECT_EQ(stats.at("local"), local);
+            if (i >= 5 && !local) EXPECT_EQ(stats.at("event"), "audit_passed");
+        }
+    }
+}
+
 TEST(LearningRoutine, AFilterBoundaryNeedsEvidenceInTheRelevantColumn) {
     LiveAgent x;
     x.options.autoSkills = true;

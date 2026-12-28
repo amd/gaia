@@ -7143,8 +7143,21 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
 
 GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const std::vector<CallSeen>& calls) {
     // Pasted material or a named file is the source, not the web.
-    if (request.size() > 600 || asksForNoAction(request)) return LiveLookup::NotLive;
-    std::string text = plainPunctuation(request, "-");
+    if (request.size() > 600) return LiveLookup::NotLive;
+    // "forecast" can be an input column. A field name or value should
+    // neither request a lookup nor veto one the user explicitly asked for.
+    // Remove only a labelled, well-formed JSON payload at the very end.
+    const auto start = request.find_first_of("[{");
+    auto instruction = request;
+    if (start != std::string::npos) {
+        static const std::regex label(R"(\b(?:data|input|rows|records|json)\s*:\s*$)", std::regex::icase);
+        if (std::regex_search(request.substr(0, start), label)) {
+            const auto payload = parseBoundedJsonOrDiscarded(request.substr(start), 12);
+            if (payload.is_array() || payload.is_object()) instruction.resize(start);
+        }
+    }
+    if (asksForNoAction(instruction)) return LiveLookup::NotLive;
+    std::string text = plainPunctuation(instruction, "-");
     // A prompt inspection reports local inference costs. "Latest version" in
     // that request must not trigger a web retry. Strip only the measured cost
     // phrase, so a separate request for today's price or news still needs a lookup.

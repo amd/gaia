@@ -47,6 +47,14 @@ std::string shape(const json& v) {
     return v.is_number_integer() ? "integer" : std::string(v.type_name());
 }
 
+// A double at 2^53 can compare equal to a different 64-bit integer.
+// Keep exact integers, but do not certify a replay using rounded inputs,
+// expected answers, or predictions outside the consecutive integer range.
+bool comparableNumbers(const json& value) {
+    if (value.is_number_float()) return std::abs(value.get<double>()) < 9007199254740992.0;
+    return !value.is_structured() || std::all_of(value.begin(), value.end(), comparableNumbers);
+}
+
 json answerJson(std::string answer) {
     answer = trimmed(answer);
     if (answer.size() > 6 && answer.compare(answer.size() - 3, 3, "```") == 0) {
@@ -54,7 +62,7 @@ json answerJson(std::string answer) {
         else if (answer.rfind("```", 0) == 0) answer = answer.substr(3, answer.size() - 6);
     }
     const auto parsed = parseBoundedJsonOrDiscarded(answer, 16);
-    if (parsed.is_discarded()) return nullptr;
+    if (parsed.is_discarded() || !comparableNumbers(parsed)) return nullptr;
     return parsed;
 }
 
@@ -86,6 +94,7 @@ OutputForm outputForm(const std::string& question) {
 }
 
 bool fitsRequest(const std::string& question, const json& answer) {
+    if (!comparableNumbers(answer)) return false;
     switch (outputForm(question)) {
     case OutputForm::Object: return answer.is_object();
     case OutputForm::List: return answer.is_array();
@@ -123,6 +132,7 @@ Contract contract(const std::string& question) {
     if (!std::regex_search(task, output) || std::regex_search(task, external)) return {};
     const auto input = parseBoundedJsonOrDiscarded(question.substr(start), 12);
     if ((!input.is_object() && !input.is_array()) || input.empty()) return {};
+    if (!comparableNumbers(input)) return {};
     const auto schema = shape(input);
     if (schema.empty()) return {};
     return {sectionDigest(json::array({"data", task, schema}).dump()), input};
@@ -591,7 +601,8 @@ struct InputRange {
             if (!m[3].matched) boundaries.emplace_back(m[1].matched ? m[1].str() : m[2].str());
             else {
                 auto n = parseBoundedJsonOrDiscarded(m[3].str(), 1);
-                if (n.is_number()) boundaries.push_back(std::move(n));
+                if (n.is_number() && !comparableNumbers(n)) incomplete = true;
+                else if (n.is_number()) boundaries.push_back(std::move(n));
             }
         }
     }
@@ -604,6 +615,43 @@ struct InputRange {
     };
     std::map<std::string, Column> columns;
 
+    // A tool may read scheduled time instead of actual time and get
+    // every on-time flight right. Check relationships within each row,
+    // even when each field separately still looks familiar. This summary
+    // lives only for this comparison. No field values enter memory.
+    using Fields = std::pair<std::string, std::string>;
+    std::map<std::string, std::map<Fields, unsigned>> relations;
+    size_t pairs = 0;
+    bool incomplete = false;
+
+    void observeRow(const json& row, const std::string& path) {
+        if (row.size() < 2 || incomplete) return;
+        // Bound both the work per record and the number of pairs over
+        // nested or heterogeneous inputs. Ask the model beyond the cap.
+        if (row.size() > 24) {
+            incomplete = true;
+            return;
+        }
+        auto& fields = relations[path];
+        for (auto left = row.begin(); left != row.end(); ++left) {
+            if (!left->is_primitive() || left->is_null()) continue;
+            auto right = left;
+            while (++right != row.end()) {
+                const bool numbers = left->is_number() && right->is_number();
+                if (!numbers && left->type() != right->type()) continue;
+                const Fields key{left.key(), right.key()};
+                auto [entry, added] = fields.try_emplace(key, 0u);
+                if (added && ++pairs > 512) {
+                    incomplete = true;
+                    return;
+                }
+                // For text and booleans only equality matters. A change
+                // of alphabetical order alone is common in real records.
+                entry->second |= *left == *right ? 1u : numbers && *left > *right ? 2u : 4u;
+            }
+        }
+    }
+
     void observe(const json& input) {
         struct Series {
             std::set<json> seen;
@@ -613,6 +661,7 @@ struct InputRange {
         std::map<std::string, Series> series;
         const auto visit = [&](const auto& self, const json& value, const std::string& path) -> void {
             if (value.is_object()) {
+                observeRow(value, path);
                 for (auto it = value.begin(); it != value.end(); ++it)
                     self(self, *it, path + "/" + std::to_string(it.key().size()) + ":" + it.key());
                 return;
@@ -660,6 +709,15 @@ struct InputRange {
         InputRange candidate;
         candidate.boundaries = boundaries;
         candidate.observe(value);
+        if (incomplete || candidate.incomplete) return false;
+        for (const auto& [path, fields] : candidate.relations) {
+            const auto prior = relations.find(path);
+            if (prior == relations.end()) return false;
+            for (const auto& [key, seen] : fields) {
+                const auto match = prior->second.find(key);
+                if (match == prior->second.end() || (seen & ~match->second)) return false;
+            }
+        }
         for (const auto& [path, current] : candidate.columns) {
             const auto found = columns.find(path);
             if (found == columns.end()) return false;
@@ -686,7 +744,7 @@ Replay checkExamples(const RoutineSnapshot& snapshot, const std::string& key, co
             !inputs.insert(task.input.dump()).second) return Replay::Failed;
         const auto replay = runTransform(source, task.input, cancelled);
         if (replay.late) return Replay::Late;
-        if (!replay || replay.value != expected) return Replay::Failed;
+        if (!replay || !comparableNumbers(replay.value) || replay.value != expected) return Replay::Failed;
         if (range) range->observe(task.input);
         answers.insert(expected.dump());
     }
@@ -801,7 +859,7 @@ std::optional<std::string> GaiaAgent::localDataAnswer() {
         if (t.audited || t.prior.examples.size() < 4) return {};
         // Recheck the exact head and the live policy after computation.
         const auto repeat = runTransform(source, t.input, [this] { return isCancelled(); });
-        if (!repeat || repeat.value != result.value || !routineLive()) {
+        if (!repeat || !comparableNumbers(repeat.value) || repeat.value != result.value || !routineLive()) {
             if (repeat.late) late();
             else t.event = "invalidated";
             return {};
