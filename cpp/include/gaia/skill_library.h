@@ -262,6 +262,8 @@ private:
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
     std::string toolsNotice(const Skill& skill) const;
+    /// How to call the tools `body` names that are held back from the sent list, or empty.
+    std::string heldBackNotice(const std::string& body) const;
     /// Why the skill can't be offered to this model, or empty: it needs a tool withheld on this PC or,
     /// with compact_, one the tier withholds, or it can run none of the tools it needs.
     std::string cannotOffer(const Skill& skill) const;

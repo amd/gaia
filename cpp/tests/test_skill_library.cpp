@@ -9,6 +9,7 @@
 #include "../agents/gaiacpp/skill_suggester.h"
 
 #include <gaia/agent_events.h>
+#include <gaia/automation_store.h>
 #include <gaia/browser_pane.h>
 #include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
@@ -487,6 +488,54 @@ TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
     EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
 }
 
+TEST(SkillLibraryTest, ASkillSaysHowToCallTheToolsItNamesThatAreNotListed) {
+    TempTree t;
+    t.skill("user", "remind", "Set reminders.",
+            "Use `make_reminder` or `drop_reminder`, then `shown_tool`. Never `off_tool`. Call make_reminder once. "
+            "The word nap is not a tool here, but `doze` is.");
+    t.skill("user", "plain", "No tools.", "Just read the file.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto none = [](const json&) { return json{}; };
+    reg.registerTool("make_reminder", "Create a reminder.", none,
+                     {{"name", ToolParamType::STRING, true, "Its name."},
+                      {"alert", ToolParamType::BOOLEAN, false, "Only when needed."}});
+    for (const char* name : {"drop_reminder", "shown_tool", "off_tool", "unnamed_tool", "nap", "doze"}) {
+        reg.registerTool(name, "Does it.", none);
+    }
+    for (const char* name : {"make_reminder", "drop_reminder", "off_tool", "unnamed_tool", "nap", "doze"}) {
+        ASSERT_TRUE(reg.setListed(name, false));
+    }
+    ASSERT_TRUE(reg.setEnabled("off_tool", false));
+    const auto told = [&](const std::string& skill) {
+        return reg.executeTool("load_skill", json{{"name", skill}})["instructions"].get<std::string>();
+    };
+    EXPECT_EQ(told("remind").find("call_tool"), std::string::npos) << "nothing could run a held-back tool";
+
+    reg.registerTool("call_tool", "Run a held-back tool.", none);
+    const auto expectNotice = [](const std::string& text) {
+        const std::string line = "\n- make_reminder(name: string, alert?: boolean): Create a reminder.";
+        const size_t at = text.find(line);
+        ASSERT_NE(at, std::string::npos) << text;
+        EXPECT_EQ(text.find(line, at + 1), std::string::npos) << "named once";
+        EXPECT_LT(text.find("call_tool"), at);
+        EXPECT_LT(at, text.find("Use `make_reminder`"));
+        EXPECT_NE(text.find("\n- drop_reminder(): Does it."), std::string::npos) << text;
+        EXPECT_NE(text.find("\n- doze("), std::string::npos) << text;
+        for (const char* other : {"shown_tool", "off_tool", "unnamed_tool", "nap"}) {
+            EXPECT_EQ(text.find(std::string("\n- ") + other + "("), std::string::npos) << other;
+        }
+    };
+    expectNotice(told("remind"));
+    EXPECT_EQ(told("plain"), "Just read the file.");
+    ASSERT_TRUE(lib.loadSkill("remind"));
+    expectNotice(lib.renderPrompt());
+
+    ASSERT_TRUE(reg.setListed("make_reminder", true));
+    EXPECT_EQ(told("remind").find("\n- make_reminder("), std::string::npos) << "a listed tool is called directly";
+}
+
 TEST(SkillLibraryTest, StatusDistinguishesPromptAndChatWithoutReturningInstructions) {
     TempTree t;
     t.skill("user", "coding", "Fix code.", "Private body text.");
@@ -625,6 +674,29 @@ TEST(SkillLibraryTest, TheBrowserPaneSkillFitsTheToolsThisAgentHas) {
     }
     EXPECT_NE(told.find("look again only after you change something"), std::string::npos);
     EXPECT_NE(told.find("never start Chrome, Edge or another browser"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, TheAutomationsSkillSaysHowToCallEveryHeldBackAutomationTool) {
+    const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
+    if (!fs::is_directory(hub)) GTEST_SKIP() << "hub/skills not present in this checkout";
+    TempTree t;
+    SkillLibrary lib({SkillRoot{"agent-bundled", hub.string(), true, false}});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    AutomationStore store((t.path() / "automations.json").string());
+    store.registerTools(reg);
+    reg.registerTool("call_tool", "Run a held-back tool.", [](const json&) { return json{}; });
+    const std::vector<std::string> heldBack = {"create_automation", "edit_automation", "pause_automation",
+                                               "resume_automation", "remove_automation"};
+    for (const auto& name : heldBack) ASSERT_TRUE(reg.setListed(name, false)) << name;
+
+    const std::string told =
+        reg.executeTool("load_skill", json{{"name", "automations"}})["instructions"].get<std::string>();
+    for (const auto& name : heldBack) {
+        const size_t at = told.find("\n- " + name + "(");
+        ASSERT_NE(at, std::string::npos) << name;
+        EXPECT_LT(at, told.find("# Automations"));
+    }
 }
 
 TEST(SkillLibraryTest, RealHubSkillsKeepTheirWholeDescriptionInTheCatalog) {

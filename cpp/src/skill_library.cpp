@@ -785,6 +785,36 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
            "sentence or two which tool is missing.";
 }
 
+std::string SkillLibrary::heldBackNotice(const std::string& body) const {
+    if (!registry_ || !registry_->isEnabled("call_tool") || !registry_->isListed("call_tool")) return "";
+    const auto inName = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; };
+    std::set<std::string> seen;
+    std::string docs;
+    for (size_t i = 0; i < body.size();) {
+        if (!inName(body[i])) {
+            ++i;
+            continue;
+        }
+        const size_t start = i;
+        while (i < body.size() && inName(body[i])) ++i;
+        const std::string name = body.substr(start, i - start);
+        // A plain word is a tool's name only in backticks.
+        if (name.find('_') == std::string::npos && (start == 0 || body[start - 1] != '`')) continue;
+        const ToolInfo* tool = registry_->findTool(name);
+        if (!tool || !tool->enabled || tool->listed || !seen.insert(name).second) continue;
+        docs += "\n- " + name + "(";
+        for (size_t p = 0; p < tool->parameters.size(); ++p) {
+            const auto& param = tool->parameters[p];
+            docs += (p ? ", " : "") + param.name + (param.required ? "" : "?") + ": " + paramTypeToString(param.type);
+        }
+        docs += "): " + tool->description;
+    }
+    if (docs.empty()) return "";
+    return "You have these tools, which the instructions below name. They are not in your tool list but they work: "
+           "run each with call_tool, name=<tool>, arguments=<object>." +
+           docs;
+}
+
 std::string SkillLibrary::cannotOffer(const Skill& skill) const {
     const auto& needed = skill.gaia.toolsRequired;
     if (!registry_ || needed.empty()) return "";
@@ -846,6 +876,8 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
         }
         const std::string notice = toolsNotice(skill);
         if (!notice.empty()) out << notice << "\n\n";
+        const std::string heldBack = heldBackNotice(body);
+        if (!heldBack.empty()) out << heldBack << "\n\n";
         out << body << "\n";
     }
     if (status) {
@@ -1504,7 +1536,10 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             deferred_.erase(name);
         }
         // Ahead of the instructions, so "call X first" is not read as an order to follow.
-        const std::string notice = toolsNotice(s);
+        std::string notice = toolsNotice(s);
+        if (const std::string heldBack = heldBackNotice(s.body); !heldBack.empty()) {
+            notice += (notice.empty() ? "" : "\n\n") + heldBack;
+        }
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},

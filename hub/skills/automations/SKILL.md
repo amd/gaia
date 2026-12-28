@@ -2,7 +2,7 @@
 name: automations
 description: Reminders, alerts, triggers, summaries and the heartbeat — work GAIA does on its own and reports later. "Remind me at 5pm", "alert me if main breaks", "tell me when a good weather window opens", "summarize my inbox every morning", "check in every 30 minutes", "what are you watching?", "pause that", "stop those updates". Use whenever the user wants something done later, repeatedly, or only when something changes, or wants to see or change what is set up.
 license: MIT
-version: 2.2.0
+version: 2.2.1
 metadata:
   gaia:
     security_tier: community
@@ -19,11 +19,13 @@ metadata:
 GAIA can act without being asked again. Listing changes nothing; every change
 asks the user first. Tell them where results arrive in the words you get back.
 
-**If you have a `create_automation` tool, use it** and the other `*_automation`
-tools, never the matching command: only they deliver to the chat the user asked
-in. Their fields are the flags below without the dashes (`--rename` is `name`).
-Use `run_shell_command` with the commands if you lack those tools, and for what
-they don't do: `run`, `remove --all`, GitHub watches and `waiting:` rows.
+**If you have a `create_automation` tool, use it** and `edit_automation`,
+`pause_automation`, `resume_automation` and `remove_automation`, never the
+matching command: only they deliver to the chat the user asked in. A tool you
+run through `call_tool` counts as one you have. Their fields are the flags
+below without the dashes (`--rename` is `name`). Use `run_shell_command` with
+the commands if you lack those tools, and for what they don't do: `run`,
+`remove --all`, GitHub watches and `waiting:` rows.
 
 ## Pick the kind by when GAIA should speak
 
