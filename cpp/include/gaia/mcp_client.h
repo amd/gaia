@@ -115,7 +115,8 @@ struct GAIA_API MCPElicitationHost {
 /// The most questions one tools/call may put to the user; later ones are declined unasked.
 constexpr int kMaxMcpElicitationsPerCall = 3;
 /// The longest question (bytes) and schema (bytes of JSON) a server may send.
-constexpr size_t kMaxMcpElicitationMessageBytes = 4096;
+// A desktop approval may quote a whole replacement document or a batch of actions.
+constexpr size_t kMaxMcpElicitationMessageBytes = 64 * 1024;
 constexpr size_t kMaxMcpElicitationSchemaBytes = 16 * 1024;
 
 /// Represents an MCP tool with its JSON Schema.
