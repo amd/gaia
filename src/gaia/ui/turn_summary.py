@@ -344,6 +344,7 @@ class TurnLedger:
         try:
             # Stop closes the relay before the sidecar finishes saving Undo.
             # This runs off the event loop. Only a stopped, pending write waits.
+            pending: List[str] = []
             for delay in (0, 0.025, 0.075, 0.150):
                 if delay:
                     time.sleep(delay)
