@@ -89,6 +89,23 @@ TEST(SearchToolsTest, AnExactShortConnectorNameBeatsOtherToolsFromTheSameServer)
     }
 }
 
+TEST(SearchToolsTest, AnExactConnectorNameKeepsTheOpenSkillResult) {
+    ToolRegistry r;
+    r.registerTool(callToolTool(r));
+    r.registerTool(tool("run_skill_tool", "Run an action from an open skill."));
+    auto connector = tool("mcp_city_lookup", "Read city data.");
+    connector.mcpServer = "city";
+    connector.mcpToolName = "lookup";
+    connector.listed = false;
+    r.registerTool(std::move(connector));
+
+    const json before = r.buildOpenAiToolSchemas();
+    const auto found = searchTools(r, {}, "lookup", {tool("accounting/lookup", "Read a spreadsheet cell.")});
+    EXPECT_EQ(found.at("tools"), json::array({"mcp_city_lookup", "accounting/lookup"}));
+    EXPECT_NE(found.at("next_step").get<std::string>().find("run_skill_tool"), std::string::npos);
+    EXPECT_EQ(r.buildOpenAiToolSchemas(), before);
+}
+
 TEST(SearchToolsTest, FindsToolsByWhatTheUserWantsToDo) {
     ToolRegistry r = sampleRegistry();
     json out = searchTools(r, {}, "take screenshots of my screen");
