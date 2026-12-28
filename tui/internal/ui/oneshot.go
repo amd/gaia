@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,16 @@ type OneShotResult struct {
 	StillRunning bool
 }
 
+const runSkillTool = "run_skill_tool"
+
+// A result repeats the wrapper's name, without the arguments that identify
+// the tool. A skill can run directly or through call_tool.
+type wrappedCall struct {
+	wire, name            string
+	skill                 bool
+	retryCall, retrySkill bool
+}
+
 // toolLedger records what each tool call proved, in first-seen order.
 //
 // The exit code needs "did anything fail and stay failed", and an agent that
@@ -63,6 +74,7 @@ type toolLedger struct {
 	order    []string
 	outcomes map[string]event.ToolOutcome
 	unknown  map[string]bool
+	open     []wrappedCall
 
 	// pending confirmations, in the order they were asked for. A gate is
 	// cleared only by a DEFINITE outcome for the same action: the tool ran, so
@@ -79,22 +91,33 @@ func newToolLedger() *toolLedger {
 	}
 }
 
-// gate records a confirmation the run stopped at.
-func (l *toolLedger) gate(action, confirmURL string) {
+// gate records a confirmation under the name its result will use.
+func (l *toolLedger) gate(action, confirmURL string) string {
+	// Installed skills can ask for approval under run_skill_tool even when
+	// the call arrived through call_tool. Bind the request before any retry.
+	if action == runSkillTool {
+		for i := len(l.open) - 1; i >= 0; i-- {
+			if l.open[i].skill {
+				action = l.open[i].name
+				break
+			}
+		}
+	}
 	if action == "" {
 		action = "an unnamed action"
 	}
-	if _, seen := l.gates[action]; !seen {
+	if !slices.Contains(l.gateOrder, action) {
 		l.gateOrder = append(l.gateOrder, action)
 	}
 	l.gates[action] = confirmURL
+	return action
 }
 
 // withheld lists the gates nothing resolved.
 func (l *toolLedger) withheld() []string {
 	var out []string
 	for _, action := range l.gateOrder {
-		if _, ran := l.outcomes[action]; !ran {
+		if _, pending := l.gates[action]; pending {
 			out = append(out, action)
 		}
 	}
@@ -104,11 +127,86 @@ func (l *toolLedger) withheld() []string {
 // confirmURLFor is the approval link for a gate, when the agent sent one.
 func (l *toolLedger) confirmURLFor(action string) string { return l.gates[action] }
 
+// Use the same skill/tool name as the native approval card. Keep a malformed
+// call under its wrapper so that it still has a result to match.
+func (l *toolLedger) startCall(e event.CanonicalToolCallEvent) event.CanonicalToolCallEvent {
+	if e.Tool != event.CallToolName && e.Tool != runSkillTool {
+		return e
+	}
+	call := wrappedCall{wire: e.Tool}
+	if ran := e.Unwrapped(); ran.Tool != e.Tool {
+		call.retryCall = l.outcomes[e.Tool] == event.ToolOutcomeFailed
+		e = ran
+	}
+	if e.Tool == runSkillTool {
+		call.skill = true
+		// The registry also accepts call_tool arguments sent as JSON text.
+		args := e.Args
+		if call.wire == event.CallToolName && len(args) > 0 && args[0] == '"' {
+			var encoded string
+			if json.Unmarshal(args, &encoded) == nil {
+				args = json.RawMessage(encoded)
+			}
+		}
+		var skill struct {
+			Skill     string          `json:"skill"`
+			Tool      string          `json:"tool"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if json.Unmarshal(args, &skill) == nil && skill.Skill != "" && skill.Tool != "" {
+			call.retrySkill = l.outcomes[runSkillTool] == event.ToolOutcomeFailed
+			e.Tool, e.Args = skill.Skill+"/"+skill.Tool, skill.Arguments
+		}
+	}
+	call.name = e.Tool
+	l.open = append(l.open, call)
+	return e
+}
+
+// Match the most recent open call with this wire name, leaving other calls
+// alone. Only a successful named retry can recover a missing or unknown name.
+func (l *toolLedger) finishCall(wire string, outcome event.ToolOutcome, detail string) string {
+	name := wire
+	for i := len(l.open) - 1; i >= 0; i-- {
+		call := l.open[i]
+		if call.wire != wire {
+			continue
+		}
+		l.open = slices.Delete(l.open, i, i+1)
+		if outcome == event.ToolOutcomeSucceeded {
+			if call.retryCall {
+				l.outcomes[event.CallToolName] = outcome
+			}
+			if call.retrySkill {
+				l.outcomes[runSkillTool] = outcome
+			}
+		}
+		// A name no tool has ran nothing: a malformed call, not a failed tool.
+		if wire != event.CallToolName || detail != "Tool '"+call.name+"' not found" {
+			name = call.name
+		}
+		break
+	}
+	if outcome == event.ToolOutcomeFailed && (name == event.CallToolName || name == runSkillTool) {
+		// A call already in progress cannot be a retry of this failure.
+		for i := range l.open {
+			switch name {
+			case event.CallToolName:
+				l.open[i].retryCall = false
+			case runSkillTool:
+				l.open[i].retrySkill = false
+			}
+		}
+	}
+	l.record(name, outcome)
+	return name
+}
+
 func (l *toolLedger) record(tool string, outcome event.ToolOutcome) {
 	if tool == "" {
 		tool = "an unnamed tool"
 	}
-	if !containsString(l.order, tool) {
+	if !slices.Contains(l.order, tool) {
 		l.order = append(l.order, tool)
 	}
 	if outcome == event.ToolOutcomeUnknown {
@@ -116,6 +214,8 @@ func (l *toolLedger) record(tool string, outcome event.ToolOutcome) {
 		return
 	}
 	l.outcomes[tool] = outcome
+	// Only a definite result after the request resolves a pending approval.
+	delete(l.gates, tool)
 }
 
 // failed lists the tools whose last definite outcome was a failure.
@@ -138,15 +238,6 @@ func (l *toolLedger) undetermined() []string {
 		}
 	}
 	return out
-}
-
-func containsString(haystack []string, needle string) bool {
-	for _, s := range haystack {
-		if s == needle {
-			return true
-		}
-	}
-	return false
 }
 
 // RunOneShot drives a single turn and renders it to plain streams — no alt
@@ -223,13 +314,14 @@ func RunOneShot(
 			fmt.Fprint(out, e.Delta)
 
 		case event.CanonicalToolCallEvent:
+			e = tools.startCall(e)
 			debugf("tool_call %s args=%s", e.Tool, rawOrDash(e.Args))
 			lastPhase = ""
 			fmt.Fprintf(errW, "  🔧 %s\n", e.Tool)
 
 		case event.CanonicalToolResultEvent:
 			outcome, toolErr := event.ToolOutcomeOf(e)
-			tools.record(e.Tool, outcome)
+			e.Tool = tools.finishCall(e.Tool, outcome, toolErr.Message)
 			debugf("tool_result %s outcome=%s render=%q data=%s",
 				e.Tool, outcome, e.Render, rawOrDash(e.Data))
 			// A tool's own error is the most actionable text in the run — it is
@@ -247,7 +339,7 @@ func RunOneShot(
 			}
 
 		case event.CanonicalNeedsConfirmationEvent:
-			tools.gate(e.Action, e.ConfirmURL)
+			e.Action = tools.gate(e.Action, e.ConfirmURL)
 			debugf("needs_confirmation %s run_id=%s confirm_url=%q", e.Action, e.RunID, e.ConfirmURL)
 			line := "  ⚠️  confirmation needed: " + e.Action
 			if summary := strings.TrimSpace(e.Summary); summary != "" {

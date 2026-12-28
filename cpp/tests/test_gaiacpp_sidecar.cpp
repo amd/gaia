@@ -1988,7 +1988,7 @@ TEST_F(GaiacppSidecar, NativeToolsAlwaysSendsToolsAndRunsStreamedNativeCalls) {
     EXPECT_TRUE(offersNativeTools(sent[2])) << sent[2].dump().substr(0, 800);
 }
 
-TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheClosingAnswer) {
+TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheCorrection) {
     mock().enableSseStreaming(true);
     const json search = {{"index", 0}, {"id", "search"}, {"type", "function"},
                          {"function", {{"name", "search_tools"}, {"arguments", R"({"query":"time"})"}}}};
@@ -2009,7 +2009,11 @@ TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheClosingAnswer
     EXPECT_EQ(events.back()["answer"], "Ready now.");
     const auto sent = modelRequests();
     ASSERT_EQ(sent.size(), 3u);
-    EXPECT_TRUE(!sent.back().contains("tools") || sent.back().value("tool_choice", "") == "none");
+    EXPECT_FALSE(sent.back().at("tools").empty());
+    EXPECT_EQ(sent.back().at("tool_choice"), "auto");
+    const auto& note = sent.back().at("messages").back();
+    EXPECT_EQ(note.at("role"), "user");
+    EXPECT_NE(note.at("content").get<std::string>().find("function.name"), std::string::npos);
 }
 
 // --native-tools never: fireworks.* would normally get native tools; this forces the text JSON protocol.
