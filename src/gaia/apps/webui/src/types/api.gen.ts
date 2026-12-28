@@ -3917,6 +3917,7 @@ export interface UntrackedWork {
   kind: string;
   may_write?: boolean | null;
   paths: string[];
+  uncertain?: boolean | null;
   [k: string]: unknown | undefined;
 }
 /**
