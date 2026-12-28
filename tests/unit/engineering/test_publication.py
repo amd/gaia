@@ -332,6 +332,9 @@ def test_unexpected_files_changes_and_links_cannot_pass_review(managed):
 
 def test_reject_a_changed_branch_or_commit(managed):
     m = managed
+    git(m.folder, "switch", "--detach", m.base)
+    with pytest.raises(ValueError, match="history"):
+        candidate.current(m.repairs, m.key)
     git(m.folder, "switch", "-c", "other")
     with pytest.raises(ValueError, match="history"):
         candidate.current(m.repairs, m.key)
@@ -350,6 +353,12 @@ def test_reject_a_changed_branch_or_commit(managed):
         "-qm",
         "stray",
     )
+    with pytest.raises(ValueError, match="history"):
+        candidate.current(m.repairs, m.key)
+    # Identical tree and correct branch, but the pinned base no longer matches.
+    other = git(m.folder, "rev-parse", "HEAD")
+    git(m.folder, "update-ref", "refs/gaia/bases/" + m.key, other)
+    git(m.folder, "update-ref", "HEAD", m.base, other)
     with pytest.raises(ValueError, match="history"):
         candidate.current(m.repairs, m.key)
 

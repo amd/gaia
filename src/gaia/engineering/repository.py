@@ -20,6 +20,15 @@ from gaia.utils import process_tree
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 
 OFFICIAL_REMOTE = "https://github.com/amd/gaia.git"
+_OPERATIONS = frozenset(
+    "add checkout-index clone commit-tree config diff fetch for-each-ref grep "
+    "ls-files ls-remote ls-tree push read-tree remote rev-parse show status "
+    "symbolic-ref update-ref worktree write-tree".split()
+)
+
+
+class ShallowUpdateError(RuntimeError):
+    """A fork does not yet contain the parent of a reviewed commit."""
 
 
 @contextmanager
@@ -173,10 +182,10 @@ class Repository:
                 timeout=self.timeout,
                 raw=raw,
             )
-        except subprocess.TimeoutExpired as exc:
+        except subprocess.TimeoutExpired:
             raise RuntimeError(
                 f"Git timed out after {self.timeout:g}s. Check the network and retry."
-            ) from exc
+            ) from None
         if (
             allow_no_match
             and result.returncode == 1
@@ -185,9 +194,12 @@ class Repository:
         ):
             return ""
         if result.returncode:
-            raise RuntimeError(
-                f"GAIA repository operation failed: {result.stderr.strip()}"
-            )
+            # Errors may echo a local path, account name or remote response.
+            # Even a process that exits without stderr has an actionable code.
+            operation = next((arg for arg in args if arg in _OPERATIONS), "operation")
+            if operation == "push" and "shallow update" in result.stderr.lower():
+                raise ShallowUpdateError("Git refused a shallow update")
+            raise RuntimeError(f"Git {operation} failed (exit {result.returncode}).")
         return result.stdout if raw else result.stdout.strip()
 
     def _check_repo(self) -> None:

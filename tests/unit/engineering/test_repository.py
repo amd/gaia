@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from gaia.engineering import repository
 from gaia.engineering.repository import Repository
 
 
@@ -26,6 +27,41 @@ def repo(tmp_path):
     git(remote, "add", ".")
     git(remote, "commit", "-m", "baseline")
     return Repository(tmp_path / "cache", remote=str(remote)), remote
+
+
+@pytest.mark.parametrize(
+    "stderr", ["", "remote: private-login@host.invalid /home/private-path"]
+)
+def test_git_failure_exposes_only_the_operation_and_exit_code(
+    tmp_path, monkeypatch, stderr
+):
+    def fail(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 128, "private-output", stderr)
+
+    monkeypatch.setattr(repository, "_run_git", fail)
+    cache = Repository(tmp_path)
+    with pytest.raises(RuntimeError) as exc:
+        cache.git("--git-dir", "private-directory", "rev-parse", "private-ref")
+    assert str(exc.value) == "Git rev-parse failed (exit 128)."
+    with pytest.raises(RuntimeError) as exc:
+        cache.git("private-subcommand")
+    assert str(exc.value) == "Git operation failed (exit 128)."
+
+
+def test_git_error_preserves_only_the_shallow_update_category(tmp_path, monkeypatch):
+    from gaia.engineering.publication import _push
+
+    def fail(cmd, **kwargs):
+        if "ls-remote" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "private-fork", "")
+        return subprocess.CompletedProcess(
+            cmd, 1, "", "private-fork (shallow update not allowed)"
+        )
+
+    monkeypatch.setattr(repository, "_run_git", fail)
+    with pytest.raises(RuntimeError, match="Sync the fork") as exc:
+        _push(Repository(tmp_path), dict(remote="private-fork", branch="dev"), "a" * 40)
+    assert "private-fork" not in str(exc.value) + str(exc.value.__cause__)
 
 
 def test_clone_worktree_retry_preserves_base_and_work(repo):

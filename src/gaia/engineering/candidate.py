@@ -80,14 +80,22 @@ def _check_source(repo: Repository, key: str, base: str) -> Path:
     ):
         raise ValueError("Missing or redirected repair worktree")
     args = ("-C", str(folder))
-    common = Path(
-        repo.git(*args, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    )
+    # Ask Git for all four values together. The symbolic flag only applies
+    # to the final HEAD and a detached checkout cannot name this branch.
+    source = repo.git(
+        *args,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        "HEAD",
+        f"refs/gaia/bases/{key}",
+        "--symbolic-full-name",
+        "HEAD",
+    ).splitlines()
     if (
-        common.resolve() != repo.repo
-        or repo.git(*args, "symbolic-ref", "HEAD") != f"refs/heads/{repair_branch(key)}"
-        or repo.git(*args, "rev-parse", "HEAD") != base
-        or repo.git(*args, "rev-parse", f"refs/gaia/bases/{key}") != base
+        len(source) != 4
+        or Path(source[0]).resolve() != repo.repo
+        or source[1:] != [base, base, f"refs/heads/{repair_branch(key)}"]
     ):
         raise ValueError(
             "The repair branch, history or source changed. Start a fresh repair."

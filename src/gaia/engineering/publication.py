@@ -19,7 +19,12 @@ from gaia.engineering.candidate import SHA, current
 from gaia.engineering.checks import VERIFICATION_VERSION
 from gaia.engineering.findings import AREAS, REPRODUCTIONS, SYMPTOMS, Finding
 from gaia.engineering.privacy import check_public
-from gaia.engineering.repository import OFFICIAL_REMOTE, repair_branch, repository_lock
+from gaia.engineering.repository import (
+    OFFICIAL_REMOTE,
+    ShallowUpdateError,
+    repair_branch,
+    repository_lock,
+)
 from gaia.llm.local_only import assert_provider_permitted
 
 URL = re.compile(r"https://github\.com/amd/gaia/pull/[1-9][0-9]*")
@@ -219,12 +224,12 @@ def _push(repo, review, commit):
             f"{commit}:refs/heads/{review['branch']}",
             extra_env=_GIT_ENV,
         )
+    except ShallowUpdateError as exc:
+        raise RuntimeError(
+            "The fork lacks the repair base. Sync the fork with amd/gaia on GitHub "
+            "and retry this review. GAIA does not update your main branch."
+        ) from exc
     except RuntimeError as exc:
-        if "shallow update" in str(exc).lower():
-            raise RuntimeError(
-                "The fork lacks the repair base. Sync the fork with amd/gaia on GitHub "
-                "and retry this review. GAIA does not update your main branch."
-            ) from exc
         raise RuntimeError(
             "Could not confirm the push. Check GitHub authentication and fork access before retrying."
         ) from exc
