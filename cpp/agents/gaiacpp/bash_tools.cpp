@@ -83,8 +83,7 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "commands; the current directory is returned as cwd, and a note says "
         "when it is not the task folder. On Windows without a POSIX shell, "
         "commands run as a cmd.exe script, so write a for-loop variable as %%i "
-        "rather than %i. Very long output keeps its start and its end, with a "
-        "line between them saying how much was left out. A command gets " +
+        "rather than %i. A command gets " +
         std::to_string(detail::kShellTimeoutMs / 1000) +
         " seconds unless timeout_ms asks for more, for example for a long build. "
         "Set description: what it's for, in plain words.";

@@ -3584,10 +3584,9 @@ void Agent::registerBuiltinTools() {
     ToolInfo info;
     info.name = "read_tool_output";
     info.description =
-        "Read part of an earlier tool output that was clipped or removed from the "
-        "conversation. Use the output_id named in the clipped output. A result shown as "
-        "[evicted: ...] is saved, not shown in the conversation: read it here before answering "
-        "about its contents, or run the original tool again if the output is unavailable.";
+        "Read part of an earlier tool output that was clipped or shown as [evicted: ...]. "
+        "Do this before answering about its contents, or run the original tool again if the "
+        "output is unavailable.";
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
     info.parameters = {

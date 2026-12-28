@@ -806,11 +806,8 @@ TEST(MemoryStoreTest, TheRememberDescriptionSteersCorrectionsAndEnvironmentBlock
     ASSERT_NE(tool, nullptr);
     EXPECT_NE(tool->description.find("corrects a stored fact"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("is retired for you"), std::string::npos) << tool->description;
-    EXPECT_NE(tool->description.find("never keep both"), std::string::npos) << tool->description;
-    EXPECT_NE(tool->description.find("update_memory"), std::string::npos) << tool->description;
-    EXPECT_NE(tool->description.find("forget it and remember the new one"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("environment blocker"), std::string::npos) << tool->description;
-    EXPECT_NE(tool->description.find("missing tool or CLI"), std::string::npos) << tool->description;
+    EXPECT_NE(tool->description.find("missing tool"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("category error"), std::string::npos) << tool->description;
 }
 

@@ -95,11 +95,17 @@ def test_relative_times(text, delta):
         ("9am", 9, 0, 1),  # already passed today: the next one
         ("tomorrow 9am", 9, 0, 1),
         ("at 12:15am", 0, 15, 1),
+        ("9am tomorrow", 9, 0, 1),
     ],
 )
 def test_clock_times_mean_their_next_occurrence(text, hour, minute, days):
     expected = NOW.replace(hour=hour, minute=minute) + timedelta(days=days)
     assert parse_when(text, NOW) == expected
+
+
+def test_an_offset_without_a_colon_is_read():
+    spelled = parse_when("2026-12-01T09:00:00-08:00", NOW)
+    assert parse_when("2026-12-01T09:00:00-0800", NOW) == spelled
 
 
 @pytest.mark.parametrize(
@@ -748,6 +754,7 @@ def test_run_now_makes_it_due_at_once():
     [
         ({"name": "x", "prompt": "p"}, "Say when"),
         ({"name": "x", "at": "10m"}, "--say or --prompt"),
+        ({"name": "x", "at": "10m", "say": "hi", "quiet": "22:00-07:00"}, "--quiet"),
         ({"name": "x", "every": "1h", "say": "hi"}, "one-time"),
         (
             {"name": "x", "every": "1h", "prompt": "p", "check": "rm -rf x"},
@@ -761,6 +768,19 @@ def test_bad_requests_are_refused_with_a_fix(kwargs, why):
     code, msg = _add(**kwargs)
     assert code == 2 and why in msg
     assert store.load() == []
+
+
+@pytest.mark.parametrize("field,value", [("quiet", "22:00-07:00"), ("days", "mon-fri")])
+def test_one_time_edit_refuses_repeat_settings_without_partial_changes(field, value):
+    assert _add(name="Stretch", at="10m", say="Get up")[0] == 0
+    before = store.load()
+    out = []
+    code = cli.run_edit(
+        ref="Stretch", at="1h", say="Walk", emit=out.append, **{field: value}
+    )
+    assert code == 2
+    assert f"--{field}" in out[0] and "--every" in out[0]
+    assert store.load() == before
 
 
 def test_names_are_unique():
