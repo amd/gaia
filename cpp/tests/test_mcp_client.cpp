@@ -748,6 +748,44 @@ std::vector<MCPToolSchema> listToolsFrom(const json& toolsArray) {
 
 } // namespace
 
+TEST(MCPConfirmationTest, BadToolEntriesDoNotHideTheUsableTools) {
+    const json items = json::array({
+        {{"name", nullptr}}, nullptr, {{"name", ""}},
+        {{"name", "bad_docs"}, {"description", nullptr}},
+        {{"name", "bad_args"}, {"inputSchema", {{"properties", 3}}}},
+        {{"name", "list_notes"}, {"description", "Show notes."}},
+    });
+    const json reply = {{"result", {{"tools", items}}}};
+    MCPClient client("notes", std::make_unique<FakeToolsListTransport>(reply));
+    const auto tools = client.listTools();
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_EQ(tools.front().name, "list_notes");
+    EXPECT_TRUE(tools.front().requiresConfirmation());
+    const auto& warnings = client.toolWarnings();
+    ASSERT_EQ(warnings.size(), 5u);
+    EXPECT_NE(warnings[0].find("entry 1"), std::string::npos);
+    EXPECT_NE(warnings[3].find("bad_docs"), std::string::npos);
+    EXPECT_NE(warnings[4].find("bad_args"), std::string::npos);
+    EXPECT_EQ(client.listTools().size(), 1u);
+    EXPECT_EQ(client.toolWarnings().size(), 5u);
+}
+
+TEST(MCPConfirmationTest, OversizedToolAndParameterDescriptionsStayValidUtf8) {
+    MCPToolSchema tool;
+    tool.name = "forecast";
+    tool.description = std::string(508, 'a') + "雨" + std::string(3000000, 'b');
+    tool.inputSchema = {{"properties", {{"city", {{"type", "string"}, {"description", tool.description}}}}},
+                        {"required", {"city"}}};
+    const auto info = tool.toToolInfo("weather");
+    EXPECT_EQ(info.description, "[MCP:weather] " + std::string(508, 'a') + "...");
+    ASSERT_EQ(info.parameters.size(), 1u);
+    EXPECT_TRUE(info.parameters[0].required);
+    EXPECT_LE(info.parameters[0].description.size(), 256u);
+    ToolRegistry registry;
+    registry.registerTool(info);
+    EXPECT_LT(registry.buildOpenAiToolSchemas().dump().size(), 1200u);
+}
+
 TEST(MCPConfirmationTest, ListToolsParsesAnnotations) {
     auto tools = listToolsFrom(json::array({
         {{"name", "read_file"}, {"annotations", {{"readOnlyHint", true}}}},

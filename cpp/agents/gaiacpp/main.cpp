@@ -26,6 +26,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1612,6 +1613,8 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
         throw std::runtime_error("MCP config " + path +
                                  " has no \"mcpServers\" object naming the servers to connect");
     }
+    std::map<std::string, gaia::json> specs;
+    std::set<std::string> optional;
     for (auto& [name, server] : doc[key].items()) {
         if (!server.is_object()) continue;
         for (const char* flag : {"disabled", "optional"}) {
@@ -1625,25 +1628,29 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
         }
         if (server.value("disabled", false)) continue;
         // "optional" is this file's own word for "start without it"; the server never sees it.
-        const bool optional = server.value("optional", false);
-        gaia::json spec = server;
-        spec.erase("optional");
-        bool connected = false;
-        try {
-            connected = agent.connectMcpServer(name, spec);
-        } catch (const std::invalid_argument& e) {
-            // A wrong entry stops the agent even when optional: it is a typo, not a server that is down.
-            throw std::runtime_error(std::string(e.what()) + " (MCP config " + path + ")");
-        }
-        if (connected) continue;
-        if (!optional) {
+        if (server.value("optional", false)) optional.insert(name);
+        server.erase("optional");
+        specs.emplace(name, std::move(server));
+    }
+    std::map<std::string, std::string> failed;
+    try {
+        failed = agent.startMcpServers(specs);
+    } catch (const std::invalid_argument& e) {
+        // A wrong entry stops the agent even when optional.
+        throw std::runtime_error(std::string(e.what()) + " (MCP config " + path + ")");
+    }
+    for (const auto& name : agent.pendingMcpServers()) {
+        if (specs.count(name) && !optional.count(name)) failed[name] = "Startup took longer than 3 seconds.";
+    }
+    for (const auto& [name, why] : failed) {
+        if (!optional.count(name)) {
             throw std::runtime_error("Could not connect MCP server '" + name + "' from " + path +
-                                     " (details above). Fix or disable it, or mark it "
+                                     ". " + why + " Fix or disable it, or mark it "
                                      "\"optional\": true to start without it, then retry.");
         }
         std::cerr << "gaiacpp: MCP server '" << name << "' (" << path
                   << ") could not be reached and is marked optional, so its tools are not "
-                     "available in this session.\n";
+                     "available in this session. " << why << "\n";
     }
 }
 
@@ -2052,16 +2059,18 @@ int runAcp(const Cli& cli) {
         pinConfig(*agent, cfg);
         connectMcpServers(*agent, settings, cli.noWeb);
         // The servers the client handed this session, such as the chat's own tools.
-        for (auto server = request.mcpServers.begin(); server != request.mcpServers.end(); ++server) {
-            std::string why;
-            if (!agent->connectMcpServer(server.key(), server.value(), why)) {
-                while (!why.empty() && (why.back() == '.' || std::isspace(static_cast<unsigned char>(why.back())))) {
-                    why.pop_back();
-                }
-                throw std::runtime_error("Could not connect the MCP server '" + server.key() +
-                                         "' the client passed with this session: " + why +
-                                         ". Fix or remove it in the client, then start a new session.");
+        const auto requested = request.mcpServers.get<std::map<std::string, gaia::json>>();
+        auto failed = agent->startMcpServers(requested);
+        for (const auto& name : agent->pendingMcpServers()) {
+            if (requested.count(name)) failed[name] = "Startup took longer than 3 seconds.";
+        }
+        for (auto& [name, why] : failed) {
+            while (!why.empty() && (why.back() == '.' || std::isspace(static_cast<unsigned char>(why.back())))) {
+                why.pop_back();
             }
+            throw std::runtime_error("Could not connect the MCP server '" + name +
+                                     "' the client passed with this session: " + why +
+                                     ". Fix or remove it in the client, then start a new session.");
         }
         applyLaunchConfig(*agent, cli, settings);
         writeStepLog(*agent, cli);

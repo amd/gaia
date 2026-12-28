@@ -1249,7 +1249,7 @@ private:
                      "check the name.");
             }
         }
-        if (agent->toolRegistry().size() == 0 &&
+        if (agent->toolRegistry().size() == 0 && agent->pendingMcpServers().empty() &&
             (!opts_.allowedTools.empty() || !opts_.disallowedTools.empty())) {
             std::lock_guard<std::mutex> lock(unmatchedMu_);
             if (unmatchedSaid_.insert(std::string(1, '\0')).second) {
@@ -2039,9 +2039,9 @@ private:
             {
                 std::lock_guard<std::mutex> lock(s->agentMu);
                 if (!s->agent) return sendDetail(res, 404, "Session " + sid + " has no agent yet");
-                for (const auto& [name, info] : s->agent->tools().allTools()) {
-                    tools.push_back({{"name", name}, {"description", info.description}, {"category", toolCategory(info)}});
-                }
+                s->agent->tools().visitCatalog([&](const ToolInfo& info) {
+                    tools.push_back({{"name", info.name}, {"description", info.description}, {"category", toolCategory(info)}});
+                });
             }
             sendJson(res, 200, {{"session_id", sid}, {"tools", tools}});
         });

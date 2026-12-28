@@ -315,6 +315,9 @@ public:
     /// @param refresh Force refresh from server (default: use cache).
     std::vector<MCPToolSchema> listTools(bool refresh = false);
 
+    /// Entries skipped when the server last listed its tools, with the reason.
+    const std::vector<std::string>& toolWarnings() const { return toolWarnings_; }
+
     /// Call a tool on the MCP server.
     /// @return Tool response as JSON.
     /// @throws std::runtime_error if not connected.
@@ -365,6 +368,7 @@ private:
     /// method when not connected or the server answers with an error.
     json request(const std::string& method, const json& params);
     std::optional<std::vector<MCPToolSchema>> cachedTools_;
+    std::vector<std::string> toolWarnings_;
     std::string lastError_;
 };
 

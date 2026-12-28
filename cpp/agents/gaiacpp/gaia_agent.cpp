@@ -287,9 +287,10 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         named.insert(named.end(), flagAllowed.begin(), flagAllowed.end());
         offerListedTools(named);
     }
-    if (listed && !unmatched && toolRegistry().size() == 0) {
+    if (listed && !unmatched && toolRegistry().size() == 0 && pendingMcpServers().empty()) {
         std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
     }
+    updateMcpPrompt();
     syncProjectContext();
     return {withheld.begin(), withheld.end()};
 }
@@ -929,6 +930,12 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
         mcpNoticeParams_ = {{"namesSuffix", suffix}, {"error", e.what()}};
     }
     return mcpNotice_;
+}
+
+void GaiaAgent::onMcpServersReady() {
+    if (!options_.webOff) context7::registerSearch(toolRegistry(), fastMode());
+    enforceMcpToolLimit();
+    updateMcpPrompt();
 }
 
 // Count the tools left after launch policy. As in the reference agent, an
@@ -2300,11 +2307,7 @@ void GaiaAgent::registerTools() {
             "index_document", "query_documents", "summarize_document", "list_indexed_documents",
             "index_codebase", "search_code", "get_index_status", "clear_code_index",
         };
-        // Only the built-in tools registered above are held back. Tools added
-        // later (a user's MCP servers, skill tools) stay listed on purpose:
-        // they are registered once, before the first turn, so the sent list is
-        // still fixed for the run, and a server the user configured is the
-        // point of configuring it.
+        // Connectors join later and have a separate limit on their combined prompt size.
         for (const auto& [name, tool] : toolRegistry().allTools()) {
             if (!tool.enabled || !tool.listed || kCritical.count(name)) continue;
             if (clearBrowser_ && name == "browser_click") continue;

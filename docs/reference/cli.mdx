@@ -200,7 +200,7 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 | `--prompt-file <file>` | Read the prompt from `<file>`. Not with a prompt after `-p` (a usage error) |
 | `--cwd <dir>` | The folder the agent works in. It is not a limit on a `-p` run, which has full access; add `--allow-dir .` to hold the run to it. Default: the current folder |
 | `--config <file>` | The [`gaiacpp` settings file](/cpp/gaia-agent) to use in place of its default one |
-| `--mcp-config <file>` | Connect the MCP servers in `<file>` (an `mcp.json` with an `mcpServers` object) instead of the ones connected in GAIA |
+| `--mcp-config <file>` | Use the `mcpServers` entries in `<file>` in place of your GAIA connectors. A required server must start within three seconds. Mark a slow server `"optional": true` to let GAIA start while it connects. [Connector startup](/cpp/gaia-agent#mcp-servers) |
 | `--api-key-env <var>` | The environment variable that holds the model endpoint's key. Default: `GAIA_API_KEY`, then `LEMONADE_API_KEY` |
 | `--native-tools auto\|always\|never` | Whether tools are sent as OpenAI tool calls. Default: `auto` |
 | `--append-system-prompt <text>` | Add `<text>` to the end of the agent's system prompt. Not with `--append-system-prompt-file` |

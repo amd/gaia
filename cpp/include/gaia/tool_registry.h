@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -190,6 +191,17 @@ public:
     /// Get all registered tools (ordered by name).
     const std::map<std::string, ToolInfo>& allTools() const;
 
+    /// Read-only metadata for concurrent catalog requests. The visitor must not call the registry.
+    void visitCatalog(const std::function<void(const ToolInfo&)>& visitor) const;
+
+    /// A filter can name a tool before its server finishes starting. Check names once they arrive.
+    std::vector<std::string> expectMcpTools(std::vector<std::string> prefixes);
+    void noteMcpTool(const std::string& name);
+
+    /// Cap the connector tools sent up front. Return the largest contributor by server name.
+    std::string limitMcpPrompt(size_t maxBytes);
+    bool hasDeferredMcp() const { return !deferredMcp_.empty(); }
+
     /// Get the number of registered tools.
     size_t size() const;
 
@@ -320,6 +332,13 @@ private:
     std::map<std::string, std::string> toolChildEnv_;
     std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;
+    // Catalog requests may arrive as a late connector joins between turns.
+    std::shared_ptr<std::mutex> catalogMu_ = std::make_shared<std::mutex>();
+    std::vector<std::string> pendingMcpPrefixes_;
+    std::set<std::string> pendingMcpPatterns_;
+    bool awaitMcpMatch(const std::string& pattern);
+    std::string mcpOverLimit_;
+    std::set<std::string> deferredMcp_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;

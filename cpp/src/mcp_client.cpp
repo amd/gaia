@@ -403,23 +403,17 @@ bool describesShape(const json& schema) {
 // MCP allows dots and more in a tool's name; model servers take ^[a-zA-Z0-9_-]{1,64}$
 // and refuse the whole request over one bad name.
 std::string modelSafeToolName(const std::string& serverName, const std::string& toolName) {
-    constexpr size_t kMaxFunctionName = 64;
     const std::string full = "mcp_" + serverName + "_" + toolName;
-    std::string safe = full;
-    bool ascii = true;
-    for (char& c : safe) {
-        const auto byte = static_cast<unsigned char>(c);
-        if (byte >= 0x80) ascii = false;
-        if (byte >= 0x80 || (!std::isalnum(byte) && c != '_' && c != '-')) c = '_';
-    }
+    const std::string safe = detail::normalizeMcpName(full);
+    const bool ascii = std::all_of(full.begin(), full.end(), [](unsigned char c) { return c < 0x80; });
     // An over-long name goes on as it is, for registerTool() to refuse.
-    if (full.size() > detail::kMaxToolName || (ascii && safe.size() <= kMaxFunctionName)) return safe;
+    if (full.size() > detail::kMaxToolName || (ascii && safe.size() <= detail::kMaxFunctionName)) return safe;
     // Shortened or non-English names would look alike, so a hash of the full name tells them apart.
     uint32_t hash = 2166136261u;
     for (const char c : full) hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
     char suffix[10];
     std::snprintf(suffix, sizeof(suffix), "_%08x", static_cast<unsigned>(hash));
-    return safe.substr(0, kMaxFunctionName - 9) + suffix;
+    return safe.substr(0, detail::kMcpNameHead) + suffix;
 }
 
 }  // namespace
@@ -427,7 +421,10 @@ std::string modelSafeToolName(const std::string& serverName, const std::string& 
 ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
     ToolInfo info;
     info.name = modelSafeToolName(serverName, name);
-    info.description = "[MCP:" + serverName + "] " + description;
+    const auto shorten = [](const std::string& s, size_t limit) {
+        return s.size() <= limit ? s : utf8Clip(s, limit - 3) + "...";
+    };
+    info.description = "[MCP:" + shorten(serverName, 96) + "] " + shorten(description, 512);
     info.atomic = true;
     info.mcpServer = serverName;
     info.mcpToolName = name;
@@ -451,7 +448,7 @@ ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
             if (schema.is_object()) {
                 const auto description = schema.find("description");
                 if (description != schema.end()) {
-                    if (description->is_string()) param.description = description->get<std::string>();
+                    if (description->is_string()) param.description = shorten(description->get_ref<const std::string&>(), 256);
                     schema.erase(description);  // sent from param.description
                 }
             }
@@ -1866,11 +1863,19 @@ void MCPClient::disconnect() {
         transport_->disconnect();
     }
     cachedTools_.reset();
+    toolWarnings_.clear();
 }
 
 bool MCPClient::isConnected() const {
     return transport_ && transport_->isConnected();
 }
+
+namespace {
+std::string stringField(const json& o, const char* key) {
+    const auto it = o.find(key);
+    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+} // namespace
 
 std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
     if (cachedTools_.has_value() && !refresh) {
@@ -1892,11 +1897,33 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
     }
 
     std::vector<MCPToolSchema> tools;
+    toolWarnings_.clear();
+    size_t skipped = 0;
     for (const auto& toolJson : toolsData) {
         MCPToolSchema tool;
-        tool.name = toolJson.value("name", "");
-        tool.description = toolJson.value("description", "");
+        tool.name = stringField(toolJson, "name");
+        const auto skip = [&](const std::string& reason) {
+            if (++skipped > 5) return;
+            const std::string label = tool.name.empty() ? "entry " + std::to_string(tools.size() + skipped)
+                                                        : "'" + visible(utf8Clip(tool.name, 96), Shown::Name) + "'";
+            toolWarnings_.push_back("Skipped " + label + " from MCP server '" + name_ + "'. " + reason);
+        };
+        if (tool.name.find_first_not_of(" \t\r\n") == std::string::npos) {
+            skip("The tool needs a non-empty name.");
+            continue;
+        }
+        if (toolJson.contains("description") && !toolJson["description"].is_string()) {
+            skip("The tool description must be text.");
+            continue;
+        }
+        tool.description = stringField(toolJson, "description");
         tool.inputSchema = toolJson.value("inputSchema", json::object());
+        const auto& schema = tool.inputSchema;
+        if (!schema.is_object() || (schema.contains("properties") && !schema["properties"].is_object()) ||
+            (schema.contains("required") && !schema["required"].is_array())) {
+            skip("Check the tool's inputSchema, properties and required fields.");
+            continue;
+        }
 
         // A missing or non-object `annotations` degrades to {} — which the
         // classifier reads as "unproven", not as "trusted".
@@ -1908,16 +1935,15 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
         tools.push_back(std::move(tool));
     }
 
+    if (skipped > toolWarnings_.size()) {
+        toolWarnings_.push_back("Skipped " + std::to_string(skipped - toolWarnings_.size()) +
+                                " more invalid tools from MCP server '" + name_ + "'.");
+    }
     cachedTools_ = tools;
     return tools;
 }
 
 namespace {
-std::string stringField(const json& o, const char* key) {
-    const auto it = o.find(key);
-    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
-}
-
 std::string contentBlockText(const json& block) {
     if (!block.is_object()) return block.dump(-1, ' ', false, json::error_handler_t::replace);
     const std::string type = stringField(block, "type");

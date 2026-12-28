@@ -33,6 +33,56 @@ ToolRegistry sampleRegistry() {
 
 }  // namespace
 
+TEST(SearchToolsTest, OverflowConnectorToolsStaySearchableAndDoNotRejoinTheStartingList) {
+    ToolRegistry r;
+    r.registerTool(searchToolsTool(r, nullptr, nullptr));
+    r.registerTool(callToolTool(r));
+    for (const auto& name : {"alpha", "beta", "weather"}) {
+        auto t = tool(std::string("mcp_city_") + name, "Lookup.");
+        t.mcpServer = "city";
+        t.mcpToolName = name;
+        t.policy = ToolPolicy::ALLOW;
+        if (t.name == "mcp_city_weather") t.parameters[0].schema = {{"enum", {std::string(9000, 'x')}}};
+        r.registerTool(std::move(t));
+    }
+    EXPECT_EQ(r.limitMcpPrompt(8192), "city");
+    EXPECT_TRUE(r.hasDeferredMcp());
+    EXPECT_TRUE(r.isListed("mcp_city_alpha"));
+    EXPECT_FALSE(r.isListed("mcp_city_weather"));
+    EXPECT_TRUE(startingToolSet(r, "weather").empty());
+    EXPECT_EQ(r.formatForPrompt().find("mcp_city_weather"), std::string::npos);
+    EXPECT_EQ(r.buildOpenAiToolSchemas().dump().find("mcp_city_weather"), std::string::npos);
+    EXPECT_EQ(searchTools(r, {}, "weather")["tools"][0], "mcp_city_weather");
+    const json called = r.executeTool("call_tool", {{"name", "mcp_city_weather"}, {"arguments", {{"target", "Paris"}}}});
+    EXPECT_EQ(called, json::object()) << called;
+    r.removeTool("search_tools");
+    r.limitMcpPrompt(8192);
+    EXPECT_TRUE(r.isListed("mcp_city_weather"));
+    EXPECT_FALSE(r.hasDeferredMcp());
+    EXPECT_THROW(r.buildOpenAiToolSchemas(), std::runtime_error);
+    EXPECT_THROW(r.formatForPrompt(), std::runtime_error);
+    r.allowOnlyTools({"mcp_city_alpha"});
+    r.limitMcpPrompt(8192);
+    EXPECT_EQ(r.buildOpenAiToolSchemas().size(), 1u);
+}
+
+TEST(SearchToolsTest, AnExactShortConnectorNameBeatsOtherToolsFromTheSameServer) {
+    ToolRegistry r;
+    for (int i = 0; i < 12; ++i) {
+        const auto code = "t" + std::to_string(i);
+        auto t = tool("mcp_city_" + code, "Lookup.");
+        t.mcpServer = "city";
+        t.mcpToolName = code;
+        t.listed = false;
+        r.registerTool(std::move(t));
+    }
+    for (const auto* query : {"mcp_city_t9", "t9"}) {
+        const auto found = searchTools(r, {}, query);
+        ASSERT_FALSE(found["tools"].empty());
+        EXPECT_EQ(found["tools"][0], "mcp_city_t9");
+    }
+}
+
 TEST(SearchToolsTest, FindsToolsByWhatTheUserWantsToDo) {
     ToolRegistry r = sampleRegistry();
     json out = searchTools(r, {}, "take screenshots of my screen");

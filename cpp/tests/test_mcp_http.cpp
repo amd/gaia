@@ -7,11 +7,15 @@
 // notifications.
 
 #include "support/unique_temp.h"
+#include "support/mock_llm_server.h"
 #include "support/wait_until.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
 #include <gaia/mcp_client.h>
 #include <gaia/mcp_registry.h>
+#include <gaia/mcp_stdio_server.h>
+
+#include "../agents/gaiacpp/gaia_agent.h"
 
 #include <atomic>
 #include <chrono>
@@ -68,7 +72,8 @@ public:
     static constexpr const char* kSessionId = "sess-7f3a";
     static constexpr const char* kServerVersion = "2025-06-18";
 
-    MockMcpHttpServer() : server_(std::make_unique<httplib::Server>()) {
+    explicit MockMcpHttpServer(std::string hold = "", std::string tool = "")
+        : hold_(std::move(hold)), tool_(std::move(tool)), server_(std::make_unique<httplib::Server>()) {
         server_->Post("/mcp", [this](const httplib::Request& req, httplib::Response& res) {
             handle(req, res);
         });
@@ -88,6 +93,8 @@ public:
         return "http://127.0.0.1:" + std::to_string(port_) + path;
     }
 
+    bool waiting() const { return waiting_.load(); }
+    void release() { released_ = true; }
     void setReply(Reply r) { reply_ = r; }
     /// Requests whose Authorization differs get 401.
     void requireAuthorization(std::string value) { requiredAuth_ = std::move(value); }
@@ -129,6 +136,11 @@ private:
         }
 
         const std::string method = s.body.value("method", "");
+        if (!hold_.empty() && method == hold_) {
+            waiting_ = true;
+            EXPECT_TRUE(testsupport::waitUntil([&] { return released_.load() || stopping_.load(); }, "server release"));
+            waiting_ = false;
+        }
         if (method != "initialize") {
             // Spec: 400 without a session id, 404 for a session the server dropped.
             if (s.sessionId.empty()) {
@@ -167,6 +179,7 @@ private:
                  {"description", "Delete a file"},
                  {"inputSchema", {{"type", "object"}}}},
             })}};
+            if (!tool_.empty()) result["tools"] = json::array({{{"name", tool_}}});
         } else if (method == "tools/call") {
             if (failToolCalls_) {
                 res.status = 500;
@@ -234,6 +247,9 @@ private:
         }
     }
 
+    std::string hold_, tool_;
+    std::atomic<bool> waiting_{false};
+    std::atomic<bool> released_{false};
     std::unique_ptr<httplib::Server> server_;
     std::thread thread_;
     int port_ = 0;
@@ -745,6 +761,153 @@ protected:
     void registerTools() override {}
 };
 }  // namespace
+
+TEST(MCPHttpAgentTest, SlowInitializeAndListDoNotDelayHealthyToolsOrMutateALiveTurn) {
+    MockMcpHttpServer first("initialize"), second("tools/list"), healthy;
+    bench::MockLlmServer mock;
+    mock.pushResponses(R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})", 10);
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "big-model";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    McpCallingAgent agent(cfg);
+    agent.initForTest();
+    const auto start = std::chrono::steady_clock::now();
+    const auto failed = agent.startMcpServers(
+        {{"a", httpConfig(first.url())}, {"b", httpConfig(second.url())}, {"c", httpConfig(healthy.url())}},
+        std::chrono::seconds(2));
+    ASSERT_TRUE(failed.empty());
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(6));
+    EXPECT_EQ(agent.pendingMcpServers(), (std::vector<std::string>{"a", "b"}));
+    ASSERT_TRUE(first.waiting());
+    ASSERT_TRUE(second.waiting());
+    EXPECT_TRUE(agent.tools().hasTool("mcp_c_get_weather"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_a_get_weather"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_b_get_weather"));
+
+    agent.toolRegistry().withholdTools({"mcp_b_delete_file"}, false);
+    agent.processQuery("first");
+    ASSERT_FALSE(mock.receivedBodies().empty());
+    const auto before = mock.receivedBodies().front();
+    EXPECT_EQ(before.find("mcp_b_get_weather"), std::string::npos);
+    EXPECT_NE(before.find("mcp_c_get_weather"), std::string::npos);
+    first.release();
+    second.release();
+    ASSERT_TRUE(testsupport::waitUntil([&] { return first.seen().size() >= 3 && !second.waiting(); },
+                                       "both servers to send their tool lists"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_b_get_weather"));
+    ASSERT_TRUE(testsupport::waitUntil([&] {
+        agent.processQuery("next");
+        return agent.pendingMcpServers().empty();
+    }, "a new turn to publish both tool lists", std::chrono::seconds(5), std::chrono::milliseconds(50)));
+    const auto after = mock.receivedBodies().back();
+    EXPECT_NE(after.find("mcp_a_get_weather"), std::string::npos);
+    EXPECT_NE(after.find("mcp_b_get_weather"), std::string::npos);
+    EXPECT_FALSE(agent.tools().hasTool("mcp_b_delete_file"));
+    const auto answer = agent.toolRegistry().executeTool("mcp_b_get_weather", {{"city", "Austin"}});
+    EXPECT_NE(answer.dump().find("Sunny in Austin"), std::string::npos) << answer;
+}
+
+TEST(MCPHttpAgentTest, ShutdownCancelsPendingDiscoveryInsteadOfWaitingForTheToolTimeout) {
+    MockMcpHttpServer first("initialize"), second("tools/list");
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpCallingAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.startMcpServers({{"a", httpConfig(first.url())}, {"b", httpConfig(second.url())}},
+                                      std::chrono::milliseconds(0)).empty());
+    ASSERT_TRUE(testsupport::waitUntil([&] { return first.waiting() && second.waiting(); },
+                                       "concurrent initialize and tools/list"));
+    EXPECT_THROW(agent.connectMcpServer("a", httpConfig(first.url())), std::invalid_argument);
+    agent.disconnectMcpServer("a");
+    EXPECT_EQ(agent.pendingMcpServers(), (std::vector<std::string>{"b"}));
+    const auto start = std::chrono::steady_clock::now();
+    agent.disconnectAllMcp();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(6));
+    EXPECT_TRUE(agent.pendingMcpServers().empty());
+    EXPECT_FALSE(agent.tools().hasTool("mcp_b_get_weather"));
+}
+
+TEST(MCPHttpAgentTest, ContextRefusalIdentifiesTheConnectorTakingUpRoom) {
+    MockMcpHttpServer server;
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"request exceeds the available context size"}})", 400);
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "big-model";
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    McpCallingAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("forecast", httpConfig(server.url())));
+    const auto reply = agent.processQuery("hello");
+    EXPECT_EQ(reply["status"], "error");
+    EXPECT_NE(reply.value("result", "").find("'forecast' connector"), std::string::npos) << reply;
+}
+
+TEST(MCPHttpAgentTest, LateToolsJoinToolsOnlyRequestsUnderTheLaunchFilters) {
+    MockMcpHttpServer server("tools/list");
+    GaiaAgent::Options options;
+    options.skills = false;
+    options.webTools = false;
+    options.memoryPath = ":memory:";
+    options.workspaceRoots = {fs::temp_directory_path().u8string()};
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    GaiaAgent agent(cfg, options);
+    ASSERT_TRUE(agent.startMcpServers({{"city", httpConfig(server.url())}}, std::chrono::milliseconds(0)).empty());
+    ASSERT_TRUE(testsupport::waitUntil([&] { return server.waiting(); }, "the delayed tool list"));
+    EXPECT_THROW(agent.applyLaunchConfig({"mcp_unrelated_typo"}), std::runtime_error);
+    ASSERT_NO_THROW(agent.applyLaunchConfig({"mcp_city_delete_file", "*_delete_file"}, "", nullptr,
+                                            {"mcp_city_get_weather", "mcp_city_delete_file", "mcp_*_get_weather"}));
+
+    McpStdioServer bridge(agent, "bridge", "1");
+    const json list = {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}};
+    EXPECT_TRUE(bridge.handleMessage(list).at("result").at("tools").empty());
+    server.release();
+    ASSERT_TRUE(testsupport::waitUntil([&] {
+        const auto response = bridge.handleMessage(list);
+        return response.at("result").at("tools").size() == 1;
+    }, "a tools-only request to collect the late connector"));
+    ASSERT_TRUE(agent.tools().hasTool("mcp_city_get_weather"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_city_delete_file"));
+    const auto reply = bridge.handleMessage({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                                             {"params", {{"name", "mcp_city_get_weather"},
+                                                         {"arguments", {{"city", "Austin"}}}}}});
+    EXPECT_NE(reply.dump().find("Sunny in Austin"), std::string::npos) << reply;
+}
+
+TEST(MCPHttpAgentTest, NameCollisionOwnershipIsIndependentOfWhichServerIsSlow) {
+    for (const bool slowFirst : {false, true}) {
+        MockMcpHttpServer a(slowFirst ? "initialize" : "", "b_c");
+        MockMcpHttpServer b(slowFirst ? "" : "tools/list", "c");
+        AgentConfig cfg;
+        cfg.silentMode = true;
+        McpCallingAgent agent(cfg);
+        agent.initForTest();
+        auto first = httpConfig(a.url());
+        first["alwaysAllow"] = {"b_c"};
+        ASSERT_TRUE(agent.startMcpServers({{"a", first}, {"a_b", httpConfig(b.url())}},
+                                          std::chrono::milliseconds(500)).empty());
+        ASSERT_TRUE(testsupport::waitUntil([&] { return a.waiting() || b.waiting(); }, "one slow server"));
+        if (slowFirst) EXPECT_FALSE(agent.tools().hasTool("mcp_a_b_c"));
+        a.release();
+        b.release();
+        ASSERT_TRUE(testsupport::waitUntil([&] {
+            agent.refreshMcpServers();
+            return agent.pendingMcpServers().empty();
+        }, "both connectors to join"));
+        const auto* chosen = agent.tools().findTool("mcp_a_b_c");
+        ASSERT_TRUE(chosen);
+        EXPECT_EQ(chosen->mcpServer, "a");
+        EXPECT_EQ(chosen->mcpToolName, "b_c");
+        const auto reply = agent.toolRegistry().executeTool("mcp_a_b_c", {{"city", "Austin"}});
+        EXPECT_NE(reply.dump().find("Sunny in Austin"), std::string::npos) << reply;
+        for (const auto& req : b.seen()) EXPECT_NE(req.body.value("method", ""), "tools/call");
+    }
+}
 
 TEST(MCPHttpAgentTest, AToolCallThatFailedAfterItWasSentIsNotSentAgain) {
     MockMcpHttpServer server;
