@@ -186,6 +186,30 @@ def test_one_reviewed_correction_can_repair_a_failed_proposal(managed, monkeypat
     assert not result["committed"] and not result.get("pr")
 
 
+def test_malformed_verdict_cannot_restore_a_preview_or_draft(managed):
+    m = managed
+    for changes in (
+        dict(failed=False),
+        dict(passed=True),
+        dict(passed=1_000_000),
+        dict(suite="unknown"),
+        dict(status="failed"),
+    ):
+        check = dict(suite="vitest", status="passed", passed=1, failed=0)
+        check.update(changes)
+        m.repairs.save(
+            m.repairs.get(m.key),
+            status="verified",
+            verified=m.frozen.tree,
+            verification_version=checks.VERIFICATION_VERSION,
+            checks=[check],
+        )
+        job = m.repairs.get(m.key)
+        assert job["status"] == "edited" and not job["verified"] and not job["checks"]
+        with pytest.raises(ValueError, match="verified"):
+            publication.preview(m.repairs, m.key)
+
+
 def test_an_older_verdict_requires_new_checks_before_a_contribution(managed):
     m = managed
     m.repairs.save(

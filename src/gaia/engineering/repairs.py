@@ -13,7 +13,7 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import coder, preflight
 from gaia.engineering.candidate import capture, current
-from gaia.engineering.check_runner import MAIL_READ_CONTRACT, mail_hint
+from gaia.engineering.check_runner import MAIL_READ_CONTRACT, mail_hint, verified_checks
 from gaia.engineering.findings import MAIL_HTTP, Finding
 from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
@@ -155,7 +155,10 @@ class Repairs:
 
             # A past result can remain on disk, but must not advertise a
             # preview or submission until it passes today's checks.
-            if record.get("verification_version") != VERIFICATION_VERSION:
+            current_rules = record.get("verification_version") == VERIFICATION_VERSION
+            if not current_rules or not verified_checks(
+                record.get("checks"), record.get("changed_expectations", 0)
+            ):
                 record.update(status="edited", verified=None, checks=[], scenes=[])
         return record
 

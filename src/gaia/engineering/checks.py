@@ -27,6 +27,8 @@ from gaia.engineering.check_runner import (
     MailFailure,
     mail_hint,
     run,
+    valid_count,
+    verified_checks,
 )
 from gaia.engineering.findings import BROWSER_LAYOUTS, MAIL_HTTP
 from gaia.engineering.isolation import (
@@ -35,7 +37,7 @@ from gaia.engineering.isolation import (
     while_enabled,
 )
 from gaia.engineering.repository import repository_lock
-from gaia.engineering.store import is_json_integer, private_directory
+from gaia.engineering.store import private_directory
 from gaia.engineering.visual import PreviewBuild, assessments, before_ui, check_ui
 from gaia.frozen import is_frozen
 
@@ -47,10 +49,9 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Version 14 requires the counts and recovery instructions even when two
-# different IDs yield the same damaged message.
+# Version 15 reconciles native and browser totals with individual test outcomes.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 14
+VERIFICATION_VERSION = 15
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
@@ -154,7 +155,7 @@ def python_tests(folder: Path, tests: list[str], env: dict) -> Check:
     if (
         not isinstance(counts, list)
         or len(counts) != 3
-        or any(not is_json_integer(n) or n < 0 for n in counts)
+        or any(not valid_count(n) for n in counts)
     ):
         return Check("pytest", "failed")
     passed, assertions, errors = counts
@@ -296,21 +297,30 @@ def native_tests(
     # passing verdict of other cases registered under the same suite name.
     if required and not required.issubset(name for name, _ in completed):
         return Check("gtest", "no_tests")
+    total = data.get("tests")
+    failed_count = data.get("failures")
+    disabled = data.get("disabled")
+    errors = data.get("errors", 0)
+    if any(not valid_count(n) for n in (total, failed_count, disabled, errors)):
+        return Check("gtest", "failed")
     failures = [name for name, failed in completed if failed]
     passed = len(completed) - len(failures)
     if (
-        completed
-        and len(completed) == data["tests"]
-        and len(failures) == data["failures"]
-        and not data["disabled"]
+        not completed
+        or len(completed) != total
+        or sum(len(suite["testsuite"]) for suite in data["testsuites"]) != total
+        or len(failures) != failed_count
+        or disabled
+        or errors
     ):
-        if status == "passed" and not failures:
-            return Check("gtest", "passed", passed)
-        # The new regression itself must fail on the parent. Neither an
-        # unrelated failure nor a failed build can substitute for it.
-        if status == "failed" and required and failures and set(failures) <= required:
-            return Check("gtest", "assertion", passed, len(failures))
-    return Check("gtest", "failed", passed, data["tests"] - passed)
+        return Check("gtest", "failed")
+    if status == "passed" and not failures:
+        return Check("gtest", "passed", passed)
+    # The new regression itself must fail on the parent. Neither an
+    # unrelated failure nor a failed build can substitute for it.
+    if status == "failed" and required and failures and set(failures) <= required:
+        return Check("gtest", "assertion", passed, len(failures))
+    return Check("gtest", "failed", passed, len(failures))
 
 
 def plan(candidate: Candidate) -> dict:
@@ -673,9 +683,8 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
                 checks=[asdict(Check("revision", "changed"))],
             )
             raise
-        passed = bool(results) and all(
-            c.status == "passed" and c.passed > 0 for c in results
-        )
+        reports = [asdict(check) for check in results]
+        passed = verified_checks(reports, record["changed_expectations"])
         if passed and bundle:
             repairs.workers.remember_preview(bundle)
         # On a first chained attempt the worker still owns the decision
@@ -688,6 +697,6 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
             status=status,
             verified=revision if passed else None,
             verification_version=VERIFICATION_VERSION if passed else None,
-            checks=[asdict(c) for c in results],
+            checks=reports,
             check_seconds=round(time.monotonic() - start_time, 2),
         )

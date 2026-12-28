@@ -18,6 +18,7 @@ from gaia.engineering.check_runner import (
     MAIL_READ_CONTRACT,
     UI_TEST,
     mail_hint,
+    successful,
 )
 from gaia.engineering.findings import BROWSER_LAYOUTS, UI_REGRESSION, Finding, Findings
 from gaia.engineering.isolation import (
@@ -213,9 +214,7 @@ class SelfTests:
                 record["checks"].extend(asdict(item) for item in items)
                 record["scenes"] = visual.assessments(self.root / key)
         self.repairs.require()
-        passed = bool(results) and all(
-            item.status == "passed" and item.passed > 0 for item in results
-        )
+        passed = bool(results) and all(successful(item) for item in record["checks"])
         # The host probe and an upstream unit test can reproduce the same
         # problem. Keep one finding, with the first, most specific exercise.
         problems = {}

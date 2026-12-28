@@ -16,6 +16,7 @@ import time
 
 from gaia.engineering import preflight
 from gaia.engineering.candidate import SHA, current
+from gaia.engineering.check_runner import verified_checks
 from gaia.engineering.checks import VERIFICATION_VERSION
 from gaia.engineering.findings import (
     AREAS,
@@ -32,22 +33,9 @@ from gaia.engineering.repository import (
     repair_branch,
     repository_lock,
 )
-from gaia.engineering.store import is_json_integer
 from gaia.llm.local_only import assert_provider_permitted
 
 URL = re.compile(r"https://github\.com/amd/gaia/pull/[1-9][0-9]*")
-CHECKS = {
-    "pytest",
-    "mail_privacy",
-    "gtest",
-    "vitest",
-    "ui",
-    "build",
-    "skills",
-    "regression",
-    "ui_regression",
-    "native_regression",
-}
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 _CHANGE = {
@@ -72,6 +60,9 @@ _CHANGE = {
 
 def _description(record: dict) -> tuple[str, str]:
     """Use only closed categories and numeric verification results. Never model prose."""
+    changed = record.get("changed_expectations", 0)
+    if not verified_checks(record.get("checks"), changed):
+        raise ValueError("Invalid verification record")
     title = "fix(gaia): correct a source regression"
     scope = "Includes a focused synthetic regression test."
     if record["finding"] != "source":
@@ -90,15 +81,6 @@ def _description(record: dict) -> tuple[str, str]:
     for check in record["checks"]:
         suite = check["suite"]
         passed = check["passed"]
-        if (
-            suite not in CHECKS
-            or check["status"] != "passed"
-            or not is_json_integer(passed)
-            or not 0 < passed < 1_000_000
-            or not is_json_integer(check.get("failed"))
-            or check.get("failed") != 0
-        ):
-            raise ValueError("Invalid verification record")
         if suite in ("regression", "ui_regression", "native_regression"):
             noun = "test" if passed == 1 else "tests"
             lines.append(f"- Reproduced {passed} failing {noun} on the original source")
@@ -109,11 +91,6 @@ def _description(record: dict) -> tuple[str, str]:
         else:
             noun = "check" if passed == 1 else "checks"
             lines.append(f"- {suite} passed {passed} {noun}")
-    if not lines:
-        raise ValueError("Verification is missing")
-    changed = record.get("changed_expectations", 0)
-    if not is_json_integer(changed) or not 0 <= changed < 1_000_000:
-        raise ValueError("Invalid verification record")
     if changed:
         noun = "assertion" if changed == 1 else "assertions"
         lines.append(

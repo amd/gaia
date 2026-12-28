@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeGuard
 
 from gaia.engineering.findings import AREAS, MAIL_GUIDANCE, MAIL_HTTP, REPRODUCTIONS
 from gaia.engineering.isolation import current_stop
+from gaia.engineering.store import is_json_integer
 from gaia.utils import process_tree
 
 UI = "src/gaia/apps/webui/"
@@ -27,6 +29,51 @@ MAIL_READ_CONTRACT = (
     f"An independent mail check failed. {AREAS['mail-read'][1]} "
     f"{REPRODUCTIONS['mail-read/failed']} Keep existing tests intact."
 )
+
+
+REPAIR_SUITES = {
+    "pytest",
+    "mail_privacy",
+    "gtest",
+    "vitest",
+    "ui",
+    "build",
+    "skills",
+    "regression",
+    "ui_regression",
+    "native_regression",
+}
+
+
+def valid_count(value: object) -> TypeGuard[int]:
+    """Apply the same count limits to test reports and public draft text."""
+    return is_json_integer(value) and 0 <= value < 1_000_000
+
+
+def successful(check: object) -> bool:
+    return (
+        isinstance(check, dict)
+        and check.get("status") == "passed"
+        and valid_count(check.get("passed"))
+        and check["passed"] > 0
+        and valid_count(check.get("failed"))
+        and check["failed"] == 0
+    )
+
+
+def verified_checks(items: object, changed: object) -> bool:
+    """Preview, restored repairs and publication require the same passing evidence."""
+    return (
+        valid_count(changed)
+        and isinstance(items, list)
+        and bool(items)
+        and all(
+            successful(item)
+            and isinstance(item.get("suite"), str)
+            and item["suite"] in REPAIR_SUITES
+            for item in items
+        )
+    )
 
 
 @dataclass(frozen=True)
