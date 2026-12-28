@@ -431,7 +431,13 @@ export interface ApiSchemas {
   Voice: Voice;
   WarmUpStatus: WarmUpStatus;
   WindowVisibility: WindowVisibility;
+  WorkCreation: WorkCreation;
+  WorkCreations: WorkCreations;
+  WorkDesk: WorkDesk;
   WorkInProgress: WorkInProgress;
+  WorkLink: WorkLink;
+  WorkProject: WorkProject;
+  WorkWatch: WorkWatch;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
 }
@@ -5064,6 +5070,67 @@ export interface VisionModelRequest {
  */
 export interface WindowVisibility {
   hidden: boolean;
+}
+export interface WorkCreation {
+  created_at: string;
+  key: string;
+  message_id: number;
+  path: string;
+  session_id: string;
+}
+export interface WorkCreations {
+  before: number | null;
+  items: WorkCreation[];
+  unreadable: number;
+}
+export interface WorkDesk {
+  /**
+   * @maxItems 40
+   */
+  choices: string[];
+  /**
+   * @maxItems 200
+   */
+  dismissed: string[];
+  mode: "personal" | "examples" | "hidden";
+  /**
+   * @maxItems 500
+   */
+  projects: WorkProject[];
+  revision: number;
+  /**
+   * @maxItems 500
+   */
+  watches: WorkWatch[];
+}
+export interface WorkProject {
+  archived: boolean;
+  id: string;
+  /**
+   * @maxItems 500
+   */
+  links: WorkLink[];
+  name: string;
+  next_step: string;
+  notes: string;
+  updated: number;
+}
+export interface WorkLink {
+  id: string;
+  kind: "chat" | "document";
+  message_id: number | null;
+}
+/**
+ * A comparison to make when the app receives its normal updates.
+ */
+export interface WorkWatch {
+  due: number | null;
+  id: string;
+  kind: "chat" | "document" | "project" | "schedule";
+  note: string;
+  paused: boolean;
+  seen: string;
+  shelved: boolean;
 }
 /**
  * Work that quitting or unloading the model would cut short.

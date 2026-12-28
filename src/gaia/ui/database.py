@@ -3020,6 +3020,54 @@ class ChatDatabase:
                 "UPDATE sessions SET model = ? WHERE model = ?", (new, old)
             )
 
+    def compare_and_set_setting(
+        self, key: str, expected: Optional[str], value: str
+    ) -> bool:
+        """Change exactly the version read, even across separate connections."""
+        with self._transaction():
+            if expected is None:
+                result = self._conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                    (key, value),
+                )
+            else:
+                result = self._conn.execute(
+                    "UPDATE settings SET value = ? WHERE key = ? AND value = ?",
+                    (value, key, expected),
+                )
+            return result.rowcount == 1
+
+    def creation_history(
+        self, before: Optional[int], limit: int = 100
+    ) -> tuple[List[Dict[str, Any]], Optional[int]]:
+        """Page over recorded writes, independent of the chat list's sort order.
+
+        Seek using the message primary key. Avoid transcript reads and parsing
+        every no-file answer. Limit time under the lock to one page of SQL.
+        """
+        upper = before if before is not None else 2**63 - 1
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT m.id, m.session_id, m.created_at, m.turn_summary
+                FROM messages m JOIN sessions s ON s.id = m.session_id
+                WHERE m.id < ? AND s.private = 0 AND s.kind = 'chat'
+                  AND m.role = 'assistant' AND instr(m.turn_summary, '"path"') > 0
+                ORDER BY m.id DESC LIMIT ?
+                """,
+                (upper, limit + 1),
+            ).fetchall()
+        results = []
+        for row in rows[:limit]:
+            item = dict(row)
+            try:
+                item["summary"] = json.loads(item.pop("turn_summary"))
+            except ValueError:
+                # The consumer reports how many records could not be read.
+                item["summary"] = None
+            results.append(item)
+        return results, rows[limit - 1]["id"] if len(rows) > limit else None
+
     def set_setting(self, key: str, value: Optional[str]) -> None:
         """Set a setting value. Pass None to delete the key."""
         with self._transaction():

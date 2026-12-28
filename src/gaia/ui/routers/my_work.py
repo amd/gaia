@@ -1,0 +1,187 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Personal projects, follow-ups and a read-only index of recorded creations.
+
+The same desktop profile as the chats owns this data. No copied conversations,
+file contents, directory traversal, file opens, extra grants or background tasks.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import List, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from ..database import ChatDatabase
+from ..dependencies import get_db
+from ..security import require_local_pc, require_ui_header
+
+router = APIRouter(
+    prefix="/api/my-work",
+    tags=["my-work"],
+    dependencies=[Depends(require_local_pc), Depends(require_ui_header)],
+)
+_KEY = "personal_workspace_v1"
+_MAX_BYTES = 2_000_000
+
+
+class _Record(BaseModel):
+    """Reject unknown fields rather than losing them on a round trip."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class WorkLink(_Record):
+    kind: Literal["chat", "document"]
+    id: str = Field(min_length=1, max_length=256)
+    message_id: Optional[int] = Field(gt=0)
+
+    @model_validator(mode="after")
+    def valid_target(self):
+        if self.kind == "document" and self.message_id is not None:
+            raise ValueError("Only chats have messages.")
+        return self
+
+
+class WorkProject(_Record):
+    id: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    notes: str = Field(max_length=8000)
+    next_step: str = Field(max_length=500)
+    updated: int = Field(ge=0)
+    archived: bool
+    links: List[WorkLink] = Field(max_length=500)
+
+
+class WorkWatch(_Record):
+    """A comparison to make when the app receives its normal updates."""
+
+    kind: Literal["chat", "document", "project", "schedule"]
+    id: str = Field(min_length=1, max_length=256)
+    note: str = Field(max_length=300)
+    seen: str = Field(max_length=64000)
+    due: Optional[int] = Field(gt=0, le=8640000000000000)
+    paused: bool
+    shelved: bool
+
+
+class WorkDesk(_Record):
+    revision: int = Field(ge=0)
+    mode: Literal["personal", "examples", "hidden"]
+    projects: List[WorkProject] = Field(max_length=500)
+    watches: List[WorkWatch] = Field(max_length=500)
+    dismissed: List[str] = Field(max_length=200)
+    choices: List[str] = Field(max_length=40)
+
+    @model_validator(mode="after")
+    def unique_entries(self):
+        if len({p.id for p in self.projects}) != len(self.projects):
+            raise ValueError("Duplicate project.")
+        if len({(w.kind, w.id) for w in self.watches}) != len(self.watches):
+            raise ValueError("Duplicate watch.")
+        if any(len(x) > 320 for x in self.dismissed + self.choices):
+            raise ValueError("Invalid suggestion key.")
+        return self
+
+
+def _read(raw: Optional[str]) -> WorkDesk:
+    if raw is None:
+        return WorkDesk(
+            revision=0,
+            mode="personal",
+            projects=[],
+            watches=[],
+            dismissed=[],
+            choices=[],
+        )
+    try:
+        return WorkDesk.model_validate_json(raw)
+    except ValidationError as exc:
+        raise HTTPException(
+            500, "Could not read My work. Its saved data has been left in place."
+        ) from exc
+
+
+@router.get("")
+def load_desk(db: ChatDatabase = Depends(get_db)) -> WorkDesk:
+    """Get the current version. A chat reference alone reveals no chat text."""
+    return _read(db.get_setting(_KEY))
+
+
+@router.put("")
+def save_desk(desk: WorkDesk, db: ChatDatabase = Depends(get_db)) -> WorkDesk:
+    """Keep two open windows from silently overwriting one another's edits."""
+    old = db.get_setting(_KEY)
+    new = desk.model_copy(update={"revision": desk.revision + 1})
+    raw = new.model_dump_json()
+    if len(raw.encode("utf-8")) > _MAX_BYTES:
+        raise HTTPException(413, "My work is full. Shorten a note or remove old links.")
+    if _read(old).revision != desk.revision or not db.compare_and_set_setting(
+        _KEY, old, raw
+    ):
+        raise HTTPException(
+            409, "My work changed in another window. Reload and review."
+        )
+    return new
+
+
+class WorkCreation(_Record):
+    session_id: str
+    message_id: int
+    created_at: str
+    path: str
+    key: str
+
+
+class WorkCreations(_Record):
+    items: List[WorkCreation]
+    before: Optional[int]
+    unreadable: int
+
+
+@router.get("/creations")
+def creations(
+    before: Optional[int] = Query(None, gt=0, le=2**63 - 1),
+    db: ChatDatabase = Depends(get_db),
+) -> WorkCreations:
+    """History, not a claim that any of these files still exist on disk.
+
+    File operations use the selected chat's live Outputs and Changes controls.
+    Don't stat arbitrary recorded paths (including network drives) to list them.
+    """
+    rows, cursor = db.creation_history(before)
+    items = []
+    unreadable = 0
+    for row in rows:
+        summary = row["summary"]
+        if not isinstance(summary, dict) or not all(
+            isinstance(summary.get(k, []), list) for k in ("outputs", "files")
+        ):
+            unreadable += 1
+            continue
+        seen = set()
+        for source in summary.get("outputs", []) + summary.get("files", []):
+            if not isinstance(source, dict):
+                unreadable += 1
+                continue
+            path = source.get("path")
+            if not isinstance(path, str) or not path.strip():
+                continue
+            # Only absolute paths identify the same file across different chats.
+            name = os.path.normcase(os.path.normpath(path))
+            key = name if os.path.isabs(path) else f"{row['session_id']}:{name}"
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(
+                WorkCreation(
+                    session_id=row["session_id"],
+                    message_id=row["id"],
+                    created_at=row["created_at"],
+                    path=path,
+                    key=key,
+                )
+            )
+    return WorkCreations(items=items, before=cursor, unreadable=unreadable)

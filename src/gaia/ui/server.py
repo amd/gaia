@@ -96,6 +96,7 @@ from .routers import logs as logs_router_mod
 from .routers import mcp as mcp_router_mod
 from .routers import memory as memory_router_mod
 from .routers import messaging as messaging_router_mod
+from .routers import my_work as my_work_router_mod
 from .routers import onboarding as onboarding_router_mod
 from .routers import providers as providers_router_mod
 from .routers import resources as resources_router_mod
@@ -848,6 +849,7 @@ def create_app(
     app.include_router(changes_router_mod.router)
     app.include_router(artifacts_router_mod.router)
     app.include_router(environment_router_mod.router)
+    app.include_router(my_work_router_mod.router)
     app.include_router(documents_router_mod.router)
     app.include_router(files_router_mod.router)
     app.include_router(tunnel_router_mod.router)

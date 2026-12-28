@@ -21187,6 +21187,135 @@
     "title": "WindowVisibility",
     "type": "object"
   },
+  "WorkCreation": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "title": "Created At",
+        "type": "string"
+      },
+      "key": {
+        "title": "Key",
+        "type": "string"
+      },
+      "message_id": {
+        "title": "Message Id",
+        "type": "integer"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "message_id",
+      "created_at",
+      "path",
+      "key"
+    ],
+    "title": "WorkCreation",
+    "type": "object"
+  },
+  "WorkCreations": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/WorkCreation"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "unreadable": {
+        "title": "Unreadable",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "items",
+      "before",
+      "unreadable"
+    ],
+    "title": "WorkCreations",
+    "type": "object"
+  },
+  "WorkDesk": {
+    "additionalProperties": false,
+    "properties": {
+      "choices": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 40,
+        "title": "Choices",
+        "type": "array"
+      },
+      "dismissed": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 200,
+        "title": "Dismissed",
+        "type": "array"
+      },
+      "mode": {
+        "enum": [
+          "personal",
+          "examples",
+          "hidden"
+        ],
+        "title": "Mode",
+        "type": "string"
+      },
+      "projects": {
+        "items": {
+          "$ref": "#/components/schemas/WorkProject"
+        },
+        "maxItems": 500,
+        "title": "Projects",
+        "type": "array"
+      },
+      "revision": {
+        "minimum": 0.0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "watches": {
+        "items": {
+          "$ref": "#/components/schemas/WorkWatch"
+        },
+        "maxItems": 500,
+        "title": "Watches",
+        "type": "array"
+      }
+    },
+    "required": [
+      "revision",
+      "mode",
+      "projects",
+      "watches",
+      "dismissed",
+      "choices"
+    ],
+    "title": "WorkDesk",
+    "type": "object"
+  },
   "WorkInProgress": {
     "description": "Work that quitting or unloading the model would cut short.",
     "properties": {
@@ -21215,6 +21344,164 @@
       "indexing"
     ],
     "title": "WorkInProgress",
+    "type": "object"
+  },
+  "WorkLink": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "maxLength": 256,
+        "minLength": 1,
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "chat",
+          "document"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "message_id": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Message Id"
+      }
+    },
+    "required": [
+      "kind",
+      "id",
+      "message_id"
+    ],
+    "title": "WorkLink",
+    "type": "object"
+  },
+  "WorkProject": {
+    "additionalProperties": false,
+    "properties": {
+      "archived": {
+        "title": "Archived",
+        "type": "boolean"
+      },
+      "id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Id",
+        "type": "string"
+      },
+      "links": {
+        "items": {
+          "$ref": "#/components/schemas/WorkLink"
+        },
+        "maxItems": 500,
+        "title": "Links",
+        "type": "array"
+      },
+      "name": {
+        "maxLength": 120,
+        "minLength": 1,
+        "pattern": "\\S",
+        "title": "Name",
+        "type": "string"
+      },
+      "next_step": {
+        "maxLength": 500,
+        "title": "Next Step",
+        "type": "string"
+      },
+      "notes": {
+        "maxLength": 8000,
+        "title": "Notes",
+        "type": "string"
+      },
+      "updated": {
+        "minimum": 0.0,
+        "title": "Updated",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "notes",
+      "next_step",
+      "updated",
+      "archived",
+      "links"
+    ],
+    "title": "WorkProject",
+    "type": "object"
+  },
+  "WorkWatch": {
+    "additionalProperties": false,
+    "description": "A comparison to make when the app receives its normal updates.",
+    "properties": {
+      "due": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "maximum": 8640000000000000.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Due"
+      },
+      "id": {
+        "maxLength": 256,
+        "minLength": 1,
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "chat",
+          "document",
+          "project",
+          "schedule"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "note": {
+        "maxLength": 300,
+        "title": "Note",
+        "type": "string"
+      },
+      "paused": {
+        "title": "Paused",
+        "type": "boolean"
+      },
+      "seen": {
+        "maxLength": 64000,
+        "title": "Seen",
+        "type": "string"
+      },
+      "shelved": {
+        "title": "Shelved",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "kind",
+      "id",
+      "note",
+      "seen",
+      "due",
+      "paused",
+      "shelved"
+    ],
+    "title": "WorkWatch",
     "type": "object"
   },
   "gaia__ui__routers__setup__DownloadModelRequest": {
