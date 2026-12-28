@@ -156,6 +156,17 @@ def paired(path, baseline="cold"):
         raise ValueError("Unrecognized comparison")
     practice = []
     pairs = defaultdict(dict)
+    audit = None
+    ungraded = []
+    documents = set()
+    if meta.get("suite") == "everyday":
+        from learning_everyday import DOCUMENTS
+
+        documents = DOCUMENTS
+    if "verify_sessions" in meta:
+        from learning_regrade import VERSION, rescore_pair
+
+        audit = dict(version=VERSION, changed=[], excluded=[])
     for row in rows[1:-1]:
         if row["type"] == "teach":
             practice.append(sample(row))
@@ -175,6 +186,18 @@ def paired(path, baseline="cold"):
         cold, full = arms[baseline], arms["full"]
         if len({v.get("input_sha256") for v in arms.values()}) != 1:
             raise ValueError(f"Inputs differ for {name} {seed}")
+        if name in documents:
+            # Older trials could offer document search with no readable
+            # attachment. Exclude both settings and costs before aggregation.
+            for row in arms.values():
+                sample(row)
+            passages = [row.get("indexed_passages") for row in arms.values()]
+            if (
+                any(type(n) is not int or n < 1 for n in passages)
+                or len(set(passages)) != 1
+            ):
+                ungraded.append([name, seed, "missing or unequal indexed passages"])
+                continue
         if "short" in expected:
             for item in arms.values():
                 sample(item)
@@ -191,8 +214,19 @@ def paired(path, baseline="cold"):
                 raise ValueError(
                     "Cannot attribute changes to memory if prior scripts differ"
                 )
+        if audit is not None:
+            for row in arms.values():
+                sample(row)
+            revised = rescore_pair(arms)
+            if revised is None:
+                audit["excluded"].append([name, seed, "incomplete answer"])
+                continue
+            for arm, row in revised.items():
+                if row["passed"] != arms[arm]["passed"]:
+                    audit["changed"].append([name, seed, arm, row["passed"]])
+            cold, full = revised[baseline], revised["full"]
         packed.append([group, name, seed, sample(cold), sample(full)])
-    counts = Counter(row[1] for row in packed)
+    counts = Counter(key[1] for key in pairs)
     if len(meta["tasks"]) != len(counts) or any(
         n != meta.get("repeats", 1) for n in counts.values()
     ):
@@ -201,6 +235,8 @@ def paired(path, baseline="cold"):
         binary=meta["binary_sha256"],
         started=meta.get("started_utc"),
         ended=rows[-1].get("ended_utc"),
+        **({"grading": audit} if audit is not None else {}),
+        **({"ungraded": ungraded} if ungraded else {}),
         practice=practice,
         pairs=packed,
     )

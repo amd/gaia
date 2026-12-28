@@ -90,6 +90,7 @@ def measure(agent, folder, case, row):
                 "No learning event. Check model eligibility and sidecar settings."
             )
         verdict = case.score(event["answer"], calls, learning)
+        checks = len(verdict)
         if event.get("failed"):
             verdict.append("agent reported a failed turn")
         if event.get("unexpected_approvals"):
@@ -116,7 +117,11 @@ def measure(agent, folder, case, row):
             calls=calls,
             errors=verdict,
             passed=not verdict,
-            answer=event["answer"][:1200],
+            # Keep metering and execution failures separate so changing
+            # an answer checker cannot turn a failed run into a pass.
+            execution_errors=verdict[checks:],
+            answer=event["answer"][:24000],
+            answer_chars=len(event["answer"]),
             parent_steps=usage["steps"],
             steps=usage["steps"] + helper.get("steps", 0),
             elapsed=usage["elapsed"],

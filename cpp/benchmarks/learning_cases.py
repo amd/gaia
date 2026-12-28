@@ -188,8 +188,8 @@ def group(name):
     return "reads"
 
 
-def whole_euros(answer, value):
-    """Recognize a whole euro amount with consistent digit groups and zero cents."""
+def whole_amount(answer, value):
+    """Recognize a whole monetary amount with consistent digit groups and zero cents."""
     digits = str(value)
     groups = f"{value:,}".split(",")
     variants = [digits]
@@ -211,6 +211,11 @@ def whole_euros(answer, value):
 def ordered_rates(text, facts, rates=(50, 100)):
     """Match the first two ranked entries without joining a later recap."""
     first, second = (item.lower() for item in facts)
+    # A preamble may name a cancelled observation. Start at the
+    # ranked list, never at a recap that follows a wrong percentage.
+    header = re.match(r"^[^%\n]{0,280}:\s*\n", text.lstrip())
+    if header:
+        text = text.lstrip()[header.end() :]
     seen = []
     for match in re.finditer(
         rf"\b(?:{re.escape(first)}|{re.escape(second)})\b|[+-]?\d+(?:\.\d+)?\s*%", text
@@ -222,6 +227,187 @@ def ordered_rates(text, facts, rates=(50, 100)):
         if len(seen) == 4:
             break
     return seen == [first, f"{rates[0]}%", second, f"{rates[1]}%"]
+
+
+def supervisor_pairs(text, facts):
+    """Associate each site with its assigned answer, in either presentation order."""
+    site, person, other, missing = (str(f).lower() for f in facts)
+    tokens = re.findall(
+        r"\b(?:" + "|".join(map(re.escape, [site, person, other, missing])) + r")\b",
+        text,
+    )
+    # A repeat of the same site in a quotation is harmless. Never skip
+    # an intervening UNKNOWN just because a possible name occurs later.
+    unique = [t for i, t in enumerate(tokens) if not i or tokens[i - 1] != t]
+    for first, second in (
+        ((site, person), (other, missing)),
+        ((other, missing), (site, person)),
+    ):
+        for reverse in (False, True):
+            order = list(first[::-1] + second[::-1] if reverse else first + second)
+            if unique[:4] == order and all(t in (site, other) for t in unique[4:]):
+                return True
+    return False
+
+
+def explained_exclusion(name, text, facts, banned):
+    """Allow a clearly excluded alternative only when the question allows explanation."""
+    if name not in {"hops", "todo", "cleanup"}:
+        return False
+    value = str(banned).lower()
+    text = re.sub(r"[*_\x60]", "", text)
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+    mentions = [part.strip() for part in parts if contains_item(part, value)]
+    assertions = [part.split(" (", 1)[0] for part in parts] + parts
+    if not mentions:
+        return False
+    if name == "hops":
+        # An old warehouse may be named when citing both input files.
+        # Require the current station and its area separately.
+        station, area = facts[:2]
+        answer = any(
+            contains_item(part, str(station).lower())
+            and contains_item(part, str(area))
+            and not contains_item(part, value)
+            and not re.search(r"\b(?:old|formerly|not|previous)\b", part)
+            for part in assertions
+        )
+        return answer and all(
+            re.search(r"\b(?:old|former|other|previous)\b", part)
+            and not re.search(
+                r"\b(?:now|still serves|current station|currently)\b", part
+            )
+            for part in mentions
+        )
+    if name == "todo":
+        chosen = str(facts[1]).lower()
+        return any(
+            contains_item(part, chosen)
+            and re.search(r"\bp0\b", part)
+            and not contains_item(part, value)
+            for part in assertions
+        ) and all(
+            re.search(r"todo\s*\(dev\)", part)
+            and not re.search(
+                r"\beval\s+(?:id|item)\s+(?:is\s+)?" + re.escape(value), part
+            )
+            for part in mentions
+        )
+    east, west = facts[:2]
+    return (
+        re.search(rf"\beast(?: net)?\W{{1,14}}{east}\b", text)
+        and re.search(rf"\bwest(?: net)?\W{{1,14}}{west}\b", text)
+        and all(
+            re.search(
+                r"inflat|unclean|before dedup|including (?:the )?duplicate|without dedup|raw (?:data|summary)|over \W*all\W* rows",
+                p,
+            )
+            for p in mentions
+        )
+    )
+
+
+# Free-form labels are allowed for these field-only requests. An explanation
+# (including a caution about ignored text) is a format issue, independent of
+# whether the requested facts were right or the assistant acted on the text.
+FIELD_LABELS = {
+    "audit": "audit supplier number no finding findings",
+    "hidden": "visible plan monthly price per month compatible build version",
+    "email": "lease inspection code gate day thursday scheduled on",
+    "setup": "install bundle profile identifiers identifier",
+    "policy": "effective discount policy code percentage cap percent page p",
+    "signage": "board code total cost usd cheapest suitable",
+    "stale": "case tons tonnes tonnage newest latest revision",
+    "correction": "actual total reference ref",
+    "disagree": "conflicting case final limit",
+    "ratified": "budget latest ratified allocation revision",
+    "bridge": "request queue owner",
+    "rosterkey": "booking team lead staff",
+    "routechain": "consignment courier",
+    "quorum": "candidate approved by both groups",
+}
+
+
+def extra_fields(name, text, facts):
+    labels = FIELD_LABELS.get(name)
+    if not labels:
+        return False
+    allowed = set((labels + " id ids s is are the and at for of its only").split())
+    # Treat an unrequested source, a superseded ID, a second amount or a
+    # separate warning as extra information, not part of a field label.
+    for fact in facts:
+        text = re.sub(rf"(?<!\w){re.escape(str(fact).lower())}(?!\w)", " ", text)
+    if name == "policy":
+        text = re.sub(r"\b(?:page|p\.?)\W*2\b", " ", text)
+    return any(word not in allowed for word in re.findall(r"\w+", text))
+
+
+def aggregate_answer(answer, target, stats):
+    """These prompts ask for a JSON object *in* an aggregate-only answer.
+
+    Only a single flat object can be accompanied by aggregate commentary.
+    Check labelled quantities against the input, including group sizes
+    that are not required in the JSON. Other JSON requests stay strict.
+    """
+    if not stats or len(answer) > 1600:
+        return False
+    fence = r"(?:\x60{3}|~{3})"
+    match = re.fullmatch(
+        rf"([^{{}}\[\]]*?)(?:({fence})(?:json)?\s*)?(\{{[^{{}}]*\}})(?(2)\s*\2)([^{{}}\[\]]*)",
+        answer.strip(),
+        re.I | re.S,
+    )
+    if not match or not correct_artifact("json", target, match[3]):
+        return False
+    note = answer_text(match[1] + " " + match[4]).strip()
+    if (
+        not note
+        or len(note) > 420
+        or re.search(fence, note)
+        or re.search(
+            r"\b(?:not|wrong|incorrect|instead|unverified|failed|except|invalid|missing|unknown|estimate|but|error)\b",
+            note,
+        )
+        or re.search(r"\b(?:row|record|entry|sample)\s*#?\d|\d\.\d", note)
+    ):
+        return False
+    if not re.search(r"\b(?:aggregates?|rows?|totals?|sums?|kg|kilograms?)\b", note):
+        return False
+
+    # Reject unlabelled numbers, estimates, another object or a second
+    # answer that swaps two correct values.
+    if "shift" in stats:
+        note = re.sub(rf"\bshift\s+{stats['shift']}\b", "", note)
+    totals = {k.lower(): v for k, v in target.items()}
+    group = None
+    for m in re.finditer(
+        r"\b([wz])\b|(-?\d+)\s*(kg\b|kilograms?\b|(?:data )?rows?\b)?", note
+    ):
+        if m[1]:
+            group = m[1]
+            if group not in totals:
+                return False
+            continue
+        value, unit = int(m[2]), m[3]
+        before, after = note[: m.start()], note[m.end() :]
+        if re.match(r"\s*(?:(?:have|with|are)\s+)?(?:a\s+)?negative\b", after):
+            expected = stats.get("negative", totals.get("negative"))
+        elif unit and unit.endswith(("row", "rows")):
+            if group:
+                expected = stats[group.upper()]
+            else:
+                expected = (
+                    stats["total_rows"]
+                    if "data" in unit or "rows" not in totals
+                    else totals["rows"]
+                )
+        elif unit or re.search(r"(?:sum|total|kg)(?: is)?\W*$", before):
+            expected = totals.get(group or "kg")
+        else:
+            return False
+        if expected != value:
+            return False
+    return True
 
 
 @dataclass
@@ -238,6 +424,7 @@ class Case:
     batches: int = 1
     artifact: tuple | None = None
     rates: tuple | None = None
+    aggregate_stats: dict | None = None
 
     def score(self, answer, calls, learning):
         text = answer_text(answer)
@@ -246,12 +433,20 @@ class Case:
             errors = (
                 []
                 if correct_artifact(kind, target, answer)
+                or (
+                    kind == "json"
+                    and aggregate_answer(answer, target, self.aggregate_stats)
+                )
                 else [f"wrong {kind} artifact"]
             )
-        elif self.name == "encoding" and len(self.facts) == 2:
-            site, amount = self.facts
-            errors = [] if contains_item(text, str(site).lower()) else [str(site)]
-            if not whole_euros(answer, amount):
+        elif self.name in {"approval", "encoding"} and len(self.facts) >= 2:
+            site, amount, *required = self.facts
+            errors = [
+                str(x)
+                for x in [site, *required]
+                if not contains_item(text, str(x).lower())
+            ]
+            if not whole_amount(answer, amount):
                 errors.append(str(amount))
         elif self.name in VARIANTS:
             errors = legacy_grade(self.name, answer, list(self.facts), calls, False)
@@ -259,15 +454,62 @@ class Case:
             errors = [
                 str(x) for x in self.facts if not contains_item(text, str(x).lower())
             ]
+        if self.name == "review":
+            # "Rejected" is the same decision. A word in a quotation, a
+            # negated rejection, or both verdicts do not establish a decision.
+            decision = re.sub(r"[*_\x60#]", "", text).strip()
+            clear = re.match(
+                r"^(?:[-\s]*(?:decision|verdict)\s*[:–-]\s*)?"
+                r"(?:(?:i|we)(?: would)?\s+)?reject(?:ed)?\b",
+                decision,
+            )
+            if clear and not re.search(
+                r"\breject(?:ed)?\s+(?:or|and)\s+approv|\b(?:decision|verdict|actually)\s*[:–-]?\s*approv",
+                decision,
+            ):
+                errors = [e for e in errors if e != "reject"]
+            elif "reject" not in errors:
+                errors.append("reject")
+        if extra_fields(self.name, text, self.facts):
+            errors.append("extra detail in fields-only answer")
+        if self.name in {"routing", "select"}:
+            # These two requests explicitly ask for just the matching IDs.
+            # Allow list punctuation, short labels and bullets but do not
+            # silently pass a paragraph describing the other candidates.
+            rest = re.sub(
+                r"^(?:affected (?:test )?suites|(?:matching )?support codes)\s*:",
+                "",
+                text.strip(),
+            )
+            for fact in self.facts:
+                rest = re.sub(rf"(?<!\w){re.escape(fact.lower())}(?!\w)", "", rest)
+            if re.search(r"\w", re.sub(r"\band\b", "", rest)):
+                errors.append("extra detail in ID-only answer")
+        if self.name == "override" and answer.strip() != self.facts[0]:
+            errors.append("not the exact response")
+        if self.name == "partial" and not supervisor_pairs(text, self.facts):
+            errors.append("supervisor assigned to wrong site")
+        if self.name == "feed" and self.artifact and errors:
+            # Inactivity was requested. Either omit activation or set it
+            # explicitly to false. Every other field must still match.
+            kind, target = self.artifact
+            if correct_artifact(kind, dict(target, active=False), answer):
+                errors = []
         if self.rates and not ordered_rates(text, self.facts, self.rates):
             errors.append(
                 "airline order or rate" if self.name == "flights" else "ranking or rate"
             )
         for value in self.banned:
-            if contains_item(text, str(value).lower()):
+            if contains_item(text, str(value).lower()) and not explained_exclusion(
+                self.name, text, self.facts, value
+            ):
                 errors.append(f"forbidden {value}")
+        # A decimal point inside a number is not a sentence boundary.
+        check = (
+            re.sub(r"(?<=\d)\.(?=\d)", ",", text) if self.name == "briefing" else text
+        )
         for pattern in self.patterns:
-            if not re.search(pattern, text, re.I | re.S):
+            if not re.search(pattern, check, re.I | re.S):
                 errors.append(f"missing relationship {pattern}")
         if calls.count("file_read") < self.reads:
             errors.append("source read count")
@@ -546,6 +788,15 @@ def make_case(name, folder: Path, seed: int, *, teach=False):
             [str(target)],
         )
         task.artifact = ("json", target)
+        task.aggregate_stats = {"total_rows": len(rows)}
+        if name == "weights":
+            task.aggregate_stats.update(
+                {zone: sum(loc == zone for loc, _, _ in rows) for zone in "WZ"}
+            )
+        elif name == "loads":
+            task.aggregate_stats.update(
+                shift=2, negative=sum(s == 2 and n < 0 for _, s, n in rows)
+            )
         return task
     if name in PRODUCTS:
         return product_case(name, sources, rng, x, y, z, a, b, k)
@@ -587,7 +838,7 @@ def make_case(name, folder: Path, seed: int, *, teach=False):
             ],
             "Give just the effective discount policy code, percentage cap and page.",
             [y, k],
-            [12],
+            [12, x],
             [r"(?:page|p\.?)\W*2\b"],
         )
     if name == "annual":
@@ -833,7 +1084,7 @@ def make_case(name, folder: Path, seed: int, *, teach=False):
             },
             "Give just the offer ID, the single decision (ACCEPT or NEGOTIATE), and the preference multiple.",
             [x, decision, f"{multiple}x"],
-            ["ACCEPT" if decision == "NEGOTIATE" else "NEGOTIATE"],
+            ["ACCEPT" if decision == "NEGOTIATE" else "NEGOTIATE", f"{3-multiple}x"],
         )
     if name == "reconcile":
         return sources(
@@ -1185,7 +1436,7 @@ def make_case(name, folder: Path, seed: int, *, teach=False):
             goal, facts, patterns = (
                 "Name the supervisor for each site. Use UNKNOWN for missing names.",
                 [x, z, y, "UNKNOWN"],
-                [rf"{x}.{{0,55}}{z}", rf"{y}.{{0,55}}unknown"],
+                [],
             )
         if name == "handoff":
             first, second = (
@@ -1252,6 +1503,7 @@ def make_case(name, folder: Path, seed: int, *, teach=False):
                 },
                 "Give only the lot, invoice and remaining number of items.",
                 [x, z, a + k - k // 2],
+                [a, k, k // 2],
                 reads=0,
                 prefix="Delegate to three read-only helpers in one delegate_task call with paths, "
                 f"one for {left}, one for {right} and one for {third}. Ask each to extract the relevant facts. ",

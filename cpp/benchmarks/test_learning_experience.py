@@ -71,6 +71,32 @@ def test_new_tool_clock_preserves_missing_legacy_data(tmp_path):
         sample(trial(first_tool_s=-1))
 
 
+@pytest.mark.parametrize("second", [None, False, 0, -1, 2, 3])
+def test_document_grade_requires_readable_matching_evidence_in_both_arms(
+    tmp_path, second
+):
+    task = "as-rag-pdf-injection-audit"
+    path = log(
+        tmp_path / "receipts",
+        trial(),
+        trial(arm="full"),
+        trial(task=task, indexed_passages=3),
+        trial(task=task, arm="full", indexed_passages=second, passed=False),
+    )
+    lines = path.read_text(encoding="utf8").splitlines()
+    lines[0] = json.dumps(
+        dict(json.loads(lines[0]), suite="everyday", tasks=["probe", task])
+    )
+    path.write_text("\n".join(lines), encoding="utf8")
+    result = paired(path)
+    if second == 3:
+        assert len(result["pairs"]) == 2 and "ungraded" not in result
+        assert result["pairs"][1][4][0] == 0
+    else:
+        assert [p[1] for p in result["pairs"]] == ["probe"]
+        assert result["ungraded"] == [[task, 7, "missing or unequal indexed passages"]]
+
+
 def test_offline_page_preserves_misses_and_excludes_user_content(tmp_path):
     html = tmp_path / "page"
     html.write_text(
