@@ -17,6 +17,7 @@ persona: student
 
 setup:
   index_documents: []
+  approve_prompts: [capture_skill]
   notes: "Fixture server on 127.0.0.1:8765; GAIA_WEB_ALLOWED_HOSTS=127.0.0.1; GAIA_AUTO_APPROVE_TOOLS=1."
 
 turns:

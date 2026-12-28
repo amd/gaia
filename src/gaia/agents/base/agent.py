@@ -10734,6 +10734,9 @@ Do NOT wrap conversational replies in JSON.
                 logger.error(err)
                 return {**NOT_EXECUTED, "status": "error", "error": err}
 
+        noting = getattr(getattr(self, "console", None), "note_tool_ran", None)
+        if callable(noting):
+            noting(tool_name)
         logger.debug(
             "Executing tool %s with args: %s",
             tool_name,
