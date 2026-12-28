@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include <gaia/file_tools.h>
 #include <gaia/model_registry.h>
@@ -632,6 +633,35 @@ json GaiaAgent::delegateTasks(const json& args) {
     }
     const HelperWidth width = fitHelperWidth(helperWidth(cfg.modelId, cfg.baseUrl, capacity, options_.maxHelpers),
                                              capacity, cfg.budgetWindow());
+    // Local helpers share one GPU, so a read that fits easily is done sooner without them.
+    if (capacity.recipe != "cloud" && !isHostedModel(cfg.modelId, cfg.baseUrl) && options_.maxHelpers <= 0) {
+        std::uintmax_t bytes = 0;
+        size_t files = 0;
+        bool known = true;
+        for (const Task& t : tasks) {
+            known = known && !t.paths.empty();
+            for (const auto& path : t.paths) {
+                std::error_code ec;
+                const fs::path file = fs::u8path(path);
+                const bool regular = fs::is_regular_file(file, ec);
+                const std::uintmax_t size = regular ? fs::file_size(file, ec) : 0;
+                known = known && regular && !ec;
+                bytes += size;
+                ++files;
+            }
+        }
+        // About four bytes to a token: a quarter of the window.
+        if (known && bytes <= static_cast<std::uintmax_t>((std::max)(cfg.budgetWindow(), 0))) {
+            std::lock_guard<std::mutex> lock(helperMu_);
+            if (!std::exchange(helperTotals_.smallReadSentBack, true)) {
+                return refusal("Nothing ran. These " + std::to_string(files) + " files hold about " +
+                               std::to_string((bytes / 4 + 999) / 1000) +
+                               "K tokens, which fits easily in your context, and helpers here take turns on the same "
+                               "computer. Read them yourself, several per reply. If the user asked for helpers, send "
+                               "this call again.");
+            }
+        }
+    }
     const std::uintmax_t maxShare = helperShareBytes(helperRoom(capacity, width.width, cfg.budgetWindow()));
     // A task that names more files than one helper should read is shared out, the same brief to each:
     // a small model hands everything to one helper, and a large one writes the same brief sixteen times.

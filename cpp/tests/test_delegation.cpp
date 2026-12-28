@@ -203,7 +203,12 @@ json tasksFor(const std::vector<std::string>& briefs) {
 }
 
 // Runs delegate_task directly, the way the agent loop would.
-json delegate(GaiaAgent& agent, const json& args) { return agent.toolRegistry().executeTool("delegate_task", args); }
+// A local model's small read is sent back once per request; these tests are about the helpers it then runs.
+json delegate(GaiaAgent& agent, const json& args) {
+    const json r = agent.toolRegistry().executeTool("delegate_task", args);
+    const bool sentBack = r.value("error", "").find("Read them yourself") != std::string::npos;
+    return sentBack ? agent.toolRegistry().executeTool("delegate_task", args) : r;
+}
 
 }  // namespace
 
@@ -1467,6 +1472,36 @@ TEST(DelegateTask, TheAgentIsToldHowMuchThereIsToReadAndHelpersHowLongTheirAnswe
     fs::current_path(before);
     EXPECT_FALSE(has(server.bodies().back()["messages"].dump(), "How much there is to read"))
         << "an agent with no helpers is not told";
+}
+
+TEST(DelegateTask, ALocalModelIsToldOnceToReadASmallSetItself) {
+    Workdir w;
+    w.write("small.md", std::string(4000, 'a'));
+    w.write("note.md", "owner: Ada");
+    w.write("large.md", std::string(400000, 'b'));
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("read it")}; });
+    const auto ask = [&](GaiaAgent& agent, const json& paths) {
+        return agent.toolRegistry().executeTool(
+            "delegate_task", {{"tasks", json::array({{{"task", "Summarise each document"}, {"paths", paths}}})}});
+    };
+    const json small = json::array({w.str("small.md"), w.str("note.md")});
+    {
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+        const json first = ask(agent, small);
+        EXPECT_TRUE(has(first.value("error", ""), "These 2 files")) << first.dump(2);
+        EXPECT_FALSE(first.value("executed", true));
+        EXPECT_TRUE(server.bodies().empty()) << "no helper ran";
+        EXPECT_EQ(ask(agent, small)["helpers"].size(), 1u) << "asked again, it runs";
+    }
+    const auto runsAtOnce = [&](const GaiaAgent::Options& o, const json& paths) {
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), o);
+        return ask(agent, paths).contains("helpers");
+    };
+    EXPECT_TRUE(runsAtOnce(optionsFor(w), json::array({w.str("large.md"), w.str("note.md")}))) << "too much to read at once";
+    EXPECT_TRUE(runsAtOnce(optionsFor(w), json::array({w.path.u8string()}))) << "a folder's size is not known";
+    GaiaAgent::Options asked = optionsFor(w);
+    asked.maxHelpers = 2;
+    EXPECT_TRUE(runsAtOnce(asked, small)) << "the user asked for helpers by number";
 }
 
 TEST(DelegateTask, ATaskNamingManyFilesIsSharedAmongHelpers) {
