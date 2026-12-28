@@ -80,7 +80,8 @@ def add_parser(subparsers) -> None:
     )
     connect.add_argument("backend", choices=["claude", "codex"])
     share = commands.add_parser(
-        "share", help="Review and share an explicit text snapshot"
+        "share",
+        help="Classify feedback locally and share a reviewed synthetic reproduction",
     )
     share.add_argument("backend", choices=["claude", "codex"])
     share.add_argument("--summary", required=True)
@@ -146,7 +147,9 @@ def _consent(backend: str, content: str) -> None:
     print(
         f"Share with {backend} and its configured provider. The native app retains its existing filesystem/network permissions. Shared data cannot be recalled."
     )
-    print("Review this snapshot (common credentials will be redacted):\n" + content)
+    print(
+        "Review the synthetic reproduction. The original text stays local.\n" + content
+    )
     if input("Type SHARE to approve this snapshot: ").strip() != "SHARE":
         raise PermissionError("Sharing declined; no data sent")
 
@@ -359,8 +362,8 @@ def run(args) -> None:
     if args.engineering_action == "fix":
         _fix(args)
         return
+    from gaia.engineering.findings import Finding
     from gaia.engineering.service import EngineeringService
-    from gaia.engineering.store import clean_context
 
     action = args.engineering_action
     service = EngineeringService(
@@ -371,12 +374,13 @@ def run(args) -> None:
     elif action == "connect":
         result = service.connection(args.backend)
     elif action == "share":
-        content = clean_context(args.context_file.read_text(encoding="utf-8"))
-        summary = clean_context(args.summary)
+        summary, content = Finding.handoff(
+            args.context_file.read_text(encoding="utf-8"), args.summary
+        )
         _consent(args.backend, summary + "\n" + content)
         result = service.share(args.backend, summary, content)
     elif action == "append":
-        content = clean_context(args.context_file.read_text(encoding="utf-8"))
+        _, content = Finding.handoff(args.context_file.read_text(encoding="utf-8"))
         _consent(service.status(args.job_id)["backend"], content)
         result = service.append(args.job_id, content)
     elif action == "approve-code":

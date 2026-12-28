@@ -157,10 +157,9 @@ publish benchmark worktrees.
 
 The optional Claude Code CLI coder needs its own installation and sign-in.
 Its changes are for manual review. For a separate investigation in a Claude
-Code or Codex desktop app, you can explicitly share selected snapshots through
-the MCP bridge below. These shares have a separate privacy boundary. The
-coding app and its model provider receive the content you authorize. The
-app-opening integration supports macOS.
+Code or Codex desktop app, you can approve a synthetic reproduction through
+the MCP bridge below. The coding app and its configured model provider may
+receive that reproduction. The app-opening integration supports macOS.
 
 ## Connect your coding app
 
@@ -192,28 +191,30 @@ Ask the coding app to call **`connection_status`** on `gaia-engineering`. It sho
 report its backend and `connected: true` without returning private context. This
 checks pairing; it does not start an investigation or grant access to a conversation.
 
-The generated configuration explicitly enables the developer-only server. Disable
-that MCP entry when you finish developer work. Removing `--developer-mode` makes
-the server refuse startup, including when the surrounding application has the
-`GAIA_DEVELOPER_MODE` environment variable set.
+Keep Developer mode enabled in GAIA while using the bridge. The server requires
+both its explicit `--developer-mode` flag and an active Developer setting.
+It checks that setting again on every request. If you installed an older MCP
+entry that sets `GAIA_DEVELOPER_MODE=1`, remove that environment override so the
+server follows Settings. Disable the MCP entry when you finish developer work.
 
 ## Report a problem and approve sharing
 
 For example, tell GAIA:
 
-> The research answer included a citation that does not support its claim. Help
-> investigate it with Codex. Share only my description and this selected excerpt.
+> Inbox triage returned a duplicate thread. Investigate this with Codex.
 
-GAIA prepares `share_engineering_context` with the recipient, summary and selected
-context. The confirmation shows what will be shared. Approve that specific request;
-permission-bypass mode cannot approve it. The snapshot expires after 24 hours.
+GAIA classifies the description locally. For this example, the confirmation
+shows `inbox/duplicate`, the recipient and a synthetic inbox exercise. Only
+that exercise and its category are shared as problem evidence. The original
+wording, mail and logs stay out of the handoff. Approve this specific request.
+Permission bypass cannot approve it. The grant expires after 24 hours.
+Create a new handoff for an older job containing free-form text.
 
 ![WebUI approval showing the selected coding app and a synthetic context snapshot](/images/harness-engineering/sharing-consent.png)
 
 Your native coding app may send approved data to its configured cloud provider.
-It retains its own filesystem and network permissions: the MCP bridge controls what
-GAIA supplies, not everything that app could independently access. Common credential
-patterns are redacted, but always inspect selected content yourself.
+It retains its own filesystem and network permissions. Review the selected
+example and grant worktree access only to an app you trust.
 
 After approval, GAIA returns a job ID, connection instructions and a generic handoff
 prompt. Ask GAIA to open the selected app, or open it yourself and paste that prompt.
@@ -240,7 +241,7 @@ In the coding app:
    instructions with `register_preview`; GAIA labels these as **reported**, not
    verified or supervised by GAIA.
 7. Interact with the candidate and provide feedback directly in the coding app.
-   Or ask GAIA to append a selected feedback snapshot: this requires a new approval.
+   Or ask GAIA to append another synthetic reproduction with a new approval.
    The coding agent reads updates using `get_context(job_id, after_seq)`.
 8. Repeat until the tested revision meets the expected behavior. Use `report_result`
    for checks, feedback and PR links. Review all public code, fixtures, history and
@@ -283,9 +284,9 @@ before cleaning a profile. There is no automatic cleanup or production activatio
 # Prepare/retry source cache initialization.
 gaia engineering --developer-mode setup
 
-# Review a selected text file before granting snapshot access.
+# Classify up to 4096 characters of local input and review the synthetic result.
 gaia engineering --developer-mode share codex \
-  --summary "Research citation reproduction" --context-file ./selected-context.txt
+  --summary "Inbox duplicates" --context-file ./selected-context.txt
 
 # Inspect status, append approved feedback, or approve diagnosed code scope.
 gaia engineering --developer-mode status JOB_ID

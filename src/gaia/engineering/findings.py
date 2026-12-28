@@ -254,6 +254,14 @@ class Finding:
             "already works, report no change. Use only synthetic data in regressions."
         )
 
+    @classmethod
+    def handoff(cls, context: str, summary: str = "") -> tuple[str, str]:
+        """Build the entire outbound snapshot locally, including its title."""
+        if not isinstance(summary, str) or not isinstance(context, str):
+            raise ValueError("Describe the affected feature and symptom")
+        finding = cls.feedback((summary + "\n" + context).strip())
+        return finding.code, finding.task()
+
     def summary(self) -> dict:
         return {
             "code": self.code,

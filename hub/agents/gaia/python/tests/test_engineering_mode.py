@@ -103,11 +103,12 @@ def test_snapshot_sharing_requires_exact_human_decision(registered, decision):
     name, shown = console.confirm_tool_execution.call_args.args
     assert name == "share_engineering_context"
     assert shown["backend"] == "claude"
-    assert shown["summary"] == "bad answer"
-    assert shown["context"] == "selected trace"
+    assert shown["summary"] == "response/feedback"
+    assert "selected trace" not in str(shown) and "bad answer" not in str(shown)
+    assert "synthetic" in shown["context"]
     if decision:
         service.share.assert_called_once_with(
-            backend="claude", summary="bad answer", context="selected trace"
+            backend="claude", summary=shown["summary"], context=shown["context"]
         )
     else:
         assert result["status"] == "denied"
@@ -121,7 +122,10 @@ def test_unattended_or_prior_grant_never_shares(registered, bypass, granted):
     console.call_is_granted.return_value = granted
     assert (
         call(
-            "share_engineering_context", backend="codex", summary="bug", context="trace"
+            "share_engineering_context",
+            backend="codex",
+            summary="inbox bug",
+            context="trace",
         )["status"]
         == "denied"
     )
@@ -143,7 +147,9 @@ def test_feedback_and_code_scope_each_require_new_confirmation(registered):
     service.status.return_value = {"backend": "codex"}
     console.confirm_tool_execution.return_value = False
     assert (
-        call("append_engineering_context", job_id="job", context="feedback")["status"]
+        call("append_engineering_context", job_id="job", context="inbox feedback")[
+            "status"
+        ]
         == "denied"
     )
     assert call("approve_engineering_code", job_id="job")["status"] == "denied"

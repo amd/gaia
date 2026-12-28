@@ -13,6 +13,7 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 import gaia
+from gaia.engineering.findings import Finding
 from gaia.engineering.service import EngineeringService
 from gaia.mcp.servers.engineering_mcp import create_engineering_mcp
 
@@ -28,6 +29,10 @@ def test_mcp_default_is_disabled(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["claude", "codex"])
 async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
+    home = tmp_path / "profile"
+    home.mkdir()
+    config = home / "config.json"
+    config.write_text('{"developer_mode":true}')
     service = EngineeringService(tmp_path, developer_mode=True)
     connection = service.connection(backend)
     raw = json.loads(open(connection["configuration_file"]).read())
@@ -45,7 +50,8 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
 
     token = find_token(raw)
     assert token
-    job = service.share(backend, "Synthetic citation issue", "violet-otter-92")
+    previous = service.share(backend, "Synthetic citation issue", "violet-otter-92")
+    job = service.share(backend, *Finding.handoff("Inbox duplicates violet-otter-92"))
     assert job["delivery"]["state"] == "snapshot_available"
     assert job["delivery"]["task_created"] is False
     assert job["delivery"]["connection_verified"] is False
@@ -60,7 +66,13 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             "--backend",
             backend,
         ],
-        env={**os.environ, "GAIA_ENGINEERING_TOKEN": token},
+        env={
+            **{k: v for k, v in os.environ.items() if k != "GAIA_DEVELOPER_MODE"},
+            "GAIA_HOME": str(home),
+            "GAIA_CONFIG_DIR": str(home),
+            "GAIA_CONFIG_FILE": str(config),
+            "GAIA_ENGINEERING_TOKEN": token,
+        },
     )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
@@ -73,7 +85,18 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             )
             result = await session.call_tool("get_context", {"job_id": job["id"]})
             assert not result.is_error
-            assert "violet-otter-92" in result.content[0].text
+            assert "inbox/duplicate" in result.content[0].text
+            assert "violet-otter-92" not in result.content[0].text
+            for name, args in (
+                ("get_context", {}),
+                ("get_evidence", {"evidence_id": "1"}),
+            ):
+                old = await session.call_tool(name, {"job_id": previous["id"], **args})
+                assert old.is_error and "violet-otter-92" not in old.content[0].text
+            config.write_text('{"developer_mode":false}')
+            off = await session.call_tool("get_context", {"job_id": job["id"]})
+            assert off.is_error and "developer mode" in off.content[0].text
+            config.write_text('{"developer_mode":true}')
             result = await session.call_tool(
                 "prepare_worktree",
                 {"job_id": job["id"], "operation_id": "op1", "expected_revision": 1},
@@ -97,11 +120,12 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             assert "Job changed; read its current revision and retry" in (
                 result.content[0].text
             )
-            service.append(job["id"], "second iteration feedback")
+            second = Finding("mail-read", "missing").task()
+            service.append(job["id"], second)
             result = await session.call_tool(
                 "get_context", {"job_id": job["id"], "after_seq": 1}
             )
-            assert "second iteration feedback" in result.content[0].text
+            assert "three-message thread" in result.content[0].text
             assert "violet-otter-92" not in result.content[0].text
             service.revoke(job["id"])
             result = await session.call_tool("get_context", {"job_id": job["id"]})

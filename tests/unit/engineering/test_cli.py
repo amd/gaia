@@ -67,7 +67,7 @@ def test_cli_denial_then_snapshot_share_and_revoke(tmp_path):
         "share",
         "codex",
         "--summary",
-        "Synthetic CLI test",
+        "Inbox duplicates reported by private-marker-5038",
         "--context-file",
         str(context),
     )
@@ -79,9 +79,11 @@ def test_cli_denial_then_snapshot_share_and_revoke(tmp_path):
     jobs = list((root / "jobs").iterdir())
     assert len(jobs) == 1
     store = JobStore(root)
-    assert (
-        store.context(jobs[0].name, "codex")["evidence"][0]["text"] == "violet-otter-92"
-    )
+    snapshot = store.context(jobs[0].name, "codex")
+    assert "artificial inbox" in snapshot["evidence"][0]["text"]
+    for marker in ("violet-otter-92", "private-marker-5038"):
+        assert marker not in str(snapshot)
+        assert marker not in approved.stdout and marker not in denied.stdout
     revoked = cli("--developer-mode", "--root", str(root), "revoke", jobs[0].name)
     assert revoked.returncode == 0
     assert store.read(jobs[0].name)["grant"]["revoked"]

@@ -177,7 +177,10 @@ void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, b
     const auto found = areas.find(tool);
     if (found == areas.end()) return;
     const auto& area = found->second;
-    if (latest.empty()) latest = area + "/feedback";
+    // A successful helper such as load_skill should not own the diagnosis
+    // for the mail operation that follows. Keep real incidents over successes.
+    if (failures.empty() && (latest.empty() || area != "skills"))
+        latest = area + "/feedback";
     if (ok && elapsed < 30.0) return;
     auto& symptom = failures[area];
     if (!ok) {
@@ -251,10 +254,10 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
     };
     const auto text = ToolParamType::STRING;
     const ToolParameter job{"job_id", text, true, "Engineering job ID."};
-    const ToolParameter context{"context", text, true, "Exact snapshot to share. Exclude credentials."};
-    add("share_engineering_context", "Ask to share a GAIA problem with a coding app and its model provider. This creates a handoff, not a running task.",
+    const ToolParameter context{"context", text, true, "GAIA feature and symptom only. Omit user details, messages and logs."};
+    add("share_engineering_context", "Ask to share a synthetic GAIA reproduction with a coding app and its model provider. This creates a handoff, not a running task.",
         {{"backend", text, true, "claude or codex"}, {"summary", text, true, "Problem summary"}, context});
-    add("append_engineering_context", "Ask to share another snapshot with this coding app.", {job, context});
+    add("append_engineering_context", "Ask to share another synthetic reproduction with this coding app.", {job, context});
     add("engineering_status", "Check the service and this chat's self-tests, or a specific engineering job.",
         {{"job_id", text, false, "Omit for service status."}}, false);
     add("revoke_engineering_context", "Stop future reads. Delivered snapshots cannot be recalled.", {job});

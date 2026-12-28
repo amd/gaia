@@ -55,10 +55,8 @@ def connection_config(backend: str, python: str, root: Path, client_token: str) 
                     "--backend",
                     backend,
                 ],
-                "env": {
-                    ENGINEERING_TOKEN_ENV_VAR: client_token,
-                    "GAIA_DEVELOPER_MODE": "1",
-                },
+                # Pairing must not pin Developer mode on after a settings change.
+                "env": {ENGINEERING_TOKEN_ENV_VAR: client_token},
             }
         }
     }

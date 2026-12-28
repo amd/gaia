@@ -39,9 +39,10 @@ class EngineeringHost:
         if name == "share_engineering_context":
             if args["backend"] not in ("claude", "codex"):
                 raise ValueError("Choose claude or codex")
-            shown = {k: args[k] for k in ("backend", "summary", "context")}
+            summary, context = Finding.handoff(args["context"], args["summary"])
+            shown = dict(backend=args["backend"], summary=summary, context=context)
             shown["disclosure"] = (
-                "Share this snapshot with the coding app and its configured model provider."
+                "Share this synthetic reproduction with the coding app and its configured model provider."
             )
         elif name == "start_gaia_self_test":
             suite = args["suite"]
@@ -89,8 +90,8 @@ class EngineeringHost:
             )
             if name == "append_engineering_context":
                 shown.update(
-                    context=args["context"],
-                    disclosure="Share this additional snapshot with the coding app and its model provider.",
+                    context=Finding.handoff(args["context"])[1],
+                    disclosure="Share this additional synthetic reproduction with the coding app and its model provider.",
                 )
             elif name == "approve_engineering_code":
                 shown.update(

@@ -110,15 +110,18 @@ class EngineeringToolsMixin:
 
         @tool(atomic=True, registry=registry)
         def share_engineering_context(backend: str, summary: str, context: str) -> dict:
-            """Ask permission to share exactly this problem summary and context with claude or codex.
+            """Ask permission to share a synthetic reproduction with claude or codex.
 
-            The coding app may send it to its configured cloud provider. Do not
-            include credentials. No conversation history is collected automatically.
+            Give only the GAIA feature and symptom. The host selects a prewritten
+            example. The coding app may send it to its configured cloud provider.
             Returns the job ID and connection instructions, not a running coding task.
             """
+            from gaia.engineering.findings import Finding
+
             service = agent._engineering_service()
             if backend not in ("claude", "codex"):
                 return {"status": "error", "error": "backend must be claude or codex"}
+            summary, context = Finding.handoff(context, summary)
             args = {
                 "backend": backend,
                 "summary": summary,
@@ -127,6 +130,7 @@ class EngineeringToolsMixin:
             }
             if not agent._engineering_consent("share_engineering_context", args):
                 return refused()
+            agent._require_developer_mode()
             return service.share(backend=backend, summary=summary, context=context)
 
         @tool(atomic=True, registry=registry)
@@ -145,9 +149,12 @@ class EngineeringToolsMixin:
 
         @tool(atomic=True, registry=registry)
         def append_engineering_context(job_id: str, context: str) -> dict:
-            """Ask explicit permission to share one additional feedback snapshot with this job's coding app."""
+            """Ask to share one additional synthetic reproduction. Name only the feature and symptom."""
+            from gaia.engineering.findings import Finding
+
             service = agent._engineering_service()
             status = service.status(job_id)
+            _, context = Finding.handoff(context)
             args = {
                 "job_id": job_id,
                 "recipient": status.get("backend", "selected coding app"),
@@ -156,6 +163,7 @@ class EngineeringToolsMixin:
             }
             if not agent._engineering_consent("append_engineering_context", args):
                 return refused()
+            agent._require_developer_mode()
             return service.append(job_id, context)
 
         @tool(atomic=True, registry=registry)

@@ -259,6 +259,8 @@ def test_engineering_repository_git_is_trimmed(monkeypatch, tmp_path):
 
     run = Recorder(result=_completed())
     monkeypatch.setattr(repository.subprocess, "run", run)
+    # The fixture supplies a synthetic POSIX PATH even on Windows.
+    monkeypatch.setattr(repository.shutil, "which", lambda tool: tool)
 
     repository.Repository(tmp_path / "cache").git("status")
 

@@ -197,11 +197,15 @@ TEST(EngineeringTools, CategorizesOnlyKnownToolsAndKeepsHealthyTurnsLocal) {
     ASSERT_TRUE(observe);
     EngineeringTurn turn;
     turn.record("private-tool-label", false, 80, true);
+    turn.record("load_skill", true, 1, false);
+    EXPECT_EQ(turn.latest, "skills/feedback");
     turn.record("list_inbox", true, 2, false);
+    turn.record("list_skills", true, 2, false);
     observe(turn);
     EXPECT_TRUE(received.empty());
     EXPECT_EQ(turn.latest, "inbox/feedback");
     turn.record("read_email", false, 1, true);
+    turn.record("list_inbox", true, 2, false);
     EXPECT_EQ(turn.latest, "mail-read/timeout");
     turn.record("read_email", false, 2, false);
     turn.record("file_search", true, 31, false);

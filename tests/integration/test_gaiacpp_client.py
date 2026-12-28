@@ -426,7 +426,7 @@ _SCRIPT = [
                 "name": "share_engineering_context",
                 "arguments": {
                     "backend": "codex",
-                    "summary": "Test report",
+                    "summary": "Inbox duplicates reported by synthetic-customer-4431",
                     "context": "Only this test snapshot",
                 },
             }
@@ -3372,7 +3372,14 @@ def test_native_engineering_service_round_trip(pc, tmp_path, decision, service_p
         result = agent.ask("share a test snapshot", timeout=120)
     assert len(asked) == 1, result.answer
     assert asked[0]["action"] == "share_engineering_context"
-    assert "Only this test snapshot" in asked[0]["summary"]
+    assert "inbox/duplicate" in asked[0]["summary"]
+    for marker in ("Only this test snapshot", "synthetic-customer-4431"):
+        assert marker not in str(asked)
+        assert marker not in result.answer
+        assert all(
+            marker not in path.read_text(encoding="utf-8")
+            for path in (tmp_path / "private" / "jobs").rglob("*.json")
+        )
     assert "model provider" in asked[0]["summary"]
     assert not asked[0].get("always_scope")
     jobs = list((tmp_path / "private" / "jobs").iterdir())

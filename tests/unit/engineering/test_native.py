@@ -50,10 +50,15 @@ def test_approval_is_one_use_and_cannot_change_the_recipient(host):
     shown = host.prepare(
         action,
         dict(
-            summary="symptom", backend="codex", context="private", disclosure="trust me"
+            summary="Inbox timeout for private-user",
+            backend="codex",
+            context="private-marker",
+            disclosure="trust me",
         ),
     )
     assert "model provider" in shown["disclosure"]
+    assert "private" not in str(shown)
+    assert shown["summary"] == "inbox/timeout"
     with pytest.raises(PermissionError):
         host.execute(action, dict(shown, backend="claude"))
     with pytest.raises(PermissionError):
@@ -65,8 +70,12 @@ def test_revision_and_coding_app_are_from_the_store(host):
     job = host.service.store.create("claude", "symptom", "context", {})
     action = "append_engineering_context"
     shown = host.prepare(
-        action, dict(job_id=job["id"], context="update", recipient="codex")
+        action,
+        dict(
+            job_id=job["id"], context="inbox update private-marker", recipient="codex"
+        ),
     )
+    assert "private-marker" not in str(shown)
     assert shown["recipient"] == "claude"
     assert host.execute(action, shown)["revision"] > job["revision"]
     with pytest.raises(PermissionError):

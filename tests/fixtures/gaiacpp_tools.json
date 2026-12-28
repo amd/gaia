@@ -307,6 +307,7 @@
     "share_engineering_context",
     "sign_in_cli",
     "start_gaia_fix",
+    "start_gaia_self_test",
     "undo_skill_changes",
     "update_memory",
     "write_clipboard"

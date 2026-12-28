@@ -1,6 +1,6 @@
 ---
 name: gaia-harness-engineering
-description: Help a developer report a GAIA TUI, WebUI or agent problem, explicitly share a snapshot with Claude Code or Codex through MCP, and validate isolated worktree fixes.
+description: Help a developer report a GAIA TUI, WebUI or agent problem, approve a synthetic reproduction for a coding app and validate isolated worktree fixes.
 ---
 
 # Developer handoff
@@ -9,28 +9,25 @@ This skill is enabled by the host only in developer mode. Start only when the
 developer reports a problem or requests an improvement. Do not automatically
 assess friction or start coding. Keep GAIA available for daily work.
 
-There are two ways to get a fix. When the developer asks GAIA to fix it itself
-("fix it", "can you fix that"), use `start_gaia_fix` with a complete problem
-statement: what happens, how to see it, and what should happen instead. The
-coder sees only that text. Leave `coder` empty, so the one the developer chose
-on the Developer screen does the work; name `gaia` or `claude-code` only when
-they ask for that one. It asks the developer for approval, returns a
-`fix_id` at once and runs in the background. Say that it has started and where
-to look; report it as done only after `gaia_fix_status` says `finished`, and
-then give the worktree, the branch and the files changed. Nothing is applied to
-the running GAIA: the developer reviews and merges the branch. Use
-`coder="claude-code"` only when the developer asks for Claude Code. When the
-developer wants to work in their own coding app instead, follow the steps
-below.
+When the developer asks GAIA to fix itself, call `start_gaia_fix` with the
+affected feature and symptom, such as “inbox duplicates”. Never copy names,
+paths, messages, logs, tool arguments or trace bodies. The host prepares a
+synthetic reproduction for approval. Leave `coder` empty unless the developer
+asks for a specific one. Give the returned `fix_id` and check `gaia_fix_status`
+for progress. Distinguish an edited worktree from a verified fix. The developer
+can review the diff and open a separate preview in Developer settings.
+Never push or publish from chat. An external coder requires manual review.
+
+If the developer explicitly requests a separate coding-app handoff, follow
+these steps.
 
 1. Clarify expected and observed behavior. Use `engineering_status` without a
    job ID to inspect source-cache initialization and coding-app setup. Surface
    failures and connection instructions; do not claim connection or task launch
    merely because the app exists.
-2. Select `claude` or `codex` with the developer. Prepare a concise summary and
-   selected evidence. Do not collect entire histories, unrelated files or
-   credentials. `share_engineering_context` shows the exact summary and context
-   and requests fresh approval before the selected coding app can read them.
+2. Select `claude` or `codex` with the developer. Name just the feature and
+   symptom. `share_engineering_context` shows the prewritten reproduction and
+   asks for fresh approval before the selected coding app can read it.
    The app may use a cloud provider; its existing filesystem permissions remain
    independent of this bridge. Never use shell, file tools or another MCP tool
    to bypass this approval. Bypass-permissions mode cannot approve sharing.
