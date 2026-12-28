@@ -38,6 +38,7 @@ import requests
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.this_pc import proxies_for
 from gaia.ui.api_token import UITokenError
+from gaia.ui.run_activity import AUTO_CHECK_PHASE, AUTO_CHECKED_PHASE
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
     _THINK_TAG_SUB_RE,
@@ -187,6 +188,7 @@ class TurnTracker:
         self.saw_done = False
         self.history_notice: Optional[str] = None
         self.live_status: Optional[str] = None
+        self._auto_status = False
         self.event_count = 0
         self._tool_since_text = False
         self._on_prompt = on_prompt
@@ -322,8 +324,15 @@ class TurnTracker:
     def _add_step(self, step: Dict[str, Any]) -> None:
         self.steps.append(step)
 
+    def _clear_auto_status(self) -> None:
+        if self._auto_status:
+            self.live_status = None
+            self._auto_status = False
+
     def _fold_step(self, etype: str, event: Dict[str, Any]) -> None:
         last: Dict[str, Any] = self.steps[-1] if self.steps else {}
+        if etype in ("tool_end", "tool_result"):
+            self._clear_auto_status()
         if etype == "tool_end":
             tool = self._last_tool_step()
             if tool:
@@ -376,8 +385,14 @@ class TurnTracker:
             if status == "history_cut":
                 self.history_notice = msg or None
                 return
-            if event.get("phase") and msg:
+            phase = event.get("phase")
+            auto = phase in (AUTO_CHECK_PHASE, AUTO_CHECKED_PHASE)
+            if phase and msg:
                 self.live_status = msg
+                self._auto_status = auto
+            # The check and its decision narrate the same running call.
+            if auto:
+                return
             if msg.lower().startswith("executing ") or msg.startswith("Agent: "):
                 return
             if status not in ("working", "warning", "info"):
@@ -411,6 +426,7 @@ class TurnTracker:
             )
             self._tool_since_text = True
             self.live_status = None
+            self._auto_status = False
         elif etype == "plan":
             self._add_step(
                 {
@@ -460,6 +476,8 @@ class TurnTracker:
         if error:
             self.error = error
         self.ended_at = time.monotonic()
+        # Failed and cancelled turns can finish without a tool result.
+        self._clear_auto_status()
         self.pending_prompt = None
         self.pending_question = None
         for step in self.steps:

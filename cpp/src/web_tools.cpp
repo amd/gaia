@@ -27,6 +27,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -54,6 +55,7 @@
 #include "gaia/json_utils.h"
 #include "gaia/mcp_registry.h"
 #include "gaia/process.h"
+#include "html_text.h"
 #include "pdf_text.h"
 #include "replace_file.h"
 #include "retry_after.h"
@@ -506,6 +508,13 @@ void replaceAll(std::string& s, const std::string& from, const std::string& to) 
     s = std::move(out);
 }
 
+const std::unordered_map<std::string, const char*>& namedCharacters() {
+    static const std::unordered_map<std::string, const char*> names = {
+#include "html_entities.inc"
+    };
+    return names;
+}
+
 std::string decodeHtmlEntities(std::string s) {
     for (const auto& [ent, rep] : std::initializer_list<std::pair<const char*, const char*>>{
              {"&nbsp;", " "},
@@ -550,6 +559,17 @@ std::string decodeHtmlEntities(std::string s) {
                     // An entity naming half of a UTF-16 pair is dropped.
                     if (detail::isUnicodeScalar(cp)) detail::appendUtf8(out, cp);
                     i = semi + 1;
+                    continue;
+                }
+            }
+        } else if (s[i] == '&') {
+            size_t end = i + 1;  // no name is longer than "thetasym"
+            while (end < s.size() && end < i + 9 && std::isalnum(static_cast<unsigned char>(s[end]))) ++end;
+            if (end < s.size() && s[end] == ';') {
+                const auto named = namedCharacters().find(s.substr(i + 1, end - i - 1));
+                if (named != namedCharacters().end()) {
+                    out += named->second;
+                    i = end + 1;
                     continue;
                 }
             }
@@ -2380,7 +2400,7 @@ std::string pageText(const std::string& url, const std::string& type, const std:
     for (const char* charset : {"iso-8859-1", "windows-1252"}) western = western || type.find(charset) != std::string::npos;
     std::string text = kind == TextKind::Utf16 ? decodeLegacyText(body) : body;
     if (western && kind != TextKind::Utf16) repairLegacyBytes(text);
-    return html ? WebTools::htmlToText(text) : text;
+    return html ? detail::htmlPageText(text) : text;
 }
 
 }  // namespace

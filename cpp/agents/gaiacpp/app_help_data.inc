@@ -1569,6 +1569,10 @@ constexpr SectionEntry kSections[] = {
          "| **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |\n"
          "| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |\n"
          "\n"
+         "GAIA searches the title and readable text of a saved HTML page, including table rows.\n"
+         "If JavaScript fills in the page and GAIA finds no readable text, open it in a\n"
+         "browser, print it to PDF and attach the PDF instead.\n"
+         "\n"
          "In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide\n"
          "the values of settings whose names end in a word such as `password`, `secret`,\n"
          "`token` or `credential`, or in a key such as `api_key` or `private_key`, before it\n"
@@ -3398,7 +3402,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
+     "- **A frozen page doesn't hold you up.** If a page stops answering when you or\n"
+         "  GAIA open another address in its tab, it is ended after about 10 seconds and\n"
+         "  the new page loads. Anything typed into the frozen page is lost. Back, Forward\n"
+         "  and Reload don't end a frozen page; open an address instead.\n"
+         "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
          "  page, inspecting that page rather than GAIA.\n"
          "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
          "  and height you type, turned sideways with **Rotate**, and in light or dark\n"
@@ -3499,8 +3507,10 @@ constexpr SectionEntry kSections[] = {
          "  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n"
          "  pressing Enter, asks the same way on a page that shows such a button.\n"
          "- **The prompt names what GAIA will press.** It reads like *Click the button\n"
-         "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
-         "  own name for the button, so check the site after them. If GAIA can't tell\n"
+         "  \"Open the gate\" on http://localhost:5173*. When several buttons share a name,\n"
+         "  it adds the words beside the one GAIA picked, like *Click the button \"Add to\n"
+         "  cart\" in \"Desk lamp $20\"*. The words in quotes come from the page, so check\n"
+         "  the site after them. If GAIA can't tell\n"
          "  what it would press, or the page has changed since it looked, the prompt says so.\n"
          "- **GAIA doesn't send the same thing twice.** After a press that sent\n"
          "  something, such as an order, it won't press the same button again while the\n"
@@ -3512,14 +3522,14 @@ constexpr SectionEntry kSections[] = {
          "  to open the window.\n"
          "- **GAIA doesn't ask about an address the pane can't open,** such as the port\n"
          "  one of GAIA's own services uses. It is told why and what to use instead.\n"
-         "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
-         "  this chat is read straight away, so previewing what it built just works.\n"
-         "- **Any other site asks first, `localhost` included,** with **Allow once**,",
+         "- **Dev servers GAIA started need no approval.** A server GAIA started for",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
+     "  this chat is read straight away, so previewing what it built just works.\n"
+         "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
+         "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
          "  programs on this PC listen on `localhost` too, so a local page is not\n"
          "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
          "  page moves to another site while GAIA is reading it,\n"
@@ -3576,7 +3586,9 @@ constexpr SectionEntry kSections[] = {
          "without asking to start a server.\n"
          "\n"
          "An app with its own dev command defines its servers in `.gaia/launch.json` at\n"
-         "the top of the project. When that file exists, GAIA uses it:\n"
+         "the top of the project. Check this file before starting a server. If it lists\n"
+         "several configurations, tell GAIA which one to start by name, such as `web`\n"
+         "in this example.\n"
          "\n"
          "```json\n"
          "{\n"
@@ -3637,12 +3649,20 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 Dev servers \342\200\272 For developers: who owns a server, and what stops it",
-     "- **Servers start only this way.** A shell command or Python script that\n"
-         "  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)\n"
-         "  is refused, because those tools wait for the command to finish and would\n"
-         "  hang the turn. GAIA is told to use the dev server instead, or, outside the\n"
-         "  desktop app, to ask you to run it in your own terminal. The browser does not\n"
-         "  open `file://` pages; GAIA serves the file's folder instead.\n"
+     "- **Previewing a page.** In Ask and Auto, GAIA refuses a shell command it\n"
+         "  recognizes as waiting for a server, such as `python -m http.server` or\n"
+         "  `npm run dev`. It suggests the browser pane's dev server if available.\n"
+         "  For a short test outside the pane, bind the server to `127.0.0.1`, start\n"
+         "  it in the background, stop it after the check and keep the check's exit\n"
+         "  status. To keep it running, use your own terminal. A background\n"
+         "  server that other computers on your network could reach is refused too.\n"
+         "  Full access runs the command as requested. Scripts such as `npm run dev:seed` still run.\n"
+         "  If `npm start` ends by itself, you can run it in your own terminal. On Linux with GNU\n"
+         "  `timeout`, you can also ask GAIA to run `timeout 120 npm start`.\n"
+         "  If a shell command times out, GAIA can flag a\n"
+         "  possible server. Check which step was running before giving it more time.\n"
+         "  A timed-out check that may have started a server stops polling. The browser\n"
+         "  serves a page from its folder instead of opening a `file://` link.\n"
          "- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n"
          "  running server. **Dev servers** names the chat that started each one, and\n"
          "  deleting a chat stops the servers no other chat has asked for. GAIA in one\n"

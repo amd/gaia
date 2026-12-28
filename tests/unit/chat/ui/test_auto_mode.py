@@ -30,6 +30,7 @@ from gaia.ui.auto_mode import (
 )
 from gaia.ui.database import ChatDatabase
 from gaia.ui.routers.chat import router as chat_router
+from gaia.ui.run_activity import RunActivity
 from gaia.ui.sse_handler import SSEOutputHandler
 
 AUTO_RAN = "Auto mode is on, so GAIA didn't ask first."
@@ -613,6 +614,56 @@ class TestInProcessGate:
         assert checking[0]["message"] == "Checking whether this needs your OK…"
         handler.cancelled.set()
         assert handler.auto_reviewer.stopped() is True
+
+    @pytest.mark.parametrize(
+        "verdict",
+        [
+            Verdict(True, checked=True),
+            Verdict(False, "Deletes files.", checked=True, code="flagged"),
+        ],
+        ids=["allowed", "asked"],
+    )
+    def test_the_live_line_goes_back_to_the_step_once_decided(self, verdict):
+        """Two commands in a row, seen the way the chat list sees them."""
+        activity = RunActivity()
+        handler = auto_handler(verdict)
+        for command in ("du -sh /c/*", "pytest"):
+            args = {"command": command}
+            activity.observe(
+                {"type": "tool_start", "tool": "run_shell_command", "narration": "x"}
+            )
+            handler.confirm_tool_execution("run_shell_command", args, timeout=0.05)
+            seen = []
+            for event in _events(handler):
+                activity.observe(event)
+                seen.append((event.get("phase"), activity.step.get("status")))
+                if event["type"] == "permission_request":
+                    assert activity.step.get("status") is None
+            assert ("auto_check", "Checking whether this needs your OK…") in seen
+            assert ("auto_checked", None) in seen
+            assert activity.step == {
+                "kind": "tool",
+                "tool": "run_shell_command",
+                "narration": "x",
+            }
+
+    def test_a_check_that_dies_still_ends_on_the_live_line(self):
+        handler = auto_handler(Verdict(True, checked=True))
+
+        def dies(*args, on_check, **kwargs):
+            on_check()
+            raise KeyboardInterrupt
+
+        handler.auto_reviewer.review = dies
+        with pytest.raises(KeyboardInterrupt):
+            handler.auto_verdict("run_shell_command", {"command": "pytest"})
+        assert [e["phase"] for e in _events(handler)] == ["auto_check", "auto_checked"]
+
+    def test_a_call_that_needs_no_check_says_nothing_about_one(self):
+        handler = auto_handler(Verdict(True))
+        handler.auto_reviewer.review = lambda *args, **kwargs: Verdict(True)
+        handler.auto_verdict("run_shell_command", {"command": "pytest"})
+        assert _events(handler) == []
 
     def test_a_flagged_call_asks_with_the_reason(self):
         handler = auto_handler(

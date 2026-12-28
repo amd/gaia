@@ -6085,6 +6085,55 @@ async function runCommandPrinting(page: Page, locale: string, lines: string[]): 
     await box.press('Enter');
 }
 
+// Two commands Auto checks and lets run; `window.__send` plays the turn one event at a time.
+async function runAutoCheckedCommand(page: Page, theme: 'light' | 'dark'): Promise<(events: object[]) => Promise<void>> {
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+        await p.addInitScript(() => {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+                if (!url.includes('/api/chat/send')) return realFetch(input, init);
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        (window as unknown as { __send: (e: object) => void }).__send = (e) =>
+                            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+                    },
+                });
+                return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+            };
+        });
+    }, theme);
+    const box = page.getByRole('textbox').first();
+    await box.fill("What's using the most space on this PC?");
+    await box.press('Enter');
+    await page.waitForFunction(() => '__send' in window);
+    return (events) => page.evaluate((list) => {
+        for (const e of list) (window as unknown as { __send: (e: object) => void }).__send(e);
+    }, events);
+}
+
+for (const theme of ['light', 'dark'] as const) {
+    test(`the live line leaves "Checking whether this needs your OK" once Auto decides (${theme})`, async ({ page }) => {
+        const send = await runAutoCheckedCommand(page, theme);
+        const checking = page.getByText('Checking whether this needs your OK');
+        for (const [n, narration] of ['Checking folder sizes', 'Listing files in Downloads'].entries()) {
+            await send([
+                { type: 'tool_start', tool: 'run_shell_command', detail: '', narration },
+                { type: 'status', status: 'working', phase: 'auto_check', message: 'Checking whether this needs your OK…' },
+            ]);
+            await expect(checking.first()).toBeVisible();
+            await send([
+                { type: 'status', status: 'working', phase: 'auto_checked', message: narration },
+                { type: 'status', status: 'warning', message: `Auto mode is on, so GAIA didn't ask first. ${narration}` },
+            ]);
+            await expect(checking).toHaveCount(0);
+            await expect(page.getByText(narration).first()).toBeVisible();
+            await shot(page, `auto-checked-${n + 1}-${theme}`);
+            await send([{ type: 'tool_result', success: true, summary: 'ok' }]);
+        }
+    });
+}
+
 async function shot(page: Page, name: string): Promise<void> {
     await expectNoFixtureGap(page);
     const dir = process.env.GAIA_VISUAL_SHOTS;

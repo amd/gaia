@@ -118,7 +118,20 @@ test("on a site that is always allowed, only what can't be undone asks", async (
   assert.deepEqual(rest.Continue.asked, [`Click the button "Continue", which shows "Delete account", ${on}`]);
   assert.match(rest.Coupon.asked[0], /press Enter in the field "Coupon".* which Enter may press/);
   assert.match(rest.Tip.asked[0], /^Clear and press Enter in .* The page has "Pay", which Enter may press/);
+  assert.match(rest.Voucher.asked[0], /The page has "Place order", which Enter may press/, "far more than GAIA looks through");
   assert.match(rest.Promo.asked[0], /The page has "Place order", which Enter may press/, "the page has more than GAIA lists");
+});
+
+test("a frozen page doesn't stop the next one from opening", async () => {
+  const { frozen } = await ran();
+  assert.match(frozen.said, /\?Jump/);
+  assert.equal(frozen.orders, 1);
+});
+
+test("a slow first page in a new tab is waited for, not asked for twice", async () => {
+  const { slow, slowVisits } = await ran();
+  assert.match(slow, /here at last/);
+  assert.equal(slowVisits, 1);
 });
 
 test("a page with unsaved changes is kept, and the next address opens beside it", async () => {
@@ -146,4 +159,33 @@ test("scrolling a long page reads on from there, to its last line and back", asy
   assert.match(long.page.down, /Text that stays on screen:\W+n?Saved just now/);
   assert.doesNotMatch(long.page.down, /hidden words/);
   assert.match(long.app.down, /Text that stays on screen:\W+n?Folder[^]*\(text truncated\)/);
+});
+
+test("each of many same-named buttons can be told apart and pressed", async () => {
+  const { store } = await ran();
+  assert.match(store.page, /link \W+Help/, "repeats don't push out other controls");
+  assert.match(store.page, /Add to cart\W+in\W+Product 50 /, "links don't push out the buttons");
+  assert.match(store.page, /more elements omitted; scroll to where they are/);
+  assert.equal(store.cart, "Cart: got-6 got-200");
+});
+
+test("a page with no box around each item still names its buttons and reads every kind of control", async () => {
+  const { flat } = await ran();
+  assert.match(flat.page, /Solution\W+in\W+Exercise one Sum/);
+  assert.match(flat.page, /Solution\W+in\W+Exercise two Sort/);
+  assert.match(flat.page, /option\W+Three/);
+  assert.equal(flat.quantity, "4", "a number that changes far down the page is a change");
+});
+
+test("a repeated control is named by its own row, heading or label, and never by its neighbour's", async () => {
+  const listed = (await ran()).flat.unsure.split("Page text:")[0].replace(/\\+/g, "");
+  const named = (kind) => Array.from(listed.matchAll(new RegExp(`\\] ${kind}( in "[^"]*")?n?`, "g")), ([, near]) => near || "");
+  assert.deepEqual(named('button "Delete"'), ["", ""]);
+  assert.deepEqual(named('button "Remove"'), ["", ""], "the headings come after their buttons");
+  assert.deepEqual(named('button "Erase"'), ["", ""], "either heading could be its own");
+  assert.deepEqual(named("checkbox"), [' in "Tea"', ' in "Coffee"']);
+  assert.deepEqual(named("radio"), ["", ""]);
+  assert.deepEqual(named('button "Go"'), [' in "Icon"', ' in "Plain"']);
+  assert.deepEqual(named('button "Add"'), [' in "Lamp $5 Add"', ' in "Chair $5 Add"']);
+  assert.deepEqual(named('button "Refund"'), [' in "Ann order 9, paid in full by card Refund"', ' in "Bob order 4, paid in full by card Refund"']);
 });
