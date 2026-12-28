@@ -22,7 +22,9 @@ AREAS = {
         "Inbox triage",
         "Inspect hub/skills/inbox-triage/SKILL.md and the read tools in cpp/agents/gaiacpp/mail_tools.cpp. "
         "Use an artificial inbox with two messages in a single thread, one unread newsletter and one "
-        "request awaiting a reply. Triage each thread once. Do not contact a mailbox, draft or send mail.",
+        "older urgent request awaiting a reply. Triage each thread once using its stable thread ID, "
+        "keeping separate conversations with identical subjects. Preserve urgent-first ordering even "
+        "if a newsletter is newer. Do not contact a mailbox, draft or send mail.",
     ),
     "mail-search": (
         "Mail search",
@@ -78,9 +80,17 @@ AREAS = {
     "response": (
         "Agent responses",
         "Inspect the native turn loop in cpp/src/agent.cpp and related mocked tests. "
-        "Use a stub provider returning a partial response, a tool error and a successful retry. "
+        "Use a stub provider, including a successful turn after the failure. "
         "Preserve cancellation, confirmation requirements and accurate final status.",
     ),
+}
+
+# The only evidence carried forward from a turn is an allowlisted pair.
+# Vary the reproduction with the failure without attaching any source event.
+REPRODUCTIONS = {
+    "response/repeated": "Replay repeated identical tool calls. Verify a bounded stop, distinct calls still work and no side effect repeats.",
+    "response/empty": "Replay empty streamed replies with no tool calls. Check recovery on the next valid reply and a truthful stop if all replies stay empty.",
+    "response/failed": "Send a malformed tool call followed by a valid one. Check recovery without executing invalid arguments or claiming a failed tool ran.",
 }
 
 SYMPTOMS = {
@@ -248,8 +258,9 @@ class Finding:
                 "without echoing the value and must still explain how to select 1, 0 or unset. "
                 "If already correct, make no change. Otherwise add a small standalone Python regression."
             )
+        case = REPRODUCTIONS.get(self.code, SYMPTOMS[self.symptom])
         return (
-            f"{AREAS[self.area][0]}. {SYMPTOMS[self.symptom]} {AREAS[self.area][1]} "
+            f"{AREAS[self.area][0]}. {case} {AREAS[self.area][1]} "
             "Find a specific defect that explains this behavior before editing. If the reproduction "
             "already works, report no change. Use only synthetic data in regressions."
         )

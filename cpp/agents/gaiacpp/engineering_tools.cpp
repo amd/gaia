@@ -210,6 +210,20 @@ void EngineeringTurn::record(const std::string& tool, bool ok, double elapsed, b
     latest = area + "/" + symptom;
 }
 
+void EngineeringTurn::finish(const std::string& stopReason) {
+    // The same stop codes go to the turn log. Reduce them here, without
+    // reading a log file, an exception message or any provider output.
+    // Keep a more specific tool diagnosis and avoid counting a turn twice.
+    if (!failures.empty()) return;
+    const char* symptom = nullptr;
+    if (stopReason == "loop") symptom = "repeated";
+    else if (stopReason == "empty") symptom = "empty";
+    else if (stopReason == "tool_call_format") symptom = "failed";
+    else return;
+    failures.emplace("response", symptom);
+    latest = std::string("response/") + symptom;
+}
+
 std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
                               EngineeringRequest request, EngineeringObserver* observe,
                               std::shared_ptr<EngineeringSession> session) {

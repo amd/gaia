@@ -434,6 +434,7 @@ _SCRIPT = [
         "then": "Checked handoff.",
         "echo_results": True,
     },
+    {"when": "synthetic blank turn 7823", "then": ""},
     {
         "when": "the scripted repair file",
         "tool_calls": [{"name": "file_read", "arguments": {"path": "sample.txt"}}],
@@ -3444,6 +3445,8 @@ def test_native_engineering_self_tests_require_permission_in_full_access(
     "request_text,blocked",
     [
         ("Fix this bug in GAIA. See the scripted repair file.", True),
+        ("Fix that search problem in GAIA. See the scripted repair file.", True),
+        ("Fix my project using GAIA. Read the scripted repair file.", False),
         ("GAIA, fix this bug in my project. Read the scripted repair file.", False),
     ],
 )
@@ -3469,6 +3472,27 @@ def test_native_engineering_keeps_a_self_repair_out_of_personal_files(
     assert ("synthetic-sensitive-4272" not in str(results)) is blocked
     if blocked:
         assert "start_gaia_fix" in str(results)
+
+
+def test_native_engineering_recognizes_empty_replies_without_saving_log_text(
+    pc, tmp_path, service_python
+):
+    from gaia import developer_mode
+
+    _, common = pc
+    root = tmp_path / "engineering"
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory"]
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_PYTHON=service_python,
+        GAIA_GAIACPP_PATH=str(common["binary"].resolve()),
+        GAIA_ENGINEERING_HOME=str(root),
+    )
+    with Session(**common) as agent:
+        agent.ask("synthetic blank turn 7823", timeout=90)
+    assert json.loads((root / "findings.json").read_text()) == {"response/empty": 1}
+    assert not (root / "cache").exists()
 
 
 def test_native_engineering_uses_only_the_previous_failure_category(

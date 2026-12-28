@@ -74,6 +74,14 @@ def test_an_ambiguous_fix_uses_the_previous_turn_or_asks_for_the_feature():
         Finding.feedback("fix this")
 
 
+def test_synthetic_reproductions_keep_the_feature_constraints():
+    assert "malformed tool call" in Finding("response", "failed").task()
+    assert "empty streamed replies" in Finding("response", "empty").task()
+    assert "identical tool calls" in Finding("response", "repeated").task()
+    inbox = Finding("inbox", "duplicate").task()
+    assert "urgent-first" in inbox and "identical subjects" in inbox
+
+
 def test_every_synthetic_task_is_finite_and_has_a_reproduction():
     for area in AREAS:
         for symptom in SYMPTOMS:

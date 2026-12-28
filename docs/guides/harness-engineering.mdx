@@ -75,8 +75,11 @@ The first run may need time to download dependencies.
 3. **Inspect the result.** In **Fixes**, select the repair and choose
    **View changes**. You can run the checks after reviewing a proposal.
    GAIA runs focused suites on an export of the recorded revision, including
-   matching existing tests. Python regressions must fail on the original
-   source. Empty or skipped checks cannot verify a repair. A failed check can
+   matching existing tests. The new regression must fail on the original
+   source and pass on the proposed revision. This applies to Python, Agent UI
+   and native fixes. For C++ use an existing test file registered in
+   `tests_mock`. GAIA builds the agent and the selected test files on both
+   revisions. Empty or skipped checks cannot verify a repair. A failed check can
    trigger one correction attempt. Closing the chat can interrupt its worker.
 4. **Try the fix.** On a verified revision choose **Start preview** and then
    **Open preview**. The separate local app has fresh storage and Developer
@@ -109,9 +112,11 @@ background proposals and the self-tester have no publish tool.
 ## Daily observations and self-tests
 
 In eligible chats, the native agent groups failures, timeouts, repeated errors
-and slow tools into local findings. A brief feature hint can scope “fix that”
-on the next turn. Private and cancelled turns are excluded. You can dismiss
-an individual finding.
+and slow tools into local findings. It can also recognize empty replies, tool
+loops and malformed calls from the turn's stop code, without opening any log
+files. A specific tool failure takes priority over a general stop code. A brief
+feature hint can scope “fix that” on the next turn. Private and cancelled turns
+are excluded. You can dismiss an individual finding.
 
 **Propose fixes for repeated problems** is a second, independent opt-in.
 After two observations of a category GAIA may prepare a local proposal. The

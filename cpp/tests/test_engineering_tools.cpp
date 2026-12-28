@@ -259,6 +259,31 @@ TEST(EngineeringTools, CategorizesOnlyKnownToolsAndKeepsHealthyTurnsLocal) {
     clear();
 }
 
+TEST(EngineeringTools, OnlyKnownTurnStopsBecomeFindings) {
+    EngineeringTurn turn;
+    for (const char* code : {"", "error", "cancelled", "cap", "time", "private-synthetic-4272"}) {
+        turn.finish(code);
+        EXPECT_TRUE(turn.latest.empty());
+        EXPECT_TRUE(turn.failures.empty());
+    }
+    turn.finish("empty");
+    EXPECT_EQ(turn.latest, "response/empty");
+    EXPECT_EQ(turn.failures.at("response"), "empty");
+    turn = {};
+    turn.record("list_inbox", true, 2, false);
+    turn.finish("loop");
+    EXPECT_EQ(turn.latest, "response/repeated");
+    EXPECT_EQ(turn.failures.at("response"), "repeated");
+    turn = {};
+    turn.finish("tool_call_format");
+    EXPECT_EQ(turn.latest, "response/failed");
+    turn = {};
+    turn.record("list_inbox", false, 2, true);
+    turn.finish("empty");
+    EXPECT_EQ(turn.latest, "inbox/timeout");
+    EXPECT_EQ(turn.failures.size(), 1u);
+}
+
 TEST(EngineeringTools, MissingFilesAreNotFailedRetries) {
     EngineeringTurn turn;
     turn.record("file_read", false, 0.3, false, true);

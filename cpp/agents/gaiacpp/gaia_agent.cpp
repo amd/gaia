@@ -3605,6 +3605,7 @@ void GaiaAgent::onTurnEnd() {
                                              error.find("does not exist") != std::string::npos;
                     turn.record(call.name, call.ok(), call.wallSeconds - call.approvalWaitSeconds, timeout, missingFile);
                 }
+                turn.finish(turnStopReason());
             }
             observeEngineering_(turn);
         } catch (const std::exception&) {

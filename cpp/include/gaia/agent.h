@@ -787,6 +787,9 @@ protected:
     /// (for answer review): what the user typed, minus input no check should scan.
     const std::string& turnRequest() const { return turnRequest_; }
 
+    /// Internal stop code at onTurnEnd(). Empty on cancellation, budget or rate limits.
+    const std::string& turnStopReason() const { return turnStopReason_; }
+
     /// Whether the query in progress came with setTurnMaterial() text.
     bool hasTurnMaterial() const { return hasTurnMaterial_; }
 
@@ -1084,6 +1087,7 @@ private:
 
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
+    std::string turnStopReason_;
     /// setTurnMaterial() text as the model gets it: fenced, and cut to `maxBytes`.
     std::string frameTurnMaterial(const std::string& text, size_t maxBytes);
     std::string nextMaterial_;
