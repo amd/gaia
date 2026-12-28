@@ -278,6 +278,9 @@ type queryRequest struct {
 	// because an empty list is what asks for the first turn's record and nil
 	// omits the key for a peer below 2.25.
 	Turns *[]json.RawMessage `json:"turns,omitempty"`
+	// Turns is the whole chat, so the agent may summarize the older ones. Sent
+	// only with Turns and SessionID, to a peer that takes it (negotiate.go).
+	TurnsComplete bool `json:"turns_complete,omitempty"`
 }
 
 // Send starts one turn. The returned channel carries the canonical event types
@@ -377,6 +380,7 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 		AllowedPaths:       allowedPaths,
 		WorkspaceFolders:   workspaceFolders,
 		Turns:              turns,
+		TurnsComplete:      peer.supportsCompleteTurns,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("could not encode the '%s' query request: %w", s.agentID, err)
@@ -436,6 +440,10 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 			return nil, fmt.Errorf(
 				"the '%s' agent is still finishing the previous turn on this session (%s). "+
 					"Wait a moment and try again",
+				s.agentID, detail)
+		case http.StatusRequestEntityTooLarge:
+			return nil, fmt.Errorf(
+				"this chat is too large to send to the '%s' agent (%s). Use /clear to start a new one",
 				s.agentID, detail)
 		case http.StatusBadGateway:
 			if strings.Contains(detail, "did not answer") && !strings.Contains(detail, "Timeout") {

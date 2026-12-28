@@ -129,6 +129,13 @@ const (
 	turnsContractMinor = 25
 )
 
+// completeTurnsContract is the contract version from which the flagship's
+// `/query` takes `turns_complete` (schema 2.34). Gaia only, like surface.
+const (
+	completeTurnsContractMajor = 2
+	completeTurnsContractMinor = 34
+)
+
 // workspaceContract is the contract version that introduced the flagship's
 // workspace mode: `POST /sessions/{id}/workspace` and `/query`'s
 // `workspace_folders` (schema 2.35). Gaia only, like surface.
@@ -166,6 +173,8 @@ type peerContract struct {
 	supportsWorkingDirectory bool
 	// supportsTurns is true only when the peer is the gaia agent at >= 2.25.
 	supportsTurns bool
+	// gaiacpp advertises turns_complete separately from its contract version.
+	supportsCompleteTurns bool
 	// gaiacpp advertises workspace support separately from its contract version.
 	supportsWorkspace    bool
 	workspaceCommandsAsk string
@@ -274,6 +283,7 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		Capabilities struct {
 			Workspace   bool   `json:"workspace_folders"`
 			CommandsAsk string `json:"workspace_commands_ask"`
+			AllTurns    bool   `json:"turns_complete"`
 		} `json:"capabilities"`
 		AgentVersion string `json:"agentVersion"`
 	}
@@ -294,11 +304,13 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		contractAtLeast(payload.APIVersion, workingDirectoryContractMajor, workingDirectoryContractMinor)
 	supportsTurns := s.agentID == surfaceAgentID &&
 		contractAtLeast(payload.APIVersion, turnsContractMajor, turnsContractMinor)
+	supportsCompleteTurns := supportsTurns &&
+		(payload.Capabilities.AllTurns || contractAtLeast(payload.APIVersion, completeTurnsContractMajor, completeTurnsContractMinor))
 	supportsWorkspace := s.agentID == surfaceAgentID &&
 		(payload.Capabilities.Workspace || contractAtLeast(payload.APIVersion, workspaceContractMajor, workspaceContractMinor))
-	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t, turns: %t, workspace: %t)",
+	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t, turns: %t, complete turns: %t, workspace: %t)",
 		s.agentID, payload.APIVersion, supports, supportsSession, supportsFollowUp, supportsDecision,
-		supportsSurface, supportsWorkingDirectory, supportsTurns, supportsWorkspace)
+		supportsSurface, supportsWorkingDirectory, supportsTurns, supportsCompleteTurns, supportsWorkspace)
 	agentVersion := payload.Version
 	if agentVersion == "" {
 		agentVersion = payload.AgentVersion
@@ -314,6 +326,7 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		answered:                 true,
 		supportsWorkingDirectory: supportsWorkingDirectory,
 		supportsTurns:            supportsTurns,
+		supportsCompleteTurns:    supportsCompleteTurns,
 		supportsWorkspace:        supportsWorkspace,
 		workspaceCommandsAsk:     payload.Capabilities.CommandsAsk,
 	}

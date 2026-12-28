@@ -99,6 +99,43 @@ func TestOnlyTheFlagshipAt225IsSentTurns(t *testing.T) {
 	}
 }
 
+// `turns` is the whole chat. The agent is told so when it takes the field, and
+// it needs the chat's id beside it.
+func TestTheAgentIsToldItGetsTheWholeChat(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, body string
+		want                bool
+	}{
+		{"by version", "2.34", "", true},
+		{"by capability", "", `{"apiVersion":"2.27","capabilities":{"turns_complete":true}}`, true},
+		{"neither", "2.33", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := turnsRelay(t)
+			f.contractVersion, f.versionBody = tc.version, tc.body
+			c := f.clientFor(t, "gaia")
+			for _, query := range []string{"triage my inbox", "and now?"} {
+				body := ask(t, f, c, query, finalWith(toolTurn))
+				if got := strings.Contains(body, `"turns_complete":true`); got != tc.want {
+					t.Errorf("turns_complete sent = %t, want %t: %s", got, tc.want, body)
+				}
+				if tc.want && !strings.Contains(body, `"session_id":"`) {
+					t.Errorf("turns_complete without a session id: %s", body)
+				}
+			}
+		})
+	}
+}
+
+func TestAChatTooLargeToSendPointsToClear(t *testing.T) {
+	f := turnsRelay(t)
+	f.queryStatus = http.StatusRequestEntityTooLarge
+	_, err := f.clientFor(t, "gaia").Send(context.Background(), "and now?")
+	if err == nil || !strings.Contains(err.Error(), "/clear") {
+		t.Errorf("err = %v, want it to name /clear", err)
+	}
+}
+
 // A turn without a usable record is not dropped: it goes as the text `context`
 // would have carried, the card the user saw included.
 func TestATurnWithoutARecordIsSentAsItsText(t *testing.T) {
