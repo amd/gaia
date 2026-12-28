@@ -17,8 +17,10 @@ exactly.
 from __future__ import annotations
 
 import pytest
+from pypdf.errors import LimitReachedError, PdfStreamError
 
 from gaia.rag.pdf_utils import PdfPageInspectionError, count_images_in_page
+from gaia.rag.sdk import CorruptedPDFError, PDFExtractionError
 
 
 class _Page(dict):
@@ -207,6 +209,33 @@ class TestTheIndexerRecordsWhatItCouldNotRead:
         with pytest.raises(LeaseWaitCancelled):
             sdk._extract_text_from_pdf(str(self._pdf))
         assert vlm.extract_from_page_images.call_count == 1
+
+    def test_text_that_cannot_be_read_costs_only_its_own_page(self, mocker):
+        pages = [self._text_page(mocker, f"text of page {n}") for n in (1, 2, 3)]
+        pages[1].extract_text.side_effect = PdfStreamError("bad Ascii85 data")
+
+        full_text, total, metadata = self._run(mocker, pages, [(False, 0)] * 3)
+
+        assert total == 3
+        assert "text of page 1" in full_text
+        assert "[Page 3]\ntext of page 3" in full_text
+        assert metadata["degraded_pages"] == [2]
+        assert "page 2 is damaged" in metadata["page_warnings"][2]
+        assert "bad Ascii85 data" in metadata["page_warnings"][2]
+
+    def test_only_damaged_and_blank_pages_is_not_called_a_scan(self, mocker):
+        pages = [self._text_page(mocker, ""), self._text_page(mocker, "")]
+        pages[0].extract_text.side_effect = PdfStreamError("bad Ascii85 data")
+
+        with pytest.raises(CorruptedPDFError, match="page 1 is damaged"):
+            self._run(mocker, pages, [(False, 0)] * 2)
+
+    def test_a_parsing_limit_still_refuses_the_file(self, mocker):
+        pages = [self._text_page(mocker, "one"), self._text_page(mocker, "two")]
+        pages[1].extract_text.side_effect = LimitReachedError("too big")
+
+        with pytest.raises(PDFExtractionError, match="too complex"):
+            self._run(mocker, pages, [(False, 0)] * 2)
 
     def test_a_damaged_page_still_has_its_text_indexed(self, mocker):
         """The text pypdf *could* read is not thrown away with the inventory."""

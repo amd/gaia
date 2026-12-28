@@ -79,8 +79,11 @@ public:
 
     /// Split a file into page-tagged text. Throws with the reason a file can't be read.
     /// `withoutText`, if given, collects the PDF pages that hold no text: blank, or a scan.
+    /// `damaged`, if given, collects the PDF pages GAIA's own reader can't read, and the rest are
+    /// returned; without it one damaged page refuses the file.
     static std::vector<std::pair<int, std::string>> extractPages(const std::string& path,
-                                                                 std::vector<int>* withoutText = nullptr);
+                                                                 std::vector<int>* withoutText = nullptr,
+                                                                 std::vector<int>* damaged = nullptr);
 
     /// A PDF page's text with each run of unreadable glyphs (U+FFFD, e.g. a
     /// table's dot leaders) and stray control characters made one space.
@@ -97,7 +100,7 @@ public:
     /// PDF pages covered by a prefix of exportText ending at its last non-space byte.
     /// Other formats return empty ranges.
     struct PageCoverage {
-        std::string covered, partial, missing, withoutText;
+        std::string covered, partial, missing, withoutText, damaged;
     };
     PageCoverage pageCoverage(const std::string& file, uint64_t revision, size_t bytes) const;
 
@@ -167,6 +170,9 @@ public:
     /// The PDF pages of an indexed file that held no text, so nothing on them can be found.
     std::vector<int> pagesWithoutText(const std::string& path) const;
 
+    /// The PDF pages of an indexed file that are damaged, so nothing on them can be found.
+    std::vector<int> damagedPages(const std::string& path) const;
+
     /// One file's chunk texts, in order; empty when it isn't indexed.
     std::vector<std::string> passages(const std::string& path) const;
 
@@ -229,7 +235,7 @@ private:
         bool operator()(const std::string& a, const std::string& b) const;
     };
     mutable std::map<std::string, uint64_t, FileLess> lastUsed_;
-    std::map<std::string, std::vector<int>, FileLess> pagesWithoutText_;
+    std::map<std::string, std::vector<int>, FileLess> pagesWithoutText_, damagedPages_;
     std::unique_ptr<VectorIndex> vectors_;
 
     struct WatchedFolder {

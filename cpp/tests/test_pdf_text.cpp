@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "pdf_text.h"
+#include "support/pdf_with_damaged_pages.h"
 
 using gaia::detail::inflate;
 using gaia::detail::pdfReaderError;
@@ -365,6 +366,85 @@ TEST(PdfTextTest, EncryptedPdfsFailLoudly) {
         EXPECT_NE(why.find("save an unlocked copy"), std::string::npos) << why;
         EXPECT_NE(why.find("Never guess or try passwords"), std::string::npos) << why;
     }
+}
+
+TEST(PdfTextTest, ADamagedPageIsReportedAndTheOthersAreRead) {
+    const std::string pdf = gaia::test::pdfWithDamagedPages(25, {23}, {}, {24});
+    std::vector<int> damaged;
+    const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 25u);
+    EXPECT_EQ(damaged, std::vector<int>{23}) << "the blank page 24 is not damaged";
+    EXPECT_EQ(pages[22], "");
+    EXPECT_NE(pages[21].find("Marker22."), std::string::npos);
+    EXPECT_NE(pages[24].find("Marker25."), std::string::npos);
+    EXPECT_THROW(pdfText(pdf, kLimit), std::runtime_error) << "a caller that can't report it must not miss it";
+}
+
+TEST(PdfTextTest, AnUnreadablePageEntryKeepsTheNumbersOfThePagesAfterIt) {
+    std::vector<int> damaged;
+    const auto pages = pagesOf(pdfText(gaia::test::pdfWithDamagedPages(6, {5}, {2, 3}), kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 6u);
+    EXPECT_EQ(damaged, (std::vector<int>{2, 3, 5}));
+    EXPECT_NE(pages[3].find("Marker4."), std::string::npos) << pages[3];
+    EXPECT_NE(pages[5].find("Marker6."), std::string::npos) << pages[5];
+}
+
+TEST(PdfTextTest, ALostGroupOfPagesCountsAsAllItsPagesAndADanglingEntryAsNone) {
+    const auto withGroup = [](const std::string& count) {
+        return buildPdf({"<< /Type /Catalog /Pages 2 0 R >>",
+                         "<< /Type /Pages /Kids [9 0 R 3 0 R] /Count " + count + " >>",
+                         "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+                         kHelvetica, stream("BT /F1 12 Tf 72 700 Td (Last page) Tj ET")});
+    };
+    std::vector<int> damaged;
+    auto pages = pagesOf(pdfText(withGroup("4"), kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 4u);
+    EXPECT_EQ(damaged, (std::vector<int>{1, 2, 3}));
+    EXPECT_NE(pages[3].find("Last page"), std::string::npos);
+    damaged.clear();
+    EXPECT_EQ(pagesOf(pdfText(withGroup("1"), kLimit, &damaged)).size(), 1u);
+    EXPECT_TRUE(damaged.empty());
+    EXPECT_EQ(pagesOf(pdfText(withGroup("-7"), kLimit, &damaged)).size(), 2u);
+    EXPECT_EQ(damaged, std::vector<int>{1});
+}
+
+TEST(PdfTextTest, MissingContentIsDamageNotABlankPage) {
+    std::string pdf = gaia::test::pdfWithDamagedPages(2, {});
+    const std::string ref = "/Contents 5 0 R";
+    pdf.replace(pdf.find(ref), ref.size(), "/Contents 9 0 R");
+    std::vector<int> damaged;
+    pdfText(pdf, kLimit, &damaged);
+    EXPECT_EQ(damaged, std::vector<int>{1});
+}
+
+TEST(PdfTextTest, AFormIsStillReadAfterADamagedPageUsedIt) {
+    const std::string page = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 8 0 R >> /XObject << /X1 6 0 R /X2 ";
+    const std::string pdf = buildPdf(
+        {"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+         page + "7 0 R >> >> >>", page + "9 0 R >> >> >>", stream("/X1 Do"),
+         stream("BT /F1 12 Tf 72 700 Td (Shared form) Tj ET /X2 Do", " /Type /XObject /Subtype /Form"),
+         stream("{{{", " /Type /XObject /Subtype /Form /Filter /ASCII85Decode"), kHelvetica, stream("")});
+    // The form takes its resources from the page drawing it, so only page 1 reaches the broken /X2.
+    std::vector<int> damaged;
+    const auto pages = pagesOf(pdfText(pdf, kLimit, &damaged));
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_EQ(damaged, std::vector<int>{1});
+    EXPECT_NE(pages[1].find("Shared form"), std::string::npos) << pages[1];
+}
+
+TEST(PdfTextTest, AFileWithOnlyDamagedPagesFails) {
+    std::vector<int> damaged;
+    try {
+        pdfText(gaia::test::pdfWithDamagedPages(3, {1, 2}, {3}), kLimit, &damaged);
+        FAIL() << "nothing in it could be read";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("every page is damaged"), std::string::npos) << e.what();
+    }
+}
+
+TEST(PdfTextTest, DamagedPagesAreNamedAsRanges) {
+    EXPECT_EQ(gaia::detail::damagedPagesText({23}), "page 23 is damaged and couldn't be read");
+    EXPECT_EQ(gaia::detail::damagedPagesText({3, 5, 6, 7}), "pages 3, 5-7 are damaged and couldn't be read");
 }
 
 TEST(PdfTextTest, TextPastTheLimitStops) {

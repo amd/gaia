@@ -1402,7 +1402,7 @@ void GaiaAgent::registerTools() {
                 const auto pages = docs_->pageCoverage(file, revision, sections.endBytes.at(result.sections - 1));
                 const bool partial = sections.cut || !result.failure.empty();
                 if (!partial) turnPartialSummaries_.erase(file);
-                if (partial || !pages.withoutText.empty()) {
+                if (partial || !pages.withoutText.empty() || !pages.damaged.empty()) {
                     std::string why;
                     if (partial) {
                         reply["status"] = "partial";
@@ -1426,6 +1426,7 @@ void GaiaAgent::registerTools() {
                     include("pages_partial", "Partly covered page", pages.partial);
                     include("pages_missing", "Skipped pages", pages.missing);
                     include("pages_without_text", "Pages with no readable text", pages.withoutText);
+                    include("pages_damaged", "Damaged pages that couldn't be read", pages.damaged);
                     // Keep only GAIA's coverage facts, before adding failure text and model instructions.
                     if (partial) turnPartialSummaries_[file] = std::move(coverage);
                     if (!result.failure.empty()) why += " " + result.failure;
@@ -3760,6 +3761,10 @@ void GaiaAgent::indexForUser(const std::string& path, bool watch) {
             throw std::runtime_error("Cannot index " + path + ": " + result.value("error", "indexing failed"));
         }
         std::cerr << "Indexed " << path << " (" << result.value("chunks", 0) << " passages)\n";
+        for (const auto& f : result.value("indexed", json::array())) {
+            const std::string damaged = f.value("pages_damaged", "");
+            if (!damaged.empty()) std::cerr << "Damaged pages not read in " << f.value("file", "") << ": " << damaged << "\n";
+        }
         for (const auto& file : result.value("evicted", std::vector<std::string>{})) {
             std::cerr << "Document index at capacity. Evicted " << file << "\n";
         }

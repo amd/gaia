@@ -2151,9 +2151,11 @@ class RAGSDK:
         # actionable guidance instead of a generic stack trace.
         try:
             from pypdf.errors import (  # pylint: disable=import-outside-toplevel
+                LimitReachedError,
                 PdfReadError,
             )
         except ImportError:  # pragma: no cover - pypdf is required for PDFs
+            LimitReachedError = ()  # type: ignore[assignment,misc]
             PdfReadError = Exception  # type: ignore[assignment,misc]
 
         try:
@@ -2253,6 +2255,7 @@ class RAGSDK:
             failed_image_pages = set()
             unavailable = self._vision_unavailable(vlm_available)
             degraded_pages = []
+            damaged_pages = []
             page_warnings = {}
             table_header = None
             attempts = _VisionAttempts(
@@ -2264,7 +2267,19 @@ class RAGSDK:
                 page_start = time_module.time()
 
                 # Step 1: Extract text with pypdf
-                pypdf_text = normalize_arabic_pdf_text(extract_pdf_page_text(page))
+                text_warning = None
+                try:
+                    pypdf_text = normalize_arabic_pdf_text(extract_pdf_page_text(page))
+                except LimitReachedError:
+                    raise
+                except MemoryError:
+                    raise
+                except Exception as e:  # pylint: disable=broad-exception-caught
+                    # pypdf raises many types on a damaged page; the others still read.
+                    pypdf_text = ""
+                    text_warning = f"page {i} is damaged, its text was not read: {e}"
+                    self.log.warning("%s: %s", file_name, text_warning)
+                    damaged_pages.append(i)
                 if looks_tabular(pypdf_text):
                     pypdf_text, table_header = self._page_tables_as_rows(
                         page, i, pypdf_text, table_header
@@ -2340,6 +2355,7 @@ class RAGSDK:
                     "num_images": num_imgs,
                     "vlm_used": len(image_texts) > 0,
                 }
+                page_warning = "; ".join(filter(None, (text_warning, page_warning)))
                 if page_warning:
                     # Into the metadata, which is what leaves this function.
                     # pages_data is local — a key written here would be a
@@ -2408,6 +2424,16 @@ class RAGSDK:
             # blank pages (see the join above), so we can't just check
             # full_text.strip(). Inspect the per-page content instead.
             has_any_content = any((p["text"] or "").strip() for p in pages_data)
+            if not has_any_content and damaged_pages:
+                self.log.error(f"Corrupted PDF {pdf_path}: {page_warnings}")
+                raise CorruptedPDFError(
+                    f"Could not read PDF: {file_name}\n"
+                    f"Reason: {len(damaged_pages)} of its {total_pages} page(s) are "
+                    f"damaged and no other page has text ({page_warnings[damaged_pages[0]]}).\n"
+                    "Suggestions:\n"
+                    "  1. Re-download or re-export the PDF from the original source\n"
+                    "  2. Try opening the file in a PDF viewer to confirm it is readable"
+                )
             if not has_any_content:
                 msg = (
                     f"No extractable text in PDF: {file_name}\n"
