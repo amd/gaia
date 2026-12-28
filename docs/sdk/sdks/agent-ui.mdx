@@ -4024,8 +4024,10 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `size_gb`, `architecture` and `llamacpp_version`. The architecture is
     checked against the llama.cpp release Lemonade reports for the backend
     GAIA uses. When Hugging Face's repo metadata omits the chat template,
-    architecture or context length, they are read from the chosen file's GGUF
-    header; `chat` fails with the reason if that header can't be read.
+    architecture or context length, the missing values are read from the chosen
+    file's GGUF header. If that header can't be read, `chat` fails with the reason
+    when the template or architecture is missing. A context length that can't be
+    found only adds a warning, and `context_length` is null.
   </Accordion>
 
   <Accordion title="POST /api/providers/local/custom">

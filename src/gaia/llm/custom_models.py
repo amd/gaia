@@ -376,11 +376,18 @@ class _GgufReader:
         return _GGUF_SCALARS[kind]
 
 
+def _context_length(value: Any) -> Optional[int]:
+    """*value* when it is a usable context length, else None."""
+    usable = isinstance(value, int) and not isinstance(value, bool) and value > 0
+    return value if usable else None
+
+
 def parse_gguf_header(chunks: Iterator[bytes]) -> Dict[str, Any]:
     """``architecture``, ``chat_template`` and ``context_length`` of a GGUF file.
 
-    A key the header doesn't have is None. Raises ``ValueError`` when the header
-    can't be read to its end, so a missing key is never a truncated read.
+    A value the header doesn't have, or a context length that isn't a positive
+    integer, is None. Raises ``ValueError`` when the header can't be read to its
+    end, so a missing value is never a truncated read.
     """
     reader = _GgufReader(chunks)
     if reader.take(4) != b"GGUF":
@@ -389,18 +396,27 @@ def parse_gguf_header(chunks: Iterator[bytes]) -> Dict[str, Any]:
     if version not in (2, 3):
         raise ValueError(f"GAIA can't read GGUF version {version}")
     reader.take(8)  # tensor count
-    found: Dict[str, Any] = {}
+    architecture = template = None
+    windows: Dict[str, Optional[int]] = {}
     for _ in range(reader.scalar("<Q")):
         key = reader.string()
-        found[key] = reader.value(reader.scalar("<I"))
-        window = f"{found.get('general.architecture')}.context_length"
-        if "tokenizer.chat_template" in found and window in found:
+        value = reader.value(reader.scalar("<I"))
+        if key == "general.architecture":
+            architecture = value
+        elif key == "tokenizer.chat_template":
+            template = value
+        elif key == f"{architecture}.context_length":
+            windows[key] = _context_length(value)
+        elif architecture is None and key.endswith(".context_length"):
+            # Held until the architecture is known; capped against a crafted file.
+            if len(windows) < 8:
+                windows[key] = _context_length(value)
+        if template and f"{architecture}.context_length" in windows:
             break
-    architecture = found.get("general.architecture")
     return {
         "architecture": architecture,
-        "chat_template": found.get("tokenizer.chat_template"),
-        "context_length": found.get(f"{architecture}.context_length"),
+        "chat_template": template,
+        "context_length": windows.get(f"{architecture}.context_length"),
     }
 
 
@@ -814,15 +830,19 @@ def inspect_link(
 
     chosen = chosen_hint or _default_variant(variants, lambda v: verdict(v).fits)
 
-    gguf = info.get("gguf") or {}
+    gguf = dict(info.get("gguf") or {})
+    gguf["context_length"] = _context_length(gguf.get("context_length"))
     # Hugging Face leaves these out for some repos, such as ones with subfolders.
-    if not all(
-        gguf.get(k) for k in ("chat_template", "architecture", "context_length")
-    ):
+    fields = ("chat_template", "architecture", "context_length")
+    missing = [k for k in fields if not gguf.get(k)]
+    if missing:
         try:
-            gguf = _fetch_gguf_header(link.repo, chosen.files[0])
+            header = _fetch_gguf_header(link.repo, chosen.files[0])
+            gguf.update({k: header[k] for k in missing})
         except CustomModelError as e:
-            return fail("chat", "Chat model", str(e))
+            # A model runs without a known context length; the report warns below.
+            if missing != ["context_length"]:
+                return fail("chat", "Chat model", str(e))
     template = str(gguf.get("chat_template") or "")
     if not template:
         return fail(
@@ -890,7 +910,7 @@ def inspect_link(
             ),
             "tool_calling": tool_calling,
             "size_gb": size_gb,
-            "context_length": gguf.get("context_length"),
+            "context_length": gguf["context_length"],
         }
     )
     fit = verdict(chosen)
@@ -906,6 +926,12 @@ def inspect_link(
     if low_disk:
         report["warnings"].append(low_disk)
 
+    if not gguf["context_length"]:
+        report["warnings"].append(
+            "GAIA couldn't find its context length, so it loads with a "
+            f"{ADDED_MODEL_CTX:,}-token window. If the model was made for less, long "
+            "chats may fail or give poor answers."
+        )
     if not tool_calling:
         report["warnings"].append(
             "Its chat template has no tool support, so GAIA can chat with it but "

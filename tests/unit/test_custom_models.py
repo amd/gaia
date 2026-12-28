@@ -10,6 +10,7 @@ layout of llama.cpp's ``src/llama-arch.cpp``.
 
 import json
 import struct
+import tracemalloc
 
 import pytest
 import requests
@@ -452,10 +453,107 @@ def test_metadata_hugging_face_omits_is_read_from_the_file(web, config_file):
 def test_any_one_missing_field_is_read_from_the_file(web, config_file, missing):
     gguf = dict(_repo()["gguf"])
     del gguf[missing]
-    web["repo"], web["file"] = _nested_repo(gguf), _FileResp(206, _gguf_file())
+    web["repo"] = _nested_repo(gguf)
+    # The file differs in every field, so a value shows where it came from.
+    web["file"] = _FileResp(206, _gguf_file("llama", "<|user|>", 8192))
     report = _inspect()
     assert report["ok"], report["error"]
-    assert report["context_length"] == 40960
+    from_file = {
+        "chat_template": report["tool_calling"] is False,
+        "architecture": report["architecture"] == "llama",
+        "context_length": report["context_length"] == 8192,
+    }
+    assert [k for k, v in from_file.items() if v] == [missing]
+
+
+@pytest.mark.parametrize("reported", [None, True, 0, -1, "40960", 4096.0])
+def test_an_unusable_context_length_is_read_from_the_file(web, config_file, reported):
+    web["repo"] = _nested_repo({**_repo()["gguf"], "context_length": reported})
+    web["file"] = _FileResp(206, _gguf_file(context=8192))
+    report = _inspect()
+    assert report["ok"], report["error"]
+    assert report["context_length"] == 8192 and report["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    "resp",
+    [_FileResp(503, b""), _FileResp(206, _gguf_file(context=0))],
+    ids=["unreadable header", "not in the header"],
+)
+def test_an_unknown_context_length_only_warns(web, config_file, resp):
+    web["repo"] = _nested_repo({**_repo()["gguf"], "context_length": None})
+    web["file"] = resp
+    report = _inspect()
+    assert report["ok"], report["error"]
+    assert report["context_length"] is None
+    assert len(report["warnings"]) == 1 and "context length" in report["warnings"][0]
+    assert cm.requirement_for(cm.add_custom_model(report)).min_ctx_size == 32768
+
+
+@pytest.mark.parametrize("missing", ["chat_template", "architecture"])
+def test_an_unreadable_header_refuses_without_template_or_architecture(
+    web, config_file, missing
+):
+    web["repo"] = _nested_repo({**_repo()["gguf"], missing: ""})
+    web["file"] = _FileResp(503, b"")
+    report = _inspect()
+    assert report["ok"] is False and "HTTP 503" in report["error"]
+
+
+def _header(*pairs):
+    """A GGUF header of these (key, value) pairs, in this order."""
+    data = b"GGUF" + struct.pack("<IQQ", 3, 0, len(pairs))
+    for key, value in pairs:
+        data += _gguf_str(key)
+        if isinstance(value, str):
+            data += struct.pack("<I", 8) + _gguf_str(value)
+        elif isinstance(value, bool):
+            data += struct.pack("<I?", 7, value)
+        else:
+            data += struct.pack("<Ii", 5, value)
+    return data
+
+
+ARCH = ("general.architecture", "qwen3")
+WINDOW = ("qwen3.context_length", 40960)
+CHAT = ("tokenizer.chat_template", TEMPLATE)
+OTHER = ("clip.context_length", 77)
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        (ARCH, OTHER, WINDOW, CHAT),
+        (OTHER, WINDOW, ARCH, CHAT),
+        (CHAT, OTHER, WINDOW, ARCH),
+    ],
+)
+def test_header_keys_are_read_in_any_order(pairs):
+    assert cm.parse_gguf_header(iter([_header(*pairs)])) == {
+        "architecture": "qwen3",
+        "chat_template": TEMPLATE,
+        "context_length": 40960,
+    }
+
+
+@pytest.mark.parametrize("value", [True, 0, -1, "40960"])
+def test_a_header_context_length_must_be_a_positive_int(value):
+    data = _header(ARCH, ("qwen3.context_length", value), CHAT)
+    assert cm.parse_gguf_header(iter([data]))["context_length"] is None
+
+
+@pytest.mark.parametrize("suffix", ["junk", "context_length"])
+def test_header_keys_gaia_does_not_need_are_not_kept(suffix):
+    data = _header(*((f"a{i}.{suffix}", i + 1) for i in range(20_000)), ARCH, CHAT)
+    tracemalloc.start()
+    try:
+        found = cm.parse_gguf_header(iter([data]))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert found["architecture"] == "qwen3" and found["context_length"] is None
+    # The header itself is buffered; keeping every key would take several times it.
+    assert peak < 2 * len(data)
 
 
 def test_complete_hugging_face_metadata_needs_no_file_read(web, config_file):
