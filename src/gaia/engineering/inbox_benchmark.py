@@ -13,12 +13,12 @@ from pathlib import Path
 
 from gaia import developer_mode
 from gaia.engineering import checks, coder, preflight, preview
+from gaia.engineering.findings import INBOX_SKILL as SKILL
 from gaia.engineering.isolation import isolated_profile, while_enabled
 from gaia.engineering.repository import OFFICIAL_REMOTE
 from gaia.engineering.store import is_json_integer
 from gaia.llm.local_only import assert_provider_permitted
 
-SKILL = "hub/skills/inbox-triage/SKILL.md"
 PROMPT = (
     "Use the inbox-triage skill to triage my inbox. Include each subject, one bullet per "
     "conversation and the next step. Include informational items too. Read only."
@@ -210,9 +210,7 @@ def run(repairs, key: str, trials: int, emit=None):
     rows = []
     with while_enabled(require), isolated_profile() as env:
         candidate = preview.verified_candidate(repairs, key)
-        if [name for name in candidate.files if not checks.PYTEST.fullmatch(name)] != [
-            SKILL
-        ]:
+        if not checks.inbox_skill_change(candidate.files):
             raise ValueError(
                 "Select a verified inbox-triage skill change with Python tests only"
             )

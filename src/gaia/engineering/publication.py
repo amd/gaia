@@ -17,7 +17,7 @@ import time
 from gaia.engineering import preflight
 from gaia.engineering.candidate import SHA, current
 from gaia.engineering.check_runner import verified_checks
-from gaia.engineering.checks import VERIFICATION_VERSION
+from gaia.engineering.checks import VERIFICATION_VERSION, inbox_skill_change
 from gaia.engineering.findings import (
     AREAS,
     MAIL_GUIDANCE,
@@ -123,6 +123,10 @@ def preview(repairs, key: str) -> dict:
         raise ValueError("A verified, unchanged repair is required for publication")
     candidate = current(repairs, key, record["verified"])
     title, body = _description(record)
+    if record["finding"].startswith("inbox-skill/") and not inbox_skill_change(
+        candidate.files, patch=candidate.diff
+    ):
+        raise ValueError("Only the approved skill and its tests can be published")
     if record.get("commit") and record["finding"].startswith("mail-read/"):
         # Before v7 a message and a thread shared one category. A recovered
         # push needs the original commit title. Only accept the old constant,

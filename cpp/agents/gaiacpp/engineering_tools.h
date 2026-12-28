@@ -37,5 +37,6 @@ using EngineeringObserver = std::function<void(const EngineeringTurn&)>;
 using EngineeringRequest = std::function<json(const std::string&, const json&)>;
 std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
                               EngineeringRequest request = {}, EngineeringObserver* observe = nullptr,
-                              std::shared_ptr<EngineeringSession> session = {});
+                              std::shared_ptr<EngineeringSession> session = {},
+                              std::function<const std::string&()> currentRequest = {});
 }  // namespace gaia

@@ -12,7 +12,7 @@ import pytest
 
 from gaia.engineering import candidate, checks, coder, preflight, publication
 from gaia.engineering.findings import AREAS, Finding
-from gaia.engineering.repairs import Repairs, can_correct
+from gaia.engineering.repairs import Repairs, _correction_reason, can_correct
 from gaia.engineering.repository import OFFICIAL_REMOTE
 from gaia.engineering.service import EngineeringService
 
@@ -25,6 +25,44 @@ def git(folder, *args):
         encoding="utf8",
     )
     return result.stdout.strip()
+
+
+def test_skill_only_request_rejects_other_source_before_running_tests(
+    managed, monkeypatch
+):
+    record = managed.repairs.get(managed.key)
+    managed.repairs.save(record, finding="inbox-skill/duplicate", attempts=1)
+    monkeypatch.setattr(
+        checks, "python_tests", lambda *a: pytest.fail("Unrelated edit ran tests")
+    )
+    outcome = checks.verify(managed.repairs, managed.key, record["revision"])
+    assert outcome["status"] == "failed_checks"
+    assert outcome["checks"][0]["status"] == "wrong_scope"
+    assert not outcome["verified"]
+    reason = _correction_reason(outcome)
+    assert "hub/skills/inbox-triage/SKILL.md" in reason
+    assert "private-local-marker" not in reason
+    with pytest.raises(ValueError, match="verified"):
+        publication.preview(managed.repairs, managed.key)
+
+
+def test_skill_scope_is_rechecked_before_looking_up_the_publisher(managed, monkeypatch):
+    # A changed category on a local record cannot mislabel a code change
+    # as a skill-only fix, even if a previous verification appears valid.
+    monkeypatch.setattr(
+        preflight, "account", lambda: pytest.fail("Unexpected account lookup")
+    )
+    record = managed.repairs.get(managed.key)
+    managed.repairs.save(
+        record,
+        finding="inbox-skill/duplicate",
+        status="verified",
+        verified=record["revision"],
+        verification_version=checks.VERIFICATION_VERSION,
+        checks=[dict(suite="pytest", status="passed", passed=1, failed=0)],
+    )
+    with pytest.raises(ValueError, match="approved skill"):
+        publication.preview(managed.repairs, managed.key)
 
 
 @pytest.fixture

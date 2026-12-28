@@ -15,6 +15,7 @@ from typing import Callable, List, Optional, Sequence
 
 from gaia import developer_mode
 from gaia.engineering import preflight
+from gaia.engineering.findings import INBOX_SKILL_SCOPE
 from gaia.engineering.isolation import Revocation, isolated_profile, temporary_directory
 from gaia.engineering.repository import Repository
 from gaia.engineering.service import EngineeringService
@@ -139,7 +140,14 @@ def brief(problem: str) -> str:
             "src/gaia/utils/process_tree.py. Prefer using the existing API at the launch site. "
             "Leave shared utilities unchanged if they already support the required behavior. "
         )
-    if "mail" in lowered or "inbox" in lowered:
+    if INBOX_SKILL_SCOPE in problem:
+        mail = (
+            "This is a skill instruction fix. Read the Markdown and check its procedure "
+            "with pathlib. Write one short test file. Normalize Markdown line breaks "
+            "before checking phrases with ' '.join(text.split()). Match the actual "
+            "wording including punctuation. Do not call a model or edit a connector. "
+        )
+    elif "mail" in lowered or "inbox" in lowered:
         fixture = (
             "Use httpx.Client(transport=httpx.MockTransport(handler), trust_env=False) as client. "
             "For Gmail set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "

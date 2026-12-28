@@ -17,6 +17,10 @@ from gaia.engineering.findings import AREAS, MAIL_GUIDANCE, SYMPTOMS, Finding, F
     ("feedback", "code"),
     [
         ("My inbox listed the offer twice", "inbox/duplicate"),
+        ("The inbox-triage skill listed the offer twice", "inbox-skill/duplicate"),
+        ("Fix the inbox triage skill for missing items", "inbox-skill/missing"),
+        ("Fix duplicates in the skill inbox-triage", "inbox-skill/duplicate"),
+        ("Searching my inbox is slow", "mail-search/slow"),
         ("The activity panel is clipped on my screen", "activity/layout"),
         ("A tool card overlaps with another one", "activity/layout"),
         ("The file_read errored", "files/failed"),

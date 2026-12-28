@@ -31,6 +31,31 @@ def test_a_real_regression_check_is_required(names):
         checks.plan(SimpleNamespace(files=names))
 
 
+def test_inbox_skill_repair_avoids_connector_instructions_and_private_examples():
+    finding = Finding.feedback(
+        "Duplicate replies from person-884 in the inbox triage skill"
+    )
+    assert finding.code == "inbox-skill/duplicate"
+    task = coder.brief(finding.task())
+    assert "hub/skills/inbox-triage/SKILL.md" in task
+    assert "thread" in task and "tests/unit/" in task
+    assert "join(text.split())" in task
+    assert all(
+        name not in task for name in ("person-884", "MailService", "mail_tools.cpp")
+    )
+    assert "MailService" in coder.brief(Finding("inbox", "duplicate").task())
+    reason = _correction_reason(
+        dict(
+            status="checking",
+            attempts=1,
+            finding=finding.code,
+            checks=[dict(suite="pytest", status="assertion", error="private-marker")],
+        )
+    )
+    assert "whitespace" in reason and "Do not add another test file" in reason
+    assert "private-marker" not in reason
+
+
 def test_protected_suite_rejection_does_not_ask_for_more_tests_or_quote_output():
     check = dict(suite="regression", status="changed_test", error="private-marker")
     job = dict(status="failed_checks", attempts=1, checks=[check])
@@ -664,6 +689,20 @@ def test_packaged_host_uses_only_an_explicit_test_interpreter(tmp_path, monkeypa
         assert checks.python_tests(tmp_path, [test.name], env) == checks.Check(
             "pytest", "passed", 1
         )
+
+
+def test_skill_only_changes_cannot_adjust_existing_expected_values():
+    name = "tests/unit/test_skill.py"
+    files = (name, "hub/skills/inbox-triage/SKILL.md")
+    header = f"diff --git a/{name} b/{name}\n"
+    added = "new file mode 100644\n"
+    assert checks.inbox_skill_change(files, patch=header + added)
+    assert not checks.inbox_skill_change(files, patch=header + "@@ -1 +1 @@\n")
+    assert not checks.inbox_skill_change(files, patch="+" + header + "+" + added)
+    assert not checks.inbox_skill_change(files[1:], patch=header + added)
+    assert not checks.inbox_skill_change(
+        (*files, "tests/unit/test_second.py"), patch=header + added
+    )
 
 
 def test_inserting_an_early_return_cannot_disable_a_paired_test():

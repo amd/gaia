@@ -240,7 +240,8 @@ void EngineeringTurn::finish(const std::string& stopReason) {
 
 std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
                               EngineeringRequest request, EngineeringObserver* observe,
-                              std::shared_ptr<EngineeringSession> session) {
+                              std::shared_ptr<EngineeringSession> session,
+                              std::function<const std::string&()> currentRequest) {
     const bool enabledForModel = developerModel(currentModel());
     if (!session) session = std::make_shared<EngineeringSession>();
     if (!request) {
@@ -274,12 +275,19 @@ std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::func
         tool.atomic = true;
         tool.policy = ask ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
         tool.allowAlways = false;
-        auto call = [currentModel, name, request, session](const std::string& method, const json& args) {
+        auto call = [currentModel, currentRequest, name, request, session](const std::string& method, const json& args) {
             const auto model = currentModel();
             if (!developerModel(model)) throw std::runtime_error("Developer mode requires DeepSeek on Fireworks in an interactive chat");
             json params = {{"name", name}, {"model", model}, {"args", args}};
-            if (method == "prepare" && name == "start_gaia_fix" && !session->latest.empty())
-                params["previous"] = session->latest;
+            if (method == "prepare" && name == "start_gaia_fix") {
+                if (!session->latest.empty()) params["previous"] = session->latest;
+                // The model can drop an explicit skill constraint while summarizing
+                // the symptom. Preserve only the constraint, never the original text.
+                static const std::regex inboxSkill(
+                    R"(\b(?:inbox[- ]triage skill|skill inbox[- ]triage|skills/inbox-triage)\b)");
+                if (currentRequest && std::regex_search(detail::lowerAscii(currentRequest()), inboxSkill))
+                    params["inbox_skill"] = true;
+            }
             return request(method, params);
         };
         if (ask) {

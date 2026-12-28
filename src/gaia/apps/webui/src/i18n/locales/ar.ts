@@ -2829,6 +2829,7 @@ const messages: Messages = {
     'settings.repair.reproduced': 'الأخطاء التي تكررت · {count}',
     'settings.repair.notReproduced': 'تعذّر تكرار المشكلة',
     'settings.repair.changedTest': 'تم تعديل اختبار موجود. احتفظ بالاختبار الأصلي وأضف اختبار انحدار منفصلًا.',
+    'settings.repair.wrongScope': 'تجاوز التغيير نطاق مهارة البريد الوارد المعتمدة واختباراتها.',
     'settings.repair.missingTest': 'لا يوجد اختبار انحدار قابل للتشغيل.',
     'settings.repair.screens': 'لقطات الشاشة',
     'settings.repair.diff': 'عرض التغييرات',

@@ -236,6 +236,12 @@ It reproduces the original failures, checks the published
 solutions, then grades GAIA's fixes against the held-out tests. It cannot
 publish benchmark worktrees.
 
+To limit a fix to the instructions, say *“Fix duplicate threads in GAIA’s
+inbox-triage skill.”* Check for `inbox-skill/duplicate` in the approval.
+Only `hub/skills/inbox-triage/SKILL.md` and new Python tests are in scope.
+GAIA rejects other source changes before running the patch. A general
+`inbox/duplicate` report can also lead to a code fix.
+
 For a verified change to `hub/skills/inbox-triage/SKILL.md` and its Python
 tests, compare the original and proposed skill before publishing. Replace
 `FIX_ID` with the ID from `gaia engineering repairs`.

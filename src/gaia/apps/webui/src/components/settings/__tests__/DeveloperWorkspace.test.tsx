@@ -269,6 +269,7 @@ describe('Local repair controls', () => {
 
     it.each([
         ['changed_test', 'Existing test changed. Keep the original and add a separate regression test.'],
+        ['wrong_scope', 'This change went beyond the approved inbox skill and its tests.'],
         ['no_tests', 'Missing a runnable regression test.'],
     ])('explains %s without displaying internal codes or claiming that a test ran', async (status, label) => {
         data.repairs = [{ ...fix, status: 'failed_checks', checks: [

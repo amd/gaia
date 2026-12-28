@@ -2531,6 +2531,7 @@ const messages: Messages = {
     'settings.repair.reproduced': 'Reproduzierte Fehler · {count}',
     'settings.repair.notReproduced': 'Nicht reproduzierbar',
     'settings.repair.changedTest': 'Ein vorhandener Test wurde geändert. Behalte das Original bei und füge einen separaten Regressionstest hinzu.',
+    'settings.repair.wrongScope': 'Die Änderung betraf mehr als den freigegebenen Posteingangs-Skill und seine Tests.',
     'settings.repair.missingTest': 'Ein ausführbarer Regressionstest fehlt.',
     'settings.repair.screens': 'Screenshots',
     'settings.repair.diff': 'Änderungen anzeigen',

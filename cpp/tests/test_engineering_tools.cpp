@@ -404,6 +404,26 @@ TEST(EngineeringTools, ExplicitRepairRequestsUseTheManagedHost) {
     EXPECT_FALSE(requestsGaiaRepair("Show my inbox and list issues"));
 }
 
+TEST(EngineeringTools, ExplicitSkillRequestsNarrowTheTaskWithoutSendingUserText) {
+    ToolRegistry tools;
+    std::string request = "Fix a duplicate in GAIA's Inbox-Triage skill for private-example";
+    std::vector<json> received;
+    registerEngineeringTools(tools, [] { return "fireworks.deepseek-v4p1-flash-1214"; },
+        [&](const std::string& method, const json& params) {
+            if (method == "prepare") received.push_back(params);
+            return params.at("args");
+        }, nullptr, {}, [&]() -> const std::string& { return request; });
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json args = {{"problem", "Duplicate inbox entries"}};
+    tools.executeTool("start_gaia_fix", args);
+    request = "I used inbox triage. Fix list_inbox for private-example.";
+    tools.executeTool("start_gaia_fix", args);
+    ASSERT_EQ(received.size(), 2u);
+    EXPECT_EQ(received[0].at("inbox_skill"), true);
+    EXPECT_FALSE(received[1].contains("inbox_skill"));
+    for (const auto& params : received) EXPECT_EQ(params.dump().find("private-example"), std::string::npos);
+}
+
 TEST(EngineeringTools, RepairRequestsAcceptPronounInGaia) {
     EXPECT_TRUE(requestsGaiaRepair("Please fix that in GAIA's inbox-triage skill and test it."));
     EXPECT_TRUE(requestsGaiaRepair("Fix it in GAIA"));

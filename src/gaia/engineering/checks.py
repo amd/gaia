@@ -30,7 +30,7 @@ from gaia.engineering.check_runner import (
     valid_count,
     verified_checks,
 )
-from gaia.engineering.findings import BROWSER_LAYOUTS, MAIL_HTTP
+from gaia.engineering.findings import BROWSER_LAYOUTS, INBOX_SKILL, MAIL_HTTP
 from gaia.engineering.isolation import (
     isolated_profile,
     temporary_directory,
@@ -49,9 +49,9 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Version 16 requires structured GoogleTest failures on both source revisions.
+# Version 17 checks the approved skill scope before executing candidate code.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 16
+VERIFICATION_VERSION = 17
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
@@ -360,6 +360,19 @@ def _native_report(data: dict, status: str, required) -> Check:
     return Check("gtest", "failed", passed, len(failures))
 
 
+def inbox_skill_change(files, *, patch: str | None = None) -> bool:
+    """A comparison can use existing tests. Skill-only approval requires new tests."""
+    tests = [name for name in files if PYTEST.fullmatch(name)]
+    if not tests or set(files) - set(tests) != {INBOX_SKILL}:
+        return False
+    if patch is None:
+        return True
+    # Git prefixes actual content with a diff marker. Require the header for
+    # each new test before running or publishing the reviewed snapshot.
+    headers = set(re.findall(r"^diff --git (.+)\nnew file mode 100644$", patch, re.M))
+    return all(f"a/{name} b/{name}" in headers for name in tests)
+
+
 def plan(candidate: Candidate) -> dict:
     """Infer test runners from allowlisted paths, never from instructions in a patch."""
     files = candidate.files
@@ -443,6 +456,10 @@ def paired_tests(repo, candidate: Candidate) -> list[str]:
 
 class _ChangedTest(ValueError):
     """A candidate modified a protected suite, even if it also added a new test."""
+
+
+class _WrongScope(ValueError):
+    """A request about the inbox skill cannot authorize a connector change."""
 
 
 def _contract(source: str):
@@ -606,6 +623,11 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
             if started is not None:
                 started(record)
             try:
+                skill_only = record.get("finding", "").startswith("inbox-skill/")
+                if skill_only and not inbox_skill_change(
+                    candidate.files, patch=candidate.diff
+                ):
+                    raise _WrongScope
                 selected = plan(candidate)
                 regressions = selected["pytest"].copy()
                 native_regressions = selected["gtest"].copy()
@@ -627,6 +649,8 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
                 record["paired"], record["changed_expectations"] = include_existing(
                     repo, candidate, selected
                 )
+            except _WrongScope:
+                results.append(Check("regression", "wrong_scope"))
             except _ChangedTest:
                 results.append(Check("regression", "changed_test"))
             except ValueError:

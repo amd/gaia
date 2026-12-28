@@ -1559,7 +1559,9 @@ void GaiaAgent::registerTools() {
         clearEngineering_ = registerEngineeringTools(toolRegistry(), [this, available]() -> std::string {
             if (!available()) return {};
             return engineeringModelId(config().modelId, config().baseUrl);
-        }, {}, &observeEngineering_, options_.engineering);
+        }, {}, &observeEngineering_, options_.engineering, [this]() -> const std::string& {
+            return turnRequest();
+        });
     }
     if (!fastMode() && options_.desktop && !options_.unattended) registerDesktopTools(toolRegistry(), systemDesktop());
     {

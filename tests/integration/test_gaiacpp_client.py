@@ -3746,8 +3746,18 @@ def test_native_engineering_recognizes_empty_replies_without_saving_log_text(
     assert not (root / "cache").exists()
 
 
+@pytest.mark.parametrize(
+    "suffix,expected",
+    [
+        ("", "files/missing"),
+        (
+            " in GAIA's inbox-triage skill for sample-person-6789",
+            "inbox-skill/feedback",
+        ),
+    ],
+)
 def test_native_engineering_uses_only_the_previous_failure_category(
-    pc, tmp_path, service_python, model_script
+    pc, tmp_path, service_python, model_script, suffix, expected
 ):
     from gaia import developer_mode
 
@@ -3790,12 +3800,15 @@ def test_native_engineering_uses_only_the_previous_failure_category(
         finally:
             model_script.write_bytes(original)
         assert first.ok, first.error
-        result = agent.ask("repair the previous example", timeout=90)
+        # The model omits the requested skill. The host can narrow the scope
+        # locally without adding the user's text to the synthetic exercise.
+        result = agent.ask("repair the previous example" + suffix, timeout=90)
         assert result.ok, result.error
     assert json.loads((root / "findings.json").read_text()) == {"files/missing": 1}
     assert len(asked) == 1, result.answer
     assert asked[0]["action"] == "start_gaia_fix"
-    assert "files/missing" in asked[0]["summary"]
+    assert expected in asked[0]["summary"]
+    assert "sample-person-6789" not in str(asked)
     assert "private-customer-4477" not in str(asked)
     assert "private-customer-4477" not in "".join(
         p.read_text() for p in root.rglob("*.json")

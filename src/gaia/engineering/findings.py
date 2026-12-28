@@ -17,16 +17,25 @@ from pathlib import Path
 from gaia.engineering.repository import repository_lock
 from gaia.engineering.store import atomic_json, is_json_integer, read_json
 
+INBOX_SKILL = "hub/skills/inbox-triage/SKILL.md"
+INBOX_SKILL_SCOPE = f"Change only {INBOX_SKILL} and add a new tests/unit/test_*.py."
+_INBOX_EXAMPLE = (
+    "Use an artificial inbox of six messages across five thread IDs. Include two messages in a single thread with a "
+    "changed request, a distinct thread with the same subject, an older urgent request, a new "
+    "newsletter and a completed build. Ask for one bullet per conversation including informational "
+    "items. Check for exactly five items, one per ID, with the latest request. Keep identical "
+    "subjects separate across IDs and preserve urgent-first ordering. Never access real mail or send."
+)
+
 # Keep the pointers narrow. A guided read is much cheaper than a repository walk.
 AREAS = {
     "inbox": (
         "Inbox triage",
-        "Inspect hub/skills/inbox-triage/SKILL.md and the read tools in cpp/agents/gaiacpp/mail_tools.cpp. "
-        "Use an artificial inbox of six messages across five thread IDs. Include two messages in a single thread with a "
-        "changed request, a distinct thread with the same subject, an older urgent request, a new "
-        "newsletter and a completed build. Ask for one bullet per conversation including informational "
-        "items. Check for exactly five items, one per ID, with the latest request. Keep identical "
-        "subjects separate across IDs and preserve urgent-first ordering. Never access real mail or send.",
+        f"Inspect {INBOX_SKILL} and the read tools in cpp/agents/gaiacpp/mail_tools.cpp. {_INBOX_EXAMPLE}",
+    ),
+    "inbox-skill": (
+        "Inbox triage skill",
+        f"{INBOX_SKILL_SCOPE} Preserve read-only instructions. Test the written guidance. {_INBOX_EXAMPLE}",
     ),
     "mail-search": (
         "Mail search",
@@ -412,7 +421,9 @@ class Finding:
             yield cls.from_code(code)
 
     @classmethod
-    def feedback(cls, text: str, latest: Finding | None = None) -> Finding:
+    def feedback(
+        cls, text: str, latest: Finding | None = None, *, inbox_skill: bool = False
+    ) -> Finding:
         """Classify locally. An ambiguous report needs an area or a preceding observation."""
         if not isinstance(text, str) or not text.strip() or len(text) > 4096:
             raise ValueError("Describe the issue in 1 to 4096 characters")
@@ -420,8 +431,15 @@ class Finding:
         symptom = _select(_SYMPTOM_WORDS, lowered)
         # A report can name both the surface showing a leak and the tool
         # responsible. Retain the operation so even a UI edit gets the probe.
+        # A chat may narrow a generic paraphrase. The original request stays
+        # in the UI or native agent. No prior tool can broaden a skill edit.
         area = None
-        if symptom == "disclosure":
+        if inbox_skill or re.search(
+            r"\b(?:inbox[- ]triage skill|skill inbox[- ]triage|skills/inbox-triage)\b",
+            lowered,
+        ):
+            area = "inbox-skill"
+        elif symptom == "disclosure":
             area = _select(_MAIL_OPERATIONS, lowered) or _select(
                 _MAIL_AREA_WORDS, lowered
             )

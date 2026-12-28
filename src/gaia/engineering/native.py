@@ -32,7 +32,7 @@ class EngineeringHost:
         if result:
             self.fixes.add(result["fix_id"])
 
-    def prepare(self, name, args, previous=None):
+    def prepare(self, name, args, previous=None, *, inbox_skill=False):
         # Build the entire approval from known fields. Ignore any model-supplied
         # disclosure, revision, recipient or grant, even on a repeated call.
         self.pending = None
@@ -57,7 +57,9 @@ class EngineeringHost:
             shown = dict(suite=suite, repair=repair, scope=scope + " No push.")
         elif name == "start_gaia_fix":
             finding = Finding.feedback(
-                args["problem"], Finding.from_code(previous) if previous else None
+                args["problem"],
+                Finding.from_code(previous) if previous else None,
+                inbox_skill=inbox_skill,
             )
             chosen = args.get("coder") or developer_mode.saved_coder()
             _, model = coder.coder_command(chosen, "", None, coder.DEFAULT_TIME_LIMIT_S)
@@ -206,7 +208,12 @@ def serve(reader, writer):
             host.observe([Finding.from_code(code) for code in codes])
             return {"recorded": True}
         if method == "prepare":
-            return host.prepare(params["name"], params["args"], params.get("previous"))
+            return host.prepare(
+                params["name"],
+                params["args"],
+                params.get("previous"),
+                inbox_skill=params.get("inbox_skill") is True,
+            )
         if method == "execute":
             return host.execute(params["name"], params["args"])
         raise ValueError("Unknown engineering operation")

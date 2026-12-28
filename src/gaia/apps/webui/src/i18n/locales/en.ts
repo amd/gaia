@@ -2831,6 +2831,7 @@ export const enMessages = {
     'settings.repair.reproduced': 'Failures reproduced · {count}',
     'settings.repair.notReproduced': 'Could not reproduce',
     'settings.repair.changedTest': 'Existing test changed. Keep the original and add a separate regression test.',
+    'settings.repair.wrongScope': 'This change went beyond the approved inbox skill and its tests.',
     'settings.repair.missingTest': 'Missing a runnable regression test.',
     'settings.repair.screens': 'Screenshots',
     'settings.repair.diff': 'View changes',

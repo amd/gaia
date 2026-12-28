@@ -14,7 +14,7 @@ from gaia import developer_mode
 from gaia.engineering import coder, preflight
 from gaia.engineering.candidate import capture, current
 from gaia.engineering.check_runner import MAIL_READ_CONTRACT, mail_hint, verified_checks
-from gaia.engineering.findings import MAIL_HTTP, Finding
+from gaia.engineering.findings import INBOX_SKILL_SCOPE, MAIL_HTTP, Finding
 from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
 from gaia.engineering.repository import OFFICIAL_REMOTE, repository_lock
@@ -58,10 +58,16 @@ def _correction_reason(record: dict) -> str | None:
         "failed",
         "assertion",
         "changed_test",
+        "wrong_scope",
         "no_tests",
         "not_reproduced",
     }:
         return None
+    if "wrong_scope" in failures:
+        return (
+            "The patch went outside the approved skill. Restore unrelated edits. "
+            + INBOX_SKILL_SCOPE
+        )
     if "changed_test" in failures:
         return (
             "The host rejected changes to an existing test suite before running tests. "
@@ -72,6 +78,13 @@ def _correction_reason(record: dict) -> str | None:
         return "The new test did not demonstrate the bug on the unchanged parent. Test the original behavior directly."
     if "no_tests" in failures:
         return "The host found no runnable focused regression test. Add one."
+    if "assertion" in failures and record.get("finding", "").startswith("inbox-skill/"):
+        return (
+            "An assertion in the new skill test failed. Read that file and the changed "
+            "Markdown side by side. Check wrapping, case, backticks and punctuation. "
+            "Normalize whitespace and correct the mismatch without weakening the test. "
+            "Fix the test you added on the first attempt. Do not add another test file."
+        )
     for check in record["checks"]:
         if check["suite"] == "mail_privacy" and check["status"] == "failed":
             return (
@@ -385,13 +398,18 @@ class Repairs:
         # The job's active lock stays held for both the edit and the tests.
         if started is not None:
             started(record)
+        test_plan = (
+            "Keep the new skill regression in one file."
+            if record.get("finding", "").startswith("inbox-skill/")
+            else "For Python or skill changes use a new tests/unit/test_*.py regression. "
+            "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
+        )
         guidance = (
             "This is the final correction attempt. "
             + reason
             + " Review the existing worktree edits. "
             "Preserve every existing test. Never append to existing Python tests. "
-            "For Python or skill changes use a new tests/unit/test_*.py regression. "
-            "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
+            + test_plan
         )
         result = self.edit(
             record,
