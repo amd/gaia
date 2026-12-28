@@ -270,6 +270,32 @@ The chat, your files and other lessons remain.
 
 ### Does memory get confused or keep growing?
 
+We replayed the same **28,610 chats across 256 project folders** before and
+after reducing storage. Both builds passed all 26,050 checks of which
+preference reached the responder. They made 1,024 switches and 1,024 undos.
+The test returned to every project after working elsewhere. No earlier
+answer marker was visible and every one of the 57,220 saved messages
+matched the original. There were 666 separate native processes per run.
+
+The earlier build wrote a separate record even when a chat selected no
+learned prompt. A sample after 28,417 chats found 28,417 such entries,
+using 5.38 MB with their indexes. Removing redundant writes reduced
+the final database from 96.89 MB to 91.55 MB, saving 5.5%.
+The system message stayed at 16,033 bytes on the revised run.
+The 512 remaining preferences took 168 KB. Saved conversations and
+their search indexes still grow. On comparable short questions the
+median local turn changed from 66 ms in the first quarter to 51 ms
+in the last. The 95th percentile changed from 117 to 87 ms.
+
+The data contained 370,213 public records from
+[NYC 311](https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9)
+and [nycflights13](https://github.com/tidyverse/nycflights13).
+The scripted responder counted missing entries in complete CSV records.
+The Qwen4 tokenizer counted 34,389,067 tokens offline. This is a measure
+of retained workload. It does not estimate how many answers a model
+would have gotten right.
+
+
 In a replay of 12,199 saved chats across 64 folders, the native agent
 used 330 separate processes and passed all 6,999 checks of which advice
 should appear. A change of mind in one folder stayed in that folder.
@@ -547,6 +573,43 @@ The next attempt needed one call and 31.8 seconds. Editing still took 100.9
 seconds versus 61.4 initially. Three isolated trials with varying cache and
 host load establish feasibility. They do not establish an amortized benefit
 over direct calculation or a reason to generate tools on every request.
+
+### Qwen4 on 324 matched inputs
+
+The larger live study covered 108 workflows with three sets of new
+values, grouped into file reading, document search, lookup, tables and
+helper assignments. On the earlier native build `ddd0aa2d26a0`, practice
+raised success from 226 to 276 out of 324, a gain of 15.4 percentage
+points. Both copies passed 215 inputs, both missed 37, experience
+rescued 61, and 11 previously correct responses failed. The report
+lists each of the nine affected workflows, including one literal
+wording error in the checker. The original scores are unchanged.
+
+| Measure | Fresh | After practice | Change |
+|---|---:|---:|---:|
+| Calls to the model, including helpers | 1,030 | 648 | −37.1% |
+| Total model tokens | 4,240,735 | 2,489,058 | −41.3% |
+| Tokens outside the prompt cache | 1,429,534 | 889,025 | −37.8% |
+| Total time | 179.2 min | 96.9 min | −45.9% |
+| Median first model token | 0.970 s | 1.137 s | +17.2% |
+| Median first visible text | 6.572 s | 5.304 s | −19.3% |
+
+Ten practice turns cost a further 119,483 tokens and 327 seconds. Fresh
+and experienced trials took turns going first. They shared the GPU with
+other users. Different inputs, cache hits, queueing and answer lengths
+can change timing. The median first call grew from 4,541 to 4,704 input
+tokens. Evidence from files can now arrive with that call. The largest
+learned system instruction added 277 bytes. A faster visible reply can
+therefore coexist with a slower first internal token.
+
+Only 36 of 108 workflows passed every experienced attempt with fewer
+calls, tokens and seconds on each of the three pairs. Summed over
+the 215 inputs both copies got right, time fell 28.0%. To estimate
+sensitivity to which workflows were chosen, keep each triplet intact,
+sample 108 triplets with replacement 10,000 times with Python's
+`random.Random(43500).choices` in first appearance order and sort
+the gains in success rate. The 250th and 9,750th entries were +9.3 and
++21.9 percentage points. These results describe this task mixture.
 
 ### Qwen4 pilot and stress tests
 
