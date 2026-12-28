@@ -154,22 +154,32 @@ const QUEUES_KEY = 'gaia-chat-message-queues';
 const QUEUES_RETURNING_KEY = 'gaia-chat-queues-returning-to-draft';
 // If saving Stop fails, don't put that chat's sendable queue back on disk.
 const memoryOnlyQueues = new Set<string>();
-// Remembered, so a private chat missing from a later list still isn't saved.
-const privateChats = new Set<string>();
+// Whether each chat seen so far is private. Remembered, as a later list can miss one.
+const chatPrivacy = new Map<string, boolean>();
+// Messages read from disk, which stay there until their chat is known.
+const savedMessageIds = new Set<number>();
 
-/** Save the queues of all but private chats, whose messages wait in this window only. */
+function learnPrivacy(sessions: Session[]): void {
+    for (const s of sessions) chatPrivacy.set(s.id, !!s.private);
+}
+
+/** Save the queues of all but private chats. A chat not listed yet keeps only what was already saved. */
 function writeQueues(queues: Record<string, QueuedMessage[]>, sessions: Session[]): void {
-    for (const s of sessions) {
-        if (s.private) privateChats.add(s.id);
-        else privateChats.delete(s.id);
+    learnPrivacy(sessions);
+    const saved: Record<string, QueuedMessage[]> = {};
+    for (const [id, queue] of Object.entries(queues)) {
+        if (memoryOnlyQueues.has(id) || chatPrivacy.get(id)) continue;
+        const kept = chatPrivacy.has(id) ? queue : queue.filter((m) => savedMessageIds.has(m.id));
+        if (kept.length) saved[id] = kept;
     }
-    const saved = Object.fromEntries(Object.entries(queues).filter(([id]) => !memoryOnlyQueues.has(id) && !privateChats.has(id)));
     writePref(QUEUES_KEY, JSON.stringify(saved));
 }
 
-/** A waiting queue comes off disk when its chat turns private, and is saved again when that ends. */
+/** Save again when a chat with a waiting queue is first listed, turns private, or stops being private. */
 function savePrivacy(queues: Record<string, QueuedMessage[]>, sessions: Session[]): void {
-    if (sessions.some((s) => queues[s.id] && !!s.private !== privateChats.has(s.id))) writeQueues(queues, sessions);
+    const changed = sessions.some((s) => queues[s.id] && chatPrivacy.get(s.id) !== !!s.private);
+    learnPrivacy(sessions);
+    if (changed) writeQueues(queues, sessions);
 }
 
 function readQueuesReturningToDraft(): string[] {
@@ -186,7 +196,9 @@ function readQueuesReturningToDraft(): string[] {
 /** Queued messages saved before a reload; unreadable ones are reported, not guessed at. */
 function readQueues(): Record<string, QueuedMessage[]> {
     try {
-        return restoreQueues(JSON.parse(readPref(QUEUES_KEY, '{}')));
+        const queues = restoreQueues(JSON.parse(readPref(QUEUES_KEY, '{}')));
+        for (const m of Object.values(queues).flat()) savedMessageIds.add(m.id);
+        return queues;
     } catch (err) {
         log.system.warn('Saved queued messages unreadable; starting with none.', err);
         return {};
@@ -220,14 +232,15 @@ const MODE_ORDER: PermissionMode[] = ['ask', 'auto', 'workspace', 'full_access']
 /** Restore the original request and its restrictions in one store update, under any choices made since. */
 export function restoreDraftChoices(choices: DraftChoices, privateChat: boolean) {
     useChatStore.setState((s) => {
-        // Only a mode the user picked may be looser than the current one, and never than a newer pick.
-        const keep = choices.draftPermissionModeChosen && !s.draftPermissionModeChosen;
+        const draftFolder = s.draftFolder ?? choices.draftFolder;
+        // Only a mode the user picked may be looser than the current one: never than a newer pick, nor on another folder.
+        const keep = choices.draftPermissionModeChosen && !s.draftPermissionModeChosen && draftFolder === choices.draftFolder;
         const mode = keep || MODE_ORDER.indexOf(choices.draftPermissionMode) < MODE_ORDER.indexOf(s.draftPermissionMode)
             ? choices.draftPermissionMode : s.draftPermissionMode;
         return {
             draftPermissionMode: mode,
             draftPermissionModeChosen: s.draftPermissionModeChosen || choices.draftPermissionModeChosen || mode !== s.defaultPermissionMode,
-            draftFolder: s.draftFolder ?? choices.draftFolder,
+            draftFolder,
             draftDocumentIds: s.draftDocumentIds.length ? s.draftDocumentIds : choices.draftDocumentIds,
             draftInternet: s.draftInternet && choices.draftInternet,
             draftPrivate: privateChat || s.draftPrivate,
@@ -686,7 +699,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false }
         : { currentSessionId: id }),
     addSession: (session) =>
-        set((state) => ({ sessions: [session, ...state.sessions] })),
+        set((state) => {
+            savePrivacy(state.messageQueues, [session]);
+            return { sessions: [session, ...state.sessions] };
+        }),
     // Queued messages go with the chat when its pending delete commits; Undo keeps them queued.
     removeSession: (id) => {
         memoryOnlyQueues.delete(id);

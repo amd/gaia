@@ -25,7 +25,7 @@ import * as scheduleApi from '../services/scheduleApi';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readDraft, readSavedDraft } from '../utils/savedDraft';
 import { interruptedDrafts, keepInterrupted } from '../utils/interruptedDrafts';
 import { requestPersonalize } from '../utils/connectorPersonalize';
-import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../stores/chatStore';
+import { NEW_CHAT_RESEARCH, researchOn, restoreDraftChoices, useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
 import type { DefaultPermissionMode, PermissionMode, Session, SetupCheck, StartCard } from '../types';
 import { AGENT_PROGRAMS } from '../test/setupApiMocks';
@@ -755,6 +755,22 @@ describe('a new chat sent several times before it opens', () => {
         }
     });
 
+    it.each(['workspace', 'full_access'] as const)('restores a %s draft\'s mode only with the folder it was picked for', (mode) => {
+        const restored = (picked: string | null, newer: string | null) => {
+            useChatStore.setState({ draftPermissionMode: 'ask', draftPermissionModeChosen: false, draftFolder: newer });
+            restoreDraftChoices({
+                draftPermissionMode: mode, draftPermissionModeChosen: true, draftInternet: true,
+                draftFolder: picked, draftDocumentIds: [], researchOn: false,
+            }, false);
+            const s = useChatStore.getState();
+            return [s.draftPermissionMode, s.draftFolder];
+        };
+        expect(restored('/home/me/a', '/home/me/b')).toEqual(['ask', '/home/me/b']);
+        expect(restored(null, '/home/me/b')).toEqual(['ask', '/home/me/b']);
+        expect(restored('/home/me/a', '/home/me/a')).toEqual([mode, '/home/me/a']);
+        expect(restored('/home/me/a', null)).toEqual([mode, '/home/me/a']);
+    });
+
     it('waits for an unrelated page selection to be removed before recovery', async () => {
         let fail!: () => void;
         mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
@@ -1475,7 +1491,7 @@ describe('a private new chat', () => {
             await userEvent.type(screen.getByLabelText('Message'), 'then secret music{Enter}');
             expect(useChatStore.getState().messageQueues[first.id]?.map((m) => m.text)).toEqual(['and a secret cake', 'then secret music']);
             expect(screen.getByText(/^Waiting only in this window\./)).toBeVisible();
-            const reply = mocked.sendMessageStream.mock.calls[0][2];
+            const reply = mocked.sendMessageStream.mock.calls[0][2] as api.StreamCallbacks;
             await act(async () => reply.onDone({ type: 'done', message_id: 7, content: 'Planned.' } as never));
             await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalledTimes(2));
             expect(mocked.sendMessageStream.mock.calls[1].slice(0, 2)).toEqual([first.id, 'and a secret cake']);

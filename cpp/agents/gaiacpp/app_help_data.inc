@@ -1140,7 +1140,8 @@ constexpr SectionEntry kSections[] = {
          "marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\n"
          "it back into the box and **Remove** drops it. It is still there if the window\n"
          "reloads or GAIA restarts while it waits, except in a private chat,\n"
-         "where closing or reloading the window loses it. If GAIA can't start, the message stays\n"
+         "where closing or reloading the window loses it. One typed before your chats have\n"
+         "loaded is saved once they have. If GAIA can't start, the message stays\n"
          "and the bar at the top says why. The **+** menu turns on once GAIA is ready.",
      "",
      ""},

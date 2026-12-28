@@ -578,7 +578,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works › Typing while GAIA starts",
-        "The message box works from the moment it appears, in a new chat or an open one.\nPress Enter while GAIA is still starting and the message waits above the box,\nmarked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\nit back into the box and **Remove** drops it. It is still there if the window\nreloads or GAIA restarts while it waits, except in a private chat,\nwhere closing or reloading the window loses it. If GAIA can't start, the message stays\nand the bar at the top says why. The **+** menu turns on once GAIA is ready.",
+        "The message box works from the moment it appears, in a new chat or an open one.\nPress Enter while GAIA is still starting and the message waits above the box,\nmarked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\nit back into the box and **Remove** drops it. It is still there if the window\nreloads or GAIA restarts while it waits, except in a private chat,\nwhere closing or reloading the window loses it. One typed before your chats have\nloaded is saved once they have. If GAIA can't start, the message stays\nand the bar at the top says why. The **+** menu turns on once GAIA is ready.",
     ),
     (
         "agent_ui",
