@@ -12,6 +12,8 @@ it, and the real installer installs from it -- never from the hub.
 import hashlib
 import importlib.util
 import json
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -550,3 +552,145 @@ def test_a_release_candidate_names_the_override_when_one_is_set(monkeypatch):
     assert prerelease.flagship_origin("0.26.0rc32") == "file:///C:/gaia-test/flagship"
     monkeypatch.setenv(prerelease.ASSETS_URL_ENV, "https://mirror.example/rc32")
     assert prerelease.flagship_origin("0.26.0rc32") == "mirror.example/rc32"
+
+
+class TestInitCommandRepairsHubBinary:
+    """`gaia init --agent-only` verifies and repairs Hub binary installs (#12061)."""
+
+    def _make_0600_install(self, tmp_path, monkeypatch):
+        data = b"hub-launcher"
+        digest = hashlib.sha256(data).hexdigest()
+        home = tmp_path / ".gaia"
+        agent_dir = home / "agents" / "gaia"
+        agent_dir.mkdir(parents=True)
+        binary = agent_dir / "gaia-agent"
+        binary.write_bytes(data)
+        binary.chmod(0o600)
+        sentinel = {
+            "id": "gaia",
+            "version": "0.3.1",
+            "language": "python",
+            "installed_at": "2026-07-15T00:00:00+00:00",
+            "artifact_sha256": digest,
+            "artifact_kind": "binary",
+            "executable": "gaia-agent",
+        }
+        (agent_dir / ".installed").write_text(json.dumps(sentinel), encoding="utf-8")
+        monkeypatch.setenv("GAIA_HOME", str(home))
+        return binary, digest, installer.read_sentinel("gaia")
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX executable bits")
+    def test_published_branch_repairs_0600_binary(self, tmp_path, monkeypatch):
+        from gaia.installer.init_command import InitCommand
+
+        binary, digest, sentinel = self._make_0600_install(tmp_path, monkeypatch)
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(prerelease, "flagship_source", return_value=None),
+            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
+            patch.object(installer, "read_sentinel", return_value=sentinel),
+            patch.object(installer, "published_artifact_sha256", return_value=digest),
+            patch.object(installer, "install") as install,
+        ):
+            cmd._ensure_hub_agent_package()
+        install.assert_not_called()
+        exec_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        assert binary.stat().st_mode & exec_bits == exec_bits
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX executable bits")
+    def test_rc_branch_repairs_0600_binary(self, tmp_path, monkeypatch):
+        from gaia.installer.init_command import InitCommand
+
+        binary, digest, sentinel = self._make_0600_install(tmp_path, monkeypatch)
+        source = SimpleNamespace(tag=TAG, sha256_for=lambda _plat: digest)
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(prerelease, "flagship_source", return_value=source),
+            patch.object(installer, "read_sentinel", return_value=sentinel),
+            patch("gaia.hub.compatibility.current_platform_key", return_value=PLATFORM),
+            patch.object(installer, "install") as install,
+        ):
+            cmd._ensure_hub_agent_package()
+        install.assert_not_called()
+        exec_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        assert binary.stat().st_mode & exec_bits == exec_bits
+
+    def test_published_branch_reinstalls_on_integrity_error(self):
+        from gaia.daemon.sidecars import fetch as sidecar_fetch
+        from gaia.daemon.sidecars.errors import IntegrityError
+        from gaia.hub import catalog
+        from gaia.installer.init_command import InitCommand
+
+        current = SimpleNamespace(
+            version="0.3.1",
+            artifact_sha256=SHA,
+            artifact_kind=installer.ARTIFACT_KIND_BINARY,
+        )
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(prerelease, "flagship_source", return_value=None),
+            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
+            patch.object(installer, "read_sentinel", return_value=current),
+            patch.object(installer, "published_artifact_sha256", return_value=SHA),
+            patch.object(
+                sidecar_fetch,
+                "hub_installed_binary",
+                side_effect=IntegrityError("corrupt"),
+            ),
+            patch.object(
+                catalog,
+                "load_index",
+                return_value=SimpleNamespace(agents=[{"id": "gaia"}]),
+            ),
+            patch.object(installer, "install") as install,
+            patch.object(InitCommand, "_restart_replaced_agent"),
+        ):
+            cmd._ensure_hub_agent_package()
+        install.assert_called_once_with("gaia", trusted=True)
+
+    def test_rc_branch_reinstalls_on_integrity_error(self):
+        from gaia.daemon.sidecars import fetch as sidecar_fetch
+        from gaia.daemon.sidecars.errors import IntegrityError
+        from gaia.installer.init_command import InitCommand
+
+        current = SimpleNamespace(
+            version=f"0.3.1+{TAG}",
+            artifact_sha256=SHA,
+            artifact_kind=installer.ARTIFACT_KIND_BINARY,
+        )
+        source = SimpleNamespace(tag=TAG, sha256_for=lambda _plat: SHA)
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(prerelease, "flagship_source", return_value=source),
+            patch.object(installer, "read_sentinel", return_value=current),
+            patch("gaia.hub.compatibility.current_platform_key", return_value=PLATFORM),
+            patch.object(
+                sidecar_fetch,
+                "hub_installed_binary",
+                side_effect=IntegrityError("corrupt"),
+            ),
+            patch.object(installer, "install") as install,
+        ):
+            cmd._ensure_hub_agent_package()
+        install.assert_called_once_with("gaia", trusted=True)
+
+    def test_published_branch_ignores_none_from_hub_installed_binary(self):
+        from gaia.daemon.sidecars import fetch as sidecar_fetch
+        from gaia.installer.init_command import InitCommand
+
+        current = SimpleNamespace(
+            version="0.3.1",
+            artifact_sha256=SHA,
+            artifact_kind=installer.ARTIFACT_KIND_BINARY,
+        )
+        cmd = InitCommand(profile="gaia", yes=True)
+        with (
+            patch.object(prerelease, "flagship_source", return_value=None),
+            patch.object(InitCommand, "_is_hub_agent_available", return_value=True),
+            patch.object(installer, "read_sentinel", return_value=current),
+            patch.object(installer, "published_artifact_sha256", return_value=SHA),
+            patch.object(sidecar_fetch, "hub_installed_binary", return_value=None),
+            patch.object(installer, "install") as install,
+        ):
+            cmd._ensure_hub_agent_package()
+        install.assert_not_called()
