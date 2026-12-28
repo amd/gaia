@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+    expandDesktopCommands,
     hasGaiaBrowserCommand,
     matchBuiltinCommands,
     mergeWithBuiltinCommands,
@@ -22,6 +23,14 @@ describe('builtinCommands', () => {
     it('hides desktop-only built-in commands outside the desktop app', () => {
         expect(matchBuiltinCommands('/gaia-browser', false, t)).toEqual([]);
         expect(matchBuiltinCommands('/browser', false, t)).toEqual([]);
+    });
+
+    it('expands typed aliases the way the menu does without changing examples, paths or URLs', () => {
+        expect(expandDesktopCommands('/browser check the /BROWSER!')).toBe('/gaia-browser check the /gaia-browser!');
+        const text = 'read /browser/code at https://example.com/browser or `/browser`\n```\n/browser\n```';
+        expect(expandDesktopCommands(text)).toBe(text);
+        expect(mergeWithBuiltinCommands(null, true, t).get('browser')?.name).toBe('gaia-browser');
+        expect(mergeWithBuiltinCommands(null, false, t).has('browser')).toBe(false);
     });
 
     it('detects /gaia-browser outside code spans', () => {

@@ -4,13 +4,54 @@
 .new-chat {
     position: relative;
     display: flex;
-    align-items: center;
+    /* When the keyboard, banners or a tall draft use the room, start at the
+       reachable edge instead of centring content above the scroll origin. */
+    align-items: safe center;
     justify-content: center;
     flex: 1;
     min-height: 0;
-    padding: 24px 16px 18vh;
-    position: relative;
+    padding: 48px 16px clamp(12px, 43vh - 206px, 18vh);
+    overflow-y: auto;
 }
+
+.new-chat-unsent {
+    margin-block: 12px;
+    padding: 9px 12px;
+    border-inline-start: 3px solid var(--accent-solid);
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+    font-size: var(--fs-ui);
+}
+.new-chat-unsent > button {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 30px;
+    text-align: start;
+    color: var(--accent);
+}
+.new-chat-unsent > button span { margin-inline-start: auto; color: var(--text-secondary); }
+.new-chat-unsent > button[aria-expanded="true"] svg { rotate: 90deg; }
+.new-chat-unsent > button[aria-expanded="false"]:dir(rtl) svg { rotate: 180deg; }
+.new-chat-unsent .link-btn:disabled { color: var(--text-muted); cursor: default; text-decoration: none; }
+@media (prefers-reduced-motion: no-preference) {
+    .new-chat-unsent > button svg { transition: rotate var(--duration) var(--ease); }
+}
+.new-chat-unsent blockquote {
+    max-height: 8em;
+    margin-block: 10px;
+    white-space: pre-wrap;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+.new-chat-unsent bdi { display: flex; align-items: center; gap: 6px; }
+.new-chat-unsent bdi svg { flex-shrink: 0; }
+.new-chat-unsent p { color: var(--text-secondary); }
+.new-chat-unsent div { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; }
 
 /* Same spot as the chat header's buttons. */
 .new-chat-actions {
@@ -22,6 +63,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    z-index: 1;
 }
 
 /* Sending drops the composer to the bottom, where the chat will continue. */
@@ -116,6 +158,20 @@
 .new-chat-greeting .i18n-gloss.i18n-gloss {
     display: block;
     font-size: 0.55em;
+}
+
+/* Keep the eyes at their original size on a shallow window. */
+@media (max-height: 590px) {
+    .new-chat-greeting {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        font-size: 21px;
+        margin-bottom: 8px;
+    }
+    .new-chat-greeting .start-eyes { flex: none; min-width: 44px; margin-block-end: 0; }
+    .new-chat[data-tour] { padding-bottom: 6px; }
 }
 
 .new-chat-folder {

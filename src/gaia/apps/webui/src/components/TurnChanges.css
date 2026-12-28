@@ -122,6 +122,61 @@
 .changes-review.modal-panel {
     width: 860px;
 }
+/* Keep the search field under the pointer as a large result set narrows. */
+.changes-review.is-long { height: min(80vh, 660px); }
+
+.changes-filter {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 16px 10px;
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+}
+.changes-filter input {
+    min-width: 0;
+    flex: 1;
+    border: 1px solid var(--border);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border-radius: var(--radius-md);
+    padding: 7px 10px;
+}
+.git-route {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-ui);
+    font-family: var(--font-mono);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+.git-route svg { flex: none; color: var(--text-secondary); }
+.sp-git-dialog .sp-picker-actions { flex-wrap: wrap; }
+.git-files summary { cursor: pointer; }
+.git-files ul {
+    max-height: 9rem;
+    overflow: auto;
+    padding: 0;
+    list-style: none;
+}
+.git-files li {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--border-light);
+    padding-block: 4px;
+    overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .changes-review, .sp-git-dialog { animation: review-enter var(--duration) var(--ease); }
+}
+@keyframes review-enter {
+    from { opacity: .5; translate: 0 7px; }
+    to { opacity: 1; translate: 0 0; }
+}
+.git-files li span { color: var(--text-primary); }
 
 .changes-review-body {
     overflow-y: auto;

@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <vector>
@@ -72,6 +73,8 @@ struct ShellJudgement {
     std::string refusal;
     /// Extra words for the refusal ("cd would leave the folder"). May be "".
     std::string outsideWhy;
+    /// A possible path in text still needs its usual folder check, but no scratch suggestion.
+    bool outsideMention = false;
 
     /// Why the check cannot tell where the command reads or writes. "" = it can.
     std::string opaque;
@@ -120,5 +123,25 @@ struct ShellScriptInvocation {
 GAIA_API ShellJudgement judgeShellCommandWithScripts(
     const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
     const Workspace* ws, std::vector<ShellScriptInvocation>* invocations);
+
+/// One command of a line, in order, and whether the shell waits for it.
+struct ShellStep {
+    std::vector<std::string> words;  // quotes removed; settings and wrappers kept; an expansion reads as $TEXT
+    std::string input;               // the text a here-doc or here-string feeds it
+    bool background = false;         // it, or a group around it, ends in `&`
+    std::size_t shell = 0;           // commands inside ( ) share a new shell
+    std::size_t jobOwner = 0;        // the shell that ran the trailing & can wait for the job
+    bool startsJob = false;          // only the first step of that job replaces the owner's $!
+};
+
+struct ShellLine {
+    std::vector<ShellStep> steps;
+    // Shell 0 is the caller. Each ( opens a subshell that inherits its parent's directory, not its jobs.
+    std::vector<std::size_t> parents{0};
+};
+
+/// The commands of `command` as bash reads them. What `sh -c`, `$( )` or a here-doc holds is
+/// not listed. No steps when the line can't be read.
+GAIA_API ShellLine parseShellLine(const std::string& command);
 
 }  // namespace gaia

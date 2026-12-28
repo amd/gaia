@@ -52,12 +52,25 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 - **`gaia serve` reports an agent that stopped on its own.** It ended silently with
   exit code 0, so a supervisor set to restart on failure never did. It now prints the
   agent's exit code or signal and exits 1.
+- **`gaiacpp` catches commands that would wait for a server.** In Ask and Auto,
+  GAIA refuses recognized servers such as `python -m http.server` and `npm run dev`
+  before asking for approval. Scripts that finish, such as `npm run dev:seed`,
+  still run. A background server open to the whole network, such as
+  `python -m http.server &`, is refused with a local-only command to use
+  instead. It suggests the browser pane's dev server when
+  available. Full access still runs the command. A timeout can point out a
+  possible server, and `wait_for_condition` stops polling in that case.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.
 - **`analyze_data_file` keeps columns that share a name.** Only the last one was read.
   Repeats are now numbered, as in `Amount (2)`. Spreadsheet text goes through the same
   check as other files.
+- **`install_skill` is checked before it asks.** `gaiacpp` showed the approval card
+  first and ran the install checks only after a yes, so an experimental, tampered or
+  already installed skill was refused after being approved. Such a skill is now refused
+  with its reason and no card. One that can be installed asks once, and the card names
+  the version that will be installed.
 
 ## [0.3.15]
 

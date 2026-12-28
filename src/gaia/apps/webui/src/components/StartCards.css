@@ -49,40 +49,123 @@
 }
 
 .try-chips {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    margin-top: 14px;
+    container-type: inline-size;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 18px;
 }
 
-.try-chips.is-pending {
-    visibility: hidden;
-}
+.try-chips.is-pending { visibility: hidden; }
+.new-chat.is-docked .try-chips { display: none; }
 
 .try-chip {
-    display: inline-flex;
+    position: relative;
+    display: grid;
+    grid-template-columns: auto 1fr;
     align-items: center;
-    gap: 6px;
-    height: 30px;
-    padding: 0 12px;
+    gap: 8px;
     border: 1px solid var(--border-light);
-    border-radius: var(--radius-full);
-    color: var(--text-secondary);
-    font-size: 12.5px;
-}
-
-.try-chip:hover:not(:disabled) {
-    background: var(--bg-hover);
+    border-radius: 10px;
+    padding: 0 12px 9px;
+    background: var(--bg-card);
     color: var(--text-primary);
+    box-shadow: 0 2px 0 var(--border), var(--shadow-sm);
+    text-align: start;
+    font-size: var(--fs-label);
+    user-select: none;
+    touch-action: pan-y;
+    --grip: 0;
 }
 
-.try-chip:disabled {
-    opacity: 0.6;
+.try-chip > * { pointer-events: none; }
+.try-chip > span:last-child { overflow-wrap: anywhere; }
+.try-chip:disabled { opacity: .6; }
+.try-chip > svg { color: var(--text-secondary); }
+.try-chip[data-scene="0"] {
+    --sky: var(--print-sage);
+    --ink: var(--print-pine);
+}
+.try-chip[data-scene="1"] {
+    --sky: var(--print-sand);
+    --ink: var(--print-clay);
+}
+.try-chip[data-scene="2"] {
+    --sky: var(--print-mist);
+    --ink: var(--print-navy);
 }
 
-.try-chip svg {
-    color: var(--accent-solid);
+.try-print {
+    position: relative;
+    grid-column: 1 / -1;
+    margin: 0 -12px;
+    height: clamp(58px, 10cqi, 84px);
+    transform-style: preserve-3d;
+}
+.try-print > svg, .try-print::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+    border-radius: 9px 9px 0 0;
+    backface-visibility: hidden;
+    width: 100%; height: 100%; box-sizing: border-box;
+    color: var(--ink);
+    background: var(--sky);
+}
+.try-print:empty::after { transform: none; }
+.try-chip:has(.try-print:empty) .try-print { transform: none !important; }
+.try-print::after {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    color: var(--text-primary);
+    content: attr(data-preview);
+    background: var(--bg-card);
+    padding: 3px 10px;
+    font: 13px/17px var(--font-greeting);
+    overflow: hidden;
+    transform: rotateX(180deg);
+}
+
+.try-chip:focus-visible .try-print { transform: rotateX(180deg); }
+.try-chip.is-held {
+    z-index: 2;
+    cursor: grabbing;
+    box-shadow: 0 2px 0 var(--border), var(--shadow-md);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .try-chip { transition: translate var(--duration) var(--ease), transform var(--duration) var(--ease); }
+    .try-chip.is-held {
+        transition: transform var(--duration-fast) var(--ease);
+        transform: perspective(680px) rotateY(calc(-13deg * var(--grip))) rotateZ(calc(4deg * var(--grip))) scale(1.025);
+    }
+    .try-print { transition: transform var(--duration) var(--ease); }
+    @media (hover: hover) {
+        .try-chip:hover:not(.is-held,:disabled) { transform: perspective(680px) translateY(-3px) rotateX(3deg); }
+        .try-chip:active:not(.is-held,:disabled) { transform: translateY(1px); }
+    }
+    .try-chips:not(.is-pending) .try-chip { animation: settle-starter var(--duration-slow) var(--ease-linear) backwards; }
+    .try-chips:not(.is-pending) .try-chip:nth-child(2) { animation-delay: calc(var(--duration-press) / 2); }
+    .try-chips:not(.is-pending) .try-chip:nth-child(3) { animation-delay: var(--duration-press); }
+}
+
+@keyframes settle-starter {
+    0% { opacity: 0; transform: translateY(-14px); }
+    24% { opacity: .85; transform: translateY(-12.5px); }
+    48% { opacity: 1; transform: translateY(-8px); }
+    72% { transform: none; animation-timing-function: var(--ease); }
+    86% { transform: translateY(-2px); }
+    100% { transform: none; }
+}
+
+@container (width < 480px) {
+    .try-chip { display: flex; padding: 7px; justify-content: center; text-align: center; }
+    .try-chip svg, .try-print { display: none; }
+}
+@media (max-height: 670px) {
+    .try-print { display: none; }
+    .try-chip { padding-block: 7px; }
 }
 
 /* Halves of a bracketed label wrap between, never inside, each other. */

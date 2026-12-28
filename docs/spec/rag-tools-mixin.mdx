@@ -151,7 +151,12 @@ cache is locked keeps the `index_document` tool's `error_type` and its
      query the parts the user cares about
    - A section that fails, or a run about to pass its 420 s budget, ends with
      `status: "partial"`: the finished section summaries plus `pages_covered` and
-     `pages_missing`; a failure on the first section is still an error
+     `pages_missing`. A failure on the first section is still an error.
+   - A damaged PDF page makes the summary partial even when every readable
+     section finishes. The tool returns the damaged page numbers as a range
+     string and a note for the user. If page 2 is damaged, a section with
+     pages 1 and 3 reports `1, 3` as covered. Damaged pages cannot be searched.
+     Blank pages alone do not make a summary partial.
 
 ### Non-Functional Requirements
 
@@ -261,7 +266,11 @@ class RAGToolsMixin:
                 "num_chunks": int,
                 "search_keys_used": List[str],
                 "source_files": List[str],
-                "instruction": str,  # For LLM on how to use chunks
+                "damaged_pages": Dict[str, str],  # file name -> the damaged
+                                     # pages whose text is not indexed
+                                     # ("3, 5-9"); only when there are any
+                "instruction": str,  # For LLM on how to use chunks; names
+                                     # the damaged pages too
                 "debug_info": {...}  # If debug=True
             }
         """
@@ -301,6 +310,8 @@ class RAGToolsMixin:
                 "count": int,
                 "showing": int,  # May be limited to 50
                 "message": str,
+                "damaged_pages": Dict[str, str],  # As in query_documents
+                "instruction": str,
                 "debug_info": {...}  # If debug mode
             }
         """
@@ -362,6 +373,9 @@ class RAGToolsMixin:
                 "from_cache": bool,
                 "already_indexed": bool,
                 "reindexed": bool,
+                "damaged_pages": str,  # Pages that couldn't be read, like
+                                     # "3, 5-9"; only when there are any,
+                                     # and "message" names them too
                 "error_type": str,   # "embedding_unavailable" on an embedder
                                      # outage; "vision_model_failed" when the
                                      # vision model read none of the images
@@ -404,6 +418,8 @@ class RAGToolsMixin:
                 "skipped_files": List[Dict[str, str]],  # {"file", "reason"},
                                                         # first 50
                 "skipped_files_truncated": bool,  # only when over 50
+                "damaged_pages": Dict[str, str],  # As in query_documents,
+                "instruction": str,  # both only when there are any
                 "message": str
             }
         """
@@ -468,8 +484,10 @@ class RAGToolsMixin:
 
         Returns:
             {
-                "status": "success" | "error",
-                "summary": str,  # Structured markdown
+                "status": "success" | "partial" | "error",
+                "summary": str,  # When a draft is available
+                "damaged_pages": str,  # Optional, e.g. "2, 5-7"
+                "note": str,  # Explains missing content on damaged pages
                 "summary_type": str,
                 "document": str,
                 "total_words": int,

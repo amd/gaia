@@ -9,6 +9,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useT } from '../i18n/useT';
 import * as api from '../services/api';
 import { useModelNeededStore } from '../stores/modelNeededStore';
+import { diskShort, diskShortText, diskWarningText } from './setup/diskSpace';
 import { formatSize } from './setup/format';
 import './ModelNeededDialog.css';
 
@@ -81,7 +82,8 @@ export function ModelNeededDialog() {
         } catch (err) {
             if (shown.current !== asked) return;
             setDownloading(false);
-            setError(err instanceof Error ? err.message : String(err));
+            const detail = api.setupConfirmFrom(err);
+            setError(detail?.code === 'low_disk' ? diskWarningText(detail, t) : err instanceof Error ? err.message : String(err));
             if (err instanceof api.ApiError && err.body?.code === 'low_disk') setServerShort(true);
             return;
         }
@@ -148,9 +150,9 @@ export function ModelNeededDialog() {
     }
     if (!need?.model) return null;
     const { model, job, disk_free_gb: freeGb } = need;
-    // The same rule as setup's: more to download than is free.
-    const tooBig = model.size_gb != null && freeGb != null && model.size_gb > freeGb;
-    const short = tooBig || serverShort;
+    // The same rule as setup's.
+    const lowDisk = diskShort(model.size_gb, freeGb, need.disk_reserve_gb ?? 0);
+    const short = !!lowDisk || serverShort;
     return createPortal(
         <div className="model-needed-overlay">
             <div ref={panel} className="model-needed" role="dialog" aria-modal="true" aria-label={t('modelNeeded.dialog')}>
@@ -167,9 +169,9 @@ export function ModelNeededDialog() {
                         ? <progress className="setup-progress" max={100} value={percent} aria-label={t('modelNeeded.dialog')} />
                         : <p role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('modelNeeded.starting')}</p>
                 )}
-                {tooBig && !downloading && (
+                {lowDisk && !serverShort && !downloading && (
                     <p className="setup-error" role="alert">
-                        {t('modelNeeded.lowDisk', { need: formatSize(model.size_gb ?? 0), free: formatSize(freeGb ?? 0), freeUp: formatSize((model.size_gb ?? 0) - (freeGb ?? 0)) })}
+                        {diskShortText(lowDisk, t)}
                     </p>
                 )}
                 {error && <p className="setup-error" role="alert">{error}</p>}

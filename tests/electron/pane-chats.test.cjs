@@ -241,6 +241,58 @@ describe("recently visited pages", () => {
 });
 
 describe("the new-chat screen", () => {
+  test.each(["chat-old", null])("holds tabs away from the new composer via %s until their chat exists", (via) => {
+    const { host } = makeHost();
+    host.setView(null, true);
+    const first = host.state().activeTabId;
+    host.navigate(first, LOCAL + "/first");
+    const second = host.openTab(LOCAL + "/second");
+    host.selectTab(first);
+    host.remember(null, LOCAL + "/first", "First");
+    if (via) host.setView(via, false);
+    host.claimDraft({ action: "hold", ticket: 1 });
+    host.setView(null, true);
+    const replacement = host.state().activeTabId;
+    expect(replacement).not.toBe(first);
+    host.navigate(replacement, LOCAL + "/replacement");
+    host.remember(null, LOCAL + "/replacement", "Next");
+    expect(host.state().recent.map((p) => p.title)).toEqual(["Next"]);
+
+    host.claimDraft({ action: "claim", ticket: 1, sessionId: "chat-new" });
+    expect(host.state()).toMatchObject({ chat: null, activeTabId: replacement });
+    expect(urls(host.state())).toEqual([LOCAL + "/replacement"]);
+    host.setView("chat-new", true);
+    expect(host.state().activeTabId).toBe(first);
+    expect(host.state().tabs.map((t) => t.id)).toEqual([first, second]);
+    expect(host.state().recent.map((p) => p.title)).toEqual(["First"]);
+    host.setView(null, true);
+    expect(host.state().activeTabId).toBe(replacement);
+    expect(wcOf(host, first).loadURL).toHaveBeenCalledTimes(1);
+  });
+
+  test("out-of-order claims, restoring an unsent draft and dropping another stay separate", () => {
+    const { host } = makeHost();
+    const reserve = (ticket) => {
+      host.setView(null, true);
+      const id = host.state().activeTabId;
+      host.claimDraft({ action: "hold", ticket });
+      return id;
+    };
+    const first = reserve(1);
+    const later = reserve(2);
+    const last = reserve(3);
+    host.claimDraft({ action: "claim", ticket: 2, sessionId: "second" });
+    host.claimDraft({ action: "discard", ticket: 3 });
+    expect(host.tabs.has(last)).toBe(false);
+    host.claimDraft({ action: "claim", ticket: 1, sessionId: null });
+    host.setView(null, true);
+    expect(host.state().activeTabId).toBe(first);
+    host.setView("second", true);
+    expect(host.state().activeTabId).toBe(later);
+    host.claimDraft({ action: "discard", ticket: 2 });
+    expect(host.state().activeTabId).toBe(later);
+  });
+
   test("its tabs and active tab go to the chat its first message makes", () => {
     const { host } = makeHost();
     host.setView("chat-old", true);
@@ -403,6 +455,23 @@ describe("live pages past the cap", () => {
   const live = (host) => [...host.tabs.values()].filter((t) => t.view).length;
   const chatPages = (host, chat) => host.chatTabs(chat).filter((t) => t.view).length;
 
+  test("restoring a held page brings its view back and leaves the current draft's tabs intact", () => {
+    const { host } = makeHost();
+    fill(host, null, 1);
+    const original = host.activeTabId;
+    host.claimDraft({ action: "hold", ticket: 11 });
+    fill(host, "chat-other", LIVE_VIEW_CAP);
+    expect(host.tabs.get(original).view).toBeNull();
+    fill(host, null, 1);
+    const replacement = host.activeTabId;
+    host.claimDraft({ action: "claim", ticket: 11, sessionId: null });
+    expect(host.activeTabId).toBe(original);
+    expect(host.tabs.get(original).view).not.toBeNull();
+    expect(host.tabs.get(replacement).view).not.toBeNull();
+    expect(host.tabs.get(original).view.webContents.navigationHistory.restore).toHaveBeenCalledTimes(1);
+    expect(live(host)).toBeLessThanOrEqual(LIVE_VIEW_CAP);
+  });
+
   test("the least recently shown chat's pages close first, keeping each tab's address and title", () => {
     const { host } = makeHost();
     fill(host, "chat-old", 4);
@@ -515,6 +584,13 @@ describe("deleting a chat", () => {
     const window = new BrowserWindow();
     const host = service.attach(window);
     const send = (channel, ...args) => ipcMain.emit(channel, { sender: window.webContents }, ...args);
+    send(CHANNELS.setView, null, true);
+    const draft = host.state().activeTabId;
+    send(CHANNELS.claimDraft, { action: "hold", ticket: 1 });
+    send(CHANNELS.claimDraft, { action: "claim", ticket: 1, sessionId: "from-draft" });
+    send(CHANNELS.setView, "from-draft", true);
+    expect(host.state().activeTabId).toBe(draft);
+
     send(CHANNELS.setView, "chat-a", true);
     const a = host.state().activeTabId;
     expect(host.state().chat).toBe("chat-a");

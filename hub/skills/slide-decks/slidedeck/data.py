@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import re
+from contextlib import closing
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
@@ -28,6 +29,10 @@ _RANGE = re.compile(r"^\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))
 
 class DataError(ValueError):
     """The file or range cannot give chart rows; the message says what to pass."""
+
+
+class UncalculatedFormula(str):
+    """A formula shown verbatim in a table because Excel saved no result."""
 
 
 def _col(letters: str) -> int:
@@ -97,11 +102,28 @@ def _csv_rows(path: Path, box) -> List[List[Any]]:
     return rows
 
 
-def _xlsx_rows(path: Path, sheet: str, box) -> Tuple[List[List[Any]], str]:
+def _xlsx_value(saved, source, where: str, for_table: bool) -> Any:
+    # Excel stores a deliberately empty formula result as t="str".
+    if saved.value is not None or saved.data_type == "str" or source.data_type != "f":
+        return saved.value
+    if not for_table:
+        raise DataError(
+            f"{where}, cell {source.coordinate} has a formula with no saved result. "
+            "Recalculate and save the workbook in Excel, or choose a 'range' "
+            "that leaves this cell out."
+        )
+    text = getattr(source.value, "text", source.value)
+    if not isinstance(text, str) or text.strip() in ("", "="):
+        text = "formula"
+    return UncalculatedFormula(f"{text} (not calculated)")
+
+
+def _xlsx_rows(
+    path: Path, sheet: str, box, for_table: bool
+) -> Tuple[List[List[Any]], str]:
     from openpyxl import load_workbook
 
-    wb = load_workbook(str(path), read_only=True, data_only=True)
-    try:
+    with closing(load_workbook(path, read_only=True, data_only=True)) as wb:
         if sheet and sheet not in wb.sheetnames:
             raise DataError(
                 f"{path.name} has no sheet {sheet!r}. Its sheets are: "
@@ -110,24 +132,37 @@ def _xlsx_rows(path: Path, sheet: str, box) -> Tuple[List[List[Any]], str]:
         ws = wb[sheet] if sheet else wb.worksheets[0]
         if box:
             r1, c1, r2, c2 = box
-            cells = ws.iter_rows(
-                min_row=r1, min_col=c1, max_row=r2, max_col=c2, values_only=True
-            )
+            bounds = dict(min_row=r1, min_col=c1, max_row=r2, max_col=c2)
         else:
-            cells = ws.iter_rows(max_row=_READ_ROWS, values_only=True)
-        return [list(r) for r in cells], ws.title
-    finally:
-        wb.close()
+            bounds = dict(max_row=_READ_ROWS)
+        with closing(load_workbook(path, read_only=True)) as formulas:
+            where = f"{path.name}, sheet {ws.title!r}"
+            saved = ws.iter_rows(**bounds)
+            source = formulas[ws.title].iter_rows(**bounds)
+            rows = [
+                [
+                    _xlsx_value(cell, original, where, for_table)
+                    for cell, original in zip(cells, originals, strict=True)
+                ]
+                for cells, originals in zip(saved, source, strict=True)
+            ]
+        return rows, ws.title
 
 
 def read_rows(
-    path: str, sheet: str = "", cell_range: str = "", series_in: str = ""
+    path: str,
+    sheet: str = "",
+    cell_range: str = "",
+    series_in: str = "",
+    *,
+    for_table: bool = False,
 ) -> List[List[Any]]:
     """The header row and data rows of *path*, as a chart or table slide takes them.
 
     *cell_range* is ``A1:D8`` or ``Sheet!A1:D8``; without one the whole first
     sheet (or *sheet*) is read. ``series_in="rows"`` turns a sheet with one
     series per row (periods across the top) into one series per column.
+    With ``for_table``, show formulas without a saved result as labelled text.
 
     Raises:
         DataError: the file, sheet or range cannot be read, holds no values,
@@ -148,7 +183,7 @@ def read_rows(
             )
         rows = _csv_rows(p, box)
     elif kind in (".xlsx", ".xlsm"):
-        rows, title = _xlsx_rows(p, sheet, box)
+        rows, title = _xlsx_rows(p, sheet, box, for_table)
         where = f"{p.name}, sheet {title!r}"
     else:
         raise DataError(
@@ -189,8 +224,7 @@ def read_rows(
         )
     if all(v is None for r in rows[1:] for v in r[1:]):
         raise DataError(
-            f"{where} has no values beside its labels (formulas with no saved "
-            "result read as empty). Name the range that holds the numbers, or "
-            "pass them as 'rows'."
+            f"{where} has no values beside its labels. Name the range that "
+            "holds the numbers, or pass them as 'rows'."
         )
     return rows

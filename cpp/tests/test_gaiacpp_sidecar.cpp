@@ -49,6 +49,7 @@
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/pdf_with_damaged_pages.h"
 #include "support/wait_until.h"
 
 using gaia::json;
@@ -1987,7 +1988,7 @@ TEST_F(GaiacppSidecar, NativeToolsAlwaysSendsToolsAndRunsStreamedNativeCalls) {
     EXPECT_TRUE(offersNativeTools(sent[2])) << sent[2].dump().substr(0, 800);
 }
 
-TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheClosingAnswer) {
+TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheCorrection) {
     mock().enableSseStreaming(true);
     const json search = {{"index", 0}, {"id", "search"}, {"type", "function"},
                          {"function", {{"name", "search_tools"}, {"arguments", R"({"query":"time"})"}}}};
@@ -2008,7 +2009,11 @@ TEST_F(GaiacppSidecar, AToolCallMissingItsNameEndsThinkingBeforeTheClosingAnswer
     EXPECT_EQ(events.back()["answer"], "Ready now.");
     const auto sent = modelRequests();
     ASSERT_EQ(sent.size(), 3u);
-    EXPECT_TRUE(!sent.back().contains("tools") || sent.back().value("tool_choice", "") == "none");
+    EXPECT_FALSE(sent.back().at("tools").empty());
+    EXPECT_EQ(sent.back().at("tool_choice"), "auto");
+    const auto& note = sent.back().at("messages").back();
+    EXPECT_EQ(note.at("role"), "user");
+    EXPECT_NE(note.at("content").get<std::string>().find("function.name"), std::string::npos);
 }
 
 // --native-tools never: fireworks.* would normally get native tools; this forces the text JSON protocol.
@@ -3310,7 +3315,8 @@ TEST_F(GaiacppSidecar, HelperReadsStayInTheirChatsOwnFolderWhileAnotherChatRuns)
     mock().pushResponse(answerReply("Chat B read other."));
     mock().pushResponse(answerReply("Helper read work note."));
     mock().pushResponse(answerReply("Chat A done."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // Require a real helper even though the task names just one tiny file.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--max-helpers", "1"}));
 
     Turn a(port_, queryBody("run-ha", "delegate read",
                             {{"session_id", "chat-ha"},
@@ -7866,6 +7872,29 @@ TEST_F(GaiacppSidecar, AFailedPdfReaderReportsItsExitCodeWithoutLeakingDiagnosti
     EXPECT_EQ(summary.find("partial"), std::string::npos) << summary;
 }
 
+#ifndef __APPLE__
+TEST_F(GaiacppSidecar, AnAttachedPdfWithADamagedPageIsReadAndThePageIsNamed) {
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(up);
+    fs::create_directories(root_ / "emptybin");
+    const fs::path pdf = up / "report.pdf";
+    std::ofstream(pdf, std::ios::binary) << gaia::test::pdfWithDamagedPages(25, {23});
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", (root_ / "emptybin").string()}}));
+    Turn t(port_, queryBody("run-idx-damaged", "check the file",
+                            {{"session_id", "chat-idx-damaged"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
+    EXPECT_EQ(data["indexed"][0].value("pages_damaged", ""), "23") << data.dump();
+    EXPECT_NE(data.value("summary", "").find("page 23 is damaged and couldn't be read"), std::string::npos) << data.dump();
+}
+#endif
+
 TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     fs::create_directories(root_ / "emptybin");
@@ -9493,7 +9522,7 @@ TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
 }
 
 TEST_F(GaiacppSidecar, ThePromptDeniesTheBrowserPaneOnlyWhereThereIsNone) {
-    const std::string denied = "open pages in the browser pane";
+    const std::string denied = "open pages in GAIA's own browser";
     const fs::path skill = root_ / "home" / "skills" / "read-the-page";
     fs::create_directories(skill);
     std::ofstream(skill / "SKILL.md")

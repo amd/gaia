@@ -9,6 +9,7 @@ import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { Session } from '../../types';
 import { splitMatch } from '../../utils/chatSearch';
+import { chatDraftKey, writeSavedDraft } from '../../utils/savedDraft';
 
 vi.mock('../../services/api');
 
@@ -232,4 +233,69 @@ describe('splitMatch', () => {
         expect(splitMatch('nothing', 'zzz')).toBeNull();
         expect(splitMatch('Die Straße hier', 'strasse')).toEqual({ before: 'Die ', match: 'Straße', after: ' hier' });
     });
+});
+
+it('also bounds a busy day, with the current chat still visible', () => {
+    const sessions = Array.from({ length: 1500 }, (_, i) => chat(String(i), 'Today ' + i, new Date()));
+    useChatStore.setState({ sessions, currentSessionId: '1470' });
+    render(<Sidebar onNewChat={vi.fn()} />);
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(31);
+    expect(list().querySelector('.sb-row.is-active')).toHaveTextContent('Today 1470');
+});
+
+it('keeps drafts from deep in the archive in reach without mounting every draft', () => {
+    const sessions = Array.from({ length: 1500 }, (_, i) => chat(String(i), 'Archive ' + i, new Date(2025, 0, 1)));
+    useChatStore.setState({ sessions });
+    for (let i = 1400; i < 1500; i++) writeSavedDraft(chatDraftKey(String(i)), 'work in progress');
+    render(<Sidebar onNewChat={vi.fn()} />);
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(60);
+    expect(within(list()).getByText('Archive 1400')).toBeVisible();
+    expect(list().querySelectorAll('.sb-draft')).toHaveLength(30);
+});
+
+it('pages old chats without losing keyboard focus, active work or deep search hits', async () => {
+    const sessions = Array.from({ length: 400 }, (_, i) => chat(String(i), 'Archive ' + i, new Date(2025, 0, 1)));
+    Object.assign(sessions[390], { unread: true });
+    useChatStore.setState({ sessions, currentSessionId: '391', runningSessionIds: ['392'] });
+    render(<Sidebar onNewChat={vi.fn()} />);
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(33);
+    for (const i of [390, 391, 392]) expect(within(list()).getByText('Archive ' + i)).toBeTruthy();
+    fireEvent.click(within(list()).getByText('Show 30 more'));
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(63);
+    expect(document.activeElement?.textContent).toContain('Archive 30');
+    await type('399');
+    expect(list().textContent).toContain('Archive 399');
+    await type('');
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(63);
+});
+
+it('pages a broad search and reveals the next keyboard hit without expanding history', async () => {
+    const sessions = Array.from({ length: 400 }, (_, i) => chat(String(i), 'Archive ' + i, new Date(2025, 0, 1)));
+    useChatStore.setState({ sessions });
+    render(<Sidebar onNewChat={vi.fn()} />);
+    const box = searchbox();
+    await type('Archive');
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(30);
+    for (let i = 0; i < 31; i++) fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(60);
+    expect(document.getElementById(box.getAttribute('aria-activedescendant')!)?.textContent).toContain('Archive 30');
+    await type('Archive 399');
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(1);
+    await type('');
+    expect(list().querySelectorAll('.sb-row')).toHaveLength(30);
+});
+
+it('keeps the keyboard choice when a newer message match arrives above it', async () => {
+    mockedApi.searchSessions.mockResolvedValue({
+        query: 'trip', results: [{ ...TRIP_IN_TAX, session_id: 'a', title: 'Fix the build' }],
+    });
+    render(<Sidebar onNewChat={vi.fn()} />);
+    await type('trip');
+    const box = searchbox();
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    await settle();
+    expect(list().querySelector('.sb-row-main')?.id).toBe('sb-result-a');
+    expect(box).toHaveAttribute('aria-activedescendant', 'sb-result-b');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(useChatStore.getState().currentSessionId).toBe('b');
 });
