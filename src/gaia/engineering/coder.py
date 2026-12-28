@@ -142,8 +142,11 @@ def brief(problem: str) -> str:
         "Repair the following behavior in this GAIA source worktree:\n\n"
         f"{problem.strip()}\n\n"
         "Make a focused implementation change and add a regression test. "
-        "Read the named files directly in parallel. Limit changes to relevant source and paired tests. "
-        "Python and skill edits require a tests/unit/test_*.py regression. "
+        "Start at the first likely source location. Read a narrow range around the suggested lines "
+        "before searching. Read independent ranges in parallel. Avoid reading a whole large file. "
+        "Limit changes to relevant source and paired tests. "
+        "For Python and skills, add a small, new tests/unit/test_*.py with a standalone regression. "
+        "Avoid editing large existing suites or relying on network access. "
         "For C++ extend an existing cpp/tests/test_*.cpp suite. For UI add a .test.tsx regression. "
         "For a small change aim for 2 reads and 2 edits. Avoid unrelated exploration. "
         "Check assertions and literal error messages against the implementation before finishing. "
@@ -380,6 +383,10 @@ def start_fix(
             raise CoderError("A repair must start from a fresh, clean worktree.")
     result.coder, result.model = coder, chosen
     worktree = Path(result.worktree)
+    if not repo and coder == GAIA:
+        from gaia.engineering.source_guide import guide
+
+        problem += guide(repository, result.base_commit, problem)
     try:
         with (
             isolated_profile(cloud_model=True)

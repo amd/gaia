@@ -1,0 +1,105 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Independent grading must never count an agent-written test or a green baseline."""
+
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from gaia.engineering import benchmark
+from gaia.engineering.checks import Check
+from gaia.engineering.repository import Repository
+from gaia.engineering.service import EngineeringService
+from gaia.engineering.source_guide import guide
+
+
+def test_pinned_cases_and_opt_out(tmp_path, monkeypatch):
+    cases = benchmark.tasks()
+    assert [case.id for case in cases] == list(benchmark.CASES)
+    with pytest.raises(ValueError, match="Unknown"):
+        benchmark.tasks("other")
+    monkeypatch.setitem(benchmark.CASES, cases[0].id, "0" * 64)
+    with pytest.raises(ValueError, match="inputs changed"):
+        benchmark.tasks()
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "0")
+    with pytest.raises(PermissionError):
+        benchmark.run(None, explicit=True)
+
+
+def test_neither_unreproduced_nor_unverifiable_tasks_count(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    service = EngineeringService(tmp_path, developer_mode=True)
+    monkeypatch.setattr(benchmark, "snapshots", lambda *a: object())
+    monkeypatch.setattr(
+        benchmark, "trial", lambda *a: pytest.fail("No model call for an invalid task")
+    )
+    for state in (Check("pytest", "passed", 1), Check("pytest", "failed", 0, 2)):
+        monkeypatch.setattr(benchmark, "grade", lambda *a: state)
+        with pytest.raises(RuntimeError, match="Cannot reproduce"):
+            benchmark.run(service)
+    with pytest.raises(ValueError):
+        benchmark.run(service, trials=0)
+
+
+def test_search_and_hidden_test_overlay_only_use_pinned_git_objects(tmp_path):
+    repo = Repository(tmp_path / "fixture")
+    work = tmp_path / "work"
+    source = "src/gaia/frobnicate.py"
+    tests = "tests/unit/test_frobnicate.py"
+    (work / source).parent.mkdir(parents=True)
+    (work / tests).parent.mkdir(parents=True)
+
+    def git(*args):
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Tester",
+                "-c",
+                "user.email=bot@example.invalid",
+                *args,
+            ],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    (work / source).write_text("def normalize_label(label):\n    return label\n")
+    (work / tests).write_text("def test_placeholder():\n    assert True\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    before = git("rev-parse", "HEAD")
+    (work / source).write_text(
+        "def normalize_label(label):\n    return label.strip()\n"
+    )
+    (work / tests).write_text(
+        "from src.gaia.frobnicate import normalize_label\n"
+        "def test_review():\n    assert normalize_label(' z ') == 'z'\n"
+    )
+    git("commit", "-qam", "solution")
+    merged = git("rev-parse", "HEAD")
+    (work / tests).write_text("def test_mocked():\n    assert True\n")
+    (work / source).write_text("def normalize_label(label):\n    return label\n")
+    git("commit", "-qam", "bad patch")
+    bad = git("rev-parse", "HEAD")
+    (work / source).write_text(
+        "def normalize_label(label):\n    return 'private-2211'\n"
+    )
+    (work / "src/gaia/private_name.py").write_text("normalize_label()")
+    git("clone", "--bare", "--quiet", str(work), str(repo.repo))
+    task = SimpleNamespace(
+        id="local",
+        gaiafix=dict(
+            base=before, merge=merged, reference_files=[source], tests=[tests]
+        ),
+    )
+    hint = guide(repo, before, "Fix normalize_label for this sample.")
+    assert source in hint and "near lines 1" in hint
+    assert "private" not in hint and "test_frobnicate" not in hint
+    assert not guide(repo, before, "not_an_identifier")
+    assert benchmark.grade(repo, task).failed == 1
+    assert benchmark.grade(repo, task, (repo, merged)).passed == 1
+    assert benchmark.grade(repo, task, (repo, bad)).failed == 1

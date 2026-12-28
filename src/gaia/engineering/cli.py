@@ -25,6 +25,18 @@ def add_parser(subparsers) -> None:
         "doctor", help="Check Git, gaiacpp, Fireworks and your GitHub login and fork"
     )
     commands.add_parser("setup", help="Prepare the official repository cache")
+    benchmark = commands.add_parser(
+        "benchmark",
+        help="Benchmark GAIA repairs on three historical GAIA bugs via Fireworks",
+    )
+    benchmark.add_argument("--trials", default=1, type=int, choices=range(1, 6))
+    benchmark.add_argument("--case", choices=["gf-9251", "gf-6726", "gf-7659"])
+    benchmark.add_argument(
+        "--allow-code",
+        action="store_true",
+        required=True,
+        help="Permit historical and generated test code to run with your permissions",
+    )
     tester = commands.add_parser(
         "self-test",
         help="Run synthetic GAIA checks against a clean copy of official main",
@@ -265,6 +277,22 @@ def _review(args):
 
 def run(args) -> None:
     from gaia import developer_mode
+
+    if args.engineering_action == "benchmark":
+        developer_mode.require(explicit=args.developer_mode)
+        from gaia.engineering import benchmark
+        from gaia.engineering.service import EngineeringService
+
+        results = benchmark.run(
+            EngineeringService(args.root, developer_mode=True),
+            explicit=args.developer_mode,
+            trials=args.trials,
+            only=args.case,
+            emit=lambda row: print(json.dumps(row), flush=True),
+        )
+        if not all(row["passed"] for row in results):
+            raise SystemExit(1)
+        return
 
     if args.engineering_action == "self-test":
         developer_mode.require(explicit=args.developer_mode)

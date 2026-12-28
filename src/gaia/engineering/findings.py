@@ -116,7 +116,7 @@ _SYMPTOM_WORDS = (
     ("layout", r"clipp\w*|overflow\w*|overlap\w*|cut off|wrap\w*|offscreen|cropp\w*"),
     ("empty", r"empty|no results?|nothing"),
     ("missing", r"miss\w*|skipp\w*|absent|lost|truncat\w*"),
-    ("timeout", r"tim(?:e|ed)[ -]?out|stalled|hang\w*"),
+    ("timeout", r"tim(?:e|ed)[ -]?out|stalled|hung|hang\w*"),
     ("slow", r"slow\w*|latency|lag\w*|too long"),
     ("repeated", r"retry|retries|loop\w*"),
     ("failed", r"error\w*|fail\w*|crash\w*|exception\w*"),

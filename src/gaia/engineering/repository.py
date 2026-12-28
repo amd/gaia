@@ -76,7 +76,13 @@ class Repository:
         self.remote = remote
         self.timeout = timeout
 
-    def git(self, *args: str, extra_env: dict | None = None, raw: bool = False) -> str:
+    def git(
+        self,
+        *args: str,
+        extra_env: dict | None = None,
+        raw: bool = False,
+        allow_no_match: bool = False,
+    ) -> str:
         binary = shutil.which("git")
         if not binary:
             raise RuntimeError("Install Git and put git on PATH, then retry setup.")
@@ -110,6 +116,13 @@ class Repository:
             raise RuntimeError(
                 f"Git timed out after {self.timeout:g}s. Check the network and retry."
             ) from exc
+        if (
+            allow_no_match
+            and result.returncode == 1
+            and not result.stderr
+            and not result.stdout
+        ):
+            return ""
         if result.returncode:
             raise RuntimeError(
                 f"GAIA repository operation failed: {result.stderr.strip()}"
