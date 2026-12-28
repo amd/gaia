@@ -448,7 +448,10 @@ std::string backgroundServerHint(const ServerMatch& server, bool posix) {
     const std::string start = server.what == "Python's http.server"
                                   ? "python -m http.server PORT --bind 127.0.0.1"
                                   : "COMMAND --host 127.0.0.1";
-    return "For a quick check, start it, test it and stop it in one command: " + start +
+    const std::string npm = server.what == "a package dev script"
+                                ? "For npm scripts, add -- before the server options, as in npm run dev -- --host 127.0.0.1. "
+                                : "";
+    return npm + "For a quick check, start it, test it and stop it in one command: " + start +
            " >/dev/null 2>&1 & pid=$!; sleep 2; CHECK; status=$?; kill $pid; (exit $status) . " +
            (start[0] == 'C' ? "If the server has no --host, use its own option for listening on 127.0.0.1 only. " : "") +
            "To keep it running, ask the user to run it in their own terminal.";

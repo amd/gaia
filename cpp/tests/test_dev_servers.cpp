@@ -213,6 +213,7 @@ TEST(DevServerTest, RefusesBeforeTheCardAndSaysWhatWorks) {
         const std::string bound = python ? "http.server PORT --bind 127.0.0.1 >/dev/null 2>&1 & pid=$!"
                                          : "COMMAND --host 127.0.0.1 >/dev/null 2>&1 & pid=$!";
         EXPECT_EQ(error.find(bound) != std::string::npos, !noBash()) << error;
+        EXPECT_EQ(error.find("npm run dev -- --host 127.0.0.1") != std::string::npos, !python && !noBash()) << error;
         EXPECT_EQ(error.find("pid=$!") != std::string::npos, !noBash()) << error;
         if (!noBash()) EXPECT_NE(error.find("status=$?; kill $pid; (exit $status)"), std::string::npos) << error;
     }
