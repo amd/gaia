@@ -21,6 +21,14 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   not a product failure. Print each denial beside the failed step it caused.
 - **Run a first request more than once.** One to-do page hung in one round and opened in 79
   seconds in the next, on the same build. Report how many of how many.
+- **An allowed card is not a granted request.** GAIA asked to use `C:\`, the script pressed Allow,
+  and the same call was refused (#12027). The round passed because an answer came back. Read the
+  answers, and look for a refusal right after an approval.
+- **Count the cards in every round.** One build asked once for a budget, the next six times, and
+  both "finished".
+- **Look inside the sample file.** A "meeting recording" was three seconds of silence, so the
+  transcription check passed on nothing.
+
 
 ## Finding a cause
 
@@ -46,6 +54,12 @@ Each line cost a wrong report. Read it before you call something passed, failed 
 - A draft's green ticks can be skipped jobs. Check that the C++ and package jobs ran.
 - After a big merge, check whether main already has the fix.
 - When two PRs fix one failure, check which cause is real in the app. Take the smaller one.
+- **Fetch your branch again before you start a review fix,** not only before you push. The other PC
+  answered two of the same reviews first, and an hour of work was thrown away.
+- **Match a conflict marker at the start of its line, with its space.** GAIA's own source holds
+  `<<<<<<<` as text, and a script that searched for it anywhere deleted working code. The build then
+  said nothing useful. Chain the check with `&&`, and build after every few merges.
+
 
 ## Places people reach that tests miss
 
@@ -78,6 +92,11 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   ports your test chats opened, record each as a finding, then stop it.
 - Run the terminal app in a hidden console and read its frames. Never open a window on the
   person's screen or play sound.
+- **Read the installed RAM, not what Windows shows.** A 128 GB Strix Halo that sets 64 GB aside for
+  its GPU reports 64 GB, and three issues went out with the wrong PC in them.
+- **Never match your own command line** when you stop a program by name. The clean-up line held the
+  script's name, so it stopped itself.
+
 
 ## Reading a slow answer
 
@@ -95,6 +114,11 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   "watchdog reset" in `lemond.log` before you file it against the agent.
 - A step that fails the same way in every chat is a bug, even when the agent recovers. Count
   failed first tries across chats, not only wrong answers.
+- **Time an empty shell first.** Git Bash took 1.7 s to start on one PC, which was most of every
+  "slow" step.
+- **Check that the change you credit really ran.** A job got twice as fast after a fix, but the trace
+  showed the fix never fired.
+
 
 ## Filing and fixing at the same time
 
