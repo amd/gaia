@@ -1172,7 +1172,9 @@ NO_LIBREOFFICE = "LibreOffice is not installed"
 #: What to do when there are no computed values to report from.
 NOT_RECALCULATED_NEXT = (
     "Formulas were not recalculated ({reason}). Compute the same figures with "
-    "pandas in run_python and report those; say the workbook's formulas were "
+    "pandas in run_python from the source data or cells containing inputs. "
+    "Pandas can read placeholder values from formula cells. "
+    "Report only figures you can verify and say the workbook's formulas were "
     "not recalculated."
 )
 
@@ -1269,23 +1271,26 @@ def check_workbook(
                 "computed."
             )
 
+    checked_values = computed
     if computed is None and formula_count:
+        # Exporters can save placeholders such as zero. Keep Excel errors for
+        # diagnosis, but only a fresh calculation can confirm a number.
         with opener(path) as stream:
             cached = _computed_values(stream)
-        if any(
-            (r, c) in cached.get(sheet, {})
-            for sheet, formulas in sheets.formulas.items()
-            for (r, c) in formulas
-        ):
-            computed = cached
+        checked_values = {}
+        for sheet, formulas in sheets.formulas.items():
+            values = cached.get(sheet, {})
+            for cell in formulas:
+                value = values.get(cell)
+                if _is_error_value(value):
+                    checked_values.setdefault(sheet, {})[cell] = value
+        if checked_values:
             result["values_source"] = (
-                "cached values saved in the file by the last program that "
-                "calculated it; they are stale if a cell was edited since"
+                "Formula errors from cached values in the file may be out of date."
             )
-        else:
-            result["next"] = NOT_RECALCULATED_NEXT.format(reason=reason)
+        result["next"] = NOT_RECALCULATED_NEXT.format(reason=reason)
 
-    _settle(checker, sheets, computed)
+    _settle(checker, sheets, checked_values or None)
     if computed is not None:
         values, total = _reported_values(checker, sheets, computed)
         result["computed_values"] = values
@@ -1336,6 +1341,10 @@ def check_workbook(
         result["summary"] = (
             f"No formula errors; {len(warnings)} warning(s) worth checking — each "
             "names a cell whose result may not be what was intended."
+        )
+    elif not result["recalculated"]:
+        result["summary"] = (
+            "No formula errors found in the file. Formulas were not recalculated."
         )
     else:
         result["summary"] = f"All {formula_count} formulas passed the checks."

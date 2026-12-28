@@ -309,6 +309,11 @@ function fileImportStatusStore(filePath) {
 }
 
 const isSessionId = (v) => typeof v === "string" && v !== "" && v.length <= 200;
+const isDraftClaim = (v) => isSessionId(v) || (
+  v !== null && typeof v === "object" && Number.isSafeInteger(v.ticket) && v.ticket > 0 &&
+  (v.action === "hold" || v.action === "discard" ||
+    (v.action === "claim" && (v.sessionId === null || isSessionId(v.sessionId))))
+);
 
 function requireString(value, what) {
   if (typeof value !== "string" || value === "") {
@@ -499,10 +504,11 @@ function createBrowserPaneService({
     });
   };
 
-  on(CHANNELS.setView, "pane view", (chat, visible) => (chat === null || isSessionId(chat)) && typeof visible === "boolean", (h, chat, visible) =>
-    h.setView(chat, visible)
+  on(CHANNELS.setView, "pane view", (chat, visible, paused) =>
+    (chat === null || isSessionId(chat)) && typeof visible === "boolean" && (paused === undefined || typeof paused === "boolean"),
+    (h, chat, visible, paused) => h.setView(chat, visible, paused)
   );
-  on(CHANNELS.claimDraft, "new chat's tabs", isSessionId, (h, sessionId) => h.claimDraft(sessionId));
+  on(CHANNELS.claimDraft, "new chat's tabs", isDraftClaim, (h, claim) => h.claimDraft(claim));
   // Deleting a chat closes its tabs and stops the dev servers only it was using.
   on(CHANNELS.forgetChat, "deleted chat", isSessionId, (h, sessionId) => {
     h.forgetChat(sessionId);

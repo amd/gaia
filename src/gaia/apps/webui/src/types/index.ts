@@ -621,11 +621,16 @@ export interface Document {
 }
 
 /** A file attached to a message before sending. */
+/** An interrupted send keeps uploaded references in this window, never the File or its preview. */
+export type UploadedAttachment = Pick<Attachment, 'id' | 'name' | 'isImage' | 'isMedia' | 'fileKey'> & { serverUrl: string };
+
 export interface Attachment {
     id: string;
-    file: File;
+    /** Only a local pick can need an upload. A restored reference is already on the server. */
+    file?: File;
+    fileKey: string;
     name: string;
-    url: string;       // Object URL for preview, replaced with server URL after upload
+    url: string;       // Object URL for a local preview
     uploading: boolean;
     uploaded: boolean;
     serverUrl?: string; // Server URL after upload completes
@@ -635,6 +640,8 @@ export interface Attachment {
     /** Upload progress of a recording, 0 to 100. */
     progress?: number;
     error?: string;
+    /** A connection or server problem for which the same file can be tried again. */
+    retryable?: boolean;
 }
 
 export interface ModelStatus {

@@ -149,6 +149,9 @@ public:
     /// True if clicking `ref` needs the user's yes every time, whatever they allowed for the site.
     bool isDestructiveRef(const std::string& ref) const;
 
+    /// True if `ref` is in an embedded page from a site other than `site` with no standing grant of its own.
+    bool inUngrantedFrame(const std::string& ref, const std::string& site) const;
+
     /// Why pressing Enter in `ref` needs the user's yes every time, as a sentence for the card, or "".
     std::string enterRisk(const std::string& ref) const;
 
@@ -192,7 +195,7 @@ private:
         std::string label;
         std::string role;
         std::string href;
-        std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        std::string frameOrigin;  // the site the desktop app says it acts as; "" in the main frame or when it has none
         std::string shown;        // the visible text, when `label` says something else
         bool leads = false;       // an <a> with an address, not a script
         std::string whole;        // all its words, when `label` or `shown` had to be cut

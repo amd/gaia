@@ -192,7 +192,8 @@ app.whenReady().then(async () => {
   const args = ["--host", "127.0.0.1", "--port", String(port), "--base-url", `http://127.0.0.1:${modelPort}/api/v1`, "-m", "test"];
   const log = fs.openSync(path.join(HOME, "gaiacpp.log"), "w");
   const agent = spawn(process.env.GAIACPP, args, {
-    env: { ...process.env, GAIA_GAIA_SIDECAR_TOKEN: TOKEN, GAIA_BROWSER_PANE_DISCOVERY: discoveryFile },
+    // With GAIA_DAEMON_PID the agent ends itself if this process is killed.
+    env: { ...process.env, GAIA_GAIA_SIDECAR_TOKEN: TOKEN, GAIA_BROWSER_PANE_DISCOVERY: discoveryFile, GAIA_DAEMON_PID: String(process.pid) },
     stdio: ["ignore", log, log], windowsHide: true,
   });
   process.on("exit", () => agent.kill());

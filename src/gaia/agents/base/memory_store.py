@@ -1612,6 +1612,14 @@ class MemoryStoreClosedError(RuntimeError):
     """A store call arrived after ``close()``."""
 
 
+class MemoryCountChanged(RuntimeError):
+    """An erase was refused because the total changed after confirmation."""
+
+    def __init__(self, current_count: int):
+        self.current_count = current_count
+        super().__init__("The number of saved memories changed. Nothing was deleted.")
+
+
 class MemoryScrubError(RuntimeError):
     """Memory was erased, but the deleted text may still be readable in the file."""
 
@@ -6644,7 +6652,7 @@ class MemoryStore:
         with self._locked():
             return self._erase_count_locked() != erase_count
 
-    def clear_all(self) -> Dict:
+    def clear_all(self, *, expected_count: int | None = None) -> Dict:
         """Permanently delete all knowledge, tool history, and conversation data.
 
         Wipes every knowledge entry, tool call log, and conversation turn
@@ -6652,9 +6660,14 @@ class MemoryStore:
         transaction so search stays consistent, then the file is vacuumed and
         its WAL truncated so the deleted text can't be read back from disk.
 
+        Args:
+            expected_count: Optional total of all knowledge entries the user
+                confirmed, including entries hidden by filters.
+
         Raises:
-            RuntimeError: the rows were deleted but another connection kept the
-                file from being scrubbed.
+            MemoryCountChanged: the total changed and nothing was deleted.
+            MemoryScrubError: the rows were deleted but another connection kept
+                the file from being scrubbed.
 
         Returns:
             Dict with counts of deleted rows per table:
@@ -6666,6 +6679,16 @@ class MemoryStore:
             secure_delete = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
             self._conn.execute("PRAGMA secure_delete=ON")
             try:
+                if expected_count is not None:
+                    # Reserve the write before counting so another chat cannot
+                    # insert a memory between the comparison and the delete.
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    current_count = self._conn.execute(
+                        "SELECT COUNT(*) FROM knowledge"
+                    ).fetchone()[0]
+                    if current_count != expected_count:
+                        raise MemoryCountChanged(current_count)
+
                 knowledge_deleted = self._conn.execute("DELETE FROM knowledge").rowcount
                 self._rebuild_knowledge_fts_locked()
                 tool_deleted = self._conn.execute("DELETE FROM tool_history").rowcount
