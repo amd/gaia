@@ -82,6 +82,7 @@ from gaia.ui.event_narration import (
     unasked_notice,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
+from gaia.ui.run_activity import AUTO_CHECK_PHASE, AUTO_CHECKED_PHASE
 from gaia.ui.sidecar.native_tools import changes_label
 from gaia.ui.turn_summary import TurnLedger, search_hits
 from gaia.upload_names import display_file_name, upload_original_name
@@ -3218,16 +3219,27 @@ class SSEOutputHandler(OutputHandler):
             return Verdict(
                 False, "Auto mode can't check actions in this run.", code="no_model"
             )
-        verdict = reviewer.review(
-            tool_name,
-            tool_args if isinstance(tool_args, dict) else {},
-            risk,
-            truncated=truncated,
-            on_check=lambda: self.report_phase(
-                "auto_check", "Checking whether this needs your OK…"
-            ),
-            stopped=self.cancelled.is_set,
-        )
+        args = tool_args if isinstance(tool_args, dict) else {}
+        checking = False
+
+        def on_check() -> None:
+            nonlocal checking
+            checking = True
+            self.report_phase(AUTO_CHECK_PHASE, "Checking whether this needs your OK…")
+
+        try:
+            verdict = reviewer.review(
+                tool_name,
+                args,
+                risk,
+                truncated=truncated,
+                on_check=on_check,
+                stopped=self.cancelled.is_set,
+            )
+        finally:
+            if checking:
+                # Whatever was decided, the live line goes back to the step itself.
+                self.report_phase(AUTO_CHECKED_PHASE, derive_narration(tool_name, args))
         # The check takes seconds; a switch to a mode that asks counts at once.
         return verdict if self.auto_mode or self.full_access else None
 

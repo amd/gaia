@@ -459,7 +459,9 @@ def _xlsx_text(path: str) -> Tuple[str, Dict[str, Any]]:
         formulas.close()
 
 
-def extract_document_text(path: str) -> Tuple[str, Dict[str, Any]]:
+def extract_document_text(
+    path: str, *, docx_body_only: bool = False
+) -> Tuple[str, Dict[str, Any]]:
     """``(text, metadata)`` for a .docx, .pdf, .xlsx or .pptx file.
 
     PDF text carries ``[Page N]`` markers, Excel text ``[Sheet: name]`` and
@@ -483,7 +485,7 @@ def extract_document_text(path: str) -> Tuple[str, Dict[str, Any]]:
             extract_docx_text,
         )
 
-        text = extract_docx_text(path)
+        text = extract_docx_text(path, body_only=docx_body_only)
         if len(text) > MAX_EXTRACT_CHARS:
             raise _too_long(path)
         return text, {}

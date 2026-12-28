@@ -360,16 +360,24 @@ func diskSummary(download float64, free *float64, drive string) string {
 		textutil.FormatGB(download), drive, textutil.FormatGB(*free), textutil.FormatGB(after))
 }
 
-// diskShortfall names how much to free, and the one model to drop when
-// dropping it alone is enough.
-func diskShortfall(need, free float64, drive, drop string, dropGB float64) string {
-	short := need - free
-	if drop != "" {
-		return fmt.Sprintf("Needs %s; only %s free on %s. Free %s or untick %s (saves %s).",
-			textutil.FormatGB(need), textutil.FormatGB(free), drive, textutil.FormatGB(short), drop, textutil.FormatGB(dropGB))
+// diskShortfall says what the download needs or leaves, how much to free to
+// keep reserve spare, and the one model to drop when that alone is enough.
+func diskShortfall(need, free, reserve float64, drive, drop string, dropGB float64) string {
+	lead := fmt.Sprintf("Needs %s; only %s free on %s.", textutil.FormatGB(need), textutil.FormatGB(free), drive)
+	if need <= free {
+		lead = fmt.Sprintf("This download leaves only %s free on %s.", textutil.FormatGB(free-need), drive)
 	}
-	return fmt.Sprintf("Needs %s; only %s free on %s. Free %s, or untick more models.",
-		textutil.FormatGB(need), textutil.FormatGB(free), drive, textutil.FormatGB(short))
+	advice := "Free " + textutil.FormatGB(need+reserve-free)
+	if reserve > 0 {
+		advice += fmt.Sprintf(" to keep %.0f GB spare", reserve)
+	}
+	switch {
+	case drop != "":
+		advice += fmt.Sprintf(", or untick %s (saves %s)", drop, textutil.FormatGB(dropGB))
+	case need > free || free >= reserve:
+		advice += ", or untick more models"
+	}
+	return lead + " " + advice + "."
 }
 
 // failureLine is a failed row's reason, worded for its kind.

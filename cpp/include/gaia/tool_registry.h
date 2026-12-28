@@ -301,6 +301,10 @@ public:
     void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
 
 private:
+    /// Why a call that reached `guessed` only by a unique ending must not run: it carries
+    /// arguments that tool does not take. Empty for connector tools, whose prefix models drop.
+    std::string guessRefusal(const std::string& name, const ToolInfo& guessed, const json& args) const;
+
     /// The refusal for a call that repeats or reroutes a declined one, else nullopt.
     std::optional<json> declinedRefusal(const std::string& tool, const json& args) const;
     void noteDeclined(const std::string& tool, const json& args);

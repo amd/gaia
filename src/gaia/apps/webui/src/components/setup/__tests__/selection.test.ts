@@ -60,20 +60,37 @@ describe('totals against the model drive', () => {
 
     it('never invents a size or a free-space number', () => {
         const unknownSize = { ...GPT_OSS, size_gb: null, selected: true, planned: true };
-        const p = plan([EMBED, unknownSize], { disk: { path: null, free_gb: null, source: null } });
+        const p = plan([EMBED, unknownSize], { disk: { path: null, free_gb: null, reserve_gb: 10, source: null } });
         const tt = totals(p, initialSelection(p));
         expect(tt).toEqual({ downloadGb: null, freeGb: null, afterGb: null });
         expect(shortfall(p, initialSelection(p))).toBeNull();
     });
 
     it('names how much to free and the single model whose skip makes it fit', () => {
-        const p = plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 11.2, source: 'lemonade' } });
-        expect(shortfall(p, initialSelection(p))).toMatchObject({ needGb: 29.6, freeGb: 11.2, freeUpGb: 18.4, drop: { id: QWEN.id } });
+        const p = plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 17, reserve_gb: 10, source: 'lemonade' } });
+        expect(shortfall(p, initialSelection(p))).toMatchObject({ needGb: 29.6, freeGb: 17, freeUpGb: 22.6, drop: { id: QWEN.id } });
     });
 
     it('names no model when no single skip is enough', () => {
-        const p = plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 2, source: 'lemonade' } });
-        expect(shortfall(p, initialSelection(p))?.drop).toBeNull();
+        const p = plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 2, reserve_gb: 10, source: 'lemonade' } });
+        const short = shortfall(p, initialSelection(p));
+        expect(short).not.toBeNull();
+        expect(short?.drop).toBeNull();
+    });
+
+    it('warns once less than the reserve would be left', () => {
+        const at = (free_gb: number) => {
+            const p = plan([QWEN, GEMMA, EMBED], { disk: { path: null, free_gb, reserve_gb: 10, source: 'lemonade' } });
+            return shortfall(p, initialSelection(p));
+        };
+        expect(at(39.6)).toBeNull();
+        expect(at(39.5)).toMatchObject({ freeUpGb: 0.1 });
+    });
+
+    it('never warns with nothing to download, however full the drive', () => {
+        const here = [QWEN, GEMMA, EMBED].map((e) => ({ ...e, downloaded: true, size_gb: 0 }));
+        const p = plan(here, { disk: { path: null, free_gb: 0.5, reserve_gb: 10, source: 'lemonade' } });
+        expect(shortfall(p, initialSelection(p))).toBeNull();
     });
 });
 
