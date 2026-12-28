@@ -1024,6 +1024,19 @@ describe("elements inside frames", () => {
     expect(inputSent(cdp)).toHaveLength(3);
   });
 
+  test.each([
+    ["a srcdoc frame", "about:srcdoc", "http://localhost:5000", { ok: true, origin: "http://localhost:5000" }],
+    ["a blank frame", "about:blank", "http://localhost:5000", { ok: true, origin: "http://localhost:5000" }],
+    ["a sandboxed frame", "http://localhost:5000/frame-0.html", "null", { ok: false, origin: null }],
+  ])("reading %s reports the site it acts as, not the one in its address", async (_what, url, origin, expected) => {
+    const { host, wc } = makeHost();
+    const { leaf } = frameChain(wc);
+    Object.assign(leaf, { url, origin });
+    const read = await host.agentEvaluate("chat-1", null, "() => 1", null, "all", APP);
+    expect(read.frames).toHaveLength(2);
+    expect(read.frames[1]).toMatchObject({ frameId: "9:3", url, ...expected });
+  });
+
   test("a gone frame is element_not_found", () => {
     const { wc } = makeHost();
     expect(() => frameFor(wc, "7:7")).toThrow(expect.objectContaining({ code: "element_not_found" }));

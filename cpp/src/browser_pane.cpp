@@ -1209,8 +1209,9 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         const json& sf = res["frames"][i];
         if (!sf.value("ok", false) || !sf.contains("value") || !sf["value"].is_object()) continue;
         const std::string fid = sf.contains("frameId") && sf["frameId"].is_string() ? sf["frameId"].get<std::string>() : "";
+        // Never from "url": a srcdoc or blank frame has no site in it, and a sandboxed one does not act as that site.
         const std::string frameOrigin =
-            sf.contains("url") && sf["url"].is_string() ? browserOriginOf(sf["url"].get<std::string>()) : "";
+            sf.contains("origin") && sf["origin"].is_string() ? browserOriginOf(sf["origin"].get<std::string>()) : "";
         const json& val = sf["value"];
         if (val.contains("elements") && val["elements"].is_array()) {
             for (const auto& el : val["elements"]) {
@@ -1320,7 +1321,9 @@ std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLock
 
 std::string BrowserPaneSession::findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const {
     auto isCandidateAllowed = [&](const RefMeta& cand) -> bool {
-        if (cand.frameId != target.frameId) return false;
+        // A frame can keep its id and move to another site.
+        if (cand.frameId != target.frameId || cand.frameOrigin != target.frameOrigin) return false;
+        if (!cand.frameId.empty() && cand.frameOrigin.empty()) return false;
         if (!wasDestructive && cand.role != "link" && isDestructiveBrowserLabel(cand.label)) {
             return false;
         }

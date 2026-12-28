@@ -186,7 +186,7 @@ private:
         std::string label;
         std::string role;
         std::string href;
-        std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        std::string frameOrigin;  // the site the desktop app says it acts as; "" in the main frame or when it has none
     };
 
     json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,

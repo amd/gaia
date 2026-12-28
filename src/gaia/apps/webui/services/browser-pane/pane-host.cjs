@@ -1740,19 +1740,19 @@ class PaneHost {
       const results = [];
       for (const frame of targets) {
         const frameId = frame === main ? null : `${frame.processId}:${frame.routingId}`;
+        const origin = frameOriginOf(frame);
         // A frame from another site is read only once that site is approved, like a page on it.
         if (frame !== main && isUnapprovedFrame(frame, allowedOrigins)) {
-          const origin = frameOriginOf(frame);
-          results.push({ frameId, url: frame.url, ok: false, error: `Not read: a frame from ${origin || frame.url}, which was not approved.`, unapproved: origin });
+          results.push({ frameId, url: frame.url, origin, ok: false, error: `Not read: a frame from ${origin || frame.url}, which was not approved.`, unapproved: origin });
           continue;
         }
         try {
           const read = await this.raceDialog(tab, withTimeout(frame.executeJavaScript(code, false), EVAL_TIMEOUT_MS, "Reading the page"));
           if (read.dialog) throw this.dialogError(read.dialog, allowedOrigins);
-          results.push({ frameId, url: frame.url, ok: true, value: read.value });
+          results.push({ frameId, url: frame.url, origin, ok: true, value: read.value });
         } catch (err) {
           if (err instanceof BridgeError && err.code === "dialog_open") throw err;
-          results.push({ frameId, url: frame.url, ok: false, error: err.message });
+          results.push({ frameId, url: frame.url, origin, ok: false, error: err.message });
         }
       }
       this.requirePage(tab, allowedOrigins);

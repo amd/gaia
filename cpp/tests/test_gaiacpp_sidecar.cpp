@@ -9622,7 +9622,8 @@ TEST_F(GaiacppBrowserCards, TheSiteIsTheOneOpenNowNotTheOneThePageClaims) {
 
 TEST_F(GaiacppBrowserCards, AnItemInAnotherSitesFrameNamesThatSite) {
     FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Next")})},
-                  json::array({{{"frameId", "7:1"}, {"url", "https://pay.example/form"}, {"ok", true},
+                  json::array({{{"frameId", "7:1"}, {"url", "https://pay.example/form"}, {"origin", "https://pay.example"},
+                                {"ok", true},
                                 {"value", {{"elements", json::array({pageElement("g1e1", "button", "Pay")})}}}}}));
     const auto cards = cardsFor({{"browser_click", {{"ref", "f1g1e1"}}}});
     EXPECT_EQ(cards[0],
