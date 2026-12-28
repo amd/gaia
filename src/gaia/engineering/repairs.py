@@ -13,7 +13,7 @@ from gaia import developer_mode
 from gaia.engineering import coder, preflight
 from gaia.engineering.candidate import capture, current
 from gaia.engineering.check_runner import MAIL_READ_CONTRACT
-from gaia.engineering.findings import Finding
+from gaia.engineering.findings import MAIL_DIAGNOSTIC, Finding
 from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
 from gaia.engineering.repository import OFFICIAL_REMOTE, repository_lock
@@ -40,7 +40,10 @@ def failure_reason(record: dict) -> str | None:
 
 def _correction_reason(record: dict) -> str | None:
     """Classify test outcomes locally. Never append test output to the prompt."""
-    if record.get("status") != "failed_checks" or record.get("attempts") != 1:
+    if (
+        record.get("status") not in ("checking", "failed_checks")
+        or record.get("attempts") != 1
+    ):
         return None
     failures = set()
     for check in record.get("checks", []):
@@ -61,11 +64,19 @@ def _correction_reason(record: dict) -> str | None:
         return "The new test did not demonstrate the bug on the unchanged parent. Test the original behavior directly."
     if "no_tests" in failures:
         return "The host found no runnable focused regression test. Add one."
-    if any(
-        check["suite"] == "mail_privacy" and check["status"] == "assertion"
-        for check in record["checks"]
-    ):
-        return MAIL_READ_CONTRACT
+    for check in record["checks"]:
+        if check["suite"] == "mail_privacy" and check["status"] == "assertion":
+            if check.get("finding") in (
+                "mail-read/disclosure",
+                "mail-thread/disclosure",
+            ):
+                return (
+                    "The independent check found an identifier in diagnostics "
+                    "during an offline HTTP 404. Test the actual httpx INFO log "
+                    "with a MockTransport. Preserve unrelated logging. "
+                    + MAIL_DIAGNOSTIC
+                )
+            return MAIL_READ_CONTRACT
     if "failed" in failures:
         return (
             "A check could not complete. Inspect test imports, fixtures and calls against "
@@ -77,7 +88,8 @@ def _correction_reason(record: dict) -> str | None:
 def can_correct(record: dict) -> bool:
     """Later corrections can reconstruct only a categorized, reviewed task."""
     return bool(
-        record.get("coder") == coder.GAIA
+        record.get("status") == "failed_checks"
+        and record.get("coder") == coder.GAIA
         and record.get("revision")
         and record.get("committed") is False
         and not record.get("commit")
@@ -161,6 +173,7 @@ class Repairs:
         model=None,
         time_limit_s=coder.DEFAULT_TIME_LIMIT_S,
         previous_tree=None,
+        run_tests=False,
     ) -> coder.FixResult:
         """Use only a locally constructed task or an explicitly public CLI source brief."""
         self.require()
@@ -193,9 +206,12 @@ class Repairs:
                 result.answer = "Candidate failed source or privacy checks. Review the worktree locally."
                 record["error"] = result.answer
         result.attempts = 2 if previous_tree else 1
+        # An edited proposal is a terminal state for polling clients. Claim
+        # verification in the same write as the revision for a chained check.
+        ready = "checking" if run_tests else "edited"
         self.save(
             record,
-            status="edited" if not result.exit_code else "failed",
+            status=ready if not result.exit_code else "failed",
             revision=revision,
             base=result.base_commit,
             changed=len(result.changed_files),
@@ -254,16 +270,20 @@ class Repairs:
 
         if run_tests and record["coder"] != coder.GAIA:
             raise ValueError("Independent verification requires the native GAIA coder")
-        result = self.edit(record, task, model=model, time_limit_s=time_limit_s)
+        result = self.edit(
+            record, task, model=model, time_limit_s=time_limit_s, run_tests=run_tests
+        )
         if not run_tests or result.exit_code:
             return result
-        outcome = verify(self, record["fix_id"], record["revision"])
+        outcome = verify(self, record["fix_id"], record["revision"], pending=record)
         # The UI, CLI and self-test exception handlers hold this same object.
         # Keep it current when verification loads a separate copy from disk.
         record.update(outcome)
         if _correction_reason(record):
             return self._correct(record, task, model, time_limit_s)
-        return self._verdict(result, outcome)
+        if record["status"] == "checking":
+            self.save(record, status="failed_checks")
+        return self._verdict(result, record)
 
     @staticmethod
     def _verdict(result, outcome):
@@ -360,10 +380,11 @@ class Repairs:
             model=model,
             time_limit_s=time_limit_s,
             previous_tree=previous_tree,
+            run_tests=True,
         )
         if result.exit_code:
             return result
-        outcome = verify(self, key, record["revision"])
+        outcome = verify(self, key, record["revision"], pending=record)
         record.update(outcome)
         return self._verdict(result, outcome)
 

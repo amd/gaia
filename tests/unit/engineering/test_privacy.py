@@ -110,6 +110,15 @@ def test_mail_repairs_use_a_fixture_without_contact_or_provider_details(area):
             public_task(f'fixture = "{value}"')
 
 
+def test_http_diagnostic_uses_the_backend_without_literal_mail_routes():
+    prompt = coder.brief(Finding("mail-read", "disclosure").task())
+    assert "service._email_backend = GmailReadBackend" in prompt
+    assert "stub MailService._email_call" not in prompt
+    assert "MockTransport" in prompt and "Do not call _get" in prompt
+    assert "/users/" not in prompt and "://" not in prompt
+    assert "MockTransport" not in coder.brief(Finding("inbox", "duplicate").task())
+
+
 def test_private_feedback_cannot_supply_the_coders_input_or_record(
     tmp_path, monkeypatch, capsys
 ):

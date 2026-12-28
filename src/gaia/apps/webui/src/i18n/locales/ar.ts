@@ -2853,7 +2853,7 @@ const messages: Messages = {
     'settings.repair.reconcile': 'البحث عن طلب سحب موجود',
     'settings.repair.reconcileNotice': 'تغيّرت الفحوص منذ آخر إرسال. ابحث عن طلب السحب على GitHub. إذا لم يكن موجودًا، أعد الاختبارات والمراجعة قبل النشر. لا يرسل هذا البحث أي شفرة.',
     'settings.repair.reconcileError': 'تعذّر تأكيد طلب السحب. تحقّق من حساب GitHub والفرع الأصليين ثم أعد المحاولة.',
-    'settings.repair.mailPrivacyError': 'إذا تعذّرت قراءة رسالة، يجب ألا يكشف الخطأ معرّفها أو يمنع قراءة الرسالة التالية.',
+    'settings.repair.mailPrivacyError': 'يجب ألا تُظهر أخطاء البريد وسجلّاته معرّفات الرسائل أو المحادثات. ويجب أن تظلّ قراءة الرسالة التالية ممكنة.',
     'settings.repair.verify': 'تشغيل الاختبارات',
     'settings.repair.correct': 'التصحيح وإعادة الاختبار',
     'settings.repair.correctNotice': 'أرسل التغييرات التي راجعتها والمهمة التجريبية إلى DeepSeek على Fireworks لإجراء تصحيح واحد. يشغّل GAIA الشفرة المحدّثة والاختبارات بصلاحياتك. تبقى نتائج الاختبارات على هذا الجهاز.',

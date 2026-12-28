@@ -11,6 +11,7 @@ import re
 import secrets
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable
 
@@ -70,7 +71,16 @@ def read_job(path: Path, *, self_test: bool = False) -> dict:
     if not marker.exists() and time.time() - path.stat().st_mtime < 30:
         return record
     try:
-        with repository_lock(marker, timeout=0):
+        # A repair holds .active across editing, verification and a possible
+        # correction. Its .lock may briefly be free between those steps.
+        with (
+            (
+                repository_lock(path.with_suffix(".active"), timeout=0)
+                if status == "checking"
+                else nullcontext()
+            ),
+            repository_lock(marker, timeout=0),
+        ):
             latest = read_json(path)
             if latest.get("status") != status:
                 return latest

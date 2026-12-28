@@ -49,6 +49,19 @@ def test_abandoned_work_is_detected_without_a_pid_or_timer(manager, state):
     assert reader.list()[0] == result
 
 
+def test_chained_check_is_owned_between_verification_locks(manager):
+    job = manager.create(None, "gaia")
+    path = manager.path(job["fix_id"])
+    with repository_lock(path.with_suffix(".active")):
+        # The previous verification is complete and the correction worker
+        # still owns this job. A reader must not report an interrupted run.
+        with repository_lock(path.with_suffix(".lock")):
+            manager.save(job, status="checking", attempts=2)
+        os.utime(path, (1, 1))
+        assert manager.list()[0] == job
+    assert manager.get(job["fix_id"])["failure_kind"] == "interrupted"
+
+
 def test_never_scheduled_job_expires_but_publishing_remains_recoverable(manager):
     item = manager.create(None, "gaia")
     key = item["fix_id"]

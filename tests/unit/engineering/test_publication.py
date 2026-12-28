@@ -158,6 +158,18 @@ def test_one_reviewed_correction_can_repair_a_failed_proposal(managed, monkeypat
         with pytest.raises(RuntimeError, match="Missing Fireworks"):
             m.repairs.correct(m.key, original.tree, started=started)
     assert not calls and m.repairs.get(m.key)["attempts"] == 1
+    verify = checks.verify
+
+    def observe_handoff(manager, key, revision, *, pending=None):
+        assert manager.get(key)["status"] == "checking"
+        assert manager.get(key) == pending
+        with pytest.raises(ValueError, match="busy"):
+            verify(manager, key, revision)
+        with pytest.raises(ValueError, match="changed"):
+            verify(manager, key, revision, pending=dict(pending, attempts=1))
+        return verify(manager, key, revision, pending=pending)
+
+    monkeypatch.setattr(checks, "verify", observe_handoff)
     result = m.repairs.correct(m.key, original.tree, started=started)
     assert claims == [("checking", 1, original.tree), ("running", 2, None)]
     assert result["status"] == "verified" and result["verified"] == m.frozen.tree
@@ -563,15 +575,26 @@ def test_recover_an_upgraded_submission_with_no_draft(
     managed, destination, monkeypatch
 ):
     m, d = managed, destination
-    original = publication.preview(m.repairs, m.key)
+    # The original release grouped message and thread failures together.
+    # The upgrade split the category, changing the default commit title.
+    m.repairs.save(m.repairs.get(m.key), finding="mail-read/failed")
+    monkeypatch.setattr(
+        checks, "mail_privacy", lambda folder: checks.Check("mail_privacy", "passed", 1)
+    )
     posted = publication._pull_request
 
     def offline(*args):
         raise RuntimeError("before creation")
 
     monkeypatch.setattr(publication, "_pull_request", offline)
-    with pytest.raises(RuntimeError, match="before creation"):
-        publication.publish(m.repairs, m.key, original["approval"])
+    with monkeypatch.context() as previous:
+        previous.setitem(
+            AREAS, "mail-read", ("Reading a thread", AREAS["mail-read"][1])
+        )
+        original = publication.preview(m.repairs, m.key)
+        assert original["title"].endswith("Reading a thread")
+        with pytest.raises(RuntimeError, match="before creation"):
+            publication.publish(m.repairs, m.key, original["approval"])
     pending = m.repairs.get(m.key)
     assert pending["status"] == "publishing" and len(d.pushed) == 1 and not d.rows
     with pytest.raises(ValueError):
@@ -599,6 +622,7 @@ def test_recover_an_upgraded_submission_with_no_draft(
     assert not d.rows and len(d.pushed) == 1
     review = publication.preview(m.repairs, m.key)
     assert review["approval"] != original["approval"]
+    assert review["title"] == original["title"]
     monkeypatch.setattr(publication, "_pull_request", posted)
     result = publication.publish(m.repairs, m.key, review["approval"])
     assert result["status"] == "published" and result["commit"] == pending["commit"]

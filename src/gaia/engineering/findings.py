@@ -98,9 +98,28 @@ AREAS = {
     ),
 }
 
+# A reported disclosure and an independent check can lead to the same
+# exercise. The supplied value is deliberately never part of the task.
+MAIL_DIAGNOSTIC = (
+    "Inspect the shared _fail helper and the read_email and get_thread error "
+    "paths in src/gaia/agents/tools/email_tools.py. With a synthetic mailbox, "
+    "have the backend reject a message ID or thread ID in an exception that "
+    "quotes that ID. Failed reads, empty threads and refusals must offer useful "
+    "guidance without echoing the requested ID in the tool result or logs. "
+    "The httpx INFO request log also includes IDs in request URLs. Protect "
+    "only mail requests. The provider base constants are already imported in "
+    "src/gaia/agents/tools/_email/__init__.py. Use identifier for the ID variable "
+    "and avoid credential-like variable names even in conditionals. Preserve "
+    "unrelated logging, normal provider errors, the read budget and successful "
+    "responses. Use MailService.dispatch in a new standalone test. Inject a "
+    "MockTransport client for HTTP tests. Check caplog.text. Never call a real provider."
+)
+
 # The only evidence carried forward from a turn is an allowlisted pair.
 # Vary the reproduction with the failure without attaching any source event.
 REPRODUCTIONS = {
+    "mail-read/disclosure": MAIL_DIAGNOSTIC,
+    "mail-thread/disclosure": MAIL_DIAGNOSTIC,
     "preview/cleanup": (
         "On Windows a preview helper can lose its parent between process samples. "
         "When the preview interpreter exits, the helper must exit too, even if "
@@ -293,6 +312,8 @@ class Finding:
         return cls(area, symptom)
 
     def task(self) -> str:
+        if self.code in ("mail-read/disclosure", "mail-thread/disclosure"):
+            return MAIL_DIAGNOSTIC + " If already correct, report no change."
         if self.code == "developer/disclosure":
             return (
                 "Developer settings. Check env_override in src/gaia/developer_mode.py. "

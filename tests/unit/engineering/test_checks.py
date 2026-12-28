@@ -38,6 +38,29 @@ def test_missing_mail_identifier_is_checked_on_the_export_only(tmp_path):
     assert checks.mail_privacy(source) == checks.Check("mail_privacy", "passed", 1)
 
 
+@pytest.mark.parametrize("area", ["mail-read", "mail-thread"])
+def test_rejected_delivery_keeps_only_the_operation_and_a_fixed_correction(
+    tmp_path, monkeypatch, area
+):
+    code = area + "/disclosure"
+    monkeypatch.setattr(checks, "run", lambda *args: ("passed", code))
+    check = checks.mail_privacy(tmp_path)
+    assert isinstance(check, checks.MailDisclosure) and check.finding == code
+    reason = _correction_reason(
+        dict(
+            status="failed_checks",
+            attempts=1,
+            checks=[dict(vars(check), error="private-marker")],
+        )
+    )
+    assert "httpx" in reason and "MockTransport" in reason
+    assert "private-marker" not in reason
+    monkeypatch.setattr(
+        checks, "run", lambda *args: ("passed", code + " private-marker")
+    )
+    assert checks.mail_privacy(tmp_path) == checks.Check("mail_privacy", "failed")
+
+
 def test_mail_privacy_correction_describes_the_contract_without_process_output():
     reason = _correction_reason(
         dict(
@@ -53,6 +76,24 @@ def test_mail_privacy_correction_describes_the_contract_without_process_output()
     )
     assert "without the message ID" in reason
     assert "private-marker" not in reason
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "src/gaia/mail_service.py",
+        "src/gaia/agents/tools/email_tools.py",
+        "src/gaia/agents/tools/_email/__init__.py",
+        "src/gaia/agents/tools/_email/graph.py",
+    ],
+)
+def test_mail_changes_cover_both_read_operations(source):
+    suites = [checks.CASES["mail-read"], checks.CASES["mail-thread"]]
+    repo = SimpleNamespace(repo="fixture", git=lambda *a, **kw: "\0".join(suites))
+    snapshot = SimpleNamespace(files=[source], base="main")
+    assert checks._mail_sources(snapshot.files)
+    assert not checks._mail_sources(["src/gaia/agents/tools/_email_other/file.py"])
+    assert checks.paired_tests(repo, snapshot) == sorted(suites)
 
 
 def test_allowlisted_host_plans_use_only_matching_test_files():
@@ -177,10 +218,14 @@ def test_the_single_correction_uses_categories_not_test_output(
         "gaia.engineering.repairs.capture", lambda *a: SimpleNamespace(tree="b" * 40)
     )
 
-    def verify(manager, key, revision):
+    def verify(manager, key, revision, *, pending=None):
+        # Polling clients may stop the worker on any terminal state. A
+        # chained verification must not appear to be awaiting consent.
+        assert manager.get(key)["status"] == "checking"
+        assert pending == manager.get(key)
         return manager.save(
             manager.get(key),
-            status="failed_checks",
+            status="checking" if len(calls) == 1 else "failed_checks",
             scenes=[dict(scene="chat-dark")],
             checks=[dict(status="assertion", suite="pytest", failed=1, passed=0)],
         )

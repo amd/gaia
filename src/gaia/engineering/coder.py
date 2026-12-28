@@ -141,9 +141,18 @@ def brief(problem: str) -> str:
             "Leave shared utilities unchanged if they already support the required behavior. "
         )
     if "mail" in lowered or "inbox" in lowered:
+        fixture = (
+            "For an offline HTTP 404 use MailService() and the existing GmailReadBackend. "
+            "Use httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(404, json={}))) "
+            "as client. Set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "
+            "Dispatch read_email with message_id='m1' and get_thread with thread_id='t1'. "
+            "Let the backend build its URLs. Do not call _get or construct or match any literal routes. "
+            if "httpx" in lowered
+            else "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
+        )
         mail = (
-            "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
-            'Use service.dispatch(method, {"turn": 1, "surface": "cli", "args": args}) on that instance. '
+            fixture
+            + 'Use service.dispatch(method, {"turn": 1, "surface": "cli", "args": args}) on that instance. '
             "Its tools are private to the service. Do not use the global tool registry. "
             "Omit contact fields, headers, addresses and provider routes, even invented ones. "
             "Treat message and thread IDs as private. Never echo them in diagnostics or logs. "

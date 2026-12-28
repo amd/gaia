@@ -85,7 +85,7 @@ def _description(record: dict) -> tuple[str, str]:
             lines.append(f"- Reproduced {passed} failing tests on the original source")
         elif suite == "mail_privacy":
             lines.append(
-                "- Checked that a failed read keeps the message ID private and permits the next read"
+                "- Checked that failed reads keep message and thread IDs out of errors and logs and permit the next read"
             )
         else:
             lines.append(f"- {suite} passed {passed} checks")
@@ -125,6 +125,24 @@ def preview(repairs, key: str) -> dict:
         raise ValueError("A verified, unchanged repair is required for publication")
     candidate = current(repairs, key, record["verified"])
     title, body = _description(record)
+    if record.get("commit") and record["finding"].startswith("mail-read/"):
+        # Before v7 a message and a thread shared one category. A recovered
+        # push needs the original commit title. Only accept the old constant,
+        # never arbitrary text from a local commit or a job file.
+        finding = Finding.from_code(record["finding"])
+        legacy = f"fix(gaia): {_CHANGE[finding.symptom]} in Reading a thread"
+        repo = repairs.service.repository
+        subject = repo.git(
+            "--git-dir",
+            str(repo.repo),
+            "show",
+            "-s",
+            "--format=%s",
+            f"refs/gaia/submissions/{key}",
+            extra_env=_GIT_ENV,
+        )
+        if subject == legacy:
+            title = legacy
     owner = preflight.account()
     owner.require_fork()
     payload = dict(
@@ -363,7 +381,7 @@ def publish(repairs, key: str, approval: str) -> dict:
         stamp = record.get("stamp", int(time.time()))
         commit = _commit(repo, review, stamp)
         if commit != record.get("commit", commit):
-            raise PermissionError("The approved commit changed")
+            raise PermissionError("The approved commit changed. Start a fresh repair.")
         repo.git(
             "--git-dir",
             str(repo.repo),

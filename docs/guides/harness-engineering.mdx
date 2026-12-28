@@ -144,11 +144,14 @@ Always review the complete patch before publishing. The public
 account name and the no-reply address will be visible in Git history. Chat,
 background proposals and the self-tester have no publish tool.
 
-Quick and full self-tests start with a missing message in a synthetic
-mailbox. GAIA repeats this check in a separate process for changes to the
-mail service or its email tools. The error and logs must
-omit the message ID. The failed read must leave the budget intact and allow
-the next message to be read. A failing privacy check blocks publication even
+Quick and full self-tests start with a missing message, an empty message
+and rejected message and thread IDs. A simulated HTTP 404 exercises the
+mail client without contacting a mailbox. GAIA checks the tool reply and
+logs, including the HTTP client's request log, for each synthetic ID. A
+failed read must leave the budget intact and allow the next read. Message
+and thread suites report failures separately. GAIA repeats the privacy
+check in a separate process for repairs to the mail service and tools.
+A failing privacy check blocks publication even
 when the generated tests pass. A change in verification requirements can
 return an older fix to **Needs testing** until you review and test it again.
 

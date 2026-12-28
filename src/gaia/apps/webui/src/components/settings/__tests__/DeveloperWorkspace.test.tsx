@@ -229,7 +229,7 @@ describe('Local repair controls', () => {
         render(<DeveloperWorkspace native />);
         await panel(/^Fixes/);
         expect(await screen.findByText('Mail privacy')).toBeInTheDocument();
-        expect(screen.getByText(/without exposing its ID/)).toBeInTheDocument();
+        expect(screen.getByText(/omit message and thread IDs/)).toBeInTheDocument();
         expect(screen.queryByText('Review draft PR')).not.toBeInTheDocument();
         expect(screen.queryByText('Correct and retest')).not.toBeInTheDocument();
         fireEvent.click(button('View changes'));

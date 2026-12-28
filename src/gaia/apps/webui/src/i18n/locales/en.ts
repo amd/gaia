@@ -2855,7 +2855,7 @@ export const enMessages = {
     'settings.repair.reconcile': 'Check for an existing PR',
     'settings.repair.reconcileNotice': 'Verification has changed since the last submission. Check GitHub for that pull request. If none exists, retest and review before publishing. This check sends no code.',
     'settings.repair.reconcileError': 'Could not confirm the existing PR. Check the original GitHub account and branch, then retry.',
-    'settings.repair.mailPrivacyError': 'A missing message must fail without exposing its ID or preventing the next read.',
+    'settings.repair.mailPrivacyError': 'Mail errors and logs must omit message and thread IDs. The next read must still work.',
     'settings.repair.verify': 'Run tests',
     'settings.repair.correct': 'Correct and retest',
     'settings.repair.correctNotice': 'Send the reviewed changes and synthetic task to DeepSeek on Fireworks for one correction. GAIA runs the updated code and tests with your permissions. Test output stays on this device.',

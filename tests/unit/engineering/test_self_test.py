@@ -88,9 +88,56 @@ def test_quick_repair_prioritizes_the_host_probe_and_merges_duplicate_findings(
         "mail-read/failed",
         "developer/failed",
         "inbox/failed",
+        "mail-thread/failed",
         "skills/failed",
     ]
     assert not self_test.reproduce(checks.Check("mail_privacy", "unavailable"), [])
+
+
+def test_failed_thread_suite_targets_threads_when_the_message_probe_passes(
+    tests, monkeypatch
+):
+    tasks = []
+
+    def exercise(folder, names, env):
+        if names == ["tests/unit/agents/tools/test_email_thread_tools.py"]:
+            return checks.Check("pytest", "assertion", failed=1)
+        return checks.Check("pytest", "passed", passed=1)
+
+    def repair(record, task, **kwargs):
+        tasks.append((record["case"], task))
+
+    monkeypatch.setattr(checks, "python_tests", exercise)
+    monkeypatch.setattr(tests.repairs, "repair", repair)
+    result = tests.run("quick", repair=True)
+    assert result["findings"] == ["mail-thread/failed"]
+    assert len(tasks) == 1 and tasks[0][0] == "mail-thread"
+    task = tasks[0][1]
+    assert "get_thread" in task and "test_email_thread_tools.py" in task
+    assert "get_message" not in task
+
+
+def test_http_diagnosis_reaches_the_worker_without_request_details(tests, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        checks,
+        "mail_privacy",
+        lambda folder: checks.MailDisclosure(
+            "mail_privacy", "assertion", failed=1, finding="mail-thread/disclosure"
+        ),
+    )
+    monkeypatch.setattr(
+        checks, "python_tests", lambda *args: checks.Check("pytest", "passed", 1)
+    )
+    monkeypatch.setattr(
+        tests.repairs,
+        "repair",
+        lambda record, task, **kw: calls.append((record["case"], task)),
+    )
+    result = tests.run("quick", repair=True)
+    assert result["findings"] == ["mail-thread/disclosure"]
+    assert len(calls) == 1 and calls[0][0] == "mail-thread"
+    assert "httpx" in calls[0][1] and "private-8934" not in calls[0][1]
 
 
 def test_only_reproduced_faults_become_repairs(tests, monkeypatch):
@@ -112,10 +159,15 @@ def test_only_reproduced_faults_become_repairs(tests, monkeypatch):
     monkeypatch.setattr(checks, "python_tests", exercise)
     result = tests.run(repair=True)
     assert result["status"] == "failed"
-    assert result["findings"] == ["inbox/failed", "mail-read/failed", "skills/failed"]
+    assert result["findings"] == [
+        "inbox/failed",
+        "mail-read/failed",
+        "mail-thread/failed",
+        "skills/failed",
+    ]
     assert len(started) == 1 and result["base"] == started[0]["expected_base"]
     assert result["fix_id"] == started[0]["fix_id"]
-    assert len(Findings(tests.repairs.service.root).list()) == 3
+    assert len(Findings(tests.repairs.service.root).list()) == 4
 
 
 def test_layout_diagnosis_is_finite_and_requires_evidence(tests, monkeypatch):

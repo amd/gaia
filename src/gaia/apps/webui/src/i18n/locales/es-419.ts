@@ -2809,7 +2809,7 @@ const messages: Messages = {
     'settings.repair.reconcile': 'Buscar un PR existente',
     'settings.repair.reconcileNotice': 'Las verificaciones cambiaron desde el último envío. Busca el PR en GitHub. Si no existe, vuelve a ejecutar las pruebas y a revisar los cambios antes de publicar. La búsqueda no envía código.',
     'settings.repair.reconcileError': 'No se pudo confirmar el PR. Verifica la cuenta de GitHub y la rama originales y vuelve a intentarlo.',
-    'settings.repair.mailPrivacyError': 'Si falta un mensaje, el error no debe revelar su ID ni impedir la siguiente lectura.',
+    'settings.repair.mailPrivacyError': 'Los errores y registros de correo deben omitir los IDs de mensajes y conversaciones. La próxima lectura debe funcionar.',
     'settings.repair.verify': 'Ejecutar pruebas',
     'settings.repair.correct': 'Corregir y volver a probar',
     'settings.repair.correctNotice': 'Envía los cambios revisados y la tarea simulada a DeepSeek en Fireworks para una sola corrección. GAIA ejecuta el código actualizado y las pruebas con tus permisos. Los resultados se quedan en este dispositivo.',

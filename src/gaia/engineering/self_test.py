@@ -73,6 +73,8 @@ def regression(finding: Finding, scenes=()) -> str:
 
 def reproduce(item, scenes):
     if item.suite == "mail_privacy" and item.status == "assertion":
+        if isinstance(item, checks.MailDisclosure):
+            return Finding.from_code(item.finding)
         return Finding("mail-read", "failed")
     if item.suite in CASES and item.status == "assertion":
         return Finding(item.suite, "failed")
@@ -213,13 +215,16 @@ class SelfTests:
             record["findings"] = [finding.code for finding in problems]
             if record["repair"]:
                 finding = next(iter(problems))
-                # The host already isolated a failed single-message read.
-                # Do not ask for a second diagnosis of the entire mail suite.
-                task = (
-                    MAIL_READ_CONTRACT
-                    if problems[finding] == "mail_privacy"
-                    else finding.task() + "\n" + regression(finding, record["scenes"])
-                )
+                # Keep a host diagnosis specific to the failing operation.
+                # Never append exception messages, logs or provider output.
+                if problems[finding] == "mail_privacy":
+                    task = (
+                        finding.task()
+                        if finding.symptom == "disclosure"
+                        else MAIL_READ_CONTRACT
+                    )
+                else:
+                    task = finding.task() + "\n" + regression(finding, record["scenes"])
                 job = self.repairs.create(finding, developer_mode.CODER_GAIA)
                 self.repairs.save(job, case=finding.area, expected_base=record["base"])
                 record["fix_id"] = job["fix_id"]

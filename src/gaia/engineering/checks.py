@@ -24,6 +24,7 @@ from gaia.engineering.check_runner import (
     UI,
     UI_TEST,
     Check,
+    MailDisclosure,
     run,
 )
 from gaia.engineering.isolation import (
@@ -45,7 +46,7 @@ GTEST_CASE = re.compile(
 # Bump on changes to required checks or the publication approval payload.
 # Version 5 omitted this number from the digest. Its pending submissions
 # must reconcile the original commit before considering another approval.
-VERIFICATION_VERSION = 6
+VERIFICATION_VERSION = 7
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
@@ -57,8 +58,15 @@ ADJACENT = {
 }
 
 
+def _mail_sources(files) -> bool:
+    return any(
+        name in MAIL_SOURCES or name.startswith("src/gaia/agents/tools/_email/")
+        for name in files
+    )
+
+
 def mail_privacy(folder: Path) -> Check:
-    """An independent check of a missing message followed by a valid empty body."""
+    """Verify recovery and private message and thread diagnostics on a mock transport."""
     python = developer_mode.interpreter()
     if not python:
         return Check("mail_privacy", "unavailable")
@@ -70,6 +78,10 @@ def mail_privacy(folder: Path) -> Check:
         return Check("mail_privacy", "passed", passed=1)
     if result.strip() == "assertion":
         return Check("mail_privacy", "assertion", failed=1)
+    if result.strip() in ("mail-read/disclosure", "mail-thread/disclosure"):
+        return MailDisclosure(
+            "mail_privacy", "assertion", failed=1, finding=result.strip()
+        )
     return Check("mail_privacy", "failed")
 
 
@@ -353,6 +365,12 @@ def paired_tests(repo, candidate: Candidate) -> list[str]:
         and any(pattern.fullmatch(name) for pattern in (PYTEST, GTEST, VITEST))
     }
     available = set(names.split("\0"))
+    if _mail_sources(candidate.files):
+        # A single renderer handles errors for both operations. A change to
+        # a provider's transport can affect either of them too.
+        paired.update(
+            available.intersection((CASES["mail-read"], CASES["mail-thread"]))
+        )
     for path in candidate.files:
         if node := ADJACENT.get(path):
             if node.split("::")[0] in available:
@@ -484,17 +502,20 @@ def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
         return Check(suite, "not_reproduced", failed=1)
 
 
-def verify(repairs, key: str, revision: str, *, started=None) -> dict:
+def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> dict:
     """After explicit permission to execute code, grade the exact snapshot and recheck it."""
     repairs.require()
     with (
         while_enabled(repairs.require),
         repository_lock(repairs.path(key).with_suffix(".lock")),
     ):
-        candidate = current(repairs, key, revision)
         record = repairs.get(key)
-        if record["status"] in ("checking", "publishing"):
+        if pending is not None:
+            if record["status"] != "checking" or record != pending:
+                raise ValueError("The verification claim changed")
+        elif record["status"] in ("running", "checking", "publishing"):
             raise ValueError("The repair is busy")
+        candidate = current(repairs, key, revision)
         start_time = time.monotonic()
         repairs.save(
             record,
@@ -548,9 +569,9 @@ def verify(repairs, key: str, revision: str, *, started=None) -> dict:
                             ast.parse((folder / name).read_text(encoding="utf-8-sig"))
                     if selected["pytest"]:
                         repairs.require()
-                        if MAIL_SOURCES.intersection(candidate.files) or record.get(
+                        if _mail_sources(candidate.files) or record.get(
                             "finding", ""
-                        ).startswith("mail-read/"):
+                        ).startswith(("mail-read/", "mail-thread/")):
                             results.append(mail_privacy(folder))
                             repairs.require()
                         results.append(python_tests(folder, selected["pytest"], env))
@@ -623,9 +644,14 @@ def verify(repairs, key: str, revision: str, *, started=None) -> dict:
         )
         if passed and bundle:
             repairs.workers.remember_preview(bundle)
+        # On a first chained attempt the worker still owns the decision
+        # whether to correct it. Do not report a terminal failure mid-run.
+        status = "verified" if passed else "failed_checks"
+        if not passed and pending is not None and record.get("attempts") == 1:
+            status = "checking"
         return repairs.save(
             record,
-            status="verified" if passed else "failed_checks",
+            status=status,
             verified=revision if passed else None,
             verification_version=VERIFICATION_VERSION if passed else None,
             checks=[asdict(c) for c in results],

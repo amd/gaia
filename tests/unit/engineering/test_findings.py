@@ -110,6 +110,16 @@ def test_daily_mail_reports_scope_one_operation_without_claiming_a_probe_ran():
     assert "read_email" not in thread and "get_message" not in thread
 
 
+def test_reported_mail_disclosure_includes_transport_and_log_checks():
+    issue = Finding.feedback("My read_email error echoed my private ID abc-marker")
+    assert issue.code == "mail-read/disclosure"
+    task = issue.task()
+    assert task == Finding("mail-thread", "disclosure").task()
+    assert "httpx INFO" in task and "MockTransport" in task
+    assert "unrelated logging" in task and "identifier" in task
+    assert "abc-marker" not in task
+
+
 def test_preview_problem_never_sends_the_persons_description_or_process_details():
     finding = Finding.feedback(
         "In Developer mode a repair preview helper stays alive after I close it. "

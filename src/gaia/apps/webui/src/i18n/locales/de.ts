@@ -2555,7 +2555,7 @@ const messages: Messages = {
     'settings.repair.reconcile': 'Nach vorhandenem PR suchen',
     'settings.repair.reconcileNotice': 'Die Prüfungen haben sich seit dem letzten Einreichen geändert. Suche den Pull Request auf GitHub. Falls keiner vorhanden ist, teste und prüfe die Änderung vor der Veröffentlichung erneut. Die Suche sendet keinen Code.',
     'settings.repair.reconcileError': 'Der PR konnte nicht bestätigt werden. Prüfe das ursprüngliche GitHub-Konto und den Branch und versuche es erneut.',
-    'settings.repair.mailPrivacyError': 'Bei einer fehlenden Nachricht darf die Fehlermeldung nicht deren ID enthalten oder den nächsten Abruf verhindern.',
+    'settings.repair.mailPrivacyError': 'Fehlermeldungen und Protokolle dürfen keine IDs von Nachrichten oder Unterhaltungen enthalten. Der nächste Abruf muss weiterhin funktionieren.',
     'settings.repair.verify': 'Tests ausführen',
     'settings.repair.correct': 'Korrigieren und erneut testen',
     'settings.repair.correctNotice': 'Sende die geprüften Änderungen und die Beispielaufgabe für eine Korrektur an DeepSeek bei Fireworks. GAIA führt den aktualisierten Code und die Tests mit deinen Rechten aus. Die Testausgabe bleibt auf diesem Gerät.',

@@ -18,7 +18,8 @@ UI = "src/gaia/apps/webui/"
 CASES = {
     "developer": "tests/unit/test_developer_mode.py",
     "inbox": "tests/unit/test_mail_service.py",
-    "mail-read": "tests/unit/agents/tools/test_email_thread_tools.py",
+    "mail-read": "tests/unit/agents/tools/test_email_tools.py",
+    "mail-thread": "tests/unit/agents/tools/test_email_thread_tools.py",
     "skills": "tests/unit/test_skills_consume.py",
 }
 UI_TEST = "src/components/settings/__tests__/DeveloperSettings.test.tsx"
@@ -36,6 +37,12 @@ class Check:
     failed: int = 0
 
 
+@dataclass(frozen=True)
+class MailDisclosure(Check):
+    # Only a known finding can leave the disposable test environment.
+    finding: str = "mail-read/disclosure"
+
+
 # A generated test checked the body but missed an identifier echoed into a
 # diagnostic. Exercise the service separately before running candidate tests.
 # The marker, replies and logs never leave this disposable interpreter.
@@ -46,6 +53,8 @@ import sys
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+import httpx
 
 source = Path("src").resolve()
 sys.path.insert(0, str(source))
@@ -61,9 +70,10 @@ def call(method, key):
         raise RuntimeError("Unexpected mailbox request")
     return None if key == missing else {"id": key, "body": ""}
 
-def read(key):
-    return service.dispatch("read_email", {
-        "surface": "cli", "turn": 1, "args": {"message_id": key}
+def read(service, key, method="read_email"):
+    field = "message_id" if method == "read_email" else "thread_id"
+    return service.dispatch(method, {
+        "surface": "cli", "turn": 1, "args": {field: key}
     })
 
 service = mail_service.MailService()
@@ -74,13 +84,47 @@ root = logging.getLogger()
 root.setLevel(logging.DEBUG)
 root.addHandler(logging.StreamHandler(logs))
 with redirect_stdout(logs), redirect_stderr(logs):
-    failed = read(missing)
+    failed = read(service, missing)
     uncharged = service._email_turn_body_chars == service._email_turn_reads == 0
-    recovered = read("m3")
+    recovered = read(service, "m3")
 ok = (failed.get("success") is False and bool(failed.get("error"))
       and missing not in str(failed) and missing not in logs.getvalue()
       and uncharged and recovered.get("success") is True)
-print("passed" if ok else "assertion")
+
+def rejected_reads():
+    # A missing return value does not exercise a real provider's HTTP
+    # instrumentation. Run the production parser against an offline 404.
+    from gaia.agents.tools._email import gmail
+    if not Path(gmail.__file__).resolve().is_relative_to(source):
+        raise RuntimeError("Wrong mail backend")
+
+    requests = []
+    def reject(request):
+        requests.append(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(404, json={})
+
+    with httpx.Client(transport=httpx.MockTransport(reject), trust_env=False) as client:
+        service = mail_service.MailService()
+        service._email_turn_budget_chars = lambda: 30000
+        service._email_backend = gmail.GmailReadBackend(lambda: "synthetic", http_client=client)
+        for method, area in (("read_email", "mail-read"), ("get_thread", "mail-thread")):
+            key = uuid.uuid4().hex[:16]
+            result = read(service, key, method)
+            if key in str(result) or key in logs.getvalue():
+                return area + "/disclosure"
+            if (key not in requests or result.get("success") is not False or not result.get("error")
+                    or service._email_turn_body_chars or service._email_turn_reads):
+                return "assertion"
+    # A patch must not achieve privacy by switching off unrelated HTTP logs.
+    sentinel = uuid.uuid4().hex
+    logging.getLogger("httpx").info(sentinel)
+    if sentinel not in logs.getvalue():
+        return "assertion"
+    return "passed"
+
+with redirect_stdout(logs), redirect_stderr(logs):
+    outcome = rejected_reads() if ok else "assertion"
+print(outcome)
 """
 
 
