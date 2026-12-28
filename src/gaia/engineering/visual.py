@@ -28,14 +28,36 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def _install(ui: Path, env: dict) -> str:
+    npm = shutil.which("npm")
+    if not npm or not shutil.which("node"):
+        return "unavailable"
+    status, _ = run(
+        [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+        ui,
+        env,
+        timeout=360,
+    )
+    return status
+
+
+def before_ui(folder: Path, tests: list[str], env: dict, cache: Path) -> Check:
+    """Run just the new assertions in a clean copy of the original Agent UI."""
+    ui = folder / UI
+    child = dict(env, npm_config_cache=str(cache / "npm"))
+    status = _install(ui, child)
+    if status != "passed":
+        return Check("vitest", status)
+    return _vitest(ui, tests, child)
+
+
 def build_ui(folder: Path, env: dict) -> Check:
     ui = folder / UI
-    npm = shutil.which("npm")
+    status = _install(ui, env)
+    if status != "passed":
+        return Check("build", status)
     node = shutil.which("node")
-    if not npm or not node:
-        return Check("build", "unavailable")
     for cmd in (
-        [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
         [node, "node_modules/typescript/bin/tsc"],
         [node, "node_modules/vite/bin/vite.js", "build"],
     ):
@@ -67,7 +89,24 @@ def _vitest(ui: Path, tests: list[str], env: dict) -> Check:
     data = json.loads(report.read_text(encoding="utf-8"))
     passed = data["numPassedTests"]
     failed = data["numFailedTests"]
-    if status == "failed" and failed > 0:
+    # A passing companion suite cannot stand in for a new file which did
+    # not collect. Import, startup and dependency errors are not assertions.
+    collected = {
+        Path(group["name"]).resolve()
+        for group in data.get("testResults", [])
+        if group.get("assertionResults")
+    }
+    if not tests or any((ui / test).resolve() not in collected for test in tests):
+        return Check("vitest", "no_tests")
+    if (
+        status == "failed"
+        and failed > 0
+        and any(
+            result.get("status") == "failed"
+            for group in data["testResults"]
+            for result in group["assertionResults"]
+        )
+    ):
         return Check("vitest", "assertion", passed, failed)
     return Check(
         "vitest",

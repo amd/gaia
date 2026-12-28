@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """A model response, a skipped suite or a screenshot alone cannot certify a repair."""
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -145,6 +146,95 @@ def test_packaged_host_uses_only_an_explicit_test_interpreter(tmp_path, monkeypa
         )
 
 
+def test_inserting_an_early_return_cannot_disable_a_paired_test():
+    name = "tests/unit/test_example.py"
+    original = "def test_contract():\n    assert actual == 1\n"
+    changed = original.replace("    assert", "    return\n    assert")
+    candidate = SimpleNamespace(
+        base="a",
+        tree="b",
+        files=(name, "src/gaia/example.py"),
+        diff=f"diff --git a/{name} b/{name}\n@@ -1,2 +1,3 @@\n def test_contract():\n+    return\n     assert actual == 1\n",
+    )
+
+    def git(*args, **kwargs):
+        if "ls-tree" in args:
+            return name + "\0"
+        return original if args[-1].startswith("a:") else changed
+
+    with pytest.raises(ValueError, match="Preserve"):
+        checks.include_existing(
+            SimpleNamespace(repo="cache", git=git), candidate, checks.plan(candidate)
+        )
+
+
+def test_native_regression_must_be_registered_and_complete(tmp_path, monkeypatch):
+    name = "cpp/tests/test_repair.cpp"
+    path = tmp_path / name
+    path.parent.mkdir(parents=True)
+    path.write_text("TEST(Repair, Earlier) {}\nTEST_F(Repair, NewCheck) {}\n")
+    required = checks._added_native_cases(
+        f"diff --git a/{name} b/{name}\n@@ -1 +1,2 @@\n TEST(Repair, Earlier) {{}}\n+TEST_F(Repair, NewCheck) {{}}\n"
+    )
+    assert required == {("Repair", "NewCheck")}
+    result = dict(name="Earlier", status="RUN", result="COMPLETED")
+    report = dict(
+        tests=1,
+        failures=0,
+        disabled=0,
+        testsuites=[dict(name="Repair", testsuite=[result])],
+    )
+    monkeypatch.setattr(
+        checks, "build_native", lambda *a: ("passed", tmp_path / "tests_mock")
+    )
+
+    def run(*args, **kwargs):
+        (tmp_path / "native.json").write_text(json.dumps(report))
+        return "passed", ""
+
+    monkeypatch.setattr(checks, "run", run)
+
+    def check():
+        return checks.native_tests(
+            tmp_path, [name], {"TMP": str(tmp_path)}, required=required
+        )
+
+    assert check().status == "no_tests"
+    result.update(name="NewCheck", result="SKIPPED")
+    assert check().status == "no_tests"
+    result.update(result="COMPLETED")
+    assert check() == checks.Check("gtest", "passed", 1)
+
+
+def test_vitest_must_collect_each_requested_file_and_fail_an_assertion(
+    tmp_path, monkeypatch
+):
+    selected = "src/screen.test.tsx"
+    case = dict(status="failed")
+    data = dict(
+        numPassedTests=0,
+        numFailedTests=1,
+        numTotalTests=1,
+        testResults=[dict(name=str(tmp_path / selected), assertionResults=[case])],
+    )
+
+    def run(*args, **kwargs):
+        (tmp_path / "vitest.json").write_text(json.dumps(data))
+        return "failed", ""
+
+    monkeypatch.setattr(visual, "run", run)
+    env = {"TMP": str(tmp_path)}
+    assert visual._vitest(tmp_path, [selected], env) == checks.Check(
+        "vitest", "assertion", 0, 1
+    )
+    assert (
+        visual._vitest(tmp_path, [selected, "src/absent.test.tsx"], env).status
+        == "no_tests"
+    )
+    data["testResults"][0]["assertionResults"] = []
+    assert visual._vitest(tmp_path, [selected], env).status == "no_tests"
+
+
 def test_native_dependency_discovery_preserves_only_system_paths(tmp_path, monkeypatch):
     from gaia.engineering.isolation import isolated_profile
 
@@ -176,8 +266,6 @@ def test_native_dependency_discovery_preserves_only_system_paths(tmp_path, monke
 
 
 def test_visual_results_are_bounded_and_never_return_dom_text(tmp_path):
-    import json
-
     from PIL import Image
 
     name = "phone-light"

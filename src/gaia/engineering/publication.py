@@ -22,7 +22,16 @@ from gaia.engineering.repository import OFFICIAL_REMOTE, repository_lock
 from gaia.llm.local_only import assert_provider_permitted
 
 URL = re.compile(r"https://github\.com/amd/gaia/pull/[1-9][0-9]*")
-CHECKS = {"pytest", "gtest", "vitest", "ui", "build", "skills", "regression"}
+CHECKS = {
+    "pytest",
+    "gtest",
+    "vitest",
+    "ui",
+    "build",
+    "skills",
+    "regression",
+    "ui_regression",
+}
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
@@ -44,7 +53,7 @@ def _description(record: dict) -> tuple[str, str]:
             or check.get("failed") != 0
         ):
             raise ValueError("Invalid verification record")
-        if suite == "regression":
+        if suite in ("regression", "ui_regression"):
             lines.append(f"- Reproduced {passed} failing tests on the original source")
         else:
             lines.append(f"- {suite} passed {passed} checks")

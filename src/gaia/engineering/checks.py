@@ -27,7 +27,11 @@ UI = "src/gaia/apps/webui/"
 PYTEST = re.compile(r"tests/unit/(?:[^/]+/)*test_[^/]+\.py")
 VITEST = re.compile(r"src/gaia/apps/webui/src/.*\.(?:test|spec)\.tsx?")
 GTEST = re.compile(r"cpp/tests/test_[^/]+\.cpp")
-VERIFICATION_VERSION = 2
+GTEST_CASE = re.compile(
+    r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)",
+    re.MULTILINE,
+)
+VERIFICATION_VERSION = 3
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
 DEVELOPER_SETTINGS = "tests/unit/chat/ui/test_server.py::TestDeveloperModeSetting"
@@ -218,23 +222,26 @@ def build_native(
 
 
 def native_tests(
-    folder: Path, tests: list[str], env: dict, cache: Path | None = None
+    folder: Path,
+    tests: list[str],
+    env: dict,
+    cache: Path | None = None,
+    *,
+    required=None,
 ) -> Check:
     suites = set()
     for path in tests:
         source = (folder / path).read_text(encoding="utf8")
-        suites.update(
-            re.findall(
-                r"^\s*TEST(?:_F|_P)?\(\s*([A-Za-z_]\w*)\s*,", source, re.MULTILINE
-            )
-        )
-    if not suites:
+        suites.update(suite for suite, _ in GTEST_CASE.findall(source))
+    if not suites or (required is not None and not required):
         return Check("gtest", "no_tests")
     status, exe = build_native(folder, env, "tests_mock", cache)
     if exe is None:
         return Check("gtest", status)
     report = Path(env["TMP"]) / "native.json"
-    pattern = ":".join(s + ".*" for s in sorted(suites))
+    pattern = ":".join(
+        part for s in sorted(suites) for part in (s + ".*", "*/" + s + ".*")
+    )
     status, _ = run(
         [str(exe), "--gtest_filter=" + pattern, "--gtest_output=json:" + str(report)],
         folder,
@@ -244,12 +251,31 @@ def native_tests(
     if status != "passed" or not report.is_file():
         return Check("gtest", "failed" if status == "passed" else status)
     data = json.loads(report.read_text(encoding="utf-8"))
-    passed = data["tests"] - data["failures"] - data["disabled"]
+    completed = [
+        (suite["name"].split("/")[-1], test["name"].split("/")[0])
+        for suite in data["testsuites"]
+        for test in suite["testsuite"]
+        if test.get("status") == "RUN"
+        and test.get("result") == "COMPLETED"
+        and not test.get("failures")
+    ]
+    # A new .cpp file omitted from the CMake target must not inherit the
+    # passing verdict of other cases registered under the same suite name.
+    if required and not required.issubset(completed):
+        return Check("gtest", "no_tests")
+    passed = len(completed)
     return Check(
         "gtest",
-        "passed" if passed > 0 and passed == data["tests"] else "failed",
+        (
+            "passed"
+            if passed > 0
+            and passed == data["tests"]
+            and not data["failures"]
+            and not data["disabled"]
+            else "failed"
+        ),
         passed,
-        data["failures"],
+        data["tests"] - passed,
     )
 
 
@@ -378,14 +404,27 @@ def include_existing(repo, candidate, selected):
     updated = 0
     for section in re.split(r"^diff --git ", candidate.diff, flags=re.MULTILINE)[1:]:
         name = section.splitlines()[0].split(" b/", 1)[-1]
-        if any(p.fullmatch(name) for p in (PYTEST, VITEST, GTEST)) and any(
+        if not any(p.fullmatch(name) for p in (PYTEST, VITEST, GTEST)):
+            continue
+        if PYTEST.fullmatch(name) and "\nnew file mode " not in section:
+            # Additions alone can also disable a test, e.g. an early return.
+            updated += _expectation_changes(repo, candidate, name)
+        elif any(
             line.startswith("-") and line[1:].strip()
             for line in section.partition("\n@@ ")[2].splitlines()[1:]
         ):
-            if not PYTEST.fullmatch(name):
-                raise ValueError("Existing tests must be preserved")
-            updated += _expectation_changes(repo, candidate, name)
+            raise ValueError("Existing tests must be preserved")
     return before, updated
+
+
+def _added_native_cases(diff: str) -> set[tuple[str, str]]:
+    cases = set()
+    for section in re.split(r"^diff --git ", diff, flags=re.MULTILINE)[1:]:
+        name = section.splitlines()[0].split(" b/", 1)[-1]
+        if GTEST.fullmatch(name):
+            lines = (line[1:] for line in section.splitlines() if line.startswith("+"))
+            cases.update(GTEST_CASE.findall("\n".join(lines)))
+    return cases
 
 
 def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
@@ -409,10 +448,21 @@ def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
                 raw=True,
             )
             path.write_bytes(source.encode("utf-8"))
-        before = python_tests(folder, tests, env)
+        suite = "regression"
+        if tests and all(VITEST.fullmatch(name) for name in tests):
+            from gaia.engineering.visual import before_ui
+
+            suite = "ui_regression"
+            before = before_ui(
+                folder, [name[len(UI) :] for name in tests], env, repo.root / "tools"
+            )
+        else:
+            before = python_tests(folder, tests, env)
         if before.status == "assertion" and before.failed:
-            return Check("regression", "passed", before.failed)
-        return Check("regression", "not_reproduced", failed=1)
+            return Check(suite, "passed", before.failed)
+        if before.status in ("timeout", "unavailable", "no_tests"):
+            return Check(suite, before.status, failed=1)
+        return Check(suite, "not_reproduced", failed=1)
 
 
 def verify(repairs, key: str, revision: str) -> dict:
@@ -443,6 +493,7 @@ def verify(repairs, key: str, revision: str) -> dict:
             try:
                 selected = plan(candidate)
                 regressions = selected["pytest"].copy()
+                web_regressions = [UI + name for name in selected["vitest"]]
                 if case := record.get("case"):
                     from gaia.engineering.self_test import CASES, UI_TEST
 
@@ -479,7 +530,11 @@ def verify(repairs, key: str, revision: str) -> dict:
                         repairs.require()
                         results.append(
                             native_tests(
-                                folder, selected["gtest"], env, repo.root / "tools"
+                                folder,
+                                selected["gtest"],
+                                env,
+                                repo.root / "tools",
+                                required=_added_native_cases(candidate.diff),
                             )
                         )
                     if selected["ui"]:
@@ -496,6 +551,11 @@ def verify(repairs, key: str, revision: str) -> dict:
                             )
                         )
                         record["scenes"] = assessments(repairs.root / key)
+                        if all(check.status == "passed" for check in results):
+                            repairs.require()
+                            results.append(
+                                demonstrate(repo, candidate, web_regressions)
+                            )
         except SyntaxError:
             results.append(Check("syntax", "failed"))
         except Exception:
