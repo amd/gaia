@@ -1109,12 +1109,12 @@ describe('SetupScreen: warnings and confirmations', () => {
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
     });
 
-    const SHORT = () => plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 11.2, source: 'lemonade' } });
+    const SHORT = () => plan([QWEN, GEMMA, EMBED], { disk: { path: 'D:\\hub', free_gb: 11.2, reserve_gb: 10, source: 'lemonade' } });
 
     it('says the disk is short on the recommendation', async () => {
         mockedApi.getSetupPlan.mockResolvedValue(SHORT());
         await open();
-        expect(screen.getByRole('alert')).toHaveTextContent('Needs 29.6 GB; only 11.2 GB free on the model drive. Free 18.4 GB, or untick more models.');
+        expect(screen.getByRole('alert')).toHaveTextContent('Needs 29.6 GB; only 11.2 GB free on the model drive. Free 28.4 GB to keep 10.0 GB spare, or pick a smaller model under Customize.');
     });
 
     // Product bug: the button sends acknowledge_low_disk by itself, so the server's own check never asks.
@@ -1123,6 +1123,17 @@ describe('SetupScreen: warnings and confirmations', () => {
         await open();
         clickStart();
         expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    });
+
+    it('asks before a download that fits but nearly fills the drive', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN, GEMMA, EMBED], { disk: { path: 'C:\\hub', free_gb: 29.7, reserve_gb: 10, source: 'lemonade' } }));
+        await open();
+        expect(screen.getByRole('alert')).toHaveTextContent('This download leaves only 100 MB free on the model drive. Free 9.9 GB to keep 10.0 GB spare, or pick a smaller model under Customize.');
+        clickStart();
+        const sheet = await screen.findByRole('alertdialog', { name: 'This leaves little free disk space' });
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Download anyway' }));
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledWith(false, false, expect.objectContaining({ acknowledgeLowDisk: true })));
     });
 
     it('downloads past a disk shortfall from the models screen only after Continue anyway', async () => {
@@ -2822,7 +2833,7 @@ describe('SetupScreen: Ready and document search', () => {
 
 describe('SetupScreen: a new plan before the person has chosen anything', () => {
     const QWEN4 = { ...QWEN_READS, id: 'Qwen4-35B-A3B-GGUF', name: 'Qwen4-35B-A3B', size_gb: 37.1, full_size_gb: 37.1 };
-    const LOW_DISK = { disk: { path: 'C:\\Users\\me\\.cache', free_gb: 11.7, source: 'lemonade' as const } };
+    const LOW_DISK = { disk: { path: 'C:\\Users\\me\\.cache', free_gb: 17, reserve_gb: 10, source: 'lemonade' as const } };
     const picks = (id: string) => ({ chat_model: { id, user_set: false, size_gb: null, downloaded: null }, recommended_model: id });
     /** An empty folder on a nearly full drive: Qwen4 doesn't fit, so Gemma is the pick. */
     const EMPTY_FOLDER = () => plan([
