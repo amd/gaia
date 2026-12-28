@@ -4619,14 +4619,15 @@ std::string failureFingerprint(const std::string& error, const std::string& comm
     };
     const auto& err = stream("stderr");
     const auto& out = stream("stdout");
-    // Keep the exception even when printed debugging values or line numbers move.
+    // Keep an exception with its message even when line numbers move. A bare
+    // AssertionError needs its source line to distinguish it from other assertions.
     const auto& trace = err.empty() ? out : err;
     if (trace.rfind("Traceback (most recent call last):", 0) == 0) {
         const auto end = trace.find_last_not_of(" \t\r\n");
         const auto nl = trace.rfind('\n', end);
         if (nl != std::string::npos && end - nl <= kMaxDiagnostic) {
             const auto line = trace.substr(nl + 1, end - nl);
-            static const std::regex exception(R"(^[\w.]+(?:Error|Exception)(?::|$))");
+            static const std::regex exception(R"(^[\w.]+(?:Error|Exception):\s*\S)");
             if (std::regex_search(line, exception)) return commandFailure + '\n' + line;
         }
     }

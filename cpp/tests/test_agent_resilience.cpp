@@ -7413,6 +7413,12 @@ TEST(RepeatedFailures, ASharedSummaryDoesNotIdentifyTheError) {
         check({a, a, a}, {3});
         check({fail(summary), fail(summary), fail(summary)}, {});
     }
+    const auto assertion = [&](const std::string& expression) {
+        return fail("Traceback (most recent call last):\n  File \"check.py\", line 3, in <module>\n"
+                    "    assert " + expression + "\nAssertionError");
+    };
+    check({assertion("f(1) == 2"), assertion("f(2) == 4"), assertion("f(3) == 6")}, {});
+    check({assertion("f(1) == 2"), assertion("f(1) == 2"), assertion("f(1) == 2")}, {3});
     const auto progress = fail("F...\n1 failed, 3 passed in 0.64s");
     const auto totals = fail("Ran 1 test in 0.001s\n\nFAILED (failures=1)");
     check({progress, progress, progress}, {});
