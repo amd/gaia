@@ -42,9 +42,8 @@ const (
 	// while full access is on, every frame the user cannot see this is a frame in
 	// which tools are running unasked and they do not know how to stop it.
 	rankFullAccess = 110
-	// Which permission mode is on. Outranks the scroll hints: whether the next
-	// tool asks first is something the user needs before they need anything
-	// about scrolling.
+	// Which permission mode is on, ask included. Outranks the scroll hints and
+	// the Connectors entry: whether the next tool asks first comes first.
 	rankMode = 80
 	// How to get out. Survives to the last column: a user who cannot see this
 	// closes the terminal window.
@@ -62,10 +61,6 @@ const (
 	// way past it — but it loses to every hint that says what is happening
 	// right now.
 	rankSecondary = 25
-	// The default "ask" mode and the key that leaves it. Worth a spare column,
-	// but it is the one mode nobody has to be warned about, so it yields to
-	// anything saying what is happening right now.
-	rankDefaultMode = 30
 	// How full the model's context is. A glance, until it is nearly full and
 	// the next message may push turns out of view.
 	rankContext     = 35
@@ -89,16 +84,10 @@ func (m ChatModel) statusHints() []hint {
 	if dl := m.downloadHint(); dl != "" {
 		hints = append(hints, hint{text: dl, rank: rankMode + 1})
 	}
-	// A mode the user switched into outranks the scroll hints; the default one
-	// only takes a column nothing else wanted.
 	// A pending prompt names the mode itself, one row up.
 	pending := m.confirmation != nil && m.confirmation.Pending()
 	if mode := m.permissionModeStatus(); mode != "" && !(pending && m.permissionMode() == modeAsk) {
-		rank := rankMode
-		if m.permissionMode() == modeAsk {
-			rank = rankDefaultMode
-		}
-		hints = append(hints, hint{text: mode, rank: rank})
+		hints = append(hints, hint{text: mode, rank: rankMode})
 	}
 
 	if !m.followTail {
@@ -282,7 +271,7 @@ func remaining(keep []bool) int {
 // accounted for.
 func (m ChatModel) hintBudget() int {
 	return components.StatusHintBudget(components.StatusBarState{
-		AgentName:        m.agentIdentity(),
+		AgentName:        m.agentLabel(),
 		Connected:        m.connected,
 		Streaming:        m.streaming,
 		AwaitingDecision: m.confirmation != nil && m.confirmation.Pending(),

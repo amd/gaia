@@ -372,7 +372,10 @@ def test_catalog_unreachable_hub_without_cache_is_503(monkeypatch):
     r = client.get("/daemon/v1/catalog", headers=_auth())
     assert r.status_code == 503
     detail = r.json()["detail"]
-    assert "Hub" in detail and "network down" in detail
+    assert "download server is unreachable" in detail and "no offline copy" in detail
+    assert "Check your internet connection" in detail and "GAIA_HUB_URL" in detail
+    assert _hub_base() in detail and "network down" in detail
+    assert "Agent Hub" not in detail
 
 
 # ===========================================================================

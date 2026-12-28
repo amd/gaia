@@ -301,9 +301,10 @@ class PaneBridge:
         try:
             payload = json.loads(e.read().decode("utf-8"))
             err = payload["error"]
-            return _error_for(
-                str(err["code"]), str(err["message"]), err.get("data") or {}
-            )
+            code = str(err["code"])
+            error = _error_for(code, str(err["message"]), err.get("data") or {})
+            error.bridge_code = code
+            return error
         except (ValueError, KeyError, TypeError):
             return PaneUnreachable(
                 f"the bridge answered HTTP {e.code} with no error body"

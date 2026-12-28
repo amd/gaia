@@ -102,6 +102,22 @@ test("a page that is still filling in is waited for, and never read as empty", a
   assert.match(followed.Endless.said.at(-1), /The page is still loading and shows nothing yet, so it was not read/);
 });
 
+test("scrolling a long page reads on from there, to its last line and back", async () => {
+  const { long } = await ran();
+  for (const [name, { top, down, end, up }] of Object.entries(long)) {
+    if (name !== "app") assert.match(top, /Line 1 of the story/, name);
+    assert.doesNotMatch(top, /Line 200 /, name);
+    const first = Number(/Line (\d+) of the story/.exec(down)?.[1]);
+    assert.ok(first > 20 && first < 300, `${name}: after scrolling, the text starts at line ${first}. ${down}`);
+    assert.match(down, /Line 300 of the story|scroll down for more/, `${name}: the rest is neither read nor mentioned`);
+    assert.match(end, /Line 300 of the story/, name);
+    if (name !== "app" && name !== "menu") assert.match(up, /Page text:\W+n?(Saved just now )?Line 1 of the story/, name);
+  }
+  assert.match(long.page.down, /Text that stays on screen:\W+n?Saved just now/);
+  assert.doesNotMatch(long.page.down, /hidden words/);
+  assert.match(long.app.down, /Text that stays on screen:\W+n?Folder[^]*\(text truncated\)/);
+});
+
 test("each of many same-named buttons can be told apart and pressed", async () => {
   const { store } = await ran();
   assert.match(store.page, /link \W+Help/, "repeats don't push out other controls");

@@ -14,6 +14,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/event"
@@ -220,6 +221,10 @@ func (m ChatModel) suggestionsShown() bool {
 	}
 	if len(m.messages) == 0 {
 		return true
+	}
+	if m.onlyStartupNotes() {
+		// A long note can push the list off a short window.
+		return strings.Contains(ansi.Strip(m.viewport.View()), starterHint)
 	}
 	list := suggestionsText(m.starters)
 	for _, msg := range m.messages {
