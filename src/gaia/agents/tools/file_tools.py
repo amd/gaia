@@ -72,6 +72,12 @@ from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.sizes import format_size
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.user_folders import documents_dir
+from gaia.utils.xlsx_formulas import (
+    NOT_CALCULATED,
+    UncalculatedFormula,
+    has_uncalculated_formulas,
+    rows_with_formulas,
+)
 
 logger = get_logger(__name__)
 
@@ -2505,7 +2511,8 @@ def _read_tabular_file(
     Returns:
         Tuple of (rows: List[Dict], columns: List[str], error: str or None,
         sheets: workbook sheet names and the one read; and a header_note, for
-        any format, when the first row may be data or column names repeat).
+        any format, when the first row may be data or column names repeat; a
+        formula_note when formulas have no saved result).
     """
     ext = Path(file_path).suffix.lower()
     rows: List[Dict[str, Any]] = []
@@ -2519,11 +2526,11 @@ def _read_tabular_file(
 
             import openpyxl
 
+            def source():
+                return BytesIO(snapshot) if snapshot is not None else file_path
+
             wb = openpyxl.load_workbook(
-                BytesIO(snapshot) if snapshot is not None else file_path,
-                read_only=True,
-                data_only=True,
-                keep_links=False,
+                source(), read_only=True, data_only=True, keep_links=False
             )
             names = list(wb.sheetnames)
             if sheet is None:
@@ -2541,16 +2548,39 @@ def _read_tabular_file(
                     )
                 ws = wb[match]
             sheets = {"sheet": ws.title, "sheets": names}
+            formulas = None
             try:
-                values = ws.iter_rows(values_only=True)
+                if has_uncalculated_formulas(source()):
+                    formulas = openpyxl.load_workbook(
+                        source(), read_only=True, keep_links=False
+                    )
+                values = rows_with_formulas(ws, formulas and formulas[ws.title])
                 ws_rows = list(
                     _bounded_rows(values) if snapshot is not None else values
                 )
             finally:
                 wb.close()
+                if formulas:
+                    formulas.close()
             if not ws_rows:
                 return [], [], None, sheets
-            header = _header_row_index(ws_rows)
+            uncalculated = sum(
+                isinstance(c, UncalculatedFormula) for row in ws_rows for c in row
+            )
+            if uncalculated:
+                sheets["formula_note"] = (
+                    f"{uncalculated} formula cell(s) have no saved result in this "
+                    f"file. They show as the formula marked {NOT_CALCULATED} and "
+                    "are in no total. Compute them from the other cells, or ask "
+                    "the user to open and save the file in Excel."
+                )
+            # A total row of formulas is all text, but it names no columns.
+            header = _header_row_index(
+                [
+                    tuple(None if isinstance(c, UncalculatedFormula) else c for c in r)
+                    for r in ws_rows[:HEADER_SEARCH_ROWS]
+                ]
+            )
             columns, repeats_note = _number_repeats(
                 [
                     str(c) if c is not None else f"Column_{i}"
@@ -2664,8 +2694,12 @@ def _infer_column_type(values: list) -> str:
     numeric_count = 0
     date_count = 0
     total = 0
+    uncalculated = False
 
     for val in values:
+        if isinstance(val, UncalculatedFormula):
+            uncalculated = True
+            continue
         if val is None or (isinstance(val, str) and val.strip() == ""):
             continue
         total += 1
@@ -2692,7 +2726,7 @@ def _infer_column_type(values: list) -> str:
             date_count += 1
 
     if total == 0:
-        return "empty"
+        return "uncalculated" if uncalculated else "empty"
     if numeric_count / total > 0.7:
         return "numeric"
     if date_count / total > 0.7:
@@ -2811,8 +2845,9 @@ def analyze_tabular_file(
         str(fp), sheet, snapshot
     )
     sheet_fields = {}
-    if sheet_info and "header_note" in sheet_info:
-        sheet_fields["header_note"] = sheet_info["header_note"]
+    for note in ("header_note", "formula_note"):
+        if sheet_info and note in sheet_info:
+            sheet_fields[note] = sheet_info[note]
     if sheet_info and "sheet" in sheet_info:
         read, names = sheet_info["sheet"], sheet_info["sheets"]
         sheet_fields.update({"sheet": read, "sheets": names})
@@ -3044,7 +3079,8 @@ def analyze_tabular_file(
         groupable = [
             col
             for col, info in summary.items()
-            if info["type"] != "numeric" and 1 < info.get("unique_values", 0) <= 20
+            if info["type"] not in ("numeric", "uncalculated")
+            and 1 < info.get("unique_values", 0) <= 20
         ]
         numeric = [col for col, info in summary.items() if info["type"] == "numeric"]
         if groupable and numeric and not group_by:

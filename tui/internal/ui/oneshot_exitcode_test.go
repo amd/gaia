@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,6 +66,199 @@ func TestARetriedToolThatSucceedsClearsTheFailure(t *testing.T) {
 	}
 	if len(res.FailedTools) != 0 {
 		t.Errorf("FailedTools = %v, want none after a successful retry", res.FailedTools)
+	}
+}
+
+// Two tools run through call_tool are still two tools.
+func TestAToolRunThroughCallToolIsJudgedByItsOwnName(t *testing.T) {
+	call := func(name string) event.CanonicalToolCallEvent {
+		return event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool",
+			Args: json.RawMessage(`{"name":"` + name + `","arguments":{}}`)}
+	}
+	res, _, errW := captureOneShot(t,
+		call("list_inbox"),
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(false, "token expired")},
+		call("take_screenshot"),
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(true, `"path": "a.png"`)},
+		event.CanonicalFinalEvent{Type: "final", Answer: "Done."},
+	)
+	if res.ExitCode != 1 || !slices.Equal(res.FailedTools, []string{"list_inbox"}) {
+		t.Errorf("exit %d, failed %v, want 1 and [list_inbox]", res.ExitCode, res.FailedTools)
+	}
+	if !strings.Contains(errW, "list_inbox failed") || !strings.Contains(errW, "take_screenshot returned") ||
+		strings.Contains(errW, "call_tool") {
+		t.Errorf("stderr should name the tools that ran:\n%s", errW)
+	}
+}
+
+func TestOneShotWrappedToolRetry(t *testing.T) {
+	const named = `{"name":"list_inbox","arguments":{}}`
+	for _, tc := range []struct {
+		name, firstArgs string
+		retryData       string
+		wantExit        int
+		wantFailed      []string
+	}{
+		{"missing name corrected", `{}`, `{"status":"success"}`, 0, nil},
+		{"same tool recovered", named, `{"status":"success"}`, 0, nil},
+		{"unknown retry after missing name", `{}`, `{}`, 1, []string{"call_tool"}},
+		{"unknown retry after named failure", named, `{}`, 1, []string{"list_inbox"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, _ := captureOneShot(t,
+				event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool", Args: json.RawMessage(tc.firstArgs)},
+				event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(false, "missing required parameter")},
+				event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool", Args: json.RawMessage(named)},
+				event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: json.RawMessage(tc.retryData)},
+				event.CanonicalFinalEvent{Type: "final", Answer: "Done."},
+			)
+			if res.ExitCode != tc.wantExit || !slices.Equal(res.FailedTools, tc.wantFailed) {
+				t.Errorf("exit %d, failed %v, want %d and %v", res.ExitCode, res.FailedTools, tc.wantExit, tc.wantFailed)
+			}
+		})
+	}
+}
+
+func TestOneShotMatchesNestedWrappedResults(t *testing.T) {
+	bad := event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool", Args: json.RawMessage(`{}`)}
+	failed := event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(false, "missing required parameter")}
+	res, _, errW := captureOneShot(t,
+		bad, failed,
+		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool", Args: json.RawMessage(`{"name":"list_inbox","arguments":{}}`)},
+		bad, failed, // The open inbox call predates this new failure.
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "list_folders", Data: okEnvelope(true, "")},
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(true, "")},
+		event.CanonicalFinalEvent{Type: "final", Answer: "Done."},
+	)
+	if res.ExitCode != 1 || !slices.Equal(res.FailedTools, []string{"call_tool"}) || !strings.Contains(errW, "list_inbox returned") {
+		t.Errorf("expected the inbox result and an unresolved wrapper error, exit %d, failed %v:\n%s", res.ExitCode, res.FailedTools, errW)
+	}
+}
+
+func oneShotSkillCall(skill, tool string, wrapped bool) event.CanonicalToolCallEvent {
+	args := `{"skill":"` + skill + `","tool":"` + tool + `","arguments":{}}`
+	wire := "run_skill_tool"
+	if wrapped {
+		wire = "call_tool"
+		args = `{"name":"run_skill_tool","arguments":` + args + `}`
+	}
+	return event.CanonicalToolCallEvent{Type: "tool_call", Tool: wire, Args: json.RawMessage(args)}
+}
+
+func TestOneShotSkillRetriesMatchBothNamesAcrossWrappers(t *testing.T) {
+	sell := oneShotSkillCall("sample", "sell", false)
+	wrappedSell := oneShotSkillCall("sample", "sell", true)
+	textArgs := wrappedSell
+	textArgs.Args = json.RawMessage(`{"name":"run_skill_tool","arguments":"{\"skill\":\"sample\",\"tool\":\"sell\",\"arguments\":{}}"}`)
+	buy := oneShotSkillCall("sample", "buy", false)
+	other := oneShotSkillCall("another", "sell", false)
+	for _, tc := range []struct {
+		name          string
+		first, second event.CanonicalToolCallEvent
+		wantExit      int
+	}{
+		{"different tool", sell, buy, 1},
+		{"different skill", sell, other, 1},
+		{"wrapped siblings", wrappedSell, oneShotSkillCall("sample", "buy", true), 1},
+		{"arguments sent as JSON text", textArgs, buy, 1},
+		{"same tool", sell, sell, 0},
+		{"direct to wrapped", sell, wrappedSell, 0},
+		{"wrapped to direct", wrappedSell, sell, 0},
+		{"missing skill corrected", oneShotSkillCall("", "sell", false), wrappedSell, 0},
+		{"missing tool corrected", oneShotSkillCall("sample", "", true), sell, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, errW := captureOneShot(t,
+				tc.first, event.CanonicalToolResultEvent{Type: "tool_result", Tool: tc.first.Tool, Data: okEnvelope(false, "failed")},
+				tc.second, event.CanonicalToolResultEvent{Type: "tool_result", Tool: tc.second.Tool, Data: okEnvelope(true, "")},
+				event.CanonicalFinalEvent{Type: "final", Answer: "Done."},
+			)
+			var failed []string
+			if tc.wantExit == 1 {
+				failed = []string{"sample/sell"}
+				if !strings.Contains(errW, "sample/sell failed") || strings.Contains(errW, "run_skill_tool") {
+					t.Errorf("stderr should name the failed skill tool:\n%s", errW)
+				}
+			}
+			if res.ExitCode != tc.wantExit || !slices.Equal(res.FailedTools, failed) {
+				t.Errorf("exit %d, failed %v, want %d and %v", res.ExitCode, res.FailedTools, tc.wantExit, failed)
+			}
+		})
+	}
+}
+
+func TestOneShotSkillConfirmationNeedsALaterMatchingResult(t *testing.T) {
+	sell := oneShotSkillCall("sample", "sell", false)
+	wrappedSell := oneShotSkillCall("sample", "sell", true)
+	buy := oneShotSkillCall("sample", "buy", false)
+	gate := event.CanonicalNeedsConfirmationEvent{Type: "needs_confirmation", Action: "sample/sell"}
+	final := event.CanonicalFinalEvent{Type: "final", Answer: "Done."}
+	directOK := event.CanonicalToolResultEvent{Type: "tool_result", Tool: "run_skill_tool", Data: okEnvelope(true, "")}
+	wrappedOK := event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(true, "")}
+	// The outer wrapper's result must leave the open direct call alone.
+	res, _, _ := captureOneShot(t, wrappedSell, gate, buy, wrappedOK,
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "run_skill_tool", Data: json.RawMessage(`{}`)}, final)
+	if res.ExitCode != 0 || len(res.WithheldActions) != 0 || !slices.Equal(res.UndeterminedTools, []string{"sample/buy"}) {
+		t.Errorf("confirmed skill was withheld: %+v", res)
+	}
+	// Neither an earlier sell nor a later buy resolves this sell. Its own result is unknown.
+	res, _, _ = captureOneShot(t, sell, directOK, wrappedSell, gate, buy, directOK,
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: json.RawMessage(`{}`)}, final)
+	if res.ExitCode != ExitApprovalRequired || !slices.Equal(res.WithheldActions, []string{"sample/sell"}) {
+		t.Errorf("expected approval for sample/sell to remain pending: %+v", res)
+	}
+}
+
+func TestOneShotInstalledSkillConfirmationMatchesTheOpenCall(t *testing.T) {
+	const url = "http://127.0.0.1:8765/confirm/sell"
+	gate := event.CanonicalNeedsConfirmationEvent{Type: "needs_confirmation", Action: "run_skill_tool", ConfirmURL: url}
+	final := event.CanonicalFinalEvent{Type: "final", Answer: "Done."}
+	for _, wrapped := range []bool{false, true} {
+		sell := oneShotSkillCall("sample", "sell", wrapped)
+		buy := oneShotSkillCall("sample", "buy", !wrapped)
+		t.Run(sell.Tool, func(t *testing.T) {
+			ok := event.CanonicalToolResultEvent{Type: "tool_result", Tool: sell.Tool, Data: okEnvelope(true, "")}
+			res, _, errW := captureOneShot(t, sell, gate, ok, final)
+			if res.ExitCode != 0 || len(res.WithheldActions) != 0 || strings.Contains(errW, "Nothing changed") {
+				t.Errorf("the approved sale ran, got %+v\n%s", res, errW)
+			}
+
+			unknown := event.CanonicalToolResultEvent{Type: "tool_result", Tool: sell.Tool, Data: json.RawMessage(`{}`)}
+			bought := event.CanonicalToolResultEvent{Type: "tool_result", Tool: buy.Tool, Data: okEnvelope(true, "")}
+			res, _, errW = captureOneShot(t, sell, gate, unknown, buy, bought, final)
+			if res.ExitCode != ExitApprovalRequired || !slices.Equal(res.WithheldActions, []string{"sample/sell"}) ||
+				!strings.Contains(errW, "approve sample/sell at: "+url) {
+				t.Errorf("the purchase cannot resolve the sale, got %+v\n%s", res, errW)
+			}
+		})
+	}
+}
+
+// A call the model got wrong and then corrected is not a failed step.
+func TestACorrectedCallToolExitsZero(t *testing.T) {
+	call := func(args string) event.CanonicalToolCallEvent {
+		return event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool", Args: json.RawMessage(args)}
+	}
+	result := func(ok bool, rest string) event.CanonicalToolResultEvent {
+		return event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(ok, rest)}
+	}
+	right := call(`{"name":"list_inbox","arguments":{}}`)
+	for name, bad := range map[string][2]string{
+		"no tool name":     {`{}`, "missing required parameter 'name'"},
+		"misspelled name":  {`{"name":"list_inbx","arguments":{}}`, "Tool 'list_inbx' not found"},
+		"broken arguments": {`{"name":`, "invalid arguments"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			final := event.CanonicalFinalEvent{Type: "final", Answer: "You have 3 unread."}
+			res, _, _ := captureOneShot(t, call(bad[0]), result(false, bad[1]), right, result(true, `"unread": 3`), final)
+			if res.ExitCode != 0 || len(res.FailedTools) != 0 {
+				t.Errorf("corrected: exit = %d, FailedTools = %v, want 0 and none", res.ExitCode, res.FailedTools)
+			}
+			res, _, errOut := captureOneShot(t, call(bad[0]), result(false, bad[1]), final)
+			if res.ExitCode != 1 || !strings.Contains(errOut, "call_tool failed") {
+				t.Errorf("never corrected: exit = %d, stderr = %q, want 1 naming call_tool", res.ExitCode, errOut)
+			}
+		})
 	}
 }
 
