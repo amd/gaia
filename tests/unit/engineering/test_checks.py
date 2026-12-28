@@ -72,6 +72,27 @@ def test_protected_suite_rejection_does_not_ask_for_more_tests_or_quote_output()
     assert "no runnable" in _correction_reason(job)
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"finding": "composer/layout"},
+        {"finding": "developer-ui/layout"},
+        {"case": "interface"},
+    ],
+)
+def test_deferred_browser_correction_preserves_the_original_suite(source):
+    reason = _correction_reason(
+        dict(
+            status="failed_checks",
+            attempts=1,
+            **source,
+            checks=[dict(suite="regression", status="changed_test")],
+        )
+    )
+    assert "Restore" in reason and ".test.tsx" in reason
+    assert "expected literal" not in reason and "Python" not in reason
+
+
 def test_missing_mail_identifier_is_checked_on_the_export_only(tmp_path):
     # The installed service cannot stand in for a missing candidate module.
     assert checks.mail_privacy(tmp_path).status == "failed"

@@ -9,7 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeGuard
 
-from gaia.engineering.findings import AREAS, MAIL_GUIDANCE, MAIL_HTTP, REPRODUCTIONS
+from gaia.engineering.findings import (
+    AREAS,
+    BROWSER_LAYOUTS,
+    MAIL_GUIDANCE,
+    MAIL_HTTP,
+    REPRODUCTIONS,
+)
 from gaia.engineering.isolation import current_stop
 from gaia.engineering.store import is_json_integer
 from gaia.utils import process_tree
@@ -43,6 +49,11 @@ REPAIR_SUITES = {
     "ui_regression",
     "native_regression",
 }
+
+
+def requires_browser_regression(record: dict) -> bool:
+    """Deferred repairs still need the original browser suite without a self-test case."""
+    return record.get("case") == "interface" or record.get("finding") in BROWSER_LAYOUTS
 
 
 def valid_count(value: object) -> TypeGuard[int]:

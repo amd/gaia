@@ -27,11 +27,12 @@ from gaia.engineering.check_runner import (
     Check,
     MailFailure,
     mail_hint,
+    requires_browser_regression,
     run,
     valid_count,
     verified_checks,
 )
-from gaia.engineering.findings import BROWSER_LAYOUTS, INBOX_SKILL, MAIL_HTTP
+from gaia.engineering.findings import INBOX_SKILL, MAIL_HTTP
 from gaia.engineering.isolation import (
     isolated_profile,
     temporary_directory,
@@ -643,8 +644,7 @@ def verify(
                 native_regressions = selected["gtest"].copy()
                 web_regressions = [UI + name for name in selected["vitest"]]
                 case = record.get("case")
-                # Deferred repairs must retain the original browser checks too.
-                if case == "interface" or record.get("finding") in BROWSER_LAYOUTS:
+                if requires_browser_regression(record):
                     if UI + UI_TEST in candidate.files:
                         raise _ChangedTest("Preserve the original browser regression")
                     if not selected["ui"]:

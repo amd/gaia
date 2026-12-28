@@ -13,7 +13,12 @@ from pathlib import Path
 from gaia import developer_mode
 from gaia.engineering import coder, preflight
 from gaia.engineering.candidate import capture, current
-from gaia.engineering.check_runner import MAIL_READ_CONTRACT, mail_hint, verified_checks
+from gaia.engineering.check_runner import (
+    MAIL_READ_CONTRACT,
+    mail_hint,
+    requires_browser_regression,
+    verified_checks,
+)
 from gaia.engineering.findings import INBOX_SKILL_SCOPE, MAIL_HTTP, Finding
 from gaia.engineering.isolation import Workers, while_enabled
 from gaia.engineering.observations import Proposals
@@ -69,6 +74,11 @@ def _correction_reason(record: dict) -> str | None:
             + INBOX_SKILL_SCOPE
         )
     if "changed_test" in failures:
+        if requires_browser_regression(record):
+            return (
+                "Restore the original browser suite exactly. Put the regression in a "
+                "separate .test.tsx file. Keep the visual fixtures and probes intact."
+            )
         if record.get("case") or record.get("finding", "").startswith("inbox-skill/"):
             return (
                 "Restore the original failing suite exactly. Add separate regression tests. "
@@ -79,7 +89,8 @@ def _correction_reason(record: dict) -> str | None:
             "Restore the original test structure. A positive line count in an existing Python "
             "test points to extra code. Move every added assertion, import or helper into a new "
             "tests/unit/test_*.py file or the new regression you already wrote. "
-            "Keep an updated expected literal if the old value contradicts the requested behavior. "
+            "Only in a Python == assertion, keep an updated expected literal if the old value "
+            "contradicts the requested behavior. "
             "Do not change the implementation to match an obsolete expectation."
         )
     if "not_reproduced" in failures:
@@ -406,18 +417,21 @@ class Repairs:
         # The job's active lock stays held for both the edit and the tests.
         if started is not None:
             started(record)
-        test_plan = (
-            "Keep the new skill regression in one file."
-            if record.get("finding", "").startswith("inbox-skill/")
-            else "For Python or skill changes use a new tests/unit/test_*.py regression. "
-            "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
-        )
+        if requires_browser_regression(record):
+            test_plan = "Keep the regression in a separate .test.tsx file."
+        elif record.get("finding", "").startswith("inbox-skill/"):
+            test_plan = "Keep the new skill regression in one file."
+        else:
+            test_plan = (
+                "For Python or skill changes use a new tests/unit/test_*.py regression. "
+                "Never append to existing Python tests. "
+                "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
+            )
         guidance = (
             "This is the final correction attempt. "
             + reason
             + " Review the existing worktree edits. "
-            "Preserve every existing test. Never append to existing Python tests. "
-            + test_plan
+            "Preserve every existing test. " + test_plan
         )
         result = self.edit(
             record,
