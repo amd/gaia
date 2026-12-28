@@ -159,9 +159,8 @@ inside. While GAIA is answering, a mode or model you pick there applies to your
 next message. On most PCs, a local
 model you pick starts loading right away, and a banner counts the seconds; you
 can type meanwhile, and a message waits for the load. On a PC with under 24 GB
-of RAM, or when the GAIA agent runs as a Hub install, it loads with your first
-message instead. If the model can't load, for
-example because other apps hold the memory it needs, the banner says why and
+of RAM, it loads with your first message instead. If the model can't load,
+for example because other apps hold the memory it needs, the banner says why and
 offers **Try again**. A message you sent that couldn't go out goes back into
 the message box, so you can send it again once the model loads. The model pill
 at the bottom of the sidebar shows whether the model is loaded, warming up or
@@ -626,6 +625,7 @@ question then says why it stopped.
   would otherwise refuse, and an action too long for the check to read whole.
 - **When it can't check.** If the model isn't loaded or stops, the check fails or the
   answer can't be read, GAIA asks and says why. A failed check is never a yes.
+  After a minute with no answer, GAIA asks you.
   The reason is shown in the app's language, and the model writes its own in
   the language you wrote in.
   A local chat is never checked by a cloud model.
@@ -721,25 +721,26 @@ access. Workspace isn't offered there, since it covers one chat's folders.
 Full access asks you to confirm a plain warning first; the others take
 one click. Full access sets the same `full_access` option as the TUI's
 `/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto
-yet and starts in Ask. The next new chat follows the choice right away, unless
+yet: it starts in [accept edits](/guides/tui#permission-modes), or in Ask when
+`ask_mode` is set. The next new chat follows the choice right away, unless
 you already picked a mode on the message box's shield for that chat. Chats
 already open keep their mode. It can only be changed on the PC running GAIA,
 not from a phone over mobile access.
 
 </Accordion>
 
-<Accordion title="Hub-installed GAIA">
+<Accordion title="How the GAIA agent applies permissions">
 
-A Hub-installed GAIA, which runs as its own process, follows the chat's mode
-too, from agent contract 2.14. If the mode can't be passed on when a turn
+The GAIA agent runs in a separate process and follows the chat's mode
+from agent contract 2.14. If the mode can't be passed on when a turn
 starts, that turn stops with an error, so it never runs with full access you
 turned off.
 
 From agent contract 2.26 it offers **Always allow** as well. Its grants are
 listed and revoked with the chat's own, and one the chat doesn't list (say,
 from before the Agent UI restarted) is revoked before the next reply runs.
-An answer kept for every chat is held by the Agent UI, not the agent, so it
-applies to a Hub-installed GAIA too.
+The Agent UI keeps answers saved for every chat and applies them to the
+agent as well.
 
 </Accordion>
 
@@ -763,10 +764,12 @@ Banners only appear for a chat you aren't looking at, so use **Send a test banne
 
 <Accordion title="Sounds, sleep and scheduled tasks">
 
-Each event can also play a sound and flash the taskbar when GAIA isn't focused. Alerts fire whether or not the
-notification panel is open, and never for the chat you're looking at. In the
-desktop app it also keeps the PC from idle-sleeping while a chat is working; on
-battery it lets the PC sleep below the level you choose (20% by default).
+Each event can also play a sound. Alerts fire even with the notification panel
+closed and never for the chat you're looking at.
+
+In the desktop app you can flash the taskbar when GAIA isn't focused. Under
+**Keep awake**, choose whether to keep the PC awake while a chat is working.
+On battery, the PC can sleep below the level you choose (20% by default).
 
 When several automations came due while the app was closed, you get one banner for all of them. Turning
 them off only stops the alert: the message is still in its chat or in **Notifications**.

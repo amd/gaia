@@ -43,12 +43,26 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **The next message starts sooner in Light and Balanced.** With
+  `--no-full-model-server` the model server keeps one conversation in memory, and
+  `gaiacpp`'s own question about whether a job needs a list of stages pushed it out
+  before every message. It now asks that only before a chat's first reply.
+- **A long paste no longer delays the first reply twice.** That question about stages
+  read the whole message. It now gets the first and last 1,500 characters, in every mode.
 - **`gaia serve` reports an agent that stopped on its own.** It ended silently with
   exit code 0, so a supervisor set to restart on failure never did. It now prints the
   agent's exit code or signal and exits 1.
 - **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
   stopped mid-reply, the text stayed on screen but the next turn was told only that the
   reply failed, so the model said it had never written it.
+- **`analyze_data_file` keeps columns that share a name.** Only the last one was read.
+  Repeats are now numbered, as in `Amount (2)`. Spreadsheet text goes through the same
+  check as other files.
+- **`install_skill` is checked before it asks.** `gaiacpp` showed the approval card
+  first and ran the install checks only after a yes, so an experimental, tampered or
+  already installed skill was refused after being approved. Such a skill is now refused
+  with its reason and no card. One that can be installed asks once, and the card names
+  the version that will be installed.
 
 ## [0.3.15]
 

@@ -173,6 +173,7 @@ def install_skill(
     force: bool = False,
     confirm: Optional[Confirmer] = None,
     assume_yes: bool = False,
+    check_only: bool = False,
 ) -> InstallResult:
     """Install ``name[@version-range]`` from the hub into the user skills root.
 
@@ -186,6 +187,9 @@ def install_skill(
         force: Replace an already-installed copy.
         confirm: Prompt callback for dangerous grants at ``community``.
         assume_yes: Pre-approve dangerous grants (``--yes``, for CI).
+        check_only: Run every check and stop before anything is written, so a
+            caller can ask a person about an install only when it would go
+            through. The result describes what the install would do.
 
     Returns:
         An :class:`InstallResult` describing the version, tier, and signature.
@@ -236,7 +240,7 @@ def install_skill(
             artifact_path(
                 workdir,
                 artifact.filename,
-                origin=f"hub manifest for '{name}' {version}",
+                origin=f"manifest for '{name}' {version}",
             ),
             base_url=base_url,
             fetcher=fetcher,
@@ -248,19 +252,20 @@ def install_skill(
         skill_markdown = fetch_skill_doc(
             name, version, base_url=base_url, fetcher=fetcher
         )
-        skill = parse_skill(skill_markdown, source=f"hub:{name}@{version}")
-        validate_skill(skill, source=f"hub:{name}@{version}")
+        source = f"Downloaded SKILL.md for '{name}' {version}"
+        skill = parse_skill(skill_markdown, source=source)
+        validate_skill(skill, source=source)
         _assert_matches_bundle(skill, source_dir, name=name, version=version)
 
         if skill.name != name:
             raise SkillBundleMismatchError(
-                f"The hub served SKILL.md for '{skill.name}' under the name "
-                f"'{name}'. Refusing to install a skill whose manifest disagrees "
-                "with the catalog — report this with both names."
+                f"The downloaded SKILL.md names '{skill.name}', which disagrees with "
+                f"the requested skill '{name}'. Refusing to install. Report this "
+                "with both names."
             )
         if skill.version and skill.version != version:
             raise SkillBundleMismatchError(
-                f"The SKILL.md the hub served for '{name}' {version} declares "
+                f"The downloaded SKILL.md for '{name}' {version} declares "
                 f"version {skill.version!r}. Refusing to install a version "
                 "mismatch — report this with the skill name and both versions."
             )
@@ -292,6 +297,21 @@ def install_skill(
             allow_experimental=allow_experimental,
             confirmer=confirmer,
         )
+
+        result = InstallResult(
+            name=name,
+            version=version,
+            path=target,
+            requested=spec,
+            claimed_tier=claimed,
+            attested_tier=attested,
+            installed_tier=tier,
+            signature=signature,
+            permissions=list(skill.gaia.permissions),
+            replaced_version=previous.version if previous else "",
+        )
+        if check_only:
+            return result
 
         # Built in a staging directory and swapped in whole, so a loader in
         # another process sees the old copy or the new one, never a partial one.
@@ -383,18 +403,9 @@ def install_skill(
             _remove_staging(staging, target, retired, undo_incomplete)
     resolver.reload()
 
-    return InstallResult(
-        name=name,
-        version=version,
-        path=target,
-        requested=spec,
-        claimed_tier=claimed,
-        attested_tier=attested,
-        installed_tier=tier,
-        signature=signature,
-        permissions=list(skill.gaia.permissions),
-        replaced_version=previous.version if previous else "",
-    )
+    # Read again under the lock: another process may have replaced the copy.
+    result.replaced_version = previous.version if previous else ""
+    return result
 
 
 #: Directory under a skills root holding installs in progress. Discovery reads
@@ -632,7 +643,7 @@ def _assert_matches_bundle(
     ):
         raise SkillBundleMismatchError(
             f"The {SKILL_FILENAME} inside the bundle for '{name}' {version} "
-            "disagrees with the one the hub serves (name, security_tier, or "
+            "disagrees with the published copy (name, security_tier, or "
             "permissions differ). One of them was modified after publish — "
             "refusing to install either. Report this with the skill name and "
             "version."

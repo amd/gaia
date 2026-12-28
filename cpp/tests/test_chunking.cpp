@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -236,10 +237,7 @@ TEST_F(ChunkingTest, OversizedParagraphIsSplitOnSentenceBoundaries) {
     }
 }
 
-TEST_F(ChunkingTest, ParagraphLargerThanBudgetWithNoSentenceBreakStaysWhole) {
-    // No '.', '!' or '?' anywhere, so the sentence splitter cannot subdivide it.
-    // Python keeps the oversized run as a single chunk rather than hard-cutting
-    // mid-word; C++ must do the same instead of silently truncating.
+TEST_F(ChunkingTest, LineLargerThanBudgetWithNoSentenceBreakIsCutAtSpaces) {
     std::string run;
     for (int i = 0; i < 60; ++i) {
         run += "token" + std::to_string(i) + " ";
@@ -247,9 +245,104 @@ TEST_F(ChunkingTest, ParagraphLargerThanBudgetWithNoSentenceBreakStaysWhole) {
     const std::string paragraph = run.substr(0, run.size() - 1);
 
     const auto chunks = splitTextIntoChunks(paragraph, {20, 5});
-    ASSERT_EQ(chunks.size(), 1u);
-    EXPECT_EQ(chunks[0], paragraph);
-    EXPECT_GT(tokens(chunks[0]), 20u);
+    ASSERT_GT(chunks.size(), 1u);
+    std::string joined;
+    for (const auto& chunk : chunks) {
+        EXPECT_LE(tokens(chunk), 20u) << chunk;
+        for (const auto& word : words(chunk)) {
+            EXPECT_EQ(word.rfind("token", 0), 0u) << "a word was cut: " << chunk;
+        }
+        joined += chunk + " ";
+    }
+    for (const auto& word : words(paragraph)) {
+        EXPECT_NE(joined.find(word + " "), std::string::npos) << word << " was dropped";
+    }
+}
+
+// An exported JSON file with no line breaks and no spaces (#11968).
+TEST_F(ChunkingTest, AFileOfOneLongLineBecomesNormalSizedChunksQuickly) {
+    std::string text = "[";
+    for (int i = 0; i < 200000; ++i) {
+        text += (i ? "," : "") + std::string("{\"id\":") + std::to_string(i) + ",\"n\":\"" +
+                (i == 77777 ? "NEEDLE" : "bird") + "\"}";
+    }
+    text += "]";
+    const auto started = std::chrono::steady_clock::now();
+    const auto chunks = splitTextIntoChunks(text);
+    // Well under a second here; rescanning the rest of the line per cut takes minutes.
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(20));
+    EXPECT_GT(chunks.size(), 1000u);
+    std::size_t hits = 0;
+    for (const auto& chunk : chunks) {
+        EXPECT_LE(tokens(chunk), 500u);
+        const char last = chunk.back();
+        EXPECT_TRUE(last == ',' || last == '}' || last == ']') << chunk.substr(chunk.size() - 20);
+        hits += chunk.find("{\"id\":77777,\"n\":\"NEEDLE\"}") != std::string::npos;
+    }
+    // Wherever a cut fell, the text around it is in some chunk as it was written.
+    for (int i = 100; i < 20000; i += 97) {
+        const std::string record = "{\"id\":" + std::to_string(i) + ",\"n\":\"bird\"}";
+        EXPECT_TRUE(std::any_of(chunks.begin(), chunks.end(),
+                                [&](const auto& c) { return c.find(record) != std::string::npos; }))
+            << record;
+    }
+    EXPECT_GE(hits, 1u) << "the record was cut in two or lost";
+    EXPECT_LE(hits, 2u) << "only the overlap may repeat it";
+}
+
+TEST_F(ChunkingTest, TinyCutsCannotReassembleAnEntireLine) {
+    const auto check = [](const std::string& line, ChunkingConfig config) {
+        const auto chunks = splitTextIntoChunks(line, config);
+        ASSERT_GT(chunks.size(), 1u);
+        std::string joined;
+        for (const auto& chunk : chunks) {
+            ASSERT_FALSE(chunk.empty());
+            ASSERT_LE(chunk.size(), config.chunkSize * 4);
+            EXPECT_NE(line.find(chunk), std::string::npos);
+            if (!config.chunkOverlap) joined += chunk;
+        }
+        if (!config.chunkOverlap) EXPECT_EQ(joined, line);
+    };
+    check("abcdefghijklmnopqrstuvwx", {1, 0});
+    check(std::string(400, 'x'), {2, 1});
+    std::string punctuated;
+    for (int i = 0; i < 200; ++i) punctuated += "xx,";
+    check(punctuated, {3, 1});
+}
+
+TEST_F(ChunkingTest, ALongRowKeepsTheTextOnBothSides) {
+    std::string row;
+    for (int i = 0; i < 4000; ++i) row += "field,";
+    for (const std::string prefix : {"before row\n", "It starts here. Then "}) {
+        const auto chunks = splitTextIntoChunks(prefix + row + "uniquevalue\nafter row");
+        ASSERT_GT(chunks.size(), 10u);
+        EXPECT_EQ(chunks.front().find(prefix.substr(0, prefix.size() - 1)), 0u);
+        EXPECT_NE(chunks.back().find("uniquevalue"), std::string::npos);
+        EXPECT_NE(chunks.back().find("after row"), std::string::npos);
+        for (const auto& chunk : chunks) EXPECT_LE(tokens(chunk), 500u);
+    }
+}
+
+TEST_F(ChunkingTest, ALongLineIsNeverCutInsideACharacter) {
+    // An accent after its letter, and two people joined into one emoji.
+    for (const std::string unit : {"\xE6\xBC\xA2", "e\xCC\x81", "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9"}) {
+        std::string text;
+        for (int i = 0; i < 3000; ++i) text += unit;
+        const auto chunks = splitTextIntoChunks(text, {500, 0});
+        ASSERT_GT(chunks.size(), 1u);
+        for (const auto& chunk : chunks) {
+            ASSERT_EQ(chunk.size() % unit.size(), 0u);
+            EXPECT_EQ(chunk.compare(0, unit.size(), unit), 0);
+        }
+    }
+}
+
+TEST_F(ChunkingTest, AbbreviationsInALongLineAreProtectedInOnePass) {
+    std::string text;
+    for (int i = 0; i < 400000; ++i) text += "e.g. etc. ";
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_GT(splitTextIntoChunks(text).size(), 1000u);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(20));
 }
 
 // ---------------------------------------------------------------------------

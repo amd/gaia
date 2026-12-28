@@ -89,6 +89,27 @@ app.whenReady().then(async () => {
       `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
     );
   });
+  const unsavedPort = await listen((req, res) =>
+    res.setHeader("Content-Type", "text/html").end(
+      req.url === "/form"
+        ? `<!doctype html><title>Form</title><input aria-label="Draft" oninput="onbeforeunload = (e) => e.preventDefault()"><a href="/next">Next</a>`
+        : `<!doctype html><title>${req.url}</title><p>This is ${req.url}</p>`
+    )
+  );
+  // Far more text than one read holds: in the page, in a box that scrolls, and in one piece of text.
+  const longPort = await listen((req, res) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of the story goes on for a while.`);
+    const pinned = `<div style="position:fixed;top:0;height:20px">Saved just now</div><p style="display:none">hidden words</p>`;
+    const story = lines.map((line) => `<p>${line.replace("story", "st<b>ory</b>")}</p>`).join("");
+    const body = {
+      "/box": `<style>html, body { margin: 0; height: 100%; overflow: hidden }</style><div style="height:100%;overflow:auto">${story}</div>`,
+      "/app": `<div style="position:fixed;inset:0;display:flex"><div style="width:200px;overflow:auto">${`<p style="font-size:5px;margin:0">Folder ${"named ".repeat(12)}</p>`.repeat(900)}</div><div style="flex:1;overflow:auto">${story}</div></div>`,
+      "/indented": lines.map((line) => `<p>\n${" ".repeat(40)}${line}\n${" ".repeat(36)}</p>`).join("\n"),
+      "/menu": `${story}<nav id="menu" style="position:fixed;top:0;right:0;width:200px;height:100%;overflow:auto">${"<p>Menu entry</p>".repeat(900)}</nav><script>menu.scrollTop = 500</script>`,
+      "/one": `<pre>${lines.join("\n")}</pre>`,
+    }[req.url] || pinned + story;
+    res.setHeader("Content-Type", "text/html").end(`<!doctype html><title>Story</title>${body}`);
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -196,7 +217,30 @@ app.whenReady().then(async () => {
     const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
     followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
   }
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed })}`);
+  const long = {};
+  for (const name of ["page", "box", "app", "one", "indented", "menu"]) {
+    const top = await turn(["browser_open", { url: `http://127.0.0.1:${longPort}/${name}` }]);
+    const down = await turn(["browser_scroll", { pages: 5 }]);
+    const end = await turn(...Array(8).fill(["browser_scroll", { pages: 7 }]));
+    const up = await turn(...Array(9).fill(["browser_scroll", { direction: "up", pages: 7 }]));
+    long[name] = { top: top.said.join(), down: down.said.join(), end: end.said.at(-1), up: up.said.at(-1) };
+  }
+  // A form that warns before it is left: GAIA stays, and opens the next address beside it.
+  const form = `http://127.0.0.1:${unsavedPort}/form`;
+  const tabs = () => pane.getHost().listTabs(chat).tabs.map((t) => `${t.active ? "*" : ""}${new URL(t.url).pathname}`);
+  chat = "chat-pane-unsaved";
+  pane.getHost().setView(chat, true);
+  for (const at of ["first", "second"]) await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/${at}` }]);
+  const draft = await turn(["browser_open", { url: form }]);
+  await turn(["browser_type", { ref: /(g\d+e\d+)\W+\w+\W+Draft/.exec(draft.said.join())[1], text: "My draft" }]);
+  const unsaved = {};
+  unsaved.back = (await turn(["browser_back", {}])).said.join();
+  const link = /(g\d+e\d+)\W+link/.exec(unsaved.back)[1];
+  unsaved.link = (await turn(["browser_click", { ref: link }])).said.join();
+  unsaved.stayed = tabs();
+  unsaved.open = (await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/other` }])).said.join();
+  unsaved.tabs = tabs();
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, unsaved })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

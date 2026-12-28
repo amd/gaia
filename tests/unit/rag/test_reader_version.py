@@ -164,10 +164,13 @@ def test_equation_reader_refreshes_word_and_powerpoint_once(tmp_path, suffix, pr
     assert _index(tmp_path, path)[0]["from_cache"]
 
 
-def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path):
+@pytest.mark.parametrize(
+    "older", [{"xlsx_reader": 1}, {"reader_version": 1}], ids=["legacy", "version-1"]
+)
+def test_an_excel_index_with_the_old_stamp_is_read_again_once(tmp_path, older):
     workbook = tmp_path / "report.xlsx"
     _xlsx(workbook)
-    _cache_older_text(tmp_path, workbook, xlsx_reader=1)
+    _cache_older_text(tmp_path, workbook, **older)
 
     result, served = _index(tmp_path, workbook)
     assert not result.get("from_cache")

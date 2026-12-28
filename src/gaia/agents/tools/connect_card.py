@@ -32,27 +32,45 @@ CONNECT_CARD_KEY = "connect_card"
 #: naming anything else is dropped rather than drawn as a sign-in button.
 CONNECT_CARD_PROVIDERS = frozenset({"google", "microsoft", "microsoft_work"})
 
-#: What the model is told in the Agent UI. The button is the remedy.
+#: GAIA's mail tools, which may show the Connect button. So may a skill's tools,
+#: run through ``run_skill_tool`` or registered as ``<skill>/<tool>``.
+MAIL_TOOLS = frozenset(
+    {
+        "check_mailbox_access",
+        "get_thread",
+        "list_connected_mailboxes",
+        "list_inbox",
+        "list_mail_folders",
+        "list_waiting_on_you",
+        "read_email",
+        "search_email",
+    }
+)
+
+#: Where a person connects an account, by the name they see on screen.
+CONNECTORS_PLACE = "Connectors in the sidebar"
+
+#: What the model is told in the Agent UI. The same chat can be read on a phone,
+#: which draws no button, so the note places it in the desktop app.
 CONNECT_BUTTON_NOTE = (
-    "GAIA is showing the user a Connect button for this in the chat, and "
-    "the same button is in Settings > Connectors. Tell the user what is "
-    "missing and that the button is on screen, and to ask again once they "
-    "have signed in. Accounts connect only through that button: never give "
-    "or run a terminal command for it."
+    "Don't check the account again. Tell the user what is missing, to use the "
+    "Connect button under this answer in the GAIA desktop app, and to ask again "
+    "once they have signed in. Accounts connect only there or under "
+    f"{CONNECTORS_PLACE}: never give or run a terminal command for it."
 )
 
 #: What the model is told in the terminal UI, which has no button of its own.
 CONNECT_IN_APP_NOTE = (
-    "Accounts are connected in the GAIA desktop app, under Settings > "
-    "Connectors. Tell the user what is missing and to connect it there, then "
+    f"Accounts are connected in the GAIA desktop app, under {CONNECTORS_PLACE}. "
+    "Tell the user what is missing and to connect it there, then "
     "ask again. Never give or run a terminal command for it."
 )
 
 #: The tool row's one-line summary when the tool gave no error of its own.
 CONNECT_CARD_SUMMARY = "Needs a connected account"
 
-#: Where a fix lives when signing in is not it (a grant, a setup fault).
-CONNECTORS_SETTINGS = "Settings > Connectors"
+#: The name the calendar skill imports.
+CONNECTORS_SETTINGS = CONNECTORS_PLACE
 
 
 def connect_note(
@@ -191,6 +209,39 @@ def with_connect_card(
         scopes={**(scopes or {}), **(getattr(error, "scopes", None) or {})},
         account=getattr(error, "account", None),
     )
+
+
+def _may_show_card(tool: Any) -> bool:
+    if not isinstance(tool, str):
+        return False
+    if tool in MAIL_TOOLS or tool == "run_skill_tool":
+        return True
+    return "/" in tool and not tool.startswith("mcp_")
+
+
+def chat_connect_card(
+    tool: Optional[str], result: Any, success: bool
+) -> Optional[Dict[str, Any]]:
+    """The connect card in *tool*'s result, as the chat draws and saves it.
+
+    Only a mail tool or a skill's tool shows one. *tool* is the registered name of
+    the tool that ran, never the call's own spelling: "List_Inbox" can run an MCP
+    server's ``mcp_notes_list_inbox``.
+    """
+    card = connect_card_in(result) if _may_show_card(tool) else None
+    if card is None:
+        return None
+    fault = str((tool_result_dict(result) or {}).get("error") or "")
+    # Keep the tool's directions to the model out of the saved activity row.
+    fault = fault.removesuffix(CONNECT_BUTTON_NOTE).strip()
+    return {
+        **card,
+        "success": success,
+        "status": "ok" if success else "error",
+        "display_message": (
+            fault.splitlines()[0][:200] if fault else CONNECT_CARD_SUMMARY
+        ),
+    }
 
 
 def connect_card_in(result: Any) -> Optional[Dict[str, Any]]:
