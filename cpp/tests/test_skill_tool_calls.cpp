@@ -132,6 +132,22 @@ TEST_F(SkillToolCalls, EverySpellingIsTheSameCall) {
     EXPECT_EQ(dispatched("call_tool", wrapped), std::make_pair(std::string("call_tool"), wrapped));
 }
 
+TEST_F(SkillToolCalls, ClearingTheRegistryDropsThePreviousSkillLookup) {
+    open("office");
+    ASSERT_TRUE(reg_.isSkillTool("office/check_book"));
+    ASSERT_EQ(dispatched("check_book", kArgs), std::make_pair(kSkillTool, kCanonical));
+
+    reg_.clear();
+    // A new runner alone must not bring back the previous chat's open skills.
+    reg_.registerTool(runSkillTool(&ran_));
+    reg_.registerTool(callToolTool(reg_));
+    ASSERT_TRUE(reg_.isEnabled(kSkillTool));
+    for (const auto& [name, args] : spellings("office", "check_book", kArgs)) {
+        EXPECT_EQ(dispatched(name, args), std::make_pair(name, args)) << name;
+    }
+    EXPECT_FALSE(reg_.isSkillTool("office/check_book"));
+}
+
 TEST_F(SkillToolCalls, ArgumentsGetTheTypesTheSkillDeclares) {
     open("office");
     const json typed = {{"path", "5"}, {"limit", 5}, {"sheets", {"a"}}};

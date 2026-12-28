@@ -406,6 +406,7 @@ size_t ToolRegistry::size() const {
 
 void ToolRegistry::clear() {
     tools_.clear();
+    skillTools_ = {};
     turnLimits_.clear();
     preApproved_.clear();
 }
