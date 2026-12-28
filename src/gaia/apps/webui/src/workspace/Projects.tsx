@@ -70,11 +70,11 @@ export function Projects({ archived = false }: { archived?: boolean }) {
 
 export function ProjectBook({ id }: { id: string }) {
     const t = useT();
-    const { index, desk, navigate, now, save, saving } = useDesk();
+    const { index, desk, navigate, now, save, saving, returnTo } = useDesk();
     const p = index.projects.get(id);
     const { excerpts, loaded, error, retry } = useCollectedAnswers(p?.links ?? []);
     const [deleting, setDeleting] = useState(false);
-    const [files, setFiles] = useState(false);
+    const [files, setFiles] = useState(!!returnTo?.creation);
     const source = { kind: 'project', id } as const;
     const watch = desk.watches.find((w) => w.kind === 'project' && w.id === id);
     const state = watch && watchState(watch, index, now);

@@ -140,9 +140,11 @@ function parentName(path: string) {
     return parts[parts.length - 2];
 }
 
+type NamedFile = Pick<Document, 'id' | 'filename' | 'filepath'>;
+
 /** Display a common filename once when all matching folders are distinct.
  * Only visible, available results may contribute a name or illustration. */
-export function fileGroup(hits: readonly Document[], folders: ReadonlyMap<string, string>) {
+export function fileGroup(hits: readonly NamedFile[], folders: ReadonlyMap<string, string>) {
     if (hits.length < 2 || !hits[0].filename) return null;
     const first = hits[0];
     const labels = new Set<string>();
@@ -159,8 +161,8 @@ export function fileGroup(hits: readonly Document[], folders: ReadonlyMap<string
 
 /** Use the shortest parent suffix that distinguishes repeated filenames,
  * including two customers whose files are both under "Invoices". */
-export function duplicateFolders(docs: Iterable<Document>) {
-    const names = new Map<string, Document[]>();
+export function duplicateFolders(docs: Iterable<NamedFile>) {
+    const names = new Map<string, NamedFile[]>();
     const labels = new Map<string, string>();
     for (const doc of docs) {
         const name = doc.filename.toLowerCase();

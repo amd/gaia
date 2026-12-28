@@ -368,6 +368,160 @@ test('a new user with Memory off can try an example without sending or saving a 
     expect(app.issues).toEqual([]);
 });
 
+for (const condition of ['return', 'newer', 'removed', 'keep typing'] as const) {
+    test('back to a specific board deck and revision after loading older files (' + condition + ')', async ({ page }) => {
+        const app = await desktop(page, { chats: [chat(0, 'Board meeting')] });
+        const folders = ['Product', 'Sales', 'Operations', 'Finance', 'Legal', 'Research', 'People', 'Design', 'Strategy'];
+        const item = (name: string, id: number) => {
+            const path = 'C:/Summaries/' + name + '/Board/Q3/Briefing.pptx';
+            return { key: path, path, session_id: ANSWER_SESSION, message_id: id, created_at: ago(1) };
+        };
+        const target = item('Strategy', 19);
+        const older = Array.from({ length: 11 }, (_, i) => item('Strategy', 29 - i));
+        const pause = gate();
+        let opening = true;
+        let loadingOlder = false;
+        const cursors: (number | null)[] = [];
+        let lookups = 0;
+        await page.route(u => u.pathname === '/api/my-work/creations/search', async r => {
+            const { text, before } = r.request().postDataJSON();
+            if (!opening && text === 'Briefing') {
+                cursors.push(before);
+                if (before) {
+                    loadingOlder = true;
+                    await pause.wait;
+                }
+            }
+            const recent = folders.map(name => item(name, 80));
+            let items = text !== 'Briefing' ? [] : before ? older : recent;
+            let next = items.length && !before ? 30 : null;
+            if (!opening && condition === 'removed' && before === 30) {
+                items = [...older.slice(0, 10), item('Legal', target.message_id)];
+                next = 18;
+            }
+            // A new creation moved the saved revision just past its old page.
+            if (!opening && condition === 'newer') {
+                if (!before) items = [item('Brand', 90), ...recent];
+                if (before === 30) { items = older.slice(0, 10); next = 20; }
+                if (before === 20) items = older.slice(10);
+            }
+            await r.fulfill({ json: { items, before: next, unreadable: 0 } });
+        });
+        await page.route(u => u.pathname === '/api/my-work/chats/search', r =>
+            r.fulfill({ json: { query: r.request().postDataJSON().text, results: [], truncated: false } }));
+        await page.route(u => u.pathname === '/api/sessions/' + ANSWER_SESSION + '/outputs', r => {
+            lookups++;
+            return r.fulfill({ json: { items: [] } });
+        });
+        await openWork(page);
+        const panel = pane(page);
+        const search = panel.getByRole('searchbox');
+        const files = panel.getByRole('region', { name: 'Creations' });
+        await search.fill('Briefing');
+        await files.getByRole('button', { name: 'Load earlier results' }).click();
+        await expect(files.locator('.work-file-group')).toContainText('Board / Q3');
+        await expect(files.locator('.work-file-group')).toContainText('9 files');
+        await expect(files.locator('.work-folder-name > bdi')).toHaveText(folders.slice(0, 8));
+        await files.getByRole('button', { name: 'Next' }).click();
+        await files.getByRole('button', { name: /Briefing.pptx.*Strategy/ }).click();
+        const history = files.locator('.work-file-detail');
+        await history.getByRole('button', { name: 'Next' }).click();
+        const save = history.getByRole('button', { name: 'Save exchange to project' }).last();
+        await save.press('Enter');
+        await expect(panel).toContainText('Exchange 19');
+        opening = false;
+        await panel.getByRole('button', { name: 'Back', exact: true }).click();
+        try {
+            await expect.poll(() => loadingOlder).toBe(true);
+            await expect(search).toBeFocused();
+            if (condition === 'keep typing') await search.fill('Other work');
+        } finally {
+            pause.release();
+        }
+        if (condition === 'return' || condition === 'newer') {
+            await expect(save).toBeFocused();
+            await expect(save).toBeInViewport();
+            await expect(history).toContainText(target.path);
+            await expect(history).toContainText('11–12 / 12');
+            await expect(files.locator('.work-bookmark')).toHaveCount(1);
+            await save.press('Enter');
+            await expect(panel).toContainText('Exchange 19');
+        } else {
+            if (condition === 'removed') {
+                await expect(files.getByRole('button', { name: 'Load earlier results' })).toBeVisible();
+                expect(cursors).toEqual([null, 30]);
+            } else await expect(panel.locator('.work-empty')).toBeVisible();
+            await expect(search).toBeFocused();
+            await expect(history).toHaveCount(0);
+            expect(lookups).toBe(1);
+        }
+        expect(app.issues).toEqual([]);
+    });
+}
+
+test('opening the last deck at phone width reveals its history while the file is checked', async ({ page }) => {
+    const app = await desktop(page, { chats: [chat(0, 'Board meeting')] });
+    const items = Array.from({ length: 8 }, (_, i) => {
+        const path = 'C:/Summaries/Department ' + (i + 1) + '/Board/Q3/Briefing.pptx';
+        return { key: path, path, session_id: ANSWER_SESSION, message_id: i + 1, created_at: ago(1) };
+    });
+    await page.route(u => u.pathname === '/api/my-work/creations', r =>
+        r.fulfill({ json: { items, before: null, unreadable: 0 } }));
+    const disk = gate();
+    await page.route(u => u.pathname === '/api/sessions/' + ANSWER_SESSION + '/outputs', async r => {
+        await disk.wait;
+        await r.fulfill({ json: { items: [] } });
+    });
+    await openWork(page);
+    const panel = pane(page);
+    await panel.getByRole('button', { name: 'Creations', exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 812 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const header = panel.locator('.work-file > button').last();
+    const first = panel.locator('.work-record').first();
+    try {
+        await header.press('Enter');
+        await expect(header).toBeFocused();
+        await expect(first).toBeInViewport({ ratio: 0.99 });
+    } finally {
+        disk.release();
+    }
+    await expect(panel).toContainText('read the original answer');
+    await expect(first).toBeInViewport({ ratio: 0.99 });
+    await expect(header).toBeInViewport({ ratio: 0.99 });
+    expect(app.issues).toEqual([]);
+});
+
+test('Back in a project reopens the deck at the chosen exchange', async ({ page }) => {
+    const desk = empty();
+    desk.projects.push({
+        id: 'briefing', name: 'Quarterly board meeting', archived: false, updated: NOW.getTime(),
+        notes: '', next_step: '', links: [{ kind: 'chat', id: ANSWER_SESSION, message_id: null }],
+    });
+    const app = await desktop(page, { desk, theme: 'dark', chats: [chat(0, 'Board meeting')] });
+    const items = ['Strategy', 'Research'].map(folder => {
+        const path = 'C:/Summaries/' + folder + '/Board/Q3/Briefing.pptx';
+        return { key: path, path, session_id: ANSWER_SESSION, message_id: 8, created_at: ago(1) };
+    });
+    await page.route(u => u.pathname === '/api/my-work/creations/search', r =>
+        r.fulfill({ json: { items, before: null, unreadable: 0 } }));
+    await page.route(u => u.pathname === '/api/sessions/' + ANSWER_SESSION + '/outputs', r =>
+        r.fulfill({ json: { items: [] } }));
+    await openWork(page);
+    const panel = pane(page);
+    await panel.locator('.work-folder').first().click();
+    await panel.getByRole('button', { name: 'Creations from this project' }).click();
+    await panel.getByRole('button', { name: /Briefing.pptx.*Research/ }).click();
+    const save = panel.getByRole('button', { name: 'Save exchange to project' });
+    await save.click();
+    await expect(panel).toContainText('Exchange 8');
+    await panel.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(save).toBeFocused();
+    await expect(save).toBeInViewport();
+    await expect(panel.locator('.work-file-detail')).toContainText('C:/Summaries/Research/Board/Q3/Briefing.pptx');
+    expect(app.issues).toEqual([]);
+});
+
 test('an executive distinguishes two board reports and returns to the origin even when the file is gone', async ({ page }) => {
     const app = await desktop(page, { chats: [chat(0, 'Board packet'), chat(1, 'Staff meeting')] });
     const make = (folder: string, session_id: string, message_id: number) => ({

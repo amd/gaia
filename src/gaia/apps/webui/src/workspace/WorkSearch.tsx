@@ -2,13 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { useMemo, type ReactNode } from 'react';
-import { WorkPrint } from './WorkPrint';
-import { dateLocale } from '../i18n/translator';
 import { useT } from '../i18n/useT';
 import { useDesk } from './deskContext';
 import { CreationRows, useCreationResults } from './Creations';
 import { useChatResults } from './WorkChats';
-import { Forward, LinkedRow, WorkList, matchTerms, when, workHit } from './WorkParts';
+import { FileStack, Forward, LinkedRow, WorkList, matchTerms, when } from './WorkParts';
 import { distinguish, fileGroup, readyFile, searchableProject, searchableWatch, sourceKey, titleOf } from './workModel';
 
 function Results({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
@@ -60,16 +58,7 @@ export function WorkSearch() {
             </WorkList>
         </Results>}
         {documents.length > 0 && <Results title={t.bare('work.libraryHits')} note={group && (
-            <div className="work-file-group">
-                <span className="work-mini-print" aria-hidden="true">
-                    <WorkPrint name={group.print} title={group.name} />
-                </span>
-                <div>
-                    <strong><bdi>{workHit(group.name, query)}</bdi></strong>
-                    <small>{t.plural('work.fileCount', documents.length, { n: documents.length.toLocaleString(dateLocale(t)) })}</small>
-                </div>
-                {documents.length > filePage && <small>{t.bare('work.folderTip')}</small>}
-            </div>
+            <FileStack group={group} count={documents.length} tip={documents.length > filePage} />
         )}>
             <WorkList items={documents} rowId={d => 'document:' + d.id} page={filePage}>
                 {file => <LinkedRow key={file.id} query={query} byFolder={!!group}
@@ -92,7 +81,7 @@ export function WorkSearch() {
         </Results>}
         {chats.failed && <p role="alert">{t('work.searchFailed')}</p>}
         {chats.truncated && <p className="work-hint">{t('work.narrow')}</p>}
-        {haveFiles && <Results title={t.bare('work.tab.creations')}>
+        {haveFiles && <Results title={t.bare('work.tab.creations')} note={files.stack}>
             <CreationRows results={files} query={query} compact />
         </Results>}
         {checking && <p role="status" className="work-empty">

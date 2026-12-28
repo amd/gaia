@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { visibleName, visibleText } from '../utils/calendarApproval.core';
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, ChevronDown, FileText, FolderOpen, FolderPlus, History, Search } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { scrollBehavior } from '../utils/motion';
+import { ArrowUpRight, ChevronDown, FileText, Folder, FolderOpen, FolderPlus, History, Search } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import type { Translate } from '../i18n/translator';
 import type { FileDiff } from '../types/changes';
@@ -14,13 +15,14 @@ import { historyLookup } from './historyLookup';
 import { nextCreationResults } from '../stores/workStore';
 import type { WorkCreation, WorkLink } from '../types/api.gen';
 import { useDesk } from './deskContext';
-import { WorkList, when, workHit } from './WorkParts';
-import { chatRevision, folderOf, topic, type Sources } from './workModel';
+import { FileStack, WorkList, matchTerms, when, workHit } from './WorkParts';
+import { chatRevision, duplicateFolders, fileGroup, filePrint, folderOf, type Sources } from './workModel';
 import { WorkPrint } from './WorkPrint';
 
 interface Scope { id: string; wholeChats: string[]; exchanges: WorkLink[] }
 const filename = (path: string) => path.split(/[\\/]/).pop() || path;
 const recorded = (time: string) => time.includes('T') ? time : time.replace(' ', 'T') + 'Z';
+const revisionId = (item: WorkCreation) => 'revision:' + item.session_id + ':' + item.message_id;
 
 export function groupCreations(items: WorkCreation[], index: Sources, scope?: Scope) {
     const byPath = new Map<string, WorkCreation[]>();
@@ -34,6 +36,47 @@ export function groupCreations(items: WorkCreation[], index: Sources, scope?: Sc
         byPath.set(item.key, list);
     }
     return [...byPath.values()];
+}
+
+/** Distinguish the files that are actually visible, after grouping revisions
+ * and filtering by project and chat. A relative path can recur across chats. */
+export function creationLabels(rows: WorkCreation[][], index: Sources, query: string) {
+    const files = rows.map(([item]) => ({ id: item.key, filename: filename(item.path), filepath: item.path }));
+    const folders = duplicateFolders(files);
+    const group = fileGroup(files, folders);
+    const matches = matchTerms(query);
+    const repeated = new Set<string>();
+    const seen = new Set<string>();
+    const labels = files.map(({ id, filename: name, filepath }, i) => {
+        const folder = folders.get(id) ?? folderOf(filepath);
+        const signature = (folder + '/' + name).toLowerCase();
+        if (seen.has(signature)) repeated.add(signature);
+        seen.add(signature);
+        // A search can match an ancestor above the usual short folder.
+        const path = matches(folder, name) || !matches(filepath) ? folder
+            : visibleName(filepath.slice(0, -name.length).split(/[\\/]/).filter(Boolean).join(' / '));
+        const chat = rows[i][0].session_id;
+        return { signature, path, chat, titleHit: !matches(filepath) };
+    });
+    const names = labels.map(({ signature, path, chat, titleHit }) => {
+        if (!repeated.has(signature) && !titleHit && path) return path;
+        const title = index.chats.get(chat)?.title;
+        const tag = index.repeatedTitles.has(chat) ? '#' + chat.slice(-6) : '';
+        return [title && visibleName(title), tag, path].filter(Boolean).join(' · ');
+    });
+    if (!group) return { group, folders: names };
+    // Keep Board / Q3 with the deck, leaving the department on each row.
+    const parts = names.map(name => name.split(' / '));
+    const shared: string[] = [];
+    while (parts.every(p => p.length > 1 && p[p.length - 1] === parts[0][parts[0].length - 1])) {
+        shared.unshift(parts[0][parts[0].length - 1]);
+        for (const p of parts) p.pop();
+    }
+    const stamp = rows[0][0].created_at;
+    return {
+        group: { ...group, shared: shared.join(' / ') }, folders: parts.map(p => p.join(' / ')),
+        commonTime: rows.every(([entry]) => entry.created_at === stamp) ? stamp : undefined,
+    };
 }
 
 /** One recorded change at a time. Keep the size and line limits separate
@@ -52,8 +95,8 @@ export function recordedDiff(file: FileDiff | undefined, t: Translate) {
 
 type Lookup = ReturnType<typeof historyLookup>;
 
-function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup: Lookup }) {
-    const { index, openChat, navigate } = useDesk();
+function CreationDetails({ entries, lookup, pages }: { entries: WorkCreation[]; lookup: Lookup; pages: number }) {
+    const { index, openChat, navigate, remember } = useDesk();
     const t = useT();
     const latest = entries[0];
     const { path, session_id } = latest;
@@ -123,7 +166,7 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
         {preview && <pre className="work-preview" dir="auto">{preview}</pre>}
         <h3>{t('work.history')}</h3>
         <small>{t('work.historyHelp')}</small>
-        <WorkList items={entries} page={10}>
+        <WorkList items={entries} page={10} rowId={revisionId}>
             {(item) => {
                 const link = { kind: 'chat', id: item.session_id, message_id: item.message_id } as const;
                 const shown = diff?.id === item.message_id && diff.revision === chatRevision(index, item.session_id);
@@ -141,7 +184,11 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
                             {t(shown ? 'work.hideChanges' : 'work.diff')}
                         </button>
                         <button title={t('work.saveExchange')} aria-label={t('work.saveExchange')} className="btn-icon"
-                            onClick={() => navigate({ view: 'choose', link })}><FolderPlus size={16} /></button>
+                            data-work-action="save" onClick={() => {
+                                remember({ id: revisionId(item), action: 'save',
+                                    creation: { key: item.key, messageId: item.message_id, pages } });
+                                navigate({ view: 'choose', link });
+                            }}><FolderPlus size={16} /></button>
                     </div>
                     {shown && <div className="work-comparison" role="region" aria-label={t('work.diff')}>
                         <DiffCard data={diff.data} />
@@ -164,14 +211,19 @@ function CreationList({ scope, query }: { scope?: Scope; query: string }) {
     return <div>
         {!scope && <div className="work-row work-section"><h2>{t('work.tab.creations')}</h2></div>}
         <p className="work-hint">{t('work.creationsHelp')}</p>
-        <CreationRows results={results} scope={scope} query={query} />
+        <div className={results.stack ? 'work-found' : undefined}>
+            {results.stack}
+            <div><CreationRows results={results} scope={scope} query={query} /></div>
+        </div>
     </div>;
 }
 
 /** Consumers are keyed by query and project so a new search starts with a clean cursor. */
 export function useCreationResults(query: string, scope?: Scope) {
-    const { index } = useDesk();
+    const { index, returnTo, finishReturn } = useDesk();
+    const t = useT();
     const [items, setItems] = useState<WorkCreation[]>([]);
+    const [pages, setPages] = useState(0);
     const [cursor, setCursor] = useState<number | null>(null);
     const [next, setNext] = useState<number | null>(null);
     const [error, setError] = useState(false);
@@ -189,6 +241,7 @@ export function useCreationResults(query: string, scope?: Scope) {
                 if (controller.signal.aborted) return;
                 setItems((rows) => cursor ? [...rows, ...page.items] : page.items);
                 setNext(page.before);
+                setPages(n => n + 1);
                 setBad((n) => (cursor ? n : 0) + page.unreadable);
             }).catch(() => { if (!controller.signal.aborted) setError(true); })
                 .finally(() => { if (!controller.signal.aborted) setPhase(null); });
@@ -198,7 +251,25 @@ export function useCreationResults(query: string, scope?: Scope) {
 
     const lookup = useMemo(() => historyLookup(items), [items]);
     const rows = useMemo(() => groupCreations(items, index, scope), [items, index, scope]);
+    const { folders, group, commonTime } = useMemo(() => creationLabels(rows, index, query), [rows, index, query]);
+    // Recheck the saved revision. The cursor is exclusive and descends by
+    // message ID. Allow one extra page for work added in another window.
+    const restore = returnTo?.creation;
+    const row = restore ? rows.findIndex(entries => entries[0].key === restore.key &&
+        entries.some(item => revisionId(item) === returnTo.id)) : -1;
+    const earlier = !!restore && row < 0 && !error && next !== null &&
+        next > restore.messageId && pages <= restore.pages;
+    useLayoutEffect(() => {
+        if (!restore || phase) return;
+        if (earlier) {
+            setPhase('earlier');
+            setCursor(next);
+        } else finishReturn();
+    }, [restore, earlier, phase, next, finishReturn]);
     return {
+        pages, folders, row, commonTime, restoring: !!restore && (!!phase || earlier),
+        stack: group && <FileStack group={group} count={next || bad ? undefined : rows.length}
+            date={commonTime && when(recorded(commonTime), t)} />,
         rows, lookup, loading: phase !== null, earlier: phase === 'earlier', error, bad, next,
         more: () => setCursor(next), reload: () => retry(attempt + 1),
     };
@@ -210,28 +281,57 @@ export function CreationRows({ results, scope, query, compact }: {
     const { index } = useDesk();
     const t = useT();
     const [open, setOpen] = useState<string>();
-    const { rows, lookup, loading, error, bad, next, more, reload } = results;
+    const opener = useRef<HTMLButtonElement>(null);
+    const { rows, lookup, loading, error, bad, next, more, reload, folders, row, pages, stack, restoring } = results;
+    const returned = rows[row]?.[0].key;
+    useLayoutEffect(() => { if (returned) setOpen(returned); }, [returned]);
+    useLayoutEffect(() => {
+        // Reveal the first record when the fold opens near the bottom.
+        // Back has its own, more precise target inside the file history.
+        const button = opener.current;
+        opener.current = null;
+        if (open && button) button.closest('.work-file')?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() });
+    }, [open]);
     return <>
         {bad > 0 && <p role="alert">{t('work.partial')}</p>}
-        {(rows.length > 0 || (!error && !loading)) && <WorkList items={rows} page={compact ? 4 : 36} key={scope ? 'project' : query}
+        {!restoring && (rows.length > 0 || (!error && !loading)) && <WorkList items={rows} initialRow={row}
+            page={compact ? stack ? 8 : 4 : 36} key={scope ? 'project' : query}
             empty={next ? t('work.noRecent') : query && !scope ? undefined : t('work.noCreations')}>
-            {(entries) => {
+            {(entries, i) => {
                 const { key, path, created_at } = entries[0];
-                const expanded = open === key;
+                const expanded = (returned ?? open) === key;
+                const name = visibleName(filename(path));
+                const print = filePrint({ filename: name, filepath: path });
+                const date = !results.commonTime && when(recorded(created_at), t);
                 return <article className="work-file" key={key}>
-                    <button type="button" className="work-main" aria-expanded={expanded}
-                        onClick={() => setOpen(expanded ? undefined : key)}>
-                        <span className="work-mini-print">
-                            {topic(filename(path)) === 'conversation' ? <FileText size={22} /> : <WorkPrint name={topic(filename(path))} title={filename(path)} />}
-                        </span>
-                        <span className="work-row-text"><bdi>{workHit(visibleName(filename(path)), query)}</bdi>
-                            <small><bdi>{workHit(folderOf(path), query)}</bdi> · {when(recorded(created_at), t)}</small>
-                        </span>
-                        {entries.length > 1 && <span className="work-caption"><History size={14} /> {entries.length}</span>}
+                    <button type="button" className="work-main" aria-expanded={expanded} title={visibleName(path)}
+                        onClick={event => {
+                            opener.current = event.currentTarget;
+                            setOpen(expanded ? undefined : key);
+                        }}>
+                        {stack ? <>
+                            <Folder className="work-folder-icon" size={17} />
+                            <span className="work-folder-name">
+                                <span className="visually-hidden">{name} </span>
+                                <bdi>{workHit(folders[i], query)}</bdi>
+                                {date && <small>{date}</small>}
+                            </span>
+                            {date && <small>{date}</small>}
+                        </> : <>
+                            <span className="work-mini-print">
+                                {print === 'conversation' ? <FileText size={22} /> : <WorkPrint name={print} title={name} />}
+                            </span>
+                            <span className="work-row-text"><bdi>{workHit(name, query)}</bdi>
+                                <small><bdi>{workHit(folders[i], query)}</bdi> · {date}</small>
+                            </span>
+                        </>}
+                        {entries.length > 1 && <span className="work-caption" role="img" aria-label={t('work.history') + ' · ' + entries.length}>
+                            <History size={14} /> {entries.length}
+                        </span>}
                         <ChevronDown size={16} />
                     </button>
                     {expanded && <CreationDetails key={chatRevision(index, entries[0].session_id) + ':' + entries[0].message_id}
-                        entries={entries} lookup={lookup} />}
+                        entries={entries} lookup={lookup} pages={pages} />}
                 </article>;
             }}
         </WorkList>}

@@ -634,8 +634,9 @@
 .work-cover strong { font: var(--fw-title) 19px/1.3 var(--font-greeting); }
 .work-cover > span { margin-block-end: 9px; font-size: var(--fs-ui); color: var(--text-secondary); }
 .work-cover small { margin-top: auto; }
-.work-file { border-bottom: 1px solid var(--border); }
-.work-file > button[aria-expanded=true] > svg { rotate: 180deg; }
+/* Leave room for the file status to wrap once the disk check finishes. */
+.work-file { border-bottom: 1px solid var(--border); scroll-margin-block: 6px 3rem; }
+.work-file > button[aria-expanded=true] > svg:last-child { rotate: 180deg; }
 .work-file-detail { padding: 7px 18px 13px; border-radius: var(--radius-lg); background: var(--bg-card); margin-bottom: 12px; }
 .work-comparison {
     margin-block: 6px 12px;

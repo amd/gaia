@@ -9,7 +9,7 @@ import { findInMessage } from '../../hooks/useJumpToMessage';
 import { translator } from '../../i18n/translator';
 import { activityDetail } from '../Watching';
 import { chatDraftKey } from '../../utils/savedDraft';
-import { groupCreations, recordedDiff } from '../Creations';
+import { creationLabels, groupCreations, recordedDiff } from '../Creations';
 import { matches, matchTerms } from '../WorkParts';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
@@ -509,6 +509,33 @@ describe('finding work from what I remember', () => {
 });
 
 describe('finding outputs by their actual origin', () => {
+    it('prints the shared board folders once and groups recorded revisions before labeling departments', () => {
+        const file = (name: string, message_id: number, session_id = 'meeting'): WorkCreation => {
+            const path = 'C:\\Staff\\' + name + '\\Board\\Q3\\Briefing.pptx';
+            return { session_id, message_id, created_at: time(1), path, key: path };
+        };
+        const index = workSources([chat('meeting'), chat('hidden', { private: true })], [], [], []);
+        const rows = groupCreations([file('Sales', 6), file('Strategy', 6), file('Sales', 3),
+            file('Personnel', 7, 'hidden')], index);
+        const labels = creationLabels(rows, index, 'Briefing');
+        expect(labels).toEqual({ group: { name: 'Briefing.pptx', print: 'deck', shared: 'Board / Q3' },
+            folders: ['Sales', 'Strategy'], commonTime: time(1) });
+        expect(creationLabels(rows.slice(1), index, 'Strategy Briefing').folders[0]).toContain('Strategy');
+        rows[1][0].created_at = time(2);
+        expect(creationLabels(rows, index, 'Briefing').commonTime).toBeUndefined();
+    });
+
+    it('keeps the source names when the same relative path is used in unrelated chats', () => {
+        const index = workSources([chat('Climb'), chat('Ski')], [], [], []);
+        const rows = groupCreations(['Climb', 'Ski'].map((session_id, i) => ({
+            session_id, message_id: i + 1, created_at: time(1), path: 'plans/Trip.md', key: session_id + ':plans/Trip.md',
+        })), index);
+        const labels = creationLabels(rows, index, '');
+        expect(labels.group).toBeNull();
+        expect(labels.folders).toEqual(['Climb · plans', 'Ski · plans']);
+        expect(creationLabels(rows.slice(0, 1), index, 'Climb').folders).toEqual(['Climb · plans']);
+    });
+
     it('separates same-name files and keeps only collected turns when a chat was partially saved', () => {
         const made = (session_id: string, message_id: number, folder: string): WorkCreation => ({
             session_id, message_id, created_at: time(0), path: folder + '/Q3.pdf', key: folder + '/Q3.pdf',

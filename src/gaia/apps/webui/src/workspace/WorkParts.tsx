@@ -10,7 +10,8 @@ import type { WorkLink } from '../types/api.gen';
 import { useT } from '../i18n/useT';
 import { dateLocale, type Translate } from '../i18n/translator';
 import { useDesk } from './deskContext';
-import { distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, type Source, type Sources } from './workModel';
+import { distinguish, folderOf, readyFile, sourceKey, stamp, titleOf, type Print, type Source, type Sources } from './workModel';
+import { WorkPrint } from './WorkPrint';
 
 /** The original spelling stays visible even when the search ignores accents.
  * Keep matches near the start of clipped notes and long paths. */
@@ -44,7 +45,27 @@ export function when(value: string | number | null, t: Translate) {
     return date.toLocaleString(dateLocale(t), { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, pending }: {
+export function FileStack({ group, count, tip, date }: {
+    group: { print: Print; name: string; shared?: string }; count?: number; tip?: boolean; date?: string;
+}) {
+    const { query } = useDesk();
+    const t = useT();
+    return <div className="work-file-group">
+        <span className="work-mini-print" aria-hidden="true">
+            <WorkPrint name={group.print} title={group.name} />
+        </span>
+        <div>
+            <strong><bdi>{workHit(group.name, query)}</bdi></strong>
+            {group.shared && <small><bdi>{workHit(group.shared, query)}</bdi></small>}
+            {count !== undefined && <small>{t.plural('work.fileCount', count, { n: count.toLocaleString(dateLocale(t)) })}</small>}
+            {date && <small>{date}</small>}
+        </div>
+        {tip && <small>{t.bare('work.folderTip')}</small>}
+    </div>;
+}
+
+export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, pending, initialRow = 0 }: {
+    initialRow?: number;
     rowId?: (item: T) => string; filter?: string; pending?: boolean;
     items: T[]; children: (item: T, i: number) => ReactNode; page?: number; empty?: ReactNode;
 }) {
@@ -53,7 +74,7 @@ export function WorkList<T>({ items, children, page = 36, empty, rowId, filter, 
     const list = useRef<HTMLDivElement>(null);
     // Until transcript search settles, a title hit may still change pages.
     const anchor = returnTo && rowId && !pending ? items.findIndex(item => rowId(item) === returnTo.id) : -1;
-    const [offset, go] = useState(0);
+    const [offset, go] = useState(() => Math.floor(Math.max(0, initialRow) / page) * page);
     const start = anchor >= 0 ? Math.floor(anchor / page) * page
         : Math.max(0, Math.min(offset, Math.floor((items.length - 1) / page) * page));
     const capture = (event: MouseEvent<HTMLDivElement>) => {

@@ -21,6 +21,9 @@ export interface ListPlace {
     id: string;
     action: string;
     filter?: string;
+    /** The same exchange can produce several files. Keep only its key and
+     * the number of history pages the user chose to load. */
+    creation?: { key: string; messageId: number; pages: number };
 }
 
 export interface DeskActions {

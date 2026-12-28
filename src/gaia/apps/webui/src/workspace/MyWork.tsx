@@ -165,17 +165,17 @@ export function MyWork({ onOpen, onPrepare }: {
     useEscapeToClose(true, exit);
     // When returning to search, the matches can arrive after the screen.
     // Any new interaction takes precedence over the pending return.
-    const returningToChat = page.view === 'list' && (across || page.tab === 'chats') &&
-        returnTo?.id.startsWith('chat:');
+    const returningToResults = !!returnTo?.creation || (page.view === 'list' && (across || page.tab === 'chats') &&
+        returnTo?.id.startsWith('chat:'));
     // Ownership can hide an earlier project, file or watch while checking,
     // changing the page even for a row with no files of its own.
-    const waitForLibrary = page.view === 'list' && !!text.trim() && !returningToChat && index.library === 'checking';
+    const waitForLibrary = page.view === 'list' && !!text.trim() && !returningToResults && index.library === 'checking';
     useLayoutEffect(() => {
         if (!returnTo) return;
-        if (!returningToChat && !waitForLibrary) return finishReturn();
+        if (!returningToResults && !waitForLibrary) return finishReturn();
         window.addEventListener('blur', finishReturn);
         return () => window.removeEventListener('blur', finishReturn);
-    }, [returnTo, returningToChat, waitForLibrary, finishReturn]);
+    }, [returnTo, returningToResults, waitForLibrary, finishReturn]);
     const first = useRef(true);
     useLayoutEffect(() => {
         if (first.current) { first.current = false; return; }
@@ -226,7 +226,7 @@ export function MyWork({ onOpen, onPrepare }: {
             <div className="modal-panel work-panel" onClickCapture={() => places.delete(page)}
                 onPointerDownCapture={returnTo && finishReturn} onKeyDownCapture={returnTo && finishReturn}
                 onWheelCapture={returnTo && finishReturn}
-                onFocusCapture={returnTo && (e => { if (e.target !== search.current) finishReturn(); })}>
+                onFocusCapture={returnTo && (e => { if (e.target !== search.current && e.target !== body.current) finishReturn(); })}>
                 <header className="work-head">
                     {page.view !== 'list' && <button className="btn-icon" aria-label={t('work.back')} onClick={exit}>
                         <ArrowLeft className="work-back" size={18} />
