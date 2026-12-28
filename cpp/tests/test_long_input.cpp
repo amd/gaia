@@ -161,6 +161,11 @@ TEST(LongInput, ScriptChecksReadALongCommandInOnePass) {
         EXPECT_EQ(gaia::GaiaAgent::keepScriptDollars(script, "read " + filler), kept) << unit;
         EXPECT_LT(secondsSince(start), 1.0) << unit;
     }
+    for (const std::string unit : {"powershell -Command \"$_\" ", "powershell \"", "pwsh -c \"$x\\\" ", "\"$(", "<<A "}) {
+        const auto start = Clock::now();
+        gaia::GaiaAgent::keepScriptDollars("pwsh " + repeated(unit, bytes));
+        EXPECT_LT(secondsSince(start), 1.0) << unit;
+    }
     const std::string words = repeated("word ", bytes);
     EXPECT_NE(gaia::GaiaAgent::oneLineBlockRefusal("python -c \"import os; for " + words + ": pass\""), "");
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python -c \"import os; for " + words + "\""), "");

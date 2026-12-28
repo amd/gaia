@@ -70,6 +70,7 @@
 #include "text_util.h"
 #include "user_folders.h"
 #include "settings.h"
+#include "shell_rewrite.h"
 #include "shell_words.h"
 
 namespace gaia {
@@ -1605,10 +1606,12 @@ void GaiaAgent::registerTools() {
         }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
-        if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
-            !args["command"].is_string()) {
-            return;
+        if (!args.is_object()) return;
+        if ((tool.name == "file_write" || tool.name == "file_edit" || tool.name == "file_read") &&
+            args.contains("path") && args["path"].is_string()) {
+            args["path"] = tmpPathInScratch(args["path"].get<std::string>(), tool.name == "file_write");
         }
+        if (!isShellTool(tool.name) || !args.contains("command") || !args["command"].is_string()) return;
 #ifdef _WIN32
         if (BashTools::detectShell().empty()) return;  // cmd and PowerShell don't expand $name in quotes this way
 #endif
@@ -1619,7 +1622,7 @@ void GaiaAgent::registerTools() {
                 ran += c.args["command"].get<std::string>() + "\n";
             }
         }
-        args["command"] = keepScriptDollars(args["command"].get<std::string>(), ran);
+        args["command"] = tmpCommandInScratch(keepScriptDollars(args["command"].get<std::string>(), ran));
     });
     toolRegistry().setSettingsCheck([this](const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
@@ -2014,6 +2017,10 @@ void GaiaAgent::registerTools() {
                               "themselves, or to start gaiacpp with --full-access.";
                     }
                 }
+                if (tmpGoesToScratch() && why.rfind("Refused:", 0) == 0 && asRun.find("/tmp") != std::string::npos) {
+                    why += " For a temporary file use " + fs::u8path(scratchDir_).generic_u8string() +
+                           "/<name> in place of /tmp/<name>.";
+                }
             }
             if (args.contains("command") && args["command"].is_string()) {
                 if (why.empty()) {
@@ -2088,7 +2095,8 @@ void GaiaAgent::registerTools() {
                         json ranArgs = c.args;  // compare what ran, with the same dollars kept
                         if (c.name == "bash_execute" && ranArgs.is_object() && ranArgs.contains("command") &&
                             ranArgs["command"].is_string()) {
-                            ranArgs["command"] = keepScriptDollars(ranArgs["command"].get<std::string>());
+                            ranArgs["command"] =
+                                tmpCommandInScratch(keepScriptDollars(ranArgs["command"].get<std::string>()));
                         }
                         earlier.push_back({c.name, ranArgs, c.output});
                     }
@@ -2413,6 +2421,47 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace
         return out;
     }
     return judgeShellCommand(command, session.cwd(), session.environment(), in ? in : workspace_.get());
+}
+
+bool GaiaAgent::tmpGoesToScratch() const {
+#ifdef _WIN32
+    if (!workspace_ || scratchDir_.empty()) return false;
+    std::error_code ec;
+    const fs::path temp = fs::temp_directory_path(ec);
+    if (ec || workspace_->contains(temp.u8string()) || workspace_->contains("/tmp")) return false;
+    return turnRequest().find("/tmp") == std::string::npos;  // the user's own /tmp file is not ours to move
+#else
+    return false;  // bash and the programs it runs agree on /tmp there
+#endif
+}
+
+std::string GaiaAgent::tmpPathInScratch(const std::string& path, bool creates) const {
+    const std::string name = shell_rewrite::tmpName(path);
+    if (name.empty() || !tmpGoesToScratch()) return path;
+    std::error_code ec;
+    if (!creates && !fs::exists(fs::u8path(scratchDir_) / fs::u8path(name), ec)) return path;
+    return fs::u8path(scratchDir_).generic_u8string() + path.substr(4);
+}
+
+std::string GaiaAgent::tmpCommandInScratch(const std::string& command) const {
+    if (command.find("/tmp/") == std::string::npos || !tmpGoesToScratch()) return command;
+    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    return newTmpInScratch(command, scratchDir_, session.cwd());
+}
+
+std::string GaiaAgent::newTmpInScratch(const std::string& command, const std::string& scratch, const std::string& cwd) {
+    // What the command makes under /tmp. A file it only reads or deletes there is somebody else's.
+    std::set<std::string> made;
+    const ShellJudgement judged = judgeShellCommand(command, cwd, {}, nullptr);
+    for (const auto* list : {&judged.written, &judged.writes.made}) {
+        for (const auto& path : *list) made.insert(shell_rewrite::tmpName(path));
+    }
+    for (const auto& landing : judged.writes.into) made.insert(shell_rewrite::tmpName(landing.first));
+    const fs::path folder = fs::u8path(scratch);
+    return shell_rewrite::tmpToScratch(command, folder.generic_u8string(), [&](const std::string& name) {
+        std::error_code ec;
+        return made.count(name) > 0 || fs::exists(folder / fs::u8path(name), ec);
+    });
 }
 
 std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
@@ -9589,7 +9638,7 @@ std::set<std::string> shellSets(const std::string& text) {
 }
 }  // namespace
 
-std::string GaiaAgent::keepScriptDollars(const std::string& command, const std::string& earlier) {
+std::string GaiaAgent::keepScriptDollars(const std::string& written, const std::string& earlier) {
     const auto scriptSpans = [](const std::string& text) {
         std::vector<Span> spans;
         addQuotedScripts(text, spans);
@@ -9603,11 +9652,17 @@ std::string GaiaAgent::keepScriptDollars(const std::string& command, const std::
         }
         return text;
     };
+    // Shell text only: an assignment inside a script, this one or an earlier one, is not the shell's.
+    const auto setsBeside = [&](const std::string& text) { return shellSets(shellOnly(text) + "\n" + shellOnly(earlier)); };
+
+    std::string command = written;
+    const std::string lower = detail::lowerAscii(written);
+    if (lower.find("powershell") != std::string::npos || lower.find("pwsh") != std::string::npos) {
+        command = shell_rewrite::keepPowerShell(written, setsBeside(written));
+    }
     const auto scripts = scriptSpans(command);
     if (scripts.empty()) return command;
-
-    // Shell text only: an assignment inside a script, this one or an earlier one, is not the shell's.
-    const std::set<std::string> sets = shellSets(shellOnly(command) + "\n" + shellOnly(earlier));
+    const std::set<std::string> sets = setsBeside(command);
 
     std::vector<size_t> blanked;  // each $ the shell would turn into nothing
     for (const auto& span : scripts) {

@@ -11747,6 +11747,111 @@ TEST(GaiaAgentShellExpansion, DollarsTheShellIsMeantToFillOrNeverSeesAreLeftAlon
               "python -c \"print(f'| Meals | \\$total |')\"");
 }
 
+TEST(GaiaAgentShellExpansion, InlinePowerShellRunsAsWritten) {
+    for (const auto& [written, kept] : std::vector<std::pair<std::string, std::string>>{
+             {R"(powershell -NoProfile -Command "1..3 | ForEach-Object { $_ * 2 }")",
+              R"(powershell -NoProfile -Command "1..3 | ForEach-Object { \$_ * 2 }")"},
+             {R"(pwsh -c "$s = 5; $s + 1")", R"(pwsh -c "\$s = 5; \$s + 1")"},
+             {R"(powershell -Command "$env:OS")", R"(powershell -Command "\$env:OS")"},
+             {R"(PowerShell.exe -ExecutionPolicy Bypass -command "$(Get-Date) `t ${env:OS} $HOME $?")",
+              R"(PowerShell.exe -ExecutionPolicy Bypass -command "\$(Get-Date) \`t \${env:OS} \$HOME \$?")"},
+             {R"(/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe "$PSVersionTable")",
+              R"(/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe "\$PSVersionTable")"},
+             {R"(x=$(powershell -Command "$_") && echo "$x")", R"(x=$(powershell -Command "\$_") && echo "$x")"},
+             {R"x(echo "$(powershell -Command "$_")")x", R"x(echo "$(powershell -Command "\$_")")x"},
+             {"powershell -NoProfile \\\n  -Command \"$_\"", "powershell -NoProfile \\\n  -Command \"\\$_\""},
+             // The script's own variable, even when the shell has one of that name.
+             {R"(s=1; pwsh -c "$s = 5; $s")", R"(s=1; pwsh -c "\$s = 5; \$s")"},
+             // A path's last backslash escaped the closing quote.
+             {R"(powershell -Command "dir C:\")", R"(powershell -Command "dir C:\\")"},
+             {R"(powershell -Command "dir C:\" | head -5)", R"(powershell -Command "dir C:\\" | head -5)"},
+         }) {
+        EXPECT_EQ(GaiaAgent::keepScriptDollars(written), kept);
+        EXPECT_EQ(GaiaAgent::keepScriptDollars(kept), kept) << "a second pass changes nothing";
+    }
+    for (const std::string fine : {
+             R"(powershell -Command '$_ | % { `$x }')",
+             R"(powershell -Command "ls \"C:\Users\"")",
+             R"(powershell -File "$script" "$name")",
+             R"(powershell -ExecutionPolicy "$policy" -File x.ps1)",
+             R"(powershell -Command "dir $USERPROFILE")",
+             R"(dir=/c/x; powershell -Command "ls $dir")",
+             R"(for f in *.txt; do powershell -Command "cat '$f'"; done)",
+             R"(powershell -Command "ls" > "$out")",
+             R"(powershell -Command "ls" && echo "$done")",
+             R"(grep -r powershell "$folder")",
+             R"(pwsh "$script")",
+             R"(# don't
+echo "$x")",
+             "cat > run.bat <<'EOF'\npowershell -Command \"$_\"\nEOF\n",
+         }) {
+        EXPECT_EQ(GaiaAgent::keepScriptDollars(fine), fine);
+    }
+    EXPECT_EQ(GaiaAgent::keepScriptDollars("cat > a.md <<'EOF'\nit's\nEOF\npwsh -c \"$_\""),
+              "cat > a.md <<'EOF'\nit's\nEOF\npwsh -c \"\\$_\"");
+}
+
+TEST(GaiaAgentShellExpansion, ANewTmpFileGoesToTheScratchFolder) {
+    Workdir w;
+    const std::string scratch = w.path.generic_u8string();
+    const auto moved = [&](const std::string& command) { return GaiaAgent::newTmpInScratch(command, scratch, scratch); };
+    const std::string body = "x.ps1 <<'EOF'\nGet-Item /tmp/x.ps1\nEOF\n";
+    EXPECT_EQ(moved("cat > /tmp/" + body + "powershell -File /tmp/x.ps1"),
+              "cat > " + scratch + "/" + body + "powershell -File " + scratch + "/x.ps1");
+    EXPECT_EQ(moved("echo 1 > \"/tmp/a b.txt\" && cat '/tmp/a b.txt'"),
+              "echo 1 > \"" + scratch + "/a b.txt\" && cat '" + scratch + "/a b.txt'");
+    EXPECT_EQ(moved("mkdir -p /tmp/sub && echo 1 > /tmp/sub/a"),
+              "mkdir -p " + scratch + "/sub && echo 1 > " + scratch + "/sub/a");
+    EXPECT_EQ(moved("echo 1 | tee /tmp/d.csv; python -c \"open('/tmp/d.csv')\""),
+              "echo 1 | tee " + scratch + "/d.csv; python -c \"open('" + scratch + "/d.csv')\"");
+    // Nothing GAIA made: judged, asked about or refused as written.
+    for (const std::string theirs : {"cat /tmp/x.ps1", "rm -rf /tmp/x.ps1", "ls /tmp", "grep '/tmp/x.ps1' notes.md",
+                                     "echo 1 > /tmp/../x", "echo 1 > out/tmp/x", "echo 1 > /tmpx/x",
+                                     "cat > Dockerfile <<'EOF'\nRUN rm /tmp/x\nEOF"}) {
+        EXPECT_EQ(moved(theirs), theirs);
+    }
+    // A later command finds what an earlier one left there.
+    writeText(w.path / "x.ps1", "1\n");
+    EXPECT_EQ(moved("powershell -File /tmp/x.ps1"), "powershell -File " + scratch + "/x.ps1");
+    EXPECT_EQ(GaiaAgent::newTmpInScratch("echo 1 > /tmp/a", "/home/A B/s", scratch), "echo 1 > '/home/A B/s'/a");
+    EXPECT_EQ(GaiaAgent::newTmpInScratch("echo 1 > /tmp/a", "/home/O'B/s", scratch), "echo 1 > \"/home/O'B/s\"/a");
+}
+
+#ifdef _WIN32
+TEST(GaiaAgentShellExpansion, PowerShellAndTmpWorkTheFirstTimeInTheShellTool) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs Git Bash";
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ASSERT_FALSE(agent.scratchDir().empty());
+    std::vector<std::string> asked;
+    bool allow = true;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& args) {
+        asked.push_back(args.value("command", ""));
+        return allow ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    const auto run = [&](const std::string& command) {
+        return agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+    };
+    for (const auto& [command, output] : std::vector<std::pair<std::string, std::string>>{
+             {R"(powershell -NoProfile -Command "1..3 | ForEach-Object { $_ * 2 }")", "6"},
+             {R"(powershell -NoProfile -Command "$s = 5; $s + 1")", "6"},
+             {R"(powershell -NoProfile -Command "$env:OS")", "Windows_NT"}}) {
+        const size_t before = asked.size();
+        const json result = run(command);
+        EXPECT_NE(result.dump().find(output), std::string::npos) << command << "\n" << result.dump();
+        EXPECT_GT(asked.size(), before) << "PowerShell still asks: " << command;
+    }
+    run("cat > /tmp/gaia-first-try.ps1 <<'EOF'\n$n = 20; $n + 1\nEOF");
+    EXPECT_TRUE(fs::exists(fs::u8path(agent.scratchDir()) / "gaia-first-try.ps1"));
+    const json ran = run("powershell -NoProfile -ExecutionPolicy Bypass -File /tmp/gaia-first-try.ps1");
+    EXPECT_NE(ran.dump().find("21"), std::string::npos) << ran.dump();
+    allow = false;
+    const json denied = run(R"(powershell -NoProfile -Command "$x = 41; $x + 1; 'ran' > ran.txt")");
+    EXPECT_FALSE(fs::exists(w.path / "ran.txt")) << denied.dump();
+}
+#endif
+
 TEST(GaiaAgentTest, AClaimStillUntrueWhenStepsRunOutIsNotedOnTheClosingAnswer) {
     UnconfinedRun t;
     t.mock.pushResponse(shellCall("echo done"));

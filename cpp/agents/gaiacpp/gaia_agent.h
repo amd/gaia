@@ -665,8 +665,13 @@ public:
     /// command with a backslash put before each ${name} or $name that a POSIX shell would
     /// replace, usually with nothing, inside an inline script it expands (python -c "...", or an
     /// unquoted heredoc). Unchanged when there is none, or when command or earlier (the turn's
-    /// previous shell commands) sets that variable.
-    static std::string keepScriptDollars(const std::string& command, const std::string& earlier = "");
+    /// previous shell commands) sets that variable. PowerShell in double quotes keeps its $(...)
+    /// and backticks too, and a quote that a path's last backslash left open is closed.
+    static std::string keepScriptDollars(const std::string& written, const std::string& earlier = "");
+
+    /// command with /tmp swapped for the scratch folder in the path of each file it makes there, or
+    /// that an earlier one left in scratch. Any other /tmp path stays, to be judged as written.
+    static std::string newTmpInScratch(const std::string& command, const std::string& scratch, const std::string& cwd);
 
     /// Why command must not run: the last three shell commands began the same way and printed
     /// the same output. "" otherwise.
@@ -812,6 +817,12 @@ private:
     /// The command judged as this chat's shell will run it: its folder, its exported variables.
     /// `in` is the workspace to judge it against; null means the chat's own.
     ShellJudgement judgeShell(const std::string& command, const Workspace* in = nullptr) const;
+
+    /// Whether a new /tmp file belongs in the scratch folder: on Windows, where /tmp is Git Bash's own
+    /// name for the shared temp folder and programs outside bash read it as another place.
+    bool tmpGoesToScratch() const;
+    std::string tmpPathInScratch(const std::string& path, bool creates) const;
+    std::string tmpCommandInScratch(const std::string& command) const;
 
     /// Moves a shell standing outside the folders back to where it started. Returns the
     /// folder it had drifted to, "" when it was inside.
