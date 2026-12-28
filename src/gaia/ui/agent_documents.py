@@ -55,6 +55,8 @@ class LibraryAdditions:
     documents: List[Dict[str, Any]] = field(default_factory=list)
     #: Sentences for the user: a file that went in as a copy, or did not go in.
     notices: List[str] = field(default_factory=list)
+    # Original tool paths, before resolving symlinks or making a library copy.
+    unlisted: List[str] = field(default_factory=list)
 
 
 def _isolated(name: str) -> str:
@@ -177,14 +179,29 @@ def add_indexed_documents(
     """
     result = LibraryAdditions()
     for raw_path, chunks in indexed:
+        attached = False
         path = Path(os.path.realpath(raw_path))
         try:
             if is_within_document_roots(path):
                 doc, copied = _record_in_place(db, path, chunks), False
             else:
                 doc, copied = _record_copy(db, path, chunks)
-            db.attach_document(session_id, doc["id"])
-            result.documents.append(db.get_document(doc["id"]))
+            # add_document reads the row back after releasing its write lock.
+            if doc is None:
+                continue  # Deleted before attachment. Leave it retired.
+            attached = db.attach_document(session_id, doc["id"])
+            row = db.get_document(doc["id"])
+            if row is None:
+                # A concurrent deletion must still retire the indexed passages.
+                continue
+            if not attached:
+                result.unlisted.append(raw_path)
+                result.notices.append(
+                    f"{path.name} is in your documents, but couldn't be attached "
+                    "to this chat."
+                )
+                continue
+            result.documents.append(row)
         except HTTPException as exc:
             reason = _detail(exc)
         except (OSError, sqlite3.Error) as exc:
@@ -209,6 +226,8 @@ def add_indexed_documents(
                     f"already in your documents, so this chat uses that file."
                 )
             continue
+        if not attached:
+            result.unlisted.append(raw_path)
         logger.warning("Agent-indexed %s not added to the library: %s", path, reason)
         result.notices.append(
             f"{path.name} was indexed for this answer, but couldn't be added to "

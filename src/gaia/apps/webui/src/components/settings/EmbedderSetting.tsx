@@ -6,6 +6,7 @@ import { Loader2 } from 'lucide-react';
 import * as memoryApi from '../../services/memoryApi';
 import { useT } from '../../i18n/useT';
 import { isolate } from '../../i18n/registry';
+import { log } from '../../utils/logger';
 
 /** Value of the "default device" option. */
 const PROFILE = 'profile';
@@ -35,7 +36,9 @@ export function EmbedderSetting() {
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
             // Show what is saved now, not the choice that was refused.
-            await memoryApi.getEmbedder().then(setView).catch(() => undefined);
+            await memoryApi.getEmbedder()
+                .then(setView)
+                .catch((refreshError) => log.ui.warn('Could not refresh the saved embedding device', refreshError));
         } finally {
             setBusy(false);
         }
@@ -76,9 +79,6 @@ export function EmbedderSetting() {
                 {t('settings.memory.embedder.runsOn', { name: isolate(current?.display_name ?? view.device, 'ltr'), device: deviceName(view.device) })}
                 {' '}{t('settings.memory.embedder.why')}
             </span>
-            {view.options.some((o) => o.device === 'npu' && !o.proven && o.present) && (
-                <span className="settings-hint">{t('settings.memory.embedder.npuUnproven')}</span>
-            )}
             {current?.downloaded === false && (
                 <span className="settings-hint">{t('settings.memory.embedder.notDownloaded')}</span>
             )}

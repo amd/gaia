@@ -120,3 +120,19 @@ test("on a site that is always allowed, only what can't be undone asks", async (
   assert.match(rest.Tip.asked[0], /^Clear and press Enter in .* The page has "Pay", which Enter may press/);
   assert.match(rest.Promo.asked[0], /The page has "Place order", which Enter may press/, "the page has more than GAIA lists");
 });
+
+test("scrolling a long page reads on from there, to its last line and back", async () => {
+  const { long } = await ran();
+  for (const [name, { top, down, end, up }] of Object.entries(long)) {
+    if (name !== "app") assert.match(top, /Line 1 of the story/, name);
+    assert.doesNotMatch(top, /Line 200 /, name);
+    const first = Number(/Line (\d+) of the story/.exec(down)?.[1]);
+    assert.ok(first > 20 && first < 300, `${name}: after scrolling, the text starts at line ${first}. ${down}`);
+    assert.match(down, /Line 300 of the story|scroll down for more/, `${name}: the rest is neither read nor mentioned`);
+    assert.match(end, /Line 300 of the story/, name);
+    if (name !== "app" && name !== "menu") assert.match(up, /Page text:\W+n?(Saved just now )?Line 1 of the story/, name);
+  }
+  assert.match(long.page.down, /Text that stays on screen:\W+n?Saved just now/);
+  assert.doesNotMatch(long.page.down, /hidden words/);
+  assert.match(long.app.down, /Text that stays on screen:\W+n?Folder[^]*\(text truncated\)/);
+});

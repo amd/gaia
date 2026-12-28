@@ -341,6 +341,23 @@ describe("who may call", () => {
   });
 });
 
+test.each([
+  [{ beforeInput: true }, 409],
+  [{ beforeInput: false }, 504],
+  [{}, 504],
+])("only a timeout known to precede input is a refusal (%j)", async (data, status) => {
+  const { bridge, auth } = await running({
+    act: async () => { throw new BridgeError("timeout", "The page took too long.", data); },
+  });
+  try {
+    const res = await post(bridge.port, "act", fixture("requests.json").act_click, auth);
+    expect(res.status).toBe(status);
+    expect(res.body.error).toMatchObject({ code: "timeout", data });
+  } finally {
+    await bridge.close();
+  }
+});
+
 describe("byte caps", () => {
   const { MAX_BODY_BYTES, MAX_SCRIPT_CHARS, MAX_TYPED_CHARS, MAX_EXPRESSION_CHARS, MAX_ARGV } = LIMITS;
   const requests = fixture("requests.json");
