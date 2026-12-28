@@ -36,9 +36,11 @@ namespace {
 constexpr double kLoadHardwareWaitSec = 4.0;
 
 // Proxies can send a sign-in page with HTTP 200 and even the original content type.
-bool startsWithHtml(const std::string& body) {
+bool startsWithHtml(const std::string& body, bool labeledHtml = false) {
     const size_t start = body.find_first_not_of(" \t\r\n", body.rfind("\xEF\xBB\xBF", 0) == 0 ? 3 : 0);
     if (start == std::string::npos || body[start] != '<') return false;
+    // Some relays use text/html even for valid JSON or streamed events.
+    if (labeledHtml) return true;
     const auto prefix = detail::lowerAscii(body.substr(start, 16));
     return prefix.rfind("<!doctype html", 0) == 0 || prefix.rfind("<html", 0) == 0 ||
            prefix.rfind("<head", 0) == 0 || prefix.rfind("<body", 0) == 0;
@@ -46,7 +48,7 @@ bool startsWithHtml(const std::string& body) {
 
 void rejectWebPage(const HttpResponse& response, const std::string& body, const std::string& url) {
     const auto type = response.header("Content-Type");
-    if (detail::lowerAscii(detail::trim(type.substr(0, type.find(';')))) == "text/html" || startsWithHtml(body)) {
+    if (startsWithHtml(body, detail::lowerAscii(detail::trim(type.substr(0, type.find(';')))) == "text/html")) {
         throw HttpError("The model server at " + url + " returned a web page instead of a model reply. "
                         "Check the model server's base URL and whether a proxy requires sign-in.",
                         url, response.status);

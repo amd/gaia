@@ -1059,8 +1059,8 @@ std::string reasoningOnlyHint(const AgentConfig& cfg) {
                 : cfg.nativeToolsRemedy);
 }
 
-/// A stream that failed after part of the reply was shown. Sending the request
-/// again would show that text twice, so it is never retried.
+/// A stream that failed after the reply began. Only an unattended run can
+/// retry it without showing the same text twice.
 struct PartialStreamError : std::runtime_error {
     PartialStreamError(const std::string& what, std::string partial, std::string cause, bool byProvider,
                        const UsageStats& reported)
@@ -1199,10 +1199,11 @@ std::string assignedToolCallId() {
 }
 
 struct MissingToolName : std::runtime_error {
-    explicit MissingToolName(UsageStats usage)
+    explicit MissingToolName(UsageStats usage, std::string preamble = {})
         : std::runtime_error("A call is missing a tool name in 'function.name'. No calls from this reply ran."),
-          usage(std::move(usage)) {}
+          usage(std::move(usage)), preamble(std::move(preamble)) {}
     UsageStats usage;
+    std::string preamble;
 };
 
 void validateStreamedToolCalls(std::vector<ToolCall>& calls, const UsageStats& usage) {
@@ -1771,7 +1772,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 validateStreamedToolCalls(streamedToolCalls, toolSummary.usage);
             }
         } catch (const std::exception& e) {
-            const bool visible = draftShown || !stripReasoning(accumulated).empty();
+            auto shown = stripReasoning(accumulated);
+            const bool visible = draftShown || !shown.empty();
             replyBegan_ = acted || visible;
             if (pastCallCutoff() && !cancelRequested()) {
                 if (!accumulated.empty()) console_->printStreamEnd();
@@ -1790,16 +1792,21 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             if (cancelRequested()) throw;
             if (!accumulated.empty()) console_->printStreamEnd();
-            if (!visible || cfg.headless) {
+            const auto* missing = dynamic_cast<const MissingToolName*>(&e);
+            // A complete reply can be corrected after its preamble. A file draft
+            // would be shown twice if the model sent the batch again.
+            if (missing && (cfg.headless || !draftShown)) {
+                if (cfg.headless || shown.empty()) throw;
+                throw MissingToolName(missing->usage, std::move(shown));
+            }
+            if (!visible) {
                 const auto* http = dynamic_cast<const HttpError*>(&e);
-                if (accumulated.empty() || dynamic_cast<const MissingToolName*>(&e) ||
-                    (http && http->transport() == TransportFailure::EndedEarly)) throw;
+                if (accumulated.empty() || (http && http->transport() == TransportFailure::EndedEarly)) throw;
             }
             const std::string dropped = providerDropCause(e, cfg);
             // Only thinking had arrived: no answer text would repeat, so it can be sent again.
             if (!dropped.empty() ? !visible : !replyBegan_ && localEngineDied(e, cfg)) throw;
             const auto* broken = dynamic_cast<const IncompleteChatStream*>(&e);
-            const auto* missing = dynamic_cast<const MissingToolName*>(&e);
             const auto usage = broken ? broken->usage : missing ? missing->usage : UsageStats{};
             throw PartialStreamError(
                 // Unattended, nobody saw the text, and the request is sent again.
@@ -5898,6 +5905,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
     bool serverStopped = false;   // localEngineDied of that failure
     bool connectionLost = false;  // no reply arrived: the connection to the model broke
+    bool streamExhausted = false; // no visible reply after retrying a damaged stream
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
         if (!droppedBy.empty()) return droppedBy + " " + kReplyTryAgain;
@@ -6536,10 +6544,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             totalUsage += std::exchange(discardedUsage_, {});
             if (const auto* missing = dynamic_cast<const MissingToolName*>(&e)) {
                 LlmResult rejected;
+                rejected.content = missing->preamble;
                 rejected.usage = missing->usage;
                 totalUsage += rejected.usage;
                 logLlmCall(stepsTaken, llmStarted, rejected, turnLlmRetries_ - retriesBefore,
                            turnRateLimited_ - rateLimitedBefore);
+                if (!rejected.content.empty()) {
+                    Message kept;
+                    kept.role = MessageRole::ASSISTANT;
+                    kept.content = std::move(rejected.content);
+                    messages.push_back(std::move(kept));
+                }
                 if (askForCorrectedCall(e.what())) continue;
                 break;
             }
@@ -6575,7 +6590,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 return m.role == MessageRole::TOOL;
             });
             const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
-            const bool closing = gathered && !saidPlainly && !dynamic_cast<const HttpError*>(&e) && !partial &&
+            // A tool-free answer can still use this turn's results when assembling
+            // a new call repeatedly failed. Don't restart the retry budget for it.
+            streamExhausted = anyToolSucceeded && dynamic_cast<const IncompleteChatStream*>(&e);
+            const bool closing = gathered && !saidPlainly && !partial &&
+                                 (!dynamic_cast<const HttpError*>(&e) || streamExhausted) &&
                                  (droppedBy.empty() || relayedConnectionDrop(e)) &&
                                  llmError.find("no longer fits the model's context window") == std::string::npos;
             if (cut && !closing) cutReply(partial);
@@ -7325,7 +7344,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // State the confirmed outcome before displaying a possibly mistaken model summary.
                 if (!missingNote.empty()) closingCfg.streaming = false;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
-                if (!droppedBy.empty() || connectionLost) closingCfg.llmRetries = 0;  // the step used up the retries
+                if (!droppedBy.empty() || connectionLost || streamExhausted) closingCfg.llmRetries = 0;
                 // After thinks that ran on, the wrap-up is short and is not stopped part-way: it is all
                 // that is left of the turn.
                 if (endedBy == "budget" || endedBy == "limit") {
