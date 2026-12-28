@@ -1488,8 +1488,8 @@ def _set_developer_coder(name: str) -> None:
     logger.info("Developer coder saved: %s", name)
 
 
-def _set_feature_tier(tier: str) -> None:
-    """Save the forced tier and stop the idle agent so the next message picks it up."""
+def _set_feature_tier(tier: str) -> Optional[str]:
+    """Save the forced tier and flag an agent refresh if it changed."""
     from gaia import developer_mode
     from gaia.agents.base.model_features import TIER_CONFIG_KEY
     from gaia.config import GaiaConfig
@@ -1507,7 +1507,7 @@ def _set_feature_tier(tier: str) -> None:
         )
     GaiaConfig.save_key(TIER_CONFIG_KEY, wanted)
     logger.info("Feature tier saved: %s", wanted or "follow the model")
-    _stop_idle_flagship(f"The feature tier was saved as {wanted or 'follow the model'}")
+    return f"The feature tier was saved as {wanted or 'follow the model'}"
 
 
 def _set_developer_coder_model(model_id: str) -> None:
@@ -1522,7 +1522,7 @@ def _set_developer_coder_model(model_id: str) -> None:
     logger.info("Developer coder model saved: %s", model_id)
 
 
-def _stop_idle_flagship(saved: str) -> None:
+def _stop_flagship(saved: str) -> None:
     """Stop the flagship agent so the next message builds one with the new setting.
 
     *saved* words the setting for the error, e.g. "Developer mode was saved as on".
@@ -1531,10 +1531,6 @@ def _stop_idle_flagship(saved: str) -> None:
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
-    if run_manager.active_sessions():
-        # Stopping the agent now would cut that answer off; new chats read the
-        # saved value, and the chat that is answering keeps its own.
-        return
     try:
         daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
     except SidecarError as e:
@@ -1550,8 +1546,8 @@ def _stop_idle_flagship(saved: str) -> None:
         ) from e
 
 
-def _set_developer_mode(enabled: bool) -> None:
-    """Save the switch and stop the idle agent so the next message picks it up."""
+def _set_developer_mode(enabled: bool) -> Optional[str]:
+    """Save the switch and flag an agent refresh if it changed."""
     from gaia import developer_mode
     from gaia.config import GaiaConfig
 
@@ -1559,7 +1555,7 @@ def _set_developer_mode(enabled: bool) -> None:
         return
     GaiaConfig.save_key(developer_mode.CONFIG_KEY, enabled)
     logger.info("Developer mode saved: %s", enabled)
-    _stop_idle_flagship(f"Developer mode was saved as {'on' if enabled else 'off'}")
+    return f"Developer mode was saved as {'on' if enabled else 'off'}"
 
 
 def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
@@ -1862,7 +1858,9 @@ async def update_settings(
     ):
         # Changes what the agent on this PC may do, so only someone at it may ask.
         security.require_local_pc(http_request)
-        await run_in_threadpool(_set_developer_mode, request.developer_mode)
+        saved_mode = await run_in_threadpool(
+            _set_developer_mode, request.developer_mode
+        )
         if not request.developer_mode:
             from gaia.engineering.isolation import Workers
 
@@ -1870,6 +1868,8 @@ async def update_settings(
             state.developer_preview.stop()
             previous, state.developer_workers = state.developer_workers, Workers()
             await run_in_threadpool(previous.close)
+        if saved_mode:
+            await run_manager.refresh_when_idle(lambda: _stop_flagship(saved_mode))
 
     if (
         "developer_coder" in request.model_fields_set
@@ -1882,7 +1882,9 @@ async def update_settings(
     if "feature_tier" in request.model_fields_set and request.feature_tier is not None:
         # Changes which tools the agent on this PC gets.
         security.require_local_pc(http_request)
-        await run_in_threadpool(_set_feature_tier, request.feature_tier)
+        saved_tier = await run_in_threadpool(_set_feature_tier, request.feature_tier)
+        if saved_tier:
+            await run_manager.refresh_when_idle(lambda: _stop_flagship(saved_tier))
 
     if (
         "developer_coder_model" in request.model_fields_set

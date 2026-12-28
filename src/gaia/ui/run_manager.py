@@ -385,6 +385,17 @@ class RunManager:
 
     def __init__(self):
         self._runs: Dict[str, Run] = {}
+        self._when_idle: Optional[Callable[[], None]] = None
+        self._refresh: Optional[asyncio.Task] = None
+
+    async def refresh_when_idle(self, stop_agent: Callable[[], None]) -> None:
+        """Apply the latest saved launch settings once all current replies finish."""
+        if self.active_sessions():
+            self._when_idle = stop_agent
+            return
+        if self._refresh is None or self._refresh.done():
+            self._refresh = asyncio.create_task(asyncio.to_thread(stop_agent))
+        await asyncio.shield(self._refresh)
 
     def is_running(self, session_id: str) -> bool:
         return session_id in self._runs
@@ -424,6 +435,10 @@ class RunManager:
 
         async def _drive() -> None:
             try:
+                # A turn queued while the daemon stops must not reacquire the
+                # retiring agent. The settings caller handles any stop error.
+                if self._refresh is not None and not self._refresh.done():
+                    await asyncio.wait({self._refresh})
                 await make_lifecycle(run)
             except asyncio.CancelledError:
                 logger.info("Run cancelled for session %s", session_id[:8])
@@ -438,6 +453,16 @@ class RunManager:
             finally:
                 run.finish()
                 self._runs.pop(session_id, None)
+                if not self._runs and self._when_idle is not None:
+                    stop, self._when_idle = self._when_idle, None
+                    try:
+                        await self.refresh_when_idle(stop)
+                    except Exception:
+                        # The settings request already returned while we were
+                        # busy. No retry here should interrupt a new answer.
+                        logger.exception(
+                            "Could not refresh the idle agent after a settings change"
+                        )
 
         run.task = asyncio.create_task(_drive())
         return run

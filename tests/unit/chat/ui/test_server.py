@@ -1379,16 +1379,22 @@ class TestDeveloperModeSetting:
         client.put("/api/settings", json={"developer_mode": False})
         assert stopped == []
 
-    def test_a_chat_that_is_answering_is_not_cut_off(
+    async def test_a_chat_that_is_answering_is_not_cut_off(
         self, client, stopped, monkeypatch
     ):
         from gaia.config import GaiaConfig
-        from gaia.ui.run_manager import run_manager
+        from gaia.ui.run_manager import RunManager
 
-        monkeypatch.setattr(run_manager, "active_sessions", lambda: ["busy"])
+        manager = RunManager()
+        monkeypatch.setattr("gaia.ui.routers.system.run_manager", manager)
+        finished = asyncio.Event()
+        current = manager.start("busy", lambda run: finished.wait())
         client.put("/api/settings", json={"developer_mode": True})
         assert GaiaConfig.load().developer_mode is True
         assert stopped == []
+        finished.set()
+        await current.task
+        assert stopped == ["gaia"]
 
     def test_the_coder_starts_as_gaia(self, client):
         assert client.get("/api/settings").json()["developer_coder"] == "gaia"
