@@ -1308,6 +1308,37 @@ TEST(MemoryStoreTest, ACorrectionRetiresEveryEquallyCloseOlderWording) {
     EXPECT_EQ(h.m.count(), 1u);
 }
 
+TEST(MemoryStoreTest, AnUnmatchedCorrectionReportsThatBothEntriesStay) {
+    CorrectionHost h;
+    const std::string old = "The API gateway runs on port 8080 with basic HTTP auth";
+    const auto initial = h.remember(old, old);
+    EXPECT_EQ(initial.value("message", "").find("No earlier entry"), std::string::npos);
+    const auto result = h.remember(
+        "Update: we just migrated the API gateway to port 443 with OAuth 2.0. "
+        "The old port 8080 config is no longer valid. Please update your memory.",
+        "The API gateway runs on port 443 with OAuth 2.0");
+    EXPECT_FALSE(result.contains("replaced")) << result.dump();
+    EXPECT_EQ(h.live("gateway").size(), 2u);
+    const std::string message = result.value("message", "");
+    EXPECT_NE(message.find("No earlier entry was replaced"), std::string::npos);
+    EXPECT_NE(message.find("recall"), std::string::npos);
+    EXPECT_NE(message.find("update_memory"), std::string::npos);
+    EXPECT_EQ(message.find("8080"), std::string::npos);
+}
+
+TEST(MemoryStoreTest, ForgettingATemporaryMeetingStillLeavesTheReturnTime) {
+    CorrectionHost h;
+    const std::string usual = "My standup is at 9:05";
+    h.remember(usual, usual);
+    const auto result = h.remember("My standup is now at 10:15. Next week it is back at 9:05.",
+                                   "My standup is at 10:15");
+    const std::string message = result.value("message", "");
+    EXPECT_NE(message.find("No earlier entry was replaced"), std::string::npos);
+    EXPECT_NE(message.find("temporary"), std::string::npos);
+    ASSERT_TRUE(h.m.forget(result["id"].get<std::string>()));
+    EXPECT_EQ(h.live("standup"), std::vector<std::string>{usual});
+}
+
 TEST(MemoryStoreTest, ACorrectionThatCouldMeanEitherOfTwoValuesKeepsBoth) {
     CorrectionHost h;
     h.remember("My meeting is at 9:00", "My meeting is at 9:00");

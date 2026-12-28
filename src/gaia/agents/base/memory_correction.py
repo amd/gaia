@@ -32,6 +32,9 @@ edit: update change correct move reschedule switch replace set updated changed c
 request: can could would will
 framing: hi hello thank thanks do does did
 period: this next month months quarter year years per
+past: was were previously formerly war waren früher era eran antes كان كانت
+possessive: my mein meine meinen meiner meines mi mis
+continuity: still again back return returns normal usual default old original previous regular remains stays resumes resume wieder sigue
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -841,7 +844,73 @@ def _amount_change(
     return previous
 
 
+def _mention_key(word: str) -> str:
+    # A leading zero or a dot can vary between mentions of the same time.
+    if _CLOCK.fullmatch(word):
+        word = word.replace(".", ":")
+        if word[0] == "0" and _digit(word[1]):
+            return word[1:]
+    return word
+
+
+def _still_in_use(words: List[Token], value: Optional[_Value]) -> Set[str]:
+    """Read a return to the old value separately from past or unrelated clauses."""
+
+    def unrelated(clause: List[Token]) -> bool:
+        # Another subject can share the value, e.g. rent or a morning bus.
+        # "The default is still 9:05" can refer to the corrected fact.
+        if (
+            not clause
+            or not value
+            or not (_is(clause[0].text, "possessive") or _is(clause[0].text, "the"))
+        ):
+            return False
+        other = _value(clause)
+        return bool(
+            other
+            and other.subject
+            and not set(other.subject).intersection(value.subject)
+            and not any(
+                _is(t.text, "continuity")
+                and not (
+                    t.text == "still"
+                    and _is(clause[0].text, "possessive")
+                    and not _times(value.tail)
+                )
+                for t in clause
+            )
+            and not any(_has_digit(s) or _is(s, "unclear") for s in other.subject)
+        )
+
+    result: Set[str] = set()
+    clause: List[Token] = []
+    for token in [*words, Token(COMMA, "o")]:
+        if token.text != COMMA and not _is(token.text, "joiner"):
+            clause.append(token)
+            continue
+        if token.text == COMMA and len(clause) == 1 and _is(clause[0].text, "past"):
+            continue  # "Previously, it started at 9:05."
+        text = [t.text for t in clause]
+        past = any(_is(w, "past") or _is(w, "not") for w in text) or any(
+            a == "used" and b == "to" for a, b in zip(text, text[1:])
+        )
+        # "Do not change the 9:05 meeting" protects it. "Do not move it
+        # back to 9:05" rejects that time as a destination.
+        if _refuses_edit(clause):
+            editing = False
+            for word in text:
+                if editing and word == "to":
+                    break
+                editing |= _is(word, "edit")
+                result.add(_mention_key(word))
+        elif not past and not unrelated(clause):
+            result.update(_mention_key(w) for w in text)
+        clause.clear()
+    return result
+
+
 class _Prior(NamedTuple):
+    still_used: Set[str]
     owner: str
     time: Dict[str, str]
     amount: Tuple[str, ...]
@@ -852,8 +921,9 @@ def _correction_scope(
 ) -> Optional[_Prior]:
     """Constrain a replacement to the previous time or amount named by the user."""
     owner = fact.owner
+    still_used: Set[str] = set()
     if not sentences:
-        return _Prior(owner, {}, ())
+        return _Prior(still_used, owner, {}, ())
     # Match the verb in "I use" and "uses" with the same vocabulary as _value.
     needed = {
         _RELATION_OF.get(t.text, t.text)
@@ -872,11 +942,13 @@ def _correction_scope(
             spoken = {_RELATION_OF.get(t.text, t.text) for t in words}
             if needed <= spoken:
                 return None
+            still_used.update(_still_in_use(words, fact.value))
             continue
         body, denied = _split_denied(words)
         if not _supports_clause(body, needed, fact.negated):
             if len(sentences) > 1 and _detached_limit(words, question):
                 return None
+            still_used.update(_still_in_use(words, fact.value))
             continue
         request = _asks_for_edit(words)
         owner = _spoken_owner(body, fact.value, owner)
@@ -905,7 +977,10 @@ def _correction_scope(
             _is(t.text, "gate") or t.text in ("change", "correct") for t in words
         ):
             matched = True
-    return _Prior(owner, previous, amount) if matched else None
+    # Only a part of the old value that changed can distinguish it, e.g.
+    # "500" in "500 euros" and "650 euros".
+    still_used.difference_update(_mention_key(t.text) for t in fact.core)
+    return _Prior(still_used, owner, previous, amount) if matched else None
 
 
 class _Evidence(NamedTuple):
@@ -1052,6 +1127,15 @@ def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[i
         if old is None or {prior.owner, old.owner} == {"the", "self"}:
             continue
         before = old.value
+        if (
+            before
+            and prior.still_used
+            and any(
+                _mention_key(t.text) in prior.still_used and not _is(t.text, "timeword")
+                for t in before.tail
+            )
+        ):
+            continue
         if prior.time and not _same_slot(before, value, prior.time):
             continue
         if prior.amount and (

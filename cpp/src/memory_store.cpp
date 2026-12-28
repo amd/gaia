@@ -2346,10 +2346,10 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                 sensitive = false;
             // The user's own correction retires what it corrects; the model's unprompted save never does.
             std::vector<MemoryEntry> replaced;
+            const bool correction = asksToChangeMemory(request) || detail::statesCorrection(request);
             const std::string id = this->remember(fact, category, a.value("domain", ""), a.value("entity", ""),
                                                   sensitive, a.value("due_at", ""),
-                                                  asksToChangeMemory(request) || detail::statesCorrection(request),
-                                                  &replaced, request);
+                                                  correction, &replaced, request);
             json result = {{"status", "success"}, {"id", id}};
             // Saving a private memory's words again keeps it private, whatever this call said.
             const auto saved = entryById(id);
@@ -2379,6 +2379,11 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                                                                 " earlier entries") +
                                     (named.empty() ? "." : ": " + named + ".") +
                                     " Tell the user the old value is no longer kept.";
+            } else if (correction) {
+                result["message"] = std::string(result.value("message", "Saved.")) +
+                                    " No earlier entry was replaced. Keep the original for a temporary change."
+                                    " If the user says an old fact is wrong, use recall to check it before"
+                                    " calling update_memory.";
             }
             return result;
         } catch (const std::exception& e) {

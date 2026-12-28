@@ -145,6 +145,40 @@ def test_saving_a_second_fact_never_overwrites_the_first(store, first, second):
     assert sorted(_live(store)) == sorted([first, second])
 
 
+def test_an_unmatched_correction_reports_that_both_entries_stay(store):
+    host = _Host(store)
+    old = "The API gateway runs on port 8080 with basic HTTP auth"
+    new = "The API gateway runs on port 443 with OAuth 2.0"
+    initial = _remember(host, old, old)
+    assert "No earlier entry" not in initial["message"]
+    result = _remember(
+        host,
+        "Update: we just migrated the API gateway to port 443 with OAuth 2.0. "
+        "The old port 8080 config is no longer valid. Please update your memory.",
+        new,
+    )
+    assert "replaced" not in result
+    assert set(_live(store)) == {old, new}
+    assert "No earlier entry was replaced" in result["message"]
+    assert "recall" in result["message"] and "update_memory" in result["message"]
+    assert "8080" not in result["message"]
+
+
+def test_forgetting_a_temporary_meeting_still_leaves_the_return_time(store):
+    host = _Host(store)
+    usual = "My standup is at 9:05"
+    _remember(host, usual, usual)
+    result = _remember(
+        host,
+        "My standup is now at 10:15. Next week it is back at 9:05.",
+        "My standup is at 10:15",
+    )
+    assert "No earlier entry was replaced" in result["message"]
+    assert "temporary" in result["message"]
+    assert store.forget(result["knowledge_id"])
+    assert _live(store, "standup") == [usual]
+
+
 def test_a_correction_that_could_mean_either_of_two_values_keeps_both(store):
     host = _Host(store)
     _remember(host, "My meeting is at 9:00", "My meeting is at 9:00")

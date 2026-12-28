@@ -7158,7 +7158,8 @@ class MemoryMixin(ProceduralMemoryMixin):
             # a save the model chose on its own never does.
             replaced: List[Dict] = []
             said = _turn_user_message(mixin)
-            if asks_to_change_memory(said) or states_correction(said):
+            correction = asks_to_change_memory(said) or states_correction(said)
+            if correction:
                 replaced = mixin._memory_store.retire_corrected(knowledge_id, said)
                 for old in replaced:
                     mixin._vector_remove(old["id"])
@@ -7204,6 +7205,11 @@ class MemoryMixin(ProceduralMemoryMixin):
                     f" Replaced {what}"
                     + (f": {'; '.join(named)}." if named else ".")
                     + " Tell the user the old value is no longer kept."
+                )
+            elif correction:
+                result["message"] += (
+                    " No earlier entry was replaced. Keep the original for a temporary change."
+                    " If the user says an old fact is wrong, use recall to check it before calling update_memory."
                 )
             return result
 

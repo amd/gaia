@@ -39,6 +39,9 @@ edit: update change correct move reschedule switch replace set updated changed c
 request: can could would will
 framing: hi hello thank thanks do does did
 period: this next month months quarter year years per
+past: was were previously formerly war waren früher era eran antes كان كانت
+possessive: my mein meine meinen meiner meines mi mis
+continuity: still again back return returns normal usual default old original previous regular remains stays resumes resume wieder sigue
 strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
 now: now currently anymore jetzt ahora ya الآن
 not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
@@ -523,10 +526,14 @@ bool hasDigit(const std::string& word) { return std::any_of(word.begin(), word.e
 // The clock time, weekday and date a value names; nullopt if it says more.
 using TimeParts = std::map<std::string, std::string>;
 
-std::optional<TimeParts> timesOf(const Tokens& tail) {
+const std::regex& clockPattern() {
     static const std::regex clock(
-        "[0-9]{1,2}[:.][0-9]{2}(?:am|pm|\xD8\xB5|\xD9\x85)?|[0-9]{1,2}(?:am|pm|\xD8\xB5|\xD9\x85)"),
-        day("[0-9]{1,2}(?:st|nd|rd|th)?"), year("(?:19|20)[0-9]{2}"), date("[0-9]{4}-[0-9]{2}-[0-9]{2}");
+        "[0-9]{1,2}[:.][0-9]{2}(?:am|pm|\xD8\xB5|\xD9\x85)?|[0-9]{1,2}(?:am|pm|\xD8\xB5|\xD9\x85)");
+    return clock;
+}
+
+std::optional<TimeParts> timesOf(const Tokens& tail) {
+    static const std::regex day("[0-9]{1,2}(?:st|nd|rd|th)?"), year("(?:19|20)[0-9]{2}"), date("[0-9]{4}-[0-9]{2}-[0-9]{2}");
     constexpr size_t kLongest = 16;  // std::regex recurses per character
     std::map<std::string, std::string> out;
     const Words words = texts(tail);
@@ -540,7 +547,7 @@ std::optional<TimeParts> timesOf(const Tokens& tail) {
         }
         const std::string next = i + 1 < words.size() ? words[i + 1] : "";
         std::string kind;
-        if (matches(clock) || is(word, "clock")) kind = "clock";
+        if (matches(clockPattern()) || is(word, "clock")) kind = "clock";
         else if (is(word, "weekday")) kind = "weekday";
         else if (is(word, "month")) kind = "month";
         else if (matches(date)) kind = "day";
@@ -897,7 +904,63 @@ std::optional<Words> amountChange(const Tokens& body, const std::optional<Value>
     return previous;
 }
 
+// A leading zero or a dot can vary between mentions of the same time.
+std::string mentionKey(std::string word) {
+    if (word.empty() || word.size() > 16 || !digitByte(word.front()) ||
+        !std::regex_match(word, clockPattern())) return word;
+    std::replace(word.begin(), word.end(), '.', ':');
+    if (word.size() > 1 && word[0] == '0' && digitByte(word[1])) word.erase(0, 1);
+    return word;
+}
+
+// Read a return to the old value separately from past or unrelated clauses.
+void stillInUse(const Tokens& words, const std::optional<Value>& value, std::set<std::string>& result) {
+    // Another subject can share the value, e.g. rent or a morning bus.
+    // "The default is still 9:05" can refer to the corrected fact.
+    const auto unrelated = [&](const Tokens& clause) {
+        if (clause.empty() || !value ||
+            (!is(clause[0].text, "possessive") && !is(clause[0].text, "the"))) return false;
+        const auto other = valueOf(clause);
+        if (!other || other->subject.empty()) return false;
+        for (const auto& subject : other->subject) {
+            if (std::find(value->subject.begin(), value->subject.end(), subject) != value->subject.end() ||
+                hasDigit(subject) || is(subject, "unclear")) return false;
+        }
+        return std::none_of(clause.begin(), clause.end(), [&](const Token& t) {
+            return is(t.text, "continuity") &&
+                   !(t.text == "still" && is(clause[0].text, "possessive") && !timesOf(value->tail));
+        });
+    };
+    Tokens clause;
+    bool past = false;
+    for (size_t i = 0; i <= words.size(); ++i) {
+        const auto& word = i < words.size() ? words[i].text : kComma;
+        if (word != kComma && !is(word, "joiner")) {
+            past = past || is(word, "past") || is(word, "not") ||
+                   (word == "to" && !clause.empty() && clause.back().text == "used");
+            clause.push_back(words[i]);
+            continue;
+        }
+        if (word == kComma && clause.size() == 1 && is(clause[0].text, "past")) continue;
+        // "Do not change the 9:05 meeting" protects it. "Do not move it
+        // back to 9:05" rejects that time as a destination.
+        if (refusesEdit(clause)) {
+            bool editing = false;
+            for (const auto& t : clause) {
+                if (editing && t.text == "to") break;
+                editing = editing || is(t.text, "edit");
+                result.insert(mentionKey(t.text));
+            }
+        } else if (!past && !unrelated(clause)) {
+            for (const auto& t : clause) result.insert(mentionKey(t.text));
+        }
+        clause.clear();
+        past = false;
+    }
+}
+
 struct Prior {
+    std::set<std::string> stillUsed;
     char owner;
     TimeParts time;
     Words amount;
@@ -905,7 +968,7 @@ struct Prior {
 
 // Constrain a replacement to the previous time or amount named by the user.
 std::optional<Prior> correctionScope(const Statement& fact, const std::vector<Sentence>& sentences) {
-    Prior previous{fact.owner, {}, {}};
+    Prior previous{{}, fact.owner, {}, {}};
     if (sentences.empty()) return previous;
     std::set<std::string> needed;
     for (const auto& t : fact.core) {
@@ -921,11 +984,13 @@ std::optional<Prior> correctionScope(const Statement& fact, const std::vector<Se
             std::set<std::string> spoken;
             for (const auto& t : words) spoken.insert(correctionWord(t));
             if (within(needed, spoken)) return std::nullopt;
+            stillInUse(words, fact.value, previous.stillUsed);
             continue;
         }
         const auto [body, denied] = splitDenied(words);
         if (!supportsClause(body, needed, fact.negated)) {
             if (sentences.size() > 1 && detachedLimit(words, sentence.question)) return std::nullopt;
+            stillInUse(words, fact.value, previous.stillUsed);
             continue;
         }
         const bool request = asksForEdit(words);
@@ -951,6 +1016,8 @@ std::optional<Prior> correctionScope(const Statement& fact, const std::vector<Se
         }
     }
     if (!matched) return std::nullopt;
+    // Distinguish "500" from the shared "euros" in "500 euros" and "650 euros".
+    for (const auto& t : fact.core) previous.stillUsed.erase(mentionKey(t.text));
     return previous;
 }
 
@@ -1086,6 +1153,10 @@ std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std
     for (size_t i = 0; i < existing.size(); ++i) {
         const std::optional<Statement> old = statementOf(existing[i]);
         if (!old || (prior->owner == 't' && old->owner == 's') || (prior->owner == 's' && old->owner == 't')) continue;
+        if (old->value && !prior->stillUsed.empty() &&
+            std::any_of(old->value->tail.begin(), old->value->tail.end(), [&](const Token& t) {
+                return prior->stillUsed.count(mentionKey(t.text)) && !is(t.text, "timeword");
+            })) continue;
         if (!prior->time.empty() && !sameSlot(old->value, value, prior->time)) continue;
         if (!prior->amount.empty() && (!old->value || texts(old->value->tail) != prior->amount)) continue;
         std::set<std::string> seen = setOf(factTokens);

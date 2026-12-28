@@ -2215,6 +2215,496 @@
       "said": "Could you update my budget from 500 euros to 650 euros?",
       "fact": "Budget is 650 euros",
       "expect": "replace"
+    },
+    {
+      "name": "standup reverts next week",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Next week it is back at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "standup reverts on Monday",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It goes back to 9:05 on Monday.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "the original time still applies",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The 9:05 one still happens on Mondays.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "later return after a newline",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15.\nOn Monday we go back to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "old time in a separate clause",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The old time is 9:05 and we will use it again.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "old time at the front",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. 9:05 is still the normal time.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a question about reverting",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Can we go back to 9:05 afterwards?",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "the change was temporary",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It was 9:05, and returns to 9:05 in June.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a refusal mentioning the earlier one",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Do not change the regular 9:05 meeting.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "return following an unrelated past verb",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. I was out, but the regular time remains 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a different denial is separate",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It is not permanent and we go back to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "old time as history",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It was at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "old time as a negation",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It is not at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "old time has ended",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. 9:05 is no longer valid.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "explicit past markers",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It used to be at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "no longer an option",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The 9:05 meeting no longer happens.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a discontinued time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. We no longer meet at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "previous time marked first",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Previously, it started at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "unrelated clock",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My lunch meeting is at 12:30.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "same clock as a separate assignment",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My bus leaves at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "earlier time no longer kept",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. We will not meet at 9:05 again.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "the old time still matters after a denial",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. We will not meet on Monday, but on Friday we go back to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "old time is current in the first sentence",
+      "stored": "My standup is at 9:05",
+      "said": "We will be back at 9:05 in May. My standup is now at 10:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "old time named as a source and still active",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup from 9:05 to 10:15. After the holiday we return to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "explicit old and new with history",
+      "stored": "My standup is at 9:05",
+      "said": "Update my standup from 9:05 to 10:15. It was at 9:05 yesterday.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a different weekday still has the old time",
+      "stored": "My standup is Tuesday at 9:05",
+      "said": "My standup is now Tuesday at 10:15. Next month we go back to 9:05.",
+      "fact": "My standup is Tuesday at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "the old budget returns",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. Next week it is back to 500.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "the old budget is history",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. It was 500 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "the account still has a regular limit",
+      "stored": "The limit is 100 requests",
+      "said": "Update: the limit is 150 requests. We go back to 100 after the weekend.",
+      "fact": "The limit is 150 requests",
+      "expect": "keep"
+    },
+    {
+      "name": "regular build on other days",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the CPU uses build-64. I still use build-32 at home.",
+      "fact": "The CPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "former build",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the CPU uses build-64. We no longer use build-32.",
+      "fact": "The CPU uses build-64",
+      "expect": "replace"
+    },
+    {
+      "name": "a later return of the old manager",
+      "stored": "My manager is Ana",
+      "said": "Correction: my manager is Bo, not Ana. Ana takes over again in September.",
+      "fact": "My manager is Bo",
+      "expect": "keep"
+    },
+    {
+      "name": "someone is not the manager anymore",
+      "stored": "My manager is Ana",
+      "said": "Correction: my manager is Bo, not Ana. Ana is no longer the manager.",
+      "fact": "My manager is Bo",
+      "expect": "replace"
+    },
+    {
+      "name": "return to 9 in Spanish",
+      "stored": "Mi reunión es a las 9:05",
+      "said": "Mi reunión es ahora a las 10:15. Volvemos a las 9:05 en marzo.",
+      "fact": "Mi reunión es a las 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "return to 9 in German",
+      "stored": "Mein Meeting ist um 9:05",
+      "said": "Mein Meeting ist jetzt um 10:15. Danach treffen wir uns wieder um 9:05.",
+      "fact": "Mein Meeting ist um 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "weekly plan returns",
+      "stored": "The meeting is on Tuesday",
+      "said": "Update: the meeting is now on Friday. We go back to Tuesday in March.",
+      "fact": "The meeting is on Friday",
+      "expect": "keep"
+    },
+    {
+      "name": "the time is still valid on Fridays",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The time is still 9:05 on Fridays.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "the default still applies",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The default is still 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "an earlier time resumes",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The meeting is back at 9:05 next week.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a second clause restores the meeting",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My bus leaves at 8:00, but we return to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "morning bus is an independent subject",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My morning bus leaves at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "time with a leading zero",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Next week it is back at 09:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "clock with a dot",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Next week it is back at 09.05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "no plan to restore a time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It will never change back to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "decline returning to an earlier time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Do not move it back to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "no return verb",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It will never go back to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "a qualifier on the same meeting",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My usual standup is at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "normal time remains",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. My normal time is 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "normal appointment returns",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The regular meeting starts at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "still again in mixed clauses",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The bus leaves at 9:05, and the standup stays at 9:05 on Fridays.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "a new time references a second departure",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. The airport shuttle leaves at 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "the original time recurs on a new line",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. \n9:05 stays unchanged for the rest of the month.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "past with clock spelling",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. It was previously at 09:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "preserve a refusal for another meeting",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Do not move the 9:05 one.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "rent still shares previous amount",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. My monthly rent is 500 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "a budget returns after history",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. It was 500 and goes back to 500 later.",
+      "fact": "My budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "a budget will not return",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. It will never change back to 500 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "time without a leading zero",
+      "stored": "My standup is at 09:05",
+      "said": "My standup is now at 10:15. It returns to 9:05 next week.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "padded time in a return instruction",
+      "stored": "My standup is at 9:05 am",
+      "said": "My standup is now at 10:15 am. Next week it is back at 09:05 AM.",
+      "fact": "My standup is at 10:15 am",
+      "expect": "keep"
+    },
+    {
+      "name": "decimal is not a clock",
+      "stored": "The exchange rate is 9.05",
+      "said": "Update: the exchange rate is 10.15. My bus leaves at 9:05.",
+      "fact": "The exchange rate is 10.15",
+      "expect": "replace"
+    },
+    {
+      "name": "refusal with an infinitive",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. I do not want to move the 9:05 one.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "refusal with a named destination",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. I do not want to move it back to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "source protected before destination",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Do not move the 9:05 meeting to 11:15.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "another rejected destination",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Do not move the 10:00 one to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "direct refusal with a purpose",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Do not move the 9:05 one to make room for lunch.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "refusal directed to another person",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Please tell Alex not to change the 9:05 one.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "lead before an edit destination",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. There is no need to change back to 9:05.",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "refusal of moving from a time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15. Do not reschedule from 9:05 to 10:00.",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "separate rent continues",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. My rent is still 500 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "calendar reference after ordinary rent",
+      "stored": "My budget is 500 euros",
+      "said": "Actually my budget is 650 euros. My monthly rent is still 500 euros.",
+      "fact": "My budget is 650 euros",
+      "expect": "replace"
     }
   ]
 }
