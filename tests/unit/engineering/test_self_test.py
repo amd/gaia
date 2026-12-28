@@ -277,14 +277,32 @@ def test_browser_and_vitest_regressions_use_closed_source_hints_only():
     assert self_test.UI_TEST in self_test.regression(test)
 
 
-def test_mobile_composer_obstruction_uses_only_a_synthetic_description():
-    scene = dict(scene="phone-light", issues=["layout", "composer"], text="private")
-    failed = checks.Check("ui", "failed", 4, 2)
-    finding = self_test.reproduce(failed, [scene])
-    assert finding.code == "interface/layout"
-    task = self_test.regression(finding, [scene])
-    assert "390x844" in task and "last reply" in task
-    assert "private" not in task
+@pytest.mark.parametrize(
+    "name,size", [("phone-light", "390x844"), ("chat-dark", "1280x800")]
+)
+def test_composer_obstruction_guides_the_worker_to_the_rendered_control(
+    tests, monkeypatch, name, size
+):
+    tasks = []
+    scene = dict(scene=name, issues=["layout", "composer"])
+    monkeypatch.setattr(
+        self_test.visual, "check_ui", lambda *a: [checks.Check("ui", "failed", 5, 1)]
+    )
+    monkeypatch.setattr(self_test.visual, "assessments", lambda p: [scene])
+    monkeypatch.setattr(
+        tests.repairs, "repair", lambda record, task, **kw: tasks.append(task)
+    )
+    result = tests.run("ui", repair=True)
+    assert result["findings"] == ["interface/layout"]
+    (task,) = tasks
+    assert size in task and "last reply" in task
+    assert "components/Composer.tsx" in task and "Composer.test.tsx" in task
+    assert "window.innerWidth" in task and "MessageBubble" not in task
+    assert "long synthetic labels" not in task
+    assert task == self_test.regression(
+        Finding("interface", "layout"), [dict(scene, text="private", width=12345)]
+    )
+    assert "private" not in task and "12345" not in task
 
 
 def test_refuse_arbitrary_suite_and_stop_on_opt_out(tests, monkeypatch):

@@ -40,9 +40,9 @@ def regression(finding: Finding, scenes=()) -> str:
     # The worker receives a pointer into public source, never an image, DOM
     # value, raw test name or exception. Even the viewport comes from the host.
     where = {
-        "developer": "Advanced settings at 1280x800. Inspect src/gaia/apps/webui/src/components/settings/DeveloperSettings.tsx and its CSS.",
-        "chat": "Desktop chat at 1280x800. Inspect src/gaia/apps/webui/src/components/MessageBubble.tsx and its CSS.",
-        "phone": "Mobile chat at 390x844. Inspect src/gaia/apps/webui/src/components/MessageBubble.tsx and the composer layout.",
+        "developer": "Advanced settings at 1280x800.",
+        "chat": "Desktop chat at 1280x800.",
+        "phone": "Mobile chat at 390x844.",
     }
     signals = {
         "heading": "The center of #developer-mode-title is off screen or covered after scrolling it into view.",
@@ -65,8 +65,20 @@ def regression(finding: Finding, scenes=()) -> str:
         ]
         if failures:
             page, theme = name.split("-")
+            if page == "developer":
+                target = "settings/DeveloperSettings.tsx and its CSS."
+            elif "composer" in scene["issues"]:
+                target = (
+                    "Composer.tsx at the boxRef element first. Check its positioning "
+                    "and narrow-screen styles. Render Composer as in __tests__/Composer.test.tsx "
+                    "with window.innerWidth set to the affected width. Assert on the "
+                    "rendered DOM or style. Avoid regex tests on source or CSS text."
+                )
+            else:
+                target = "MessageBubble.tsx and its CSS."
             evidence = (
                 f"Browser failure in the {theme} theme. {where[page]} {failures[0]}"
+                f" Inspect src/gaia/apps/webui/src/components/{target}"
             )
             break
     return (
@@ -227,6 +239,10 @@ class SelfTests:
                     task = finding.task()
                 elif problem.suite == "mail_privacy":
                     task = MAIL_READ_CONTRACT
+                elif problem.suite == "ui":
+                    # Prefer the measured failure to the generic long-label
+                    # exercise used for a report with no browser evidence.
+                    task = regression(finding, record["scenes"])
                 else:
                     task = finding.task() + "\n" + regression(finding, record["scenes"])
                 job = self.repairs.create(finding, developer_mode.CODER_GAIA)
