@@ -52,7 +52,7 @@ def _definition_ranges(repository: Repository, base: str, problem: str) -> str:
             for path in re.findall(r"\bsrc/gaia/[\w./-]+\.py\b", problem)
             if _production(path)
         )
-    )[:3]
+    )[:4]
     if not paths:
         return ""
     git = ("--git-dir", str(repository.repo))

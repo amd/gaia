@@ -119,6 +119,9 @@ def test_reported_mail_disclosure_includes_transport_and_log_checks():
     assert task == Finding("mail-thread", "disclosure").task()
     assert "httpx INFO" in task and "MockTransport" in task
     assert "unrelated logging" in task and "identifier" in task
+    assert "encoded" in task and "Graph" in task
+    assert "list_inbox" in task and "search_email" in task
+    assert "[id omitted]" in task
     assert "abc-marker" not in task
 
 

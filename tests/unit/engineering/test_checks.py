@@ -68,17 +68,66 @@ def test_rejected_thread_with_no_error_is_a_thread_failure(monkeypatch):
     probe = checks.MAIL_READ_PROBE.replace(
         "result = read(service, key, method)",
         "result = read(service, key, method)\n"
-        '            if method == "get_thread": result.pop("error", None)',
+        '        if method == "get_thread": result.pop("error", None)',
     )
     monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
     check = checks.mail_privacy(Path(__file__).resolve().parents[3])
     assert check.status == "assertion" and check.finding == "mail-thread/http-404"
 
 
-def test_unobservable_http_logging_cannot_certify_or_prompt_a_message_fix(monkeypatch):
+@pytest.mark.parametrize(
+    ("condition", "finding"),
+    [
+        ("isinstance(key, list)", "mail-read/disclosure"),
+        ('method == "get_thread" and "/" in key', "mail-thread/disclosure"),
+        ('method == "list_inbox"', "inbox/disclosure"),
+        ('method == "search_email" and "Outlook" in backend', "mail-search/disclosure"),
+    ],
+)
+def test_mail_probe_catches_leaks_beyond_plain_gmail_ids(
+    monkeypatch, condition, finding
+):
+    # Plant a leak at the service boundary in the disposable interpreter.
+    # During listing the private ID is known only to the transport.
+    hook = f"""
+dispatch = mail_service.MailService.dispatch
+def inject(self, method, payload):
+    result = dispatch(self, method, payload)
+    args = payload["args"]
+    key = args.get("message_id", args.get("thread_id", args.get("query")))
+    backend = type(getattr(self, "_email_backend", None)).__name__
+    if {condition}:
+        print(key if key else last_request)
+    return result
+mail_service.MailService.dispatch = inject
+send = httpx.Client.send
+def observe(self, request, **kwargs):
+    global last_request
+    last_request = request.url
+    return send(self, request, **kwargs)
+httpx.Client.send = observe
+"""
+    boundary = "from gaia import mail_service"
+    probe = checks.MAIL_READ_PROBE.replace(boundary, boundary + "\n" + hook)
+    monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
+    check = checks.mail_privacy(Path(__file__).resolve().parents[3])
+    assert isinstance(check, checks.MailFailure) and check.finding == finding
+    reason = _correction_reason(
+        dict(status="failed_checks", attempts=1, checks=[vars(check)])
+    )
+    assert "MockTransport" in reason and "synthetic" in reason
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    ['logging.getLogger("httpx").info(sentinel)', "client.get(graph.GRAPH_API_BASE"],
+)
+def test_unobservable_http_logging_cannot_certify_or_prompt_a_message_fix(
+    monkeypatch, boundary
+):
     probe = checks.MAIL_READ_PROBE.replace(
-        'logging.getLogger("httpx").info(sentinel)',
-        'logging.getLogger("httpx").disabled = True',
+        boundary,
+        'logging.getLogger("httpx").disabled = True\n        ' + boundary,
     )
     monkeypatch.setattr(checks, "MAIL_READ_PROBE", probe)
     check = checks.mail_privacy(Path(__file__).resolve().parents[3])
@@ -120,6 +169,8 @@ def test_mail_changes_cover_both_read_operations(source):
     snapshot = SimpleNamespace(files=[source], base="main")
     assert checks._mail_sources(snapshot.files)
     assert not checks._mail_sources(["src/gaia/agents/tools/_email_other/file.py"])
+    assert checks.paired_tests(repo, snapshot) == sorted(suites)
+    suites.append("tests/unit/test_email_id_redaction.py")
     assert checks.paired_tests(repo, snapshot) == sorted(suites)
 
 

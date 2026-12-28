@@ -145,11 +145,13 @@ account name and the no-reply address will be visible in Git history. Chat,
 background proposals and the self-tester have no publish tool.
 
 Quick and full self-tests start with a missing message, an empty message
-and rejected message and thread IDs. A simulated HTTP 404 exercises the
-mail client without contacting a mailbox. GAIA checks the tool reply and
-logs, including the HTTP client's request log, for each synthetic ID. A
-failed read must leave the budget intact and allow the next read. Message
-and thread suites report failures separately. If you choose to fix an
+and rejected message and thread IDs. Simulated HTTP 404 and connection
+errors exercise Gmail and Microsoft Graph without contacting a mailbox.
+GAIA checks replies and logs for synthetic IDs, including encoded IDs,
+IDs fetched while listing an inbox and search terms. Unrelated HTTP logs
+must still work. A failed read must leave the budget intact and allow the
+next read. Message and thread suites report failures separately.
+If you choose to fix an
 HTTP error later, **Findings** keeps the operation and failure category.
 GAIA uses the same synthetic example in the repair and the draft PR.
 It stores no request URL, mailbox ID or error text in the finding.

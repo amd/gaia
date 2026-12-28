@@ -101,18 +101,19 @@ AREAS = {
 # A reported disclosure and an independent check can lead to the same
 # exercise. The supplied value is deliberately never part of the task.
 MAIL_DIAGNOSTIC = (
-    "Inspect the shared _fail helper and the read_email and get_thread error "
-    "paths in src/gaia/agents/tools/email_tools.py. With a synthetic mailbox, "
-    "have the backend reject a message ID or thread ID in an exception that "
-    "quotes that ID. Failed reads, empty threads and refusals must offer useful "
-    "guidance without echoing the requested ID in the tool result or logs. "
-    "The httpx INFO request log also includes IDs in request URLs. Protect "
-    "only mail requests. The provider base constants are already imported in "
-    "src/gaia/agents/tools/_email/__init__.py. Use identifier for the ID variable "
-    "and avoid credential-like variable names even in conditionals. Preserve "
-    "unrelated logging, normal provider errors, the read budget and successful "
-    "responses. Use MailService.dispatch in a new standalone test. Inject a "
-    "MockTransport returning HTTP 404. Check caplog.text. Never call a real provider."
+    "Use a synthetic mailbox. Inspect _fail, read_email and get_thread in "
+    "src/gaia/agents/tools/email_tools.py. Keep requested IDs out of errors and "
+    "logs. Handle str, repr and percent-encoded forms, malformed IDs, empty threads "
+    "and refusals. Preserve useful detail, budgets and success. For list_inbox and "
+    "search_email, a failed fetch can expose IDs from the provider or search terms. "
+    "Omit paths and transport exception text in _get in src/gaia/agents/tools/_email/gmail.py "
+    "and src/gaia/agents/tools/_email/graph.py. Keep HTTP status and exception type. "
+    "Use the existing base constants in src/gaia/agents/tools/_email/__init__.py "
+    "to filter httpx INFO URLs for Gmail and Graph mail only. Preserve Graph events "
+    "and unrelated logging. Use identifier for ID variables and '[id omitted]' "
+    "as the replacement text. Add a standalone "
+    "MailService.dispatch regression with MockTransport HTTP 404 and caplog.text. "
+    "Never call a real provider."
 )
 
 # Each of these fixed exercises can be recovered later from just the code.
@@ -123,7 +124,8 @@ MAIL_HTTP = {
         "Use an httpx MockTransport returning HTTP 404. "
         + (
             "Check that neither the tool result nor the httpx INFO log contains "
-            "the requested identifier. Preserve unrelated logging."
+            "the requested identifier, including repr and URL-encoded forms. "
+            "Exercise both Gmail and Graph. Preserve unrelated logging."
             if symptom == "disclosure"
             else "Confirm the request reaches the transport, returns a useful error "
             "without the identifier and charges no read budget."
@@ -132,6 +134,16 @@ MAIL_HTTP = {
     for area, operation in (("mail-read", "read_email"), ("mail-thread", "get_thread"))
     for symptom in ("disclosure", "http-404")
 }
+MAIL_HTTP["inbox/disclosure"] = (
+    "Call list_inbox on a synthetic mailbox. Use httpx MockTransport to return "
+    "a Gmail message ID, then HTTP 404 for its details. Keep the status without "
+    "including the ID or request path in the tool result or logs."
+)
+MAIL_HTTP["mail-search/disclosure"] = (
+    "Call search_email on a synthetic mailbox. Raise httpx.ConnectError with "
+    "the request URL in a MockTransport. Omit Gmail message IDs and Graph "
+    "search terms from errors and logs. Preserve the exception type."
+)
 
 # The only evidence carried forward from a turn is an allowlisted pair.
 # Vary the reproduction with the failure without attaching any source event.

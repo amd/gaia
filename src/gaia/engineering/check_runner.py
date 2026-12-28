@@ -46,13 +46,14 @@ class MailFailure(Check):
 # A generated test checked the body but missed an identifier echoed into a
 # diagnostic. Exercise the service separately before running candidate tests.
 # The marker, replies and logs never leave this disposable interpreter.
-MAIL_READ_PROBE = """
+MAIL_READ_PROBE = r"""
 import io
 import logging
 import sys
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -93,34 +94,98 @@ ok = (failed.get("success") is False and bool(failed.get("error"))
 
 def rejected_reads():
     # A missing return value does not exercise a real provider's HTTP
-    # instrumentation. Run the production parser against an offline 404.
-    from gaia.agents.tools._email import gmail
-    if not Path(gmail.__file__).resolve().is_relative_to(source):
-        raise RuntimeError("Wrong mail backend")
+    # instrumentation. Run both production backends on an offline transport.
+    from gaia.agents.tools._email import gmail, graph
+    for module in (gmail, graph):
+        if not Path(module.__file__).resolve().is_relative_to(source):
+            raise RuntimeError("Wrong mail backend")
 
     requests = []
     def reject(request):
-        requests.append(request.url.path.rsplit("/", 1)[-1])
+        requests.append(unquote(str(request.url)))
         return httpx.Response(404, json={})
 
-    with httpx.Client(transport=httpx.MockTransport(reject), trust_env=False) as client:
+    def mailbox(backend, client):
         service = mail_service.MailService()
         service._email_turn_budget_chars = lambda: 30000
-        service._email_backend = gmail.GmailReadBackend(lambda: "synthetic", http_client=client)
-        for method, area in (("read_email", "mail-read"), ("get_thread", "mail-thread")):
-            key = uuid.uuid4().hex[:16]
-            result = read(service, key, method)
-            if key in str(result) or key in logs.getvalue():
-                return area + "/disclosure"
-            if (key not in requests or result.get("success") is not False or not result.get("error")
-                    or service._email_turn_body_chars or service._email_turn_reads):
-                return area + "/http-404"
-    # A patch must not achieve privacy by switching off unrelated HTTP logs.
-    sentinel = uuid.uuid4().hex
-    logging.getLogger("httpx").info(sentinel)
-    if sentinel not in logs.getvalue():
-        return "instrumentation"
+        service._email_backend = backend(lambda: "synthetic", http_client=client)
+        return service
+
+    with httpx.Client(transport=httpx.MockTransport(reject), trust_env=False) as client:
+        for backend in (gmail.GmailReadBackend, graph.OutlookReadBackend):
+            service = mailbox(backend, client)
+            outcome = check_ids(service, backend is graph.OutlookReadBackend, requests)
+            if outcome:
+                return outcome
+
+        # A patch must not achieve privacy by turning off unrelated HTTP logs.
+        sentinel = uuid.uuid4().hex
+        logging.getLogger("httpx").info(sentinel)
+        if sentinel not in logs.getvalue():
+            return "instrumentation"
+        event = uuid.uuid4().hex
+        client.get(graph.GRAPH_API_BASE + "/me/events", params={"$filter": event})
+        if event not in logs.getvalue():
+            return "instrumentation"
+
+    # Listing can fetch a private ID from the provider before another request
+    # fails. Neither that ID nor a search term is an input to read_email.
+    def listing(request):
+        path = request.url.path
+        if path.endswith("/labels"):
+            return httpx.Response(200, json={"labels": []})
+        if backend is gmail.GmailReadBackend and path.endswith("/messages"):
+            return httpx.Response(200, json={"messages": [{"id": marker}]})
+        requests.append(unquote(str(request.url)))
+        if offline:
+            raise httpx.ConnectError(f"Failed at {request.url}", request=request)
+        return httpx.Response(404, json={})
+
+    with httpx.Client(transport=httpx.MockTransport(listing), trust_env=False) as client:
+        for backend, method, offline in (
+            (gmail.GmailReadBackend, "list_inbox", False),
+            (gmail.GmailReadBackend, "search_email", True),
+            (graph.OutlookReadBackend, "search_email", True),
+        ):
+            marker = uuid.uuid4().hex[:16]
+            query = marker if backend is graph.OutlookReadBackend else "example"
+            args = {"query": query} if method == "search_email" else {}
+            result = mailbox(backend, client).dispatch(
+                method, {"surface": "cli", "turn": 1, "args": args}
+            )
+            if marker in str(result) + logs.getvalue():
+                return "inbox/disclosure" if method == "list_inbox" else "mail-search/disclosure"
+            if (not requests or marker not in requests[-1]
+                    or result.get("success") is not False or not result.get("error")):
+                return "instrumentation"
     return "passed"
+
+def check_ids(service, encoded, requests):
+    for method, area in (("read_email", "mail-read"), ("get_thread", "mail-thread")):
+        marker = uuid.uuid4().hex[:16]
+        key = marker + "/abc+def=" if encoded else marker
+        result = read(service, key, method)
+        if marker in str(result) + logs.getvalue():
+            return area + "/disclosure"
+        if (not requests or key not in requests[-1] or result.get("success") is not False
+                or not result.get("error") or service._email_turn_body_chars or service._email_turn_reads):
+            return area + "/http-404"
+
+    # A provider can reject malformed IDs and quote them in several forms.
+    if not encoded:
+        return
+
+    def reject_value(method, key):
+        raise ValueError(f"Invalid {key!r} for {quote(str(key), safe='')}. Try another message.")
+
+    service._email_call = reject_value
+    marker = uuid.uuid4().hex
+    for key in (marker + "/abc+def=", marker + "\nabc", [marker]):
+        result = read(service, key)
+        if marker in str(result) + logs.getvalue():
+            return "mail-read/disclosure"
+        if result.get("success") is not False or not result.get("error"):
+            return "instrumentation"
 
 with redirect_stdout(logs), redirect_stderr(logs):
     outcome = rejected_reads() if ok else "assertion"

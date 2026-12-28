@@ -45,9 +45,9 @@ GTEST_CASE = re.compile(
     re.MULTILINE,
 )
 # Bump on changes to required checks or the publication approval payload.
-# Before v8, the mail disclosure draft used a different reproduction.
+# Before v9, mail checks missed encoded IDs and failed secondary requests.
 # Reconcile pending submissions before asking for another approval.
-VERIFICATION_VERSION = 8
+VERIFICATION_VERSION = 9
 MAIL_SOURCES = {"src/gaia/mail_service.py", "src/gaia/agents/tools/email_tools.py"}
 # Some error text and defaults are also part of the public settings API.
 # Only these pinned unit-test class names may supplement filename matches.
@@ -372,7 +372,13 @@ def paired_tests(repo, candidate: Candidate) -> list[str]:
         # A single renderer handles errors for both operations. A change to
         # a provider's transport can affect either of them too.
         paired.update(
-            available.intersection((CASES["mail-read"], CASES["mail-thread"]))
+            available.intersection(
+                (
+                    CASES["mail-read"],
+                    CASES["mail-thread"],
+                    "tests/unit/test_email_id_redaction.py",
+                )
+            )
         )
     for path in candidate.files:
         if node := ADJACENT.get(path):
@@ -572,9 +578,12 @@ def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> d
                             ast.parse((folder / name).read_text(encoding="utf-8-sig"))
                     if selected["pytest"]:
                         repairs.require()
-                        if _mail_sources(candidate.files) or record.get(
-                            "finding", ""
-                        ).startswith(("mail-read/", "mail-thread/")):
+                        finding = record.get("finding", "")
+                        if (
+                            _mail_sources(candidate.files)
+                            or finding in MAIL_HTTP
+                            or finding.startswith(("mail-read/", "mail-thread/"))
+                        ):
                             results.append(mail_privacy(folder))
                             repairs.require()
                         results.append(python_tests(folder, selected["pytest"], env))
