@@ -92,25 +92,27 @@ def test_a_behavior_change_cannot_remove_or_weaken_the_existing_test(replacement
     assert checks._contract(original)[0] == checks._contract(original[:-1] + "0")[0]
 
 
-@pytest.mark.parametrize("edit_fails", [True, False])
+@pytest.mark.parametrize("second", ["failed", "failed_checks", "interrupted"])
 def test_the_single_correction_uses_categories_not_test_output(
-    tmp_path, monkeypatch, edit_fails
+    tmp_path, monkeypatch, second
 ):
     monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
     repairs = Repairs(EngineeringService(tmp_path / "jobs", developer_mode=True))
     finding = Finding("inbox", "duplicate")
-    record = repairs.create(finding, "gaia")
     calls = []
 
     def edit(task, **kwargs):
         calls.append((task, kwargs["previous_tree"]))
+        if len(calls) == 2 and second == "interrupted":
+            raise coder.CoderError("private-output")
         return coder.FixResult(
             "local",
             "opaque",
             "a" * 40,
             "gaia",
             coder.NATIVE_MODEL,
-            int(edit_fails and len(calls) == 2),
+            int(second == "failed" and len(calls) == 2),
+            steps=3,
             changed_files=["src/gaia/app.py"],
             answer="private-output",
         )
@@ -129,14 +131,23 @@ def test_the_single_correction_uses_categories_not_test_output(
         )
 
     monkeypatch.setattr(checks, "verify", verify)
-    result = repairs.repair(record, finding.task(), run_tests=True)
-    assert len(calls) == 2 and result.attempts == 2 and result.exit_code == 1
+    if second == "interrupted":
+        # Exercise the exception handler used by UI and chat, synchronously.
+        monkeypatch.setattr(repairs.workers, "start", lambda name, work: work())
+        record = repairs.start(finding, "gaia", coder.NATIVE_MODEL)
+    else:
+        record = repairs.create(finding, "gaia")
+        result = repairs.repair(record, finding.task(), run_tests=True)
+        assert result.attempts == 2 and result.exit_code == 1
+    assert len(calls) == 2
     assert "independent test failed" in calls[1][0]
     assert calls[1][1] == "b" * 40
     assert "private-output" not in str(calls) + str(repairs.list())
     final = repairs.get(record["fix_id"])
-    if edit_fails:
+    assert final["steps"] == (3 if second == "interrupted" else 6)
+    if second != "failed_checks":
         assert final["status"] == "failed" and final["first_checks"]
+        assert final["attempts"] == 2
         assert not final["checks"] and not final["scenes"] and not final["revision"]
     else:
         assert final["status"] == "failed_checks"

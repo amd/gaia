@@ -201,6 +201,9 @@ class Repairs:
         if not run_tests or result.exit_code:
             return result
         outcome = verify(self, record["fix_id"], record["revision"])
+        # The UI, CLI and self-test exception handlers hold this same object.
+        # Keep it current when verification loads a separate copy from disk.
+        record.update(outcome)
         if outcome["status"] != "verified":
             failures = {
                 item["status"]
@@ -238,9 +241,10 @@ class Repairs:
                     "For C++ use an existing cpp/tests/test_*.cpp suite. For Agent UI use a focused .test.tsx file."
                 )
                 previous_tree = outcome["revision"]
-                record = self.save(
-                    outcome,
+                self.save(
+                    record,
                     status="running",
+                    attempts=2,
                     first_checks=outcome["checks"],
                     checks=[],
                     scenes=[],
@@ -262,6 +266,7 @@ class Repairs:
                 if result.exit_code:
                     return result
                 outcome = verify(self, record["fix_id"], record["revision"])
+                record.update(outcome)
         result.verification = {"status": outcome["status"], "checks": outcome["checks"]}
         if outcome["status"] != "verified":
             result.exit_code = 1
