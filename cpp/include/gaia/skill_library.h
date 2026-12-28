@@ -154,6 +154,9 @@ public:
     /// `applied` receives how many changes took effect.
     Skill loadEffective(const std::string& name, size_t* applied = nullptr) const;
 
+    /// A chat can turn off Python tools without closing the skill or unregistering its runner.
+    void setToolRunnerCheck(std::function<bool()> check) { toolRunnerCheck_ = std::move(check); }
+
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
 
@@ -257,6 +260,7 @@ private:
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
     AvailabilityCheck availability_;
+    std::function<bool()> toolRunnerCheck_;
     Skill checkedPromptSkill(const std::string& name, const Skill& meta) const;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta, bool userPin);
     std::string learnedBody(const Skill& authored, size_t* applied) const;

@@ -317,6 +317,7 @@ size_t ToolRegistry::size() const {
 
 void ToolRegistry::clear() {
     tools_.clear();
+    missingToolHint_ = {};
     preApproved_.clear();
 }
 

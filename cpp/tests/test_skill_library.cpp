@@ -155,6 +155,57 @@ Call sheet-check/verify_sheet.
     EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "it can't be called here";
 }
 
+TEST(SkillLibraryTest, AToolHintNeedsOneOpenOwnerAndAWorkingRunner) {
+    TempTree t;
+    for (const std::string name : {"cost-check", "sheet-check"}) {
+        t.raw("user", name, "---\nname: " + name + R"(
+description: Check a workbook.
+metadata:
+  gaia:
+    tools:
+      - name: verify_sheet
+        description: Recalculate a workbook.
+---
+
+Check the totals.
+)");
+    }
+    bool online = true;
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.setToolRunnerCheck([&online] { return online; });
+    lib.registerTools(reg);
+    const auto addRunner = [&] {
+        reg.registerTool("run_skill_tool", "Run a skill's tool", [](const json&) -> json { return json::object(); });
+    };
+    addRunner();
+    const auto open = [&](const std::string& name) {
+        return reg.executeTool("load_skill", json{{"name", name}}).at("instructions").get<std::string>();
+    };
+    const auto error = [&](const std::string& name) {
+        return reg.executeTool(name, json::object()).at("error").get<std::string>();
+    };
+
+    const std::string call = "call run_skill_tool with skill=sheet-check";
+    const std::string missing = "Tool 'verify_sheet' not found";
+    ASSERT_NE(open("sheet-check").find(call), std::string::npos);
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos);
+    online = false;
+    EXPECT_EQ(error("verify_sheet"), missing);
+    const std::string paused = open("sheet-check");
+    EXPECT_EQ(paused.find(call), std::string::npos);
+    EXPECT_NE(paused.find("Internet access is off for this chat"), std::string::npos);
+    online = true;
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos);
+
+    ASSERT_NE(open("cost-check").find("call run_skill_tool with skill=cost-check"), std::string::npos);
+    EXPECT_EQ(error("verify_sheet"), missing);
+    EXPECT_NE(error("sheet-check/verify_sheet").find(call), std::string::npos);
+    reg.clear();
+    addRunner();
+    EXPECT_EQ(error("sheet-check/verify_sheet"), "Tool 'sheet-check/verify_sheet' not found");
+}
+
 TEST(SkillLibraryTest, BrokenSkillIsReportedNotThrown) {
     TempTree t;
     t.raw("user", "broken", "no frontmatter here\n");
