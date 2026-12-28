@@ -51,6 +51,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "connect_card.h"
 #include "daemon_watch.h"
 #include "delegation.h"
 #include "embedded_skills.h"
@@ -360,8 +361,10 @@ public:
             const auto masked = agent_.maskedMemoryCall(call);
             emit(masked ? *masked : call);
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data},
-                  {"preview", toolResultPreview(ranTool, data)}});
+            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
+                          {"preview", toolResultPreview(ranTool, data)}};
+            nameConnectCardTool(event, agent_.tools(), ranTool);
+            emit(event);
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }

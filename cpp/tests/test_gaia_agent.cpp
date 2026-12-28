@@ -23,6 +23,7 @@
 #include "../src/text_util.h"
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
+#include "../agents/gaiacpp/connect_card.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/standalone_browser.h"
 #include "../agents/gaiacpp/task_checks.h"
@@ -15988,4 +15989,35 @@ TEST(GaiaAgentTest, AWiderPassAnswersAFailureOnlyForPytest) {
         ASSERT_TRUE(gap.has_value()) << c.wide;
         EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << c.wide << ": " << gap->reason;
     }
+}
+
+// ---- The Connect button is offered by the tool that ran, not by the call's spelling ----
+
+TEST(ConnectCardTest, AResultWithACardNamesTheToolThatRan) {
+    gaia::ToolRegistry tools;
+    const auto add = [&tools](const std::string& name) {
+        gaia::ToolInfo tool;
+        tool.name = name;
+        tool.callback = [](const gaia::json&) { return gaia::json::object(); };
+        tools.registerTool(std::move(tool));
+    };
+    const auto ran = [&tools](const std::string& calledAs, const gaia::json& data) {
+        gaia::json event = {{"type", "tool_result"}, {"tool", calledAs}, {"data", data}};
+        gaia::nameConnectCardTool(event, tools, calledAs);
+        return event.value("ran", "no ran");
+    };
+    const gaia::json card = {{"connect_card", {{"kind", "connect_account"}}}};
+    add("list_inbox");
+    add("run_skill_tool");
+    EXPECT_EQ(ran("list_inbox", card), "list_inbox");
+    EXPECT_EQ(ran("List_Inbox", card), "list_inbox");
+    EXPECT_EQ(ran("inbox", card), "list_inbox");
+    EXPECT_EQ(ran("run_skill_tool", {{"result", card}}), "run_skill_tool");
+    EXPECT_EQ(ran("list_inbox", gaia::json::object()), "no ran");
+    EXPECT_EQ(ran("list_inbox", "text"), "no ran");
+
+    // A server's tool with the same ending is what another spelling reaches.
+    add("mcp_notes_list_inbox");
+    EXPECT_EQ(ran("list_inbox", card), "list_inbox");
+    EXPECT_EQ(ran("List_Inbox", card), "mcp_notes_list_inbox");
 }
