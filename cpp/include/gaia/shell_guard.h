@@ -72,6 +72,8 @@ struct ShellJudgement {
     std::string refusal;
     /// Extra words for the refusal ("cd would leave the folder"). May be "".
     std::string outsideWhy;
+    /// A possible path in text still needs its usual folder check, but no scratch suggestion.
+    bool outsideMention = false;
 
     /// Why the check cannot tell where the command reads or writes. "" = it can.
     std::string opaque;

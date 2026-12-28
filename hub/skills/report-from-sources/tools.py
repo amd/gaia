@@ -129,12 +129,13 @@ def series_from_workbook(
     orientation: str = "auto",
     filters: str = "",
 ) -> dict:
-    """Read named time series from a spreadsheet, CSV or JSON file for chosen periods, cited to their cells.
+    """Read time series from a spreadsheet, CSV or JSON file with source cells.
 
-    Time series only: the table needs period labels (years, quarters, months,
-    dates). Echoes matched_label; an ambiguous label lists candidates, a
-    missing one the nearest. Values come back as stored with cells, units and
-    a provenance line; periods_available counts every period with data.
+    The table needs period labels such as years, quarters, months or dates.
+    Returns matched_label or suggests alternatives. Includes stored values,
+    units and sources. periods_available counts all periods with data.
+    "2025Q1, 2025" reads the quarter and annual total. Mixed frequencies
+    return chart_error and need separate charts.
 
     Args:
         file_path: Absolute path of the .xlsx/.xlsm/.csv/.tsv/.json file.
@@ -236,6 +237,15 @@ def chart_into_workbook(
             orientation=orientation,
             filters=filters or None,
         )
+        if result.get("chart_error"):
+            return _error(result["chart_error"], notes=result["notes"])
+        for entry in result["series"]:
+            if not any(v is not None for v in entry["values"]) and result.get("notes"):
+                return _error(
+                    f"Series {entry['matched_label']!r} has no values to chart. "
+                    + " ".join(result["notes"]),
+                    notes=result["notes"],
+                )
         names = chart_names(result["series"])
         series = dict(zip(names, (e["values"] for e in result["series"])))
         wanted_secondary = _labels(secondary_labels)
