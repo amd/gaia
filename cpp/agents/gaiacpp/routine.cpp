@@ -263,13 +263,32 @@ std::string reviewCode(const std::string& ext, const std::string& text, bool emb
     const auto startsRegex = [&](size_t i) {
         if (!i) return true;
         const auto prev = text.find_last_not_of(" \t", i - 1);
-        return prev == text.npos || std::string_view("(=,:![?").find(text[prev]) != std::string_view::npos;
+        return prev == text.npos || std::string_view("(=,:![?{").find(text[prev]) != std::string_view::npos;
     };
     auto code = text;
+    std::vector<unsigned> templates;
     for (size_t i = 0; i < text.size();) {
         const char ch = text[i];
         size_t end;
-        if ((ch == '#' && (python || preprocessor(i))) || (!python && text.compare(i, 2, "//") == 0)) {
+        if (script && (ch == '`' || (ch == '}' && !templates.empty() && !templates.back()))) {
+            // Skip only the literal parts of a JS template. A nested
+            // template can otherwise hide an entire sort or comparison.
+            // Strings, comments and regexes in expressions are handled
+            // by the ordinary scanner below. Never evaluate source.
+            if (ch == '}') templates.pop_back();
+            end = i + 1;
+            while (end < text.size()) {
+                const auto c = text[end++];
+                if (c == '\\') ++end;
+                else if (c == '`') break;
+                else if (c == '$' && end < text.size() && text[end] == '{') {
+                    if (templates.size() >= 8) return {};
+                    templates.push_back(0);
+                    ++end;
+                    break;
+                }
+            }
+        } else if ((ch == '#' && (python || preprocessor(i))) || (!python && text.compare(i, 2, "//") == 0)) {
             end = text.find('\n', i);
         } else if (!python && text.compare(i, 2, "/*") == 0) {
             end = text.find("*/", i + 2);
@@ -299,21 +318,23 @@ std::string reviewCode(const std::string& ext, const std::string& text, bool emb
                 } else ++end;
             }
         } else {
+            if (!templates.empty()) {
+                if (ch == '{') ++templates.back();
+                else if (ch == '}') --templates.back();
+            }
             ++i;
             continue;
         }
         end = (std::min)(end, code.size());
         std::fill(code.begin() + i, code.begin() + end, ' ');
-        // Simple f-strings and template strings can contain real calls.
+        // Simple f-strings can contain real calls.
         // Look inside one level only. Never evaluate the expression.
         const bool formatted = python && i && (ch == '"' || ch == '\'') &&
                                (text[i - 1] == 'f' || text[i - 1] == 'F');
-        if (!embedded && (formatted || (script && ch == '`'))) {
+        if (!embedded && formatted) {
             const auto literal = text.substr(i, end - i);
             for (auto pos = literal.find('{'); pos != literal.npos; pos = literal.find('{', pos + 1)) {
-                if (script && (!pos || literal[pos - 1] != '$' || (pos >= 2 && literal[pos - 2] == '\\')))
-                    continue;
-                if (python && pos + 1 < literal.size() && literal[pos + 1] == '{') {
+                if (pos + 1 < literal.size() && literal[pos + 1] == '{') {
                     ++pos;
                     continue;
                 }
@@ -326,6 +347,7 @@ std::string reviewCode(const std::string& ext, const std::string& text, bool emb
         }
         i = end;
     }
+    if (!templates.empty()) return {};
     return code;
 }
 
@@ -536,6 +558,72 @@ int repeatedChecks(const RoutineSnapshot& skill) {
         seen |= flags;
     }
     return repeated;
+}
+
+// A file-specific reminder belongs with the file the user named, even
+// when an earlier read contains exactly the same sort or comparison.
+// No name allows a general check in a new chat. An ambiguous name allows
+// none. These strings select advice only and never authorize file access.
+std::optional<std::string> reviewTarget(const std::string& question) {
+    if (question.find('.') == question.npos) return std::nullopt;
+    // Start from a file ending. An unfamiliar or absolute path is
+    // still an explicit target, never permission to pick a different one.
+    static const std::regex rooted(R"((?:[a-zA-Z]:[\\/]|(?:^|[\s("'@=\x60])[\\/]))");
+    if (std::regex_search(question, rooted)) return "";
+    static const std::regex suffix(
+        R"(\.(?:py[wi]?|[cm]?[jt]sx?|cc|cpp|cxx|c|go|rs|h|hpp|java|cs|rb|kt|swift)\b)", std::regex::icase);
+    static const std::regex relative(R"([a-z0-9_./\\-]{1,256})", std::regex::icase);
+    // "Fix the cutoff, leave a.py alone" names a file only to
+    // exclude it. Do not transfer that instruction to a different file.
+    static const std::regex excluded(
+        R"(\b(?:not|don't|never|without|avoid|leave|ignore|skip|except|exclude|outside|instead of|rather than)\b)",
+        std::regex::icase);
+    static const std::regex untouched(R"(^[\s"'\x60]*(?:(?:is|stays|remains) )?(?:untouched|unchanged|off[- ]limits|alone)\b)",
+                                      std::regex::icase);
+    std::optional<std::string> name;
+    for (std::sregex_iterator it(question.begin(), question.end(), suffix), end; it != end; ++it) {
+        const auto sep = question.find_last_of(" \t\r\n(\"'\x60@,;=", it->position());
+        const auto at = sep == question.npos ? 0 : sep + 1;
+        const size_t stop = it->position() + it->length();
+        // A space inside a quoted path must not make its suffix look
+        // like an independent name in the current folder.
+        const std::string_view quotes = "\"'\x60";
+        if (stop < question.size() && quotes.find(question[stop]) != quotes.npos &&
+            (!at || question[at - 1] != question[stop])) return "";
+        if (at && quotes.find(question[at - 1]) != quotes.npos &&
+            (stop >= question.size() || question[stop] != question[at - 1])) return "";
+        auto item = question.substr(at, stop - at);
+        if (!std::regex_match(item, relative) || (stop < question.size() &&
+            std::string_view(" \t\r\n,;:!?)\"'\x60.").find(question[stop]) == std::string_view::npos)) return "";
+        if (stop + 1 < question.size() && question[stop] == '.' &&
+            std::string_view(" \t\r\n").find(question[stop + 1]) == std::string_view::npos) return "";
+        const auto boundary = at ? question.find_last_of(".!?;\n", at - 1) : question.npos;
+        const auto start = boundary == question.npos ? 0 : boundary + 1;
+        if (std::regex_search(question.substr(start, at - start), excluded) ||
+            std::regex_search(question.substr(stop, 48), untouched)) return "";
+        std::replace(item.begin(), item.end(), '\\', '/');
+        if (item.rfind("./", 0) == 0) item.erase(0, 2);
+        if (item.empty() || item[0] == '/' || item.find("../") != item.npos ||
+            (name && *name != item)) return "";
+        name = std::move(item);
+    }
+    return name;
+}
+
+bool reviewMatches(const std::optional<std::string>& target, const std::string& folder, const json& file) {
+    if (!target) return true;
+    const auto p = file.find("path");
+    if (target->empty() || p == file.end() || !p->is_string()) return false;
+    auto name = p->get<std::string>();
+    auto base = folder;
+#ifdef _WIN32
+    std::replace(name.begin(), name.end(), '\\', '/');
+    std::replace(base.begin(), base.end(), '\\', '/');
+#endif
+    if (!base.empty() && base.back() != '/') base += '/';
+    if (!base.empty() && name.rfind(base, 0) == 0) name.erase(0, base.size());
+    if (name.rfind("./", 0) == 0) name.erase(0, 2);
+    return name == *target;
 }
 
 std::string specificHint(const RoutineSnapshot& skill, const std::string& request, const json& file) {
@@ -776,9 +864,18 @@ void GaiaAgent::beginRoutine() {
             }
             return;
         }
-        if (!routineFresh_ || !t.signals.empty() || MemoryStore::holdsCredential(question)) return;
-        auto data = contract(question);
-        if (!data.key.empty()) {
+        if (!t.signals.empty() || MemoryStore::holdsCredential(question)) return;
+        if (!routineFresh_) {
+            // With an active transcript, use only a self-contained current
+            // question. Never infer a target from old messages, prefetch
+            // files, offer scripts or answer locally on a follow-up.
+            if (question.size() > 4096 || question != turnRequest() || hasTurnMaterial() ||
+                !featureAvailable("file_read") || reviewTarget(question).value_or("").empty() ||
+                !requestedChecks(question).value_or(0)) return;
+            t.kind = UserPractice::codingTask(question);
+            if (t.kind.empty()) return;
+            t.key = sectionDigest(t.kind);
+        } else if (auto data = contract(question); !data.key.empty()) {
             if (!turnUsesNativeTools() || !tools().hasTool("build_transform") ||
                 tools().isWithheld("build_transform")) return;
             t.key = data.key;
@@ -860,7 +957,7 @@ std::string GaiaAgent::routineContext() const {
     }
     if (t.offer) return "\nThis data operation recurs. First call build_transform to automate it in Lua. "
                         "Use global input for this JSON, never include data values. Then independently answer the user.";
-    if (t.kind.rfind("code-", 0) == 0 && t.event == "matched") {
+    if (routineFresh_ && t.kind.rfind("code-", 0) == 0 && t.event == "matched") {
         auto advice = guidance(t.prior.state.value("tactics", 0), t.kind);
         if (!advice.empty()) return t.preferences + "\nPrior coding practice, if applicable." + advice;
     }
@@ -878,7 +975,7 @@ std::optional<std::string> GaiaAgent::routineRead(size_t index) const {
 void GaiaAgent::adviseRoutine(const std::string& name, json& result) {
     auto& t = routine_;
     if (t.kind.rfind("code-", 0) != 0 || t.event == "relearning") return;
-    if (t.kind != "code-review" && !t.key.empty() && result.is_object() && !result.contains("workflow_note")) {
+    if (routineFresh_ && t.kind != "code-review" && !t.key.empty() && result.is_object() && !result.contains("workflow_note")) {
         const bool timedOut = name == "bash_execute" && !t.advised && commandTimeout(result);
         const bool edited = (name == "file_edit" || name == "file_write") && result.contains("success") &&
                             result["success"] == true && t.prior.state.value("check_budget", 0) > 0;
@@ -901,6 +998,7 @@ void GaiaAgent::adviseRoutine(const std::string& name, json& result) {
     if (t.event != "matched" || t.advised || name != "file_read" ||
         !result.contains("content") || !result["content"].is_string() || result.contains("error") ||
         !routineLive() || hasTurnMaterial()) return;
+    if (!reviewMatches(reviewTarget(routineText_), workingFolder(), result)) return;
     const auto hint = specificHint(t.prior, routineText_, result);
     if (!hint.empty()) {
         result["review_check"] = hint;
@@ -1421,6 +1519,10 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         bool ok = complete, prepared = false, attemptedEdit = false, timedOut = false;
         const bool coding = t.kind.rfind("code-", 0) == 0;
         const auto focus = coding ? requestedChecks(routineText_) : std::nullopt;
+        const auto target = coding ? reviewTarget(routineText_) : std::nullopt;
+        const auto folder = target ? workingFolder() : std::string{};
+        bool readTarget = false, editedAfterRead = false;
+        int targetWrites = 0;
         std::set<std::string> seen, failedTests, passingTests;
         for (const auto& call : calls) {
             if (coding && call.name == "bash_execute" && call.executed) {
@@ -1450,9 +1552,14 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
             if (call.executed && edit) {
                 if (t.kind == "code-review" || (t.kind == "code-tests" && !testPath(call.args))) return;
                 attemptedEdit = true;
+                if (coding && reviewMatches(target, folder, call.args)) {
+                    ++targetWrites;
+                    editedAfterRead = readTarget;
+                }
             }
             if (!call.executed || !call.ok()) ok = false;
             if (call.name == "file_read" && call.args.contains("path") && call.args["path"].is_string()) {
+                if (coding && reviewMatches(target, folder, call.args)) readTarget = true;
                 if (call.step == 0) prepared = true;
                 ++reads;
                 const auto path = call.args["path"].get<std::string>();
@@ -1463,7 +1570,12 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
                 ++writes;
                 passingTests.clear();
                 verifiedRun = false;
-                if (coding) flags |= codePattern(call.args, focus);
+                // The user may name a production module while asking for
+                // regression tests. The test-only destination was checked
+                // above. Preserve the editing tactic without attributing
+                // a code pattern in those tests to the production module.
+                if (coding) flags |= ExactEdit;
+                if (coding && reviewMatches(target, folder, call.args)) flags |= codePattern(call.args, focus);
             } else if (call.name == "file_write" && call.executed && call.ok()) {
                 ++writes;
                 passingTests.clear();
@@ -1477,6 +1589,14 @@ void GaiaAgent::finishRoutine(std::int64_t request, std::int64_t answer, const s
         verifiedRun = verifiedRun && ok && !timedOut;
         if (verifiedRun) flags |= Recheck;
         const bool success = ok && !timedOut && reads && (coding ? (writes || t.kind == "code-review") : named);
+        // Two patches to the target can undo or replace each other.
+        // We have individual edits, not a verified final diff.
+        if (targetWrites > 1) flags &= ~reviewChecks;
+        // Follow-ups cannot retire a method or promote an unverified
+        // change. Require this turn's named read, matching edit and a
+        // successful test after the last edit, all in a distinct chat.
+        if (!routineFresh_ && (!fresh || !editedAfterRead || writes != 1 || !verifiedRun || !success ||
+                               !(flags & reviewChecks))) return;
         if (coding && writes && fresh && success) state["review_sample"] = flags & reviewChecks;
         // A timeout alone is never a positive example. The reminder
         // expires after two successful edits in this project and task kind.

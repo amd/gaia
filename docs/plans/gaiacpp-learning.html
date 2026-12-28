@@ -49,7 +49,7 @@ button[aria-pressed="false"]:hover{background:#d4e0db}
 table{width:100%;border-collapse:collapse;font-size:.88rem;text-align:right;white-space:nowrap}
 td,th{padding:12px 17px;border-bottom:1px solid #e1e6e4}th{font-size:.775rem;letter-spacing:.005em;background:#f1f4f2;font-weight:650;color:var(--muted)}
 td:first-child,th:first-child{text-align:left;padding-left:24px}td:last-child,th:last-child{padding-right:24px}td:first-child{font-weight:600}
-tr:last-child>td{border-bottom:0}tbody tr:hover{background:#f6faf7}.arrow{color:#788b90;margin:0 5px}td .badge{margin-left:6px}
+tr:last-child>td{border-bottom:0}tbody tr:hover{background:#f6faf7}.arrow{color:var(--muted);margin:0 5px}td .badge{margin-left:6px}
 .total{font-weight:650;background:#f0f4f2}thead{position:sticky;top:0;z-index:1}
 details{border-top:1px solid var(--line)}summary{padding:15px 24px;font-weight:600;color:var(--good)}
 details>div:not(.scroll){padding:0 24px 19px}details p+p,.text p+p{margin-top:12px}
@@ -119,6 +119,8 @@ td:first-child,th:first-child{padding-left:8px}td:last-child,th:last-child{paddi
 .arch .lesson-quote.reverse{color:#fff;border:1px solid #478078}
 .arch .lesson-path>div:not(:last-child):after{color:#98e4cb}
 .arch .small,.arch>.takeaway{color:#dcf0eb}
+.arch .small a{color:var(--aqua)}.arch .small a:hover{color:white}
+#prompt-storage{color:var(--ink)}#prompt-storage .small,#prompt-storage .lesson-path>div:not(:last-child):after{color:var(--ink2)}
 .arch .box .grid3{background:var(--navy);padding:24px}
 .arch .lesson-quote.reverse{background:#174e50}
 .learn-story,.learn-times,.lesson-path{display:grid;gap:16px;margin:24px 0}
@@ -168,6 +170,9 @@ table.q4grid{width:100%;border-collapse:separate;border-spacing:0;font-size:.88r
 @media(max-width:600px){.q4grid td,.q4grid th{padding:9px 10px}#q4overview .q4row label{width:100%}}
 @media print{#q4list{max-height:none;overflow:visible}}
 
+#active-chat>p:not(.kicker){max-width:89ch}
+#active-chat .scroll+p,#active-chat p+p,#active-chat details{margin-top:15px}
+#active-chat .path{margin-bottom:18px}#active-chat .path>div{align-self:stretch}
 #which-check h4{font-size:1.12rem;margin:22px 0 10px}
 #which-check .scroll{margin-top:14px}
 #stability .q4grid{table-layout:fixed;white-space:normal}
@@ -513,6 +518,7 @@ draw();
 <tr><td><a href="#commit-titles">Pasted text triggers the wrong skill</a></td><td class="gain">30.4% → 96.7% correct on 415 fresh titles</td><td>Rewriting a headline did not trigger coding advice. Some wording in older titles still suppressed useful reminders on code tasks.</td></tr>
 <tr><td><a href="#code-hints">A coding reminder appears on the wrong file</a></td><td class="gain">47.7% → 99.9% correct in two other projects</td><td>Gaia stopped spending the reminder on documentation. It missed two sorts and gave one unnecessary reminder on code.</td></tr>
 <tr><td><a href="#which-check">Several habits fit the same code</a></td><td class="gain">25% → 75% correct on real issues (+50 points)</td><td>After 36 real edits Gaia chose well on 27 of 36 unfamiliar issues. Adding 28,610 older chats changed none of those decisions. It still missed nine useful checks.</td></tr>
+<tr><td><a href="#active-chat">An old file looks just like the current one</a></td><td class="gain">50.1% → 100% correct (+49.9 points)</td><td>Across 349 deliberately confusing file pairs, the revision sent no reminder to the wrong file. Active chat history still costs tokens. The opening instructions stayed the same size.</td></tr>
 <tr><td><a href="#field-confusion">A familiar file changes meaning</a></td><td class="gain">72 wrong shortcuts → 0</td><td>Gaia rechecks a suspect shortcut when previously linked columns stop agreeing. A different kind of change can still escape that check.</td></tr>
 <tr><td><a href="#skill-evidence">A well-used skill looks like a new one</a></td><td class="gain">0 of 5 → 5 of 5 counts correct</td><td>All five used to show 12 supporting chats. The ranking now distinguishes 4,096 chats from 256 with no extra history saved.</td></tr>
 <tr><td><a href="#ranking-cost">Counting old uses gets slow</a></td><td class="gain">2,492 ms → 116 ms (95.3% less time)</td><td>With a million links between chats and skills, a new library can count the links directly. Older libraries need to check for duplicates.</td></tr>
@@ -934,6 +940,33 @@ draw();
 <p>We used 33 other on-topic issues and eight controls to tune the code, then reserved the remaining revisions. On the 132 on-topic development replays, the earlier build gave 20 helpful, 80 unrelated and 32 silent responses. The revision gave 88 helpful, 0 unrelated and 44 silent. On the 32 unrelated replays, silence went from 12 to 32. The real-edit comparison starts at the first build that could record each edit’s category. Changes to both recording and recall can affect the outcome.</p>
 </details>
 </article>
+<article class="box pad space" id="active-chat">
+<p class="kicker">A chat that stays open · 349 pairs of files · controlled replies</p>
+<h3>What if Gaia reads the wrong file first?</h3>
+<p class="takeaway"><b>With two similar files in view, the earlier build spent its one reminder on the wrong file 347 times out of 349.</b> It also missed all 698 direct requests after a conversation had started. The revision got all 2,094 decisions right, including the 1,047 times it should say nothing. These are deliberately difficult file choices. They do not estimate how often this problem occurs in ordinary use.</p>
+<div class="path" aria-label="A reminder follows the user's requested file">
+<div><h3>The earlier discussion</h3><p>We looked at an old price list. Several missing discounts caused trouble.</p></div><span aria-hidden="true">→</span>
+<div><h3>Today’s request</h3><p>“Fix the cutoff in <code>src/order.py</code>.” Gaia recognizes a past fix about what happens at the exact limit.</p></div><span aria-hidden="true">→</span>
+<div><h3>The other file</h3><p>Gaia reads <code>old/order.py</code> first. Even if the code looks right, the folder is wrong. The reminder waits.</p></div><span aria-hidden="true">→</span>
+<div><h3>The requested file</h3><p>On reading <code>src/order.py</code>, Gaia sees a matching comparison. A short check for values below, at and above the limit arrives with it.</p></div>
+</div>
+<div class="scroll"><table class="q4grid"><thead><tr><th>What should happen?</th><th>Before</th><th>Revised</th><th>Change in accuracy</th></tr></thead><tbody>
+<tr><td>Use the right file in a new chat</td><td>2 / 349 · 0.6%</td><td>349 / 349 · 100.0%</td><td class="gain">+99.4 points</td></tr>
+<tr><td>Use it after one earlier exchange</td><td>0 / 349 · 0.0%</td><td>349 / 349 · 100.0%</td><td class="gain">+100.0 points</td></tr>
+<tr><td>Use it after twelve earlier exchanges</td><td>0 / 349 · 0.0%</td><td>349 / 349 · 100.0%</td><td class="gain">+100.0 points</td></tr>
+<tr><td>Respect a restriction on the check</td><td>349 / 349 · 100.0%</td><td>349 / 349 · 100.0%</td><td class="">Unchanged</td></tr>
+<tr><td>Wait when a follow-up leaves the issue open</td><td>349 / 349 · 100.0%</td><td>349 / 349 · 100.0%</td><td class="">Unchanged</td></tr>
+<tr><td>Leave an excluded file alone</td><td>349 / 349 · 100.0%</td><td>349 / 349 · 100.0%</td><td class="">Unchanged</td></tr>
+<tr><td>All controlled decisions</td><td>1,049 / 2,094 · 50.1%</td><td>2,094 / 2,094 · 100.0%</td><td class="gain">+49.9 points</td></tr>
+</tbody></table></div>
+<p><b>Did the chat grow?</b> The opening instructions, earlier messages and current question each stayed the same size between builds on every test. The live conversation itself still matters. Twelve earlier exchanges contributed as much as 29,227 bytes. The system message stayed at 16,043 bytes. A model with a small window can still run out of room.</p>
+<p><b>What did the extra help cost?</b> Across the 698 follow-ups that gained a reminder, the added text was 35,356 bytes. The added fields cost an estimated 9,912 Qwen4 tokens, about 14 per follow-up, measured separately. The agent never reread earlier files to create that note.</p>
+<details><summary>How we tried to fool it and what still needs testing</summary><div class="text">
+<p>We used 346 distinct function texts from 176 files in <a href="https://github.com/pytest-dev/pytest/tree/7e39deb2c29710126057a64899e0770f433b6822">pytest</a>, <a href="https://github.com/microsoft/playwright/tree/854ed017757ddb4c8f064fbc8360e1f6e2c8921e">Playwright</a> and <a href="https://github.com/pandas-dev/pandas/tree/e398c4f39b69f77267604d3497d8a5d25175c459/pandas/core">pandas</a>. Each pair came from different files containing the same kind of operation. In 165 pairs the filenames were identical and the folders differed. We used six versions of each request. Conversations contained real source excerpts and scripted discussion of other issues. Gaia opened both files. We checked that their contents were intact and scored the placement of the reminder.</p>
+<p>The first change still missed sorting calls inside nested text expressions and treated “leave this file alone” as a reason to assist with that file. Those cases guided the revision. Pandas supplied 157 more pairs after that change. We cannot infer success on a new codebase or a correct repair from these checks.</p>
+<p>A direct follow-up has to identify one supported relative path and a known problem. Ambiguous or absolute paths can receive no file-specific reminder. An active chat can teach a pattern after reading that target, making one matching edit and passing a recognized test afterward. Undoing or overwriting the edit cannot count as that example. Full code review and testing still matter.</p>
+</div></details>
+</article>
 <article class="box pad space" id="coding-advice">
 <p class="kicker">Confusing similar jobs · 197 requests to the native agent</p>
 <h3>Can a request to explain a bug erase a good coding habit?</h3>
@@ -1152,8 +1185,8 @@ draw();
 </figure>
 <p class="small space"><b>Where it lives.</b> The native agent uses SQLite in the local Gaia profile. The learned part of the system prompt has versions. User preferences, workflow steps and small programs have separate records. Undoing a prompt does not undo a file change or revert the model. Deleting a source chat removes dependent lessons. A full memory wipe invalidates pending writers.</p>
 <article class="box pad space" id="prompt-storage">
-<h3>Why saying “hello” used to cost extra disk space</h3>
-<p class="takeaway">Gaia needs to know which instructions a chat started with. The first saved question already tells Gaia that the chat exists. Now it saves a separate record only when it chooses a particular workflow or prompt version.</p>
+<h3>How Gaia keeps an old chat on the same instructions</h3>
+<p class="takeaway">A chat keeps the instructions it started with, even after you close Gaia. Saying “hello” already creates a saved chat. Gaia writes an extra record only when it chooses a specific workflow or version of the instructions.</p>
 <figure class="lesson-path" aria-label="How Gaia resumes a chat after a prompt change">
 <div><small>1 · Monday</small><b>You say hello</b><p>Gaia saves the chat. No workflow applies.</p></div>
 <div><small>2 · Tuesday</small><b>Another chat teaches a shortcut</b><p>Gaia approves a short instruction for comparing files.</p></div>

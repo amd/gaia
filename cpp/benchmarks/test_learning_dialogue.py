@@ -27,6 +27,40 @@ from learning_eval import query
 
 
 class CodeReviewChecks(unittest.TestCase):
+    def test_adjacent_files_never_share_a_target_or_the_same_text(self):
+        tags = set(checks.PATCHES)
+        functions = [
+            ("src/a.py", 1, "one", tags),
+            ("src/a.py", 6, "two", tags),
+            ("src/b.py", 9, "three", tags),
+            ("src/b.py", 13, "three", tags),
+        ]
+        cases = list(checks.neighboring_pairs(functions, 24))
+        self.assertEqual(len(cases), len(tags) * 3)
+        for tag, target, neighbor in cases:
+            self.assertIn(tag, target[3])
+            self.assertIn(tag, neighbor[3])
+            self.assertNotEqual(target[0], neighbor[0])
+            self.assertNotEqual(target[2], neighbor[2])
+        with self.assertRaisesRegex(ValueError, "from two files"):
+            list(checks.neighboring_pairs(functions[:2], 4))
+        with self.assertRaisesRegex(ValueError, "positive"):
+            list(checks.neighboring_pairs(functions, 0))
+
+    def test_active_history_excludes_both_answers_and_suggests_other_checks(self):
+        tasks = [(f"work{i}", 1, f"sample-{i}", {"scan"}) for i in range(8)]
+        skip = {"sample-1", "sample-3"}
+        messages = checks.thread_for(tasks, 7, 3, "sort", skip)
+        self.assertEqual([m["role"] for m in messages], ["user", "assistant"] * 3)
+        self.assertEqual(
+            [m["content"].splitlines()[-1] for m in messages[::2]],
+            ["sample-7", "sample-0", "sample-2"],
+        )
+        for message in messages:
+            self.assertNotIn(checks.FOCUS["sort"][0], message["content"])
+        with self.assertRaisesRegex(ValueError, "independent"):
+            checks.thread_for(tasks, 5, 7, "missing", skip)
+
     def test_mixed_checks_always_use_a_supported_alternative_on_the_same_code(self):
         examples = [
             ("a", 1, "sample", {"missing"}),

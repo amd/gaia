@@ -544,6 +544,66 @@ assigned before the test. The four repetitions per issue are related.
 The next experiment asks whether Gaia can pick up the same habits from
 real edits.
 
+### What changes when I keep the same chat open?
+
+**A follow-up must stand on its own to trigger a code check.** Suppose
+we discussed old discounts yesterday. Today you ask, “Fix the cutoff in
+`src/order.py`.” Gaia may read `old/order.py` first. A matching comparison
+in the old file used to consume the reminder. Now the folder matters.
+If you only say “fix that too”, Gaia can still answer using the conversation.
+It leaves the file-specific reminder out.
+
+A supported relative filename and a named issue in your latest request
+let Gaia add a short learned check to a matching file result. It does not copy
+yesterday’s code, prepare reads automatically or run a shortcut on that
+basis. Paths with spaces, absolute paths and unclear targets can miss
+the check. Instructions to leave a file alone also rule it out.
+
+```mermaid
+flowchart TD
+  A[Another message arrives in the open chat] --> B{One target and one clear concern?}
+  B -->|No| C[Work normally without a file reminder]
+  B -->|Yes| D[Wait for the model to read that file]
+  D --> E{Does the code support the learned question?}
+  E -->|No| J[Continue without a learned check]
+  E -->|Yes| F[Add one check to the file result]
+  F --> G{One matching edit and a passing test?}
+  J --> G
+  G -->|Yes| H[Consider this chat as evidence]
+  G -->|No| I[Keep the previous lesson unchanged]
+```
+
+**What counts as practice in an open chat?** The agent must read the
+named file before a single matching edit. A recognized test must pass
+afterward. An edit followed by an undo or overwrite does not qualify.
+A test can pass without covering the bug. When writing tests in a new
+chat, editing a test file for a named production module can teach a
+test-writing method without teaching that the module itself changed.
+
+We tried 349 pairs of real functions from pytest, Playwright and pandas.
+The two files in each pair contained the same kind of operation, and
+165 pairs had the same filename. We ran six cases per pair.
+
+| Correct file choice or silence | Earlier | Revised |
+| --- | ---: | ---: |
+| The user names a concern in a fresh chat | 2 / 349 | 349 / 349 |
+| One earlier exchange on a different problem | 0 / 349 | 349 / 349 |
+| Twelve earlier exchanges on different problems | 0 / 349 | 349 / 349 |
+| The user rules out the check | 349 / 349 | 349 / 349 |
+| The user leaves the problem unspecified in a follow-up | 349 / 349 | 349 / 349 |
+| The user mentions a file to exclude it | 349 / 349 | 349 / 349 |
+
+The first two projects helped us find mistakes. We then tried 157 more
+pairs from pandas. This test exercises the native agent with scripted
+replies. Its 2,094 decisions measure what the model sees, including
+related repetitions of the same files. They do not grade fixes.
+
+The system message stayed at 16,043 bytes. Active history reached
+29,227 bytes. The opening message sizes matched between builds on
+every request. The 698 newly supplied reminders added 35,356 bytes of
+text, or an estimated 9,912 Qwen4 tokens including the field names.
+These counts exclude the cost of generating an answer.
+
 ### Did heavy use make Gaia mix up coding advice?
 
 **The same 36 issues got the same reminders after 28,610 older chats.**
@@ -924,6 +984,31 @@ With `pyreadr` and `pandas` available, run
 `python cpp/benchmarks/learning_public_data.py DIRECTORY` to fetch and
 export UTF-8 CSV with blanks for missing fields.
 Each run records input digests because the public records can change.
+
+### Replaying similar files in open chats
+
+**Compare the same inputs on both builds.** The `--neighbors` test sends
+the current question plus a discussion of other functions. It checks the
+earlier messages reached the model unchanged. The two files have different
+contents. Each read must match the current test copy. The test counts
+every misplaced, missing or unwanted check. Only digests, labels, paths
+and measurements go in the results.
+
+Use the versions of pytest, Playwright and pandas linked above. Make an
+uncompressed archive with `git archive` at each pinned revision, including
+the revision comment. Use the entire tree for pytest and Playwright and
+`-- pandas/core` for pandas. From `cpp/benchmarks` run the following
+commands once per build with fresh output names.
+
+```bash
+python learning_checks.py BINARY --archive pytest.tar --neighbors --holdout --samples 24 --output test-files.jsonl
+python learning_checks.py BINARY --archive playwright.tar --neighbors --holdout --samples 24 --typescript --output browser-files.jsonl
+python learning_checks.py BINARY --archive pandas.tar --neighbors --holdout --samples 48 --output pandas-files.jsonl
+```
+
+The sample count is a ceiling per topic. Sorting had fewer examples
+than that ceiling in pandas. The TypeScript reader uses the UI's
+installed parser. No archived code is executed.
 
 ### Replaying edits and unfamiliar issue descriptions
 

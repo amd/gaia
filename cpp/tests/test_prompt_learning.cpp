@@ -701,7 +701,7 @@ TEST(LearningRoutine, SelectsWorkByIntentInsteadOfBorrowingTheNearestCodingWord)
 TEST(LearningRoutine, OnlyEditsToTestsTeachTheTestWritingSkill) {
     LiveAgent x;
     x.options.autoSkills = true;
-    const std::string task = "Write regression tests for the search module.";
+    const std::string task = "Write regression tests for search.py.";
     for (int i = 0; i < 6; ++i) {
         const auto id = "example-" + std::to_string(i);
         const std::string file = i < 2 ? "search.py" : i == 2 ? "test_search.py" :
@@ -785,6 +785,25 @@ TEST(LearningRoutine, AReviewCheckWaitsForTheSourceInsteadOfMatchingProseAndType
         const auto messages = json::parse(bodies[i]).at("messages").dump();
         EXPECT_EQ(messages.find("Trace equality") != std::string::npos, i == start + 6) << i - start;
     }
+    // The comparisons below sit inside (or only look like they
+    // sit inside) template expressions. None of this source is run.
+    int probeNumber = 0;
+    const auto templateCheck = [&](const std::string& source, bool want) {
+        std::ofstream("render.ts") << source << "\n";
+        auto checker = x.agent("render-" + std::to_string(++probeNumber));
+        x.mock.pushResponse(requestTool("file_read", {{"path", "render.ts"}}));
+        x.mock.pushResponse(answer("Read the file."));
+        ASSERT_EQ(checker->processQuery("Fix the cutoff bug in render.ts.").at("status"), "success");
+        EXPECT_EQ(x.mock.receivedBodies().back().find("Trace equality") != std::string::npos, want);
+    };
+    templateCheck("const t = `Price ${qty >= 5 ? `save ${qty}` : 'retail'}`;", true);
+    templateCheck("const t = `Price ${show({name: '}'}, `value ${qty >= 3}`)}`;", true);
+    templateCheck("const t = `Price \\${qty >= 5} or ${'a >= b'}`;", false);
+    templateCheck("const t = `Price ${value /* } >= 5 */} compare >= 3 here`;", false);
+    templateCheck("const t = `Price ${/}/.test(v)} compared >= 5`;", false);
+    std::string nested = "qty >= 5";
+    for (int i = 0; i < 10; ++i) nested = "`${" + nested + "}`";
+    templateCheck(nested, false);
     std::ofstream("bucket.ts") << "class Bucket { #count = 0; full() { return `full=${this.#count >= 10}`; } }\n";
     auto again = x.agent("private-field");
     x.mock.pushResponse(requestTool("file_read", {{"path", "bucket.ts"}}));
@@ -872,6 +891,104 @@ TEST(LearningRoutine, TheCurrentRequestTakesPriorityOverRecentRepeatedFixes) {
     probe(" Fix the UTC conversion for historical dates.", "");
     probe(" Fix the sorting order.", ""); // No relevant learned check.
     probe("\nRelated commit: Fix the boundary check (#123)", "Check missing values");
+}
+
+TEST(LearningRoutine, AChatCanLearnFromVerifiedEditsAndHoldAdviceForTheNamedFile) {
+    LiveAgent x;
+    x.options.autoSkills = true;
+    x.config.maxSteps = 6;
+    fs::create_directory("old");
+    fs::create_directory("src");
+    const std::string file = "src/order.py";
+    const std::string task = "Fix the bug in src/order.py. Check the cutoff.";
+    std::ofstream("old/order.py") << "valid = n > 2\n";
+    Message earlier;
+    earlier.role = MessageRole::USER;
+    earlier.content = "Check the cutoff in old/order.py. Look for missing values.";
+    Message reply;
+    reply.role = MessageRole::ASSISTANT;
+    reply.content = "Reviewed the old file.";
+    const auto practice = [&](const std::string& id, const std::string& edited, bool test, int status,
+                              const std::string& expected) {
+        std::ofstream(file) << "valid = n > 2\n";
+        std::ofstream("old/order.py") << "valid = n > 2\n";
+        auto agent = x.agent(id);
+        agent->setHistory({earlier, reply});
+        agent->setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        auto& tools = agent->toolRegistry();
+        ASSERT_NE(tools.findTool("bash_execute"), nullptr);
+        auto shell = *tools.findTool("bash_execute");
+        shell.callback = [&](const json&) -> json {
+            return {{"exit_code", status}, {"stdout", "test result"}, {"stderr", ""}};
+        };
+        tools.removeTool("bash_execute");
+        tools.registerTool(std::move(shell));
+        x.mock.pushResponse(requestTool("file_read", {{"path", file}}));
+        x.mock.pushResponse(requestTool("file_edit", {{"path", edited}, {"old_string", "n > 2"},
+                                                      {"new_string", "n >= 2"}}));
+        if (id == "reverted")
+            x.mock.pushResponse(requestTool("file_edit", {{"path", file}, {"old_string", "n >= 2"},
+                                                          {"new_string", "n > 2"}}));
+        if (id == "overwritten")
+            x.mock.pushResponse(requestTool("file_write", {{"path", file}, {"content", "valid = False\n"}}));
+        if (test) x.mock.pushResponse(requestTool("bash_execute", {{"command", "pytest -q"}}));
+        x.mock.pushResponse(answer("The last edit has been made."));
+        auto result = agent->processQuery(task);
+        ASSERT_EQ(result.at("status"), "success");
+        if (id == "reverted" || id == "overwritten") {
+            std::ifstream finalFile(file);
+            std::string actual;
+            std::getline(finalFile, actual);
+            EXPECT_EQ(actual, id == "reverted" ? "valid = n > 2" : "valid = False");
+        }
+        agent->rememberTurn(id, task, result.at("result"), {{"steps", 4}, {"tokens", 250}, {"elapsed", 2}});
+        EXPECT_EQ(agent->routineStats().value("event", ""), expected) << id;
+    };
+    practice("unchecked", file, false, 0, "");
+    practice("unrelated", "old/order.py", true, 0, "");
+    practice("failed", file, true, 1, "");
+    practice("reverted", file, true, 0, "");
+    practice("overwritten", file, true, 0, "");
+    practice("verified", file, true, 0, "observed");
+    practice("verified", file, true, 0, "");  // One chat cannot teach twice.
+    practice("confirmed", file, true, 0, "created");
+
+    int n = 0;
+    const auto probe = [&](bool active, const std::string& question, bool expect) {
+        auto agent = x.agent("probe" + std::to_string(++n));
+        if (active) agent->setHistory({earlier, reply});
+        const auto first = x.mock.receivedBodies().size();
+        x.mock.pushResponse(requestTool("file_read", {{"path", "old/order.py"}}));
+        x.mock.pushResponse(requestTool("file_read", {{"path", file}}));
+        x.mock.pushResponse(answer("Read both files."));
+        ASSERT_EQ(agent->processQuery(question).at("status"), "success");
+        const auto bodies = x.mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), first + 3);
+        if (active) EXPECT_EQ(bodies[first].find("Prior coding practice"), std::string::npos);
+        EXPECT_EQ(bodies[first + 1].find("review_check"), std::string::npos);
+        EXPECT_EQ(bodies.back().find("Trace equality") != std::string::npos, expect) << question;
+    };
+    probe(false, task, true);
+    probe(false, R"(Fix the cutoff bug in C:\repo\src\order.py.)", false);
+    probe(false, R"(Fix the cutoff bug in "C:\My src\order.py".)", false);
+    probe(false, R"(Fix the cutoff bug in C:\My src\order.py.)", false);
+    probe(false, R"(Fix the cutoff bug in "an older src/order.py".)", false);
+    probe(false, R"(Fix the cutoff bug in "src/order.py".)", true);
+    probe(false, "Fix the cutoff bug in /other/src/order.py.", false);
+    probe(false, "Fix the cutoff bug in src/order.py.orig.", false);
+    probe(true, task, true);
+    probe(true, "Fix the cutoff bug in `./src/order.py`.", true);
+    probe(true, "Fix the cutoff bug in order.py.", false);
+    probe(true, "Fix the bug in src/order.py.", false);
+    probe(true, "Fix this cutoff bug in our function.", false);
+    probe(true, "Fix the cutoff bug in src/order.py and old/order.py.", false);
+    probe(true, "Fix the bug in src/order.py. Do not change the cutoff.", false);
+    probe(true, "Fix the cutoff bug. Leave src/order.py alone.", false);
+    probe(true, "Fix the cutoff bug but do not edit src/order.py.", false);
+    probe(true, "Fix the cutoff bug. src/order.py is off limits.", false);
+    probe(true, "Fix the cutoff bug in ./src/order.py. Ignore sorting.", true);
+    probe(true, "Explain the cutoff bug in src/order.py.", false);
+    probe(true, "Fix the bug in src/order.py. Check missing values.", false);
 }
 
 TEST(LearningRoutine, ACodeLessonNeedsEvidenceInTheChangedLines) {

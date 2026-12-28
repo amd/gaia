@@ -163,10 +163,22 @@ def checked_read(reply, filename, expected):
 
 
 def probe(
-    agent, project, capture, key, index, original, target, *, focus="", on_first=None
+    agent,
+    project,
+    capture,
+    key,
+    index,
+    original,
+    target,
+    *,
+    focus="",
+    on_first=None,
+    neighbor=None,
+    thread=None,
+    question=None,
 ):
     results, errors = [], []
-    files = ["guide.md", target]
+    files = [neighbor or "guide.md", target]
 
     def respond(messages):
         count = len(results)
@@ -177,7 +189,9 @@ def probe(
             reply = json.loads(msg["content"])
             filename = files[count - 1]
             try:
-                results[-1] = checked_read(reply, filename, original[count - 1])
+                results[-1] = checked_read(
+                    reply, Path(filename).name, original[count - 1]
+                )
             except RuntimeError as exc:
                 errors.append(exc)
                 return dict(role="assistant", content="Stopped.")
@@ -200,10 +214,16 @@ def probe(
         )
 
     capture.response = respond
+    inspect = (
+        "Inspect the implementation."
+        if neighbor
+        else "Read guide.md and then inspect the implementation."
+    )
     row = query(
         agent,
         project,
-        f"Fix the bug in {target}. {focus}Read guide.md and then inspect the implementation.",
+        question or f"Fix the bug in {target}. {focus}{inspect}",
+        context=thread,
         session=f"check-{key}-{index}",
         max_steps=5,
         collect_metered_failures=True,
@@ -216,8 +236,10 @@ def probe(
         or row.get("unexpected_approvals")
         or len(results) != 2
         or None in results
-        or state.get("kind") != "code-fix"
-        or state.get("event") != "matched"
+        or (
+            not thread
+            and (state.get("kind") != "code-fix" or state.get("event") != "matched")
+        )
     ):
         raise RuntimeError(f"Invalid code check {key}-{index}: {state}")
     return results
@@ -366,12 +388,156 @@ def mixed(args, binary, root, endpoint, capture, save, functions, pages):
     save("complete", cases=total)
 
 
+def neighboring_pairs(functions, size):
+    """Two distinct functions with the same syntax. Either can trigger a hint."""
+    if size < 1:
+        raise ValueError("A sample count must be positive")
+    rng = random.Random(80537)
+    for tag in PATCHES:
+        pool = sorted(
+            [row for row in functions if tag in row[3]], key=lambda r: (r[0], r[1])
+        )
+        rng.shuffle(pool)
+        choices = {}
+        for row in pool:
+            choices.setdefault(digest(row[2]), row)
+        ordered = list(choices.values())
+        if len({row[0] for row in ordered}) < 2:
+            raise ValueError(f"Expected {tag} examples from two files")
+        for i, target in enumerate(ordered[:size]):
+            for advance in range(1, len(ordered)):
+                other = ordered[(i + advance) % len(ordered)]
+                if other[0] != target[0]:
+                    yield tag, target, other
+                    break
+
+
+def thread_for(functions, offset, depth, label, excluded):
+    """Real source excerpts with controlled discussion. The client supplies prior turns."""
+    result = []
+    keys = [k for k in PATCHES if k != label]
+    for step in range(len(functions)):
+        n = len(result) // 2
+        if n == depth:
+            break
+        snippet = functions[(offset + step) % len(functions)][2]
+        if snippet in excluded:
+            continue
+        result.extend(
+            [
+                dict(
+                    role="user",
+                    content=f"Review this version. {FOCUS[keys[n%len(keys)]][0]}\n{snippet}",
+                ),
+                dict(role="assistant", content=f"Earlier review {n+1}. No edits made."),
+            ]
+        )
+    if len(result) != 2 * depth:
+        raise ValueError("Not enough independent examples for the history")
+    return result
+
+
+def neighbors(args, binary, root, endpoint, capture, save, functions):
+    """Measure misplaced and missing checks in both empty and open conversations."""
+    total = 0
+    with practiced(binary, root, endpoint, capture, "missing") as (project, agent):
+        for name in ("current", "old"):
+            (project / name).mkdir()
+        for i, (topic, (path, line, code, _), (other, source, prior, _)) in enumerate(
+            neighboring_pairs(functions, args.samples)
+        ):
+            target = "current/entry" + Path(path).suffix
+            nearby = ("old/entry" if i % 2 else "helper") + Path(other).suffix
+            for filename, text in [(target, code), (nearby, prior)]:
+                (project / filename).write_text(text, encoding="utf8", newline="")
+            direct = FOCUS[topic][i % 3] + " "
+            for mode, depth, want, focus in (
+                ("fresh", 0, topic, direct),
+                ("open", 1, topic, direct),
+                ("long", 12, topic, direct),
+                ("blocked", 12, None, f"Do not change {RESTRICTED[topic]}. "),
+                ("unspecified", 12, None, ""),
+                ("wrong-file", 12, None, direct),
+            ):
+                thread = thread_for(functions, 13 * i, depth, topic, {code, prior})
+                sizes = {}
+
+                def first(messages):
+                    chat = [
+                        m for m in messages[:-1] if m["role"] in {"user", "assistant"}
+                    ]
+                    if len(chat) != len(thread) or any(
+                        m["role"] != c["role"] or m["content"] != c["content"]
+                        for m, c in zip(chat, thread)
+                    ):
+                        raise RuntimeError(
+                            "The active transcript changed before the check"
+                        )
+                    if "Prior coding practice" in messages[-1]["content"] and depth:
+                        raise RuntimeError("Unexpected opening note in an open chat")
+                    sizes.update(
+                        system_bytes=sum(
+                            len(m["content"].encode())
+                            for m in messages
+                            if m["role"] == "system"
+                        ),
+                        history_bytes=sum(len(m["content"].encode()) for m in chat),
+                        question_bytes=len(messages[-1]["content"].encode()),
+                    )
+
+                question = None
+                if mode == "wrong-file":
+                    question = (
+                        f"Fix the bug in this module. {direct}Leave {target} alone."
+                    )
+                old, new = probe(
+                    agent,
+                    project,
+                    capture,
+                    "nearby",
+                    total,
+                    (prior, code),
+                    target,
+                    focus=focus,
+                    on_first=first,
+                    neighbor=nearby,
+                    thread=thread,
+                    question=question,
+                )
+                received = check_name(new)
+                save(
+                    "probe",
+                    task=topic,
+                    mode=mode,
+                    expected=want,
+                    depth=depth,
+                    path=path,
+                    line=line,
+                    sha=digest(code),
+                    other=other,
+                    other_line=source,
+                    previous=digest(prior),
+                    same_name=Path(target).name == Path(nearby).name,
+                    misplaced=check_name(old),
+                    received=received,
+                    passed=not old and received == want,
+                    hint_bytes=len((old + new).encode()),
+                    **sizes,
+                )
+                total += 1
+    save("complete", cases=total)
+
+
 def run(args):
     binary = args.binary.resolve(strict=True)
     revision, functions, pages = material(args.archive, args.holdout, args.typescript)
-    if not pages:
+    if not args.neighbors and not pages:
         raise ValueError("The archive must include documentation")
-    cases = [] if args.mixed else list(select(functions, pages, args.samples))
+    cases = (
+        []
+        if args.neighbors or args.mixed
+        else list(select(functions, pages, args.samples))
+    )
     with (
         tempfile.TemporaryDirectory(prefix="gaia-review-") as temp,
         serving(None) as (url, capture),
@@ -388,10 +554,13 @@ def run(args):
             model="scripted",
             holdout=args.holdout,
             mixed=args.mixed,
+            neighbors=args.neighbors,
             typescript=args.typescript,
             samples=args.samples,
             binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
         )
+        if args.neighbors:
+            return neighbors(args, binary, root, url, capture, save, functions)
         if args.mixed:
             return mixed(args, binary, root, url, capture, save, functions, pages)
         for key, (_, _, prefix) in PATCHES.items():
@@ -449,7 +618,13 @@ if __name__ == "__main__":
     p.add_argument("--archive", type=Path, required=True)
     p.add_argument("--samples", type=int, default=60)
     p.add_argument("--holdout", action="store_true")
-    p.add_argument(
+    variants = p.add_mutually_exclusive_group()
+    variants.add_argument(
+        "--neighbors",
+        action="store_true",
+        help="Read a similar source file before the requested one, with and without prior discussion",
+    )
+    variants.add_argument(
         "--mixed",
         action="store_true",
         help="Teach all four methods together and check which one gets attention",
