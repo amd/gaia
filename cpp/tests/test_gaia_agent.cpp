@@ -15898,8 +15898,10 @@ TEST(ConnectCardTest, AResultWithACardNamesTheToolThatRan) {
     EXPECT_EQ(ran("list_inbox", gaia::json::object()), "no ran");
     EXPECT_EQ(ran("list_inbox", "text"), "no ran");
 
-    // A server's tool with the same ending is what another spelling reaches.
+    // A full name still wins in another case. Only a unique ending identifies a server tool.
     add("mcp_notes_list_inbox");
     EXPECT_EQ(ran("list_inbox", card), "list_inbox");
-    EXPECT_EQ(ran("List_Inbox", card), "mcp_notes_list_inbox");
+    EXPECT_EQ(ran("List_Inbox", card), "list_inbox");
+    EXPECT_EQ(ran("notes_list_inbox", card), "mcp_notes_list_inbox");
+    EXPECT_EQ(ran("inbox", card), "");
 }
