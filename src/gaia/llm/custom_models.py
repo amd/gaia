@@ -28,11 +28,12 @@ from __future__ import annotations
 import copy
 import json
 import re
+import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import unquote, urlparse
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import quote, unquote, urlparse
 
 from gaia.this_pc import proxies_for
 
@@ -41,6 +42,9 @@ CONFIG_KEY = "custom_models"
 
 HF_HOSTS = ("huggingface.co", "hf.co")
 HF_API = "https://huggingface.co/api/models/{repo}?blobs=true"
+HF_FILE = "https://huggingface.co/{repo}/resolve/main/{path}"
+#: Most of a GGUF file read for its header; the token lists alone take several MB.
+GGUF_HEADER_CAP = 64 * 1024 * 1024
 #: Where each llama.cpp release's architecture names live.
 LLAMA_ARCH_SOURCE = (
     "https://raw.githubusercontent.com/ggml-org/llama.cpp/{tag}/src/llama-arch.cpp"
@@ -305,6 +309,150 @@ def _default_variant(
     return fitting[-1] if fitting else variants[0]
 
 
+# ── GGUF headers ───────────────────────────────────────────────────────────
+
+_GGUF_STRING, _GGUF_ARRAY = 8, 9
+#: struct format of each fixed-size GGUF metadata value type.
+_GGUF_SCALARS = {
+    0: "<B",
+    1: "<b",
+    2: "<H",
+    3: "<h",
+    4: "<I",
+    5: "<i",
+    6: "<f",
+    7: "<?",
+    10: "<Q",
+    11: "<q",
+    12: "<d",
+}
+
+
+class _GgufReader:
+    """Reads GGUF values from a download, pulling only the bytes it needs."""
+
+    def __init__(self, chunks: Iterator[bytes]):
+        self._chunks = chunks
+        self._buf = bytearray()
+        self._pos = 0
+
+    def take(self, n: int) -> bytes:
+        end = self._pos + n
+        if end > GGUF_HEADER_CAP:
+            raise ValueError(f"its header is over {GGUF_HEADER_CAP >> 20} MB")
+        while len(self._buf) < end:
+            chunk = next(self._chunks, None)
+            if chunk is None:
+                raise ValueError("the download ended inside its header")
+            self._buf += chunk
+        out = bytes(self._buf[self._pos : end])
+        self._pos = end
+        return out
+
+    def scalar(self, fmt: str) -> Any:
+        return struct.unpack(fmt, self.take(struct.calcsize(fmt)))[0]
+
+    def string(self) -> str:
+        return self.take(self.scalar("<Q")).decode("utf-8", errors="replace")
+
+    def value(self, kind: int) -> Any:
+        """The next value; an array is skipped and reads as None."""
+        if kind == _GGUF_STRING:
+            return self.string()
+        if kind == _GGUF_ARRAY:
+            item, count = self.scalar("<I"), self.scalar("<Q")
+            if item == _GGUF_STRING:
+                for _ in range(count):
+                    self.take(self.scalar("<Q"))
+            else:
+                self.take(struct.calcsize(self._format(item)) * count)
+            return None
+        return self.scalar(self._format(kind))
+
+    @staticmethod
+    def _format(kind: int) -> str:
+        if kind not in _GGUF_SCALARS:
+            raise ValueError(f"its header has an unknown value type {kind}")
+        return _GGUF_SCALARS[kind]
+
+
+def _context_length(value: Any) -> Optional[int]:
+    """*value* when it is a usable context length, else None."""
+    usable = isinstance(value, int) and not isinstance(value, bool) and value > 0
+    return value if usable else None
+
+
+def parse_gguf_header(chunks: Iterator[bytes]) -> Dict[str, Any]:
+    """``architecture``, ``chat_template`` and ``context_length`` of a GGUF file.
+
+    A value the header doesn't have, or a context length that isn't a positive
+    integer, is None. Raises ``ValueError`` when the header can't be read to its
+    end, so a missing value is never a truncated read.
+    """
+    reader = _GgufReader(chunks)
+    if reader.take(4) != b"GGUF":
+        raise ValueError("it is not a GGUF file")
+    version = reader.scalar("<I")
+    if version not in (2, 3):
+        raise ValueError(f"GAIA can't read GGUF version {version}")
+    reader.take(8)  # tensor count
+    architecture = template = None
+    windows: Dict[str, Optional[int]] = {}
+    for _ in range(reader.scalar("<Q")):
+        key = reader.string()
+        value = reader.value(reader.scalar("<I"))
+        if key == "general.architecture":
+            architecture = value
+        elif key == "tokenizer.chat_template":
+            template = value
+        elif key == f"{architecture}.context_length":
+            windows[key] = _context_length(value)
+        elif architecture is None and key.endswith(".context_length"):
+            # Held until the architecture is known; capped against a crafted file.
+            if len(windows) < 8:
+                windows[key] = _context_length(value)
+        if template and f"{architecture}.context_length" in windows:
+            break
+    return {
+        "architecture": architecture,
+        "chat_template": template,
+        "context_length": windows.get(f"{architecture}.context_length"),
+    }
+
+
+def _fetch_gguf_header(repo: str, path: str) -> Dict[str, Any]:
+    """:func:`parse_gguf_header` of one file in a repo, without downloading it all."""
+    import requests
+
+    try:
+        with _http_get(
+            HF_FILE.format(repo=repo, path=quote(path)),
+            headers={
+                "Range": f"bytes=0-{GGUF_HEADER_CAP - 1}",
+                "Accept-Encoding": "identity",
+            },
+            stream=True,
+        ) as resp:
+            if resp.status_code not in (200, 206):
+                raise CustomModelError(
+                    f"Hugging Face answered HTTP {resp.status_code} for {path} in "
+                    f"{repo}, so GAIA can't check the model. Try again later."
+                )
+            return parse_gguf_header(resp.iter_content(chunk_size=256 * 1024))
+    except requests.RequestException as e:
+        raise CustomModelError(
+            f"Could not read {path} from Hugging Face ({e}), so GAIA can't check "
+            "the model. Check your internet connection and try again."
+        ) from e
+    except ValueError as e:
+        if isinstance(e, CustomModelError):
+            raise
+        raise CustomModelError(
+            f"GAIA could not read the header of {path} in {repo}: {e}. Try again, "
+            "or pick another file or repo of this model."
+        ) from e
+
+
 # ── llama.cpp architecture support ─────────────────────────────────────────
 
 
@@ -332,11 +480,17 @@ def llamacpp_release(
     return str(version)
 
 
-def _http_get(url: str, headers: Optional[Dict[str, str]] = None):
+def _http_get(
+    url: str, headers: Optional[Dict[str, str]] = None, *, stream: bool = False
+):
     import requests
 
     return requests.get(
-        url, headers=headers or {}, timeout=HTTP_TIMEOUT, proxies=proxies_for(url)
+        url,
+        headers=headers or {},
+        timeout=HTTP_TIMEOUT,
+        proxies=proxies_for(url),
+        stream=stream,
     )
 
 
@@ -664,7 +818,31 @@ def inspect_link(
         f"{len(variants)} quantization{'s' if len(variants) != 1 else ''}",
     )
 
-    gguf = info.get("gguf") or {}
+    projector = _pick_projector(projectors)
+    extra = projector["size"] if projector else 0
+    try:
+        capacity = capacity_from_system_info(system_info)
+    except ModelFitError as e:
+        return fail("fit", "Fits this PC", str(e))
+
+    def verdict(v: Variant):
+        return check_fit((v.size_bytes + extra) / 1e9, capacity)
+
+    chosen = chosen_hint or _default_variant(variants, lambda v: verdict(v).fits)
+
+    gguf = dict(info.get("gguf") or {})
+    gguf["context_length"] = _context_length(gguf.get("context_length"))
+    # Hugging Face leaves these out for some repos, such as ones with subfolders.
+    fields = ("chat_template", "architecture", "context_length")
+    missing = [k for k in fields if not gguf.get(k)]
+    if missing:
+        try:
+            header = _fetch_gguf_header(link.repo, chosen.files[0])
+            gguf.update({k: header[k] for k in missing})
+        except CustomModelError as e:
+            # A model runs without a known context length; the report warns below.
+            if missing != ["context_length"]:
+                return fail("chat", "Chat model", str(e))
     template = str(gguf.get("chat_template") or "")
     if not template:
         return fail(
@@ -679,8 +857,9 @@ def inspect_link(
     try:
         if not architecture:
             raise CustomModelError(
-                f"Hugging Face doesn't report the GGUF architecture of "
-                f"{link.repo}, so GAIA can't check that llama.cpp loads it."
+                f"{chosen.files[0]} in {link.repo} doesn't name its architecture, "
+                "so GAIA can't check that llama.cpp loads it. Pick another GGUF "
+                "repo of this model."
             )
         tag = llamacpp_release(system_info, preferred_backend)
         report["llamacpp_version"] = tag
@@ -703,16 +882,6 @@ def inspect_link(
         f"{architecture} runs on llama.cpp {tag}",
     )
 
-    projector = _pick_projector(projectors)
-    extra = projector["size"] if projector else 0
-    try:
-        capacity = capacity_from_system_info(system_info)
-    except ModelFitError as e:
-        return fail("fit", "Fits this PC", str(e))
-
-    def verdict(v: Variant):
-        return check_fit((v.size_bytes + extra) / 1e9, capacity)
-
     report["variants"] = [
         {
             "quant": v.quant,
@@ -723,7 +892,6 @@ def inspect_link(
         }
         for v in variants
     ]
-    chosen = chosen_hint or _default_variant(variants, lambda v: verdict(v).fits)
     size_gb = round((chosen.size_bytes + extra) / 1e9, 1)
     tool_calling = "tools" in template
     report.update(
@@ -742,7 +910,7 @@ def inspect_link(
             ),
             "tool_calling": tool_calling,
             "size_gb": size_gb,
-            "context_length": gguf.get("context_length"),
+            "context_length": gguf["context_length"],
         }
     )
     fit = verdict(chosen)
@@ -758,6 +926,12 @@ def inspect_link(
     if low_disk:
         report["warnings"].append(low_disk)
 
+    if not gguf["context_length"]:
+        report["warnings"].append(
+            "GAIA couldn't find its context length, so it loads with a "
+            f"{ADDED_MODEL_CTX:,}-token window. If the model was made for less, long "
+            "chats may fail or give poor answers."
+        )
     if not tool_calling:
         report["warnings"].append(
             "Its chat template has no tool support, so GAIA can chat with it but "

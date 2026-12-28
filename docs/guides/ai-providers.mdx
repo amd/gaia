@@ -185,7 +185,10 @@ model list. Paste its link and GAIA checks it before saving anything:
   Lemonade can't download them for you. GAIA checks without your Hugging Face
   token, so a private repo you can see still counts as private.
 - **GGUF weights** and a **chat model** — the repo needs GGUF files and a chat
-  template; a base model without one can't hold a conversation.
+  template; a base model without one can't hold a conversation. When Hugging Face's
+  summary of the repo leaves out the template, architecture or context length, GAIA
+  reads what is missing from the start of the `.gguf` file it would download. If only
+  the context length can't be found, you can still add the model, with a warning.
 - **Supported architecture** — the model's architecture must be in the llama.cpp
   release your Lemonade runs. GAIA checks that release's own architecture table, so
   a model that needs a newer llama.cpp is refused with the release it was checked
