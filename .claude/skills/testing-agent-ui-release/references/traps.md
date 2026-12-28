@@ -184,3 +184,8 @@ Each line cost a wrong report. Read it before you call something passed, failed 
   failed. For each failure this PC "always has", run the same test on a build without the change.
 - **Read the failed steps of a right answer.** Four of seven good-looking spreadsheets had a checker
   call that heard only "not found", and one workbook went out unchecked.
+- **Prove a setting took effect before you time it.** `PUT /api/settings` answers 200 and ignores a
+  key it doesn't know, such as `harness_mode`, so a "Light" run measured the default mode. Read the
+  value back.
+- **List what GAIA left running after you quit it.** Seven `python -m http.server` processes from one
+  night were still serving the test folder. Match the command line, not only the program's name.
