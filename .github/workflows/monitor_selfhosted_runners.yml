@@ -25,22 +25,14 @@ jobs:
         id: runners
         run: |
           set -euo pipefail
-          # Read the runner list from runner_heartbeat.yml's matrix — the single
-          # committed source. Deliberately NOT the runners API: it needs
-          # `administration: read` (this token only has `actions: read`, so it
-          # always 403'd and silently fell through to a hardcoded list), and it
-          # returns runners that never publish a heartbeat, which this check
-          # would then report as permanently missing.
-          names=$(awk '/^ *runner: *$/{f=1;next} f&&/^ *- /{gsub(/^ *- */,"");print;next} f{exit}' \
-            .github/workflows/runner_heartbeat.yml | paste -sd, -)
-
-          if [ -z "$names" ]; then
-            echo "ERROR: no runners parsed from .github/workflows/runner_heartbeat.yml." >&2
-            echo "The heartbeat matrix is the source of truth for this check; if its" >&2
-            echo "format changed, update the parser above." >&2
-            exit 1
-          fi
-
+          # Read all probe names from the same matrix that schedules the heartbeat.
+          names=$(yq -o=json '.jobs.heartbeat.strategy.matrix.include' .github/workflows/runner_heartbeat.yml |
+            jq -er '
+              map(.runner) |
+              if length > 0 and (unique | length) == length and all(.[]; test("^[a-zA-Z0-9_-]+$"))
+              then join(",")
+              else error("Expected distinct, nonempty probe names in runner_heartbeat.yml")
+              end')
           echo "names=$names" >> "$GITHUB_OUTPUT"
           echo "Monitoring runners (from the heartbeat matrix): $names"
 
@@ -49,7 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           missing=""
           now=$(date -u +%s)
 
@@ -67,7 +59,9 @@ jobs:
             fi
 
             # Ignore expired artifacts: the blob is gone, so it proves nothing.
-            ts=$(jq -r '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .created_at // empty' hb.json)
+            ts=$(jq -r --arg name "heartbeat-$r" '
+              [.artifacts[] | select(.name == $name and .expired == false)] |
+              sort_by(.created_at) | last | .created_at // empty' hb.json)
 
             if [ -z "$ts" ]; then
               echo "  no live heartbeat artifact for $r"
@@ -92,7 +86,7 @@ jobs:
       - name: Fail if any runner missing
         if: steps.check.outputs.missing != ''
         run: |
-          echo "Missing or stale runners: ${{ steps.check.outputs.missing }}"
+          echo "Missing or stale heartbeats: ${{ steps.check.outputs.missing }}"
           exit 1
 
       # Only page on an actual runner outage. An infra error (artifact lookup
@@ -117,7 +111,7 @@ jobs:
                 },
                 {
                   "type": "TextBlock",
-                  "text": "The following runners are offline or missing heartbeats:",
+                  "text": "No recent heartbeat for these runner groups",
                   "wrap": true
                 },
                 {

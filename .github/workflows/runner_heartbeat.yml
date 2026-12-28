@@ -14,49 +14,26 @@ permissions:
 
 jobs:
   heartbeat:
+    name: heartbeat (${{ matrix.runner }})
     strategy:
       matrix:
-        # SINGLE SOURCE for which runners are monitored — monitor_selfhosted_runners.yml
-        # parses this list, so adding a runner here is all that is needed to
-        # start alerting on it. Only list runners that are actually registered:
-        # an unregistered name is never picked up and its job sits queued until
-        # GitHub cancels it at the 24h limit, which marks the whole run
-        # `cancelled` and buries the healthy runners' results.
-        #
-        # The static sjlab-stx-* runners are retired: #4534 moved their jobs to the
-        # ephemeral `xsj-dispatch` pool, which now provisions those boxes per job.
-        #
-        # An entry is a LABEL, not necessarily a machine. `devlab-dispatch` and
-        # `xsj-dispatch` are shared ephemeral pools; their runner names end
-        # in a per-session suffix (ephemeral-devlab-...-106625606856) that changes,
-        # so a name-pinned entry would target a runner that no longer exists and
-        # sit queued until the 24h cancel — the retired-runner failure above.
-        # The label is unique to that pool, so it proves at least one member is
-        # alive. It does NOT give per-machine coverage: one box can be dead for
-        # months and the rest of the pool will answer every beat. The per-host labels
-        # (host-x2-la01-*) would close that, but pinning to one re-creates exactly
-        # the queue-forever bug above the moment a host is retired.
-        #
-        # Keep this list dash-lines only — monitor_selfhosted_runners.yml parses it
-        # with awk and stops at the first line that is not `- `, so a comment
-        # between entries silently truncates the monitored set.
-        runner:
-          - devlab-dispatch
-          - xsj-dispatch
-      fail-fast: false  # Continue even if one runner fails
-    runs-on: [self-hosted, "${{ matrix.runner }}"]
+        # The monitor reads these stable names. Each label set must match one machine.
+        include:
+          - runner: devlab-dispatch
+            labels: '["self-hosted", "devlab-dispatch"]'
+          - runner: xsj-dispatch
+            labels: '["self-hosted", "xsj-dispatch"]'
+          # A different member of the shared pool can answer while Linux release jobs wait.
+          - runner: linux-strix-halo
+            labels: '["self-hosted", "Linux", "xsj-dispatch", "strix-halo"]'
+      fail-fast: false
+    runs-on: ${{ fromJSON(matrix.labels) }}
     # Caps execution only — GitHub starts this clock when a runner picks the job
     # up, so it does NOT bound queue time. An offline runner still waits the full
     # 24h queue limit; the `watchdog` job below is what makes that loud.
     timeout-minutes: 10
     steps:
-      # Named for the matrix entry, not `runner.name`: the monitor workflow looks
-      # up `heartbeat-<matrix entry>`, and for an ephemeral pool those differ —
-      # uploading under the session-suffixed name would leave the monitor finding
-      # nothing and paging every week on a healthy pool. Identical for the
-      # name-pinned entries, where the two are the same string. Which machine
-      # actually answered goes in the file body, since that is the part a label
-      # entry would otherwise lose.
+      # The machine name is ephemeral. Only the file contents should use it.
       - name: Create heartbeat file (Windows)
         if: runner.os == 'Windows'
         shell: powershell
@@ -123,26 +100,18 @@ jobs:
           if [ -n "$stuck" ]; then
             echo "::error::No self-hosted runner picked up: $stuck"
             echo "" >&2
-            echo "These heartbeat jobs sat queued for 90 minutes, which usually means no" >&2
-            echo "ONLINE runner carries the requested label. Left alone they stay queued" >&2
-            echo "until GitHub cancels them at the 24h limit, which is why this shows up" >&2
-            echo "as a bare \`cancelled\` run with no explanation." >&2
+            echo "No runner with all the required labels accepted the job within 90 minutes." >&2
+            echo "Other jobs in the same pool can succeed when only this subset is affected." >&2
+            echo "Check capacity and labels before restarting a runner." >&2
             echo "" >&2
-            echo "For a shared-pool entry (devlab-dispatch, xsj-dispatch) rule out saturation first:" >&2
-            echo "every member being busy for 90 minutes looks identical to an outage" >&2
-            echo "here. If the pool is merely oversubscribed, this is a capacity signal," >&2
-            echo "not a dead box." >&2
-            echo "" >&2
-            echo "Otherwise this is a runner-box outage, not a workflow bug. To fix:" >&2
-            echo "  1. Confirm the outage — Settings > Actions > Runners, or:" >&2
+            echo "  1. Inspect Settings > Actions > Runners, or run" >&2
             echo "       gh api repos/${{ github.repository }}/actions/runners \\" >&2
             echo "         --jq '.runners[] | \"\\(.name) \\(.status)\"'" >&2
-            echo "  2. On the affected box, restart the GitHub Actions runner service" >&2
+            echo "  2. For an offline machine, restart the GitHub Actions runner service" >&2
             echo "     (it runs as 'actions.runner.*'), then re-run this workflow." >&2
-            echo "  3. If the box is retired, remove it from the matrix in" >&2
-            echo "     .github/workflows/runner_heartbeat.yml — that matrix is the single" >&2
-            echo "     source of truth for which runners are monitored." >&2
+            echo "  3. If a pool is retired, update the release jobs and the matrix in" >&2
+            echo "     .github/workflows/runner_heartbeat.yml together." >&2
             exit 1
           fi
 
-          echo "All heartbeat jobs were picked up by a runner."
+          echo "No heartbeat jobs are still queued."
