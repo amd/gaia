@@ -52,6 +52,13 @@ def test_freeze_bundles_the_webui_build_where_the_server_looks():
     )
 
 
+@pytest.mark.parametrize("name", ["ui_probe.ts", "benchmark_cases.json"])
+def test_freeze_bundles_the_developer_checks_beside_the_host(name):
+    resource = REPO / "src" / "gaia" / "engineering" / name
+    assert resource.is_file()
+    assert (resource, "gaia/engineering") in freeze.PACKAGE_DATA
+
+
 def test_freeze_bundles_the_page_policy_beside_the_server():
     policy = SERVER.with_name("csp.json")
     assert policy.is_file()

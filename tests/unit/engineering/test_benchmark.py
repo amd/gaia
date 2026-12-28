@@ -14,6 +14,15 @@ from gaia.engineering.service import EngineeringService
 from gaia.engineering.source_guide import guide
 
 
+def test_installed_benchmarks_match_the_public_gaia_fixes():
+    from gaia.eval import flagship_tasks
+
+    original = {t.id: t for t in flagship_tasks.load_suite("gaia-fixes")}
+    for task in benchmark.tasks():
+        assert task.prompt == original[task.id].prompt
+        assert task.gaiafix == original[task.id].gaiafix
+
+
 def test_pinned_cases_and_opt_out(tmp_path, monkeypatch):
     cases = benchmark.tasks()
     assert [case.id for case in cases] == list(benchmark.CASES)
@@ -40,6 +49,18 @@ def test_neither_unreproduced_nor_unverifiable_tasks_count(tmp_path, monkeypatch
             benchmark.run(service)
     with pytest.raises(ValueError):
         benchmark.run(service, trials=0)
+
+
+@pytest.mark.parametrize("reason", ["skipped", "error", "failed", "timeout"])
+def test_green_reference_cannot_rescue_unproven_baseline(tmp_path, monkeypatch, reason):
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    service = EngineeringService(tmp_path, developer_mode=True)
+    monkeypatch.setattr(benchmark, "snapshots", lambda *a: object())
+    results = iter([Check("pytest", reason, 0, 1), Check("pytest", "passed", 1)])
+    monkeypatch.setattr(benchmark, "grade", lambda *a: next(results))
+    monkeypatch.setattr(benchmark, "trial", lambda *a: pytest.fail("Invalid baseline"))
+    with pytest.raises(RuntimeError, match="Cannot reproduce"):
+        benchmark.run(service)
 
 
 def test_search_and_hidden_test_overlay_only_use_pinned_git_objects(tmp_path):

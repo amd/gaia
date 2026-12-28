@@ -116,7 +116,7 @@ setup(
     ],
     package_data={
         "gaia": ["harness_modes.json"],
-        "gaia.engineering": ["ui_probe.ts"],
+        "gaia.engineering": ["ui_probe.ts", "benchmark_cases.json"],
         "gaia.ui": ["csp.json", "release_highlights.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
         "gaia.eval.bench": ["swebench_verified_ids.json"],

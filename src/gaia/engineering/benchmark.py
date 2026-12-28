@@ -13,7 +13,7 @@ import hashlib
 import json
 import tempfile
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from gaia import developer_mode
@@ -34,15 +34,23 @@ CASES = {
 }
 
 
-def tasks(only=None):
-    from gaia.eval import flagship_tasks
+@dataclass(frozen=True)
+class Task:
+    id: str
+    prompt: str
+    gaiafix: dict
 
-    selected = {t.id: t for t in flagship_tasks.load_suite("gaia-fixes")}
+
+def tasks(only=None):
+    # The full evaluation dataset lives outside the installed Python package.
+    # Ship only the pinned inputs, checked against the public suite in CI.
+    path = Path(__file__).with_name("benchmark_cases.json")
+    selected = json.loads(path.read_text(encoding="utf-8"))
     result = []
     for key in [only] if only else CASES:
         if key not in CASES or key not in selected:
             raise ValueError("Unknown or missing GAIA repair benchmark")
-        task = selected[key]
+        task = Task(key, **selected[key])
         data = json.dumps([task.prompt, task.gaiafix], sort_keys=True).encode()
         if hashlib.sha256(data).hexdigest() != CASES[key]:
             raise ValueError(
@@ -172,7 +180,7 @@ def run(service, *, explicit=False, trials=1, only=None, emit=None):
             reference = grade(repo, task, (repo, task.gaiafix["merge"]))
             if (
                 before.failed == 0
-                or before.status == "passed"
+                or before.status != "assertion"
                 or reference.status != "passed"
             ):
                 raise RuntimeError(
