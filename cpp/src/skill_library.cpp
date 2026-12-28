@@ -840,11 +840,33 @@ std::string SkillLibrary::instructionsFor(const Skill& skill, const std::string&
             if (quoted || word.find('_') != std::string::npos) consider(word);
         }
         if (!held.empty()) {
+            // A partial argument list can hide a required field. Leave the whole schema to search_tools.
+            constexpr size_t kArgumentBytesPerTool = 96;
+            constexpr size_t kArgumentBytesPerSkill = 256;
+            const auto argumentsFor = [&](const ToolInfo& tool, size_t room) -> std::string {
+                std::string args;
+                for (const auto& p : tool.parameters) {
+                    if (p.type == ToolParamType::UNKNOWN || p.name.empty() || p.name.size() > room ||
+                        !std::all_of(p.name.begin(), p.name.end(), identifier)) return {};
+                    args += (args.empty() ? "(" : ", ") + p.name + (p.required ? "" : "?");
+                    if (args.size() >= room) return {};
+                }
+                return args.empty() ? "" : args + ")";
+            };
+            size_t room = kArgumentBytesPerSkill;
+            std::vector<std::string> names(held.begin(), held.end());
+            for (auto& name : names) {
+                const auto args = argumentsFor(*registry_->findTool(name), (std::min)(room, kArgumentBytesPerTool));
+                name += args;
+                room -= args.size();
+            }
             if (!notice.empty()) notice += "\n\n";
             notice += "Additional tools available through call_tool include ";
-            notice += detail::join(std::vector<std::string>(held.begin(), held.end()), ", ");
-            notice += ". When a step calls for one, check its parameters with search_tools and use "
-                      "call_tool(name, arguments). Respect any instructions to avoid a tool. Normal approvals still apply.";
+            const auto calls = detail::join(names, ", ");
+            notice += calls;
+            if (calls.find('?') != std::string::npos) notice += ". A ? marks an optional argument";
+            notice += ". When a step calls for one, use call_tool(name, arguments). Check parameters with search_tools "
+                      "as needed. Respect any instructions to avoid a tool. Normal approvals still apply.";
         }
     }
     return notice.empty() ? body : notice + "\n\n" + body;
