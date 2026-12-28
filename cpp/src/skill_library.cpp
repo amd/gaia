@@ -762,15 +762,17 @@ bool SkillLibrary::runsToolsOf(const Skill& skill) const {
 }
 
 std::string SkillLibrary::skillToolHint(const std::string& name) const {
-    const auto active = activeNames();
+    const auto open = loadedDirectories();  // the list run_skill_tool checks
     std::lock_guard<std::mutex> lock(loadedMutex_);
     for (const auto& [skillName, skill] : skills_) {
-        if (!active.count(skillName) || !runsToolsOf(skill)) continue;
+        if (std::find(open.begin(), open.end(), skill.directory()) == open.end() || !runsToolsOf(skill)) continue;
         for (const auto& tool : skill.gaia.tools) {
             if (name != tool.name && name != skillName + "/" + tool.name) continue;
             std::string parameters;
-            for (const auto& [parameter, _] : tool.parameters.items())
-                parameters += (parameters.empty() ? "" : ", ") + parameter;
+            for (const auto& [parameter, spec] : tool.parameters.items()) {
+                const bool required = spec.is_object() && spec.contains("required") && spec["required"] == true;
+                parameters += (parameters.empty() ? "" : ", ") + (required ? parameter : "[" + parameter + "]");
+            }
             return "It belongs to the " + skillName + " skill: call run_skill_tool with skill=" + skillName + ", tool=" +
                    tool.name + ", arguments={" + parameters + "}.";
         }

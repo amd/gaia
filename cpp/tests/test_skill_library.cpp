@@ -123,6 +123,8 @@ metadata:
           file_path:
             type: string
             required: true
+          sheet:
+            type: string
 ---
 
 Call sheet-check/verify_sheet.
@@ -137,10 +139,17 @@ Call sheet-check/verify_sheet.
 
     EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "the skill isn't in use";
     ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "sheet-check"}})["status"], "success");
-    const std::string call = "call run_skill_tool with skill=sheet-check, tool=verify_sheet, arguments={file_path}.";
+    const std::string call = "call run_skill_tool with skill=sheet-check, tool=verify_sheet, arguments={file_path, [sheet]}.";
     EXPECT_NE(error("verify_sheet").find(call), std::string::npos) << error("verify_sheet");
     EXPECT_NE(error("sheet-check/verify_sheet").find(call), std::string::npos) << error("sheet-check/verify_sheet");
     EXPECT_EQ(error("verify_slides"), "Tool 'verify_slides' not found");
+
+    ASSERT_TRUE(lib.loadSkill("sheet-check"));
+    lib.beginSkillTurn(true);
+    lib.deferBodies({"sheet-check"});
+    EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "run_skill_tool refuses a skill set aside";
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "sheet-check"}})["status"], "success");
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos) << error("verify_sheet");
 
     reg.setEnabled("run_skill_tool", false);
     EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "it can't be called here";
