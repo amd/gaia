@@ -1190,6 +1190,34 @@ std::vector<std::string> BrowserPaneSession::allowedOrigins() const {
     return std::vector<std::string>(approvedOrigins_.begin(), approvedOrigins_.end());
 }
 
+void BrowserPaneSession::allowReading(const std::string& origin) {
+    if (origin.empty()) return;
+    std::lock_guard<std::mutex> lock(mu_);
+    readOnlyOrigins_.insert(origin);
+}
+
+bool BrowserPaneSession::mayRead(const std::string& origin) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return approvedOrigins_.count(origin) > 0 || readOnlyOrigins_.count(origin) > 0;
+}
+
+std::vector<std::string> BrowserPaneSession::readOnlyOrigins() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return std::vector<std::string>(readOnlyOrigins_.begin(), readOnlyOrigins_.end());
+}
+
+std::vector<std::string> BrowserPaneSession::originsToReadLocked() const {
+    std::set<std::string> origins = approvedOrigins_;
+    origins.insert(readOnlyOrigins_.begin(), readOnlyOrigins_.end());
+    return std::vector<std::string>(origins.begin(), origins.end());
+}
+
+std::vector<std::string> BrowserPaneSession::originsToActOnLocked(const std::optional<RefMeta>& target) const {
+    std::set<std::string> origins = approvedOrigins_;
+    if (target && !target->frameOrigin.empty()) origins.insert(target->frameOrigin);
+    return std::vector<std::string>(origins.begin(), origins.end());
+}
+
 std::string BrowserPaneSession::requireSessionId() const {
     if (sessionId_.empty()) {
         throw std::runtime_error(
@@ -1517,7 +1545,7 @@ std::string BrowserPaneSession::frameRefusal(const std::string& rawSite) const {
 json BrowserPaneSession::snapshotWithFrame(const std::string& rawSite) {
     // Again after the card: the page can change while it is open.
     if (const std::string why = frameRefusal(rawSite); !why.empty()) throw std::invalid_argument(why);
-    allowOrigin(browserOriginOf(normalizeBrowserUrl(rawSite)));
+    allowReading(browserOriginOf(normalizeBrowserUrl(rawSite)));
     return snapshot();
 }
 
@@ -1528,7 +1556,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         gen = ++generation_;
-        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        origins = originsToReadLocked();
     }
     const json originsJson = origins;
 
@@ -1831,7 +1859,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
             if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
             wasDestructive = isDestructive(*targetMeta);
         }
-        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        origins = originsToActOnLocked(targetMeta);
         // On a long page another control can take the same place in the list.
         // What can't be undone is counted by place alone: the words around it may be a stock count.
         if (targetMeta && !wasDestructive) slot += "\n" + targetMeta->context;
@@ -1891,7 +1919,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                     if (auto m = lookupRefMetaLocked(matchedRef); m && !m->frameId.empty()) {
                         matchedFrameId = m->frameId;
                     }
-                    retryOrigins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+                    retryOrigins = originsToActOnLocked(targetMeta);
                 }
             }
             if (!matchedRef.empty()) {
@@ -1975,8 +2003,9 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        if (auto meta = lookupRefMetaLocked(ref); meta && !meta->frameId.empty()) frameId = meta->frameId;
-        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        const auto meta = lookupRefMetaLocked(ref);
+        if (meta && !meta->frameId.empty()) frameId = meta->frameId;
+        origins = originsToActOnLocked(meta);
         lastClickUrl_.clear();
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
@@ -2009,7 +2038,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
             if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
             wasDestructive = isDestructive(*targetMeta);
         }
-        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        origins = originsToActOnLocked(targetMeta);
         lastClickUrl_.clear();
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
@@ -2040,7 +2069,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
                     if (auto m = lookupRefMetaLocked(matchedRef); m && !m->frameId.empty()) {
                         matchedFrameId = m->frameId;
                     }
-                    retryOrigins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+                    retryOrigins = originsToActOnLocked(targetMeta);
                 }
             }
             // The page read again may show a button that Enter was never approved for.
@@ -2068,7 +2097,7 @@ json BrowserPaneSession::find(const std::string& text) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        origins = originsToReadLocked();
     }
     json res = postBridge("evaluate", {
         {"sessionId", sid},
@@ -2922,7 +2951,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 const std::string scope = originScope(site);
                 if (scope.empty()) return false;
                 const std::string origin = scope.substr(5);
-                return !session->isOriginAllowed(origin) && !(isOriginApproved && isOriginApproved(origin));
+                return !session->mayRead(origin) && !(isOriginApproved && isOriginApproved(origin));
             }
             try {
                 const std::string origin = session->currentOrigin();

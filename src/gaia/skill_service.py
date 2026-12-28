@@ -173,6 +173,8 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         self.console = _NativeConsole(
             params.get("attended", True), params.get("sites", ())
         )
+        # Sites the chat may read inside a page, but not act on.
+        self._read_sites = frozenset(params.get("read_sites", ()))
         self.path_validator = PathValidator(
             allowed_paths=params["roots"], interactive_check=lambda: False
         )
@@ -180,6 +182,14 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         self._skill_files_made = dict(params.get("made", {}))
         self._tool_overrides = {}
         self.tools = {}
+
+    def _granted_frames(self, tool_name):
+        granted = super()._granted_frames(tool_name)
+        if tool_name != "browser_screenshot" or not self._read_sites:
+            return granted
+        return lambda origin: origin in self._read_sites or bool(
+            granted and granted(origin)
+        )
 
     def confirmation_hooks(self):
         return self.CONFIRMATION_HOOKS

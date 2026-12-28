@@ -3662,7 +3662,9 @@ constexpr SectionEntry kSections[] = {
          "  Until a frame's site is approved, the frame is left out of what GAIA reads,\n"
          "  and GAIA takes no picture of a page that shows it; a dev server's frame needs\n"
          "  no approval for that. In Fast and light, GAIA is told which sites were left\n"
-         "  out and can ask for the one it needs. A sandboxed or `data:` frame has no\n"
+         "  out and can ask for the one it needs. That card is about reading, so it offers\n"
+         "  **Allow once** and no **Always allow**. Your answer lasts for the chat, and GAIA\n"
+         "  still asks before it clicks or types on that site. A sandboxed or `data:` frame has no\n"
          "  site to approve, so GAIA never reads or acts in one.",
      "",
      ""},
