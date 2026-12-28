@@ -234,7 +234,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Your first chat \342\200\272 Ask a question",
-     "Type a question and press `Enter`. Or pick one of the starters under the message box; nothing is sent until you press `Enter`.\n"
+     "Type a question and press `Enter`. Or choose an example under the message box. You can edit it before sending.\n"
          "\n"
          "> *\"Give me a banana bread recipe\"*",
      "",
@@ -272,7 +272,8 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Find your way around",
-     "- The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers if you leave it open.\n"
+     "- On the desktop, My work brings projects, results and follow-ups together. The little number beside it opens items ready for review.\n"
+         "- The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers if you leave it open.\n"
          "- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n"
          "- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n"
          "- **Bottom left:** where answers run, notifications, phone access and **Settings**.\n"
@@ -297,6 +298,11 @@ constexpr SectionEntry kSections[] = {
          "  message, so that message gets a quick answer. You can type and send\n"
          "  meanwhile; a message sent early waits for it to finish rather than starting\n"
          "  over.\n"
+         "\n"
+         "As you use the app, a card may take you back to a chat, a file or something\n"
+         "you asked GAIA to follow. Select **Why this suggestion\?** to see what brought it\n"
+         "back. In **My work \342\206\222 Home suggestions** you can choose **Examples only** or\n"
+         "**Hide suggestions**.\n"
          "\n"
          "Around the message box:",
      "",
@@ -673,7 +679,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Start from a suggestion",
-     "A new chat offers three starters, this PC's tasks first: ask about your documents, summarize something, work on code in your folder, or pick up where you left off.\n"
+     "A new chat can show up to three ideas. Try an example, continue a draft or pick up a next step from a project. Use **Home suggestions** in **My work** to choose what appears.\n"
          "\n"
          "**Good for:** the first minute, when you're not sure what to ask. \302\267 Getting started",
      "",
@@ -800,6 +806,13 @@ constexpr SectionEntry kSections[] = {
      "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original. **Undo all** does the same for the whole chat, and a copy of the other version is saved.\n"
          "\n"
          "**Good for:** letting GAIA try things without worrying. \302\267 Undo a turn",
+     "",
+     ""},
+    {"agent_ui",
+     "What you can do \342\200\272 Work with your files \342\200\272 My work",
+     "Keep the chats, answers and files for a project together on your desktop. Use **Creations** to retrace a file to the answer that made it. Choose **Keep an eye on this** to bring something back on a date or when its activity changes.\n"
+         "\n"
+         "Organize and follow your work",
      "",
      ""},
     {"agent_ui",
@@ -1110,7 +1123,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The line under an answer",
-     "Under each answer, a line says how long it took and where it ran, for example \"Answered in 40 s on your GPU\". Hover or click it for the details.",
+     "On the desktop, choose the bookmark **Save exchange to project** under an answer to keep just that question and answer with a project.\n"
+         "\n"
+         "Under each answer, a line says how long it took and where it ran, for example \"Answered in 40 s on your GPU\". Hover or click it for the details.",
      "",
      ""},
     {"agent_ui",
@@ -1256,7 +1271,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Cards for recipes, workouts, plans and calculators",
-     "Ask for a recipe, a workout, a packing list, a trip plan or a tip split, and the answer arrives as a card you can use instead of a wall of text. A new chat offers starters under the message box; picking one fills in the message box, and nothing is sent until you do.\n"
+     "Ask for a recipe, a workout, a packing list, a trip plan or a tip split, and the answer arrives as a card you can use instead of a wall of text. Choose an example under the message box to try a prompt. You can edit it before sending. A card with a chat, project or file name opens that work for review.\n"
          "\n"
          "> *\"Give me a banana bread recipe\"*\n"
          ">\n"
@@ -1274,12 +1289,10 @@ constexpr SectionEntry kSections[] = {
          "to that slide. Open the PowerPoint file to check the final layout.\n"
          "\n"
          "Ask for a recipe, a workout, how to fix something, a packing list, a trip plan,\n"
-         "a tip split or a loan payment, and the answer arrives as a card you can use\n"
-         "rather than a wall of text. A new chat offers up to three starters under the\n"
-         "message box: up to two tasks for what this PC is set up for, such as asking about\n"
-         "your indexed documents or working on code in your folder, and an example that\n"
-         "ends in a card. Picking one fills in the message box for you to edit and send;\n"
-         "nothing is sent until you do.\n"
+         "a tip split or a loan payment, and the answer arrives as a card you can use.\n"
+         "On the desktop, **More ideas** lets you look through the personal suggestions\n"
+         "and examples. See My work for the\n"
+         "controls that change what appears.\n"
          "\n"
          "| Card | What you can do with it |\n"
          "|------|------------------------|\n"
@@ -2252,8 +2265,52 @@ constexpr SectionEntry kSections[] = {
      "",
      "settings.privacy"},
     {"agent_ui",
+     "Documents, files and history \342\200\272 My work",
+     "On the desktop, open **My work** in the sidebar. You can keep an answer with a project, find a file you made, or ask GAIA to bring something back to your attention. Your original chats and files stay where they are.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Keep a decision with a project",
+     "Suppose your launch plan is spread over three chats. One also covers hiring, and only the answer about the launch date matters.\n"
+         "\n"
+         "1. Open **My work \342\206\222 Projects \342\206\222 New project**. Give it a name and a **Next step**, such as \342\200\234Decide whether to extend the beta.\342\200\235 Select the chats and library files you want to keep together. You can also choose **Review group** when GAIA notices that chats share a library file. Review the sources before you save.\n"
+         "2. In the mixed chat, choose **Save exchange to project** under the answer about the date. To keep a whole chat instead, open its sidebar menu and choose **Add to project**.\n"
+         "3. Open the project and choose **Start a chat**. Review the question. Choose any notes, excerpts or documents you want to include. Clear **Keep the new chat in this project** if this conversation should stand alone.\n"
+         "4. Choose **Put in composer**. Check the text, files and model before you send. Linking a chat to a project does not give the model every message in that project.\n"
+         "\n"
+         "If the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions \342\206\222 Archive**. You can bring it back from **My work \342\206\222 Archive \342\206\222 Restore**. Archiving also ends the follow-up on the project.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Keep an eye on a chat, project or file",
+     "Open a chat\342\200\231s menu and choose **Keep an eye on this**. For a project or library file, open **My work \342\206\222 Watching \342\206\222 Follow something**.\n"
+         "\n"
+         "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder.\n"
+         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. When more than one source changes, check the list before marking all reviewed. GAIA will keep watching.\n"
+         "- **While you\342\200\231re writing**, the small number beside **My work** opens the follow-ups ready for review. You can always find yours in **Watching**, including when home suggestions are off. To pause or stop a follow-up, open it and choose **Edit follow-up** if the reminder is showing.\n"
+         "\n"
+         "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Saving a follow-up alone never starts a recurring task.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Find a file when you cannot remember the chat",
+     "Open **My work \342\206\222 Creations** and search for the filename, a folder or the chat title. Compare folders if two reports have the same name. Open a result to see the recorded answers. **See changes** appears when GAIA has recorded an edit. **Go to source** takes you to the conversation.\n"
+         "\n"
+         "**Open current file** uses the file on disk now. An earlier answer can still be useful if the file has moved or no longer exists. Save separate copies if you need older versions.\n"
+         "\n"
+         "If you remember the work but not the filename, open **My work \342\206\222 Chats**. Search for words in the conversation or filter for an unfinished draft, an unread result or something waiting on you. Private chats stay out of My work.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Choose what appears under the message box",
+     "With Memory on, **New chat** can suggest a draft, an update on something you follow or a next step from a project. Select **Why this suggestion\?** on a card to see the reason. You can dismiss it or choose **More ideas** without changing your message.\n"
+         "\n"
+         "In **My work \342\206\222 Home suggestions**, choose **Use my work**, **Examples only** or **Hide suggestions**. **Reset suggestions** clears your past topic choices and dismissals. It leaves your projects, conversations and follow-ups intact. Private chats stay out of personal suggestions. For other chats GAIA uses the presence of a draft to offer a shortcut. It does not read the draft text to choose suggestions.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 Your chats",
-     "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to find a chat by its title or by anything said in it.\n"
+     "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. On the desktop, open My work for projects, files you made and follow-ups. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`\342\214\230K` on macOS) to find a chat by its title or by anything said in it.\n"
          "While the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
      "",
      ""},
@@ -2279,12 +2336,13 @@ constexpr SectionEntry kSections[] = {
          "  the list. To rename a chat, double-click it or click the pencil on its row;\n"
          "  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n"
          "  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n"
-         "  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**",
+         "  **Delete**. For a regular desktop chat, you can also choose **Add to project**",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
-     "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
+     "  or **Keep an eye on this**. Deleting a chat hides it at once and shows a toast with **Undo**\n"
+         "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
          "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same\n"
          "  menu, and Delete acts at once the same way.",
      "",

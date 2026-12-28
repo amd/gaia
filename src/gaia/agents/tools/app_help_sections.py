@@ -143,7 +143,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Your first chat › Ask a question",
-        'Type a question and press `Enter`. Or pick one of the starters under the message box; nothing is sent until you press `Enter`.\n\n> *"Give me a banana bread recipe"*',
+        'Type a question and press `Enter`. Or choose an example under the message box. You can edit it before sending.\n\n> *"Give me a banana bread recipe"*',
     ),
     (
         "agent_ui",
@@ -173,12 +173,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Find your way around",
-        "- The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers if you leave it open.\n- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n- **Bottom left:** where answers run, notifications, phone access and **Settings**.\n- In the desktop app, the terminal button in the chat header opens a terminal.\n- Press `Ctrl+/` (`⌘/` on macOS) to see every keyboard shortcut.",
+        "- On the desktop, My work brings projects, results and follow-ups together. The little number beside it opens items ready for review.\n- The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. GAIA remembers if you leave it open.\n- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n- **Bottom left:** where answers run, notifications, phone access and **Settings**.\n- In the desktop app, the terminal button in the chat header opens a terminal.\n- Press `Ctrl+/` (`⌘/` on macOS) to see every keyboard shortcut.",
     ),
     (
         "agent_ui",
         "Getting started › Find your way around › The first chat screen, in detail",
-        "The app opens straight to an empty chat: GAIA's eyes, a greeting and a message box over a\nquiet field of dots laid out like the NPU's tile array. The dots say what GAIA\nis doing: they sweep while a model loads, fill from the bottom up while one\ndownloads, and stir under the pointer and with each keystroke. The eyes greet you\nonce, then rest, and read along while you type. The message box\nstays put while you type; send, and it drops to the bottom of the window and the\ndots clear away so the chat starts on a clean page. With reduced motion turned on in your\nsystem settings, the dots and the eyes hold still. The dots also come to rest after a minute without you, to save power, and\nmove again as soon as you do.\n\n- **\"Loading Qwen4-35B-A3B on your GPU… 12s\"** under the message box means\n  the model is loading and reading GAIA's instructions ahead of your first\n  message, so that message gets a quick answer. You can type and send\n  meanwhile; a message sent early waits for it to finish rather than starting\n  over.\n\nAround the message box:",
+        "The app opens straight to an empty chat: GAIA's eyes, a greeting and a message box over a\nquiet field of dots laid out like the NPU's tile array. The dots say what GAIA\nis doing: they sweep while a model loads, fill from the bottom up while one\ndownloads, and stir under the pointer and with each keystroke. The eyes greet you\nonce, then rest, and read along while you type. The message box\nstays put while you type; send, and it drops to the bottom of the window and the\ndots clear away so the chat starts on a clean page. With reduced motion turned on in your\nsystem settings, the dots and the eyes hold still. The dots also come to rest after a minute without you, to save power, and\nmove again as soon as you do.\n\n- **\"Loading Qwen4-35B-A3B on your GPU… 12s\"** under the message box means\n  the model is loading and reading GAIA's instructions ahead of your first\n  message, so that message gets a quick answer. You can type and send\n  meanwhile; a message sent early waits for it to finish rather than starting\n  over.\n\nAs you use the app, a card may take you back to a chat, a file or something\nyou asked GAIA to follow. Select **Why this suggestion?** to see what brought it\nback. In **My work → Home suggestions** you can choose **Examples only** or\n**Hide suggestions**.\n\nAround the message box:",
     ),
     (
         "agent_ui",
@@ -318,7 +318,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Ask and get answers › Start from a suggestion",
-        "A new chat offers three starters, this PC's tasks first: ask about your documents, summarize something, work on code in your folder, or pick up where you left off.\n\n**Good for:** the first minute, when you're not sure what to ask. · Getting started",
+        "A new chat can show up to three ideas. Try an example, continue a draft or pick up a next step from a project. Use **Home suggestions** in **My work** to choose what appears.\n\n**Good for:** the first minute, when you're not sure what to ask. · Getting started",
     ),
     (
         "agent_ui",
@@ -399,6 +399,11 @@ SECTIONS = (
         "agent_ui",
         "What you can do › Work with your files › Undo",
         "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original. **Undo all** does the same for the whole chat, and a copy of the other version is saved.\n\n**Good for:** letting GAIA try things without worrying. · Undo a turn",
+    ),
+    (
+        "agent_ui",
+        "What you can do › Work with your files › My work",
+        "Keep the chats, answers and files for a project together on your desktop. Use **Creations** to retrace a file to the answer that made it. Choose **Keep an eye on this** to bring something back on a date or when its activity changes.\n\nOrganize and follow your work",
     ),
     (
         "agent_ui",
@@ -563,7 +568,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › The line under an answer",
-        'Under each answer, a line says how long it took and where it ran, for example "Answered in 40 s on your GPU". Hover or click it for the details.',
+        'On the desktop, choose the bookmark **Save exchange to project** under an answer to keep just that question and answer with a project.\n\nUnder each answer, a line says how long it took and where it ran, for example "Answered in 40 s on your GPU". Hover or click it for the details.',
     ),
     (
         "agent_ui",
@@ -623,12 +628,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Cards for recipes, workouts, plans and calculators",
-        'Ask for a recipe, a workout, a packing list, a trip plan or a tip split, and the answer arrives as a card you can use instead of a wall of text. A new chat offers starters under the message box; picking one fills in the message box, and nothing is sent until you do.\n\n> *"Give me a banana bread recipe"*\n>\n> *"Split a $140 dinner four ways with a 20% tip"*',
+        'Ask for a recipe, a workout, a packing list, a trip plan or a tip split, and the answer arrives as a card you can use instead of a wall of text. Choose an example under the message box to try a prompt. You can edit it before sending. A card with a chat, project or file name opens that work for review.\n\n> *"Give me a banana bread recipe"*\n>\n> *"Split a $140 dinner four ways with a 20% tip"*',
     ),
     (
         "agent_ui",
         "Chatting with GAIA › Cards for recipes, workouts, plans and calculators › The cards and what you can do with each",
-        "On a wide screen, drag a starter into place or focus it and press\n`Alt+Left` or `Alt+Right`. Click it to put its prompt in the message box.\nYou can edit it before sending.\n\nWhen the slide-decks skill shares a draft, open the session panel to see\n**Slide preview**. In decks with four or more slides, choose a title to jump\nto that slide. Open the PowerPoint file to check the final layout.\n\nAsk for a recipe, a workout, how to fix something, a packing list, a trip plan,\na tip split or a loan payment, and the answer arrives as a card you can use\nrather than a wall of text. A new chat offers up to three starters under the\nmessage box: up to two tasks for what this PC is set up for, such as asking about\nyour indexed documents or working on code in your folder, and an example that\nends in a card. Picking one fills in the message box for you to edit and send;\nnothing is sent until you do.\n\n| Card | What you can do with it |\n|------|------------------------|\n| **Recipe** | Change the servings and every amount rescales; switch between US and metric units; tap a time in a step to start a timer |\n| **Workout** | Tick off equipment; count sets and run hold and rest timers |\n| **How-to** | Tick off materials and tools; timers on any step with a time in it |\n| **Checklist** | Tick items off; your ticks stay when you come back to the chat |\n| **Trip plan** | A day-by-day timeline with a packing list to tick off |\n| **Tip or loan calculator** | Change any number and the tip, per-person share or monthly payment updates at once |",
+        "On a wide screen, drag a starter into place or focus it and press\n`Alt+Left` or `Alt+Right`. Click it to put its prompt in the message box.\nYou can edit it before sending.\n\nWhen the slide-decks skill shares a draft, open the session panel to see\n**Slide preview**. In decks with four or more slides, choose a title to jump\nto that slide. Open the PowerPoint file to check the final layout.\n\nAsk for a recipe, a workout, how to fix something, a packing list, a trip plan,\na tip split or a loan payment, and the answer arrives as a card you can use.\nOn the desktop, **More ideas** lets you look through the personal suggestions\nand examples. See My work for the\ncontrols that change what appears.\n\n| Card | What you can do with it |\n|------|------------------------|\n| **Recipe** | Change the servings and every amount rescales; switch between US and metric units; tap a time in a step to start a timer |\n| **Workout** | Tick off equipment; count sets and run hold and rest timers |\n| **How-to** | Tick off materials and tools; timers on any step with a time in it |\n| **Checklist** | Tick items off; your ticks stay when you come back to the chat |\n| **Trip plan** | A day-by-day timeline with a packing list to tick off |\n| **Tip or loan calculator** | Change any number and the tip, per-person share or monthly payment updates at once |",
     ),
     (
         "agent_ui",
@@ -957,18 +962,43 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Documents, files and history › My work",
+        "On the desktop, open **My work** in the sidebar. You can keep an answer with a project, find a file you made, or ask GAIA to bring something back to your attention. Your original chats and files stay where they are.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › My work › Keep a decision with a project",
+        "Suppose your launch plan is spread over three chats. One also covers hiring, and only the answer about the launch date matters.\n\n1. Open **My work → Projects → New project**. Give it a name and a **Next step**, such as “Decide whether to extend the beta.” Select the chats and library files you want to keep together. You can also choose **Review group** when GAIA notices that chats share a library file. Review the sources before you save.\n2. In the mixed chat, choose **Save exchange to project** under the answer about the date. To keep a whole chat instead, open its sidebar menu and choose **Add to project**.\n3. Open the project and choose **Start a chat**. Review the question. Choose any notes, excerpts or documents you want to include. Clear **Keep the new chat in this project** if this conversation should stand alone.\n4. Choose **Put in composer**. Check the text, files and model before you send. Linking a chat to a project does not give the model every message in that project.\n\nIf the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions → Archive**. You can bring it back from **My work → Archive → Restore**. Archiving also ends the follow-up on the project.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › My work › Keep an eye on a chat, project or file",
+        "Open a chat’s menu and choose **Keep an eye on this**. For a project or library file, open **My work → Watching → Follow something**.\n\n- **For a date**, choose **On a date I choose** and write a note such as “Return the signed school form.” You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder.\n- **For a change**, follow a chat’s message count or run status, a file’s library record, or the sources linked to a project. When more than one source changes, check the list before marking all reviewed. GAIA will keep watching.\n- **While you’re writing**, the small number beside **My work** opens the follow-ups ready for review. You can always find yours in **Watching**, including when home suggestions are off. To pause or stop a follow-up, open it and choose **Edit follow-up** if the reminder is showing.\n\nGAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Saving a follow-up alone never starts a recurring task.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › My work › Find a file when you cannot remember the chat",
+        "Open **My work → Creations** and search for the filename, a folder or the chat title. Compare folders if two reports have the same name. Open a result to see the recorded answers. **See changes** appears when GAIA has recorded an edit. **Go to source** takes you to the conversation.\n\n**Open current file** uses the file on disk now. An earlier answer can still be useful if the file has moved or no longer exists. Save separate copies if you need older versions.\n\nIf you remember the work but not the filename, open **My work → Chats**. Search for words in the conversation or filter for an unfinished draft, an unread result or something waiting on you. Private chats stay out of My work.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › My work › Choose what appears under the message box",
+        "With Memory on, **New chat** can suggest a draft, an update on something you follow or a next step from a project. Select **Why this suggestion?** on a card to see the reason. You can dismiss it or choose **More ideas** without changing your message.\n\nIn **My work → Home suggestions**, choose **Use my work**, **Examples only** or **Hide suggestions**. **Reset suggestions** clears your past topic choices and dismissals. It leaves your projects, conversations and follow-ups intact. Private chats stay out of personal suggestions. For other chats GAIA uses the presence of a draft to offer a shortcut. It does not read the draft text to choose suggestions.",
+    ),
+    (
+        "agent_ui",
         "Documents, files and history › Your chats",
-        "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to find a chat by its title or by anything said in it.\nWhile the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
+        "The sidebar keeps **New chat**, **Documents** and **Memory** above your chats. On the desktop, open My work for projects, files you made and follow-ups. Open **More tools** for **Usage**, **Scheduled**, **Connectors** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to find a chat by its title or by anything said in it.\nWhile the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
     ),
     (
         "agent_ui",
         "Documents, files and history › Your chats › The sidebar",
-        "- **Draft** marks an unfinished message beside its chat or **New chat**. Only\n  the label appears in the sidebar. Select the chat to resume writing.\n- Leave **More tools** open to keep its shortcuts handy. GAIA remembers the choice on this device.\n  The collapsed sidebar still shows the tools as icons. Memory opens as a page.\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A mark and a word on each chat say how it stands: **Working**,\n  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n  its ring and word until you open it, then goes back to a plain line; a failed\n  one keeps its ring until your next message. A working chat shows GAIA's eyes and\n  says its step and how long it has run\n  (every state). Chats with the same title show when each was last used,\n  so you can tell them apart. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**",
+        "- **Draft** marks an unfinished message beside its chat or **New chat**. Only\n  the label appears in the sidebar. Select the chat to resume writing.\n- Leave **More tools** open to keep its shortcuts handy. GAIA remembers the choice on this device.\n  The collapsed sidebar still shows the tools as icons. Memory opens as a page.\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A mark and a word on each chat say how it stands: **Working**,\n  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n  its ring and word until you open it, then goes back to a plain line; a failed\n  one keeps its ring until your next message. A working chat shows GAIA's eyes and\n  says its step and how long it has run\n  (every state). Chats with the same title show when each was last used,\n  so you can tell them apart. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. For a regular desktop chat, you can also choose **Add to project**",
     ),
     (
         "agent_ui",
         "Documents, files and history › Your chats › The sidebar",
-        "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same\n  menu, and Delete acts at once the same way.",
+        "  or **Keep an eye on this**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same\n  menu, and Delete acts at once the same way.",
     ),
     (
         "agent_ui",
