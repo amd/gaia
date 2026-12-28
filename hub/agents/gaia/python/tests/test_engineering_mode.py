@@ -352,8 +352,18 @@ def _wait_for(fix_id):
     pytest.fail("repair never completed")
 
 
+@pytest.mark.parametrize(
+    "evidence, expected_status",
+    [
+        (
+            [{"suite": "vitest", "status": "passed", "passed": 1, "failed": 0}],
+            "verified",
+        ),
+        ([], "edited"),
+    ],
+)
 def test_a_fix_starts_only_after_approval_and_reports_its_result(
-    registered, monkeypatch
+    registered, monkeypatch, evidence, expected_status
 ):
     from gaia.engineering import checks, coder
     from gaia.engineering.findings import Finding
@@ -370,6 +380,7 @@ def test_a_fix_starts_only_after_approval_and_reports_its_result(
             revision="a" * 40,
             verified="a" * 40,
             verification_version=checks.VERIFICATION_VERSION,
+            checks=evidence,
             changed=1,
             path="private-local-path",
         )
@@ -389,10 +400,12 @@ def test_a_fix_starts_only_after_approval_and_reports_its_result(
     assert asked_args["coder"] == "gaia"
     done = _wait_for(started["fix_id"])
     assert seen == [(task, "gaia", True)]
-    assert done["status"] == "verified"
+    assert done["status"] == expected_status
+    assert done["checks"] == evidence
     assert done["changed"] == 1
     listed = call("gaia_fix_status")["fixes"]
-    assert [f["fix_id"] for f in listed] == [started["fix_id"]]
+    assert done["fix_id"] == started["fix_id"]
+    assert listed == [done]
     assert "private-" not in str([done, listed])
     assert all(
         "private-user" not in file.read_text() for file in service.root.rglob("*.json")
