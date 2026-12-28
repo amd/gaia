@@ -646,7 +646,16 @@
     .mc-summary-stats { flex-direction: column; gap: 2px; }
     .setup-nav > button, .setup-present .setup-row > button:not(.link-btn) { flex: 1 1 0; }
     .setup-banner .setup-row > button { flex: 1 1 auto; }
-    .confirm-actions > button { flex: 1 1 100%; }
+    /* The translated action and its English gloss may need two lines. */
+    .confirm-actions > button {
+        flex: 1 1 100%;
+        min-inline-size: 0;
+        min-height: 32px;
+        height: auto;
+        padding-block: 6px;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
     .mc-default .mc-select { flex: 1 1 100%; }
     .setup-summary-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
     .setup-summary-list dd { margin-block-end: 6px; }
