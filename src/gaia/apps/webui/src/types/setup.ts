@@ -63,6 +63,8 @@ export interface ModelNeed {
     needed: boolean;
     model: { id: string; name: string; size_gb: number | null; source: string | null } | null;
     disk_free_gb: number | null;
+    /** Free space the download should leave there; sent with `model`. */
+    disk_reserve_gb?: number | null;
     /** Why the job is off on this PC, so nothing can be downloaded for it: chat runs on the NPU. */
     off?: 'npu';
 }
@@ -148,6 +150,7 @@ export interface SetupConfirm {
     capacity_gb?: number | null;
     free_gb?: number | null;
     free_up_gb?: number | null;
+    reserve_gb?: number | null;
     path?: string | null;
     drop?: string[];
 }
@@ -346,8 +349,9 @@ export interface SetupPlan {
     models: Array<{ id: string; role: 'chat' | 'embedding'; size_gb: number | null }>;
     download_gb: number | null;
     capacity_gb?: number | null;
-    /** The drive Lemonade stores models on; `free_gb` null when it couldn't be read. */
-    disk?: { path: string | null; free_gb: number | null; source: 'lemonade' | 'local' | null };
+    /** The drive Lemonade stores models on; `free_gb` null when it couldn't be read.
+     *  Setup asks before a download leaves less than `reserve_gb` there. */
+    disk?: { path: string | null; free_gb: number | null; reserve_gb: number; source: 'lemonade' | 'local' | null };
     disk_warning?: string | null;
     skipped_models?: string[];
     catalog?: SetupCatalogEntry[];

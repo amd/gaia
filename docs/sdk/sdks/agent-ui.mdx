@@ -742,14 +742,15 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="POST /api/system/download-model">
-    Trigger downloading a model via the Lemonade server. Returns `202` immediately; the download proceeds in the background. Poll `GET /api/system/status` to detect when the model becomes available. Downloads leave the active model unchanged by default. Set `force` to `true` to re-download even if the file already exists (repairs corrupted or incomplete downloads).
+    Request a model from the Lemonade server. After checking the model drive, the server returns `202` and downloads the model in the background. Poll `GET /api/system/status` to detect when the model becomes available. Downloads leave the active model unchanged by default. Set `force` to `true` to re-download even if the file already exists (repairs corrupted or incomplete downloads).
 
     **Request:**
     ```json
     {
       "model_name": "Qwen4-35B-A3B-GGUF",
       "force": false,
-      "load_after": false
+      "load_after": false,
+      "acknowledge_low_disk": false
     }
     ```
 
@@ -757,6 +758,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     |-------|------|----------|-------------|
     | `model_name` | string | Yes | Name of the model to download. |
     | `force` | boolean | No | Re-download even if the model already exists. Defaults to `false`. |
+    | `acknowledge_low_disk` | boolean | No | Set to `true` only after the user confirms this model's warning. Defaults to `false`. |
     | `load_after` | boolean | No | Load the model after the download completes, at the same window `load-model` defaults to. Skipped while a chat is answering. Defaults to `false`. |
 
     **Response (202):**
@@ -766,6 +768,15 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
       "model": "Qwen4-35B-A3B-GGUF"
     }
     ```
+
+    **Response (409)** with `detail.code` set to `low_disk` means the download
+    would leave less than 10 GB on the model drive. No download has started.
+    Show the requested model name and `need_gb`, `free_gb`, `free_up_gb`, `reserve_gb` and
+    `path` from the response. Resend the same request with
+    `acknowledge_low_disk` set to `true` if the user agrees. Ask separately
+    for the next model. A resumed download counts the missing bytes. A forced
+    download counts the whole model. No estimate is available when the size
+    or free space is unknown.
 
     **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Models > Model provider > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
   </Accordion>
@@ -3544,7 +3555,7 @@ plan and make one set of choices.
     apps on PCs that share RAM. A model with `fits=true` and `tight=true`
     fits in the pool but exceeds this budget. An NPU model uses its own
     pool. The plan also reports
-    `disk` (`path`, `free_gb`, `source`), `disk_warning`, and `skipped_models`.
+    `disk` (`path`, `free_gb`, `reserve_gb`, `source`), `disk_warning`, and `skipped_models`.
     `npu` says whether this PC has an NPU (`present`), whether a model can run
     on it now (`ready`), and what stops it (`problems`, each `code`, `title`,
     `fix` and `params`); while it isn't ready, the NPU model's `fit_code` is
@@ -3605,7 +3616,8 @@ plan and make one set of choices.
   <Accordion title="GET /api/setup/needs/{job}">
     Whether a job needs a model that isn't on this PC. `job` is `chat`, `vision`,
     `embedding`, `speech`, `voice` or `image_creation`. Returns `{"job",
-    "needed", "model": {"id", "name", "size_gb", "source"}, "disk_free_gb"}`.
+    "needed", "model": {"id", "name", "size_gb", "source"}, "disk_free_gb",
+    "disk_reserve_gb"}`.
     `needed` is false when the model is here, chat runs in the cloud, or the
     model server isn't answering. **422** for any other `job`.
   </Accordion>
@@ -3636,7 +3648,7 @@ plan and make one set of choices.
     `{"model_id": "...", "acknowledge_low_disk": false, "keep_trying":
     false}`. Takes it off `skipped_models`; Lemonade resumes a partial file.
     Follow it with `/api/setup/status`. **202** when started. **409** with a
-    `low_disk` `detail` (below) when the drive is too small, or when setup or
+    `low_disk` `detail` (below) when it would leave too little free disk space, or when setup or
     that model is already downloading. **422** for a model neither GAIA nor
     the server knows; **503** when the model server isn't running yet.
   </Accordion>
@@ -3666,10 +3678,11 @@ plan and make one set of choices.
     before anything downloads; it takes no `extra_models` and skips the disk
     check, and its status carries `server_only: true`. **409** when setup
     is already running. **409** with `detail` `{"code": "low_disk", "message",
-    "need_gb", "free_gb", "free_up_gb", "path", "drop", "acknowledge":
-    "acknowledge_low_disk"}` when the selected models need more disk than is
-    free; `drop` names the one model whose skip makes it fit, when there is
-    one. Send it again with `acknowledge_low_disk` to download anyway.
+    "need_gb", "free_gb", "free_up_gb", "reserve_gb", "path", "drop", "acknowledge":
+    "acknowledge_low_disk"}` when downloading the selected models would
+    leave less than the plan's `disk.reserve_gb` (10) free. `free_up_gb` is what
+    to free to keep that much, and `drop` names the one model whose skip is
+    enough, when there is one. Send it again with `acknowledge_low_disk` to download anyway.
   </Accordion>
 
   <Accordion title="GET /api/setup/status">

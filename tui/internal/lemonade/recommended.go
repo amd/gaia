@@ -100,6 +100,9 @@ type fitConstants struct {
 	// LoomRuntimeFraction is what a Loom model holds beyond its weights, as a
 	// share of its download (gaia.llm.model_fit.LOOM_RUNTIME_FRACTION).
 	LoomRuntimeFraction float64 `json:"loom_runtime_fraction"`
+	// DiskReserveGB is the free space a download should leave on its drive
+	// (gaia.llm.model_fit.DISK_RESERVE_GB).
+	DiskReserveGB float64 `json:"disk_reserve_gb"`
 }
 
 //go:embed recommended_models.json

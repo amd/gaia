@@ -15874,6 +15874,17 @@
         ],
         "title": "Path"
       },
+      "reserve_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          }
+        ],
+        "title": "Reserve Gb"
+      },
       "source": {
         "anyOf": [
           {
@@ -15893,6 +15904,7 @@
     "required": [
       "path",
       "free_gb",
+      "reserve_gb",
       "source"
     ],
     "title": "SetupDisk",
@@ -16077,6 +16089,20 @@
           }
         ],
         "title": "Disk Free Gb"
+      },
+      "disk_reserve_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Disk Reserve Gb"
       },
       "job": {
         "enum": [
@@ -21224,6 +21250,11 @@
   },
   "gaia__ui__routers__system__DownloadModelRequest": {
     "properties": {
+      "acknowledge_low_disk": {
+        "default": false,
+        "title": "Acknowledge Low Disk",
+        "type": "boolean"
+      },
       "force": {
         "default": false,
         "title": "Force",

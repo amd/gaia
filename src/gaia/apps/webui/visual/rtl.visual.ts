@@ -9257,7 +9257,7 @@ const SETUP_PLAN = {
     profile: 'gaia', lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
     chat_model: { id: 'Gemma-4-E4B-it-GGUF', user_set: false, size_gb: 5.97, downloaded: false },
     recommended_model: 'Gemma-4-E4B-it-GGUF', decided_after_server: false, memory_gb: 16, memory_source: 'AMD iGPU',
-    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, source: 'lemonade' },
+    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, reserve_gb: 10, source: 'lemonade' },
     download_gb: 6.3, disk_warning: null, skipped_models: [], options: [], models: [], catalog: SETUP_CATALOG,
 };
 const SETUP_GPU = {
@@ -11248,6 +11248,7 @@ async function withMissingModel(page: Page): Promise<void> {
                 needed: true,
                 model: { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', size_gb: 5.97, source: 'huggingface.co/unsloth/gemma-4-E4B-it-GGUF' },
                 disk_free_gb: 2.4,
+                disk_reserve_gb: 10,
             },
         }),
     );
@@ -11262,7 +11263,7 @@ for (const locale of ['ar', 'en']) {
         await expect(dialog).toBeVisible();
         await expect(dialog.getByRole('alert')).toBeVisible();
         expect(await audit(page)).toEqual([]);
-        await expect(dialog.getByRole('alert')).toContainText(locale === 'ar' ? 'حرّر' : 'Free 3.6 GB first');
+        await expect(dialog.getByRole('alert')).toContainText(locale === 'ar' ? 'حرّر' : 'Free 13.6 GB to keep 10.0 GB spare');
     });
 }
 

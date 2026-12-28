@@ -4295,7 +4295,8 @@ afterwards (or `swebench <run_dir>` does, later).
     models_group.add_argument(
         "--allow-low-disk",
         action="store_true",
-        help="Download even when the models need more disk than is free.",
+        help="Download even when the models would leave the model drive with less "
+        "than 10 GB free, or need more than is free.",
     )
     models_group.add_argument(
         "--keep-trying",

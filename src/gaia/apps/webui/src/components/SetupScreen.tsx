@@ -20,6 +20,7 @@ import { DownloadContents, SetupFailureText } from './setup/DownloadContents';
 import { GatewayKeyRetry, gatewayKeyStatus, ProviderConnect, serverHasProvider, type Connected } from './setup/ProviderConnect';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
+import { diskShortText, diskShortTitle, diskWarningText } from './setup/diskSpace';
 import { formatFitGb, formatMemorySize, formatSize, ltrIn, totalMemory } from './setup/format';
 import { GpuMemoryPanel } from './setup/GpuMemoryPanel';
 import { tooBigText } from './setup/ModelChecklist';
@@ -1357,7 +1358,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     </details>
                                 </div>
                             )}
-                            {short && !blocked && <p className="setup-error" role="alert">{t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) })}</p>}
+                            {short && !blocked && <p className="setup-error" role="alert">{diskShortText(short, t, { otherwise: 'customize' })}</p>}
                             {(actionError ?? startError) && <SetupAlert text={(actionError ?? startError)!} />}
                             {where === 'local' && (
                                 <details className="setup-disclosure">
@@ -1693,18 +1694,18 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             )}
             {confirm?.kind === 'low_disk' && short && (
                 <ConfirmSheet
-                    title={t('setup.confirm.lowDiskTitle')}
+                    title={diskShortTitle(short.needGb, short.freeGb, t)}
                     confirmLabel={t('setup.confirm.downloadAnyway')}
                     cancelLabel={t('setup.confirm.changeModels')}
                     onConfirm={() => { setConfirm(null); void commit(true); }}
                     onCancel={() => { setConfirm(null); customize(); }}
                 >
-                    <p>{t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) })}</p>
+                    <p>{diskShortText(short, t, { otherwise: 'customize' })}</p>
                 </ConfirmSheet>
             )}
             {confirm?.kind === 'server' && (
                 <ConfirmSheet
-                    title={confirm.detail.code === 'low_disk' ? t('setup.confirm.lowDiskTitle') : t('setup.confirm.noFitServerTitle')}
+                    title={confirm.detail.code === 'low_disk' ? diskShortTitle(confirm.detail.need_gb, confirm.detail.free_gb, t) : t('setup.confirm.noFitServerTitle')}
                     confirmLabel={confirm.detail.code === 'low_disk' ? t('setup.confirm.downloadAnyway') : t('setup.confirm.useAnyway')}
                     cancelLabel={t('setup.confirm.changeModels')}
                     onConfirm={() => {
@@ -1727,7 +1728,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                     }}
                     onCancel={() => { const c = confirm; setConfirm(null); if (c.then !== 'retry' && !installed) customize(); }}
                 >
-                    <p>{confirm.detail.message}</p>
+                    <p>{diskWarningText(confirm.detail, t)}</p>
                 </ConfirmSheet>
             )}
         </main>

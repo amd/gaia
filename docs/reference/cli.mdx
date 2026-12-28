@@ -477,7 +477,7 @@ gaia init [OPTIONS]
 | `--server-only` | flag | false | Start the model server and stop. Fetches no models, packages or agent |
 | `--skip-model` | string | — | Don't download this model, now or in later runs; saved in `skipped_models`. Repeatable |
 | `--download-model` | string | — | Download this model too, and take it off the skip list — e.g. the vision model after `--use-model` replaced it. Repeatable |
-| `--allow-low-disk` | flag | false | Download even when the models need more disk than the model drive has free, instead of stopping |
+| `--allow-low-disk` | flag | false | Download even when it would leave less than 10 GB free on the model drive, instead of stopping |
 | `--keep-trying` | flag | false | When a download's connection drops, retry it for up to two minutes before failing. Off by default |
 
 **Available Profiles:**
@@ -512,10 +512,11 @@ is already installed.
 
 <Note>
 Before it downloads anything, `gaia init` adds up what the models still need and checks
-it against the free space in Lemonade's model store. When they don't all fit, it stops
-before the first download with `Not enough disk space`, how much the models need, how much
-is free, and where, and exits `1`; `--allow-low-disk` downloads anyway. Each model fitting
-on its own is not enough. What an interrupted download already left there counts as
+it against the free space in Lemonade's model store. When the downloads would leave less
+than 10 GB free there, it stops before the first one with `Not enough disk space`, how much
+would be left, how much to free, and where, and exits `1`; `--allow-low-disk` downloads
+anyway. The model it picks stays the same. Each model fitting on its own is not enough, and
+models already on this PC need no room. What an interrupted download already left there counts as
 downloaded, so a retry asks only for the rest. When GAIA can't read that store (a remote
 server), a shortfall is a warning and the download goes ahead.
 </Note>
@@ -573,7 +574,8 @@ A model marked `tight` fits in the pool but exceeds that budget. An NPU model us
 a separate pool. `setup_offer` says whether the setup screen lists it as a chat
 choice: not when it doesn't fit, never for Qwen3.8 Flash Next, always for your current
 chat model.
-`disk` is the model drive's `path` and `free_gb` (decimal GB, like every size);
+`disk` gives the model drive's `path`, its current free space (`free_gb`) and the
+space a download should leave free (`reserve_gb`). Both sizes use decimal GB.
 `download_gb` and `disk_warning` cover the selected models. A choice that needs
 confirming exits `4` and prints `{"needs_acknowledgement": {...}}` with the `code`
 (`no_fit`), the numbers, and the flag that confirms it.
