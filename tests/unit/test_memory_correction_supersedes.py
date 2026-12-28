@@ -205,6 +205,14 @@ def test_a_correction_leaves_another_projects_fact_alone(store):
         host, "Update: the build uses port 9090", "The build uses port 9090"
     )
     assert "replaced" not in result
+    result = _remember(
+        host, "Update: the build uses port 9191", "The build uses port 9191"
+    )
+    assert [r["content"] for r in result["replaced"]] == ["The build uses port 9090"]
+    assert sorted(_live(store)) == [
+        "The build uses port 8080",
+        "The build uses port 9191",
+    ]
 
 
 def test_a_correction_retires_the_fact_it_corrects(store):

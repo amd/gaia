@@ -1361,12 +1361,14 @@ TEST(MemoryStoreTest, ACorrectionLeavesAnotherProjectsFactAlone) {
         Database db(path);
         db.execute("UPDATE knowledge SET context = 'workspace:other'");
         std::vector<MemoryEntry> replaced;
-        const std::string said = "Update: the build uses port 9090";
-        m.remember("The build uses port 9090", "fact", "", "", false, "", true, &replaced, said);
+        m.remember("The build uses port 9090", "fact", "", "", false, "", true, &replaced,
+                   "Update: the build uses port 9090");
         EXPECT_TRUE(replaced.empty());
-        m.remember("The build uses port 9191", "fact", "", "", false, "", true, &replaced, said);
+        m.remember("The build uses port 9191", "fact", "", "", false, "", true, &replaced,
+                   "Update: the build uses port 9191");
         ASSERT_EQ(replaced.size(), 1u);
         EXPECT_EQ(replaced[0].content, "The build uses port 9090");
+        EXPECT_EQ(m.count(), 2u) << "the other project and this project's current port";
     }
     std::error_code ec;
     fs::remove_all(dir, ec);

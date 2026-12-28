@@ -263,6 +263,20 @@
       "expect": "replace"
     },
     {
+      "name": "the user confirms the new port",
+      "stored": "The build uses port 9090",
+      "said": "Update: the build uses port 9191",
+      "fact": "The build uses port 9191",
+      "expect": "replace"
+    },
+    {
+      "name": "the model proposes a different port than the user said",
+      "stored": "The build uses port 9090",
+      "said": "Update: the build uses port 9090",
+      "fact": "The build uses port 9191",
+      "expect": "keep"
+    },
+    {
       "name": "another unit",
       "stored": "My laptop uses 65 W",
       "said": "Update: my laptop uses 2 monitors",
