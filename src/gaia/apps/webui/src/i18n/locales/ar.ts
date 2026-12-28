@@ -296,6 +296,8 @@ const messages: Messages = {
     'work.continueWithout': 'المتابعة بدون هذا الملف',
     'work.noFile': 'لم يعد هذا السؤال يتضمن ملفًا.',
     'work.libraryFailed': 'تعذّر على GAIA التحقق من تغييرات المكتبة.',
+    'work.checkingMemory': 'جارٍ التحقّق مما إذا كان GAIA سيتذكّر هذه المحادثة…',
+    'work.reviewBeforeSend': 'تغيّرت الملفات أو إعدادات الخصوصية. راجعها قبل الإرسال.',
     'work.state.checking': 'جارٍ التحقّق من الملفات…',
     'work.state.unchecked': 'لم يتم التحقّق من الملفات',
     'work.showInQuestion': 'عرض في السؤال',

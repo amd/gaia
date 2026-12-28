@@ -103,7 +103,8 @@ export function MyWork({ onOpen, onPrepare }: {
     const [status, setStatus] = useState('');
     const [editing, setEditing] = useState(false);
     const [confirm, setConfirm] = useState<{ go: () => void } | null>(null);
-    const { memory, retry: retryMemory } = useMemoryStatus();
+    const { memory: setting, checking: checkingMemory, retry: retryMemory } = useMemoryStatus();
+    const memory = checkingMemory ? null : setting;
     // Wait on first open only. A later check can hide a proposal without
     // unmounting a project form and dropping the user's unsaved changes.
     const checked = useRef<Page | null>(null);

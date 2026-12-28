@@ -293,6 +293,8 @@ const messages: Messages = {
     'work.continueWithout': 'Ohne diese Datei fortfahren',
     'work.noFile': 'Diese Frage enthält keine Datei mehr.',
     'work.libraryFailed': 'GAIA konnte die Bibliothek nicht auf Änderungen prüfen.',
+    'work.checkingMemory': 'GAIA prüft, ob dieser Chat gespeichert wird…',
+    'work.reviewBeforeSend': 'Die Dateien oder Datenschutzeinstellungen haben sich geändert. Prüfe sie vor dem Senden.',
     'work.state.checking': 'Dateien werden geprüft…',
     'work.state.unchecked': 'Dateien ungeprüft',
     'work.showInQuestion': 'In der Frage anzeigen',

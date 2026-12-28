@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useMemo, useState, useSyncExternalStore, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { listDocuments } from '../services/api';
 import { log } from '../utils/logger';
 import { startDocumentRead, useChatStore } from '../stores/chatStore';
@@ -25,7 +25,7 @@ function watchesLibrary(desk: WorkDesk | null) {
         !p.archived && projects.has(p.id) && p.links.some(l => l.kind === 'document'));
 }
 
-export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconnect?: boolean) => void>) {
+export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconnect?: boolean, until?: AbortSignal) => Promise<boolean>>) {
     const connected = useChatStore((s) => s.backendConnected);
     useEffect(() => useChatStore.subscribe((next, prev) => {
         if (next.currentSessionId === prev.currentSessionId) return;
@@ -53,8 +53,10 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
                 const chat = useChatStore.getState();
                 // request is the entry point. A project can open a nested
                 // file brief or a watch without changing the original request.
-                if (work.unavailable || (!chat.draftDocumentIds.length && !work.request &&
-                    !watchesLibrary(work.desk))) return;
+                // The document library also serves clients without My work.
+                // A denied profile request must never release a waiting Send.
+                if (!chat.draftDocumentIds.length && (work.unavailable ||
+                    (!work.request && !watchesLibrary(work.desk)))) return;
                 timeout = window.setTimeout(() => request.abort(), 8000);
                 // A concurrent upload or delete can supersede this read.
                 // Recheck once within the same deadline. Never signal ready
@@ -62,16 +64,18 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
                 for (let attempt = 0; attempt < 2; attempt++) {
                     const read = startDocumentRead();
                     const { documents, total } = await listDocuments(request.signal);
-                    if (pending !== request || useWorkStore.getState().unavailable) return;
+                    if (pending !== request) return;
                     if (request.signal.aborted || !Array.isArray(documents) || documents.length !== total) {
                         throw new Error('Incomplete document list');
                     }
-                    if (!chat.setDocuments(documents, read)) continue;
-                    if (documents.some(d => d.sessions_using > 0)) {
-                        useWorkStore.setState({ sessionsReady: false });
-                        reloadSessions.current(true);
+                    // Check owners before publishing new files. A focus click
+                    // on a confirmed card should survive an unchanged reply.
+                    if (!useWorkStore.getState().unavailable && documents.some(d => d.sessions_using > 0)) {
+                        const ready = await reloadSessions.current(true, request.signal);
+                        if (pending !== request) return;
+                        if (!ready || request.signal.aborted) throw new Error('Incomplete document ownership');
                     }
-                    return;
+                    if (chat.setDocuments(documents, read)) return;
                 }
                 throw new Error('Document list changed during verification');
             } catch (err) {
@@ -97,21 +101,31 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
             const active = pending;
             pending = undefined;
             active?.abort();
-            if (active) useWorkStore.setState({ library: 'ready' });
+            if (active) useWorkStore.setState({ library: useChatStore.getState().draftDocumentIds.length ? 'failed' : 'ready' });
         };
     }, [ready, connected, reloadSessions]);
 }
 
-export function useSources() {
+export function useSources(surface?: 'cards') {
     const projects = useWorkStore((s) => s.desk?.projects ?? NONE);
     const library = useWorkStore(s => s.library);
-    const verified = useWorkStore(s => s.sessionsReady) && library === 'ready';
+    const ready = useWorkStore(s => s.sessionsReady);
+    const verified = ready && library === 'ready';
     const sessions = useChatStore((s) => s.sessions);
     const documents = useChatStore((s) => s.documents);
     const schedules = useScheduleStore((s) => s.schedules);
     const sources = useMemo(() => workSources(sessions, documents, schedules, projects),
         [sessions, documents, schedules, projects]);
-    return useMemo(() => verified ? sources : { ...sources, library, publicFiles: new Set<string>() }, [verified, sources, library]);
+    // Only keep the exact, already visible sources for a foreground
+    // refresh. A new project, owner or file must pass its own check.
+    const shown = useRef<typeof sources | null>(null);
+    useLayoutEffect(() => {
+        if (surface !== 'cards' || !ready || library === 'failed') shown.current = null;
+        else if (verified) shown.current = sources;
+    }, [surface, ready, verified, sources, library]);
+    const keep = ready && library === 'checking' && shown.current === sources;
+    return useMemo(() => verified || keep ? sources : { ...sources, library, publicFiles: new Set<string>() },
+        [verified, keep, sources, library]);
 }
 
 export function useActivity(): Activity {

@@ -14,12 +14,12 @@ export type { MemoryState } from '../hooks/useMemoryStatus';
  * The plus menu's Private switch for a new chat, so not even its first message is
  * remembered. It says so when memory is off for every chat, or couldn't be read.
  */
-export function useDraftPrivateItem(disabled?: boolean): AddItem & { memory: MemoryState } {
+export function useDraftPrivateItem(disabled?: boolean): AddItem & { memory: MemoryState; checking: boolean } {
     const t = useT();
     const on = useChatStore((s) => s.draftPrivate);
     const setOn = useChatStore((s) => s.setDraftPrivate);
-    const { memory } = useMemoryStatus();
-    const off = memory === 'off';
+    const { memory, checking } = useMemoryStatus();
+    const off = memory === 'off' && !checking;
 
     // A hidden Private choice would make the next chat private for good, unseen.
     useEffect(() => {
@@ -28,9 +28,9 @@ export function useDraftPrivateItem(disabled?: boolean): AddItem & { memory: Mem
 
     return {
         key: 'private', Icon: EyeOff, label: t('composer.privateChat'),
-        note: off ? t('composer.memoryOffTitle') : memory === 'unknown' ? t('composer.memoryUnknownTitle') : t('composer.privateChatNote'),
+        note: checking && memory ? t('work.checkingMemory') : off ? t('composer.memoryOffTitle') : memory === 'unknown' ? t('composer.memoryUnknownTitle') : t('composer.privateChatNote'),
         pressed: on, disabled: disabled || off, onPick: () => setOn(!on),
-        memory,
+        memory, checking,
     };
 }
 
@@ -60,7 +60,7 @@ export function PrivateChip({ on, onOff, disabled }: { on: boolean; onOff: () =>
  * menu makes the choice; with memory off for every chat it opens the setting instead.
  * A private draft has its own chip beside the plus.
  */
-export function DraftMemoryChip({ memory, disabled }: { memory: MemoryState; disabled?: boolean }) {
+export function DraftMemoryChip({ memory, checking, disabled }: { memory: MemoryState; checking?: boolean; disabled?: boolean }) {
     const t = useT();
     const on = useChatStore((s) => s.draftPrivate);
     const setOn = useChatStore((s) => s.setDraftPrivate);
@@ -70,9 +70,9 @@ export function DraftMemoryChip({ memory, disabled }: { memory: MemoryState; dis
     const close = useCallback(() => setOpen(false), []);
 
     if (memory === null || on) return null;
-    const off = memory === 'off';
-    const state = t(off ? 'composer.memoryOff' : memory === 'unknown' ? 'composer.memoryUnknown' : 'composer.memoryOn');
-    const why = t(off ? 'composer.memoryOffTitle' : memory === 'unknown' ? 'composer.memoryUnknownTitle' : 'composer.rememberNote');
+    const off = memory === 'off' && !checking;
+    const state = t(checking ? 'work.checkingMemory' : off ? 'composer.memoryOff' : memory === 'unknown' ? 'composer.memoryUnknown' : 'composer.memoryOn');
+    const why = t(checking ? 'work.checkingMemory' : off ? 'composer.memoryOffTitle' : memory === 'unknown' ? 'composer.memoryUnknownTitle' : 'composer.rememberNote');
     const Icon = off ? EyeOff : Eye;
     return (
         <div className="composer-chip-wrap">
@@ -81,6 +81,7 @@ export function DraftMemoryChip({ memory, disabled }: { memory: MemoryState; dis
                 type="button"
                 className="composer-chip composer-chip-memory"
                 aria-label={state}
+                aria-busy={checking || undefined}
                 onClick={() => (off ? openSettings('memory') : setOpen((v) => !v))}
                 disabled={disabled}
                 aria-haspopup={off ? undefined : 'dialog'}
@@ -89,11 +90,11 @@ export function DraftMemoryChip({ memory, disabled }: { memory: MemoryState; dis
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="composer-chip-label" dir="auto">
-                    {memory === 'unknown' ? state : `${t.bare('sidebar.memory')} · ${t.bare(off ? 'env.off' : 'env.on')}`}
+                    {checking ? `${t.bare('sidebar.memory')} · …` : memory === 'unknown' ? state : `${t.bare('sidebar.memory')} · ${t.bare(off ? 'env.off' : 'env.on')}`}
                 </span>
-                {!off && <ChevronDown size={12} aria-hidden="true" />}
+                {memory !== 'off' && <ChevronDown size={12} aria-hidden="true" />}
             </button>
-            <Popover open={open} onClose={close} anchor={anchor} label={t('composer.memoryMenu')}>
+            <Popover open={open && !off} onClose={close} anchor={anchor} label={t('composer.memoryMenu')}>
                 {[
                     { priv: false, label: t('composer.remember'), note: why },
                     { priv: true, label: t('composer.privateChat'), note: t('composer.privateChatNote') },

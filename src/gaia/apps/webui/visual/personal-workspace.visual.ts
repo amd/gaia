@@ -433,7 +433,66 @@ test('a designer can exit a proposal while feedback is still saving', async ({ p
     expect(app.issues).toEqual([]);
 });
 
-test('a window returning to the foreground checks Memory again before it offers any titles', async ({ page }) => {
+for (const kind of ['chat', 'file', 'example'] as const) {
+    test('returning mid-click keeps the same ' + kind + ' under the pointer', async ({ page }) => {
+        const report = file('fees', 'Fees.pdf', 'Expenses');
+        const app = await desktop(page, {
+            docs: kind === 'file' ? [report] : [],
+            chats: kind === 'chat' ? [chat(0, 'Customer notes')] : [],
+        });
+        await expect(page.getByRole('button', { name: 'Remember across chats: on' })).toBeVisible();
+        const card = kind === 'example' ? page.locator('.try-chip').first() :
+            face(page, kind === 'file' ? report.filename : 'Customer notes');
+        await expect(card).toBeVisible();
+        const wait = gate();
+        const started = gate();
+        const path = kind === 'file' ? '/api/my-work' : '/api/memory/settings';
+        await page.route(u => u.pathname === path, async r => {
+            started.release();
+            await wait.wait;
+            await r.fallback();
+        }, { times: 1 });
+        // A cold foreground click can straddle the focus event.
+        await card.hover();
+        const button = await card.elementHandle();
+        await page.mouse.down();
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await started.wait;
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        const stayed = await button.evaluate(node => node.isConnected);
+        await page.mouse.up();
+        wait.release();
+        expect(stayed).toBe(true);
+        if (kind === 'chat') await expect(composer(page)).toHaveCount(0);
+        if (kind === 'file') await expect(pane(page).locator('textarea')).toBeVisible();
+        if (kind === 'example') await expect(composer(page)).not.toHaveValue('');
+        expect(app.issues).toEqual([]);
+    });
+}
+
+test('Send waits when another window may have changed Memory and keeps the draft on a change', async ({ page }) => {
+    const app = await desktop(page, { memory: false });
+    const text = 'Compare two quotes';
+    await composer(page).fill(text);
+    await expect(page.getByRole('button', { name: 'Remember across chats: off' })).toBeVisible();
+    const hold = gate();
+    await page.route(u => u.pathname === '/api/memory/settings', async r => {
+        await hold.wait;
+        await r.fulfill({ json: { memory_enabled: true } });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.getByRole('button', { name: /Checking whether GAIA/ })).toBeVisible();
+    await composer(page).press('Enter');
+    await expect(page.locator('.composer-send')).toHaveAttribute('aria-busy', 'true');
+    hold.release();
+    await expect(page.getByRole('button', { name: 'Remember across chats: on' })).toBeVisible();
+    await expect(page.getByText(/Review them before sending/)).toBeVisible();
+    await expect(composer(page)).toHaveValue(text);
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+    expect(app.issues).toEqual([]);
+});
+
+test('returning to the foreground keeps the current card until Memory turns off', async ({ page }) => {
     const app = await desktop(page, { chats: [chat(0, 'Customer notes')] });
     await expect(face(page, 'Customer notes')).toBeVisible();
     const response = gate();
@@ -442,7 +501,7 @@ test('a window returning to the foreground checks Memory again before it offers 
         await r.fulfill({ json: { memory_enabled: false } });
     });
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
-    await expect(page.locator('.day-desk')).toHaveCount(0);
+    await expect(face(page, 'Customer notes')).toBeVisible();
     response.release();
     await expect(page.getByRole('button', { name: 'Remember across chats: off' })).toBeVisible();
     await expect(page.locator('.day-desk')).toHaveCount(0);
@@ -506,9 +565,15 @@ test('an engineer checks a diff then jumps to its answer in a long chat with a d
     await page.route(u => u.pathname === base + '/messages', r => r.fulfill({ json: { messages, total: messages.length } }));
     await page.route(u => u.pathname === '/api/my-work/creations', r =>
         r.fulfill({ json: { items: [creation], before: null, unreadable: 0 } }));
-    await page.route(u => u.pathname === base + '/outputs', r => r.fulfill({ json: { items: [{
-        path, change: 'edited', state: 'present', revealable: true, openable: true,
-    }] } }));
+    // The disk check can be slow or offline. Recorded changes are
+    // independent and must accept Enter immediately after expanding.
+    const disk = gate();
+    await page.route(u => u.pathname === base + '/outputs', async r => {
+        await disk.wait;
+        await r.fulfill({ json: { items: [{
+            path, change: 'edited', state: 'present', revealable: true, openable: true,
+        }] } });
+    });
     await page.route(u => u.pathname === '/api/files/preview', r => r.fulfill({ json: {
         is_text: true, total_lines: 6, preview_lines: ['function checkout() {', '  return compatible()', '}'],
     } }));
@@ -529,6 +594,9 @@ test('an engineer checks a diff then jumps to its answer in a long chat with a d
     await panel.locator('.work-file [aria-expanded]').press('Enter');
     await panel.getByRole('button', { name: 'See changes' }).press('Enter');
     await expect(panel.locator('.render-diff__line--removed')).toHaveText('-return next()');
+    await expect(panel.locator('.render-diff__line--added')).toHaveText('+return compatible()');
+    disk.release();
+    await expect(panel.getByRole('button', { name: 'Preview current file' })).toBeEnabled();
     await expect(panel.locator('.render-diff__line--added')).toHaveText('+return compatible()');
     await panel.getByRole('button', { name: 'Hide changes' }).press('Enter');
     await expect(panel.locator('.work-comparison')).toHaveCount(0);
@@ -1132,6 +1200,56 @@ test('a changed watch list is checked against the same library on return, with n
     expect(app.issues).toEqual([]);
 });
 
+test('a file just added offers a retry even if an older library check was in progress', async ({ page }) => {
+    const old = file('prior', 'Old.pdf', 'Expenses');
+    const watch = { kind: 'document' as const, id: old.id, due: null, seen: '', note: '', paused: false, shelved: false };
+    const app = await desktop(page, { docs: [old], desk: { ...empty(), watches: [watch] } });
+    const report = file('fresh', 'Receipt.pdf', 'Expenses');
+    const text = 'Check the new receipt';
+    await composer(page).fill(text);
+    await page.route('**/api/files/browse**', r => r.fulfill({ json: {
+        current_path: 'C:/Expenses', parent_path: 'C:/', quick_links: [],
+        entries: [{ name: report.filename, path: report.filepath, type: 'file', size: report.file_size,
+            extension: '.pdf', modified: report.indexed_at }],
+    } }));
+    await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
+    await page.getByRole('button', { name: /Browse files/ }).click();
+    await page.locator('.fb-entry').first().click();
+    let offline = false;
+    await page.route(u => u.pathname === '/api/documents/upload-path', r => {
+        app.docs.push(report);
+        offline = true;
+        return r.fulfill({ json: report });
+    });
+    await page.route(u => u.pathname === '/api/documents', r => offline
+        ? r.fulfill({ status: 503, json: { detail: 'offline' } }) : r.fallback());
+    const checking = gate();
+    const stale = gate();
+    await page.route(u => u.pathname === '/api/documents', async r => {
+        checking.release();
+        await stale.wait;
+        await r.fulfill({ json: { documents: [old], total: 1, total_size_bytes: 1234, total_chunks: 2 } });
+    }, { times: 1 });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await checking.wait;
+    await page.locator('.fb-action-btn.secondary').click();
+    await expect(page.locator('.doc-modal')).toBeVisible();
+    stale.release();
+    await page.keyboard.press('Escape');
+    await expect(composer(page)).toBeVisible();
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    await expect(send).toBeDisabled();
+    const error = page.locator('.new-chat-error').filter({ hasText: /check your library/ });
+    await expect(error).toBeVisible();
+    await expect(page.locator('.new-chat-doc')).not.toContainText('File unavailable');
+    offline = false;
+    await error.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.locator('.new-chat-doc')).toContainText(report.filename);
+    await expect(send).toBeEnabled();
+    await expect(composer(page)).toHaveValue(text);
+    expect(app.issues).toEqual([]);
+});
+
 test('retry a failed library check without sending or losing the selected file or any typing', async ({ page }) => {
     const report = file('march', 'March.pdf', 'Analysis');
     const app = await desktop(page, { docs: [report] });
@@ -1230,6 +1348,71 @@ test('Watching cannot mark an old library version reviewed while verifying a new
     expect(app.issues).toEqual([]);
 });
 
+test('a denied workspace still checks the selected library file before sending', async ({ page }) => {
+    const report = file('quotes', 'Quote.pdf', 'Suppliers');
+    const app = await desktop(page, { docs: [report] });
+    await face(page, report.filename).click();
+    await pane(page).locator('textarea').fill('Review this quote');
+    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    const read = gate();
+    const hold = gate();
+    await page.route(u => u.pathname === '/api/my-work', r =>
+        r.fulfill({ status: 403, json: { detail: 'desktop only' } }));
+    await page.route(u => u.pathname === '/api/documents', async r => {
+        read.release();
+        await hold.wait;
+        await r.fallback();
+    });
+    app.docs.splice(0);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await read.wait;
+    await composer(page).press('Enter');
+    await expect(page.locator('.composer-send')).toHaveAttribute('aria-busy', 'true');
+    hold.release();
+    await expect(page.locator('.new-chat-doc')).toContainText('File unavailable');
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await expect(composer(page)).toHaveValue('Review this quote');
+    expect(app.issues).toEqual([]);
+});
+
+test('a foreground click on Send waits for the attachment and submits only once', async ({ page }) => {
+    const report = file('summer', 'Sale.pdf', 'Orders');
+    const app = await desktop(page, { docs: [report] });
+    await face(page, report.filename).click();
+    const draft = 'Check this receipt';
+    await pane(page).locator('textarea').fill(draft);
+    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    const wait = gate();
+    const reading = gate();
+    let submissions = 0;
+    await page.route(u => u.pathname === '/api/documents', async r => {
+        reading.release();
+        await wait.wait;
+        await r.fallback();
+    }, { times: 1 });
+    await page.route(u => u.pathname === '/api/sessions', r => {
+        if (r.request().method() !== 'POST') return r.fallback();
+        submissions++;
+        // Stop at chat creation, before anything can reach a model.
+        return r.fulfill({ status: 503, json: { detail: 'offline' } });
+    });
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    await send.hover();
+    await page.mouse.down();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await reading.wait;
+    await page.mouse.up();
+    await expect(page.locator('.composer-send')).toHaveAttribute('aria-busy', 'true');
+    expect(submissions).toBe(0);
+    wait.release();
+    await expect.poll(() => submissions).toBe(1);
+    await expect(send).toBeEnabled();
+    await expect(composer(page)).toHaveValue(draft);
+    await expect(page.locator('.new-chat-doc')).toContainText(report.filename);
+    expect(submissions).toBe(1);
+    expect(app.issues).toEqual([]);
+});
+
 for (const oldFirst of [true, false]) {
     test('leaving a chat cannot restore a removed attachment when its library reply arrives ' +
         (oldFirst ? 'first' : 'last'), async ({ page }) => {
@@ -1267,7 +1450,9 @@ for (const oldFirst of [true, false]) {
         await expect(send).toBeEnabled();
         await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
         await checking.wait;
-        await expect(send).toBeDisabled();
+        await expect(send).toBeEnabled();
+        await send.click();
+        await expect(page.locator('.composer-send')).toBeDisabled();
         const releaseEarlier = async () => {
             hold.release();
             await replied.wait;

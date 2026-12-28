@@ -25,6 +25,7 @@ import { DraftProject } from '../workspace/DraftProject';
 import { DayCards } from '../workspace/DayCards';
 import { QuickTour, type TourStop } from './QuickTour';
 import { useAttachments } from '../hooks/useAttachments';
+import { useCheckedSubmit } from '../hooks/useCheckedSubmit';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
 import { mayBeStarting } from '../services/statusPoll';
@@ -181,6 +182,7 @@ const LibraryDocuments = memo(function LibraryDocuments({ hideOffer, missing }: 
     const [expanded, setExpanded] = useState(false);
     const documents = useChatStore((s) => s.documents);
     const draftIds = useChatStore((s) => s.draftDocumentIds);
+    const library = useWorkStore(s => missing.length ? s.library : 'ready');
     const removeDraftDocument = useChatStore((s) => s.removeDraftDocument);
     const setShowDocLibrary = useChatStore((s) => s.setShowDocLibrary);
     const held = new Set(draftIds);
@@ -204,7 +206,7 @@ const LibraryDocuments = memo(function LibraryDocuments({ hideOffer, missing }: 
     const shown = expanded || hidden <= 0 ? attached : attached.slice(0, DOCS_SHOWN - missingShown.length);
     return (
         <div className="new-chat-docs">
-            {!!missing.length && <p className="new-chat-error" role="alert">{t('work.checkAttachments')}</p>}
+            {!!missing.length && library === 'ready' && <p className="new-chat-error" role="alert">{t('work.checkAttachments')}</p>}
             {draftIds.length > 0 && (
                 <ul
                     id="new-chat-doc-list"
@@ -215,7 +217,8 @@ const LibraryDocuments = memo(function LibraryDocuments({ hideOffer, missing }: 
                         const name = lastNames.current.get(id) ?? '#' + (i + 1);
                         return <li key={id} className="new-chat-doc is-missing" title={name}>
                             <FileWarning size={14} aria-hidden="true" />
-                            <span>{t('work.missingAttachment')} · <bdi>{name}</bdi></span>
+                            <span>{t(library === 'checking' ? 'work.state.checking' : library === 'failed' ?
+                                'work.state.unchecked' : 'work.missingAttachment')} · <bdi>{name}</bdi></span>
                             <button type="button" className="new-chat-doc-remove"
                                 onClick={() => removeDraftDocument(id)} aria-label={t('newChat.docs.dontAttach', { name })}>
                                 <X size={12} aria-hidden="true" />
@@ -546,7 +549,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     }, [attachments, onSend, t, draftPrivate, moveComposer]);
 
     const readingSkillsRef = useRef(false);
-    const submit = useCallback(async () => {
+    const submit = useCallback(async (valid?: () => boolean) => {
         // It would only fail: the box keeps the message until the agent is back.
         if (agentProblem) {
             setKeptForAgent(true);
@@ -570,7 +573,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                 readingSkillsRef.current = false;
             }
             // Edited during the wait: the box now holds the message the user means, so it stays unsent.
-            if (!live.current || textNowRef.current !== text) return;
+            if (!live.current || textNowRef.current !== text || (valid && !valid())) return;
         }
         await send(attachments.compose(withResearch(command, null)), typed);
     }, [agentProblem, attachments, send, text, t]);
@@ -634,11 +637,15 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const research = useResearchItem(null, sending);
     const internet = useDraftInternetItem(sending);
     const privacy = useDraftPrivateItem(sending);
+    const checkingMemory = !draftPrivate && privacy.checking && privacy.memory !== null;
+    const submission = useCheckedSubmit(submit, !sending && (checking === 'checking' || checkingMemory),
+        !sending && (missing.length > 0 || checking === 'failed'), text, attachments.attachments, focusRequest,
+        privacy.memory, () => setError(t('work.reviewBeforeSend')));
     const controls = useMemo(() => <>
         <PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip />
-        <DraftMemoryChip memory={privacy.memory} disabled={sending} />
+        <DraftMemoryChip memory={privacy.memory} checking={privacy.checking} disabled={sending} />
         {compactLibrary && !tour && <LibraryChoice disabled={sending} />}
-    </>, [compactLibrary, privacy.memory, sending, tour]);
+    </>, [compactLibrary, privacy.memory, privacy.checking, sending, tour]);
     const [reviewing, setReviewing] = useState(false);
     const library = useDraftLibrary(reviewing && interrupted?.choices.draftDocumentIds.length ? interrupted : undefined);
     const check = useRecoveryProject(reviewing && !!interrupted?.project && !draftPrivate && !interrupted.privateChat);
@@ -707,9 +714,11 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                     <Composer
                         value={text}
                         onChange={setText}
-                        onSubmit={submit}
-                        submitBlock={sending ? undefined : missing.length ? t('work.checkAttachments') :
-                            checking === 'failed' ? t('work.libraryFailed') : checking === 'checking' ? t('work.loading') : undefined}
+                        onSubmit={submission.onSubmit}
+                        preparing={submission.preparing}
+                        submitBlock={sending ? undefined : checking === 'failed' ? t('work.libraryFailed') :
+                            missing.length ? t('work.checkAttachments') : submission.preparing ?
+                                t(checkingMemory ? 'work.checkingMemory' : 'work.state.checking') : undefined}
                         creatingChat={sending}
                         attachments={attachments}
                         starting={starting}
@@ -790,6 +799,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                 ) : (
                     <DayCards cards={start?.cards} pending={!start && !startError && !startSlow} onPick={fillPrompt}
                         disabled={sending} blocked={hasLocalFiles || hasLibraryFiles} personal={!draftPrivate && privacy.memory === 'on'}
+                        checkingMemory={privacy.checking}
                         writing={hasLocalFiles || hasLibraryFiles || hasProject}
                         onOpen={onWorkChat ?? useChatStore.getState().setCurrentSession} />
                 )}

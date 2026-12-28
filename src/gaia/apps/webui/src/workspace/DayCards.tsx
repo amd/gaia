@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { visibleName } from '../utils/calendarApproval.core';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
     ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, History, MessageCircleQuestion,
     MessageSquareText, MoreHorizontal, PencilLine, Shield, Shuffle, SlidersHorizontal, Undo2, X,
@@ -28,6 +28,7 @@ interface Props {
     onPick: (prompt: string) => void;
     onOpen: (id: string) => void;
     personal: boolean;
+    checkingMemory: boolean;
     blocked: boolean;
     writing: boolean;
     disabled: boolean;
@@ -38,8 +39,7 @@ type Hand = number | 'examples';
 
 // Typing changes the draft, but the hand only needs to redraw when its inputs change.
 export const DayCards = memo(function DayCards(props: Props) {
-    // Retain only the page choice while a focus change rechecks Memory.
-    // PersonalCards and its actual sources must still unmount immediately.
+    // Hiding the window or turning Memory off discards personal sources.
     const [offset, setOffset] = useState<Hand>(0);
     const desk = useWorkStore((s) => s.desk);
     const ready = useWorkStore((s) => s.sessionsReady);
@@ -86,13 +86,13 @@ function takeCard(button: HTMLElement, opening: boolean) {
     fly.onfinish = fly.oncancel = () => ghost.remove();
 }
 
-function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, offset, setOffset }: Props & {
+function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, blocked, writing, offset, setOffset }: Props & {
     desk: WorkDesk;
     offset: Hand;
     setOffset: (hand: Hand) => void;
 }) {
     const t = useT();
-    const index = useSources();
+    const index = useSources('cards');
     const activity = useActivity();
     const now = useWorkTime(desk);
     const open = useWorkStore((s) => s.open);
@@ -108,8 +108,15 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, off
     // A deliberate choice to reopen the cards lasts for the current draft.
     useEffect(() => { setFold(undefined); setFlip(undefined); }, [writing]);
     // Let the choice influence the next visit. Keep this hand steady while composing.
-    const ideas = useMemo(() => suggestions(index, { ...desk, choices }, activity, now),
+    const ranked = useMemo(() => suggestions(index, { ...desk, choices }, activity, now),
         [index, activity, desk, now, choices]);
+    // Rechecking permission can preserve a visible hand, never introduce
+    // a new title or disclose a different set of routine sources.
+    const confirmed = useRef<Suggestion[]>([]);
+    useLayoutEffect(() => { if (!checkingMemory) confirmed.current = ranked; }, [checkingMemory, ranked]);
+    const ideas = checkingMemory ? confirmed.current.filter(old => ranked.some(s =>
+        s.key === old.key && s.reason === old.reason && s.title === old.title &&
+        s.previous?.join('/') === old.previous?.join('/'))) : ranked;
     const defaults = starterChoices(cards, t);
     const more = useRef<HTMLButtonElement>(null);
     const toggle = useRef<HTMLButtonElement>(null);
@@ -210,7 +217,9 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, off
             onPick(card.prompt);
         }
         setNotice(undefined);
-        if (s) void save((d) => ({ ...d, choices: [s.print, ...d.choices].slice(0, 40) }), 'feedback');
+        // A foreground click can open what was already visible. Save no
+        // feedback until the Memory setting is confirmed.
+        if (s && !checkingMemory) void save((d) => ({ ...d, choices: [s.print, ...d.choices].slice(0, 40) }), 'feedback');
     }
 
     function earlier(card: Card, ids: string[]) {

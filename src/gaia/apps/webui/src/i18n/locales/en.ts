@@ -297,6 +297,8 @@ export const enMessages = {
     'work.continueWithout': 'Continue without this file',
     'work.noFile': 'This question no longer includes a file.',
     'work.libraryFailed': 'GAIA couldn’t check your library for changes.',
+    'work.checkingMemory': 'Checking whether GAIA will remember this chat…',
+    'work.reviewBeforeSend': 'The files or privacy settings changed. Review them before sending.',
     'work.state.checking': 'Checking files…',
     'work.state.unchecked': 'Files not checked',
     'work.showInQuestion': 'Show in question',

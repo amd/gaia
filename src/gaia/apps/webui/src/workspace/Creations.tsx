@@ -59,6 +59,7 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
     const { path, session_id } = latest;
     const revision = chatRevision(index, session_id);
     const [output, setOutput] = useState<Awaited<ReturnType<Lookup['output']>>>();
+    const [fileError, setFileError] = useState('');
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [preview, setPreview] = useState<string>();
@@ -71,13 +72,17 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
         finally { setBusy(false); }
     };
     useEffect(() => {
+        // Opening an archived change doesn't depend on the current file
+        // existing. Keep the history buttons usable during the disk check.
         let stopped = false;
-        void run(async () => {
-            const current = await lookup.output(latest, revision);
-            if (!stopped) setOutput(current);
-        });
+        setOutput(undefined);
+        setFileError('');
+        lookup.output(latest, revision).then(
+            current => { if (!stopped) setOutput(current); },
+            err => { if (!stopped) setFileError(err instanceof Error && err.message ? err.message : t('work.unavailable')); },
+        );
         return () => { stopped = true; };
-    }, [latest, lookup, revision]);
+    }, [latest, lookup, revision, t]);
     const showFile = () => run(async () => {
         const file = await api.previewFile(path, 35, session_id);
         const text = file.is_text ? file.preview_lines.join('\n') : '';
@@ -96,7 +101,9 @@ function CreationDetails({ entries, lookup }: { entries: WorkCreation[]; lookup:
     const live = output && output.state === 'present' && output.change !== 'deleted';
     return <div className="work-file-detail">
         <p className="work-path" dir="ltr">{visibleName(path)}</p>
+        {fileError && <p role="alert" className="work-hint">{fileError}</p>}
         {error && <p role="alert" className="work-hint">{error}</p>}
+        {output === undefined && !fileError && <p role="status">{t('work.state.checking')}</p>}
         {busy && <p role="status">{t('work.loading')}</p>}
         {output !== undefined && !live && <p role="status">{t(output?.state === 'undone' ? 'work.undone' : 'work.gone')}</p>}
         {live && <div className="work-actions">

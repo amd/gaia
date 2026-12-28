@@ -6,13 +6,14 @@ import { getMemorySettings } from '../services/memoryApi';
 import { useChatStore } from '../stores/chatStore';
 import { log } from '../utils/logger';
 
-/** Null while checking. Only an explicit current 'on' can show suggestions. */
+/** Null until confirmed, when hidden or while editing settings. */
 export type MemoryState = 'on' | 'off' | 'unknown' | null;
 
 export function useMemoryStatus() {
     const settingsOpen = useChatStore(s => s.settingsSection !== null);
     const [state, setState] = useState<MemoryState>(null);
     const [attempt, setAttempt] = useState(0);
+    const [checking, setChecking] = useState(true);
     useEffect(() => {
         if (settingsOpen) {
             setState(null);
@@ -21,12 +22,18 @@ export function useMemoryStatus() {
         let cancel: (() => void) | undefined;
         const check = () => {
             cancel?.();
-            setState(null);
-            if (document.hidden) return;
+            // An activation click can land between pointerdown and pointerup.
+            // Keep an already visible control mounted while the setting is read.
+            setChecking(true);
+            if (document.hidden) {
+                setState(null);
+                return;
+            }
             const controller = new AbortController();
             const { signal } = controller;
             const timer = window.setTimeout(() => {
                 controller.abort();
+                setChecking(false);
                 setState('unknown');
             }, 8_000);
             cancel = () => {
@@ -41,7 +48,10 @@ export function useMemoryStatus() {
                     if (signal.aborted) return;
                     log.ui.error('Could not read the memory setting', err);
                     setState('unknown');
-                }).finally(() => window.clearTimeout(timer));
+                }).finally(() => {
+                    window.clearTimeout(timer);
+                    if (!signal.aborted) setChecking(false);
+                });
         };
         check();
         window.addEventListener('focus', check);
@@ -52,5 +62,5 @@ export function useMemoryStatus() {
             document.removeEventListener('visibilitychange', check);
         };
     }, [attempt, settingsOpen]);
-    return { memory: settingsOpen ? null : state, retry: () => { setState(null); setAttempt(n => n + 1); } };
+    return { memory: settingsOpen ? null : state, checking, retry: () => { setState(null); setAttempt(n => n + 1); } };
 }

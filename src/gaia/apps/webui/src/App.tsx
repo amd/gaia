@@ -325,7 +325,7 @@ function App() {
 
     // Set once the status poller and chat list exist further down.
     const refreshStatus = useRef<() => Promise<void>>(async () => {});
-    const reloadSessions = useRef<(reconnect?: boolean) => void>(() => {});
+    const reloadSessions = useRef<(reconnect?: boolean, until?: AbortSignal) => Promise<boolean>>(async () => false);
 
     // ── First run: is GAIA set up? Same question the TUI asks. ──────────
     // Quiet: keep the current screen until the answer, so a re-check never blanks the app.
@@ -605,24 +605,26 @@ function App() {
         };
         const verified = (sessionsReady: boolean) => {
             if (useWorkStore.getState().sessionsReady !== sessionsReady) useWorkStore.setState({ sessionsReady });
+            return sessionsReady;
         };
         const failed = (err: unknown) => {
             verified(false);
             if (shouldLogRetry(++failures)) log.system.error('Could not load chats', err);
             if (!loaded && (!isRefused(err) || setupRef.current.state === 'ready')) setChatListState('retrying');
         };
-        const load = (reconnect = false) => {
+        const load = (reconnect = false, until?: AbortSignal) => {
             if (reconnect) cancel();
-            if (pending) return;
+            if (pending) return Promise.resolve(false);
             pending = new AbortController();
             const { signal } = pending;
             timer = setTimeout(() => {
                 cancel();
                 failed(new Error('Timed out loading chats'));
             }, CHAT_LIST_TIMEOUT_MS);
-            void api.listSessions(signal)
+            return api.listSessions(until ? AbortSignal.any([signal, until]) : signal)
                 .then(({ sessions: list, total, partial }) => {
-                    if (signal.aborted) return;
+                    if (signal.aborted) return false;
+                    if (until?.aborted) return verified(false);
                     failures = 0;
                     const store = useChatStore.getState();
                     // Never wipe a populated list on a transient empty reply.
@@ -637,7 +639,7 @@ function App() {
                             setSessions(store.sessions.map((s) => hidden.has(s.id) ? { ...s, private: true } : s));
                         }
                         previousList.current = null;
-                        return;
+                        return false;
                     }
                     if (!loaded) setChatListState('ready');
                     loaded = true;
@@ -658,8 +660,12 @@ function App() {
                     if (picked && list.some((s) => s.effective_model && s.effective_model !== picked)) {
                         void useModelStore.getState().refresh();
                     }
+                    return true;
                 })
-                .catch((err) => { if (!signal.aborted) failed(err); })
+                .catch((err) => {
+                    if (!signal.aborted) failed(err);
+                    return false;
+                })
                 .finally(() => {
                     if (signal.aborted) return;
                     clearTimeout(timer);
@@ -672,7 +678,7 @@ function App() {
         return () => {
             clearInterval(poll);
             cancel();
-            reloadSessions.current = () => {};
+            reloadSessions.current = async () => false;
         };
     }, [setSessions]);
 

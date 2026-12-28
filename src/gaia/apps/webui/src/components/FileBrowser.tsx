@@ -9,6 +9,7 @@ import {
     Table, Code, Eye
 } from 'lucide-react';
 import { startDocumentRead, useChatStore } from '../stores/chatStore';
+import { useWorkStore } from '../stores/workStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
@@ -259,7 +260,10 @@ async function indexAndAttachFiles(
         try {
             const read = startDocumentRead();
             const data = await api.listDocuments();
-            useChatStore.getState().setDocuments(data.documents || [], read);
+            if (!Array.isArray(data.documents) || (data.total != null && data.documents.length !== data.total)) {
+                throw new Error('Incomplete document list after indexing');
+            }
+            useChatStore.getState().setDocuments(data.documents, read);
             // The status endpoint reports progress. The library row has the reason.
             if (failedIndex?.count === failed) {
                 const row = data.documents?.find(d => d.id === failedIndex.id);
@@ -270,6 +274,16 @@ async function indexAndAttachFiles(
             }
         } catch (err) {
             log.doc.error('Could not refresh the document list after indexing', err);
+            // A receipt can be indexed before its first library read succeeds.
+            // Let the composer retry without re-uploading or losing the draft.
+            const chat = useChatStore.getState();
+            if (!sessionId && !ask && docIds.some(id =>
+                chat.draftDocumentIds.includes(id) && !chat.documents.some(d => d.id === id))) {
+                // Supersede any in-flight read that started before this upload.
+                const retry = useWorkStore.getState().library === 'checking';
+                useWorkStore.setState({ library: 'failed' });
+                if (retry) window.dispatchEvent(new Event('gaia:check-work-files'));
+            }
         }
     }
 
