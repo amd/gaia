@@ -622,22 +622,125 @@ test('a permission, a question and a finished run stay distinct while I write', 
     expect(app.issues).toEqual([]);
 });
 
+async function holdCard(page: Page, fromIndex: number, toIndex: number) {
+    const cards = page.locator('.day-face');
+    const from = await cards.nth(fromIndex).boundingBox();
+    const to = await cards.nth(toIndex).boundingBox();
+    if (!from || !to) throw new Error('Missing card');
+    const y = from.y + from.height / 2;
+    await page.mouse.move(from.x + from.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, y, { steps: 8 });
+    await expect(page.locator('.day-paper.is-held')).toHaveCount(1);
+}
+
+test('a request on the card I am moving stays with the card and never approves anything', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 850 });
+    const chats = [chat(0, 'Checkout PR'), chat(1, 'Test the patch', 1), chat(2, 'Release notes', 2)];
+    const active: ActiveRuns = { session_ids: [chats[0].id], queued: [], awaiting_user: {} };
+    const app = await desktop(page, { chats, active });
+    await expect(page.locator('.day-paper[data-reason=running]')).toContainText('Checkout PR');
+    await holdCard(page, 0, 2);
+    active.awaiting_user[chats[0].id] = 'permission';
+    const request = page.locator('.day-paper[data-reason=input]');
+    await expect(request).toContainText('Checkout PR');
+    await page.mouse.up();
+    await expect(page.locator('.day-paper.is-held')).toHaveCount(0);
+    await expect(page.locator('.day-title')).toHaveText(['Test the patch', 'Release notes', 'Checkout PR']);
+    await expect(request).toContainText('Needs your OK');
+    await expect(composer(page)).toBeVisible();
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('with the sidebar closed a question can bring me back from other ideas on my terms', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 720 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const chats = [chat(0, 'Checkout PR'), chat(1, 'Test the patch', 1), chat(2, 'Release notes', 2)];
+    const active: ActiveRuns = { session_ids: [chats[0].id], queued: [], awaiting_user: {} };
+    const app = await desktop(page, { chats, active });
+    await expect(page.locator('.day-paper[data-reason=running]')).toHaveCount(1);
+    await page.getByRole('button', { name: 'More ideas' }).click();
+    const titles = page.locator('.day-title');
+    await expect(titles).toHaveCount(3);
+    const ideas = await titles.allTextContents();
+    expect(await page.locator('.new-chat-inner').evaluate(el =>
+        Array.from(el.children).filter(child => getComputedStyle(child).animationName.startsWith('newChat')).length)).toBe(0);
+    const input = composer(page);
+    await input.fill('Write it for a first-time user.');
+    await input.press('ArrowLeft');
+    const position = await input.boundingBox();
+    active.awaiting_user[chats[0].id] = 'permission';
+    await expect(page.getByRole('button', { name: /See request · Checkout PR/ })).toBeVisible();
+    active.awaiting_user[chats[0].id] = 'question';
+    const show = page.getByRole('button', { name: /See question · Checkout PR/ });
+    await expect(show).toBeVisible();
+    await expect(titles).toHaveText(ideas);
+    await expect(input).toBeFocused();
+    expect(await input.boundingBox()).toEqual(position);
+    await page.getByRole('button', { name: 'Fold suggestions' }).click();
+    await show.press('Enter');
+    await expect(page.locator('.day-toggle')).toBeFocused();
+    await expect(face(page, 'Checkout PR')).toContainText('Has a question');
+    await expect(input).toHaveValue('Write it for a first-time user.');
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('a request answered elsewhere returns focus only when its shortcut had it', async ({ page }) => {
+    const chats = [chat(0, 'Checkout PR')];
+    const id = chats[0].id;
+    const active: ActiveRuns = { session_ids: [id], queued: [], awaiting_user: { [id]: 'question' } };
+    const app = await desktop(page, { chats, active });
+    await expect(face(page, chats[0].title)).toContainText('Has a question');
+    await page.getByRole('button', { name: 'More ideas' }).click();
+    const shortcut = page.locator('.day-recall');
+    await shortcut.focus();
+    delete active.awaiting_user[id];
+    await expect(shortcut).toHaveCount(0);
+    await expect(page.locator('.day-toggle')).toBeFocused();
+    active.awaiting_user[id] = 'permission';
+    const input = composer(page);
+    await input.fill('Finish the notes first.');
+    await input.press('ArrowLeft');
+    await expect(shortcut).toBeVisible();
+    delete active.awaiting_user[id];
+    await expect(shortcut).toHaveCount(0);
+    await expect(input).toBeFocused();
+    expect(await input.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe('Finish the notes first'.length);
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('a reminder arriving while I browse examples keeps my place until I ask to see it', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    const chats = ['School signup', 'Weekend trip', 'Food shopping', 'Tire appointment'].map((s, i) => chat(i, s, i));
+    const watch = { id: chats[0].id, kind: 'chat' as const, note: 'Sign the form.', due: NOW.getTime() + day,
+        seen: '2/', paused: false, shelved: true };
+    const app = await desktop(page, { chats, desk: { ...empty(), watches: [watch] } });
+    const titles = page.locator('.day-title');
+    await expect(titles).toHaveText(chats.slice(1).map(c => c.title));
+    await page.getByRole('button', { name: 'More ideas' }).click();
+    await expect(page.locator('.day-paper[data-kind]')).toHaveCount(0);
+    const examples = await titles.allTextContents();
+    await page.clock.setFixedTime(new Date(NOW.getTime() + day * 2));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const show = page.getByRole('button', { name: /See reminder · School signup/ });
+    await expect(show).toBeVisible();
+    await expect(titles).toHaveText(examples);
+    await show.click();
+    await expect(page.locator('.day-paper[data-reason=due]')).toContainText('School signup');
+    await expect(pane(page)).toHaveCount(0);
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
 test('a new result during a drag cannot move or open the replacement card', async ({ page }) => {
     await page.setViewportSize({ width: 1366, height: 850 });
     const chats = ['Board packet', 'Expense report', 'Family plans', 'Code review'].map((name, i) => chat(i, name, i));
     const app = await desktop(page, { chats });
     const titles = page.locator('.day-title');
-    const cards = page.locator('.day-face');
-    const hold = async () => {
-        const from = await cards.last().boundingBox();
-        const to = await cards.first().boundingBox();
-        if (!from || !to) throw new Error('Missing card');
-        const y = from.y + from.height / 2;
-        await page.mouse.move(from.x + from.width / 2, y);
-        await page.mouse.down();
-        await page.mouse.move(to.x + to.width / 2, y, { steps: 8 });
-        await expect(page.locator('.day-paper.is-held')).toHaveCount(1);
-    };
+    const hold = () => holdCard(page, 2, 0);
     await expect(titles).toHaveText(['Board packet', 'Expense report', 'Family plans']);
     await hold();
     app.chats = chats.map((c, i) => i === 3 ? { ...c, unread: true, last_run_status: 'done' } : c);

@@ -67,6 +67,9 @@
 .day-heading { margin-bottom: 9px; }
 .day-back:dir(rtl) { transform: scaleX(-1); }
 .day-heading h2 {
+    display: flex;
+    align-items: center;
+    min-width: 0;
     font: var(--fw-title) var(--fs-body)/1.4 var(--font-sans);
     color: var(--text-primary);
     margin: 0;
@@ -214,6 +217,7 @@
     .day-paper[data-reason="input"] .day-art::after {
         animation: place-bookmark var(--duration-spring) var(--ease-spring);
     }
+    .day-recall svg,
     .day-paper[data-reason="finished"] .day-label svg {
         animation: ink-lift var(--duration-spring) var(--ease);
     }
@@ -258,6 +262,15 @@
     font: inherit;
     color: inherit;
 }
+.day-heading .day-recall {
+    color: var(--accent);
+    text-align: start;
+    padding-inline: 0 5px;
+    font: inherit;
+    overflow-wrap: anywhere;
+}
+.day-recall > svg { flex-shrink: 0; }
+.day-recall + .day-toggle { flex: 0 0 30px; justify-content: center; padding-inline: 0; }
 .day-toggle > svg { flex-shrink: 0; color: var(--text-secondary); }
 .day-toggle[aria-expanded=true] > svg { transform: rotate(180deg); }
 .day-desk[data-folded] .day-toggle { font-size: var(--fs-ui); color: var(--text-secondary); }
@@ -401,9 +414,9 @@
     .day-paper[data-flip] { min-height: 155px; }
     .day-art::after { display: none; }
     .day-heading { flex-wrap: wrap; }
-    .day-heading h2 { flex: 1 1 115px; }
+    .day-heading h2 { flex: 1 1 100px; }
     .day-heading > button { max-width: 40%; }
-    .day-heading .day-toggle { max-width: 100%; }
+    .day-heading .day-toggle { max-width: 100%; overflow-wrap: anywhere; }
     .day-title { white-space: normal; overflow-wrap: anywhere; }
     .day-art > svg { max-height: 110px; }
     /* The square thumbnail needs the whole instrument, branch or page. */
@@ -418,6 +431,10 @@
     .day-paper[data-flip] .day-reverse { visibility: visible; }
     .day-paper[data-flip] .day-face { visibility: hidden; }
     .day-hand .day-paper { --enter: 0px !important; --turn: 0deg !important; }
+}
+@container (width < 350px) {
+    .day-heading { gap: 3px; }
+    .day-heading > button { max-width: 36%; }
 }
 @media (max-height: 720px) {
     .new-chat:has(.day-desk) { padding-bottom: 18px; }

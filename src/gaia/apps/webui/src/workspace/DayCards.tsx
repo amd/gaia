@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { visibleName } from '../utils/calendarApproval.core';
-import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
     ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, MessageCircleQuestion,
     MessageSquareText, MoreHorizontal, Shield, Shuffle, SlidersHorizontal, Undo2, X,
@@ -34,8 +34,13 @@ interface Props {
     pending: boolean;
 }
 
+type Hand = number | 'examples';
+
 // Typing changes the draft, but the hand only needs to redraw when its inputs change.
 export const DayCards = memo(function DayCards(props: Props) {
+    // Retain only the page choice while a focus change rechecks Memory.
+    // PersonalCards and its actual sources must still unmount immediately.
+    const [offset, setOffset] = useState<Hand>(0);
     const desk = useWorkStore((s) => s.desk);
     const ready = useWorkStore((s) => s.sessionsReady);
     const { onPick, cards, pending, disabled } = props;
@@ -43,7 +48,7 @@ export const DayCards = memo(function DayCards(props: Props) {
     if (!desk || !ready || desk.mode === 'examples' || !props.personal || disabled || pending) {
         return <TryChips onPick={onPick} cards={cards} disabled={disabled} pending={pending} />;
     }
-    return <PersonalCards {...props} desk={desk} />;
+    return <PersonalCards {...props} desk={desk} offset={offset} setOffset={setOffset} />;
 });
 
 interface Card {
@@ -81,7 +86,11 @@ function takeCard(button: HTMLElement, opening: boolean) {
     fly.onfinish = fly.oncancel = () => ghost.remove();
 }
 
-function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: Props & { desk: WorkDesk }) {
+function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing, offset, setOffset }: Props & {
+    desk: WorkDesk;
+    offset: Hand;
+    setOffset: (hand: Hand) => void;
+}) {
     const t = useT();
     const index = useSources();
     const activity = useActivity();
@@ -92,7 +101,6 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
     const [fold, setFold] = useState<boolean>();
     const folded = fold ?? writing;
     const handId = useId();
-    const [offset, setOffset] = useState(0);
     const [flip, setFlip] = useState<string>();
     const [undo, setUndo] = useState<string>();
     const [notice, setNotice] = useState<MessageKey>();
@@ -104,6 +112,15 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
         [index, activity, desk, now, choices]);
     const defaults = starterChoices(cards, t);
     const more = useRef<HTMLButtonElement>(null);
+    const toggle = useRef<HTMLButtonElement>(null);
+    // The request can be resolved in another window. Hand focus back
+    // just before removal, without interrupting someone typing elsewhere.
+    const recallFocus = useCallback((button: HTMLButtonElement | null) => {
+        if (!button) return;
+        return () => {
+            if (document.activeElement === button) toggle.current?.focus({ preventScroll: true });
+        };
+    }, []);
     const deck: Card[] = ideas.map((s, i) => ({
         id: s.key,
         topic: s.kind === 'group' || (s.print === 'conversation' &&
@@ -127,7 +144,7 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
     // Let a single reminder fill the row. Examples have a hand of their
     // own so an unrelated prompt never competes with real work.
     const hands = Math.ceil(ideas.length / 3) + 1;
-    const hand = Math.min(offset, hands - 1);
+    const hand = offset === 'examples' ? hands - 1 : Math.min(offset, hands - 1);
     const start = Math.min(hand * 3, ideas.length);
     const size = start < ideas.length ? Math.min(3, ideas.length - start) : 3;
     const ids = deck.slice(start, start + size).map(c => c.id + ':' + (c.suggestion?.reason ?? 'example'));
@@ -135,13 +152,13 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
     const shown = order.map((i) => deck[start + i]);
     const reasons = shown.map((c) => c.suggestion?.reason);
     const observation = () => {
-        if (hand > 0) return t('work.anotherDeal');
         if (shown.some(c => c.suggestion?.reason === 'input' && activity.awaiting[c.suggestion.id] === 'permission')) {
             return t('work.today.permission');
         }
         if (reasons.includes('input')) return t('work.today.input');
         if (reasons.includes('due')) return t('work.today.due');
         if (reasons.includes('changed')) return t('work.today.changed');
+        if (hand > 0) return t('work.anotherDeal');
         if (reasons.includes('draft')) return t(reasons.includes('finished') ? 'work.today.resultDraft' : 'work.today.draft');
         if (reasons.includes('finished')) return t('work.today.finished');
         if (reasons.includes('next')) return t('work.today.next');
@@ -153,7 +170,8 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
         return t('work.ideas');
     };
     function deal(delta: number) {
-        setOffset((hand + delta + hands) % hands);
+        const next = (hand + delta + hands) % hands;
+        setOffset(next === hands - 1 ? 'examples' : next);
         setFlip(undefined);
         setNotice(undefined);
         reset();
@@ -220,6 +238,15 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
     }
     if (!ideas.length && !undo) return <TryChips cards={cards} onPick={onPick} />;
     const alert = reasons.some(r => r === 'input' || r === 'changed' || r === 'due');
+    // The sidebar may be closed. Keep a way back to a waiting chat or
+    // reminder without replacing the suggestions someone is browsing.
+    const first = ideas[0]?.reason;
+    const recall = hand > 0 && (first === 'input' ? !reasons.includes('input') :
+        !alert && (first === 'changed' || first === 'due')) ? deck[0] : undefined;
+    const permission = first === 'input' && activity.awaiting[ideas[0].id] === 'permission';
+    const Marker = first !== 'input' ? Bell : permission ? Shield : MessageCircleQuestion;
+    const action = recall && t(first === 'due' ? 'work.showReminder' : first === 'changed' ? 'work.showUpdate' :
+        permission ? 'work.showRequest' : 'work.showQuestion');
     return (
         <section className="day-desk" data-folded={folded || undefined} aria-label={t('work.ideas')} onKeyDown={(e) => {
             if (e.key === 'Escape' && flip) {
@@ -229,16 +256,26 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
             }
         }}>
             <div className="day-heading">
-                <h2>
-                    <button type="button" className="day-toggle" aria-expanded={!folded} aria-controls={handId}
+                <h2 aria-live="polite" aria-atomic="true">
+                    {recall && <button ref={recallFocus} type="button" className="day-recall" aria-controls={handId}
+                        title={[recall.title, recall.label].join(' · ')} aria-label={[action, recall.title, recall.label].join(' · ')}
+                        onClick={() => {
+                            deal(-hand);
+                            setFold(false);
+                            toggle.current?.focus({ preventScroll: true });
+                        }}>
+                        <Marker size={15} />{action}
+                    </button>}
+                    <button ref={toggle} type="button" className="day-toggle" aria-expanded={!folded} aria-controls={handId}
+                        aria-label={recall ? t(folded ? 'work.unfold' : 'work.fold') : undefined}
                         title={t(folded ? 'work.unfold' : 'work.fold')}
                         onClick={() => { setFold(!folded); setFlip(undefined); }}>
-                        {folded && <span className="day-fan" aria-hidden="true">
+                        {!recall && folded && <span className="day-fan" aria-hidden="true">
                             {shown.map((card, i) => <span key={card.id} data-scene={order[i]}>
                                 <WorkPrint name={card.topic} title={card.title} />
                             </span>)}
                         </span>}
-                        {folded && !alert ? t('work.unfold') : observation()}
+                        {!recall && (folded && !alert ? t('work.unfold') : observation())}
                         <ChevronDown size={14} />
                     </button>
                 </h2>
@@ -252,7 +289,7 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
                     <SlidersHorizontal size={15} />
                 </button>
             </div>
-            <div key={offset} id={handId} className="day-hand" hidden={folded} data-size={size} role="group" aria-label={t('newChat.cardsLabel')} data-deal={offset > 0 || undefined}>
+            <div key={offset} id={handId} className="day-hand" hidden={folded} data-size={size} role="group" aria-label={t('newChat.cardsLabel')} data-deal={hand > 0 || undefined}>
                 {!folded && shown.map((card, pos) => {
                     const s = card.suggestion;
                     const back = flip === card.id;
