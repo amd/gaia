@@ -14,7 +14,7 @@ import { matches, matchTerms } from '../WorkParts';
 import { proposedGroups, shelvedProjects, sourceChoices } from '../groups';
 import { suggestions } from '../suggestions';
 import {
-    DAY, changedLink, changedLinks, completedKey, folderOf, observed, readyFollowUps, searchableProject, searchableWatch, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
+    DAY, changedLink, changedLinks, completedKey, engineeringPrint, folderOf, observed, readyFollowUps, searchableProject, searchableWatch, sourceKey, stamp, topic, watchState, withProject, withWatch, workSources,
     type Activity, type Source, type Sources,
 } from '../workModel';
 
@@ -433,6 +433,24 @@ describe('finding outputs by their actual origin', () => {
         ] })).toEqual([[rows[0], rows[2]]]);
         expect(stamp('2026-01-01 01:02:03')).toBe(Date.parse('2026-01-01T01:02:03Z'));
     });
+    it.each([
+        ['Checkout PR', 'patch'], ['Pull request 37', 'patch'], ['Code review', 'patch'],
+        ['Run compatibility tests', 'bench'], ['Integration tests', 'bench'], ['Unit tests', 'bench'],
+        ['Write release notes', 'release'], ['CHANGELOG.md', 'release'], ['New website', 'website'],
+        ['Revisión de código', 'patch'], ['Kompatibilitätstests', 'bench'], ['Notas da versão', 'release'],
+        ['موقع ويب', 'website'],
+    ])('distinguishes %s without fragmenting the coding routine', (title, picture) => {
+        expect(topic(title)).toBe('code');
+        expect(engineeringPrint(title)).toBe(picture);
+    });
+
+    it.each(['PR campaign', 'Flu test', 'Final exam', 'Grocery checkout', 'Test flight', 'Take notes'])(
+        'avoids a software illustration for %s', title => {
+            expect(engineeringPrint(title)).toBeUndefined();
+            expect(topic(title)).not.toBe('code');
+        },
+    );
+
     it.each([
         ['Climbing in Index', 'climb'], ['Ski weekend', 'ski'], ['Expenses', 'invoice'], ['Plan the school trip', 'family'],
         ['Website launch', 'code'], ['PR #123', 'code'], ['Design sprint', 'product'],

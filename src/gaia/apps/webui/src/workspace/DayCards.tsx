@@ -3,7 +3,10 @@
 
 import { visibleName } from '../utils/calendarApproval.core';
 import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, MoreHorizontal, Shuffle, SlidersHorizontal, Undo2, X } from 'lucide-react';
+import {
+    ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, MessageCircleQuestion,
+    MessageSquareText, MoreHorizontal, Shield, Shuffle, SlidersHorizontal, Undo2, X,
+} from 'lucide-react';
 import { TryChips, starterChoices } from '../components/TryChips';
 import { useCardOrder } from '../hooks/useCardOrder';
 import { useT } from '../i18n/useT';
@@ -108,7 +111,9 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
             s.print === 'invoice' && i % 2 && ideas[i - 1].print === 'invoice' ? 'ledger' : s.print,
         title: s.kind === 'repeat' ? t.bare(('work.again.' + s.print) as MessageKey) : s.title,
         prompt: s.kind === 'repeat' ? t.bare(('work.prompt.' + s.print) as MessageKey) : undefined,
-        label: s.kind === 'watch' && s.count && s.count > 1 ? t('work.sourceChanges', { count: s.count }) :
+        label: s.reason === 'input' && activity.awaiting[s.id] === 'permission' ? t.bare('row.status.waiting') :
+            s.reason === 'input' && activity.awaiting[s.id] === 'question' ? t.bare('row.status.question') :
+            s.kind === 'watch' && s.count && s.count > 1 ? t('work.sourceChanges', { count: s.count }) :
             s.weekly ? t.bare('work.weekly') :
             s.reason === 'due' && new Date(s.at).toDateString() !== new Date(now).toDateString()
                 ? t.bare('work.state.due') : t.bare(`work.reason.${s.reason}`),
@@ -131,6 +136,9 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
     const reasons = shown.map((c) => c.suggestion?.reason);
     const observation = () => {
         if (hand > 0) return t('work.anotherDeal');
+        if (shown.some(c => c.suggestion?.reason === 'input' && activity.awaiting[c.suggestion.id] === 'permission')) {
+            return t('work.today.permission');
+        }
         if (reasons.includes('input')) return t('work.today.input');
         if (reasons.includes('due')) return t('work.today.due');
         if (reasons.includes('changed')) return t('work.today.changed');
@@ -227,7 +235,7 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
                         onClick={() => { setFold(!folded); setFlip(undefined); }}>
                         {folded && <span className="day-fan" aria-hidden="true">
                             {shown.map((card, i) => <span key={card.id} data-scene={order[i]}>
-                                <WorkPrint name={card.topic} />
+                                <WorkPrint name={card.topic} title={card.title} />
                             </span>)}
                         </span>}
                         {folded && !alert ? t('work.unfold') : observation()}
@@ -248,6 +256,8 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
                 {!folded && shown.map((card, pos) => {
                     const s = card.suggestion;
                     const back = flip === card.id;
+                    const Signal = s?.reason === 'input' ? activity.awaiting[s.id] === 'permission' ? Shield : MessageCircleQuestion
+                        : s?.reason === 'finished' ? MessageSquareText : s?.kind === 'watch' ? Bell : ArrowUpRight;
                     const follow = size === 1 && s && (s.kind === 'chat' || s.kind === 'project' || s.kind === 'document')
                         ? { kind: s.kind, id: s.id } : null;
                     const repeated = s?.kind === 'chat' && index.repeatedTitles.has(s.id);
@@ -264,10 +274,10 @@ function PersonalCards({ desk, cards = [], onPick, onOpen, blocked, writing }: P
                             data-flip={back || undefined} data-follow={follow ? true : undefined} {...cardEvents(pos)}>
                             <button className="day-face" type="button" title={hint} onClick={(event) => pick(event, card)}
                                 aria-label={[card.label, card.title, path || detail].filter(Boolean).join(' · ')} inert={back || undefined}>
-                                <span className="day-art"><WorkPrint name={card.topic} /></span>
+                                <span className="day-art"><WorkPrint name={card.topic} title={card.title} /></span>
                                 <span className="day-title"><bdi>{card.title}</bdi></span>
                                 <span className="day-label">
-                                    {s?.kind === 'watch' ? <Bell size={13} /> : <ArrowUpRight size={14} />}
+                                    <Signal size={14} />
                                     <span>{card.label}</span>
                                     {detail && <bdi>{detail}</bdi>}
                                 </span>

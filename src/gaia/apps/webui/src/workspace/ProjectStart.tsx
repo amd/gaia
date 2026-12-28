@@ -22,7 +22,7 @@ export function Pocket({ link }: { link?: WorkLink }) {
     return <span className="work-pocket" aria-hidden="true" data-print={print}>
         <span className="work-pocket-note" />
         <span className="work-pocket-sheet" key={link ? linkKey(link) : ''}>
-            <WorkPrint name={print} />
+            <WorkPrint name={print} title={file ? file.filename : chat ? chat.title : undefined} />
         </span>
         <span className="work-pocket-front"><span /></span>
     </span>;

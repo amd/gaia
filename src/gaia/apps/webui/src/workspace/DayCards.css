@@ -211,6 +211,12 @@
 .day-paper.is-held { --lift: -3px; --fan: 3deg; z-index: 4; }
 .day-paper.is-held .day-face { cursor: grabbing; box-shadow: var(--shadow-lg); }
 @media (prefers-reduced-motion: no-preference) {
+    .day-paper[data-reason="input"] .day-art::after {
+        animation: place-bookmark var(--duration-spring) var(--ease-spring);
+    }
+    .day-paper[data-reason="finished"] .day-label svg {
+        animation: ink-lift var(--duration-spring) var(--ease);
+    }
     .day-face:is(:hover, :focus-visible) .ink-grow {
         transform-origin: center bottom;
         transform-box: fill-box;
@@ -299,6 +305,7 @@
     0% { opacity: 0; transform: translate(calc(32px * var(--n)), -10px) scale(1.24) rotate(calc(24deg * var(--n))); }
     55% { opacity: 1; transform: translate(calc(9px * var(--n)), 1px) rotate(calc(8deg * var(--n))); }
 }
+@keyframes place-bookmark { from { transform: translateY(-100%); } }
 @keyframes ink-grow { from { transform: scaleY(.4); } }
 @keyframes ink-draw { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
 @keyframes ink-lift { 38% { transform: translateY(-9px); } 74% { transform: translateY(1px); } }
@@ -399,6 +406,14 @@
     .day-heading .day-toggle { max-width: 100%; }
     .day-title { white-space: normal; overflow-wrap: anywhere; }
     .day-art > svg { max-height: 110px; }
+    /* The square thumbnail needs the whole instrument, branch or page. */
+    .day-paper[data-topic="code"] .day-art > svg {
+        position: absolute;
+        inset-block-start: 50%;
+        translate: 0 -50%;
+        height: min(100%, 10.4cqi);
+    }
+    .day-art .ink-setting { display: none; }
     .day-reverse { transform: none; visibility: hidden; }
     .day-paper[data-flip] .day-reverse { visibility: visible; }
     .day-paper[data-flip] .day-face { visibility: hidden; }

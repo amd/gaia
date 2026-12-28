@@ -321,6 +321,7 @@ export const enMessages = {
     'work.runError': 'A run had an error',
     'work.hideChanges': 'Hide changes',
     'work.searchEarlier': 'Looking through earlier files…',
+    'work.today.permission': 'A chat needs your permission',
     'sidebar.memory': 'Memory',
     'sidebar.usage': 'Usage',
     'sidebar.schedules': 'Scheduled',

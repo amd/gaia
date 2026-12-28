@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { StarterPrint } from '../components/StarterPrint';
+import { engineeringPrint } from './workModel';
 
 /** Inks come from the same print set as the starter examples. */
 function subject(name: string) {
@@ -117,9 +118,64 @@ function subject(name: string) {
                 <circle cx="211" cy="23" r="10" fill="var(--print-sun)"/>
                 <path d="M0 85q53-9 114 0t152-3v10H0" opacity=".36"/>
             </>;
+        case 'patch': return <>
+                <path className="ink-setting" d="M0 92V60L157 0h55L81 92Zm150 0 116-73v73Z" opacity=".16"/>
+                <g transform="rotate(7 164 44)">
+                    <rect x="121" y="9" width="74" height="69" rx="3"/>
+                    <path fill="var(--print-ivory)" d="M125 18h66v55h-66z"/>
+                    <path d="M135 26h27v3h-27zm9 9h36v3h-36zm0 12h28v3h-28zm-9 13h34v3h-34z"/>
+                    <path d="M132 36h7m-7 12h7m-3.5-3.5v7" stroke="var(--print-honey)" strokeWidth="2.5"/>
+                </g>
+                <path stroke="currentColor" fill="none" strokeWidth="5" strokeLinecap="round" d="M81 76V17m0 45c0-20 29-10 29-29V21"/>
+                <path className="ink-stroke" pathLength="1" d="M81 62c0-20 29-10 29-29V21" stroke="var(--print-honey)" strokeWidth="4" fill="none"/>
+                <g stroke="currentColor" strokeWidth="4" fill="var(--print-ivory)">
+                    <circle cx="81" cy="72" r="7"/><circle cx="81" cy="18" r="7"/>
+                    <circle cx="110" cy="21" r="7" fill="var(--print-sun)"/>
+                </g>
+            </>;
+        case 'bench': return <>
+                <path className="ink-setting" opacity=".15" d="M0 0h81l40 92H33Zm171 0h95v31L110 92Z"/>
+                <path className="ink-setting" d="M0 73h266v19H0Z" opacity=".21"/>
+                <path d="M84 73v8h15v-8m63 0v8h15v-8"/>
+                <rect x="67" y="15" width="126" height="61" rx="7"/>
+                <rect x="74" y="22" width="78" height="47" rx="6" fill="var(--print-ivory)"/>
+                <path d="M93 22v47m20-47v47m20-47v47M74 38h78M74 53h78" opacity=".21" stroke="currentColor"/>
+                <path d="M78 53h12V36h11v17h12V36h11v17h12V36h12" className="ink-stroke" pathLength="1" stroke="currentColor" strokeWidth="3" fill="none"/>
+                <circle cx="171" cy="38" r="11" fill="var(--print-sun)"/>
+                <path stroke="currentColor" strokeWidth="3" d="m171 38 6-7"/>
+                <circle cx="168" cy="60" r="5" fill="var(--print-honey)"/>
+                <path d="M168 60q4 32 37 25c21-5 14-28 5-37" fill="none" stroke="var(--print-honey)" strokeWidth="3"/>
+                <path d="m208 53-6-16 6-3 6 16Z"/>
+                <path d="m205 36-4-9" stroke="currentColor" strokeWidth="2"/>
+            </>;
+        case 'release': return <>
+                <path className="ink-setting" d="M0 77 123 0h61L79 92H0Zm124 15 142-67v67Z" opacity=".15"/>
+                <path className="ink-setting" d="M44 85h179l-33-16H79Z" opacity=".23"/>
+                <path fill="var(--print-ivory)" d="M98 6h70v37H98Z"/>
+                <path d="M106 14h31v4h-31Zm0 8h51v2h-51Zm0 6h40v2h-40Z"/>
+                <rect x="78" y="33" width="110" height="11" rx="4"/>
+                <path className="ink-slide" d="M74 30h23v4H77v11h-5V30Z"/>
+                <path d="M91 41h84l17 31v10H74V72Z"/>
+                <path fill="var(--print-sun)" d="M91 41h84l-8 10H99Z"/>
+                <path d="M132 43v-9" stroke="var(--print-honey)" strokeWidth="6"/>
+                <path stroke="var(--print-ivory)" strokeWidth="5" strokeDasharray="5 4" d="M95 58h77m-81 8h86"/>
+                <path d="M110 73h46v4h-46Z" fill="var(--print-honey)"/>
+                <path d="M201 61h16l-2 17h-12Zm15 3q14 2 0 10" fill="none" stroke="currentColor" strokeWidth="3"/>
+            </>;
+        case 'website': return <>
+                <path className="ink-setting" opacity=".17" d="M0 14 120 92H0Zm84 78L220 0h46v46l-69 46Z"/>
+                <rect x="64" y="9" width="127" height="75" rx="5"/>
+                <path fill="var(--print-ivory)" d="M69 21h117v58H69Z"/>
+                <path stroke="var(--print-sun)" strokeWidth="3" strokeDasharray="3 3" d="M71 15h17"/>
+                <path d="M79 33h38v5H79zm0 10h31v2H79zm0 6h23v2H79zm48-19h49v32h-49Z" opacity=".67"/>
+                <path d="M127 62v-6l15-15 7 7 9-5 18 12v7Z"/>
+                <circle cx="162" cy="38" r="5" fill="var(--print-sun)"/>
+                <path d="M79 57h22v6H79ZM79 70h97v3H79Z" fill="var(--print-honey)"/>
+                <path className="ink-slide" d="m168 52 32 12-14 4 10 13-7 5-9-13-10 11Z" stroke="var(--print-ivory)" strokeWidth="2"/>
+            </>;
         case 'code': return <>
-                <path d="M0 87 53 18l48 74H0m166 0 77-66 23 15v51" opacity=".17"/>
-                <path d="m44 85 169-8 26 15H28z" opacity=".35"/>
+                <path className="ink-setting" d="M0 87 53 18l48 74H0m166 0 77-66 23 15v51" opacity=".17"/>
+                <path className="ink-setting" d="m44 85 169-8 26 15H28z" opacity=".35"/>
                 <rect x="78" y="11" width="115" height="67" rx="5"/>
                 <path fill="var(--print-ivory)" d="M86 19h99v50H86zM74 78h122l12 5H61z"/>
                 <path d="m122 34-11 9 11 9m26-18 11 9-11 9" fill="none" stroke="currentColor" strokeWidth="4"/>
@@ -191,11 +247,12 @@ function subject(name: string) {
     }
 }
 
-export function WorkPrint({ name }: { name: string }) {
-    const drawing = subject(name);
+export function WorkPrint({ name, title }: { name: string; title?: string }) {
+    const print = name === 'code' && title ? engineeringPrint(title) ?? name : name;
+    const drawing = subject(print);
     if (!drawing) return <StarterPrint topic={name} />;
     return (
-        <svg aria-hidden="true" viewBox="0 0 266 92" preserveAspectRatio="xMidYMid slice" fill="currentColor">
+        <svg aria-hidden="true" data-print={print} viewBox="0 0 266 92" preserveAspectRatio="xMidYMid slice" fill="currentColor">
             {drawing}
         </svg>
     );

@@ -6,6 +6,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ANSWER_SESSION, MESSAGES, mockApi, NOW, SESSIONS, useLocale, useTheme } from './fixtures';
 import type { FileDiff, TurnChanges } from '../src/types/changes';
+import type { ActiveRuns } from '../src/types';
 import type { WorkDesk } from '../src/types/api.gen';
 
 const day = 86_400_000;
@@ -30,6 +31,7 @@ const face = (page: Page, text: string) => page.locator('.day-face').filter({ ha
 async function desktop(page: Page, data: {
     chats?: ReturnType<typeof chat>[];
     docs?: ReturnType<typeof file>[];
+    active?: ActiveRuns;
     desk?: WorkDesk;
     locale?: string;
     theme?: 'light' | 'dark';
@@ -53,7 +55,7 @@ async function desktop(page: Page, data: {
         await r.fulfill({ json: { sessions: app.chats.slice(offset, offset + limit), total: app.chats.length } });
     });
     await page.route(u => u.pathname === '/api/chat/active', r =>
-        r.fulfill({ json: { session_ids: [], queued: [], awaiting_user: {} } }));
+        r.fulfill({ json: data.active ?? { session_ids: [], queued: [], awaiting_user: {} } }));
     await page.route(u => u.pathname === '/api/documents', r => r.fulfill({ json: {
         documents: app.docs, total: app.docs.length, total_size_bytes: app.docs.length * 1234, total_chunks: app.docs.length * 2,
     } }));
@@ -571,6 +573,52 @@ test('two related cards can trade places with no hidden target or accidental ope
     await expect(page.locator('.new-chat')).toBeVisible();
     expect(app.writes).toHaveLength(2);
     expect(app.desk.dismissed).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
+test('a permission, a question and a finished run stay distinct while I write', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 850 });
+    const chats = [chat(0, 'Checkout PR'), chat(1, 'Run compatibility tests', 1), chat(2, 'Write release notes', 2)];
+    const active: ActiveRuns = { session_ids: [chats[0].id, chats[1].id], queued: [], awaiting_user: {} };
+    const app = await desktop(page, { chats, theme: 'dark', active });
+    await page.route(u => u.pathname === '/api/sessions/' + chats[1].id && !u.search,
+        r => r.request().method() === 'GET' ? r.fulfill({ json: app.chats[1] }) : r.fallback());
+    await expect(page.locator('.day-paper[data-reason=running]')).toHaveCount(2);
+    const artwork = page.locator('.day-art svg');
+    await expect(artwork).toHaveCount(3);
+    expect(await artwork.evaluateAll(rows => rows.map(el => el.getAttribute('data-print'))))
+        .toEqual(['patch', 'bench', 'release']);
+    const input = composer(page);
+    const draft = 'Summarize checkout for release notes.';
+    await input.fill(draft);
+    await input.press('ArrowLeft');
+    const position = await input.boundingBox();
+    active.awaiting_user[chats[0].id] = 'permission';
+    await expect(page.locator('.day-toggle')).toContainText('needs your permission');
+    const checkout = face(page, 'Checkout PR');
+    await expect(checkout).toContainText('Needs your OK');
+    active.awaiting_user[chats[0].id] = 'question';
+    await expect(checkout).toContainText('Has a question');
+    await expect(page.locator('.day-toggle')).toContainText('waiting for your answer');
+    app.chats = chats.map((c, i) => i === 1 ? { ...c, unread: true, last_run_status: 'done' } : c);
+    active.session_ids = [chats[0].id];
+    await expect(face(page, 'Run compatibility tests')).toContainText('New result');
+    await expect(checkout).toContainText('Has a question');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(draft);
+    expect(await input.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(draft.length - 1);
+    expect(await input.boundingBox()).toEqual(position);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 320, height: 720 });
+    await expect(page.locator('.day-art .ink-setting').first()).toBeHidden();
+    await expect(artwork).toHaveCount(3);
+    for (const drawing of await artwork.all()) {
+        const box = await drawing.boundingBox();
+        if (!box) throw new Error('Missing thumbnail');
+        // An 80-unit radius at the 92-unit viewBox height keeps the whole subject visible.
+        expect(box.width / box.height).toBeGreaterThan(160 / 92);
+    }
+    expect(app.writes).toEqual([]);
     expect(app.issues).toEqual([]);
 });
 

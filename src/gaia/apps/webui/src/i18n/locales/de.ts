@@ -317,6 +317,7 @@ const messages: Messages = {
     'work.runError': 'Fehler bei einem Durchlauf',
     'work.hideChanges': 'Änderungen ausblenden',
     'work.searchEarlier': 'Ältere Dateien werden durchsucht…',
+    'work.today.permission': 'Ein Chat braucht deine Zustimmung',
     'sidebar.memory': 'Gedächtnis',
     'sidebar.usage': 'Nutzung',
     'sidebar.schedules': 'Geplant',

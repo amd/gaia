@@ -317,6 +317,7 @@ const messages: Messages = {
     'work.runError': 'Hubo un error en una ejecución',
     'work.hideChanges': 'Ocultar cambios',
     'work.searchEarlier': 'Buscando en archivos anteriores…',
+    'work.today.permission': 'Una conversación necesita tu permiso',
     'sidebar.memory': 'Memoria',
     'sidebar.schedules': 'Programadas',
     'sidebar.documents': 'Documentos',

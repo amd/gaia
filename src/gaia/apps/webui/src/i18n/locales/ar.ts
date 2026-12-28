@@ -320,6 +320,7 @@ const messages: Messages = {
     'work.runError': 'حدث خطأ أثناء التشغيل',
     'work.hideChanges': 'إخفاء التغييرات',
     'work.searchEarlier': 'جارٍ البحث في الملفات الأقدم…',
+    'work.today.permission': 'إحدى المحادثات تحتاج إلى إذنك',
     'sidebar.memory': 'الذاكرة',
     'sidebar.usage': 'الاستخدام',
     'sidebar.schedules': 'المجدولة',

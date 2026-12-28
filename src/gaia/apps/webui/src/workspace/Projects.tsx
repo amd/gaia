@@ -56,7 +56,7 @@ export function Projects({ archived = false }: { archived?: boolean }) {
                 archived ? t('work.archiveEmpty') : <>{t('work.projectsEmpty')}</>}>
                 {(p) => <button key={p.id} className="work-folder" data-tone={tone(p.id)}
                     onClick={() => navigate({ view: 'project', id: p.id })}>
-                    <span className="work-insert"><WorkPrint name={topic(p.name)} /></span>
+                    <span className="work-insert"><WorkPrint name={topic(p.name)} title={p.name} /></span>
                     <span className="work-cover">
                         <strong><bdi>{p.name}</bdi></strong>
                         <span><bdi>{p.next_step || p.notes}</bdi></span>
@@ -94,7 +94,7 @@ export function ProjectBook({ id }: { id: string }) {
     return <>
         <div className="work-book" data-tone={tone(id)}>
             <div className="work-jacket">
-                <div className="work-book-print"><WorkPrint name={topic(p.name)} /></div>
+                <div className="work-book-print"><WorkPrint name={topic(p.name)} title={p.name} /></div>
             </div>
             <section>
                 <div className="work-caption"><ProjectSummary project={p} /></div>

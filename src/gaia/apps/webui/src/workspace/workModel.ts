@@ -287,13 +287,24 @@ const art: Record<string, Print> = {
     search: 'research-report', calendar: 'check-in',
 };
 
+/** Reuse one coding preference and routine, while drawing the actual task.
+ * Only inspect the short, already-visible title. A generic "test" or a PR
+ * campaign could just as easily be about something else. */
+export function engineeringPrint(name: string) {
+    if (/\b(release[- ]notes?|changelog|versionshinweise|notas (?:de|da) versi[óo]n|notas (?:de|da) vers[aã]o)\b|ملاحظات الإصدار/i.test(name)) return 'release';
+    if (/\b(pull[- ]requests?|merge[- ]requests?|code[- ]reviews?|pr\s*#?\d+|revisi[oó]n de c[oó]digo|revis[aã]o de c[oó]digo)\b|طلب دمج|مراجعة الكود/i.test(name) ||
+        /\bPRs?\s*$/.test(name)) return 'patch';
+    if (/\b((?:unit|integration|compatibility|regression|e2e|browser|software|smoke|ci)[- ]tests?|test[- ]suite|unittests?|kompatibilitätstests?|pruebas de compatibilidad|testes de compatibilidade)\b|اختبارات التوافق/i.test(name)) return 'bench';
+    if (/\b(websites?|web[- ]?pages?|landing[- ]page|webseite|sitio web|site web|p[aá]gina web)\b|موقع ويب/i.test(name)) return 'website';
+}
+
 /** A neutral conversation print for unknown subjects. Never guess who a person is. */
 export function topic(name: string, icon?: string): Print {
     if (/\b(climb(?:ing)?|bouldering|crags?|escalada|klettern)\b|تسلق/i.test(name)) return 'climb';
     if (/\b(ski(?:ing|s)?|snowboard(?:ing)?|alpine|hiking|esqu[ií])\b|تزلج/i.test(name)) return 'ski';
     if (/\b(invoice[s]?|expenses?|receipts?|bills?|facturas?|rechnung|faturas?|ledger)\b|فاتورة/i.test(name)) return 'invoice';
     if (/\b(slides?|deck|board (?:packet|report)|presentation|pptx?|keynote|präsentation|apresentação)\b|عرض تقديمي/i.test(name)) return 'deck';
-    if (/\b(github|git|debug|unit tests?|compiler|pull request|website|repo|commit|pr #?\d+)\b|\.(tsx?|jsx?|cpp|py|html|go|rs|java|css|sql)$/i.test(name)) return 'code';
+    if (/\b(github|git|debug|compiler|repo|commit)\b|\.(tsx?|jsx?|cpp|py|html|go|rs|java|css|sql)$/i.test(name) || engineeringPrint(name)) return 'code';
     if (/\b(school|kids|family|daycare|pickup|escuela|schule|fam[ií]lia)\b|المدرسة/i.test(name)) return 'family';
     if (/\b(quarterly plan(?:ning)?|annual plan|planning (day|session)|meetings?|agenda|schedules?|appointments?|calendar|reuni[oó]n|reunião|termine?|quartalsplan)\b|اجتماع|مواعيد/i.test(name)) return 'planner';
     if (/\b(shops?|storefront|supplier[s]?|stockroom|inventory|vendors?|purchase orders?|proveedores?|tienda|fornecedores?|loja|lieferanten?|lagerbestand)\b|متجر|المورّد/i.test(name)) return 'shop';

@@ -84,7 +84,7 @@ export function Brief({ page }: { page: Extract<Page, { view: 'brief' }> }) {
     return <section className="work-sheet work-brief" data-tone={tone(project?.id ?? page.file ?? '')}
         data-sources={hasSources || undefined}>
         <header className="work-brief-title">
-            {picture && <span className="work-mini-print"><WorkPrint name={picture} /></span>}
+            {picture && <span className="work-mini-print"><WorkPrint name={picture} title={project?.name ?? file?.filename} /></span>}
             <div>
                 <span className="work-caption">{t('work.suggestContext')}</span>
                 <h2><bdi>{title}</bdi></h2>

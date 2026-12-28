@@ -215,7 +215,7 @@ export function CreationRows({ results, scope, query, compact }: {
                     <button type="button" className="work-main" aria-expanded={expanded}
                         onClick={() => setOpen(expanded ? undefined : key)}>
                         <span className="work-mini-print">
-                            {topic(filename(path)) === 'conversation' ? <FileText size={22} /> : <WorkPrint name={topic(filename(path))} />}
+                            {topic(filename(path)) === 'conversation' ? <FileText size={22} /> : <WorkPrint name={topic(filename(path))} title={filename(path)} />}
                         </span>
                         <span className="work-row-text"><bdi>{workHit(visibleName(filename(path)), query)}</bdi>
                             <small><bdi>{workHit(folderOf(path), query)}</bdi> · {when(recorded(created_at), t)}</small>
