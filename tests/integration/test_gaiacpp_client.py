@@ -275,6 +275,20 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "install the unsigned notes",
+        "tool_calls": [
+            {"name": "install_skill", "arguments": {"name": "experimental-notes"}}
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "install the date formatter",
+        "tool_calls": [{"name": "install_skill", "arguments": {"name": "date-format"}}],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "compute quarterly totals",
         "tool_calls": [
             {
@@ -1958,6 +1972,59 @@ def test_native_skill_packages_are_approved_and_rescanned(pc, service_python):
             not {"capture_skill", "install_skill", "remove_skill", "search_skill_hub"}
             & agent.get_tools_info().keys()
         )
+
+
+def test_native_install_checks_a_skill_before_asking(pc, service_python, tmp_path):
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler
+
+    _, common = pc
+    common["env"]["GAIA_SKILL_PYTHON"] = service_python
+    common["args"] = ["--no-memory", "--full-access"]
+    skills = Path(common["env"]["GAIA_HOME"]) / "skills"
+    sys.path.insert(0, str(Path(__file__).parents[1] / "fixtures" / "gaia"))
+    try:
+        from prepare_fixture_hub import prepare
+    finally:
+        del sys.path[0]
+    # Signs date-format with a key this home trusts. experimental-notes stays unsigned.
+    prepare(
+        skills,
+        tmp_path / "hub",
+        frozenset({"experimental-notes"}),
+        tampered=frozenset({"tampered-notes"}),
+    )
+    asked = []
+    decisions = iter(["deny", "allow"])
+
+    def approve(event):
+        asked.append(event)
+        return next(decisions)
+
+    handler = partial(SimpleHTTPRequestHandler, directory=str(tmp_path / "hub"))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        common["env"]["GAIA_HUB_URL"] = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with Session(on_confirmation=approve, **common) as agent:
+                refused = agent.ask("install the unsigned notes", timeout=120)
+                assert not asked and "experimental" in refused.answer, refused.answer
+                assert not (skills / "experimental-notes").exists()
+                agent.clear_history()
+                agent.ask("install the date formatter", timeout=120)
+                assert len(asked) == 1 and not (skills / "date-format").exists()
+                assert "date-format 1.0.0" in asked[0]["summary"]
+                agent.clear_history()
+                turn = agent.ask("install the date formatter", timeout=120)
+                assert (skills / "date-format" / "SKILL.md").is_file(), turn.answer
+                assert len(asked) == 2
+        finally:
+            server.shutdown()
+            thread.join()
+    # The install was pinned to the version the card showed.
+    lock = json.loads((skills / "skill-lock.json").read_text(encoding="utf-8"))
+    assert lock["skills"]["date-format"]["requested"] == "1.0.0"
 
 
 def test_native_workbook_analysis_uses_selected_sheet_and_workspace(pc, service_python):
