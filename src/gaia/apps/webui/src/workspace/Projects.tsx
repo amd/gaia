@@ -11,6 +11,7 @@ import { useDesk, type Page } from './deskContext';
 import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups';
 import { Forward, LinkedRow, SourceInfo, WatchButton, WorkList, matches, when } from './WorkParts';
 import { WorkPrint } from './WorkPrint';
+import { Pocket, ProjectStart } from './ProjectStart';
 import { linkKey, titleOf, tone, topic, watchState, withProject, withWatch } from './workModel';
 import { Creations } from './Creations';
 import { ChooseAnswer, useCollectedAnswers } from './Exchanges';
@@ -31,6 +32,7 @@ export function Projects({ archived = false }: { archived?: boolean }) {
     const groups = useMemo(() => !archived && learn && desk.mode === 'personal'
         ? proposedGroups(desk, index, now) : [], [archived, learn, desk, index, now]);
     const proposal = groups.find((g) => matches(query, index.docs.get(g.id)?.filename));
+    if (!archived && !query && !projects.length && !away.size && !proposal) return <ProjectStart />;
     return <>
         <div className="work-row work-section">
             <h2>{t(archived ? 'work.tab.archive' : 'work.tab.projects')}</h2>
@@ -254,7 +256,10 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
     };
     return <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <div className="work-editor-head">
-            <h2>{t(page.id ? 'work.editProject' : page.group ? 'work.reviewGroup' : 'work.newProject')}</h2>
+            <div className="work-editor-name">
+                <Pocket link={form.links[form.links.length - 1]} />
+                <h2>{t(page.id ? 'work.editProject' : page.group ? 'work.reviewGroup' : 'work.newProject')}</h2>
+            </div>
             <div className="work-actions">
                 <button type="button" className="work-secondary" disabled={saving} onClick={cancel}>{t('work.cancel')}</button>
                 <button type="submit" className="work-primary" disabled={!form.name.trim() || saving || !!stale || blocked}>
@@ -328,16 +333,21 @@ export function ProjectEditor({ page }: { page: Extract<Page, { view: 'edit' }> 
                         }}
                     </WorkList>
                 </div>
-                <label className="work-field">{t('work.findSource')}
-                    <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
-                </label>
-                <WorkList items={choices} key={query} page={12}>
-                    {(link) => <button className="work-main work-forward" key={linkKey(link)} disabled={form.links.length >= 500}
-                        type="button" onClick={() => patch({ links: [...form.links, link] })}>
-                        <SourceInfo link={link} /><Plus size={16} />
-                    </button>}
-                </WorkList>
+                {(sources.length > 0 || query) && <>
+                    <label className="work-field">{t('work.findSource')}
+                        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+                    </label>
+                    <WorkList items={choices} key={query} page={12} empty={t('work.noSourceMatch')}>
+                        {(link) => <button className="work-main work-forward" key={linkKey(link)} disabled={form.links.length >= 500}
+                            type="button" onClick={() => {
+                                if (choices.length === 1) setQuery('');
+                                patch({ links: [...form.links, link] });
+                            }}>
+                            <SourceInfo link={link} /><Plus size={16} />
+                        </button>}
+                    </WorkList>
+                </>}
             </section>
         </fieldset>
     </form>;

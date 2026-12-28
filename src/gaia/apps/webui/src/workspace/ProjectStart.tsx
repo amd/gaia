@@ -1,0 +1,67 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { useMemo, useState } from 'react';
+import { ArrowRight, FolderPlus } from 'lucide-react';
+import { useT } from '../i18n/useT';
+import type { WorkLink } from '../types/api.gen';
+import { useDesk } from './deskContext';
+import { suggestions } from './suggestions';
+import { SourceInfo } from './WorkParts';
+import { filePrint, linkKey, topic } from './workModel';
+import { WorkPrint } from './WorkPrint';
+import './ProjectStart.css';
+
+/** The same folder follows a source into the editor. One illustrated sheet
+ * changes as links are added, regardless of the total number in the project. */
+export function Pocket({ link }: { link?: WorkLink }) {
+    const { index } = useDesk();
+    const file = link?.kind === 'document' && index.docs.get(link.id);
+    const chat = link?.kind === 'chat' && index.chats.get(link.id);
+    const print = file ? filePrint(file) : chat ? topic(chat.title, chat.icon) : 'collection';
+    return <span className="work-pocket" aria-hidden="true" data-print={print}>
+        <span className="work-pocket-note" />
+        <span className="work-pocket-sheet" key={link ? linkKey(link) : ''}>
+            <WorkPrint name={print} />
+        </span>
+        <span className="work-pocket-front"><span /></span>
+    </span>;
+}
+
+export function ProjectStart() {
+    const { learn, index, desk, active, now, navigate } = useDesk();
+    const t = useT();
+    const [peek, setPeek] = useState<string>();
+    // Use the home screen's privacy, dismissal and follow-up rules. These
+    // are individual starting points, never a claim that they are related.
+    const starters = useMemo(() => {
+        const links: WorkLink[] = [];
+        if (!learn || desk.mode !== 'personal') return links;
+        for (const idea of suggestions(index, desk, active, now)) {
+            if (idea.kind !== 'chat' && idea.kind !== 'document') continue;
+            links.push({ kind: idea.kind, id: idea.id, message_id: null });
+            if (links.length === 3) break;
+        }
+        return links;
+    }, [learn, index, desk, active, now]);
+    const preview = starters.find((item) => linkKey(item) === peek) ?? starters[0];
+    return <section className="work-start">
+        <Pocket link={preview} />
+        <div>
+            <h2>{t('work.firstProject')}</h2>
+            <p className="work-hint">{t(starters.length ? 'work.startWith' : 'work.startEmpty')}</p>
+            {starters.length > 0 && <div className="work-start-links">
+                {starters.map(link => <button type="button" key={linkKey(link)} className="work-main work-forward"
+                    data-preview={link === preview || undefined}
+                    onMouseEnter={() => setPeek(linkKey(link))} onFocus={() => setPeek(linkKey(link))}
+                    onClick={() => navigate({ view: 'edit', add: link })}>
+                    <SourceInfo link={link} />
+                    <ArrowRight size={16} className="work-back" />
+                </button>)}
+            </div>}
+            <button type="button" className="work-primary" onClick={() => navigate({ view: 'edit' })}>
+                <FolderPlus size={16} />{t(starters.length ? 'work.blankProject' : 'work.newProject')}
+            </button>
+        </div>
+    </section>;
+}

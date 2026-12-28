@@ -1,0 +1,132 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+   SPDX-License-Identifier: MIT */
+
+.work-start {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 34% minmax(0, 1fr);
+    gap: 6%;
+    max-inline-size: 730px;
+    margin: clamp(22px, 7dvh, 72px) auto 18px;
+}
+.work-panel .work-start h2 {
+    font-size: clamp(25px, 3.8cqi, 33px);
+    text-wrap: balance;
+}
+.work-start-links { margin-block: 24px 20px; }
+.work-start-links .work-main { padding-inline: 8px; }
+.work-start-links [data-preview] > svg { color: var(--accent); }
+.work-start > div > .work-primary { margin-block-start: 20px; }
+.work-start .work-row-text > bdi {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.work-editor-name { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.work-pocket {
+    --paper-edge: color-mix(in srgb, var(--print-honey) 45%, var(--print-clay));
+    --paper: color-mix(in srgb, var(--print-honey) 34%, var(--print-sand));
+    display: block;
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1.2;
+    transform: rotate(-5deg);
+    pointer-events: none;
+    margin-block: 9%;
+    isolation: isolate;
+}
+.work-pocket::before, .work-pocket-note, .work-pocket-sheet, .work-pocket-front {
+    position: absolute;
+    border-radius: 5% / 9%;
+    box-shadow: var(--shadow-sm);
+}
+.work-pocket::before {
+    content: '';
+    inset: 8% 0 0;
+    background: var(--paper-edge);
+}
+.work-pocket-note {
+    inset: -2% 8% 12%;
+    transform: rotate(-5deg);
+    background: var(--print-ivory);
+}
+.work-pocket-note::before {
+    content: '';
+    position: absolute;
+    inset: 7% 6% auto;
+    height: 3%;
+    border-radius: var(--radius-sm);
+    background: var(--print-mist);
+}
+.work-pocket-sheet {
+    display: grid;
+    place-items: center;
+    inset: 9% 5% 24%;
+    border-radius: 4% / 7%;
+    overflow: hidden;
+    transform: rotate(7deg);
+    color: var(--print-pine);
+    background: var(--print-sage);
+}
+.work-pocket-sheet svg { width: 100%; height: 100%; }
+.work-pocket:is([data-print="code"], [data-print="ski"], [data-print="deck"]) .work-pocket-sheet {
+    background: var(--print-mist);
+    color: var(--print-navy);
+}
+.work-pocket-front {
+    inset: 60% 0 0;
+    border-top-left-radius: 0;
+    background: var(--paper);
+    box-shadow: inset 0 1px 0 var(--print-ivory), var(--shadow-md);
+}
+.work-pocket-front::before {
+    content: '';
+    position: absolute;
+    inset: -16% auto auto 0;
+    width: 43%;
+    height: 24%;
+    border-radius: 8% 18% 0 0 / 47% 94% 0 0;
+    background: inherit;
+    box-shadow: inset 0 1px 0 var(--print-ivory);
+}
+.work-pocket-front span {
+    display: block;
+    position: absolute;
+    inset: 29% 18%;
+    border-radius: 4% / 15%;
+    background: var(--print-ivory);
+    box-shadow: var(--shadow-sm);
+}
+.work-pocket-front span::before {
+    content: '';
+    position: absolute;
+    inset: 41% 24%;
+    border-radius: var(--radius-sm);
+    background: var(--paper-edge);
+    opacity: .66;
+}
+.work-editor-name .work-pocket { width: 49px; flex: none; margin-block: 3px; }
+@container (width < 670px) {
+    .work-start { grid-template-columns: minmax(0, 1fr); margin: 5px auto 0; gap: 20px; }
+    .work-start .work-pocket { width: 117px; margin: 9px auto; }
+    .work-start-links { margin-block: 16px; }
+    .work-editor-name .work-pocket { width: 35px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .work-pocket-sheet { animation: work-file-in var(--duration-spring) var(--ease); }
+    .work-pocket-front { animation: work-pocket-open var(--duration) var(--ease-spring); }
+    .work-start-links .work-main > svg:last-child { transition: translate var(--duration) var(--ease-spring); }
+    .work-start-links .work-main:is(:hover, :focus-visible) > svg:last-child { translate: 2px 0; }
+    .work-start-links .work-main:dir(rtl):is(:hover, :focus-visible) > svg:last-child { translate: -2px 0; }
+}
+@keyframes work-file-in {
+    from { opacity: .1; transform: translateY(-42%) rotate(-7deg); }
+    62% { opacity: 1; transform: translateY(6%) rotate(9deg); }
+    84% { transform: translateY(-2%) rotate(6deg); }
+}
+@keyframes work-pocket-open {
+    from { transform: translateY(-10%); }
+    63% { transform: translateY(4%); }
+}

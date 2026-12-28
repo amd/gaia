@@ -1044,3 +1044,62 @@ test('adding from a file card waits for verification and keeps earlier project u
     await expect(panel.locator('.work-follow .work-main')).toContainText(bill.filename);
     expect(app.issues).toEqual([]);
 });
+
+test('a first project starts with exactly the public source I chose, only after review', async ({ page }) => {
+    const engineer = chat(0, 'PR #402 checkout');
+    const trip = chat(1, 'Ski touring');
+    const personal = { ...chat(2, 'Family account'), private: true, document_ids: ['one'] };
+    const app = await desktop(page, { chats: [engineer, trip, personal],
+        docs: [file('one', 'Bank balance.pdf', 'Home'), file('two', 'Invoice.pdf', 'Store')],
+        draft: [engineer.id, 'Check the return type'] });
+    await openWork(page);
+    const panel = pane(page);
+    const links = panel.locator('.work-start-links');
+    const pocket = panel.locator('.work-pocket');
+    await expect(links.getByRole('button')).toHaveCount(3);
+    await expect(links).not.toContainText(/Family account|Bank balance/);
+    await expect(pocket).toHaveAttribute('data-print', 'code');
+    await links.getByRole('button', { name: /Invoice.pdf/ }).focus();
+    await expect(pocket).toHaveAttribute('data-print', 'invoice');
+    await page.keyboard.press('Enter');
+    await expect(panel.locator('.work-selection')).toContainText('Invoice.pdf');
+    await expect(panel.locator('.work-selection')).not.toContainText(engineer.title);
+    await expect(panel.locator('input[data-focus]')).toBeFocused();
+    await panel.getByRole('button', { name: 'Cancel' }).click();
+    expect(app.writes).toHaveLength(0);
+    await links.getByRole('button', { name: /PR #402/ }).click();
+    await panel.locator('input[data-focus]').fill('Checkout');
+    await expect(panel.locator('.work-selection')).toContainText(engineer.title);
+    const search = panel.getByRole('searchbox', { name: 'Find chats and library files' });
+    await search.fill('No match');
+    await expect(panel).toContainText('No matching chats or files');
+    await search.fill('Ski');
+    await panel.getByRole('button', { name: /Ski touring/ }).click();
+    await expect(pocket).toHaveAttribute('data-print', 'ski');
+    await panel.getByRole('button', { name: /Unlink Ski touring/ }).click();
+    await expect(pocket).toHaveAttribute('data-print', 'code');
+    expect(app.writes).toHaveLength(0);
+    await panel.getByRole('button', { name: 'Save project' }).click();
+    await expect(panel.locator('.work-book')).toContainText('Checkout');
+    expect(app.desk.projects[0].links).toEqual([{ kind: 'chat', id: engineer.id, message_id: null }]);
+    expect(app.issues).toEqual([]);
+});
+
+test('a first project needs no history and makes no suggestions with Memory off', async ({ page }) => {
+    const app = await desktop(page, { chats: [chat(0, 'A recent file')], memory: false });
+    await openWork(page);
+    const panel = pane(page);
+    await expect(panel.locator('.work-start')).toBeVisible();
+    await expect(panel).not.toContainText('A recent file');
+    await expect(panel.locator('.work-start-links')).toHaveCount(0);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 390, height: 760 });
+    await expect.poll(() => panel.locator('.work-pocket-sheet').evaluate(el =>
+        getComputedStyle(el).animationName)).toBe('none');
+    await panel.getByRole('button', { name: 'New project' }).click();
+    await panel.locator('input[data-focus]').fill('My first week');
+    await panel.getByRole('button', { name: 'Save project' }).click();
+    await expect(panel.locator('.work-book')).toBeVisible();
+    expect(app.desk.projects[0].links).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
