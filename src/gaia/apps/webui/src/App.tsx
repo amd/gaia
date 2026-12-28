@@ -58,6 +58,7 @@ import { createStatusPoller, mayBeStarting, modelServerHealth, type StatusOutcom
 import { log, logBanner } from './utils/logger';
 import { announceMobileAccess, useMobileAccessRequests } from './utils/mobileAccessEvents';
 import { getSessionHash } from './utils/format';
+import { sameChatList } from './utils/sessionList';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, hasUnsavedDrafts, keepDraft, moveNewChatDraft, readDraft, takeNewChatDraft, watchUnsavedDrafts } from './utils/savedDraft';
 import { editingDraft, keepInterrupted } from './utils/interruptedDrafts';
@@ -77,7 +78,7 @@ import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
 import { MOBILE_MAX_PX } from './utils/constants';
 import { startAgentTerminal } from './terminal/terminalActions';
-import type { SetupCheck, StartCard } from './types';
+import type { Session, SetupCheck, StartCard } from './types';
 
 // Heavy, occasional screens stay out of the startup bundle and are fetched once the app is up.
 const MemoryDashboard = lazyPage(() => import('./components/MemoryDashboard').then((m) => m.MemoryDashboard));
@@ -588,7 +589,8 @@ function App() {
 
     // ── Chats ───────────────────────────────────────────────────────────
     const [chatListState, setChatListState] = useState<ChatListState>('loading');
-    const sessionFingerprint = useRef('');
+    // Keep the last server snapshot separate from optimistic edits in the store.
+    const previousList = useRef<Session[]>([]);
     /** The ids the server listed last time; a chat created here since is not yet among them. */
     const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
@@ -630,6 +632,8 @@ function App() {
                     const complete = list.length === total;
                     if (!loaded) setChatListState('ready');
                     loaded = true;
+                    // An unchanged poll can still complete a partial first snapshot.
+                    if (sameChatList(previousList.current, list)) return verified(complete);
                     const ids = new Set(list.map((s) => s.id));
                     const openId = store.currentSessionId;
                     if (openId && listedIds.current.has(openId) && !ids.has(openId)) {
@@ -638,12 +642,7 @@ function App() {
                     // A chat created during this read keeps its privacy flag until the server lists it.
                     const local = store.sessions.filter((s) => !listedIds.current.has(s.id) && !ids.has(s.id));
                     listedIds.current = ids;
-                    // Includes the model and inference location, so a model change reaches the indicators.
-                    const fp = list
-                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}|${s.private}|${s.message_count}|${s.document_ids?.join(',')}`)
-                        .join('\n');
-                    if (fp === sessionFingerprint.current) return verified(complete);
-                    sessionFingerprint.current = fp;
+                    previousList.current = list;
                     setSessions(local.length ? [...local, ...list] : list);
                     verified(complete);
                     // Another window or the TUI switched models: re-read it, or the footer and picker go stale.
