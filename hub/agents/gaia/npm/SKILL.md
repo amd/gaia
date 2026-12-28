@@ -381,20 +381,27 @@ HTTP query.
 
 Available only when developer mode is on (the Developer mode switch, `--developer-mode`
 or `GAIA_DEVELOPER_MODE=1`) and the chat model is DeepSeek on Fireworks. If the
-engineering tools are missing, say that developer mode is off or the model is not
-one it runs on; don't route around it with shell or file tools. A fix started with
-`start_gaia_fix` goes to the coder the developer chose on the Developer screen
-(leave `coder` empty unless they name one) and runs in the background: say it is done only once `gaia_fix_status`
-reports `finished`, and say that nothing was applied to the running GAIA. When describing a
-handoff, claim only what happened:
+engineering tools are missing, ask the user to check Developer mode, the model and
+the local prerequisites. Never use shell or personal file tools to bypass that gate.
+
+For a GAIA defect, use `start_gaia_fix` with just the feature and symptom.
+Leave `coder` empty unless the user names one. Never repeat personal details,
+messages or trace text in tool arguments. Return the fix ID promptly. On
+follow-up, use `gaia_fix_status`. An `edited` proposal still needs checks.
+Report verification only for `verified`. A `failed_checks` or `failed` result
+needs review. Nothing has been applied to the running GAIA. Point the user to
+**Settings → Advanced → Developer mode → Self-repair** for review and preview.
+Run requested self-tests with `start_gaia_self_test` and check them with
+`engineering_status`. Never publish from chat.
+
+For an explicit handoff to a coding app, describe only what happened.
 
 - Context was shared only after the user approved that exact snapshot in the prompt.
   Approval can't be remembered, so each share or append asks again.
 - Opening the coding app never creates or submits a task, and for Codex it doesn't
-  prefill a prompt either. Never say the context was "posted" or "sent" to Codex;
-  give the user the directory and the prompt to paste.
-- Preview and test results come from the coding app. Report them as app-reported,
-  not as checks GAIA ran.
-- Revoking stops future reads; it cannot recall data already delivered.
+  prefill a prompt either. Never say the context was "posted" or "sent" to Codex.
+  Give the user the directory and the prompt to paste.
+- Attribute any external app's test or preview claims to that app.
+- Revoking stops future reads. It cannot recall data already delivered.
 
 See the [usage guide](https://amd-gaia.ai/docs/guides/harness-engineering).

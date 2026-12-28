@@ -915,6 +915,18 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 The app itself \342\200\272 Let GAIA test a fix",
+     "**Settings \342\206\222 Advanced \342\206\222 Developer mode \342\206\222 Self-repair** lets you describe a problem,\n"
+         "review a synthetic example and ask GAIA to fix it in a separate copy of its source.\n"
+         "Developer mode starts off. With it enabled, you can run **Self-test** or open a\n"
+         "verified repair in a temporary preview. Review the exact patch and public Git\n"
+         "identity before deciding whether to publish a draft pull request.\n"
+         "\n"
+         "Try *\342\200\234Fix that search problem in GAIA.\342\200\235* after a failed search.\n"
+         "Setup, privacy and testing",
+     "",
+     "settings.developer"},
+    {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Updates on your terms",
      "Updates download in the background and wait for you to say when to install. Pin a version you like, or go back to the last one.\n"
          "\n"

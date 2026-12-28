@@ -44,6 +44,11 @@ For a single terminal launch, use `gaia-cli --developer-mode`. Diagnostics
 Select the supported chat model and allow web access. Switching to another
 model disables the engineering tools. The CLI below assumes a saved opt-in.
 For an individual command, you can use `gaia engineering --developer-mode doctor`.
+The access check verifies that your native agent understands the managed repair
+command. If an older agent is installed, update it or set `GAIA_GAIACPP_PATH`
+to the new executable. When you turn off a saved opt-in, active repair workers
+lose permission. The Agent UI lets any current reply finish before refreshing
+the agent. Restart the terminal UI to remove the tools from its list.
 
 ```bash
 gaia config set developer_mode true
