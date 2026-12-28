@@ -98,6 +98,9 @@ class Revocation(threading.Event):
             except Exception:
                 # An unreadable grant is a revoked grant. launch() kills the process tree.
                 self.set()
+                logging.getLogger(__name__).info(
+                    "Stopping developer work because permission could not be confirmed"
+                )
         return super().is_set()
 
 

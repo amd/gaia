@@ -600,6 +600,24 @@ while not Path(sys.argv[1]).exists():
             preview.process_tree.kill_tree(server[0], seen=children)
 
 
+def test_preview_failure_logs_only_the_host_stage(source, monkeypatch, caplog):
+    repairs, _ = source
+
+    def fail(folder, env):
+        raise RuntimeError("private-build-marker")
+
+    monkeypatch.setattr(preview.visual, "build_ui", fail)
+    view = preview.Preview(lambda path: "unused")
+    view.start(repairs, KEY, REVISION)
+    try:
+        assert until(view, "failed")["stage"] == "building"
+    finally:
+        view.stop(wait=True)
+    assert "Repair preview failed during building" in caplog.text
+    assert "private-build-marker" not in caplog.text
+    assert all(not entry.exc_info for entry in caplog.records)
+
+
 def test_preview_build_failure_never_starts_another_agent(source, monkeypatch):
     repairs, patch = source
     patch.files = ["cpp/src/sample.cpp"]

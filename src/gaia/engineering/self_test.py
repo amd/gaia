@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from dataclasses import asdict, replace
@@ -170,10 +171,9 @@ class SelfTests:
                 self._check(record)
         except Exception:
             # Environment and subprocess exceptions can contain private information.
-            record.update(
-                status="error",
-                error="Cannot complete self-tests. Check prerequisites and retry one suite at a time.",
-            )
+            message = "Cannot complete self-tests. Check prerequisites and retry one suite at a time."
+            record.update(status="error", error=message)
+            logging.getLogger(__name__).error(message)
         record["duration_s"] = round(time.monotonic() - start, 2)
         atomic_json(self.path(record["test_id"]), record)
         return record

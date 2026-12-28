@@ -4,12 +4,16 @@
 
 import argparse
 import json
+import logging
 
 import pytest
 
-from gaia.engineering import cli, coder
+from gaia.engineering import cli, coder, isolation
 from gaia.engineering.findings import Finding
 from gaia.engineering.privacy import check_patch, public_task
+from gaia.engineering.repairs import Repairs
+from gaia.engineering.self_test import SelfTests
+from gaia.engineering.service import EngineeringService
 
 
 @pytest.mark.parametrize(
@@ -127,6 +131,35 @@ def test_http_diagnostic_uses_the_backend_without_literal_mail_routes(area):
     assert "MockTransport" in prompt and "Do not call _get" in prompt
     assert "/users/" not in prompt and "://" not in prompt
     assert "MockTransport" not in coder.brief(Finding("inbox", "duplicate").task())
+
+
+def test_background_failures_report_the_operation_without_exception_text(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    caplog.set_level(logging.INFO, logger="gaia.engineering")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("private-worker-marker")
+
+    revoked = isolation.Revocation(fail)
+    assert revoked.is_set() and revoked.is_set()
+    assert caplog.text.count("permission could not be confirmed") == 1
+
+    repairs = Repairs(EngineeringService(tmp_path, developer_mode=True))
+    tests = SelfTests(repairs)
+    monkeypatch.setattr(tests, "_check", fail)
+    outcome = tests.run()
+    assert outcome["status"] == "error" and outcome["error"] in caplog.text
+
+    monkeypatch.setattr(repairs, "repair", fail)
+    job = repairs.start(Finding("inbox", "duplicate"), coder.GAIA, coder.NATIVE_MODEL)
+    repairs.workers.close()
+    result = Repairs(repairs.service).get(job["fix_id"])
+    assert result["status"] == "failed" and result["error"] in caplog.text
+    assert "private-worker-marker" not in json.dumps([outcome, result])
+    assert "private-worker-marker" not in caplog.text
+    assert all(not entry.exc_info for entry in caplog.records)
 
 
 def test_private_feedback_cannot_supply_the_coders_input_or_record(

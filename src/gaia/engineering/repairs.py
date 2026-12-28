@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from collections import Counter
@@ -437,11 +438,9 @@ class Repairs:
                 )
             except Exception:
                 # Provider and Git exceptions can contain personal data, e.g. a checkout path.
-                self.save(
-                    record,
-                    status="failed",
-                    error="Cannot run the repair. Check Developer prerequisites.",
-                )
+                message = "Cannot run the repair. Check Developer prerequisites."
+                self.save(record, status="failed", error=message)
+                logging.getLogger(__name__).error(message)
 
         self.workers.start("gaia-repair", work)
         return dict(fix_id=record["fix_id"], status="running")
