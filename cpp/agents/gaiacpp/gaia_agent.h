@@ -590,7 +590,7 @@ public:
                                                           const std::vector<CallSeen>& calls);
 
     /// The answer tells the user something was kept in memory ("I have remembered that…",
-    /// "Noted."), with no denial in the same sentence.
+    /// "Noted.") without saying elsewhere that nothing was saved.
     static bool claimsMemorySave(const std::string& answer);
     /// The answer tells the user memory was erased ("I have erased everything I remember about you").
     static bool claimsMemoryErase(const std::string& answer);
