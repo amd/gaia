@@ -47,8 +47,10 @@ describe('every mutating request carries x-gaia-ui', () => {
         await developer.feedback({ text: 'Synthetic inbox problem' });
         expect(uiHeaderOf(fetchMock)).toBe('1');
         // The default JSON response cannot be used as an image.
-        await expect(developer.screenshot('tests', 'a'.repeat(32), 'chat-light')).rejects.toThrow();
+        const { signal } = new AbortController();
+        await expect(developer.screenshot('tests', 'a'.repeat(32), 'chat-light', signal)).rejects.toThrow();
         expect(uiHeaderOf(fetchMock, 1)).toBe('1');
+        expect(fetchMock.mock.calls[1][1].signal).toBe(signal);
     });
 
     it('apiFetch keeps it when the caller adds its own headers', async () => {
