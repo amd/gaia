@@ -119,16 +119,19 @@ class CleanupError(RuntimeError):
 
 
 @contextmanager
-def temporary_directory(prefix: str):
+def temporary_directory(prefix: str, *, preview=False):
     """Allow Windows a short time to release files after child processes exit."""
     folder = tempfile.TemporaryDirectory(prefix=prefix)
     try:
         yield folder.name
     finally:
-        # On a busy Windows host an exited preview can keep a file locked
-        # for several seconds. Try immediately, then spend at most 6.5 s
-        # waiting for handles, within the worker's 8 s shutdown allowance.
-        for pause in (0, 0.1, 0.4, 1.0, 2.0, 3.0):
+        # Native shutdown allows 5 s for both an export and a profile.
+        # Preview has a separate 60 s window. Its handles can remain locked
+        # for several seconds on Windows, so allow it 6.5 s per directory.
+        pauses = (0, 0.1, 0.4, 1.0)
+        if preview:
+            pauses += (2.0, 3.0)
+        for pause in pauses:
             if pause:
                 time.sleep(pause)
             try:
@@ -142,13 +145,13 @@ def temporary_directory(prefix: str):
 
 
 @contextmanager
-def isolated_profile(*, cloud_model=False):
+def isolated_profile(*, cloud_model=False, preview=False):
     """Keep runtime state outside both the source tree and the user's profile.
 
     This limits inherited configuration. Executing candidate code still
     requires the person's permission and is not an OS sandbox.
     """
-    with temporary_directory("gaia-dev-") as tmp:
+    with temporary_directory("gaia-dev-", preview=preview) as tmp:
         home = Path(tmp)
         if not cloud_model:
             (home / "policy.json").write_text(

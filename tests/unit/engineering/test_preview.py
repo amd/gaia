@@ -417,9 +417,30 @@ def test_shutdown_waits_for_cleanup_and_warns_on_overrun(source, monkeypatch, ca
     assert view.status() is None
 
 
+def test_ordinary_workers_keep_their_short_shutdown_budget(monkeypatch):
+    pauses = []
+
+    def busy():
+        raise PermissionError(errno.EACCES, "private-output")
+
+    def directory(prefix):
+        return SimpleNamespace(name=prefix, cleanup=busy)
+
+    monkeypatch.setattr(
+        isolation, "tempfile", SimpleNamespace(TemporaryDirectory=directory)
+    )
+    monkeypatch.setattr(isolation, "time", SimpleNamespace(sleep=pauses.append))
+    with pytest.raises(isolation.CleanupError, match="still in use"):
+        with isolation.temporary_directory("gaia-coder-"):
+            pass
+    # Native shutdown allows five seconds for both a job and its profile.
+    assert 0 < sum(pauses) <= 1.5
+
+
+@pytest.mark.parametrize("held_prefix", ["gaia-preview-", "gaia-dev-"])
 @pytest.mark.parametrize("held_for", [0.05, 2.5, float("inf")])
 def test_preview_retries_cleanup_and_reports_files_left_after_stop(
-    source, monkeypatch, caplog, held_for
+    source, monkeypatch, caplog, held_for, held_prefix
 ):
     repairs, _ = source
     view = preview.Preview(lambda path: "unused")
@@ -431,7 +452,7 @@ def test_preview_retries_cleanup_and_reports_files_left_after_stop(
     def directory(prefix):
         folder = original(prefix=prefix)
         folders.append(folder)
-        if prefix != "gaia-preview-":
+        if prefix != held_prefix:
             return folder
 
         def cleanup():

@@ -298,8 +298,8 @@ class Preview:
         try:
             with (
                 while_enabled(require),
-                temporary_directory("gaia-preview-") as tmp,
-                isolated_profile() as env,
+                temporary_directory("gaia-preview-", preview=True) as tmp,
+                isolated_profile(preview=True) as env,
             ):
                 folder = Path(tmp) / "source"
                 repo = repairs.service.repository
