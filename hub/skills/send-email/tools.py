@@ -25,7 +25,10 @@ from typing import Any, Callable, Dict, Optional
 from gaia.agents.base.call_risk import EXACT_TEXT_ARG, NEEDS_PERSON_ARG
 from gaia.agents.base.person_approval import a_person_can_answer, preapproved
 from gaia.agents.base.tools import tool
-from gaia.agents.tools._email.errors import MailboxOutcomeUnknown
+from gaia.agents.tools._email.errors import (
+    MailboxOutcomeUnknown,
+    MailboxReplyDraftError,
+)
 from gaia.agents.tools._email.outgoing import (
     OutgoingMessage,
     checked,
@@ -56,7 +59,7 @@ SEND_TOOLS = frozenset(
     {"send_draft", "send_now", "reply_to_message", "forward_message"}
 )
 # Deleting or overwriting a draft can't be undone, and it may be the user's own.
-CONFIRMATION_TOOLS = SEND_TOOLS | {"discard_draft", "update_draft"}
+CONFIRMATION_TOOLS = SEND_TOOLS | {"create_draft", "discard_draft", "update_draft"}
 
 _MAX_LIMIT = 100
 
@@ -64,6 +67,7 @@ _MAX_LIMIT = 100
 _SEND_SCOPES = {p: ops[OPERATION_SEND] for p, ops in WRITE_SCOPES.items()}
 
 _PROMPT_INTROS = {
+    "create_draft": "Save this draft in your mailbox. Nothing is sent:\n\n",
     "discard_draft": "Permanently delete this draft:\n\n",
     "update_draft": "Save this draft as:\n\n",
 }
@@ -116,6 +120,8 @@ def _fail(exc: Any, action: str, **extra: Any) -> str:
     """An exception as an actionable tool result; surfaced, never swallowed."""
     logger.warning("email tool failed during %s: %s", action, exc)
     payload = {"error": str(exc), "action": action, "success": False}
+    if isinstance(exc, MailboxReplyDraftError):
+        payload["draft_created"] = True if exc.confirmed else "unknown"
     payload.update(extra)
     with_connect_card(
         payload,
@@ -146,11 +152,14 @@ class _MailPreflight:
         build: Callable[..., OutgoingMessage],
         *,
         will_send: bool = True,
+        chat_grant: bool = False,
     ):
         self._tool_name = tool_name
         self._build = build
         # Deleting needs no sendable message: a disguised draft must stay removable.
         self._will_send = will_send
+        #: Whether the prompt may offer "always" for the rest of the chat.
+        self.chat_grant = chat_grant
 
     def _preapproved(self, mailer: EmailToolsMixin) -> bool:
         from gaia.agents.tools._email import fixture
@@ -253,6 +262,45 @@ def _build_send_draft(mailer, draft_id):
 
 def _build_discard_draft(mailer, draft_id):
     return mailer._email_writer(OPERATION_DRAFT).get_draft(draft_id)
+
+
+def _build_create_draft(
+    mailer,
+    to="",
+    subject="",
+    body="",
+    cc="",
+    bcc="",
+    reply_to_message_id="",
+    forward_message_id="",
+):
+    if reply_to_message_id and forward_message_id:
+        raise ValueError("Pass reply_to_message_id or forward_message_id, not both.")
+    writer = mailer._email_writer(OPERATION_DRAFT)
+    if reply_to_message_id:
+        message = reply_message(
+            writer.get_source_message(reply_to_message_id),
+            body=body,
+            own_address=writer.get_user_email(),
+        )
+        if to or cc or bcc:
+            message = dataclasses.replace(
+                message,
+                to=parse_recipients(to, "to") or message.to,
+                cc=parse_recipients(cc, "cc"),
+                bcc=parse_recipients(bcc, "bcc"),
+            )
+    elif forward_message_id:
+        message = build_forward(
+            writer.get_source_message(forward_message_id),
+            to=to,
+            note=body,
+            cc=cc,
+            bcc=bcc,
+        )
+    else:
+        message = new_message(to=to, subject=subject, body=body, cc=cc, bcc=bcc)
+    return message
 
 
 def _build_update_draft(
@@ -374,7 +422,10 @@ def list_drafts(limit: int = 25) -> str:
         return _fail(exc, "list_drafts")
 
 
-@tool(atomic=True)
+@tool(
+    atomic=True,
+    preflight=_MailPreflight("create_draft", _build_create_draft, chat_grant=True),
+)
 def create_draft(
     to: str = "",
     subject: str = "",
@@ -385,6 +436,8 @@ def create_draft(
     forward_message_id: str = "",
 ) -> str:
     """Save an email as a draft in the user's mailbox. Sends nothing.
+
+    Asks the user first, showing the draft.
 
     Write the finished text yourself. Pass reply_to_message_id for a
     threaded reply (recipients and subject come from that message) or
@@ -399,37 +452,20 @@ def create_draft(
         reply_to_message_id: Message id to reply to
         forward_message_id: Message id to forward
     """
+    args = {
+        "to": to,
+        "subject": subject,
+        "body": body,
+        "cc": cc,
+        "bcc": bcc,
+        "reply_to_message_id": reply_to_message_id,
+        "forward_message_id": forward_message_id,
+    }
     try:
-        if reply_to_message_id and forward_message_id:
-            raise ValueError(
-                "Pass reply_to_message_id or forward_message_id, not both."
-            )
-        writer = _mailer()._email_writer(OPERATION_DRAFT)
-        if reply_to_message_id:
-            message = reply_message(
-                writer.get_source_message(reply_to_message_id),
-                body=body,
-                own_address=writer.get_user_email(),
-            )
-            if to or cc or bcc:
-                message = dataclasses.replace(
-                    message,
-                    to=parse_recipients(to, "to") or message.to,
-                    cc=parse_recipients(cc, "cc"),
-                    bcc=parse_recipients(bcc, "bcc"),
-                )
-        elif forward_message_id:
-            message = build_forward(
-                writer.get_source_message(forward_message_id),
-                to=to,
-                note=body,
-                cc=cc,
-                bcc=bcc,
-            )
-        else:
-            message = new_message(to=to, subject=subject, body=body, cc=cc, bcc=bcc)
-        message = checked(message)
-        return _draft_result(writer.create_draft(message), message)
+        mailer = _mailer()
+        approved = _prepared(mailer, "create_draft", args)
+        writer = _approved_writer(mailer, OPERATION_DRAFT, approved)
+        return _draft_result(writer.create_draft(approved), approved)
     except Exception as exc:
         return _fail(exc, "create_draft")
 

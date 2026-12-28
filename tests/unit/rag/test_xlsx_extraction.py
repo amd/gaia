@@ -46,7 +46,36 @@ def _fake_encode(texts, show_progress=False, wait_callback=None):
     return np.ones((len(texts), 8), dtype="float32")
 
 
+def _multiline_workbook(path):
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet.title = "Invoices"
+    sheet.append(["Quarterly\rreport"])
+    sheet.merge_cells("A1:C1")
+    sheet.append(["Region", "Payment\r\nnotes", "Total"])
+    sheet.append(["North", "Late\nPaid", 40])
+    sheet.append(["South", "\n", 0])
+    sheet.append(["East", "A  B\tC\r\nD", 8])
+    wb.create_sheet("Raw").append(["No\nheader", 42])
+    wb.save(path)
+
+
 class TestExtraction:
+    def test_cell_line_breaks_stay_inside_their_row(self, rag, tmp_path):
+        path = tmp_path / "invoices.xlsx"
+        _multiline_workbook(path)
+
+        assert rag._extract_text_from_xlsx(str(path)).splitlines() == [
+            "Sheet: Invoices",
+            "Quarterly report",
+            "Columns: Region, Payment notes, Total",
+            "Region: North | Payment notes: Late Paid | Total: 40",
+            "Region: South | Total: 0",
+            "Region: East | Payment notes: A  B\tC D | Total: 8",
+            "Sheet: Raw",
+            "No header | 42",
+        ]
+
     def test_simple_sheet_pairs_each_value_with_its_column(self, rag):
         text = rag._extract_text_from_xlsx(str(FIXTURES / "simple_labs.xlsx"))
 
@@ -67,6 +96,28 @@ class TestExtraction:
         assert "Ratio: 2.729" in text
         assert "Date: Average LDL | LDL: 117.666" in text
         assert "=B3/C3" not in text
+
+    def test_a_formula_with_no_saved_result_reads_as_the_formula(self, rag, tmp_path):
+        wb = openpyxl.Workbook()
+        wb.active.append(["Month", "Rent", "Food", "Total"])
+        wb.active.append(["Jan", 900, 302, "=B2+C2"])
+        wb.active.append(["Sum", "=SUM(B2:B2)", None, "=SUM(D2:D2)"])
+        raw = wb.create_sheet("Raw")
+        raw.append([1, "=A1*2"])
+        raw.append([3, 4])
+        path = tmp_path / "budget.xlsx"
+        wb.save(path)
+
+        assert rag._extract_text_from_xlsx(str(path)).splitlines() == [
+            "Sheet: Sheet",
+            "Columns: Month, Rent, Food, Total",
+            "Month: Jan | Rent: 900 | Food: 302 | Total: =B2+C2 (not calculated)",
+            "Month: Sum | Rent: =SUM(B2:B2) (not calculated)"
+            " | Total: =SUM(D2:D2) (not calculated)",
+            "Sheet: Raw",
+            "1 | =A1*2 (not calculated)",
+            "3 | 4",
+        ]
 
     def test_every_sheet_is_read(self, rag):
         text = rag._extract_text_from_xlsx(str(FIXTURES / "lab_results.xlsx"))

@@ -305,6 +305,7 @@ add_library(gaia_core
     src/local_only.cpp
     src/planted_instructions.cpp
     src/agent.cpp
+    src/visible_file_reads.cpp
     src/context_eviction.cpp
     src/context_load.cpp
     src/history_summary.cpp
@@ -315,6 +316,7 @@ add_library(gaia_core
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
+    src/shell_grant.cpp
     src/shell_private_fetch.cpp
     src/gh_policy.cpp
     src/one_time_commands.cpp
@@ -352,6 +354,7 @@ add_library(gaia_core
     src/shell_guard.cpp
     src/document_index.cpp
     src/pdf_text.cpp
+    src/html_text.cpp
     src/memory_correction.cpp
     src/memory_store.cpp
     src/automation_store.cpp

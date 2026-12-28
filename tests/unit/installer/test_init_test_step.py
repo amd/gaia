@@ -220,6 +220,14 @@ _WATCHDOG_500 = (
     'responding and was reset","type":"server_error"}}'
 )
 
+# Lemonade can report the failed restart without mentioning its watchdog.
+_UNAVAILABLE_500 = (
+    "Error in chat completions (status 500) from the model server at "
+    "http://localhost:13305: "
+    '{"error":{"message":"Backend for model m is unavailable","type":"backend_error",'
+    '"details":{"code":"backend_unavailable","retryable":true}}}'
+)
+
 
 def _failing_chat(message):
     client = MagicMock()
@@ -234,9 +242,10 @@ def _chat_test_command(monkeypatch):
     return cmd
 
 
-def test_a_backend_that_crashed_mid_test_is_not_a_broken_model(monkeypatch):
+@pytest.mark.parametrize("message", [_WATCHDOG_500, _UNAVAILABLE_500])
+def test_a_backend_that_crashed_mid_test_is_not_a_broken_model(monkeypatch, message):
     cmd = _chat_test_command(monkeypatch)
-    ok, error = cmd._test_model_inference(_failing_chat(_WATCHDOG_500), "m")
+    ok, error = cmd._test_model_inference(_failing_chat(message), "m")
     assert ok is False
     assert init_command.kind_of_test_failure(error) == "stuck"
     cmd._emit_test("chat", "m", "failed", error)
@@ -244,6 +253,37 @@ def test_a_backend_that_crashed_mid_test_is_not_a_broken_model(monkeypatch):
     assert event["kind"] == "stuck" and event["cause"] == "server_crashed"
     # Details starts with the server's own words.
     assert "Error in chat completions (status 500)" in event["error"]
+
+
+def test_an_unavailable_backend_during_vision_is_also_a_server_failure():
+    cmd = _command()
+    ok, _ = cmd._run_test(
+        "vision", "m", cmd._test_vision, _failing_chat(_UNAVAILABLE_500), "m"
+    )
+    assert not ok
+    event = cmd.events.seen[-1]
+    assert event["kind"] == "stuck" and event["cause"] == "server_crashed"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        _UNAVAILABLE_500.replace("status 500", "status 403"),
+        _UNAVAILABLE_500.replace('"details":', '"status_code":403,"details":'),
+        _UNAVAILABLE_500.replace("backend_error", "invalid_request_error"),
+        _UNAVAILABLE_500.replace("backend_unavailable", "model_missing"),
+        _UNAVAILABLE_500.replace(',"retryable":true', ""),
+        _UNAVAILABLE_500.replace("true", "false"),
+        _UNAVAILABLE_500.replace("true", '"true"'),
+        _UNAVAILABLE_500.replace("true", "1"),
+        _UNAVAILABLE_500[:-1],
+        _UNAVAILABLE_500.replace(": {", ": not JSON {"),
+        "Error in chat completions (status 500): backend_unavailable",
+    ],
+)
+def test_only_a_structured_retryable_backend_loss_changes_the_diagnosis(message):
+    ok, error = _command()._test_vision(_failing_chat(message), "m")
+    assert not ok and init_command.kind_of_test_failure(error) == "broken"
 
 
 @pytest.mark.parametrize(
@@ -343,6 +383,20 @@ def _client():
 
 def _tests(cmd):
     return [e for e in cmd.events.seen if e["event"] == "test"]
+
+
+def test_setup_does_not_recommend_deleting_a_model_after_backend_loss(monkeypatch):
+    cmd = _command()
+    monkeypatch.setitem(
+        init_command.INIT_PROFILES, cmd.profile, {"models": ["Gemma-4-E4B-it-GGUF"]}
+    )
+    client = _client()
+    client.chat_completions.side_effect = LemonadeClientError(_UNAVAILABLE_500)
+    with cmd.console.capture() as output:
+        assert _verify(cmd, client, cmd._test_model_inference) is False
+    text = " ".join(output.get().split())
+    assert "Restart the model server" in text
+    assert "--force-models" not in text
 
 
 def test_what_the_user_ticked_is_tested_too():
@@ -941,6 +995,40 @@ def test_a_server_that_will_not_start_fetches_no_agent_either():
     ):
         assert cmd.run() == 1
     agent.assert_not_called()
+
+
+@pytest.mark.parametrize("ostree", [False, True])
+def test_fedora_setup_reports_the_package_without_reinstall(
+    monkeypatch, tmp_path, ostree
+):
+    from gaia.llm import lemonade_embedded as embedded
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    cmd = InitCommand(profile="gaia", yes=True, server_only=True, gaia_lemonade=True)
+    cmd.events = _Events()
+    with (
+        patch.object(cmd, "_choose_lemonade", return_value=True),
+        patch.object(cmd, "_replace_outdated_daemon", return_value=True),
+        patch.object(embedded, "EmbeddedLemonade") as engine,
+    ):
+        engine.return_value.status.return_value = embedded.EmbeddedStatus(
+            installed=True, running=False, version=embedded.LEMONADE_VERSION
+        )
+        engine.return_value.start.side_effect = embedded.FedoraOpenSSL3Missing(
+            "libcrypto.so.3 missing", ostree=ostree
+        )
+        assert cmd.run() == 1
+    engine.return_value.install.assert_not_called()
+    runner = setup_runner.SetupRunner()
+    runner._run = setup_runner.SetupRun(skip_chat_model=False)
+    for event in cmd.events.seen:
+        runner._on_event(event)
+    view = runner._run.view()
+    assert view["components"]["server"] == "failed"
+    expected = "fedora_openssl3_ostree" if ostree else "fedora_openssl3"
+    assert view["component_kinds"]["server"] == expected
+    assert "openssl3-libs" in view["error"]
+    assert "libcrypto.so.3 missing" in view["error"]
 
 
 def test_the_summary_names_what_setup_found_across_the_stack(monkeypatch, tmp_path):

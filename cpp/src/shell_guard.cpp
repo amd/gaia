@@ -6,9 +6,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <regex>
 #include <set>
 #include <utility>
 
@@ -103,6 +105,11 @@ public:
             if (c == ' ' || c == '\t' || c == '\r') {
                 ++i;
             } else if (c == '\\' && i + 1 < n && s_[i + 1] == '\n') {
+                // The shell joins the two lines first, so operators either side become one.
+                static const std::string joins = "<>&|;(-\\";
+                if (i > 0 && i + 2 < n && joins.find(s_[i - 1]) != std::string::npos && joins.find(s_[i + 2]) != std::string::npos) {
+                    uncertain = true;
+                }
                 i += 2;
             } else if (c == '\n') {
                 out.push_back({Token::Op, {}, "\n", "", false});
@@ -118,6 +125,7 @@ public:
                         if (probe == p.delimiter) break;
                         body += line + "\n";
                     }
+                    if (out[p.token].bodyExpands && body.find("\\\n") != std::string::npos) uncertain = true;
                     out[p.token].heredoc = body;
                     out[p.token].hasBody = true;
                 }
@@ -134,6 +142,8 @@ public:
                                   (c == ';' && s_[i + 1] == ';') || (c == '|' && s_[i + 1] == '&'))) {
                     op += s_[i + 1];
                 }
+                // `((` opens arithmetic or a subshell, which only the shell can settle.
+                if (c == '(' && i + 1 < n && s_[i + 1] == '(') uncertain = true;
                 i += op.size();
                 out.push_back({Token::Op, {}, op, "", false});
             } else if ((c == '<' || c == '>') && !(i + 1 < n && s_[i + 1] == '(')) {
@@ -149,7 +159,9 @@ public:
                 if (op == "<<" || op == "<<-") {
                     while (i < n && (s_[i] == ' ' || s_[i] == '\t')) ++i;
                     Word delimiter;
+                    const size_t from = i;
                     if (!word(i, delimiter)) return false;
+                    if (!plainMarker(s_.substr(from, i - from))) uncertain = true;
                     std::string text;
                     out.back().bodyExpands = true;
                     for (const auto& part : delimiter.parts) {
@@ -167,7 +179,10 @@ public:
                     continue;
                 }
                 Token t;
+                const size_t from = i;
                 if (!word(i, t.word)) return false;
+                // Where a here-doc's body starts is unclear when its line ends inside a word.
+                if (!pending.empty() && s_.substr(from, i - from).find('\n') != std::string::npos) uncertain = true;
                 out.push_back(std::move(t));
             }
         }
@@ -175,6 +190,15 @@ public:
     }
 
 private:
+    // A here-doc marker with one reading: a plain word, or one quoted whole.
+    static bool plainMarker(std::string marker) {
+        const bool quoted = marker.size() > 2 && (marker[0] == '\'' || marker[0] == '"') && marker.back() == marker[0];
+        if (quoted) marker = marker.substr(1, marker.size() - 2);
+        return !marker.empty() && std::all_of(marker.begin(), marker.end(), [&](char c) {
+            return isNameChar(c) || c == '-' || c == '.' || (quoted && c == ' ');
+        });
+    }
+
     // Index of the bracket closing the one before `from`, quotes and nesting respected; npos when unclosed.
     size_t closing(size_t from, char open, char close) const {
         int depth = 1;
@@ -253,6 +277,8 @@ private:
         }
         if (i >= s_.size()) return false;
         ++i;
+        // The shell ends the text at a NUL, or drops it.
+        if (out.find('\0') != std::string::npos) uncertain = true;
         w.lit(out, true);
         return true;
     }
@@ -260,6 +286,9 @@ private:
     bool dollar(size_t& i, Word& w, bool quoted) {
         const size_t n = s_.size();
         const char next = i + 1 < n ? s_[i + 1] : '\0';
+        if (s_.compare(i + 1, 2, "\\\n") == 0) uncertain = true;
+        // $[...] is old arithmetic in bash and plain text in other shells.
+        if (next == '[') uncertain = true;
         if (next == '(' && i + 2 < n && s_[i + 2] == '(') {
             const size_t end = closing(i + 3, '(', ')');
             if (end == std::string::npos || end + 1 >= n) return false;
@@ -296,6 +325,7 @@ private:
         if (isNameStart(next)) {
             size_t end = i + 1;
             while (end < n && isNameChar(s_[end])) ++end;
+            if (s_.compare(end, 2, "\\\n") == 0) uncertain = true;
             w.parts.push_back({Part::Var, s_.substr(i + 1, end - i - 1), quoted});
             i = end;
             return true;
@@ -375,6 +405,7 @@ private:
 
 public:
     bool processSubstitution = false;
+    bool uncertain = false;  // the shell may read the text another way
 
     // Text the shell expands like the inside of double quotes (a heredoc body): its $ and ` parts.
     bool quotedText(Word& w) {
@@ -918,6 +949,8 @@ bool isCertutilHashfile(const std::string& baseName, const std::vector<Field>& f
 }
 
 class Judge {
+    using PathUse = Workspace::PathUse;
+
 public:
     Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out,
           std::vector<ShellScriptInvocation>* invocations)
@@ -941,11 +974,13 @@ public:
         if (depth > 0) out_.compound = true;
         std::vector<Token> tokens;
         Lexer lexer(text);
-        if (!lexer.run(tokens)) {
+        const bool closed = lexer.run(tokens);
+        if (lexer.uncertain) out_.uncertain = out_.unlisted = true;
+        if (!closed) {
             hide("its quoting can't be read");
             return;
         }
-        if (lexer.processSubstitution) out_.compound = true;
+        if (lexer.processSubstitution) out_.compound = out_.unlisted = true;
         depth_ = depth;
         size_t i = 0;
         list(tokens, i, st, false);
@@ -962,17 +997,20 @@ private:
         out_.opaqueAt = current_;
     }
     void hide(const std::string& why) {
+        out_.unlisted = true;
         if (out_.hidden.empty()) out_.hidden = why;
         opaque(why);
     }
     void network(const std::string& program) {
         if (out_.network.empty()) out_.network = program;
     }
-    void outside(const std::string& word, const std::string& real, const std::string& why = "") {
+    void outside(const std::string& word, const std::string& real, const std::string& why = "",
+                 PathUse use = PathUse::File) {
         if (!out_.outsideWord.empty()) return;
         out_.outsideWord = word;
         out_.outsidePath = real;
         out_.outsideWhy = why;
+        out_.outsideMention = use == PathUse::PossibleMention;
     }
 
     // --- variables --------------------------------------------------------
@@ -1301,11 +1339,12 @@ private:
         return true;
     }
 
-    void place(const std::string& path, const std::string& base, const std::string& word, bool onePlace, bool write) {
-        const Workspace::Place where = ws_->locate(path, base);
+    void place(const std::string& path, const std::string& base, const std::string& word, bool onePlace, bool write,
+               PathUse use = PathUse::File) {
+        const Workspace::Place where = ws_->locate(path, base, use);
         // A folder that may only be read (a loaded skill's) is outside to any program but a pure reader.
         if (!where.allowed || ((write || changing_ || !reader_) && !where.system && ws_->readOnlyAt(where.real))) {
-            outside(word, onePlace ? where.real : "");
+            outside(word, onePlace ? where.real : "", "", use);
             return;
         }
         // A file put where programs are looked up becomes the program a later, checked command runs.
@@ -1401,7 +1440,7 @@ private:
     }
 
     // A word a program treats as a file or folder.
-    void path(const Field& field, const State& st, bool write = false) {
+    void path(const Field& field, const State& st, bool write = false, PathUse use = PathUse::File) {
         if (write || alters_) {
             auto& list = makes_ ? out_.writes.made : out_.writes.paths;
             for (auto& place : placesOf(field, st)) list.push_back(std::move(place));
@@ -1442,7 +1481,7 @@ private:
         const std::vector<std::string> bases = absolute ? std::vector<std::string>{""} : st.folders;
         for (const auto& base : bases) {
             if (!field.wildcard) {
-                place(text, base, text, true, write);
+                place(text, base, text, true, write, use);
                 continue;
             }
             // The folder the wildcard is read from, then everything it matches now. That folder is one
@@ -1622,20 +1661,20 @@ private:
             const std::string t = fields[i].text();
             if (isOption(fields[i])) {
                 const size_t eq = t.find('=');
-                if (eq != std::string::npos && eq + 1 < t.size()) pathIfLikely(t.substr(eq + 1), st);
+                if (eq != std::string::npos && eq + 1 < t.size()) pathIfLikely(t.substr(eq + 1), st, PathUse::PossibleMention);
                 continue;
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) {
-                pathsInCode(t, st);
+                pathsInCode(t, st, PathUse::PossibleMention);
             } else if (fields[i].wildcard) {
                 path(fields[i], st);
             } else {
-                pathIfLikely(t, st);
+                pathIfLikely(t, st, PathUse::PossibleMention);
             }
         }
     }
 
-    void pathIfLikely(const std::string& t, const State& st) {
+    void pathIfLikely(const std::string& t, const State& st, PathUse use = PathUse::File) {
         if (t.size() < 2 || t.find("://") != std::string::npos) return;
         const bool climbs = t == ".." || t.rfind("../", 0) == 0 || t.find("/../") != std::string::npos ||
                             (t.size() > 3 && t.compare(t.size() - 3, 3, "/..") == 0);
@@ -1646,12 +1685,12 @@ private:
                 if (home.unknown || home.values.empty()) return;
                 f.pattern = escaped(home.values[0] + t.substr(1));
             }
-            path(f, st);
+            path(f, st, false, use);
         }
     }
 
     // Path-shaped text inside a script given on the command line.
-    void pathsInCode(const std::string& code, const State& st) {
+    void pathsInCode(const std::string& code, const State& st, PathUse use = PathUse::File) {
         static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,[]{}+:";
         size_t checked = 0;
         for (size_t start = code.find_first_not_of(kBreaks); start != std::string::npos && checked < 256;) {
@@ -1667,7 +1706,7 @@ private:
             if (token.size() < 2 || token.size() > 1024) continue;
             if (!(token[0] == '/' || token.rfind("~/", 0) == 0 || climbs)) continue;
             ++checked;
-            pathIfLikely(token, st);
+            pathIfLikely(token, st, use);
         }
     }
 
@@ -2138,6 +2177,54 @@ private:
         }
     }
 
+    // The commands inside the $( ) of a PowerShell script: `rm`, `cat` or `curl` there does what it would
+    // in the shell's own $( ), so each is judged the same way.
+    void powershellSubstitutions(const std::string& code, const State& st) {
+        size_t judged = 0;
+        const auto statement = [&](std::string text, bool whole) {
+            static const std::regex assigned(R"(^\$[\w:]{1,64}\s*[-+*/]?=\s*)");
+            static const Names keywords = {"if", "foreach", "for", "while", "switch", "do", "try", "function", "return"};
+            text = gaia::detail::trimAllSpace(text);
+            std::smatch m;
+            if (text.size() < 4096 && std::regex_search(text, m, assigned)) text.erase(0, m.length(0));
+            const bool called = !text.empty() && text[0] == '&';
+            if (called) text = gaia::detail::trimAllSpace(text.substr(1));
+            if (text.empty() || ++judged > 256) return;
+            const std::string first = gaia::detail::lowerAscii(text.substr(0, text.find_first_of(" \t\r\n({")));
+            if ((called && (text[0] == '$' || text[0] == '(')) || first == "iex" || first == "invoke-expression") {
+                hide("PowerShell runs a command put together while the script runs");
+                return;
+            }
+            if (whole && keywords.count(first)) return;  // its blocks are read as statements
+            const bool names = std::isalpha(static_cast<unsigned char>(text[0])) || std::strchr("./~\\_", text[0]) ||
+                               (called && (text[0] == '"' || text[0] == '\''));
+            State copy = st;
+            if (names) nested(text, copy, false);
+        };
+        for (size_t at = code.find("$("); at != std::string::npos && judged <= 256; at = code.find("$(", at + 2)) {
+            size_t end = at + 2, from = end;
+            char quote = 0;
+            for (int depth = 1; end < code.size(); ++end) {
+                const char c = code[end];
+                if (quote) {
+                    if (c == quote) quote = 0;
+                    continue;
+                }
+                if (c == '\'' || c == '"') quote = c;
+                if (c == '(') ++depth;
+                if (c == ')' && --depth == 0) break;
+                if (std::strchr(";|\n{}()&", c) && c != '\0') {
+                    std::string piece = code.substr(from, end - from);
+                    if (c == '(' && gaia::detail::trimAllSpace(piece) == "&") piece += c;
+                    statement(std::move(piece), false);
+                    from = c == '&' ? end : end + 1;
+                }
+            }
+            statement(code.substr(from, end - from), false);
+            statement(code.substr(at + 2, end - at - 2), true);
+        }
+    }
+
     void interpreter(const std::vector<Field>& fields, size_t from, const State& st, const Call& call,
                      const std::string& name, const std::string& language) {
         opaque(name + " runs code, which can read and write anywhere you can");
@@ -2195,7 +2282,9 @@ private:
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) pathsInCode(t, st);
             else pathIfLikely(t, st);
+            if (language == "powershell") powershellSubstitutions(t, st);
         }
+        if (language == "powershell" && call.stdinText) powershellSubstitutions(*call.stdinText, st);
         if (codeGiven || fileGiven || language == "powershell") return;
         if (call.stdinText) {
             pathsInCode(*call.stdinText, st);
@@ -2385,7 +2474,40 @@ private:
             }
         }
         if (!plain) opaque("git " + named(sub) + " can run programs the repository's own settings name");
-        operands(fields, i + 1, st, false);
+        // A leading commit message is prose. Keep the approval above and check every file operand,
+        // including a path following the end-of-options marker or a message read with -F.
+        size_t first = i + 1;
+        while (sub == "commit" && first < fields.size() && !fields[first].unknown) {
+            const std::string opt = fields[first].text();
+            if ((opt == "-m" || opt == "--message") && first + 1 < fields.size()) {
+                first += 2;
+            } else if (opt.rfind("--message=", 0) == 0 || (opt.size() > 2 && opt.rfind("-m", 0) == 0)) {
+                ++first;
+            } else {
+                break;
+            }
+        }
+        // In git grep, a pattern is text. Only skip known switches and patterns.
+        // A pattern file (-f), an unfamiliar option or -- leaves the rest to the file checks.
+        if (sub == "grep") {
+            static const Names flags = {"-n", "--line-number", "-i", "--ignore-case", "-F", "--fixed-strings",
+                                        "-E", "--extended-regexp", "-l", "--files-with-matches", "-w", "--word-regexp"};
+            bool explicitPattern = false;
+            while (first < fields.size() && !fields[first].unknown && !fields[first].wildcard) {
+                const std::string word = fields[first].text();
+                if (flags.count(word)) {
+                    ++first;
+                } else if (word == "-e" && first + 1 < fields.size() && !fields[first + 1].unknown &&
+                           !fields[first + 1].wildcard) {
+                    explicitPattern = true;
+                    first += 2;
+                } else {
+                    if (!explicitPattern && !isOption(fields[first])) ++first;
+                    break;
+                }
+            }
+        }
+        operands(fields, first, st, false);
     }
 
     void bounded(const std::vector<Field>& fields, size_t from, const State& st, const std::string& name) {
@@ -2723,6 +2845,8 @@ private:
                     if (t[i].text != "\n") out_.compound = true;
                 }
                 before = t[i].text;
+                // A pipe met here follows a subshell; what it feeds is not told apart from the rest of the line.
+                if (before == "|" || before == "|&") groupPiped_ = true;
                 if (before != "&&") {
                     st.folders = merged(std::move(st.folders), fallback);
                     fallback.clear();
@@ -2795,11 +2919,13 @@ private:
             } else if (keyword == "case" || keyword == "function") {
                 opaque(keyword == "case" ? "it branches on a value worked out while the command runs"
                                          : "it defines a shell function");
+                out_.unlisted = true;
                 out_.compound = true;
                 while (i < t.size() && t[i].kind != Token::Op) ++i;
                 return;
             } else if (isOp(t, i + 1, "(") && isOp(t, i + 2, ")")) {
                 opaque("it defines a shell function");
+                out_.unlisted = true;
                 out_.compound = true;
                 i += 3;
                 return;
@@ -2832,7 +2958,78 @@ private:
             }
             words.push_back(w);
         }
+        record(assigns, words, redirs, targets, pipedIn);
         simple(assigns, words, redirs, targets, st, pipedIn);
+    }
+
+    // Note a brace list in the word ({a,b}, {1..3}), and whether what it gives may be an option, a path
+    // outside the folder or a wildcard. Anything not settled at a glance counts.
+    static void noteBraces(const Word& w, ShellPart& part) {
+        std::string text, marks;  // `marks` keeps the braces and commas bash reads as such
+        bool literal = true;
+        for (const Part& p : w.parts) {
+            literal = literal && p.kind == Part::Lit;
+            const bool plain = p.kind == Part::Lit && !p.quoted;
+            for (const char c : p.kind == Part::Lit ? p.text : std::string("$")) {
+                text += c;
+                marks += plain && (c == '{' || c == ',' || c == '}') ? c : ' ';
+            }
+        }
+        const size_t open = marks.find('{'), close = marks.rfind('}');
+        if (open == std::string::npos || close == std::string::npos || close < open) return;
+        if (marks.find(',', open) >= close && text.find("..", open) >= close) return;
+        part.braces = true;
+        // An empty choice ({,a}) lets what follows a list start the word.
+        const bool emptyChoice = marks.find("{,") != std::string::npos || marks.find(",,") != std::string::npos ||
+                                 marks.find(",}") != std::string::npos;
+        const auto leaves = [](char c) { return c == '-' || c == '/'; };
+        bool hides = !literal || leaves(text[0]) || text.find_first_of("~*?[:\\") != std::string::npos ||
+                     text.find("..") != std::string::npos;
+        bool dotStarts = false, dotEnds = false;  // two choices may join into `..`
+        for (size_t i = 0; i < text.size(); ++i) {
+            const char before = i > 0 ? marks[i - 1] : ' ';
+            hides = hides || (open == 0 && leaves(text[i]) && (before == '{' || before == ',' || (before == '}' && emptyChoice)));
+            dotStarts = dotStarts || (text[i] == '.' && before != ' ');
+            dotEnds = dotEnds || (text[i] == '.' && i + 1 < text.size() && marks[i + 1] != ' ');
+        }
+        part.bracesHide = part.bracesHide || hides || (dotStarts && dotEnds);
+    }
+
+    // Add this command to what the line runs.
+    void record(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
+                const std::vector<const Token*>& redirs, const std::vector<Word>& targets, bool pipedIn) {
+        ShellPart part;
+        part.fed = pipedIn || groupPiped_;
+        const auto text = [&](const Word& w) {
+            std::string out;
+            for (const Part& p : w.parts) {
+                // `$?` is a number; anything else worked out here could be any word.
+                if (p.kind == Part::Sub || (p.kind == Part::Unknown && p.text != "?")) out_.unlisted = true;
+                out += (p.kind == Part::Lit ? "" : "$") + p.text;
+            }
+            return out;
+        };
+        for (const auto& [name, value] : assigns) {
+            text(value);
+            if (steers(name)) out_.unlisted = true;
+            part.redirects = true;
+        }
+        for (const Word& w : words) {
+            part.words.push_back(text(w));
+            part.text += (part.text.empty() ? "" : " ") + written(w);
+            part.expands = part.expands || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.kind != Part::Lit; });
+            noteBraces(w, part);
+            part.quotes = part.quotes || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.quoted; });
+        }
+        for (size_t r = 0; r < redirs.size(); ++r) {
+            const std::string to = text(targets[r]);
+            const std::string& body = redirs[r]->heredoc;
+            if (redirs[r]->bodyExpands && (body.find('`') != std::string::npos || body.find("$(") != std::string::npos)) out_.unlisted = true;
+            const bool stream = redirs[r]->text == ">&" && to.find_first_not_of("0123456789-") == std::string::npos;
+            part.redirects = part.redirects || (!redirs[r]->hasBody && to != "/dev/null" && !stream);
+            part.fed = part.fed || redirs[r]->text[0] == '<';
+        }
+        out_.commands.push_back(std::move(part));
     }
 
     void forLoop(const std::vector<Token>& t, size_t& i, State& st) {
@@ -2921,7 +3118,9 @@ private:
                     // The shell runs every $( ) in the body before the command reads it.
                     Word body;
                     Lexer lexer(redirs[r]->heredoc);
-                    if (!lexer.quotedText(body)) {
+                    const bool closed = lexer.quotedText(body);
+                    if (lexer.uncertain) out_.uncertain = out_.unlisted = true;
+                    if (!closed) {
                         hide("a heredoc's quoting can't be read");
                     } else {
                         const std::vector<Field> text = expand(body, st, subs);
@@ -3020,6 +3219,7 @@ private:
     size_t entriesSeen_ = 0;
     bool multi_ = false;
     bool leadingCd_ = false;  // a leading cd into an allowed folder, set aside for one && command
+    bool groupPiped_ = false;  // a subshell's output was piped on, so any later command may read it
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
     bool alters_ = false;    // ...and every file it names is made, moved or deleted
@@ -3062,6 +3262,8 @@ ShellJudgement judgeShellCommandWithScripts(
     const Workspace* ws, std::vector<ShellScriptInvocation>* invocations) {
     if (invocations) invocations->clear();
     ShellJudgement out;
+    // Shells differ on a carriage return: a blank, a letter or nothing.
+    if (command.find('\r') != std::string::npos) out.uncertain = out.unlisted = true;
     if (command.size() > kMaxCommandBytes) {
         out.opaque = out.hidden = "it is too long to check";
         return out;

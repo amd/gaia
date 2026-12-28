@@ -26,6 +26,7 @@
 
 #include <gaia/browser_pane.h>
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "support/mock_llm_server.h"
 #include "support/env.h"
 
 namespace fs = std::filesystem;
@@ -181,7 +182,11 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
                      {"value", {
                          {"url", "https://example.com"},
                          {"title", "Example Domain"},
-                         {"elements", gaia::json::array({{{"ref", "g1e1"}, {"role", "link"}, {"name", "More information"}}})},
+                         {"elements", gaia::json::array({
+                             {{"ref", "g1e1"}, {"role", "link"}, {"name", "More information"}},
+                             {{"ref", "g1e2"}, {"role", "select"}, {"name", "Drink"}, {"value", "Latte"}, {"options", {"Espresso", "Latte"}}, {"more_options", 293}},
+                             {{"ref", "g1e3"}, {"role", "option"}, {"name", "Oat milk"}, {"selected", true}},
+                         })},
                          {"truncated", false},
                          {"text", "Example Domain body text"},
                          {"text_truncated", false},
@@ -240,6 +245,9 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
     EXPECT_EQ(confirmCalls, 1);
     EXPECT_NE(openRes.value("snapshot", "").find("UNTRUSTED PAGE CONTENT"), std::string::npos);
     EXPECT_NE(openRes.value("snapshot", "").find("[g1e1] link \"More information\""), std::string::npos);
+    EXPECT_NE(openRes.value("snapshot", "").find("[g1e2] select \"Drink\" value=\"Latte\" (options: Espresso, Latte and 293 more)"), std::string::npos)
+        << openRes.value("snapshot", "");
+    EXPECT_NE(openRes.value("snapshot", "").find("[g1e3] option \"Oat milk\" (selected)"), std::string::npos) << openRes.value("snapshot", "");
 
     // Click and find work through the bridge.
     auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});
@@ -281,6 +289,9 @@ TEST(BrowserPanePhase1Test, ScriptsIncludeHrefShadowDomAndNoiseTrimming) {
     // Repetitive identical-label button cap.
     EXPECT_NE(snapJs.find("buttonLabelCounts"), std::string::npos);
 
+    // A dropdown says what is chosen, so a choice that worked doesn't read as one that didn't.
+    EXPECT_NE(snapJs.find("el.selectedOptions"), std::string::npos);
+
     // ARIA-disabled and fieldset-disabled detection matches input.cjs actionability checks.
     EXPECT_NE(snapJs.find("aria-disabled"), std::string::npos);
     EXPECT_NE(snapJs.find("fieldset[disabled]"), std::string::npos);
@@ -305,6 +316,37 @@ TEST(BrowserPanePhase1Test, DestructiveLabelClassifierMatchesWholeWords) {
     EXPECT_FALSE(gaia::isDestructiveBrowserLabel("Display settings"));
     EXPECT_FALSE(gaia::isDestructiveBrowserLabel("Next page"));
     EXPECT_FALSE(gaia::isDestructiveBrowserLabel("Upvote"));
+}
+
+TEST(BrowserPaneRiskyActionTest, LabelsThatCannotBeUndoneAreKnownInEveryLanguageOfTheApp) {
+    for (const char* label : {"Create account", "Cancel subscription", "Transfer $500", "Erase all data", "Delete my profile",
+                              "Pay $49.99", "Konto l\xC3\xB6schen", "Jetzt kaufen", "Cancelar suscripci\xC3\xB3n",
+                              "Eliminar cuenta", "Excluir conta", "Finalizar compra", "\xD8\xAD\xD8\xB0\xD9\x81 \xD8\xA7\xD9\x84\xD8\xAD\xD8\xB3\xD8\xA7\xD8\xA8",
+                              "D\xD0\xB5lete account", "Del\xC2\xAD" "ete account",
+                              "Place your order", "Buy it now", "Empty trash", "Jetzt zahlen",
+                              "Vertrag k\xC3\xBC" "ndigen",
+                              "Konto schlie\xC3\x9F" "en",
+                              "Kauf abschlie\xC3\x9F" "en",
+                              "Cancelar la suscripci\xC3\xB3" "n",
+                              "Crear una cuenta",
+                              "Realizar pago",
+                              "Finalizar pedido",
+                              "Concluir compra",
+                              "Encerrar conta",
+                              "\xD8\xA5" "\xD9\x86" "\xD8\xB4" "\xD8\xA7" "\xD8\xA1" " \xD8\xAD" "\xD8\xB3" "\xD8\xA7" "\xD8\xA8" "",
+                              "\xD8\xA7" "\xD8\xB7" "\xD9\x84" "\xD8\xA8" " \xD8\xA7" "\xD9\x84" "\xD8\xA2" "\xD9\x86" "",
+                              "Create an account", "Create new account", "Create a free account", "Crear mi cuenta",
+                              "Criar minha conta", "\xD8\xA5\xD9\x84\xD8\xBA\xD8\xA7\xD8\xA1\x20\xD8\xA7\xD9\x84\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD8\xA7\xD9\x83",
+                              "Cancel my subscription"}) {
+        EXPECT_TRUE(gaia::isIrreversibleBrowserLabel(label)) << label;
+        EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
+    }
+    for (const char* label : {"", "Order history", "Posts", "Checking on the guys I told to buy bitcoin at $125k", "Search",
+                              "Order by price", "In den Warenkorb", "Reply", "Contact us", "Register",
+                              "\xD8\xB7\xD8\xB1\xD9\x82\x20\xD8\xA7\xD9\x84\xD8\xAF\xD9\x81\xD8\xB9", "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84", "\xD9\x86\xD8\xB4\xD8\xB1\xD8\xA9\x20\xD8\xA7\xD9\x84\xD8\xA3\xD8\xAE\xD8\xA8\xD8\xA7\xD8\xB1"}) {
+        EXPECT_FALSE(gaia::isIrreversibleBrowserLabel(label)) << label;
+    }
+    for (const char* label : {"Bestellen", "Enviar", "Submit", "Sign up", "\xD8\xA5\xD8\xB1\xD8\xB3\xD8\xA7\xD9\x84"}) EXPECT_TRUE(gaia::isDestructiveBrowserLabel(label)) << label;
 }
 
 TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
@@ -428,7 +470,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e4"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e5"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
-                             {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
+                             {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"leads", true}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
                              {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}},
                          })},
@@ -728,9 +770,10 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
     TestAgent agent(cfg, opts);
     agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
 
-    // Active tab appears in turnContext().
-    EXPECT_NE(agent.turnContext().find("Active GAIA Browser tab: Start Page (https://example.com/start)"),
+    // The tab's site isn't approved yet, so turnContext() names the site and not the page.
+    EXPECT_NE(agent.turnContext().find("Active GAIA Browser tab: a page on https://example.com that the user hasn't approved"),
               std::string::npos);
+    EXPECT_EQ(agent.turnContext().find("example.com/start"), std::string::npos);
 
     // Confirm callback approves browser_browse once, denies destructive browser_click inside the loop.
     std::vector<std::string> confirmLog;
@@ -1570,6 +1613,71 @@ TEST(BrowserPaneWebToolsTest, WebFetchEmptyHtmlSuggestsGaiaBrowser) {
     EXPECT_NE(cachedRes.value("note", "").find("GAIA Browser"), std::string::npos);
 }
 
+// A step the page got is never reported as one that did nothing, whatever happened next.
+TEST(BrowserPanePhase3Test, AStepSaysWhetherThePageGotIt) {
+    httplib::Server bridge;
+    std::string actError;    // the app turns the step down with this code
+    int actStatus = 200;
+    bool readable = true;
+    const auto fail = [](httplib::Response& res, int status, const std::string& code) {
+        res.status = status;
+        res.set_content(gaia::json({{"error", {{"code", code}, {"message", "Not now"}}}}).dump(), "application/json");
+    };
+    bridge.Post("/v1/tabs", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"tabs":[{"id":"t1","url":"https://shop.example/","openedBy":"chat-got"}],"activeTabId":"t1"})", "application/json");
+    });
+    bridge.Post("/v1/origin", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"tabId":"t1","url":"https://shop.example/","origin":"https://shop.example"})", "application/json");
+    });
+    bridge.Post("/v1/act", [&](const httplib::Request&, httplib::Response& res) {
+        if (!actError.empty()) return fail(res, actStatus, actError);
+        readable = false;
+        res.set_content(R"({"tabId":"t1","url":"https://shop.example/"})", "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!readable) return fail(res, 409, "internal_page");
+        const int gen = gaia::json::parse(req.body)["args"].value("gen", 1);
+        const gaia::json val = {{"url", "https://shop.example/"}, {"title", "Shop"}, {"text", "Shop"},
+                                {"elements", gaia::json::array({{{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Open"}}})}};
+        res.set_content(gaia::json({{"tabId", "t1"}, {"url", val["url"]},
+                                    {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})}}).dump(),
+                        "application/json");
+    });
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread th([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& s; std::thread& t;
+        ~StopGuard() { s.stop(); if (t.joinable()) t.join(); }
+    } stopper{bridge, th};
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-got-" + std::to_string(gaia_getpid()) + ".json");
+    std::ofstream(discFile) << gaia::json({{"port", port}, {"token", "got"}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-got");
+    const auto click = [&](const std::string& ref) { return session->runStep([&] { return session->click(ref); }); };
+    const auto outcome = [](const gaia::json& result) { return gaia::Agent::callOutcome(result); };
+    using Outcome = gaia::Agent::CallOutcome;
+
+    session->snapshot();
+    actError = "forbidden";
+    actStatus = 403;
+    EXPECT_EQ(outcome(click("g1e1")), Outcome::DidNothing);
+    actError = "timeout";
+    actStatus = 504;
+    EXPECT_EQ(outcome(click("g1e1")), Outcome::MayHaveActed);
+    actError.clear();
+    const gaia::json done = click("g1e1");
+    // A subsequent read failure no longer fails an already-confirmed click.
+    EXPECT_EQ(done.value("status", ""), "ok") << done.dump();
+    EXPECT_FALSE(done.value("page_read", true)) << done.dump();
+    EXPECT_TRUE(done.value("acted", false)) << done.dump();
+    EXPECT_EQ(outcome(done), Outcome::Acted);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
 TEST(BrowserPanePhase3Test, OuterClickGuardStopsRepeatedSameSlotToggleAcrossGenerations) {
     httplib::Server bridge;
     const std::string token = "outer-repeat-tok";
@@ -1894,6 +2002,9 @@ TEST(BrowserPanePhase3Test, BrowserBrowseExitsImmediatelyOnUnapprovedOrigin) {
     EXPECT_EQ(res.value("steps_taken", 0), 1);
     EXPECT_TRUE(res.value("approval_needed", false));
     EXPECT_TRUE(res.value("browsing_stopped", false));
+    // Opening the site's bare address shows another page, which reads as if the steps had failed.
+    EXPECT_NE(res.value("note", "").find("don't repeat them"), std::string::npos) << res.dump();
+    EXPECT_NE(res.value("note", "").find("browser_tabs with its id in switch_to"), std::string::npos) << res.dump();
 
     std::error_code ec;
     fs::remove(discFile, ec);
@@ -2646,7 +2757,7 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
         gaia::json elements = gaia::json::array();
         if (snapPhase == 0) {
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "link"},
-                                {"name", "Interesting post"}, {"href", "https://x.com/user/status/123"}});
+                                {"name", "Interesting post"}, {"leads", true}, {"href", "https://x.com/user/status/123"}});
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e2"}, {"role", "button"},
                                 {"name", "Show more"}});
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e3"}, {"role", "button"},
@@ -2656,7 +2767,7 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
         } else if (snapPhase == 1) {
             // Unambiguous re-match: same link moved to e9 in the new generation.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e9"}, {"role", "link"},
-                                {"name", "Interesting post"}, {"href", "https://x.com/user/status/123"}});
+                                {"name", "Interesting post"}, {"leads", true}, {"href", "https://x.com/user/status/123"}});
         } else if (snapPhase == 2) {
             // Ambiguous: two identical "Show more" buttons — must NOT guess.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Show more"}});
@@ -2664,7 +2775,8 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
         } else if (snapPhase == 3) {
             // Destructive safety: only a destructive button exists now, never auto-match a benign ref.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Delete account"}});
-        } else if (snapPhase == 4) {
+        } else if (snapPhase == 4 || snapPhase == 6) {
+            if (snapPhase == 6) elements.push_back({{"ref", "g" + std::to_string(gen) + "e8"}, {"role", "button"}, {"name", "Place order"}});
             // Textbox moved to e7 in the new generation.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e7"}, {"role", "textbox"}, {"name", "Reply"}});
         } else {
@@ -2808,12 +2920,21 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
     EXPECT_EQ(batchRes["steps"][0].value("status", ""), "page_changed");
     EXPECT_EQ(actSelectors.size(), 1u);
 
+    // 6b. A page read again with an order button on it doesn't get the Enter approved for the page before.
+    snapPhase = 0;
+    session->snapshot();
+    snapPhase = 6;
+    actFailCount = 1;
+    actSelectors.clear();
+    EXPECT_FALSE(session->type("g15e4", "Draft", /*pressEnter=*/true).value("acted", true));
+    EXPECT_EQ(actSelectors.size(), 1u);
+
     // 7. Non-element_not_found errors (e.g. not_actionable) still fail loudly.
     snapPhase = 0;
     session->snapshot();
     actErrorCode = "not_actionable";
     actFailCount = 1;
-    EXPECT_THROW(session->click("g15e1"), std::runtime_error);
+    EXPECT_THROW(session->click("g17e1"), std::runtime_error);
 
     std::error_code ec;
     fs::remove(discFile, ec);
@@ -3620,11 +3741,22 @@ struct RefusalRig {
     std::unique_ptr<EnvGuard> discovery;
     std::unique_ptr<TestAgent> agent;
     std::string tabUrl = "https://example.com/";
+    std::string pageText = "x";
+    bool blankPage = false;
+    gaia::json scrolledTo;                            // what the page script adds on a long page that is scrolled
+    std::string button;                               // also on the page, as g1e4
+    gaia::json control;                               // also on the page, as g1e9
+    bool alwaysAllow = false;                         // the user picks "Always allow" on every card that offers it
     std::atomic<int> acts{0};
+    gaia::json actReply = gaia::json::object();       // added to the reply for a step that reached the page
+    gaia::json readReply = gaia::json::object();      // added to the reply for reading the page
+    std::string actError;                             // a bridge error code: the step never reached the page
+    bool dropActReply = false;                        // the connection breaks after the step
+    std::pair<std::string, std::string> readError;    // code and message for reading the page once a step was done
     int loads = 0;
     int cards = 0;
 
-    explicit RefusalRig(bool knowsCheckUrl = true) {
+    explicit RefusalRig(bool knowsCheckUrl = true, gaia::AgentConfig cfg = {}) {
         const auto reply = [](httplib::Response& res, const gaia::json& body) {
             res.set_content(body.dump(), "application/json");
         };
@@ -3644,27 +3776,55 @@ struct RefusalRig {
         bridge.Post("/v1/navigate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             tabUrl = gaia::json::parse(req.body).value("to", "");
             ++loads;
+            if (tabUrl == "back" && dropActReply) {
+                res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
+                return;
+            }
             reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}});
         });
         bridge.Post("/v1/origin", [this, reply](const httplib::Request&, httplib::Response& res) {
             reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"origin", gaia::browserOriginOf(tabUrl)}});
         });
         bridge.Post("/v1/act", [this, reply](const httplib::Request&, httplib::Response& res) {
+            if (!actError.empty()) {
+                res.status = 409;
+                return reply(res, {{"error", {{"code", actError}, {"message", "Not there"}}}});
+            }
             ++acts;
-            reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}});
+            if (dropActReply) {
+                res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
+                return;
+            }
+            gaia::json body = {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}};
+            body.update(actReply);
+            reply(res, body);
         });
         bridge.Post("/v1/evaluate", [this, reply](const httplib::Request&, httplib::Response& res) {
+            if (acts > 0 && !readError.first.empty()) {
+                res.status = 409;
+                return reply(res, {{"error", {{"code", readError.first}, {"message", readError.second}}}});
+            }
             const auto link = [](const char* ref, const char* name, const char* href) {
                 return gaia::json{{"ref", ref}, {"role", "link"}, {"name", name}, {"href", href}};
             };
-            const gaia::json value = {
-                {"url", tabUrl}, {"title", ""}, {"text", "x"}, {"truncated", false}, {"text_truncated", false},
+            gaia::json value = {
+                {"url", tabUrl}, {"title", ""}, {"text", pageText}, {"truncated", false}, {"text_truncated", false},
                 {"elements", gaia::json::array({link("g1e1", "Admin", "http://localhost:8765/"),
                                                 link("g1e2", "Notes", "file:///C:/notes.html"),
                                                 link("g1e3", "About", "https://example.com/about")})}};
-            reply(res, {{"tabId", "t"}, {"url", tabUrl},
-                        {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
-                                                       {"value", value}}})}});
+            if (!button.empty()) value["elements"].push_back({{"ref", "g1e4"}, {"role", "button"}, {"name", button}});
+            if (control.is_object()) {
+                gaia::json el = control;
+                el["ref"] = "g1e9";
+                value["elements"].push_back(el);
+            }
+            if (scrolledTo.is_object()) value.update(scrolledTo);
+            if (blankPage) value["elements"] = gaia::json::array();
+            gaia::json body = {{"tabId", "t"}, {"url", tabUrl},
+                               {"frames", gaia::json::array({{{"frameId", nullptr}, {"url", tabUrl}, {"ok", true},
+                                                              {"value", value}}})}};
+            body.update(readReply);
+            reply(res, body);
         });
         const int port = bridge.bind_to_any_port("127.0.0.1");
         bridgeThread = std::thread([this] { bridge.listen_after_bind(); });
@@ -3672,7 +3832,6 @@ struct RefusalRig {
                                            {"protocol", 1}}).dump();
         discovery = std::make_unique<EnvGuard>("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
 
-        gaia::AgentConfig cfg;
         cfg.silentMode = true;
         gaia::GaiaAgent::Options opts;
         opts.memory = opts.automations = opts.documents = opts.skills = opts.scratchDir = false;
@@ -3680,7 +3839,7 @@ struct RefusalRig {
         agent = std::make_unique<TestAgent>(cfg, opts);
         agent->setToolConfirmCallback([this](const std::string&, const gaia::json&) {
             ++cards;
-            return gaia::ToolConfirmResult::ALLOW_ONCE;
+            return alwaysAllow ? gaia::ToolConfirmResult::ALWAYS_ALLOW : gaia::ToolConfirmResult::ALLOW_ONCE;
         });
     }
 
@@ -3696,6 +3855,62 @@ struct RefusalRig {
 };
 
 }  // namespace
+
+TEST(BrowserPanePhase3Test, BrowserBrowseKeepsTheTurnsSmallerWindowEvenOnAWorkerRetry) {
+    using gaia::json;
+    bench::MockLlmServer mock;
+    const auto health = [](int size) {
+        const json model = {{"model_name", "Gemma-4-E4B-it-GGUF"}, {"recipe_options", {{"ctx_size", size}}}};
+        return json{{"status", "ok"}, {"all_models_loaded", json::array({model})}}.dump();
+    };
+    mock.setHealth(health(131072));
+    mock.setLoadResponder([&](const std::string& body) {
+        if (json::parse(body).value("ctx_size", 131072) != 65536) return 400;
+        mock.setHealth(health(65536));
+        return 200;
+    });
+    const auto tool = [](const char* id, const char* name, const json& args) {
+        json call = {{"id", id}, {"type", "function"}, {"function", {{"name", name}, {"arguments", args.dump()}}}};
+        json message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+        return json{{"choices", json::array({{{"message", message}, {"finish_reason", "tool_calls"}}})}}.dump();
+    };
+    const auto answer = [](const std::string& text) {
+        const json message = {{"role", "assistant"}, {"content", text}};
+        return json{{"choices", json::array({{{"message", message}, {"finish_reason", "stop"}}})}}.dump();
+    };
+    mock.pushResponse(tool("c1", "browser_snapshot", json::object()));
+    mock.setResponder([&](const std::string&) -> std::string {
+        if (mock.requestCount() == 2) {
+            mock.setHealth(health(65536));
+            return R"({"error":{"code":400,"message":"request exceeds the available context size"}})";
+        }
+        if (mock.requestCount() == 3) {
+            // The worker checks the model once before browsing, then again after a recoverable error.
+            mock.pushResponse(R"({"error":"try again"})", 404);
+            mock.pushResponse(answer(R"({"action":"done","summary":"Read the test page"})"));
+            return tool("c2", "browser_browse", {{"goal", "Read the active page"}, {"max_steps", 2}});
+        }
+        return answer("recovered");
+    });
+    EnvGuard traceOff("GAIA_BROWSER_TRACE_LOG", "off");
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 131072;
+    cfg.streaming = false;
+    RefusalRig rig(true, cfg);
+    rig.pageText = std::string(2400, 'a');
+    const auto result = rig.agent->processQuery("Read this");
+    EXPECT_EQ(result["result"], "recovered") << result.dump();
+    EXPECT_EQ(mock.unloadRequestCount(), 1);
+    EXPECT_EQ(mock.loadRequestCount(), 2);
+    const auto chats = mock.receivedBodies();
+    ASSERT_EQ(chats.size(), 6u);
+    EXPECT_NE(chats[2].find("removed to fit the context window"), std::string::npos);
+    EXPECT_NE(chats[3].find("Latest snapshot:"), std::string::npos);
+    EXPECT_EQ(chats[3], chats[4]);
+    EXPECT_NE(chats[5].find("Read the test page"), std::string::npos);
+}
 
 TEST(BrowserPaneRefusalTest, AddressThePaneWouldRefuseIsNeverPutToTheUser) {
     RefusalRig rig;
@@ -3738,4 +3953,458 @@ TEST(BrowserPaneRefusalTest, OlderDesktopAppStillOpensPages) {
     RefusalRig rig(/*knowsCheckUrl=*/false);
     EXPECT_EQ(rig.run("browser_open", {{"url", "http://localhost:5500/"}}).value("status", ""), "ok");
     EXPECT_EQ(rig.cards, 1);
+}
+
+// Whatever goes wrong once the page got a step, the model must hear that it was done, or it does it again.
+TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
+    struct Trouble {
+        const char* name;
+        gaia::json reply;
+        std::pair<std::string, std::string> readError;
+        bool dropped;
+        const char* says;
+        bool pageRead;
+    };
+    const gaia::json none = gaia::json::object();
+    const std::vector<Trouble> troubles = {
+        {"new tab elsewhere", {{"after", {"It opened a new tab (tab-2) on https://shop.example, which the user hasn't approved."}}},
+         {}, false, "https://shop.example", true},
+        {"new tab to approve", {{"after", {"It opened a new tab (tab-2) on https://shop.example."}}, {"openedUnapproved", true}},
+         {}, false, "https://shop.example", true},
+        {"stopped from leaving", {{"after", {"The page then tried to go to https://shop.example."}}, {"blockedUrl", "https://shop.example/pay"}},
+         {}, false, "call browser_open with the address in blocked_url, which asks", true},
+        {"page moved while read", none, {"off_scope", "The page is on https://shop.example, which this call was not approved to read."},
+         false, "To read it, call browser_snapshot, which asks", false},
+        {"redirect while read", none, {"blocked_navigation", "The destination was not approved."},
+         false, "To open that address, call browser_open with it, which asks", false},
+        {"input unconfirmed", {{"uncertain", true}}, {}, false, "may have been done", true},
+        {"tab closed", none, {"no_such_tab", "That tab is gone."}, false, "That tab is gone.", false},
+        {"element gone", none, {"element_not_found", "Gone."}, false, "Gone.", false},
+        {"page too slow", none, {"timeout", "Took too long."}, false, "Took too long.", false},
+        {"box open", {{"dialog", {{"type", "confirm"}, {"message", "Really buy?"}}}}, {}, false, "\"Really buy?\"", false},
+        {"no reply", none, {}, true, "may have been done", true},
+        {"nothing readable, no reply", none, {"timeout", "Took too long."}, true, "may have been done", false},
+        {"held up halfway", {{"did", "The field was clicked, but nothing was typed into it."}, {"openedUnapproved", true},
+                             {"dialog", {{"type", "beforeunload"}, {"message", "Leave?"}}}},
+         {}, false, "Only part of this step was done. The field was clicked, but nothing was typed", false},
+        {"half done", {{"did", "The field was clicked, but nothing was typed into it."}}, {}, false, "Only part of this step was done.", true},
+    };
+    const std::vector<std::pair<std::string, gaia::json>> steps = {
+        {"browser_click", {{"ref", "g1e3"}}},
+        {"browser_type", {{"ref", "g1e3"}, {"text", "Ada"}, {"press_enter", true}}},
+        {"browser_scroll", gaia::json::object()},
+    };
+    RefusalRig rig;
+    for (const auto& t : troubles) {
+        for (const auto& [tool, args] : steps) {
+            SCOPED_TRACE(std::string(t.name) + " after " + tool);
+            rig.readError = {};
+            rig.dropActReply = false;
+            rig.actReply = none;
+            rig.acts = 0;
+            // Another page each time, so the guard against clicking one control over and over stays out of it.
+            rig.tabUrl = "https://example.com/" + std::to_string(rig.cards);
+            ASSERT_EQ(rig.run("browser_snapshot", none).value("status", ""), "ok");
+            rig.actReply = t.reply;
+            rig.readError = t.readError;
+            rig.dropActReply = t.dropped;
+            const auto res = rig.run(tool, args);
+            EXPECT_EQ(rig.acts, 1);
+            EXPECT_EQ(res.value("status", ""), "ok") << res.dump();
+            EXPECT_TRUE(res.value("acted", false)) << res.dump();
+            EXPECT_EQ(res.value("page_read", true), t.pageRead) << res.dump();
+            const bool approval = t.reply.contains("blockedUrl") || t.reply.contains("openedUnapproved") || t.readError.first == "off_scope" ||
+                                  t.readError.first == "blocked_navigation";
+            EXPECT_EQ(res.value("approval_needed", false), approval) << res.dump();
+            const bool uncertain = t.dropped || t.reply.value("uncertain", false);
+            EXPECT_EQ(res.value("uncertain", false), uncertain) << res.dump();
+            EXPECT_EQ(res.value("partial", false), t.reply.contains("did")) << res.dump();
+            const std::string message = res.value("message", "");
+            if (uncertain || t.reply.contains("did")) {
+                EXPECT_EQ(message.find("This step is done"), std::string::npos) << message;
+                EXPECT_EQ(message.find("Enter was pressed"), std::string::npos) << message;
+            }
+            EXPECT_NE(message.find(t.says), std::string::npos) << message;
+            EXPECT_NE(message.find("again"), std::string::npos) << message;
+            EXPECT_EQ(message.find("Nothing was done"), std::string::npos) << message;
+        }
+    }
+}
+
+TEST(BrowserPaneActOnceTest, AButtonThatChangesThePageEachTimeCanBeClickedOnAndOn) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    for (int i = 1; i <= 4; ++i) {
+        rig.pageText = "In your basket: " + std::to_string(i);
+        EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "ok") << i;
+        rig.run("browser_snapshot", gaia::json::object());
+    }
+    rig.run("browser_click", {{"ref", "g1e3"}});
+    EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "error");
+    EXPECT_EQ(rig.acts, 5);
+}
+
+TEST(BrowserPaneRiskyActionTest, AnAllowedSiteStillAsksForEveryRiskyClick) {
+    const auto asks = [](const gaia::json& control) {
+        RefusalRig rig;
+        rig.control = control;
+        rig.alwaysAllow = true;
+        EXPECT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+        rig.run("browser_click", {{"ref", "g1e3"}});  // the site is allowed from here on
+        const int before = rig.cards;
+        const auto res = rig.run("browser_batch", {{"steps", gaia::json::array({{{"tool", "click"}, {"args", {{"ref", "g1e9"}}}}})}});
+        const bool stopped = res.value("stopped_at_step", 0) == 1;
+        EXPECT_EQ(rig.cards, before);
+        rig.run("browser_click", {{"ref", "g1e9"}});
+        EXPECT_EQ(stopped, rig.cards > before) << control;
+        return stopped;
+    };
+    EXPECT_TRUE(asks({{"role", "button"}, {"name", "Create account"}}));
+    EXPECT_TRUE(asks({{"role", "link"}, {"name", "Submit"}})) << "a control the page only calls a link";
+    EXPECT_TRUE(asks({{"role", "link"}, {"name", "Delete my profile"}, {"leads", true}}));
+    EXPECT_TRUE(asks({{"role", "button"}, {"name", "Continue"}, {"shown", "Delete account"}}));
+    EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order history"}, {"leads", true}}));
+    EXPECT_FALSE(asks({{"role", "link"}, {"name", "Order details"}, {"leads", true}}));
+    EXPECT_FALSE(asks({{"role", "button"}, {"name", "Show more"}}));
+}
+
+TEST(BrowserPaneRiskyActionTest, WordsPastTheCutCountToo) {
+    const auto enterAsks = [](const gaia::json& control) {
+        RefusalRig rig;
+        rig.control = control;
+        rig.alwaysAllow = true;
+        rig.run("browser_snapshot", gaia::json::object());
+        rig.run("browser_click", {{"ref", "g1e3"}});  // the site is allowed from here on
+        const int before = rig.cards;
+        rig.run("browser_type", {{"ref", "g1e3"}, {"text", "x"}, {"press_enter", true}});
+        return rig.cards > before;
+    };
+    EXPECT_FALSE(enterAsks({{"role", "button"}, {"name", "Search"}}));
+    EXPECT_TRUE(enterAsks({{"role", "button"}, {"name", "By continuing"}, {"whole", "By continuing you agree. Place order"}}));
+}
+
+TEST(BrowserPaneRiskyActionTest, WhatGaiaHasNotReadAlwaysAsks) {
+    RefusalRig rig;
+    rig.alwaysAllow = true;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.run("browser_click", {{"ref", "g1e3"}});  // the site is allowed from here on
+    const int acts = rig.acts;
+    for (const char* ref : {"g7e7", "p1"}) {
+        for (const gaia::json step : {gaia::json{{"tool", "click"}, {"args", {{"ref", ref}}}},
+                                      gaia::json{{"tool", "type"}, {"args", {{"ref", ref}, {"text", "x"}, {"press_enter", true}}}}}) {
+            const auto res = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+            EXPECT_EQ(res.value("stopped_at_step", 0), 1) << step << res;
+        }
+    }
+    EXPECT_EQ(rig.acts, acts);
+}
+
+TEST(BrowserPaneRiskyActionTest, EnterAsksOnAPageItCouldOrderOn) {
+    for (const bool risky : {true, false}) {
+        SCOPED_TRACE(risky);
+        RefusalRig rig;
+        rig.control = {{"role", "button"}, {"name", risky ? "Place order" : "Search"}};
+        rig.alwaysAllow = true;
+        ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+        const gaia::json words = {{"ref", "g1e3"}, {"text", "x"}};
+        gaia::json enter = words;
+        enter["press_enter"] = true;
+        rig.run("browser_type", words);
+        const int before = rig.cards;
+        rig.run("browser_type", words);
+        EXPECT_EQ(rig.cards, before);
+        const int acts = rig.acts;
+        const auto batch = rig.run("browser_batch", {{"steps", gaia::json::array({{{"tool", "type"}, {"args", enter}}})}});
+        EXPECT_EQ(batch.value("stopped_at_step", 0), risky ? 1 : 0) << batch.dump();
+        EXPECT_EQ(rig.acts, acts + (risky ? 0 : 1));
+        rig.run("browser_type", enter);
+        EXPECT_EQ(rig.cards, before + (risky ? 1 : 0));
+    }
+}
+
+TEST(BrowserPaneActOnceTest, AClickAnUnsavedPageHeldUpIsStillReportedAsDone) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.actReply = {{"dialog", {{"type", "beforeunload"}, {"openedBy", "agent"}, {"message", "Leave?"}}},
+                    {"after", gaia::json::array({"It opened a new tab (tab-9)."})}};
+    rig.readError = {"timeout", "Busy"};
+    const auto res = rig.run("browser_click", {{"ref", "g1e3"}});
+    EXPECT_EQ(res.value("status", ""), "ok") << res;
+    EXPECT_TRUE(res.value("acted", false));
+    for (const char* says : {"The click was done", "aren't saved", "tab-9"}) {
+        EXPECT_NE(res.value("message", "").find(says), std::string::npos) << res;
+    }
+}
+
+TEST(BrowserPaneLongPageTest, AScrolledPageSaysWhereItsTextStarts) {
+    RefusalRig rig;
+    rig.scrolledTo = {{"scrolled", true}, {"page_start", "Paragraph 1"}, {"text", "Paragraph 40"},
+                      {"text_truncated", true}, {"pinned_text", "Added to cart"}};
+    const std::string page = rig.run("browser_scroll", gaia::json::object()).value("snapshot", "");
+    for (const char* says : {"Paragraph 40", "scroll up for what comes before", "scroll down for more", "Added to cart"}) {
+        EXPECT_NE(page.find(says), std::string::npos) << page;
+    }
+    rig.scrolledTo["text"] = "";
+    rig.scrolledTo["text_truncated"] = false;
+    EXPECT_NE(rig.run("browser_scroll", gaia::json::object()).value("snapshot", "").find("no text from here down"), std::string::npos);
+}
+
+TEST(BrowserPaneLongPageTest, ScrollingBetweenClicksDoesNotHideAToggleLoop) {
+    RefusalRig rig;
+    rig.button = "Show more";
+    std::string last;
+    for (int i = 1; i <= 3; ++i) {
+        rig.scrolledTo = {{"scrolled", true}, {"page_start", "Paragraph 1"}, {"text", "Paragraph " + std::to_string(i * 10)}};
+        rig.run("browser_scroll", gaia::json::object());
+        last = rig.run("browser_click", {{"ref", "g1e4"}}).value("status", "");
+    }
+    EXPECT_EQ(last, "error");
+}
+
+TEST(BrowserPaneActOnceTest, AClockOnThePageDoesNotAllowAThirdOrder) {
+    RefusalRig rig;
+    rig.button = "Place order";
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    std::string last;
+    for (int i = 1; i <= 3; ++i) {
+        rig.pageText = "12:00:0" + std::to_string(i);
+        last = rig.run("browser_click", {{"ref", "g1e4"}}).value("status", "");
+    }
+    EXPECT_EQ(last, "error");
+    EXPECT_EQ(rig.acts, 2);
+}
+
+TEST(BrowserPaneActOnceTest, AStoppedTurnStillEndsInThePane) {
+    httplib::Server bridge;
+    std::string op;
+    bridge.Post("/v1/tabs", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"tabId":"t","url":"https://example.com/","title":""})", "application/json");
+    });
+    bridge.Post("/v1/dialog", [&op](const httplib::Request& req, httplib::Response& res) {
+        op = gaia::json::parse(req.body).value("op", "");
+        res.set_content(R"({"dismissed":0})", "application/json");
+    });
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    std::thread server([&] { bridge.listen_after_bind(); });
+    const fs::path disc = fs::temp_directory_path() / ("gaia-bp-stop-" + std::to_string(gaia_getpid()) + ".json");
+    std::ofstream(disc) << gaia::json({{"port", port}, {"token", "t"}, {"pid", static_cast<int64_t>(gaia_getpid())},
+                                       {"protocol", 1}}).dump();
+    EnvGuard discovery("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
+    bool stopped = false;
+    gaia::BrowserPaneSession session("chat-stop", nullptr, [&stopped] { return stopped; });
+    session.showPane();
+    stopped = true;
+    session.releaseDialogsIfTouched();
+    bridge.stop();
+    server.join();
+    std::error_code ec;
+    fs::remove(disc, ec);
+    EXPECT_EQ(op, "release");
+}
+
+TEST(BrowserPaneActOnceTest, WhatWasPressedLeadsEveryLaterResultOfTheTurn) {
+    const gaia::json pressed = {"GAIA pressed \"Place order\" on example.com once this turn."};
+    RefusalRig rig;
+    EXPECT_FALSE(rig.run("browser_snapshot", gaia::json::object()).contains("already_pressed"));
+    rig.actReply = rig.readReply = {{"pressed", pressed}};
+    const auto click = rig.run("browser_click", {{"ref", "g1e3"}});
+    EXPECT_EQ(click.value("already_pressed", gaia::json()), pressed) << click.dump();
+    EXPECT_EQ(click.begin().key(), "already_pressed");
+    EXPECT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("already_pressed", gaia::json()), pressed);
+    // Browsing that could not read a page still says it.
+    rig.readError = {"timeout", "Took too long."};
+    const auto browse = rig.run("browser_browse", {{"goal", "Order a coffee"}});
+    EXPECT_EQ(browse.value("already_pressed", gaia::json()), pressed) << browse.dump();
+}
+
+// The same table the browser pane's own tests and the Python client run.
+TEST(BrowserPaneActOnceTest, WhatThePageGotIsWhatTheModelHears) {
+    std::ifstream in(fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "tests" / "fixtures" / "browser_pane" / "bridge" / "step_outcomes.json");
+    const auto rows = gaia::json::parse(in);
+    const std::map<std::string, std::pair<std::string, gaia::json>> steps = {
+        {"click", {"browser_click", {{"ref", "g1e3"}}}},
+        {"type", {"browser_type", {{"ref", "g1e3"}, {"text", "Ada"}}}},
+        {"type and press Enter", {"browser_type", {{"ref", "g1e3"}, {"text", "Ada"}, {"press_enter", true}}}},
+        {"choose an option", {"browser_type", {{"ref", "g1e3"}, {"text", "Pro"}}}},
+        {"scroll", {"browser_scroll", gaia::json::object()}},
+    };
+    RefusalRig rig;
+    int ran = 0;
+    for (const auto& row : rows) {
+        const auto step = steps.find(row.value("step", ""));
+        if (step == steps.end()) continue;  // no such tool here, or it needs a file on disk
+        SCOPED_TRACE(row.dump());
+        ++ran;
+        rig.actError.clear();
+        rig.actReply = gaia::json::object();
+        rig.acts = 0;
+        rig.tabUrl = "https://example.com/row" + std::to_string(ran);
+        ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+        const std::string sent = row.value("sent", "");
+        if (sent == "nothing") rig.actError = "internal";
+        else rig.actReply = {{"after", {"The page was still busy when GAIA stopped waiting for it."}}};
+        if (sent == "part") rig.actReply["did"] = row["did"];
+        const auto res = rig.run(step->second.first, step->second.second);
+        const std::string message = res.value("message", "");
+        EXPECT_EQ(res.value("status", ""), sent == "nothing" ? "error" : "ok") << res.dump();
+        EXPECT_EQ(message.find("This step is done; don't do it again.") != std::string::npos, sent == "all") << res.dump();
+        EXPECT_EQ(message.find("Only part of this step was done.") != std::string::npos, sent == "part") << res.dump();
+        if (sent == "part") EXPECT_NE(message.find(row.value("did", "")), std::string::npos) << res.dump();
+    }
+    EXPECT_GT(ran, 12);
+}
+
+TEST(BrowserPaneActOnceTest, ABatchStopsAtAStepThatWasDoneAndSaysSo) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_open", {{"url", "https://example.com/form"}}).value("status", ""), "ok");
+    rig.actReply = {{"after", {"The page then tried to go to https://shop.example."}}, {"blockedUrl", "https://shop.example/pay"}};
+    const gaia::json click = {{"tool", "click"}, {"args", {{"ref", "g1e3"}}}};
+    const auto res = rig.run("browser_batch", {{"steps", {click, click}}});
+    EXPECT_EQ(rig.acts, 1);
+    EXPECT_EQ(res["steps"][0].value("status", ""), "ok") << res.dump();
+    EXPECT_EQ(res["steps"].size(), 1u);
+    EXPECT_NE(res.value("stopped_reason", "").find("don't do it again"), std::string::npos) << res.dump();
+    EXPECT_EQ(res.value("blocked_url", ""), "https://shop.example/pay");
+    EXPECT_TRUE(res.value("approval_needed", false));
+    EXPECT_EQ(gaia::Agent::callOutcome(res), gaia::Agent::CallOutcome::Acted) << res.dump();
+}
+
+TEST(BrowserPaneActOnceTest, ReadingThePageInABatchAddsNothingToUndo) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_open", {{"url", "https://example.com/form"}}).value("status", ""), "ok");
+    const gaia::json snapshot = {{"tool", "snapshot"}, {"args", gaia::json::object()}};
+    const gaia::json find = {{"tool", "find"}, {"args", {{"text", "About"}}}};
+    const auto res = rig.run("browser_batch", {{"steps", {snapshot, find}}});
+    ASSERT_EQ(res.value("completed_steps", 0), 2) << res.dump();
+    ASSERT_FALSE(res.contains("stopped_reason")) << res.dump();
+    EXPECT_EQ(rig.acts, 0);
+    EXPECT_EQ(gaia::Agent::callOutcome(res), gaia::Agent::CallOutcome::DidNothing) << res.dump();
+}
+
+TEST(BrowserPaneActOnceTest, AStoppedBatchKeepsAnUnconfirmedClickUncertainForUndo) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_open", {{"url", "https://example.com/form"}}).value("status", ""), "ok");
+    // The desktop has replied, but it never learned whether the page got the click.
+    rig.actReply = {{"uncertain", true}};
+    const gaia::json click = {{"tool", "click"}, {"args", {{"ref", "g1e3"}}}};
+    const auto res = rig.run("browser_batch", {{"steps", {click, click}}});
+    EXPECT_EQ(rig.acts, 1);
+    ASSERT_EQ(res.at("steps").size(), 1u);
+    EXPECT_EQ(res["steps"][0].value("status", ""), "uncertain") << res.dump();
+    EXPECT_EQ(gaia::Agent::callOutcome(res), gaia::Agent::CallOutcome::MayHaveActed) << res.dump();
+}
+
+TEST(BrowserPaneActOnceTest, BackWithALostReplyDoesNotRetry) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.dropActReply = true;
+    const auto res = rig.run("browser_back", gaia::json::object());
+    EXPECT_EQ(rig.loads, 1);
+    EXPECT_TRUE(res.value("uncertain", false)) << res.dump();
+    EXPECT_NE(res.value("message", "").find("may have been done"), std::string::npos) << res.dump();
+}
+
+TEST(BrowserPaneActOnceTest, AStepThatNeverReachedThePageIsStillAFailure) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    // "already_sent" is a repeat press the app refused: it must not read as done, or as possibly done.
+    for (const char* refusal : {"not_actionable", "already_sent"}) {
+        rig.actError = refusal;
+        const auto res = rig.run("browser_click", {{"ref", "g1e3"}});
+        EXPECT_EQ(res.value("status", ""), "error") << refusal;
+        EXPECT_EQ(gaia::Agent::callOutcome(res), gaia::Agent::CallOutcome::DidNothing) << res.dump();
+    }
+    EXPECT_EQ(rig.acts, 0);
+}
+
+TEST(BrowserPaneActOnceTest, APageWithNothingToReadIsNotReportedAsEmpty) {
+    RefusalRig rig;
+    const std::string nothing = "The page shows nothing GAIA can read yet.";
+    EXPECT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "").find(nothing), std::string::npos);
+    rig.blankPage = true;
+    rig.pageText.clear();
+    const auto res = rig.run("browser_snapshot", gaia::json::object());
+    EXPECT_NE(res.value("snapshot", "").find(nothing), std::string::npos) << res.dump();
+}
+
+TEST(BrowserPaneTabNamesTest, ATabOnASiteTheUserHasNotApprovedIsListedBySiteOnly) {
+    const std::string token = "tab-names-tok";
+    const auto tab = [](const char* id, const gaia::json& url, const char* title, bool active) {
+        return gaia::json{{"id", id}, {"url", url}, {"title", title}, {"active", active}, {"openedBy", "chat-names"}, {"control", "shared"}};
+    };
+    std::atomic<bool> running{true};
+    std::atomic<bool> titled{true};
+    std::string active = "t2";
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto body = gaia::json::parse(req.body);
+        if (body.value("op", "") == "select") active = body.value("tabId", "");
+        gaia::json listing = {{"activeTabId", active},
+            {"tabs", {tab("t1", "https://example.com/a", "Example", active == "t1"),
+                      tab("t2", "https://bank.example/acct?token=s3cret", "Balance s3cret", active == "t2"),
+                      tab("t3", "https://always.example/", "Always", active == "t3"),
+                      tab("t4", "", "s3cret", active == "t4"),
+                      tab("t5", nullptr, "s3cret", active == "t5"),
+                      tab("t6", "about:blank", "s3cret", active == "t6"),
+                      tab("t7", "data:text/plain,s3cret", "s3cret", active == "t7"),
+                      tab("dev", "http://localhost:5210/index", titled ? "Preview" : "", active == "dev"),
+                      tab("other", "http://localhost:5211/s3cret", "s3cret", active == "other")}}};
+        // Even bad dev-server metadata must not approve a remote site.
+        if (running) listing["devServerOrigins"] = {"http://localhost:5210", "https://bank.example"};
+        res.set_content(listing.dump(), "application/json");
+    });
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serving([&] { bridge.listen_after_bind(); });
+    struct Stop {
+        httplib::Server& s;
+        std::thread& t;
+        ~Stop() { s.stop(); t.join(); }
+    } stop{bridge, serving};
+    bridge.wait_until_ready();
+    const fs::path disc = fs::temp_directory_path() / ("gaia-bp-names-" + std::to_string(gaia_getpid()) + ".json");
+    std::ofstream(disc) << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", disc.u8string());
+
+    gaia::BrowserPaneSession session("chat-names");
+    session.setOriginGrantCheck([](const std::string& origin) { return origin == "https://always.example"; });
+    session.allowOrigin("https://example.com");
+
+    for (const char* switchTo : {"", "t2"}) {
+        const auto res = session.tabs(switchTo);
+        ASSERT_EQ(res["tabs"].size(), 9u) << res.dump();
+        EXPECT_EQ(res["tabs"][0].value("title", ""), "Example");
+        EXPECT_EQ(res["tabs"][2].value("url", ""), "https://always.example/");
+        EXPECT_EQ(res["tabs"][1].value("id", ""), "t2");
+        EXPECT_NE(res["tabs"][1].value("page", "").find("a page on https://bank.example that"), std::string::npos) << res.dump();
+        EXPECT_EQ(res["tabs"][7].value("title", ""), "Preview");
+        EXPECT_EQ(res["tabs"][7].value("url", ""), "http://localhost:5210/index");
+        EXPECT_FALSE(res.contains("devServerOrigins"));
+        EXPECT_EQ(res.dump().find("s3cret"), std::string::npos) << res.dump();
+        EXPECT_EQ(res.dump().find("bank.example/"), std::string::npos) << res.dump();
+    }
+    EXPECT_NE(session.activeTabSummary().find("a page on https://bank.example that"), std::string::npos);
+    EXPECT_EQ(session.activeTabSummary().find("bank.example/"), std::string::npos);
+    for (const char* id : {"t4", "t5", "t6", "t7"}) {
+        EXPECT_EQ(session.tabs(id).dump().find("s3cret"), std::string::npos);
+        EXPECT_EQ(session.activeTabSummary().find("s3cret"), std::string::npos);
+    }
+    session.tabs("t2");
+    session.allowOrigin("https://bank.example");
+    EXPECT_NE(session.activeTabSummary().find("bank.example/acct"), std::string::npos);
+
+    titled = false;
+    EXPECT_EQ(session.tabs("dev")["tabs"][7].value("title", "missing"), "");
+    EXPECT_EQ(session.activeTabSummary(), "http://localhost:5210/index");
+    titled = true;
+    EXPECT_EQ(session.activeTabSummary(), "Preview (http://localhost:5210/index)");
+    EXPECT_FALSE(session.isOriginAllowed("http://localhost:5210"));
+    running = false;
+    EXPECT_EQ(session.activeTabSummary().find("Preview"), std::string::npos);
+    EXPECT_EQ(session.tabs().dump().find("localhost:5210/index"), std::string::npos);
+    session.allowOrigin("http://localhost:5210");
+    EXPECT_EQ(session.activeTabSummary(), "Preview (http://localhost:5210/index)");
+
+    std::error_code ec;
+    fs::remove(disc, ec);
 }

@@ -4,6 +4,9 @@
 #include "gaia/sse_parser.h"
 #include "gaia/json_utils.h"
 
+#include <algorithm>
+#include <limits>
+
 namespace gaia {
 
 namespace {
@@ -13,8 +16,22 @@ struct UnusableArguments {};
 
 SseParser::SseParser(TokenCallback cb) : callback_(std::move(cb)) {}
 
+UsageStats SseParser::reportedUsage() const {
+    // A repeated usage event reports the same work. Don't add it twice.
+    const auto count = [](double n) {
+        constexpr double maxCount = (std::numeric_limits<int>::max)();
+        return static_cast<int>(std::clamp(n, 0.0, maxCount));
+    };
+    UsageStats usage;
+    usage.promptTokens = count(highestUsage_[0]);
+    usage.completionTokens = count(highestUsage_[1]);
+    usage.peakContextTokens = count(double(usage.promptTokens) + usage.completionTokens);
+    usage.totalTokens = (std::max)(count(highestUsage_[2]), usage.peakContextTokens);
+    return usage;
+}
+
 bool SseParser::feed(const char* data, size_t len) {
-    if (done_) return false;
+    if (done_ || (stopOnMalformed_ && malformedEvents_)) return false;
 
     buffer_.append(data, len);
 
@@ -31,6 +48,10 @@ bool SseParser::feed(const char* data, size_t len) {
         }
 
         processLine(line);
+        if (stopOnMalformed_ && malformedEvents_) {
+            buffer_.clear();
+            return false;
+        }
         pos = nl + 1;
 
         if (done_) break;
@@ -201,13 +222,19 @@ bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
             index = unindexedSlot_;
         }
         ++positional;
-        ToolCall& tc = toolCallsByIndex_[index];
-        if (tc.id.empty() && hasId) {
+        auto [slot, inserted] = toolCallsByIndex_.try_emplace(index);
+        ToolCall& tc = slot->second;
+        const bool gainedId = tc.id.empty() && hasId;
+        if (gainedId) {
             tc.id = entry["id"].get<std::string>();
             grew = true;
         }
 
-        if (!entry.contains("function") || !entry["function"].is_object()) continue;
+        if (!entry.contains("function") || !entry["function"].is_object()) {
+            // A slot or id can arrive before the function. The call has already begun.
+            if (toolCallProgress_ && (inserted || gainedId)) toolCallProgress_(tc);
+            continue;
+        }
         const auto& fn = entry["function"];
 
         if (fn.contains("name") && fn["name"].is_string()) {
@@ -227,9 +254,9 @@ bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
                 if (decoded && !piece.empty()) throw UnusableArguments{};
                 tc.arguments += piece;
                 grew = grew || !piece.empty();
-            } else if (args.is_object()) {
-                // Some OpenAI-compatible servers send arguments pre-decoded.
-                std::string whole = args.dump();
+            } else if (args.is_object() || (args.is_array() && args.empty())) {
+                // A decoded [] is an empty argument map, complete just like {}.
+                std::string whole = args.is_array() ? "{}" : args.dump();
                 if (tc.arguments.empty()) {
                     tc.arguments = std::move(whole);
                     decodedSlots_.insert(index);

@@ -206,6 +206,7 @@ def test_finished_background_index_reaches_the_library_once(
     other = db.create_session()["id"]
     app = FastAPI()
     app.state.db = db
+    app.state.indexing_tasks = {}
     app.include_router(documents.router)
     client = TestClient(app)
 
@@ -410,6 +411,109 @@ def test_a_file_the_library_cannot_hold_is_named_with_the_reason(home, db):
     assert ".exe" in notice
 
 
+def test_deletion_during_insert_does_not_retain_the_result(home, db, monkeypatch):
+    path = home / "deleted.md"
+    path.write_text("a document", encoding="utf-8")
+    sid = db.create_session()["id"]
+    monkeypatch.setattr(db, "add_document", lambda **kwargs: None)
+    attach = MagicMock()
+    monkeypatch.setattr(db, "attach_document", attach)
+    added = add_indexed_documents(db, sid, [(str(path), 1)])
+    attach.assert_not_called()
+    assert not added.documents and not added.unlisted
+
+
+def test_failed_attachment_is_not_reported_as_success(home, db, monkeypatch):
+    path = home / "unattached.md"
+    path.write_text("an unattached note", encoding="utf-8")
+    sid = db.create_session()["id"]
+    monkeypatch.setattr(db, "attach_document", lambda *_: False)
+    added = add_indexed_documents(db, sid, [(str(path), 1)])
+    assert not added.documents and not db.get_session_documents(sid)
+    assert added.unlisted == [str(path)]
+    assert "couldn't be attached" in added.notices[0]
+
+
+@pytest.mark.parametrize("attached", [True, False])
+def test_removal_during_attachment_still_retires_the_result(
+    home, db, monkeypatch, attached
+):
+    path = home / "removed.md"
+    path.write_text("the removed note", encoding="utf-8")
+    sid = db.create_session()["id"]
+    attach = db.attach_document
+
+    def remove_while_attaching(session_id, doc_id):
+        if attached:
+            assert attach(session_id, doc_id)
+        assert db.delete_document(doc_id)
+        return attached
+
+    monkeypatch.setattr(db, "attach_document", remove_while_attaching)
+    added = add_indexed_documents(db, sid, [(str(path), 1)])
+    assert not added.documents and not db.get_session_documents(sid)
+    assert not added.unlisted
+
+
+def test_only_unlisted_sources_are_reported_to_the_retained_agent(tmp_path, home, db):
+    accepted = home / "notes.md"
+    accepted.write_text("a note", encoding="utf-8")
+    rejected = home / "README"
+    rejected.write_text("some instructions", encoding="utf-8")
+    copied = _outside(tmp_path)
+    handler = SSEOutputHandler()
+    handler.report_unlisted_documents = MagicMock()
+    _dispatch_one(
+        handler,
+        {"type": "tool_call", "tool": "index_document", "args": {"path": str(home)}},
+    )
+    _dispatch_one(
+        handler,
+        {
+            "type": "tool_result",
+            "tool": "index_document",
+            "data": {
+                "status": "success",
+                "indexed": [
+                    {"file": str(p), "chunks": 1} for p in (accepted, rejected, copied)
+                ],
+            },
+        },
+    )
+    sid = db.create_session()["id"]
+    rows, notices = asyncio.run(_add_indexed_documents_to_library(db, sid, handler))
+    assert {doc["filename"] for doc in rows} == {"notes.md", "plant_manual.md"}
+    assert any("README" in note for note in notices)
+    handler.report_unlisted_documents.assert_called_once_with([str(rejected)])
+
+
+def test_unlisted_feedback_timeout_keeps_the_notice_and_reply(home, db):
+    from requests.exceptions import Timeout
+
+    from gaia.ui.sidecar.proxy import SidecarProxy
+
+    path = home / "README"
+    path.write_text("instructions", encoding="utf-8")
+    handler = SSEOutputHandler()
+    handler.turn_ledger.indexed_documents = MagicMock(return_value=[(str(path), 1)])
+    sid = db.create_session()["id"]
+    session = MagicMock()
+    session.get.side_effect = Timeout("slow version check")
+    proxy = SidecarProxy("http://localhost", agent_id="gaia", session=session)
+    handler.report_unlisted_documents = lambda files: proxy.report_unlisted_documents(
+        sid, "run", files
+    )
+    rows, notices = asyncio.run(_add_indexed_documents_to_library(db, sid, handler))
+    assert rows == []
+    assert session.get.call_args.kwargs["timeout"] == 3.0
+    session.post.assert_not_called()
+    assert "README" in notices[0]
+    assert "index them again" in notices[-1]
+    done = _done_event(1, "I read it.", False, library_notices=notices)
+    assert done["content"] == "I read it."
+    assert done["library_notices"] == notices
+
+
 def test_library_notices_travel_on_done_events_and_persisted_messages(home, db):
     session = db.create_session()
     notices = [
@@ -477,6 +581,7 @@ def test_a_failed_copy_leaves_no_placeholder_that_forces_an_id_prefix(
         added = add_indexed_documents(db, session["id"], [(str(outside), 3)])
 
     assert added.notices
+    assert added.unlisted == [str(outside)]
     assert db.list_documents() == []
     add_indexed_documents(db, session["id"], [(str(outside), 3)])
     [library_doc] = db.list_documents()

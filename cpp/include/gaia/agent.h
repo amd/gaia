@@ -43,6 +43,10 @@
 
 namespace gaia {
 
+namespace detail {
+class VisibleFileReads;
+}
+
 /// Base Agent class providing the core conversation loop and tool execution.
 /// Subclass and override registerTools() and getSystemPrompt() for domain agents.
 ///
@@ -82,6 +86,10 @@ using ModelGate =
 /// blocked a cloud model), "limit" (the reply or time limit, or HTTP 429), or "" when
 /// it is none of those. Read from the exception's type and HTTP status, never its text.
 GAIA_API std::string errorKindOf(const std::exception& e);
+
+/// A model call's failure in a few fixed words, with the HTTP status when there is one ("the server answered
+/// with an error (HTTP 400)"), for a log: never the server's own text.
+GAIA_API std::string failureForLog(const std::exception& e);
 
 /// Why a bash_execute command failed, or nullopt when it didn't or `tool` is another tool: a
 /// non-zero exit (unless the result marks it expected_exit, as grep's 1 for no match), the time
@@ -430,11 +438,18 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// Throws the "add funds" refusal when cfg's provider says the account is out of credit. A stream
+    /// drops that reason, so it is asked once more with a one-word message.
+    void checkCloudCredit(const AgentConfig& cfg);
+
     /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
     /// dropping the connection, seen directly or through Lemonade, or the like for another network
     /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).
     /// "" for any other failure.
     std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
+
+    /// Whether the server lists cfg's model as one that runs on it, not in a cloud. False when it can't be told.
+    bool isListedAsLocal(const AgentConfig& cfg);
 
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
@@ -547,9 +562,20 @@ public:
     void setTemperature(double temperature);
     void setDebug(bool debug);
 
+    /// What a finished tool call did outside the chat.
+    enum class CallOutcome { DidNothing, MayHaveActed, Acted };
+    /// The one reading of a tool's result: "uncertain" and "acted" say it outright, else success or failure does.
+    /// brokeOff: the tool threw partway, so a failure doesn't prove it did nothing.
+    static CallOutcome callOutcome(const json& result, bool brokeOff = false);
+
 protected:
+    /// Chat and tools that call the same model share a temporary window through the end of the turn.
+    void ensureTurnModelLoaded(const AgentConfig& cfg);
+
     /// The time left before this turn's time limit, if it has one.
     std::optional<std::chrono::steady_clock::duration> turnTimeLeft(bool reserveAnswer = false) const;
+
+    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
 
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
@@ -627,6 +653,12 @@ protected:
         return std::nullopt;
     }
 
+    /// A conditional reminder does not require a complete list of output paths.
+    virtual bool canSuggestFileWrites() { return false; }
+    /// Explicitly requested text files safe to offer for creation before an early stop.
+    virtual std::vector<std::string> pendingOutputFiles() { return {}; }
+    bool creatingClosingFile() const { return step_.calls && step_.createOnly; }
+
     /// What the turn already changed, in words for the user: files written, commands run.
     /// Added under the reason when a turn fails, so the work done is not lost from view.
     virtual std::string workSoFar() const { return ""; }
@@ -643,15 +675,30 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// A broader test run after focused checks passed may use at most the usual shell timeout.
+    virtual bool optionalSuite(const std::string& /*command*/) const { return false; }
+
     /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
     json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
     /// One plain reply from the model with no tools offered and thinking off: a short side answer.
     std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
+    std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt,
+                              std::optional<std::chrono::steady_clock::time_point> deadline);
 
-    /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
-    /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
-    /// The base agent can't tell what its tools do, so it says yes.
-    virtual bool turnMayHaveChangedFiles() const { return true; }
+    /// Unattended, only send work back for checking when a task file may have changed.
+    virtual bool turnMayHaveChangedFiles() const;
+
+    /// Whether a review changed files after the answer it was checking.
+    virtual bool changedFilesSince(size_t firstCall) const;
+
+    /// A refused test or build calls for a read-back instead of another run.
+    virtual bool verificationRefused() const { return false; }
+
+    /// True only for an explicit coding assignment where the agent can edit files.
+    virtual bool wantsCodeEdit() const { return false; }
+
+    /// Whether an executed shell call ran just a test suite, even if a test failed.
+    virtual bool isStandaloneTestRun(const json& /*args*/, const json& /*result*/) const { return false; }
 
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
@@ -695,6 +742,10 @@ protected:
     /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
     bool turnTokenBudgetSpent() const;
 
+    /// Tokens still available for tool results after reserving the next reply.
+    /// Empty before the model has answered or outside a turn.
+    std::optional<long> roomForToolResults() const { return toolRoom_; }
+
     /// One tool call made during the current query.
     struct ToolCallRecord {
         std::string name;
@@ -716,9 +767,16 @@ protected:
         /// tool still did its job, so succeeded stays true: the command ran, and checks of what
         /// ran read it that way.
         std::string commandFailure;
+        /// Absolute requested file, before resolving symlinks, captured in the tool runner's folder.
+        std::filesystem::path readPath;
+        CallOutcome outcome = CallOutcome::Acted;
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };
+
+    /// Plain notes, reminders and unsuccessful writes need no coding checklist.
+    static bool needsFileCheck(const ToolCallRecord& call);
+    static bool needsFileCheckForPath(const std::string& path);
 
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
@@ -800,17 +858,22 @@ private:
     /// Send messages to the LLM and get a response with usage stats.
     /// Uses OpenAI-compatible chat completions API.
     /// @param cfg  Config snapshot from the current processQuery() call.
-    /// @param allowTools  false sends no tool schemas (the closing answer).
+    /// @param allowTools  false disables tool calls while preserving valid history.
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
+    /// @param deadline  Optional cutoff for a tool's own model request.
+    /// @param newFiles  When set, offer only creation of these files.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
-                      std::optional<bool> thinkingOverride = std::nullopt);
+                      std::optional<bool> thinkingOverride = std::nullopt,
+                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+                      const std::vector<std::string>& newFiles = {});
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
-    /// one retry after eliding old tool output when the context overflows.
+    /// a single attempt to restore a shrunken window before trimming the request in stages.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
     LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
-                               const std::string& systemPrompt, const AgentConfig& cfg, bool allowTools = true,
+                               detail::VisibleFileReads& fileReads, const std::string& systemPrompt,
+                               const AgentConfig& cfg, bool allowTools = true,
                                std::optional<bool> thinkingOverride = std::nullopt);
 
     // ---- History summaries (AgentConfig::historyCompaction) ----
@@ -869,7 +932,7 @@ private:
     /// Replace older tool outputs in `messages` with a pointer to the store,
     /// keeping the newest `keepRecent`, recording each whole one in `originals`. Returns the characters freed.
     size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
-                               std::map<std::string, std::string>& originals);
+                               std::map<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
 
     /// Drop the oldest outputs of earlier turns past the cap. Caller holds toolOutputsMutex_.
     void trimToolOutputs();
@@ -882,6 +945,8 @@ private:
 
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
+    /// The model's engine on this PC died, so GAIA may ask again: no other machine is billed or left running.
+    bool localEngineDied(const std::exception& e, const AgentConfig& cfg);
 
     /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or for a
     /// hosted model whose window nobody chose, its provider's (hostedContextWindow).
@@ -1004,6 +1069,7 @@ private:
         const std::vector<json>* args = nullptr;
         size_t at = 0;
         unsigned long long serial = 0;
+        bool createOnly = false;
     };
     StepCalls step_;
 
@@ -1014,6 +1080,7 @@ private:
         bool toolCalling = false;
         bool propsChecked = false;
         bool cloud = false;
+        bool local = false;
         std::string cloudProvider;
         int contextWindow = 0;  // catalogContextWindow of the entry, 0 = none listed
     };
@@ -1030,6 +1097,7 @@ private:
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
+    std::optional<long> toolRoom_;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in
@@ -1043,14 +1111,24 @@ private:
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
     /// only tests set (to run a 15-minute limit in a second).
     std::chrono::steady_clock::duration clockSkew_{};
-    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
     // Retries spent after a transient model failure this turn, and how many
     // of them followed an HTTP 429. Reset at the start of each turn.
     int turnLlmRetries_ = 0;
     int turnRateLimited_ = 0;
+    struct WindowRetry {
+        enum Phase { None, Restore, UseServerWindow } phase = None;
+        std::string modelId;
+        int size = 0;
+
+        bool usingServerWindow(const std::string& model) const {
+            return phase == UseServerWindow && modelId == model;
+        }
+    } turnWindowRetry_;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
+    // Whether the latest streamed request, which failed, had begun its answer or a tool call: thinking doesn't count.
+    bool replyBegan_ = false;
     std::vector<Message> conversationHistory_;
     // Indexed only against the retained history. Keep the text out of history(), transcripts,
     // saved chats and exports. Cleared on any replacement of that history or model switch.
@@ -1068,7 +1146,7 @@ private:
     };
     std::map<std::string, FileStamp> callStamps_;  // tool-call id -> its file as that call left it
     std::map<int, FileStamp> toolOutputSources_;
-    void stampFileSource(const json& toolArgs, const std::string& callId);
+    std::filesystem::path stampFileSource(const json& toolArgs, const std::string& callId);
     void rememberOutputSource(int id, const std::string& callId);
     /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
     std::string staleOutputReason(int id) const;

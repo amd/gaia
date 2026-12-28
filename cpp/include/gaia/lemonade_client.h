@@ -76,6 +76,7 @@ struct GAIA_API ModelCapacity {
     bool sharedWindow = false;  // --kv-unified: every slot draws on the one window
     std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
     std::string unknown;  // why slots is 0 (empty when it is known)
+    bool slotsStated = false;  // its launch flags name the count
 };
 
 // ---- Composite status ----
@@ -140,6 +141,14 @@ GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
 struct GAIA_API ToolCallFlood : std::runtime_error {
     ToolCallFlood(const std::string& what, size_t limit) : std::runtime_error(what), limit(limit) {}
     size_t limit;  // the cap that was passed
+};
+
+/// A broken chat stream may include a billable usage event before it breaks.
+/// Keep the counts with the failure. Partial calls must never be returned.
+struct GAIA_API IncompleteChatStream : HttpError {
+    IncompleteChatStream(const std::string& what, const std::string& url, const UsageStats& reported)
+        : HttpError(what, url, 0, "", false, "", TransportFailure::EndedEarly), usage(reported) {}
+    UsageStats usage;
 };
 
 /// HTTP client for the Lemonade inference server.
@@ -215,6 +224,10 @@ public:
     /// slot right now, else -1 (send none). Read on every call, as Python does: a reload can drop
     /// to one slot, and llama.cpp holds a request pinned to a missing slot indefinitely.
     int sideSlot(const std::string& modelId);
+
+    /// Whether modelId was loaded on llama.cpp with `--parallel 1`, where any other request pushes
+    /// the chat out of the model server's memory. As Python's has_one_slot().
+    bool hasOneSlot(const std::string& modelId);
 
     /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
     /// @throws HttpError or json::parse_error when the server cannot answer.
@@ -311,6 +324,9 @@ public:
     /// @param ctxSize    Override ctx (-1 → use stored contextSize_; 0 → server default)
     /// @throws std::runtime_error if load fails
     void ensureModelLoaded(const std::string& modelName = "", int ctxSize = -1);
+
+    /// Keep the model's running window. If absent, load it at its last working size without saving options.
+    void keepModelWindow(const std::string& modelName, int lastWorkingSize);
 
     /// Whether ensureModelLoaded() would reload a local model loaded at `loadedCtx` to serve `ctxSize`.
     bool wouldReload(int loadedCtx, int ctxSize) const;
@@ -432,6 +448,10 @@ public:
     }
 
 private:
+    enum class WindowPolicy { Configured, Temporary };
+    void ensureWithPolicy(const std::string& modelName, int ctxSize, WindowPolicy policy);
+    json loadWithPolicy(const std::string& modelName, int ctxSize, int timeoutSec, WindowPolicy policy);
+
     /// Throws CloudDisabledError when Local only is on and the chat could reach a cloud model.
     void refuseCloudUnderLocalOnly(const json& requestBody);
 
@@ -444,14 +464,6 @@ private:
     /// POST request; returns response body or throws HttpError.
     std::string httpPost(const std::string& path, const std::string& body,
                          int timeoutSec = 30);
-
-    /// Streaming POST request. Calls receiver for each response body chunk;
-    /// receiver returning false ends the stream normally (i.e. SseParser got
-    /// [DONE]) rather than raising.
-    /// @throws HttpError on connection error or non-2xx status
-    void httpPostStreaming(const std::string& path, const std::string& body,
-                           std::function<bool(const char*, size_t)> receiver,
-                           int timeoutSec);
 
     /// Poll /health until modelName is no longer listed in all_models_loaded.
     void waitUntilModelUnloaded(const std::string& modelName);

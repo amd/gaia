@@ -507,7 +507,11 @@ def _floor_without_room(client, choice: "ChatModelChoice") -> bool:
     if choice.model_id != DEFAULT_MODEL_LADDER[-1] or choice.capacity is None:
         return False
     fits, _ = ladder_verdict(
-        client, choice.model_id, choice.capacity, judge_free_memory=False
+        client,
+        choice.model_id,
+        choice.capacity,
+        judge_free_memory=False,
+        embedder_available=model_choice.embedder_available(client),
     )
     return fits is False
 
@@ -537,6 +541,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
     disk.
     """
     from gaia.llm.lemonade_client import (
+        TINY_DEFAULT_MODEL_NAME,
         _model_ids_match,
         find_model_requirement,
         kv_cache_for,
@@ -578,7 +583,19 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
                     "a GPU model with `gaia config set default_model <id>`."
                 )
         verdict = check_fit(
-            float(size), capacity, kv_cache_for(mr, capacity) if mr else 0.0
+            float(size),
+            capacity,
+            (
+                kv_cache_for(
+                    mr,
+                    capacity,
+                    size_gb=float(size),
+                    embedder_available=mr.model_id != TINY_DEFAULT_MODEL_NAME
+                    or model_choice.embedder_available(client),
+                )
+                if mr
+                else 0.0
+            ),
         )
         if not verdict.fits:
             raise ModelFitError(
@@ -787,6 +804,11 @@ def _size_note(size_gb) -> str:
 HARDWARE_CHAT_PROFILES = frozenset({"gaia", "chat", "rag", "all"})
 
 
+def _pins_gemma(profile: str) -> bool:
+    """Minimal, VLM and SD use Gemma even on a PC that can run a larger model."""
+    return profile not in HARDWARE_CHAT_PROFILES and profile != "npu"
+
+
 def with_chat_model(profile: str, model_ids, resolve_chat) -> list:
     """``model_ids`` plus the chat model ``profile`` needs on this machine.
 
@@ -813,7 +835,7 @@ def with_chat_model(profile: str, model_ids, resolve_chat) -> list:
         chat = resolve_chat().model_id
         ids = [m for m in ids if not _model_ids_match(m, NPU_DEFAULT_MODEL_NAME)]
         return [chat, *(m for m in ids if not _model_ids_match(m, chat))]
-    if profile not in HARDWARE_CHAT_PROFILES:
+    if _pins_gemma(profile):
         chat = DEFAULT_MODEL_NAME
     else:
         choice = resolve_chat()
@@ -1352,6 +1374,25 @@ _SERVER_CRASHED_RE = re.compile(
 )
 
 
+def _retryable_backend_unavailable(text: str) -> bool:
+    """Lemonade can report a failed restart without naming the watchdog."""
+    if not text.startswith("Error in chat completions (status 500)"):
+        return False
+    # The first colon followed by a space separates the server address
+    # (which may include a port) from the complete response body.
+    try:
+        error = json.loads(text.partition(": ")[2])["error"]
+        details = error["details"]
+        return (
+            error["type"] == "backend_error"
+            and error.get("status_code", 500) == 500
+            and details["code"] == "backend_unavailable"
+            and details["retryable"] is True
+        )
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
 def _test_error(e: Exception, limit: int = 200) -> str:
     """A failed test's reason; a server that stopped answering is not a broken model."""
     import requests
@@ -1386,7 +1427,7 @@ def _test_error(e: Exception, limit: int = 200) -> str:
             "The model server couldn't get the graphics memory it needed. Another "
             f"program may be using it: {short}"
         )
-    if _SERVER_CRASHED_RE.search(text):
+    if _SERVER_CRASHED_RE.search(text) or _retryable_backend_unavailable(text):
         return ServerCrashed(f"The model server stopped during the test: {short}")
     return short
 
@@ -1815,6 +1856,7 @@ class InitCommand:
         self._chose_now = False
         # GAIA's own was chosen; saved only once that server is running.
         self._gaia_choice_pending = False
+        self._server_failure_kind: Optional[str] = None
         self.profile = profile.lower()
         # This machine's chat model, resolved once so download and verify agree.
         self._chat_choice: Optional[ChatModelChoice] = None
@@ -2231,7 +2273,7 @@ class InitCommand:
             self._print_step(step_num, total_steps, "Starting Lemonade Server...")
             self._component("server", "active")
             if not self._ensure_lemonade_ready():
-                self._component("server", "failed")
+                self._component("server", "failed", kind=self._server_failure_kind)
                 return self._fail_before_agent(installs_agent)
             self._component("server", "done")
             if self._choose_model is not None:
@@ -2614,6 +2656,7 @@ class InitCommand:
         Returns:
             True when a server is up, False after printing why it is not.
         """
+        self._server_failure_kind = None
         if self._lemonade_base_url:
             return self._check_configured_server()
         return self._start_embedded_server()
@@ -2666,6 +2709,7 @@ class InitCommand:
             EmbeddedLemonade,
             EmbeddedLemonadeError,
             EmbeddedLemonadeExitedError,
+            FedoraOpenSSL3Missing,
         )
 
         embedded = EmbeddedLemonade(progress_callback=self._download_progress)
@@ -2727,6 +2771,11 @@ class InitCommand:
                     ) from again
         except (EmbeddedLemonadeError, OSError) as e:
             self._print_error(str(e))
+            if isinstance(e, FedoraOpenSSL3Missing):
+                self._server_failure_kind = (
+                    "fedora_openssl3_ostree" if e.ostree else "fedora_openssl3"
+                )
+                self.events.emit("error", message=str(e))
             return False
 
         self._print_success(
@@ -2952,8 +3001,7 @@ class InitCommand:
     ) -> None:
         """Report one piece setup fetches: ``active``, ``done`` or ``failed``.
 
-        A failed piece may carry *kind*: ``transient`` when running setup again
-        may fix it, ``other`` when it can't.
+        A failed piece can carry a reason such as ``transient`` or ``fedora_openssl3``.
         """
         if kind is None:
             self.events.emit("component", component=component, state=state)
@@ -3184,6 +3232,14 @@ class InitCommand:
 
     def _chat_model(self, client) -> str:
         """This machine's chat model; says why on first resolution."""
+        if self._chat_choice is None and _pins_gemma(self.profile):
+            # Picking by hardware here can make verification download and
+            # preload a larger model that was never in the install plan.
+            from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
+            self._chat_choice = ChatModelChoice(
+                model_id=DEFAULT_MODEL_NAME, user_set=False, skipped=[]
+            )
         if self._chat_choice is None:
             choice = resolve_init_chat_model(
                 client, reset_corrupt=True, enforce_fit=True, profile=self.profile
@@ -3214,9 +3270,12 @@ class InitCommand:
                 )
                 if cap and _floor_without_room(client, choice):
                     where = (
-                        ", the smallest model GAIA offers. It shares memory with "
-                        f"your other apps: this PC has {format_gb(cap.memory_gb)} "
-                        f"GB for models{kept} ({cap.memory_source})"
+                        ", the smallest model GAIA offers. This PC has "
+                        f"{format_gb(cap.memory_gb)} GB for models after allowing "
+                        "for other apps. Even this model exceeds that budget "
+                        "and may slow down your PC or fail to load. You can "
+                        "skip local downloads with `gaia init --skip-models` "
+                        "and choose a cloud model in the Agent UI."
                     )
                 self._print(f"   Chat model: {choice.model_id}{where}")
                 for skipped_id, reason in choice.skipped:
@@ -4125,6 +4184,10 @@ class InitCommand:
                 chosen and model_choice.ids_match(chosen, chat)
             ):
                 return chat
+            return None
+        if _pins_gemma(self.profile) and model_choice.is_skipped(
+            chosen or chat, self._skip_list()
+        ):
             return None
         if chosen:
             return chosen

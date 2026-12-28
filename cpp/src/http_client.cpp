@@ -37,7 +37,41 @@ std::size_t utf8SafeCut(const std::string& s, std::size_t limit) {
     return cut;
 }
 
+/// Whether an error body opens as HTML, as a proxy's error page does.
+bool isWebPage(const std::string& body) {
+    const size_t at = body.find_first_not_of(" \t\r\n", body.rfind("\xEF\xBB\xBF", 0) == 0 ? 3 : 0);
+    if (at == std::string::npos) return false;
+    const std::string opening = detail::lowerAscii(body.substr(at, 14));
+    return opening == "<!doctype html" || opening.rfind("<html", 0) == 0;
+}
+
+/// Names a web page for a message, by its title or first heading: `a web page ("502 Bad Gateway")`.
+std::string describeWebPage(const std::string& body) {
+    const std::string lower = detail::lowerAscii(body);
+    for (const std::string tag : {"title", "h1"}) {
+        const size_t open = lower.find("<" + tag);
+        const size_t from = open == std::string::npos ? open : lower.find('>', open);
+        const size_t to = from == std::string::npos ? from : lower.find("</" + tag, from);
+        if (to == std::string::npos) continue;
+        std::string name;
+        bool inTag = false, gap = false;
+        for (size_t i = from + 1; i < to; ++i) {
+            const char c = body[i];
+            if (c == '<' || c == '>') inTag = c == '<';
+            else if (static_cast<unsigned char>(c) <= ' ') gap = !name.empty();
+            else if (!inTag) {
+                if (gap) name += ' ';
+                gap = false;
+                name += c;
+            }
+        }
+        if (!name.empty() && name.size() <= 120) return "a web page (\"" + name + "\")";
+    }
+    return "a web page";
+}
+
 std::string truncateForError(const std::string& body) {
+    if (isWebPage(body)) return describeWebPage(body);
     if (body.size() <= kMaxErrorBodyChars) return body;
     return body.substr(0, utf8SafeCut(body, kMaxErrorBodyChars)) + "… (truncated)";
 }
@@ -711,22 +745,24 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
         cli.set_max_timeout(static_cast<time_t>(limits.totalTimeoutSec) * 1000 + 50);
     }
     std::string received;
+    bool replyBegan = false;
     bool late = false;
     bool over = false;
     httplib::Result result = cli.Post(t.path, hdrs, body, contentType, [&](const char* data, std::size_t n) {
+        replyBegan = true;
         late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
         over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
         if (late || over) return false;
         received.append(data, n);
         return true;
     });
-    if (late) {
-        throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
+    // Either timer may notice first, so what arrived decides what is said, not which one did.
+    if (limits.totalTimeoutSec > 0 && !result && replyBegan && !over && std::chrono::steady_clock::now() >= deadline) {
+        throw HttpError("POST " + t.url + " failed: the reply had started but was not finished " +
                             std::to_string(limits.totalTimeoutSec) +
-                            "s after the request was sent, so it was given up on (the server "
-                            "kept sending without finishing). Check that the service at this "
-                            "URL is working, then try again.",
-                        t.url);
+                            "s after the request was sent, so it was given up on. Try again; if it keeps "
+                            "happening, check the service at this URL.",
+                        t.url, 0, "", false, "", TransportFailure::Timeout);
     }
     if (over) {
         throw HttpError("POST " + t.url + " stopped: the reply is larger than the " +

@@ -171,6 +171,128 @@ def test_chart_rows_are_read_from_a_workbook_range_and_a_csv_file(fns, tmp_path)
     assert "routes.xlsx" in text and "B3:D6" in text
 
 
+def test_chart_warns_about_an_uncalculated_formula_but_a_table_shows_it(fns, tmp_path):
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Budget"
+    sheet.append(["Month", "Rent", "Food", "Total"])
+    sheet.append(["Jan", 900, 302, "=B2+C2"])
+    sheet.append(["Feb", 900, 303, "=B3+C3"])
+    source = tmp_path / "costs.xlsx"
+    book.save(source)
+
+    deck = tmp_path / "costs.pptx"
+    spec = {"data_path": str(source), "sheet": "Budget"}
+    built = fns["build_deck"](
+        outline={
+            "slides": [
+                {**spec, "type": "chart", "title": "Spending by month"},
+                {**spec, "type": "table", "title": "How totals are calculated"},
+                {**spec, "type": "chart", "title": "Rent and food", "range": "A1:C3"},
+            ]
+        },
+        output_path=str(deck),
+        expect={"min_charts": 2},
+    )
+    assert built["status"] == "built_with_issues", built
+    said = " ".join(built["warnings"])
+    assert "Budget" in said and "D2" in said and "no saved result" in said
+    assert "Excel" in said and "'rows'" in said and "'range'" in said
+    (chart,) = _charts(deck)
+    assert list(chart.plots[0].series[1].values) == [302.0, 303.0]
+    (table,) = [
+        shape.table
+        for slide in Presentation(str(deck)).slides
+        for shape in slide.shapes
+        if shape.has_table
+    ]
+    assert table.cell(1, 3).text == "=B2+C2 (not calculated)"
+    assert table.cell(2, 3).text == "=B3+C3 (not calculated)"
+    warnings = [w for w in built["warnings"] if "slide 2 (table)" in w]
+    assert len(warnings) == 1, built["warnings"]
+    assert "2 cells" in warnings[0] and "no saved result" in warnings[0]
+    assert "recalculate" in warnings[0].lower() and "Excel" in warnings[0]
+
+
+def test_excel_table_keeps_formula_operators_and_cleans_ordinary_text(fns, tmp_path):
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.append(["Plan", "Price", "Fee", "Tax", "Discount", "Total"])
+    formula = "=(B2-C2)*(1+D2)*(1-E2)"
+    book.active.append(["*Estimate* (not calculated)", 50, 2, 0.1, 0.2, formula])
+    source = tmp_path / "prices.xlsx"
+    book.save(source)
+
+    deck = tmp_path / "prices.pptx"
+    slide = {"type": "table", "title": "Estimated totals", "data_path": str(source)}
+    built = fns["build_deck"](outline={"slides": [slide]}, output_path=str(deck))
+    assert built["status"] == "ok", built
+    (table,) = [
+        shape.table
+        for page in Presentation(str(deck)).slides
+        for shape in page.shapes
+        if shape.has_table
+    ]
+    assert table.cell(1, 5).text == f"{formula} (not calculated)"
+    assert table.cell(1, 0).text == "Estimate (not calculated)"
+    warnings = [w for w in built["warnings"] if "no saved result" in w]
+    assert len(warnings) == 1 and "1 cell has" in warnings[0], built["warnings"]
+
+
+def test_workbook_formulas_with_saved_zero_or_empty_text_stay_as_saved(fns, tmp_path):
+    from zipfile import ZipFile
+
+    from openpyxl import Workbook
+    from slidedeck.data import read_rows
+
+    book = Workbook()
+    book.active.append(["Month", "Delta"])
+    book.active.append(["Jan", "=1-1"])
+    book.active.append(["Feb", '=IF(TRUE,"",42)'])
+    book.active.append(["Mar", "=6*7"])
+    book.active.append(["Apr", None])
+    book.active.append(["May", "=10+5"])
+    source = tmp_path / "changes.xlsx"
+    book.save(source)
+
+    # openpyxl writes formulas but can't cache their results the way Excel does.
+    with ZipFile(source) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    name = "xl/worksheets/sheet1.xml"
+    xml = parts[name].decode().replace("<v></v>", "<v/>").replace("<v />", "<v/>")
+    xml = xml.replace("<f>1-1</f><v/>", "<f>1-1</f><v>0</v>")
+    xml = xml.replace('<c r="B3">', '<c r="B3" t="str">')
+    xml = xml.replace("<f>6*7</f><v/>", "<f>6*7</f><v>42</v>")
+    xml = xml.replace("<f>10+5</f><v/>", "<f>10+5</f>")
+    assert "<f>10+5</f></c>" in xml
+    parts[name] = xml.encode()
+    with ZipFile(source, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+
+    saved = [["Month", "Delta"], ["Jan", 0], ["Feb", None], ["Mar", 42], ["Apr", None]]
+    assert read_rows(str(source), cell_range="A1:B5") == saved
+    assert read_rows(str(source), for_table=True) == saved + [
+        ["May", "=10+5 (not calculated)"]
+    ]
+    with pytest.raises(ValueError, match="B6 has a formula with no saved result"):
+        read_rows(str(source))
+    slide = {
+        "type": "table",
+        "title": "Saved changes",
+        "data_path": str(source),
+        "range": "A1:B5",
+    }
+    built = fns["build_deck"](
+        outline={"slides": [slide]}, output_path=str(tmp_path / "saved.pptx")
+    )
+    assert built["status"] == "ok", built
+    assert not any("no saved result" in w for w in built["warnings"])
+
+
 def test_a_markdown_chart_block_reads_its_rows_from_a_file(fns, tmp_path):
     csv_file = tmp_path / "routes.csv"
     csv_file.write_text(

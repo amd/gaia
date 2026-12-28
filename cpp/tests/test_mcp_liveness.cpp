@@ -1035,7 +1035,8 @@ TEST(MCPProgressTest, ProgressCannotKeepAStdioCallAliveForever) {
     try {
         transport.sendRequest("tools/call", call(forever));
         FAIL() << "a call that only ever reports progress must still end";
-    } catch (const std::runtime_error& e) {
+    } catch (const detail::StdioTimeout& e) {
+        EXPECT_EQ(e.limit, std::chrono::milliseconds(700));
         EXPECT_TRUE(contains(e.what(), "0.7s limit on one call")) << e.what();
     }
     EXPECT_LT(secondsSince(start), 5.0) << "the 100 reports would take 10 s";

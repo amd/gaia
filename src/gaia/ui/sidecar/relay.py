@@ -41,15 +41,17 @@ import time
 import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional, TypeGuard
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
+    is_mcp_tool_name,
 )
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND, chat_connect_card
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
@@ -57,8 +59,10 @@ from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
-    forget_result_narration,
     is_private_memory_write,
+    memory_result_narration,
+    private_memory_detail,
+    private_memory_summary,
     sanitize_memory_args,
     sanitize_memory_result,
     step_reason,
@@ -75,6 +79,8 @@ from gaia.ui.sidecar.native_tools import (
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
+    skill_tool_call,
+    skill_tool_result,
     unwrap_call_tool,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
@@ -287,8 +293,13 @@ def _is_summary_view(data: Any) -> bool:
     )
 
 
-def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) -> str:
-    """Short, human summary for a ``tool_result`` — never a bare "Done"."""
+def _derive_summary(
+    tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE, preview: str = ""
+) -> str:
+    """Short, human summary for a ``tool_result`` — never a bare status word.
+
+    *preview* is the sidecar's own line, for a result whose fields say nothing readable.
+    """
     if _is_summary_view(data) and data["summary"]:
         # The sidecar already summarized it; re-summarizing names its keys.
         return data["summary"]
@@ -305,7 +316,16 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
                 return data["summary"] + " (word and semantic search)"
         return data["summary"]
     if isinstance(data, dict) and data:
-        return _summarize_tool_result(data)
+        words = _summarize_tool_result(data)
+        generic = ("", "Done", "success", "ok")
+        line = preview.strip()
+        # The number of visible matches alone omits private matches.
+        if tool == "recall" and data.get("sensitive_withheld") and line not in generic:
+            return line
+        if words not in generic:
+            return words
+        if line not in generic:
+            return line
     return f"Ran {_tool_label(tool, profile).lower()}"
 
 
@@ -522,18 +542,21 @@ def _dispatch_one(
                 tool == PATH_ACCESS_PROMPT_TOOL and is_chat_only_scope(offered)
             )
             # A re-run of a declined call is allowed once or not at all.
-            grantable_scope = (
-                offered
-                if not fresh_consent
-                and not is_chat_only_scope(offered)
+            grantable = (
+                bool(offered)
+                and not fresh_consent
                 and rerun_question is None
                 and event.get("needs_person") is not True
                 and not _has_risk_note(event)
-                else ""
             )
-            # Covered by an "always allow" the person kept for every chat.
-            if grantable_scope and saved_grants.allows(
-                grant_tool(tool), grantable_scope
+            asked_args = event.get("args")
+            command = asked_args.get("command") if isinstance(asked_args, dict) else ""
+            # Covered by an "always allow" the person kept for every chat: this
+            # scope, or this very command from before its programs had a name.
+            if grantable and any(
+                saved_grants.allows(grant_tool(tool), scope)
+                for scope in (offered, f"{tool}:exact:{str(command or '').strip()}")
+                if not is_chat_only_scope(scope)
             ):
                 if handler.allow_relay_without_asking(confirm_id):
                     return False
@@ -591,6 +614,10 @@ def _dispatch_one(
                 sent = str(event["tool_label"])
                 # gaiacpp sends its tool's name as the label.
                 request["tool_label"] = label if sent == tool else sent
+            # Which connector an MCP call reaches, so the card names it.
+            for field in MCP_TOOL_FIELDS:
+                if event.get(field):
+                    request[field] = str(event[field])
             # The whole call: the summary shortens code, and a path prompt is
             # worded from the path's kind. The card reads GAIA's folder, risk note
             # and resolved path from args, as in-process, so prompt_context goes
@@ -598,7 +625,8 @@ def _dispatch_one(
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
             context = event.get("prompt_context")
             if isinstance(context, dict):
-                if context.get("working_directory"):
+                # A connector's tool receives no folder: the card must not suggest one was sent.
+                if context.get("working_directory") and not is_mcp_tool_name(tool):
                     args["working_directory"] = str(context["working_directory"])
                 if context.get("risk_note"):
                     args[RISK_NOTE_ARG] = str(context["risk_note"])
@@ -612,6 +640,9 @@ def _dispatch_one(
                 if isinstance(context.get("shown_args"), dict):
                     args.update(context["shown_args"])
             _, args = as_flagship_call(tool, args)
+            # Only the agent's own finding counts, never one among the arguments.
+            args.pop(NEW_FILES_ARG, None)
+            new_files = context.get("new_files") if isinstance(context, dict) else None
             if args:
                 request["args"] = args
                 if event.get("args_truncated"):
@@ -621,7 +652,7 @@ def _dispatch_one(
             if auto_verdict is not None and "needs_person" not in request:
                 verdict = auto_verdict(
                     shown_tool,
-                    args,
+                    {**args, NEW_FILES_ARG: new_files} if new_files else args,
                     request.get("risk"),
                     truncated=bool(event.get("args_truncated")),
                 )
@@ -756,6 +787,7 @@ def _dispatch_one(
         sent_tool = str(event.get("tool") or "unknown")
         ran_tool, args = unwrap_call_tool(sent_tool, event.get("args") or {})
         tool, args = as_flagship_call(ran_tool, args)
+        tool, args = skill_tool_call(tool, args)
         # The result carries no arguments, so it is named as its call was.
         handler.relay_shown_tool = (sent_tool, ran_tool, tool)
         handler.relay_command = args.get("command") if isinstance(args, dict) else None
@@ -793,6 +825,10 @@ def _dispatch_one(
         elif tool == "run_shell_command":
             # gaiacpp narrates the raw command; GAIA titles it in plain words.
             narration = derived
+        elif ran_tool == "run_skill_tool" and tool != ran_tool:
+            # The tool's name only: the UI swaps this wording for its own label.
+            words = re.split(r"[_\-.\s]+", tool)
+            narration = f"Running {' '.join(filter(None, words)).lower()}"
         else:
             native_label = NATIVE_TOOL_LABELS.get(tool)
             if raw_narration:
@@ -821,7 +857,7 @@ def _dispatch_one(
             start["model_title"] = args_event["model_title"] = True
         handler._emit(start)
         handler._emit(args_event)
-        if tool in profile.mutating_tools or ran_tool in NATIVE_MUTATING_TOOLS:
+        if {tool, ran_tool} & (profile.mutating_tools | NATIVE_MUTATING_TOOLS):
             handler._emit(
                 {
                     "type": "status",
@@ -838,23 +874,31 @@ def _dispatch_one(
             ran_tool = sent_tool
             tool, _ = as_flagship_call(sent_tool, None)
         data = normalize_native_result(event.get("data"))
+        preview = event.get("preview")
+        if not isinstance(preview, str):
+            preview = ""
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
+        private_summary = private_memory_summary(tool, data, was_sensitive)
+        data = sanitize_memory_result(tool, data, was_sensitive)
         if was_sensitive:
-            data = sanitize_memory_result(tool, data)
+            preview = ""  # it can quote the memory
         success = _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(ran_tool, data)
-            or _derive_summary(tool, data, profile),
+            "summary": private_summary
+            or native_result_summary(ran_tool, data)
+            or _derive_summary(tool, data, profile, preview),
             "success": success,
             "data": data if data is not None else {},
         }
-        finished = forget_result_narration(tool, data)
+        finished = memory_result_narration(tool, data)
         if finished:
             out["narration"] = finished
+        if masked := private_memory_detail(tool, data):
+            out["detail"] = _format_tool_args(tool, masked)
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
             out["latency_ms"] = latency_ms
@@ -871,7 +915,16 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
-        # gaiacpp sends app_help's card inside its raw result, as the tool returned it.
+        # gaiacpp sends a card inside its raw result, and the registered name
+        # of the tool in ``ran``: the call may spell it another way.
+        elif (
+            connect := chat_connect_card(
+                event.get("ran"), skill_tool_result(event.get("ran"), data), success
+            )
+        ) is not None:
+            out["summary"] = connect["display_message"]
+            out["render"] = CONNECT_CARD_KIND
+            out["data"] = connect
         elif tool == APP_HELP_TOOL and (app_card := app_card_in(data)):
             app_card = {
                 **app_card,
@@ -1144,8 +1197,8 @@ def _send_internet_switch(
             ) from exc
         handler.print_warning(
             f"Internet was turned on as this message started, but the "
-            f"{profile.display_name} agent couldn't be told ({exc}), so this "
-            "turn stays offline. It is on from the next message."
+            f"{profile.display_name} agent couldn't be told ({exc}), so "
+            "Internet stays off for this turn. It is on from the next message."
         )
 
 
@@ -1204,6 +1257,7 @@ def relay_query(
     answers_confirmations: bool = False,
     offers_always: bool = False,
     documents: Optional[List[str]] = None,
+    document_status: Optional[List[Dict[str, str]]] = None,
     allowed_paths: Optional[List[str]] = None,
     working_directory: Optional[str] = None,
     memory: Optional[str] = None,
@@ -1345,6 +1399,8 @@ def relay_query(
         body["session_id"] = session_id
     if documents is not None:
         body["documents"] = list(documents)
+    if document_status:
+        body["document_status"] = document_status
     if allowed_paths is not None:
         body["allowed_paths"] = list(allowed_paths)
     if working_directory is not None:

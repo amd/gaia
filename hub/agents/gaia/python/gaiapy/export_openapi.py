@@ -14,7 +14,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, FastAPI, Query
 from fastapi.responses import StreamingResponse
@@ -110,6 +110,7 @@ class Capabilities(models._Strict):
     ]
     turns_complete: bool
     end_session: bool
+    unlisted_documents: bool = False
 
 
 class HarnessSettings(models._Strict):
@@ -179,6 +180,22 @@ class AgentEvent(models._Strict):
     session_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     source: str
     payload: str
+
+
+class UnlistedDocumentsRequest(models._Strict):
+    run_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    files: List[Annotated[str, Field(min_length=1)]] = Field(
+        min_length=1,
+        description="Original paths the indexing tool reported but the library could not attach.",
+    )
+
+
+class NativeError(models._Strict):
+    detail: str
+
+
+class UnlistedDocumentsReceipt(models._Strict):
+    ok: Literal[True]
 
 
 class EventReceipt(models._Strict):
@@ -281,6 +298,27 @@ async def tool_decision(run_id: str, body: ToolDecisionRequest):
     raise RuntimeError("Schema only")
 
 
+@router.post(
+    "/sessions/{session_id}/unlisted-documents",
+    response_model=UnlistedDocumentsReceipt,
+    responses={
+        400: {"model": NativeError, "description": "Invalid session ID."},
+        404: {"model": NativeError, "description": "Unknown session."},
+        409: {
+            "model": NativeError,
+            "description": "The session is busy or the run is no longer current.",
+        },
+        422: {"model": NativeError, "description": "Invalid run ID or file list."},
+    },
+)
+async def report_unlisted_documents(session_id: str, body: UnlistedDocumentsRequest):
+    """Report failed library additions for the completed run before the next turn.
+
+    Requires the unlisted_documents capability. This does not grant file access.
+    """
+    raise RuntimeError("Schema only")
+
+
 @router.post("/sessions/{session_id}/bypass", response_model=models.BypassResponse)
 async def set_bypass(session_id: str, body: models.BypassRequest):
     """Turn full access on or off for a session."""
@@ -297,7 +335,7 @@ async def set_workspace(session_id: str, body: models.WorkspaceRequest):
 
 @router.post("/sessions/{session_id}/internet", response_model=models.InternetResponse)
 async def set_internet(session_id: str, body: models.InternetRequest):
-    """Turn a session's internet on or off from its agent's next tool call."""
+    """Change the session's Internet filter from the next tool call."""
     raise RuntimeError("Schema only")
 
 

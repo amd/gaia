@@ -61,6 +61,16 @@ def test_query_request_optional_fields_are_documented(spec):
         assert props[field].get("description"), f"{field} has no description"
 
 
+def test_internet_filter_is_documented_for_turns_and_session_changes(spec):
+    schemas = spec["components"]["schemas"]
+    for name in ("QueryRequest", "InternetRequest", "InternetResponse"):
+        field = schemas[name]["properties"]["internet_off"]
+        assert "filter" in field["description"]
+        assert "network" in field["description"]
+    assert "internet_off" not in schemas["QueryRequest"]["required"]
+    assert schemas["InternetRequest"]["required"] == ["internet_off"]
+
+
 def test_query_request_forbids_unknown_fields(spec):
     # _Strict (extra="forbid") must surface as additionalProperties: false, or a
     # client reading only the schema would believe extra fields are tolerated.
@@ -178,6 +188,25 @@ def test_native_query_uses_local_provider_and_turn_controls(spec):
     assert "claude" not in str(props["model"]).lower()
 
 
+def test_unlisted_documents_feedback_requires_a_run_and_nonempty_paths(spec):
+    op = spec["paths"]["/v1/gaia/sessions/{session_id}/unlisted-documents"]["post"]
+    assert op["security"] == [{"bearerAuth": []}]
+    for code in ("400", "404", "409", "422"):
+        error = op["responses"][code]["content"]["application/json"]["schema"]
+        assert error["$ref"].endswith("/NativeError")
+    body = op["requestBody"]["content"]["application/json"]["schema"]
+    assert body["$ref"].endswith("/UnlistedDocumentsRequest")
+    schemas = spec["components"]["schemas"]
+    assert schemas["NativeError"]["properties"]["detail"]["type"] == "string"
+    assert "unlisted_documents" in schemas["Capabilities"]["properties"]
+    assert set(schemas["UnlistedDocumentsRequest"]["required"]) == {"run_id", "files"}
+    payload = {"run_id": "turn-1", "files": ["notes/README"]}
+    assert export_openapi.UnlistedDocumentsRequest(**payload).model_dump() == payload
+    for invalid in ({"run_id": ""}, {"files": []}, {"files": [""]}, {"files": [17]}):
+        with pytest.raises(ValueError):
+            export_openapi.UnlistedDocumentsRequest(**{**payload, **invalid})
+
+
 def test_native_reply_and_followup_bodies(spec):
     schemas = spec["components"]["schemas"]
     assert set(schemas["QueryRespondRequest"]["required"]) == {"request_id", "value"}
@@ -203,6 +232,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         workspace_commands_ask=reason,
         turns_complete=True,
         end_session=True,
+        unlisted_documents=True,
     )
     settings = dict(
         memory=True,

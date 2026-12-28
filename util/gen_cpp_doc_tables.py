@@ -158,8 +158,9 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_CONFIG_DIR": EnvVar(
         "-",
-        "GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for "
-        "`GAIA_HOME` where that is unset",
+        "GAIA's settings folder (`config.json`, `project_trust.json`). Setting it alone "
+        "leaves agent memory, the daemon and GAIA's own Lemonade Server in their "
+        "usual locations. Set `GAIA_HOME` to move them too",
     ),
     "GAIA_CONFIG_FILE": EnvVar(
         "`$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json`",
@@ -201,6 +202,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Absolute Python interpreter with the installed GAIA read-only mailbox service",
     ),
+    "GAIA_EVAL_MAILBOX": EnvVar(
+        "-",
+        "Evaluation only. Path to an offline mailbox fixture for read access checks and email tools",
+    ),
     "GAIA_ENGINEERING_PYTHON": EnvVar(
         "-",
         "Absolute Python interpreter with the installed GAIA engineering service for developer mode",
@@ -230,11 +235,14 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_CPP_BASE_URL": EnvVar(
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
-    "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_CPP_CTX_SIZE": EnvVar(
+        "-", "", replaced_by="GAIA_CONTEXT_SIZE", note="Prints a warning"
+    ),
     "GAIA_CTX_SIZE": EnvVar(
         "-",
-        "Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` "
-        "sets one. Takes precedence over the size saved in Settings",
+        "Context window for local models when no `--ctx-size`, `GAIA_CONTEXT_SIZE`, "
+        "`GAIA_CPP_CTX_SIZE` or settings file sets one. Takes precedence over the "
+        "size saved in the GAIA app",
     ),
     "GAIA_DAEMON_HOME": EnvVar(
         "`$GAIA_HOME/host`",
@@ -411,7 +419,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_STEP_LOG": EnvVar(
         "-",
-        "File that gets one JSON line per model call and tool call, as each finishes",
+        "Records model and tool calls as JSON Lines. With `stream-json`, also records status messages",
     ),
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"

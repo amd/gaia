@@ -157,9 +157,10 @@ ToolCall ToolCall::fromJson(const json& j) {
     }
     if (fn.contains("arguments") && fn["arguments"].is_string()) {
         tc.arguments = fn["arguments"].get<std::string>();
-    } else if (fn.contains("arguments") && fn["arguments"].is_object()) {
-        // Some OpenAI-compatible servers send arguments pre-decoded.
-        tc.arguments = fn["arguments"].dump();
+    } else if (fn.contains("arguments") && !fn["arguments"].is_null()) {
+        // Some servers encode an empty argument map as []. Keep other types for parsedArgs() to refuse.
+        const auto& args = fn["arguments"];
+        tc.arguments = args.is_array() && args.empty() ? "{}" : args.dump();
     }
     return tc;
 }

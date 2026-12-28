@@ -27,6 +27,7 @@ import csv
 import json
 import re
 import zipfile
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -265,6 +266,41 @@ class _XlsxTable(Table):
             if limit is not None and number > limit:
                 return
             yield number, self._cut(values)
+
+
+def uncalculated_cells(
+    tables: Sequence[Table], upto: Dict[str, int]
+) -> Iterator[Tuple[str, int, int, str]]:
+    """Yield the sheet, row, zero-based column and formula for missing results.
+
+    Compare the formula view to the already open, read-only value view. An
+    empty string result (t="str") is a saved value even when it reads as None.
+    """
+    sheets = [t for t in tables if isinstance(t, _XlsxTable) and t.name in upto]
+    if not sheets:
+        return
+    from openpyxl import load_workbook
+
+    with open_read(sheets[0].path, "rb") as f:
+        source = load_workbook(f, read_only=True, data_only=False)
+        try:
+            for table in sheets:
+                end = upto[table.name]
+                values = table._ws.iter_rows(max_row=end)
+                formulas = source[table.name].iter_rows(max_row=end)
+                for row, raw in zip(values, formulas, strict=True):
+                    for cached, cell in zip(row, raw, strict=True):
+                        if (
+                            cell.data_type == "f"
+                            and cached.value is None
+                            and cached.data_type != "str"
+                        ):
+                            formula = cell.value
+                            if not isinstance(formula, str):
+                                formula = getattr(formula, "text", None) or ""
+                            yield table.name, cell.row, cell.column - 1, formula
+        finally:
+            source.close()
 
 
 _MERGE_RE = re.compile(
@@ -1007,7 +1043,7 @@ def _finish_wide(layout: Layout, grid, raw, best, width) -> None:
     # Banner rows right above the period row ("Actual" | "Forecast") belong to the header.
     header_top = top
     for rr in range(top - 1, max(-1, top - 3), -1):
-        cells = [grid[rr][c] for c in layout.period_cols if c < len(grid[rr])]
+        cells = [grid[rr][c] for c in cols if c < len(grid[rr])]
         if any(is_text(v) for v in cells) and not any(
             read_number(v).value is not None for v in cells
         ):
@@ -1017,23 +1053,31 @@ def _finish_wide(layout: Layout, grid, raw, best, width) -> None:
     layout.header_rows = list(range(header_top + 1, r + 2))
     data_start = r + 1
     banner_rows = list(range(header_top, top))
-    labels = [p.label for p in layout.period_cols.values()]
-    if len(set(labels)) < len(labels) and r + 1 < len(grid):
+    counts = Counter(p.label for p in cols.values())
+    if len(counts) < len(cols) and r + 1 < len(grid):
         # One period over several columns: a row of text under it names them
         # ("2024 | 2024" over "Actual | Budget").
-        cells = [grid[r + 1][c] for c in layout.period_cols if c < len(grid[r + 1])]
+        # Unique quarters need no label when only the annual total repeats.
+        row = grid[r + 1]
+        cells = [
+            row[c] for c, p in cols.items() if counts[p.label] > 1 and c < len(row)
+        ]
         named = [
             v
             for v in cells
             if _has_text(v) and not _UNITS_CELL_RE.match(clean_label(v))
         ]
-        if len(named) * 2 >= len(cells) and not any(
-            read_number(v).value is not None for v in cells
+        if (
+            named
+            and len(named) * 2 >= len(cells)
+            and not any(
+                read_number(row[c]).value is not None for c in cols if c < len(row)
+            )
         ):
             banner_rows.append(r + 1)
             layout.header_rows.append(r + 2)
             data_start = r + 2
-    for c in layout.period_cols:
+    for c in cols:
         seen: List[str] = []
         for rr in banner_rows:
             v = grid[rr][c] if c < len(grid[rr]) else None

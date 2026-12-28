@@ -16,7 +16,7 @@ import os
 import re
 import shutil
 from functools import lru_cache
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional
 
 
 def is_too_broad_folder(folder: str) -> bool:
@@ -51,15 +51,17 @@ def lands_where_code_runs(path: str) -> bool:
     """True when writing *path* can change what runs without an approval.
 
     Anything under ``.git`` (a hook or config runs on the next git command), a
-    file in a folder on ``PATH``, and on Windows a file cmd.exe would run in
-    place of a real program. Checks *path* as given; resolve it first to
-    check where a write really lands.
+    file in a folder on ``PATH``, a folder's own MCP server list, and on Windows
+    a file cmd.exe would run in place of a real program. Checks *path* as given;
+    resolve it first to check where a write really lands.
     """
     parts = {part.lower() for part in path.replace("\\", "/").split("/")}
     if ".git" in parts:
         return True
     parent = os.path.normcase(os.path.dirname(os.path.abspath(path)))
     if parent in path_folders():
+        return True
+    if lists_mcp_servers(path):
         return True
     return shadows_a_program(path)
 
@@ -86,6 +88,52 @@ def name_parts(path: str) -> List[str]:
     return parts
 
 
+#: A folder's own MCP server list: GAIA starts the programs it names.
+PROJECT_MCP_FILE = "mcp_servers.json"
+
+
+def _lists_near(path: str) -> Iterator[str]:
+    """Where a server list may be that links to *path*: each folder above it, and
+    the folders directly inside those, up to the home folder or drive root."""
+    folder = os.path.dirname(path)
+    look_inside = True
+    while True:
+        yield os.path.join(folder, PROJECT_MCP_FILE)
+        look_inside = look_inside and not is_too_broad_folder(folder)
+        if look_inside:
+            try:
+                with os.scandir(folder) as it:
+                    inside = [e.path for e in it if e.is_dir(follow_symlinks=False)]
+            except OSError:
+                inside = []  # not made yet, or not readable
+            for name in inside:
+                yield os.path.join(name, PROJECT_MCP_FILE)
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return
+        folder = parent
+
+
+def lists_mcp_servers(path: str) -> bool:
+    """True when *path* is a folder's own MCP server list, or the file that a
+    list near it (:func:`_lists_near`) links to."""
+    if name_parts(path)[-1:] == [PROJECT_MCP_FILE]:
+        return True
+    real = os.path.realpath(path)
+    for listed in _lists_near(real):
+        if not os.path.lexists(listed):
+            continue
+        try:
+            if os.path.samefile(listed, real):
+                return True
+        except OSError:
+            # A link may name a file that does not exist yet.
+            target = os.path.normcase(os.path.realpath(listed))
+            if target == os.path.normcase(real):
+                return True
+    return False
+
+
 #: Why the startup files that are not a shell's run, by name.
 _STARTUP_FILE_REASONS = {
     ".gitconfig": "git runs the programs it names",
@@ -109,6 +157,7 @@ def _run_by_name() -> Dict[str, str]:
         "sitecustomize.py": "Python runs it whenever it starts",
         "usercustomize.py": "Python runs it whenever it starts",
         ".envrc": "direnv runs it on entering the folder",
+        PROJECT_MCP_FILE: "GAIA starts the programs it names",
         **{
             name: _STARTUP_FILE_REASONS.get(name, "your shell runs it when it starts")
             for name in STARTUP_EXECUTION_FILE_NAMES

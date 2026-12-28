@@ -23,7 +23,7 @@ plainly where GAIA is the better choice and where another project is.
 | The most popular terminal coding agent, with the widest choice of model providers | OpenCode, Goose | Communities many times the size of GAIA's, and long provider lists |
 | A pair programmer that lives in your git repository | Aider | Mature and built around commits |
 | A toolkit to build your own agent inside a TypeScript app | Vercel AI SDK, Mastra, LangGraph.js | They run in your app's process and leave the design to you |
-| A finished local agent to run beside your app, on the user's machine | **GAIA** (`gaiacpp`) | One 11 to 19 MB binary with the tools already built; your app talks to it over the OpenAI API |
+| A finished local agent to run beside your app, on the user's machine | **GAIA** (`gaiacpp`) | One 18 to 28 MB binary with the tools already built; your app talks to it over the OpenAI API |
 | Local tools for an agent you already use, over MCP | **GAIA** (`gaiacpp --mcp`) | Files, shell, documents, code search and keyless web search from one binary that idles at about 10 MB |
 | An agent on an AMD Ryzen AI PC, using its NPU or integrated GPU | **GAIA** | Built and tested on that hardware |
 
@@ -33,13 +33,13 @@ plainly where GAIA is the better choice and where another project is.
 |---|---|
 | Licence | MIT |
 | What it is | A ready-made agent, and the Python and C++ SDKs it is built with |
-| Native agent | `gaiacpp`: 11 to 19 MB, under 50 ms to start, 17 MB of memory at the median and 47 MB at most over 388 coding tasks. See [Why gaiacpp](/guides/embed#why-gaiacpp) |
+| Native agent | `gaiacpp`: 18 to 28 MB, under 50 ms to start, 17 MB of memory at the median and 47 MB at most over 388 coding tasks. See [Why gaiacpp](/guides/embed#why-gaiacpp) |
 | Runs on | Windows x64, macOS (Apple Silicon; the agent also has an Intel build), Linux x64 |
 | Models | Local by default, served by [Lemonade](https://lemonade-server.ai/). Cloud models (Fireworks AI, the AMD LLM Gateway) only when you choose one. See [Choose an AI provider](/guides/ai-providers) |
 | File and shell tools | Built in, and by default limited to the folders you allow |
 | Web search | Built in, with no API key and no account |
 | Document search | Built in and indexed on your PC. It starts switched off on a PC with 16 GB of RAM or less running a local model, or 32 GB or less running the smallest one |
-| Asks before it acts | Yes, by default: writing or editing a file, and running a command or code, wait for your approval |
+| Approval for actions | The terminal usually starts in [accept edits](/guides/tui#permission-modes). Ordinary files in the starting folder can be saved without asking. Commands, Python and protected files still ask. The desktop app starts in [Auto](/guides/agent-ui/control#auto-mode) |
 | MCP | Client and server |
 | Apps | A desktop app and a terminal app, over the same agent |
 | Maturity | Version 0.x; a much smaller community than the projects below. See [Releases and stability](/reference/stability) |
@@ -56,7 +56,7 @@ writing code.
 | Local models | Yes, set up for you | Yes: Ollama, LM Studio or any OpenAI-compatible server you run | Yes: Ollama, LM Studio or an OpenAI-compatible server | Yes: any OpenAI-compatible server | Yes: Ollama or vLLM |
 | Web search with no key or account | Yes | No: you choose a search provider, and most need a key | Not documented | No: it fetches a page you name | Not without a sign-in, a key or an extra MCP server |
 | Document search | Built in | Not documented | Not documented | No; it maps the code in a repository | Not documented |
-| Asks before acting, by default | Yes | No: the default allows everything except reading `.env` files | No: the default mode is autonomous | Yes | Yes, with several modes |
+| Asks before acting, by default | Depends on the action and [permission mode](/guides/tui#permission-modes) | No: the default allows everything except reading `.env` files | No: the default mode is autonomous | Yes | Yes, with several modes |
 | MCP | Client and server | Client | Client | Not documented | Client |
 | Desktop app | Yes | Yes (beta) | Yes | No | Yes |
 
@@ -65,8 +65,8 @@ largest community and the most model providers, or you already run Ollama or LM
 Studio and want an agent that plugs into it.
 
 **Choose GAIA when** you want one install that sets up the model as well, the work
-is as much documents and files as code, you want the agent to ask before it
-changes anything without configuring that, or the PC is an AMD Ryzen AI machine.
+is as much documents and files as code, you want to choose which actions
+require approval, or the PC is an AMD Ryzen AI machine.
 
 ## Next to agent SDKs for apps
 
@@ -91,13 +91,13 @@ TypeScript, and you want to decide its design yourself, or you need more than a
 
 **Choose GAIA when** you would rather not build the tool loop, the file and
 document tools and the approval flow, and a local service your app starts is
-acceptable. `gaiacpp` adds one process and a 5 to 7 MB download. Release builds
+acceptable. `gaiacpp` adds one process and an 8 to 10 MB download. Release builds
 target Windows x64, Linux x64 and macOS on Apple Silicon.
 
 ## Next to small native agents
 
 [`gaiacpp`](/cpp/gaia-agent) is the GAIA agent as one native binary with no Python
-runtime. Its size is 11 MB on Windows, 14 MB on macOS and 19 MB on Linux.
+runtime. Its size is 18 MB on Windows, 22 MB on macOS and 28 MB on Linux.
 The [Python client](/reference/harnesses) calls the same binary.
 
 | | gaiacpp | llama-agent | Zeph |

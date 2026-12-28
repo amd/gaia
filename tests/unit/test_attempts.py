@@ -43,8 +43,10 @@ def _write(path, text):
 
 
 @pytest.fixture
-def folder(tmp_path):
+def folder(tmp_path, monkeypatch):
     """A plain project folder (no git) with a rebuilt dir that must not be copied."""
+    # A worktree-local temp directory otherwise makes each attempt copy GAIA.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     root = tmp_path / "proj"
     _write(root / "pkg" / "a.py", "x = 1\n")
     _write(root / "README.md", "hello\n")
@@ -336,6 +338,7 @@ def test_ignored_files_count_toward_the_size_limit(repo, scratch, monkeypatch):
 
 
 def test_copy_skips_rebuilt_dirs_and_reports_nothing_untouched(folder, scratch):
+    assert attempts._git_top(folder) is None
     ws = attempts.prepare(folder, scratch / "w")
     assert (ws.cwd / "pkg" / "a.py").read_text(encoding="utf-8") == "x = 1\n"
     assert not (ws.cwd / "node_modules").exists()
@@ -516,13 +519,28 @@ def test_failed_attempt_leaves_no_draft(folder, monkeypatch, private_temp):
 
 
 def test_a_partly_failed_run_logs_why_the_attempt_failed(
-    folder, monkeypatch, private_temp, caplog
+    folder, monkeypatch, private_temp, caplog, capsys
 ):
     _fake_runs(monkeypatch, ["fail", "ok"])
     with caplog.at_level("WARNING", logger=attempts.log.name):
         _, _, scratch = attempts.run_attempts("t", 2, [], root=folder)
     attempts.remove_tree(scratch)
     assert "attempt 1 failed: boom 0" in caplog.text
+    out, err = capsys.readouterr()
+    assert not out and "attempt 1 failed: boom 0" in err
+
+
+def test_linked_folder_notice_is_printed_once(
+    folder, monkeypatch, private_temp, capsys
+):
+    (folder / "link").mkdir()
+    monkeypatch.setattr(attempts, "_is_link", lambda path: path.name == "link")
+    _fake_runs(monkeypatch, ["ok"] * 3)
+    _, _, scratch = attempts.run_attempts("t", 3, [], root=folder)
+    attempts.remove_tree(scratch)
+    out, err = capsys.readouterr()
+    assert not out
+    assert err.count("linked folders not copied: link") == 1
 
 
 def test_every_attempt_failing_raises_and_leaves_nothing(
@@ -791,7 +809,14 @@ kw = {} if os.name == "nt" else {"start_new_session": True}
 grandchild = subprocess.Popen([sys.executable, "-c", held], **kw)
 with open(os.path.join(pids, f"{os.getpid()}.txt"), "w") as f:
     f.write(f"{os.getpid()} {grandchild.pid}")
-time.sleep(2)  # long enough to be seen
+sampled = os.path.join(pids, f"{grandchild.pid}.seen")
+deadline = time.monotonic() + 30
+while not (os.path.exists(sampled) and os.path.exists("held.txt")):
+    if time.monotonic() >= deadline:
+        if not os.path.exists(sampled):
+            sys.exit(f"grandchild {grandchild.pid} was not sampled within 30 seconds")
+        sys.exit(f"grandchild {grandchild.pid} did not open held.txt within 30 seconds")
+    time.sleep(0.05)
 print(json.dumps({"result": "done"}))
 """
 
@@ -799,6 +824,18 @@ print(json.dumps({"result": "done"}))
 @pytest.fixture
 def linger(stub, monkeypatch):
     """An attempt that leaves a grandchild holding a file in its workspace."""
+    from gaia.utils import process_tree
+
+    # A finished attempt cleans up descendants seen while it ran. Let the
+    # child exit once the real sampler has found its grandchild.
+    sample = process_tree._sample
+
+    def mark_sampled(proc, seen):
+        sample(proc, seen)
+        for pid in seen:
+            (stub.dir / f"{pid}.seen").touch()
+
+    monkeypatch.setattr(process_tree, "_sample", mark_sampled)
     stub.script.write_text(_LINGER, encoding="utf-8")
     monkeypatch.setattr(
         attempts,

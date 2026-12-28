@@ -31,7 +31,9 @@ _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 _A14 = "{http://schemas.microsoft.com/office/drawing/2010/main}"
 
 
-def extract_images_from_slide(slide, slide_num: int) -> list[dict]:
+def extract_images_from_slide(
+    slide, slide_num: int, *, skipped_vectors: list[int] | None = None
+) -> list[dict]:
     """
     Extract embedded images from a PPTX slide.
 
@@ -76,7 +78,16 @@ def extract_images_from_slide(slide, slide_num: int) -> list[dict]:
             )
 
         except Exception as e:
-            # WMF/EMF metafiles, corrupt blobs, etc. — skip with warning.
+            # A renderer that lacks metafile support will skip the same picture
+            # every time. Other decode errors may clear on the next read.
+            if skipped_vectors is not None:
+                try:
+                    if shape.image.ext.lower() in {"wmf", "emf"}:
+                        skipped_vectors.append(slide_num)
+                except (AttributeError, OSError, ValueError) as kind_error:
+                    logger.debug(
+                        "Could not identify the skipped picture: %s", kind_error
+                    )
             logger.warning(
                 "Failed to extract image %d from slide %d: %s",
                 shape_index + 1,
@@ -156,7 +167,7 @@ def extract_notes_from_slide(slide) -> str:
         _expose_equations(notes_slide)
         if notes_slide and notes_slide.notes_text_frame:
             text = notes_slide.notes_text_frame.text
-            return text.strip() if text else ""
+            return text.replace("\v", "\n").strip() if text else ""
     except Exception as e:
         logger.debug("Could not extract notes from slide: %s", e)
     return ""
@@ -213,7 +224,9 @@ def _iter_shapes(shapes, depth: int = 0):
 
 def _text_frame_to_str(text_frame) -> str:
     """Join paragraphs from a text frame, preserving line breaks."""
-    lines = [p.text.strip() for p in text_frame.paragraphs if p.text.strip()]
+    # python-pptx writes a line break (Shift+Enter) as a vertical tab.
+    paragraphs = (p.text.replace("\v", "\n").strip() for p in text_frame.paragraphs)
+    lines = [text for text in paragraphs if text]
     return "\n".join(lines)
 
 
@@ -221,7 +234,8 @@ def _table_to_markdown(table) -> str:
     """Convert a ``pptx.table.Table`` to a markdown table string."""
     rows = []
     for row in table.rows:
-        cells = [cell.text.strip().replace("|", "\\|") for cell in row.cells]
+        # On one line: a new line would end the row.
+        cells = [" ".join(cell.text.split()).replace("|", "\\|") for cell in row.cells]
         rows.append("| " + " | ".join(cells) + " |")
 
     if not rows:

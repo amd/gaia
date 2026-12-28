@@ -76,6 +76,15 @@ _SHAPES = {
     "values over lines": 'token="a\nb"\n',
     "open quotes": '- "\n',
     "commas in strings": '"token=a,b',
+    "commented settings": "#token:\n",
+    "commented lists": "#token: [\n",
+    "short comments": "#token: a\n\nb\n",
+    "flags": " --token a",
+    "flags in a list": '"--token", ',
+    "flags with nothing after": '"--token" #',
+    "flags in comments": '# x "--token",\n',
+    "flags over lines": "- --token\n\n",
+    "dashes": "- ",
 }
 
 
@@ -141,10 +150,18 @@ def test_the_index_and_its_cache_hold_no_secret(tmp_path, suffix):
         assert b"hunter2-x" not in cached.read_bytes()
 
 
-def test_a_cache_written_before_masking_is_replaced(tmp_path):
+@pytest.mark.parametrize(
+    "older",
+    [
+        {"SETTINGS_EXTENSIONS": frozenset()},
+        {"_SETTINGS_MASK": True, "redact_config_secrets": lambda text: text},
+    ],
+    ids=["no masking", "less masking"],
+)
+def test_a_cache_written_before_masking_is_replaced(tmp_path, older):
     doc = tmp_path / "app.conf"
-    doc.write_text("db.password = hunter2-x\n", encoding="utf-8")
-    with patch("gaia.rag.sdk.SETTINGS_EXTENSIONS", frozenset()):
+    doc.write_text("# run: app --password hunter2-x\n", encoding="utf-8")
+    with patch.multiple("gaia.rag.sdk", **older):
         assert _rag(tmp_path).index_document(str(doc))["success"]
 
     sdk = _rag(tmp_path)
