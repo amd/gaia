@@ -131,7 +131,7 @@ def temporary_directory(prefix: str, *, preview=False):
         # Native shutdown allows 5 s for both an export and a profile.
         # Preview has a separate 60 s window. Its handles can remain locked
         # for several seconds on Windows, so allow it 6.5 s per directory.
-        pauses = (0, 0.1, 0.4, 1.0)
+        pauses: tuple[float, ...] = (0, 0.1, 0.4, 1.0)
         if preview:
             pauses += (2.0, 3.0)
         for pause in pauses:

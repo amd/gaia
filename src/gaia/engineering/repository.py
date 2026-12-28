@@ -76,11 +76,11 @@ def repository_lock(path: Path, timeout: float = 15):
             os.close(fd)
 
 
-def _run_git(cmd, env, timeout, raw):
+def _run_git(cmd, env, timeout, raw) -> subprocess.CompletedProcess[str]:
     stop = current_stop.get()
     errors = "strict" if raw else "replace"
 
-    def result(code, out, err):
+    def result(code: int, out: bytes, err: bytes) -> subprocess.CompletedProcess[str]:
         # Preserve Git's exact line boundaries. Universal newline decoding
         # would let a carriage return in an addition hide its remaining bytes.
         return subprocess.CompletedProcess(

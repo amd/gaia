@@ -13,6 +13,7 @@ import json
 import os
 import re
 import time
+from typing import TYPE_CHECKING
 
 from gaia.engineering import preflight
 from gaia.engineering.candidate import SHA, current
@@ -29,11 +30,15 @@ from gaia.engineering.findings import (
 from gaia.engineering.privacy import check_public
 from gaia.engineering.repository import (
     OFFICIAL_REMOTE,
+    Repository,
     ShallowUpdateError,
     repair_branch,
     repository_lock,
 )
 from gaia.llm.local_only import assert_provider_permitted
+
+if TYPE_CHECKING:
+    from gaia.engineering.repairs import Repairs
 
 URL = re.compile(r"https://github\.com/amd/gaia/pull/[1-9][0-9]*")
 _GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -190,7 +195,7 @@ def _preflight(review):
         raise ValueError("The base is not in official GAIA main. Start a fresh repair.")
 
 
-def _commit(repo, review, stamp: int) -> str:
+def _commit(repo: Repository, review: dict, stamp: int) -> str:
     # No user index, editor, hooks, configured real name, private email, local time zone or signing identity.
     env = dict(_GIT_ENV)
     for role in ("AUTHOR", "COMMITTER"):
@@ -305,7 +310,7 @@ def needs_reconciliation(record: dict) -> bool:
     )
 
 
-def reconcile(repairs, key: str) -> dict:
+def reconcile(repairs: Repairs, key: str) -> dict:
     """Read GitHub after an interrupted publication. Never push or create a PR."""
     _require(repairs)
     with repository_lock(repairs.path(key).with_suffix(".lock")):
@@ -361,7 +366,7 @@ def reconcile(repairs, key: str) -> dict:
         )
 
 
-def publish(repairs, key: str, approval: str) -> dict:
+def publish(repairs: Repairs, key: str, approval: str) -> dict:
     _require(repairs)
     with repository_lock(repairs.path(key).with_suffix(".lock")):
         record = repairs.get(key)

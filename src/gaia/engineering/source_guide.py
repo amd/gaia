@@ -105,12 +105,12 @@ def _definition_ranges(repository: Repository, base: str, problem: str) -> str:
 
 def correction_guide(snapshot: Candidate) -> str:
     """Point at the worker's own edits. Never copy diff lines or test diagnostics."""
-    ranges = {name: [] for name in snapshot.files}
+    ranges: dict[str, list[str]] = {name: [] for name in snapshot.files}
     path = None
     for line in snapshot.diff.split("\n"):
         if line.startswith("diff --git "):
             path = line.rpartition(" b/")[2]
-        elif path in ranges and len(ranges[path]) < 5:
+        elif path is not None and path in ranges and len(ranges[path]) < 5:
             hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
             if hunk:
                 start = max(1, int(hunk[1]))
@@ -148,7 +148,7 @@ def guide(repository: Repository, base: str, problem: str) -> str:
     )
     words = _words(problem)
     candidates = {}
-    frequency = Counter()
+    frequency: Counter[str] = Counter()
     for path in paths.splitlines():
         if not _production(path):
             continue
@@ -194,7 +194,7 @@ def guide(repository: Repository, base: str, problem: str) -> str:
         for i in range(len(terms) - n + 1)
         if _words(" ".join(terms[i : i + n]))
     }
-    bonus = Counter()
+    bonus: Counter[str] = Counter()
     for line in headers.splitlines():
         parts = line.split(":", 3)
         if len(parts) != 4:
@@ -223,7 +223,7 @@ def guide(repository: Repository, base: str, problem: str) -> str:
         if s not in _COMMON
     )
     symbols = list(dict.fromkeys(symbols))[:10]
-    hits = {}
+    hits: dict[str, dict[str, str]] = {}
     if symbols:
         args = [flag for name in symbols for flag in ("-e", name)]
         lines = repository.git(
@@ -259,7 +259,7 @@ def guide(repository: Repository, base: str, problem: str) -> str:
                 4.0,
                 sum(1.3 * math.log(len(candidates) / frequency[s]) for s in matches),
             )
-    locations = []
+    locations: list[str] = []
     threshold = max(3.5, max(scores.values()) * 0.65)
     for path in sorted(scores, key=lambda p: (-scores[p], p)):
         if len(locations) >= 4 or scores[path] < threshold:

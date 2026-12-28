@@ -1496,7 +1496,7 @@ def _set_feature_tier(tier: str) -> Optional[str]:
 
     wanted = tier or None
     if GaiaConfig.load().feature_tier == wanted:
-        return
+        return None
     if wanted and not developer_mode.is_requested():
         raise HTTPException(
             status_code=409,
@@ -1552,7 +1552,7 @@ def _set_developer_mode(enabled: bool) -> Optional[str]:
     from gaia.config import GaiaConfig
 
     if GaiaConfig.load().developer_mode == enabled:
-        return
+        return None
     GaiaConfig.save_key(developer_mode.CONFIG_KEY, enabled)
     logger.info("Developer mode saved: %s", enabled)
     return f"Developer mode was saved as {'on' if enabled else 'off'}"

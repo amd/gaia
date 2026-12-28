@@ -83,7 +83,7 @@ def github(*args: str, timeout: float = 15) -> str:
     if not gh:
         raise RuntimeError("Install GitHub CLI (gh) and run gh auth login.")
     try:
-        result = subprocess.run(
+        result: subprocess.CompletedProcess[str] = subprocess.run(
             [gh, *args],
             stdin=subprocess.DEVNULL,
             capture_output=True,

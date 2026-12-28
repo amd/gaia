@@ -320,7 +320,7 @@ class Repairs:
         return self._verdict(result, record)
 
     @staticmethod
-    def _verdict(result, outcome):
+    def _verdict(result: coder.FixResult, outcome: dict) -> coder.FixResult:
         result.verification = {"status": outcome["status"], "checks": outcome["checks"]}
         if outcome["status"] != "verified":
             result.exit_code = 1

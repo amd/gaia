@@ -492,7 +492,7 @@ def start_fix(
             if coder == GAIA
             else nullcontext(child_env({developer_mode.ENV_VAR: "0"}))
         ) as env:
-            if coder == GAIA:
+            if key is not None:
                 env.update(FIREWORKS_API_KEY=key, GAIA_DEVELOPER_MODE="1")
 
             def permitted():

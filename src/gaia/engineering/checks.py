@@ -14,6 +14,7 @@ import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from gaia import developer_mode
 from gaia.engineering.candidate import SAFE_PATH, Candidate, current, export_tree
@@ -40,6 +41,9 @@ from gaia.engineering.repository import repository_lock
 from gaia.engineering.store import private_directory
 from gaia.engineering.visual import PreviewBuild, assessments, before_ui, check_ui
 from gaia.frozen import is_frozen
+
+if TYPE_CHECKING:
+    from gaia.engineering.repairs import Repairs
 
 PYTEST = re.compile(r"tests/unit/(?:[^/]+/)*test_[^/]+\.py")
 VITEST = re.compile(r"src/gaia/apps/webui/src/.*\.(?:test|spec)\.tsx?")
@@ -261,7 +265,7 @@ def native_tests(
     *,
     required=None,
 ) -> Check:
-    suites = set()
+    suites: set[str] = set()
     for path in tests:
         source = (folder / path).read_text(encoding="utf8")
         suites.update(suite for suite, _ in GTEST_CASE.findall(source))
@@ -447,8 +451,8 @@ def paired_tests(repo, candidate: Candidate) -> list[str]:
                 )
             )
         )
-    for path in candidate.files:
-        if node := ADJACENT.get(path):
+    for name in candidate.files:
+        if node := ADJACENT.get(name):
             if node.split("::")[0] in available:
                 paired.add(node)
     return sorted(paired)
@@ -586,7 +590,9 @@ def demonstrate(repo, candidate: Candidate, tests: list[str]) -> Check:
         return Check(suite, "not_reproduced", failed=1)
 
 
-def verify(repairs, key: str, revision: str, *, started=None, pending=None) -> dict:
+def verify(
+    repairs: Repairs, key: str, revision: str, *, started=None, pending=None
+) -> dict:
     """After explicit permission to execute code, grade the exact snapshot and recheck it."""
     repairs.require()
     with (
