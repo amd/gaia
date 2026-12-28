@@ -113,8 +113,8 @@ _MAIL_READ_HINT = (
     "success. "
 )
 _MAIL_LIST_HINT = (
-    "Inspect src/gaia/agents/tools/email_tools.py. Have Gmail return empty labels, then "
-    "one synthetic message ID. Fail the detail request. "
+    "Inspect src/gaia/agents/tools/email_tools.py. Have Gmail list one synthetic message ID, "
+    "then return empty labels. Fail the detail request. "
 )
 _MAIL_TRANSPORT_HINT = (
     "For list_inbox and search_email omit paths and exception text in _get in "
@@ -193,6 +193,29 @@ SYMPTOMS = {
 # Keyword matches select constants. They never supply values to a template.
 # Keep all five Agent UI locales on this side of the privacy boundary. We do
 # not ask a provider to translate or summarize the person's feedback.
+_MAIL_AREA_WORDS = (
+    (
+        "mail-search",
+        r"search_email|search(?:ing)? (?:my )?(?:(?:e-?)?mail|inbox)|(?:e-?)?mail search|"
+        r"(?:busca\w*|pesquisa\w*|búsqueda) (?:de |en |no )?(?:correos?|e-?mails?)|"
+        r"(?:e-?)?mail-?suche|(?:ال)?بحث في البريد",
+    ),
+    (
+        "mail-thread",
+        r"get_thread|read(?:ing)? (?:(?:an?|my) )?(?:(?:e-?)?mail )?thread|(?:e-?)?mail thread|"
+        r"hilo de correo|conversa (?:de|por) e-?mail|(?:e-?)?mail-?verlauf|سلسلة البريد",
+    ),
+    (
+        "mail-read",
+        r"read_email|read(?:ing)? (?:(?:an?|my) )?e-?mail|"
+        r"(?:leer|ler) (?:el |o )?(?:correo|e-?mail)|قراءة البريد",
+    ),
+    (
+        "inbox",
+        r"inbox|triag\w*|mailbox|list_inbox|"
+        r"bandeja de entrada|correos?|caixa de entrada|posteingang|postfach|(?:ال)?بريد|(?:ال)?وارد",
+    ),
+)
 _AREA_WORDS = (
     (
         "preview",
@@ -218,27 +241,9 @@ _AREA_WORDS = (
         r"pantalla|ventana|botón|interfaz|tela|janela|botão|barra lateral|"
         r"bildschirm|fenster|schaltfläche|seitenleiste|oberfläche|(?:ال)?(?:شاشة|زر|واجهة|نافذة)",
     ),
-    (
-        "mail-search",
-        r"search_email|search(?:ing)? (?:my )?(?:mail|email|inbox)|mail search|"
-        r"(?:busca\w*|pesquisa\w*|búsqueda) (?:de |en |no )?(?:correos?|e-?mails?)|"
-        r"(?:e-?)?mail-?suche|(?:ال)?بحث في البريد",
-    ),
-    (
-        "mail-thread",
-        r"get_thread|read(?:ing)? (?:an? )?(?:(?:e-?)?mail )?thread|(?:e-?)?mail thread|"
-        r"hilo de correo|conversa (?:de|por) e-?mail|(?:e-?)?mail-?verlauf|سلسلة البريد",
-    ),
-    (
-        "mail-read",
-        r"read_email|read(?:ing)? (?:an? )?e-?mail|"
-        r"(?:leer|ler) (?:el |o )?(?:correo|e-?mail)|قراءة البريد",
-    ),
-    (
-        "inbox",
-        r"inbox|triag\w*|e-?mails?|mailbox|mail|outlook|gmail|list_inbox|"
-        r"bandeja de entrada|correos?|caixa de entrada|posteingang|postfach|(?:ال)?بريد|(?:ال)?وارد",
-    ),
+    *_MAIL_AREA_WORDS,
+    # An address may be the leaked value, without a mail operation.
+    ("inbox", r"e-?mails?|mail|outlook|gmail"),
     (
         "skills",
         r"skills?|load_skill|run_skill_tool|habilidad(?:e|es)?|fähigkeit(?:en)?|(?:ال)?مهار(?:ة|ات)",
@@ -340,7 +345,11 @@ class Finding:
         symptom = _select(_SYMPTOM_WORDS, lowered)
         # A report can name both the surface showing a leak and the tool
         # responsible. Retain the operation so even a UI edit gets the probe.
-        area = _select(_MAIL_OPERATIONS, lowered) if symptom == "disclosure" else None
+        area = None
+        if symptom == "disclosure":
+            area = _select(_MAIL_OPERATIONS, lowered) or _select(
+                _MAIL_AREA_WORDS, lowered
+            )
         area = (
             area or _select(_AREA_WORDS, lowered) or (latest.area if latest else None)
         )

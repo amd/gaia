@@ -47,6 +47,16 @@ from gaia.engineering.findings import AREAS, SYMPTOMS, Finding, Findings
         ("The tool card exposed GET_THREAD data", "mail-thread/disclosure"),
         ("A window leaked the search_email query", "mail-search/disclosure"),
         ("The log displayed a private list_inbox ID in the UI", "inbox/disclosure"),
+        ("The UI leaked my mail search query", "mail-search/disclosure"),
+        ("The activity card exposed my email search", "mail-search/disclosure"),
+        ("Reading my email leaked an ID in the UI", "mail-read/disclosure"),
+        ("The screen showed a private email thread", "mail-thread/disclosure"),
+        ("The inbox leaked a private ID on screen", "inbox/disclosure"),
+        ("La pantalla filtró el hilo de correo", "mail-thread/disclosure"),
+        ("A tela vazou a busca de emails", "mail-search/disclosure"),
+        ("The UI exposed my email address", "interface/disclosure"),
+        ("The mail search button wraps", "interface/layout"),
+        ("The inbox panel is clipped on my screen", "interface/layout"),
         ("The read_email button wraps", "interface/layout"),
         ("Error al leer el hilo de correo", "mail-thread/failed"),
         ("Erro na conversa por email", "mail-thread/failed"),
@@ -133,6 +143,13 @@ def test_reported_mail_disclosure_includes_transport_and_log_checks():
     assert "list_inbox" in task and "search_email" in task
     assert "[id omitted]" in task
     assert "abc-marker" not in task
+
+
+@pytest.mark.parametrize("area", ["inbox", "mail-search"])
+def test_gmail_reproduction_lists_ids_before_labels_and_details(area):
+    task = Finding(area, "disclosure").task()
+    assert task.index("one synthetic message ID") < task.index("empty labels")
+    assert task.index("empty labels") < task.index("Fail the detail request")
 
 
 def test_preview_problem_never_sends_the_persons_description_or_process_details():
