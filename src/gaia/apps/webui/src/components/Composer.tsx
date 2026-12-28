@@ -36,7 +36,9 @@ function attachmentIcon(attachment: Attachment) {
 interface ComposerProps {
     value: string;
     onChange: (value: string) => void;
-    onSubmit: () => void;
+    onSubmit: (event?: { detail: number }) => void;
+    /** Remember what was under the pointer if the window is returning to the foreground. */
+    onSubmitStart?: () => void;
     onStop?: () => void;
     streaming?: boolean;
     /** Stop was pressed and the run is winding down. */
@@ -88,7 +90,7 @@ interface LargePaste {
 export { MAX_MESSAGE_CHARS };
 
 export function Composer({
-    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
+    value, onChange, onSubmit, onSubmitStart, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
     placeholder, autoFocus, inputRef, submitBlock, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
@@ -529,6 +531,7 @@ export function Composer({
                             key="main"
                             type="button"
                             className="composer-send"
+                            onPointerDown={onSubmitStart}
                             onClick={onSubmit}
                             disabled={!canSend}
                             aria-busy={preparing || creatingChat || undefined}

@@ -112,11 +112,22 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
         [index, activity, desk, now, choices]);
     // Rechecking permission can preserve a visible hand, never introduce
     // a new title or disclose a different set of routine sources.
-    const confirmed = useRef<Suggestion[]>([]);
-    useLayoutEffect(() => { if (!checkingMemory) confirmed.current = ranked; }, [checkingMemory, ranked]);
-    const ideas = checkingMemory ? confirmed.current.filter(old => ranked.some(s =>
+    const confirmed = useRef<{ ideas: Suggestion[]; titles: Map<string, string> }>({ ideas: [], titles: new Map() });
+    useLayoutEffect(() => {
+        if (checkingMemory) return;
+        const titles = new Map<string, string>();
+        for (const idea of ranked) {
+            for (const id of idea.previous ?? []) {
+                const chat = index.chats.get(id);
+                if (chat) titles.set(id, chat.title);
+            }
+        }
+        confirmed.current = { ideas: ranked, titles };
+    }, [checkingMemory, ranked, index]);
+    const ideas = checkingMemory ? confirmed.current.ideas.filter(old => ranked.some(s =>
         s.key === old.key && s.reason === old.reason && s.title === old.title &&
-        s.previous?.join('/') === old.previous?.join('/'))) : ranked;
+        s.previous?.length === old.previous?.length && !s.previous?.some((id, i) =>
+            id !== old.previous?.[i] || index.chats.get(id)?.title !== confirmed.current.titles.get(id)))) : ranked;
     const defaults = starterChoices(cards, t);
     const more = useRef<HTMLButtonElement>(null);
     const toggle = useRef<HTMLButtonElement>(null);

@@ -492,6 +492,89 @@ test('Send waits when another window may have changed Memory and keeps the draft
     expect(app.issues).toEqual([]);
 });
 
+test('restoring a hidden draft checks the previously visible Memory choice before Enter', async ({ page }) => {
+    const app = await desktop(page, { memory: false });
+    const text = 'Review my tax documents';
+    await composer(page).fill(text);
+    await expect(page.getByRole('button', { name: 'Remember across chats: off' })).toBeVisible();
+    const hold = gate();
+    const reading = gate();
+    await page.route(u => u.pathname === '/api/memory/settings', async r => {
+        reading.release();
+        await hold.wait;
+        await r.fulfill({ json: { memory_enabled: true } });
+    });
+    await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(page.getByRole('button', { name: 'Remember across chats: off' })).toHaveCount(0);
+    await page.evaluate(() => {
+        Reflect.deleteProperty(document, 'hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await reading.wait;
+    await composer(page).press('Enter');
+    try {
+        await expect(page.locator('.composer-send')).toHaveAttribute('aria-busy', 'true', { timeout: 2500 });
+        await expect(composer(page)).toHaveValue(text);
+    } finally {
+        hold.release();
+    }
+    await expect(page.getByText(/Review them before sending/)).toBeVisible();
+    await expect(composer(page)).toHaveValue(text);
+    expect(app.issues).toEqual([]);
+});
+
+test('a Memory change between pressing and releasing Send still needs review', async ({ page }) => {
+    const app = await desktop(page, { memory: false });
+    const text = 'Help me organize appointments';
+    await composer(page).fill(text);
+    await expect(page.getByRole('button', { name: 'Remember across chats: off' })).toBeVisible();
+    await page.route(u => u.pathname === '/api/memory/settings', r => r.fulfill({ json: { memory_enabled: true } }));
+    const button = page.locator('.composer-send');
+    await button.hover();
+    await page.mouse.down();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.getByRole('button', { name: 'Remember across chats: on' })).toBeVisible();
+    await page.mouse.up();
+    await expect(page.getByText(/Review them before sending/)).toBeVisible({ timeout: 3000 });
+    await expect(composer(page)).toHaveValue(text);
+    await expect(button).toBeEnabled();
+    expect(app.issues).toEqual([]);
+});
+
+test('an open routine cannot reveal a renamed source until Memory answers', async ({ page }) => {
+    const chats = [chat(0, 'Mayfair invoices', 7), chat(1, 'Stone Mill invoices', 14)];
+    const app = await desktop(page, { chats });
+    const paper = page.locator('.day-paper[data-kind=repeat]');
+    await paper.locator('.day-turn').press('Enter');
+    const earlier = paper.locator('.day-earlier');
+    await expect(earlier).toContainText(chats[0].title);
+    const hold = gate();
+    await page.route(u => u.pathname === '/api/memory/settings', async r => {
+        await hold.wait;
+        await r.fulfill({ json: { memory_enabled: true } });
+    });
+    const report = { ...file('may', 'May.pdf', 'Suppliers'), sessions_using: 1 };
+    app.docs = [report];
+    app.desk = { ...empty(), revision: 1, watches: [{ kind: 'document', id: report.id, due: null,
+        seen: [report.indexed_at, 'complete', report.file_size].join('/'), note: '', paused: false, shelved: false }] };
+    const renamed = 'Counselling invoices';
+    app.chats = [{ ...chats[0], document_ids: [report.id], title: renamed }, chats[1]];
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    try {
+        await expect(page.getByRole('button', { name: /Checking whether GAIA/ })).toBeVisible();
+        await expect(page.locator('.sb-row-title').filter({ hasText: renamed })).toBeVisible();
+        await expect(page.locator('.new-chat')).not.toContainText(renamed, { timeout: 1400 });
+    } finally {
+        hold.release();
+    }
+    await expect(earlier).toContainText(renamed);
+    expect(app.writes).toEqual([]);
+    expect(app.issues).toEqual([]);
+});
+
 test('returning to the foreground keeps the current card until Memory turns off', async ({ page }) => {
     const app = await desktop(page, { chats: [chat(0, 'Customer notes')] });
     await expect(face(page, 'Customer notes')).toBeVisible();

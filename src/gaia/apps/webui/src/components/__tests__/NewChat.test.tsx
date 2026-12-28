@@ -171,6 +171,28 @@ describe('NewChat and the document library', () => {
         expect(screen.getByText(/Review them before sending/)).toBeVisible();
     });
 
+    it('compares a replacement file with what was selected on pointer down, then accepts a fresh Enter', async () => {
+        const onSend = vi.fn().mockResolvedValue(false);
+        render(<NewChat onSend={onSend} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Attach all 2' }));
+        const input = screen.getByRole('textbox');
+        fireEvent.change(input, { target: { value: 'Check the attached amounts' } });
+        const send = screen.getByRole('button', { name: 'Send' });
+        fireEvent.pointerDown(send);
+        act(() => useWorkStore.setState({ library: 'checking' }));
+        act(() => {
+            useChatStore.getState().setDocuments([{ ...docs[0], file_size: 2048 }, docs[1]]);
+            useWorkStore.setState({ library: 'ready' });
+        });
+        fireEvent.pointerUp(send);
+        fireEvent.click(send, { detail: 1 });
+        expect(onSend).not.toHaveBeenCalled();
+        expect(input).toHaveValue('Check the attached amounts');
+        expect(screen.getByText(/Review them before sending/)).toBeVisible();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    });
+
     it('keeps a deleted library item removable without losing the other file or the draft', async () => {
         const onSend = vi.fn();
         render(<NewChat onSend={onSend} />);

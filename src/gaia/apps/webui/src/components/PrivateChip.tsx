@@ -14,11 +14,11 @@ export type { MemoryState } from '../hooks/useMemoryStatus';
  * The plus menu's Private switch for a new chat, so not even its first message is
  * remembered. It says so when memory is off for every chat, or couldn't be read.
  */
-export function useDraftPrivateItem(disabled?: boolean): AddItem & { memory: MemoryState; checking: boolean } {
+export function useDraftPrivateItem(disabled?: boolean): AddItem & { memory: MemoryState; lastChecked: MemoryState; checking: boolean } {
     const t = useT();
     const on = useChatStore((s) => s.draftPrivate);
     const setOn = useChatStore((s) => s.setDraftPrivate);
-    const { memory, checking } = useMemoryStatus();
+    const { memory, lastChecked, checking } = useMemoryStatus();
     const off = memory === 'off' && !checking;
 
     // A hidden Private choice would make the next chat private for good, unseen.
@@ -30,7 +30,7 @@ export function useDraftPrivateItem(disabled?: boolean): AddItem & { memory: Mem
         key: 'private', Icon: EyeOff, label: t('composer.privateChat'),
         note: checking && memory ? t('work.checkingMemory') : off ? t('composer.memoryOffTitle') : memory === 'unknown' ? t('composer.memoryUnknownTitle') : t('composer.privateChatNote'),
         pressed: on, disabled: disabled || off, onPick: () => setOn(!on),
-        memory, checking,
+        memory, lastChecked, checking,
     };
 }
 

@@ -637,10 +637,14 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const research = useResearchItem(null, sending);
     const internet = useDraftInternetItem(sending);
     const privacy = useDraftPrivateItem(sending);
-    const checkingMemory = !draftPrivate && privacy.checking && privacy.memory !== null;
-    const submission = useCheckedSubmit(submit, !sending && (checking === 'checking' || checkingMemory),
-        !sending && (missing.length > 0 || checking === 'failed'), text, attachments.attachments, focusRequest,
-        privacy.memory, () => setError(t('work.reviewBeforeSend')));
+    const checkingMemory = !draftPrivate && privacy.checking && privacy.lastChecked !== null;
+    const submission = useCheckedSubmit({
+        submit, text, uploads: attachments.attachments, focusRequest,
+        checking: !sending && (checking === 'checking' || checkingMemory),
+        blocked: !sending && (missing.length > 0 || checking === 'failed'),
+        memory: draftPrivate ? null : privacy.lastChecked,
+        changed: () => setError(t('work.reviewBeforeSend')),
+    });
     const controls = useMemo(() => <>
         <PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip />
         <DraftMemoryChip memory={privacy.memory} checking={privacy.checking} disabled={sending} />
@@ -714,6 +718,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                     <Composer
                         value={text}
                         onChange={setText}
+                        onSubmitStart={submission.onSubmitStart}
                         onSubmit={submission.onSubmit}
                         preparing={submission.preparing}
                         submitBlock={sending ? undefined : checking === 'failed' ? t('work.libraryFailed') :
