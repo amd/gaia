@@ -134,6 +134,185 @@ json fetch(const std::string& url) {
 
 // ---- URL case -------------------------------------------------------------
 
+TEST(WebRequestsTest, NativeClientsCannotRaiseTheTransferCapsOrDisableTheInterval) {
+    WebRequestLimits limits;
+    EXPECT_EQ(limits.interval, std::chrono::seconds(1));
+    EXPECT_EQ(limits.timeout, std::chrono::seconds(30));
+    EXPECT_EQ(limits.maxDownloadBytes, 100u * 1024u * 1024u);
+    limits.timeout += std::chrono::milliseconds(1);
+    EXPECT_THROW(WebRequests{limits}, std::invalid_argument);
+    limits = {};
+    ++limits.maxDownloadBytes;
+    EXPECT_THROW(WebRequests{limits}, std::invalid_argument);
+    limits = {};
+    limits.interval = std::chrono::milliseconds(0);
+    EXPECT_THROW(WebRequests{limits}, std::invalid_argument);
+}
+
+TEST(WebRequestsTest, FetchDownloadAndRedirectsShareOneHostIntervalWithinAChat) {
+    namespace fs = std::filesystem;
+    AllowPrivateFetch allow;
+    LocalServer page;
+    page.srv.Get("/data", [](const auto&, auto& res) { res.set_content("data", "text/plain"); });
+    page.srv.Get("/start", [](const auto&, auto& res) { res.set_redirect("/data"); });
+    page.start();
+    const auto url = "http" + page.at("/data");
+    const auto path = fs::canonical(fs::temp_directory_path()) / ("gaia-capped-" + std::to_string(page.port) + ".txt");
+    ASSERT_FALSE(fs::exists(path));
+    WebRequestLimits limits;
+    limits.timeout = std::chrono::milliseconds(1000);
+    limits.interval = std::chrono::seconds(30);
+    ToolRegistry chat;
+    auto requests = std::make_shared<WebRequests>(limits);
+    chat.registerTool(WebTools::webFetch(std::make_shared<WebPageCache>(), requests));
+    chat.registerTool(WebTools::downloadFile([](const std::string&) { return std::string(); }, requests));
+    chat.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    auto read = [&] { return chat.executeTool("web_fetch", {{"url", url}}); };
+    ASSERT_EQ(read().value("status", ""), "success");
+    EXPECT_TRUE(read().value("from_cache", false));
+    const auto denied = chat.executeTool("download_file", {{"url", url}, {"path", path.u8string()}});
+    EXPECT_TRUE(has(denied.value("error", ""), "time limit")) << denied.dump();
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_EQ(page.hits.load(), 1);
+
+    // Another session can contact the server immediately, but the redirect
+    // back to this same host would exceed that session's single deadline.
+    ToolRegistry other;
+    other.registerTool(WebTools::webFetch(nullptr, std::make_shared<WebRequests>(limits)));
+    const auto result = other.executeTool("web_fetch", {{"url", "http" + page.at("/start")}});
+    EXPECT_TRUE(has(result.value("error", ""), "redirects included")) << result.dump();
+    EXPECT_EQ(result.at("contacted_urls"), json::array({"http" + page.at("/start")}));
+    EXPECT_EQ(page.hits.load(), 2);
+}
+
+TEST(WebRequestsTest, ASessionCanLowerTheDeadlineOnAStreamingResponse) {
+    DripServer page(5000);
+    AllowPrivateFetch allow;
+    WebRequestLimits limits;
+    limits.timeout = std::chrono::milliseconds(600);
+    ToolRegistry chat;
+    chat.registerTool(WebTools::webFetch(nullptr, std::make_shared<WebRequests>(limits)));
+    const auto result = chat.executeTool("web_fetch", {{"url", "http" + page.at("/drip")}});
+    EXPECT_TRUE(has(result.value("error", ""), "600 ms")) << result.dump();
+    EXPECT_EQ(page.hits.load(), 1);
+}
+
+TEST(WebRequestsTest, StopInterruptsAHostWaitBeforeAnotherConnection) {
+    AllowPrivateFetch allow;
+    LocalServer page;
+    page.srv.Get("/data", [](const auto&, auto& res) { res.set_content("data", "text/plain"); });
+    page.start();
+    WebRequestLimits limits;
+    limits.interval = std::chrono::seconds(30);
+    ToolRegistry chat;
+    chat.registerTool(WebTools::webFetch(nullptr, std::make_shared<WebRequests>(limits)));
+    auto read = [&] { return chat.executeTool("web_fetch", {{"url", "http" + page.at("/data")}}); };
+    ASSERT_EQ(read().value("status", ""), "success");
+    const auto started = std::chrono::steady_clock::now();
+    CommandCancelScope stop([&] { return secondsSince(started) >= 0.15; });
+    const auto cancelled = read();
+    EXPECT_TRUE(has(cancelled.value("error", ""), "Stopped")) << cancelled.dump();
+    EXPECT_EQ(page.hits.load(), 1);
+}
+
+TEST(WebRequestsTest, InternetOffDuringAQueuedRedirectPreventsTheNextConnection) {
+    AllowPrivateFetch allow;
+    LocalServer page;
+    page.srv.Get("/start", [](const auto&, auto& res) { res.set_redirect("/data"); });
+    page.srv.Get("/data", [](const auto&, auto& res) { res.set_content("data", "text/plain"); });
+    page.start();
+    auto off = std::make_shared<std::atomic<bool>>(false);
+    WebRequestLimits limits;
+    limits.timeout = std::chrono::seconds(5);
+    limits.interval = std::chrono::seconds(3);
+    ToolRegistry chat;
+    chat.registerTool(WebTools::webFetch(nullptr, std::make_shared<WebRequests>(limits, off)));
+    std::thread toggle([&] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return page.hits.load() == 1; }, "the first request"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        *off = true;
+    });
+    auto result = chat.executeTool("web_fetch", {{"url", "http" + page.at("/start")}});
+    toggle.join();
+    EXPECT_TRUE(has(result.value("error", ""), "Internet access is off")) << result.dump();
+    EXPECT_EQ(result.at("contacted_urls"), json::array({"http" + page.at("/start")}));
+    LookupCounter lookups;
+    result = chat.executeTool("web_fetch", {{"url", "https://example.invalid/not-contacted"}});
+    EXPECT_TRUE(has(result.value("error", ""), "Internet access is off")) << result.dump();
+    EXPECT_EQ(lookups.lookups.load(), 0);
+    EXPECT_EQ(page.hits.load(), 1);
+}
+
+TEST(WebRequestsTest, ConcurrentToolsShareASingleSlotForTheSameHost) {
+    AllowPrivateFetch allow;
+    LocalServer page;
+    page.srv.Get("/data", [](const auto&, auto& res) { res.set_content("data", "text/plain"); });
+    page.start();
+    WebRequestLimits limits;
+    limits.timeout = std::chrono::seconds(1);
+    limits.interval = std::chrono::seconds(30);
+    auto requests = std::make_shared<WebRequests>(limits);
+    auto fetchOne = [&] {
+        ToolRegistry chat;
+        chat.registerTool(WebTools::webFetch(nullptr, requests));
+        return chat.executeTool("web_fetch", {{"url", "http" + page.at("/data")}});
+    };
+    json first;
+    std::thread worker([&] { first = fetchOne(); });
+    const auto second = fetchOne();
+    worker.join();
+    EXPECT_EQ(page.hits.load(), 1);
+    const bool oneWon = first.value("status", "") == "success";
+    EXPECT_NE(oneWon, second.value("status", "") == "success") << first.dump() << second.dump();
+    EXPECT_TRUE(has((oneWon ? second : first).value("error", ""), "time limit"));
+}
+
+TEST(WebDownload, PreservesBytesAndChecksEveryRedirectAndFinalDestination) {
+    namespace fs = std::filesystem;
+    AllowPrivateFetch allow;
+    LocalServer page;
+    const std::string data("A\0B\xff", 4);
+    page.srv.Get("/data", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_header("Content-Disposition", "attachment; filename=other.exe");
+        res.set_content(data, "application/octet-stream");
+    });
+    page.srv.Get("/start", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/data"); });
+    page.srv.Get("/blocked", [](const httplib::Request&, httplib::Response& res) {
+        res.set_redirect("http://127.0.0.1:22/data");
+    });
+    page.srv.Get("/partial", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 206;
+        res.set_content("partial", "text/plain");
+    });
+    page.start();
+    const auto dir = fs::canonical(fs::temp_directory_path()) / ("gaia-download-" + std::to_string(page.port));
+    const auto target = dir / "file.bin";
+    ASSERT_TRUE(fs::create_directory(dir));
+    ToolRegistry reg;
+    int checks = 0;
+    reg.registerTool(WebTools::downloadFile([&](const std::string&) {
+        ++checks;
+        return std::string();
+    }));
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    auto get = [&](const std::string& route) {
+        return reg.executeTool("download_file", {{"url", "http" + page.at(route)}, {"path", target.u8string()}});
+    };
+    EXPECT_TRUE(get("/blocked").contains("error"));
+    EXPECT_TRUE(get("/partial").contains("error"));
+    EXPECT_FALSE(fs::exists(target));
+    checks = 0;
+    const auto result = get("/start");
+    EXPECT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(checks, 2);
+    std::ifstream in(target, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), data);
+    in.close();
+    EXPECT_FALSE(fs::exists(dir / "other.exe"));
+    EXPECT_EQ(std::distance(fs::directory_iterator(dir), fs::directory_iterator()), 1);
+    fs::remove_all(dir);
+}
+
 TEST(WebFetchUrlCase, ALowerCaseSchemeIsFetched) {
     LocalServer page;
     page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("hello page", "text/plain"); });
@@ -268,7 +447,12 @@ TEST(WebFetchTimeLimit, OneLimitCoversTheWholeRedirectChain) {
     AllowPrivateFetch allow;
     TimeLimit limit(std::chrono::milliseconds(1000));
     const auto started = std::chrono::steady_clock::now();
-    const json r = fetch("http" + page.at("/hop/1"));
+    WebRequestLimits limits;
+    limits.interval = std::chrono::milliseconds(1);
+    ToolRegistry chat;
+    chat.registerTool(WebTools::webFetch(nullptr, std::make_shared<WebRequests>(limits)));
+    const json r = chat.executeTool("web_fetch", {{"url", "http" + page.at("/hop/1")}});
+    EXPECT_GE(page.hits.load(), 2);
     EXPECT_LT(secondsSince(started), 1.8) << r.dump();
     EXPECT_EQ(r.value("status", ""), "error") << r.dump();
     EXPECT_TRUE(has(r.value("error", ""), "redirects included")) << r.dump();
@@ -407,6 +591,84 @@ TEST(WebSearchRateLimit, ASearchWaitsOutABlockAndSaysSo) {
     EXPECT_GE(r.value("waited_seconds", 0), 1) << r.dump();
     ASSERT_FALSE(said.empty());
     EXPECT_TRUE(has(said[0], "DuckDuckGo is limiting searches. Trying again in ")) << said[0];
+}
+
+// The waits a person really gets, checked without spending them.
+TEST(WebSearchRateLimit, ABlockThatStaysIsAskedAgainAfterOneThreeSixAndTenMinutes) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    LocalServer s;
+    std::mutex mu;
+    std::vector<long long> askedAt;
+    s.srv.Post("/s", [&](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lock(mu);
+        askedAt.push_back(std::chrono::duration_cast<std::chrono::seconds>(WebTools::searchWaitSkippedForTests()).count());
+        res.status = 202;
+        res.set_content("", "text/html");
+    });
+    s.start();
+    AllowPrivateFetch allow;
+    std::vector<std::string> said;
+    const auto patience = std::make_shared<SearchPatience>(SearchPatience::kDefault,
+                                                           [&said](const std::string& m) { said.push_back(m); });
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"), patience);
+    EXPECT_LT(secondsSince(started), 30.0) << "the waits were spent for real";
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+
+    std::lock_guard<std::mutex> lock(mu);
+    const std::vector<long long> planned{0, 60, 180, 360, 600};
+    ASSERT_EQ(askedAt.size(), planned.size()) << r.dump();
+    for (size_t i = 0; i < planned.size(); ++i) {
+        EXPECT_LE(askedAt[i], planned[i]) << "try " << i;
+        EXPECT_GE(askedAt[i], planned[i] - 10) << "try " << i;  // real time spent on the requests counts too
+    }
+    // Every 15 seconds of the ten minutes, so the wait never goes quiet.
+    EXPECT_GE(said.size(), 36u);
+    for (const std::string& m : said) EXPECT_TRUE(has(m, "DuckDuckGo is limiting searches. Trying again in ")) << m;
+}
+
+// A person who is watching can ask again, so they get an answer after about a minute, not eleven.
+TEST(WebSearchRateLimit, AWatchedSearchStopsAtTheSecondRefusalAndNamesTheKeyOnce) {
+    struct SkippedWaits {
+        SkippedWaits() { reset(true); }
+        ~SkippedWaits() { reset(false); }
+        static void reset(bool skip) {
+            WebTools::skipSearchWaitsForTests(skip);
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } skippedWaits;
+    RateLimitedSearch s(1000, "");
+    AllowPrivateFetch allow;
+    const auto patience = std::make_shared<SearchPatience>(SearchPatience::kWatched);
+    const std::string endpoint = "http" + s.at("/s");
+    const std::string first = search(endpoint, patience).value("error", "");
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_LE(WebTools::searchWaitSkippedForTests().count(), 60 * 1000);
+    EXPECT_TRUE(has(first, "the web search was refused, so nothing in it was looked up just now")) << first;
+    EXPECT_TRUE(has(first, "asking again later can work")) << first;
+    EXPECT_TRUE(has(first, "TAVILY_API_KEY")) << first;
+
+    // Another search in the same turn ends at once, without asking DuckDuckGo again.
+    const std::string second = search(endpoint, patience).value("error", "");
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_TRUE(has(second, "the web search was refused, so nothing in it was looked up just now")) << second;
+    EXPECT_FALSE(has(second, "TAVILY_API_KEY")) << second;
+
+    // A fresh turn gets another 90 seconds, but the second refusal still asks for two minutes.
+    const auto waited = WebTools::searchWaitSkippedForTests();
+    patience->refill();
+    const json next = search(endpoint, patience);
+    EXPECT_TRUE(next.value("search_unavailable", false)) << next.dump();
+    EXPECT_GT(next.value("retry_after_seconds", 0), 90);
+    EXPECT_EQ(WebTools::searchWaitSkippedForTests(), waited);
+    EXPECT_EQ(s.served.load(), 2);
 }
 
 // DuckDuckGo refused gaiacpp's second search when it came within 12 seconds, from a new process too.

@@ -18,8 +18,8 @@ from gaia.eval import tool_cost  # noqa: E402
 def test_retrieval_binds_the_flagships_search_keys_unchanged():
     from unittest.mock import MagicMock
 
-    from gaiapy.agent import GaiaAgent
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.agent import GaiaAgent
+    from gaia_reference.chat_agent import ChatAgent
 
     from gaia.eval.retrieval.harness import agent_query_tool
 

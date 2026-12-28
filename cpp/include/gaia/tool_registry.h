@@ -52,13 +52,20 @@ using ToolConfirmRoute =
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
 
+/// A connector (MCP) tool's chat-only grant key ("mcp:tide:tide_height"), or "" for any other
+/// tool. An MCP tool's next call can do something else, so it is never kept for every chat.
+GAIA_API std::string mcpGrantKey(const ToolInfo& tool);
+
 /// The key an "always" answer saves and a later call is matched on, or "" when this call
 /// can't be granted. A tool with a scope rule is granted by grantKeyOf(); one without is
-/// granted whole, except a connector (MCP) tool, whose calls differ by what they act on.
+/// granted whole, and a connector (MCP) tool by mcpGrantKey(), for this chat only.
 GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
 
 /// Whether a prompt for this call may offer "always allow".
 inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
+
+/// The grant a card's "always" records, or "" when it offers none.
+GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
 
 class TurnRecorder;
 
@@ -69,6 +76,10 @@ public:
 
     /// Install (or clear, with {}) the pre-confirmation check.
     void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
+
+    /// Install (or clear, with {}) the check on settings that can change while a card is open. Runs
+    /// with the pre-check and again once the call is approved, so it must only read.
+    void setSettingsCheck(ToolPreCheck check) { settingsCheck_ = std::move(check); }
 
     /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
     void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
@@ -82,6 +93,10 @@ public:
 
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
+    /// An isolated executor may handle a gated command instead of allowing the normal callback.
+    /// A result is final, including errors. nullopt leaves the approval policy unchanged.
+    void setSandboxExecutor(ToolPreCheck run) { sandboxExecutor_ = std::move(run); }
 
     /// Install (or clear, with {}) the observer told of each call that is about to run.
     void setRunObserver(ToolRunObserver observer) { runObserver_ = std::move(observer); }
@@ -106,10 +121,9 @@ public:
     /// @return Pointer to ToolInfo if found, nullptr otherwise.
     const ToolInfo* findTool(const std::string& name) const;
 
-    /// Resolve an unrecognized tool name to a registered one.
-    /// Handles common LLM mistakes (unprefixed MCP names, case-insensitive match).
-    /// Mirrors Python Agent._resolve_tool_name().
-    /// @return Resolved name, or empty string if no unique match.
+    /// The registered tool a call by this name runs: the exact name first, then the
+    /// same name in another case, then a unique ending (an MCP name without its prefix).
+    /// @return Resolved name, or empty string if none, several, or the name isKeptOut().
     std::string resolveName(const std::string& name) const;
 
     /// *args* without the tool's display-only arguments: what makes two calls the same call.
@@ -157,6 +171,10 @@ public:
     /// Whether withholdTools() or allowOnlyTools() keeps a tool of this name out.
     bool isWithheld(const std::string& name) const;
 
+    /// Whether a call by this name is for a tool that is switched off or withheld, in any case.
+    /// It is refused, never run as a tool with a similar name.
+    bool isKeptOut(const std::string& name) const;
+
     /// Run this CONFIRM tool without asking, as a standing "always allow" grant
     /// would. A DENY policy and a disabled tool still refuse. Forgotten when the
     /// tool is removed, so a tool registered later under the same name doesn't
@@ -169,7 +187,7 @@ public:
     /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
     void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
 
-    /// Why `name` is switched off, "" when it isn't.
+    /// Why `name` is switched off, in any case; "" when it isn't.
     std::string offNotice(const std::string& name) const;
 
     /// Get all registered tools (ordered by name).
@@ -197,6 +215,8 @@ public:
     /// Enforces policy, argument validation, and confirmation before invoking.
     /// @return Tool execution result as JSON.
     json executeTool(const std::string& name, const json& args);
+    /// Whether the last executeTool() on this thread ended in a tool that threw partway, so it may have acted.
+    static bool lastCallBrokeOff();
 
     /// Validate tool arguments against declared ToolParameter schemas.
     /// Called automatically by executeTool() when no custom validateArgs is set.
@@ -295,6 +315,8 @@ private:
     std::string unattendedRemedy_;
 
     ToolPreCheck preCheck_;
+    ToolPreCheck settingsCheck_;
+    ToolPreCheck sandboxExecutor_;
     ToolArgRewrite argRewrite_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;

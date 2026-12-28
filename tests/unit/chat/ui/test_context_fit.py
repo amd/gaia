@@ -73,7 +73,6 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "on")
     monkeypatch.setattr(history, "model_context_window", lambda model, **kw: WINDOW)
     monkeypatch.setattr(helpers, "resolve_session_model", lambda *a, **k: (MODEL, None))
-    monkeypatch.setattr(helpers, "_turn_program", lambda agent_type: "gaiapy")
     helpers._agent_cache.clear()
     with helpers._relayed_contexts_lock:
         helpers._relayed_contexts.clear()
@@ -190,21 +189,15 @@ async def test_a_larger_window_fits(db):
     assert view["overhead_measured"] is False
 
 
-async def test_fit_names_why_summaries_cannot_run(db, monkeypatch):
+async def test_fit_offers_native_summaries(db):
     sid = _chat(db, turns=1)
-    monkeypatch.setattr(helpers, "_turn_program", lambda agent_type: "gaiacpp")
     view = await chat.get_context_fit(sid, db=db)
-    assert view["summaries"] == {"available": False, "blocker": "harness"}
-    monkeypatch.setattr(helpers, "_turn_program", lambda agent_type: "gaiapy")
-    monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off")
-    view = await chat.get_context_fit(sid, db=db)
-    assert view["summaries"] == {"available": False, "blocker": "locked"}
+    assert view["summaries"] == {"available": True, "blocker": None}
 
 
 async def test_summaries_turned_off_are_named_whichever_agent_runs(db, monkeypatch):
     # gaiacpp honours the same switch, so with summaries off it hides turns too.
     sid = _chat(db, turns=1)
-    monkeypatch.setattr(helpers, "_turn_program", lambda agent_type: "gaiacpp")
     monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off")
     view = await chat.get_context_fit(sid, db=db)
     assert view["summaries"] == {"available": False, "blocker": "locked"}
@@ -226,24 +219,21 @@ async def test_fit_for_an_unknown_chat_is_404(db):
     assert err.value.status_code == 404
 
 
-async def test_the_relayed_turns_match_what_the_sidecar_folds(db):
-    """The summary is keyed by the turns; the sidecar must find the one stored here."""
-    _as_model_turns = pytest.importorskip("gaiapy.server")._as_model_turns
+@pytest.mark.parametrize("agent_type", ["gaia", "chat"])
+async def test_fit_uses_the_tool_messages_sent_to_the_native_agent(
+    db, monkeypatch, agent_type
+):
+    from gaia.llm import lemonade_client
 
-    from gaia.agents.base.history import transcript_turns
-    from gaia.llm.lemonade_client import uses_native_tool_calls
-
+    monkeypatch.setattr(lemonade_client, "uses_native_tool_calls", lambda model: False)
     sid = _chat(db, turns=3, size=10)
-    # As the relay sends them: over HTTP as JSON.
-    sent = json.loads(
-        json.dumps(transcript_turns(helpers.model_context_messages(db, sid)))
-    )
-    sidecar_agent = SimpleNamespace(
-        _uses_native_tool_calls=lambda: uses_native_tool_calls(MODEL)
-    )
-    sidecar = _as_model_turns(sidecar_agent, sent)
-    ours = context_fit._chat_turns(db, sid, None, MODEL)
-    assert hc.chain_keys(ours) == hc.chain_keys(sidecar)
+    transcript = history.transcript_turns(helpers.model_context_messages(db, sid))
+    sent = json.loads(json.dumps(transcript))
+    assert any(m["role"] == "tool" for t in sent for m in t)
+    native = context_fit._native_chat({"agent_type": agent_type}, None)
+    assert native
+    ours = context_fit._chat_turns(db, sid, None, MODEL, native=native)
+    assert hc.chain_keys(ours) == hc.chain_keys(sent)
 
 
 # ---------------------------------------------------------------- the fold
@@ -269,16 +259,29 @@ async def test_compact_folds_so_the_history_fits_and_the_next_turn_reuses_it(
     assert call["messages"][0]["role"] == "system"
     assert call["messages"][1]["role"] == "user"
     assert "TRANSCRIPT" in call["messages"][1]["content"]
+    assert "lease 0 text" not in call["messages"][1]["content"]
+    assert "Question 0" in call["messages"][1]["content"]
     assert call["auto_download"] is False and call["stream"] is False
     assert 0 < call["max_tokens"] <= hc.SUMMARY_MAX_TOKENS + hc.REPLY_HEADROOM
 
     # The sidecar's next turn finds it with no new model call.
-    turns = context_fit._chat_turns(db, sid, None, MODEL)
+    turns = context_fit._chat_turns(db, sid, None, MODEL, native=True)
     calls = len(client.calls)
-    agent = SimpleNamespace(
-        chat=SimpleNamespace(send_messages=None), _history_scope=f"session:{sid}"
+    handler = SimpleNamespace()
+    view = helpers._relayed_turns(
+        turns,
+        MODEL,
+        "next",
+        handler,
+        sid,
+        complete=True,
+        saved=hc.saved_resize_summary(f"session:{sid}", turns),
     )
-    view = hc.compact_turns(agent, turns, budget)
+    assert handler.relay_hidden_turns == result["turns_folded"]
+    assert len(view) == len(turns) - result["turns_folded"]
+    assert hc.strip_summary(view[0]) == turns[result["turns_folded"]]
+    assert view[1:] == turns[result["turns_folded"] + 1 :]
+    assert turns == history.transcript_turns(helpers.model_context_messages(db, sid))
     assert len(client.calls) == calls
     record = hc.SummaryStore(f"session:{sid}").records()[-1]
     assert view[0][0]["content"].startswith(hc.render_block(record.text))
@@ -349,16 +352,80 @@ async def test_a_model_that_did_not_load_is_never_asked(db, client):
 
 async def test_compact_refuses_where_summaries_cannot_run(db, client, monkeypatch):
     sid = _chat(db)
-    monkeypatch.setattr(helpers, "_turn_program", lambda agent_type: "gaiacpp")
+    monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off")
     with pytest.raises(HTTPException) as err:
         await chat.compact_chat_history(
             sid, chat.CompactRequest(ctx_size=32768), _http(), db=db
         )
     assert err.value.status_code == 409
-    assert "Fast and light" in err.value.detail
+    assert hc.COMPACTION_ENV_VAR in err.value.detail
     assert client.calls == []
 
 
-def test_a_model_listed_under_its_user_name_counts_as_loaded():
+async def test_a_model_listed_under_its_user_name_counts_as_loaded():
     assert context_fit._is_loaded(FakeClient(), f"user.{MODEL}")
     assert not context_fit._is_loaded(FakeClient(), "another-model")
+
+
+async def test_a_saved_resize_summary_does_not_quote_removable_tool_results():
+    question = {"role": "user", "content": "Compare these files."}
+    answer = {"role": "assistant", "content": "Both files have three columns."}
+    tool_call = {
+        "role": "assistant",
+        "tool_calls": [
+            {"id": "a", "function": {"name": "file_read", "arguments": "{}"}},
+        ],
+    }
+    safe = {"role": "tool", "name": "calculate", "content": "3"}
+    turn = [
+        question,
+        tool_call,
+        {"role": "tool", "tool_call_id": "a", "content": "private file contents"},
+        {"role": "tool", "name": "query_documents", "content": "private passage"},
+        {
+            "role": "user",
+            "content": "[Result from summarize_document]: private summary",
+        },
+        {"role": "user", "content": "[Recorded tool result: read_file] private text"},
+        {"role": "tool", "name": "read_tool_output", "content": "more file text"},
+        {"role": "user", "content": "[Result from read_tool_output]: page two"},
+        safe,
+        answer,
+    ]
+    original = json.loads(json.dumps(turn))
+    assert hc._resize_source(turn) == [question, tool_call, safe, answer]
+    assert turn == original
+
+
+async def test_an_unfiltered_summary_cannot_reintroduce_a_removed_file(db, client):
+    sid = _chat(db)
+    _measured(sid)
+    scope = f"session:{sid}"
+    turns = history.transcript_turns(helpers.model_context_messages(db, sid))
+    store = hc.SummaryStore(scope)
+    store.add(
+        hc.SummaryRecord(
+            boundary=10,
+            chain=hc.chain_keys(turns)[9],
+            requests=["Please read it"],
+            notes="- private-marker",
+            text="- private-marker",
+            tokens_before=39000,
+        )
+    )
+    assert hc.saved_resize_summary(scope, turns) is None
+    before = await chat.get_context_fit(sid, ctx_size=32768, db=db)
+    assert not before["fit"]["fits"]
+    done = await chat.compact_chat_history(
+        sid, chat.CompactRequest(ctx_size=32768), _http(), db=db
+    )
+    assert done["fits"] and done["turns_folded"] > 0
+    assert client.calls
+    assert "private-marker" not in json.dumps(client.calls)
+    saved = hc.saved_resize_summary(scope, turns)
+    assert saved and "private-marker" not in saved.text
+    hc._refit(saved, 8192, store)
+    assert hc.saved_resize_summary(scope, turns).chain == saved.chain
+    # Even a filtered read remains part of the transcript identity.
+    turns[0][2]["content"] = "changed evidence"
+    assert hc.saved_resize_summary(scope, turns) is None

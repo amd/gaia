@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../../../services/api';
 import { useChatStore } from '../../../stores/chatStore';
 import { SETTINGS } from '../../../test/setupApiMocks';
@@ -107,6 +107,24 @@ describe('DeveloperSettings', () => {
         expect(await screen.findByText(/must be one of gaia, claude-code/)).toBeInTheDocument();
     });
 
+    describe('tools for small models', () => {
+        afterEach(() => act(() => useChatStore.getState().setLocale('en')));
+
+        it.each([
+            ['en', 'a tool set for all models'],
+            ['de', 'einen Tool-Satz für alle Modelle'],
+            ['es-419', 'herramientas para todos los modelos'],
+            ['pt-BR', 'ferramentas para todos os modelos'],
+            ['ar', 'مجموعة أدوات لكل النماذج'],
+        ] as const)('explains the override without advertising a skill store in %s', async (locale, text) => {
+            mockedApi.getSettings.mockResolvedValue(settings(RUNNING));
+            act(() => useChatStore.getState().setLocale(locale));
+            render(<DeveloperSettings />);
+            const hint = await screen.findByText(text, { exact: false });
+            expect(hint).not.toHaveTextContent(/hub|central de skills|متجر مهارات/i);
+        });
+    });
+
     it('forces every tool onto small models and warns that it is untested', async () => {
         mockedApi.getSettings.mockResolvedValue(settings(RUNNING));
         mockedApi.updateSettings.mockResolvedValue(settings({ ...RUNNING, feature_tier: 'full' }));
@@ -144,11 +162,11 @@ describe('DeveloperSettings', () => {
         expect(useChatStore.getState().settingsSection).toBe('model');
     });
 
-    it('says the Fast and light agent holds it back', async () => {
+    it('explains how to supply the engineering service', async () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_mode: true, developer_mode_blocked_by: 'harness' }));
         render(<DeveloperSettings />);
-        expect(await screen.findByText(/Fast and light can't work on GAIA's code/)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Choose an agent' })).toBeInTheDocument();
+        expect(await screen.findByText(/GAIA_ENGINEERING_PYTHON/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Choose an agent' })).toBeNull();
     });
 
     it('locks the switch when the environment decided it', async () => {

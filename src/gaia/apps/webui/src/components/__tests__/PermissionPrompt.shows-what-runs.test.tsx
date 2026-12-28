@@ -49,7 +49,63 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+it('shows both complete sections from the native skill review', () => {
+    const summary = 'Replace ' + 'old instruction '.repeat(200) + 'with ' + 'new instruction '.repeat(100) + 'last step?';
+    show({ tool: 'review_skill_suggestion', toolArgs: { id: 'delta', _exact_text: 'partial' }, summary });
+    expect(screen.getByTestId('perm-exact-text').textContent).toBe(summary);
+});
+
 describe('a permission card shows what will run', () => {
+    it('identifies the entire document sent to the chat model', () => {
+        const card = show({
+            tool: 'summarize_document',
+            toolArgs: {
+                file_path: '/reports/budget.pdf',
+                _risk_note: 'Send the full indexed text to the configured chat model? This can use multiple model requests.',
+            },
+        });
+        expect(card).toHaveTextContent('/reports/budget.pdf');
+        expect(card).toHaveTextContent('full indexed text');
+        expect(card).toHaveTextContent('multiple model requests');
+    });
+
+    it('shows the folder and explains what will happen on future turns', () => {
+        const card = show({
+            tool: 'add_watch_directory',
+            toolArgs: {
+                path: '/reports', directory: '/reports',
+                _risk_note: 'New and changed files in this folder and its subfolders will be indexed before each turn.',
+            },
+        });
+        expect(card).toHaveTextContent('/reports');
+        expect(card).toHaveTextContent('subfolders will be indexed before each turn');
+    });
+
+    it('shows the download URL and the exact destination together', () => {
+        const card = show({
+            tool: 'download_file',
+            toolArgs: { url: 'https://example.org/report.csv', path: '/reports/new\u200B.csv' },
+        });
+        const detail = card.querySelector('.perm-card-detail code');
+        expect(detail).toHaveTextContent('https://example.org/report.csv');
+        expect(detail).toHaveTextContent('/reports/new[U+200B].csv');
+        expect(screen.getByTestId('perm-hidden-note')).toBeInTheDocument();
+    });
+
+    it('names the source and replacement when exporting an indexed document', () => {
+        const card = show({
+            tool: 'write_file',
+            toolArgs: {
+                file_path: 'copy.md',
+                from_document: 'sales.pdf',
+                _risk_note: 'Save all indexed text from sales.pdf to copy.md? This replaces any existing destination file.',
+            },
+        });
+        expect(card).toHaveTextContent('sales.pdf');
+        expect(card).toHaveTextContent('copy.md');
+        expect(card).toHaveTextContent('replaces any existing destination file');
+    });
+
     it('shows a zero-width character in a file name as a code, with a note', () => {
         const card = show({ tool: 'write_file', toolArgs: { file_path: 'C:\\w\\inv\u200Boice.txt', content: 'x' } });
         expect(card).toHaveTextContent('inv[U+200B]oice.txt');

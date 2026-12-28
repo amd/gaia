@@ -96,15 +96,25 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 def published_on_hub_message(name: str) -> str:
     """The refusal for a skill the hub publishes — install checks its signature."""
     return (
-        f"{name} is published on the GAIA hub. Install it with `gaia skill "
-        f"install {name}` (or ask GAIA to install it), which checks its signature."
+        f"{name} is published. Ask GAIA to install it or run `gaia skill "
+        f"install {name}`. Installation checks its signature."
+    )
+
+
+def _published_on_hub_error(name: str) -> SkillCaptureError:
+    return SkillCaptureError(
+        published_on_hub_message(name),
+        app_message=(
+            f"GAIA didn't capture {name!r} because it's a published skill. "
+            "Ask GAIA to install it so it can check the signature."
+        ),
     )
 
 
 def failed_verification_message(name: str) -> str:
     """The refusal for a skill whose hub install failed verification."""
     return (
-        f"{name} failed verification on the GAIA hub: its signature or "
+        f"{name} failed verification. Its signature or "
         "checksum does not match what was published, so it may have been "
         "tampered with. It must not be obtained any other way, and GAIA will "
         "not install it by another route — do not fetch it, capture it, "
@@ -223,11 +233,15 @@ def refuse_hub_url(url: str) -> None:
     if not on_hub:
         return
     if name and NAME_PATTERN.match(name):
-        raise SkillCaptureError(published_on_hub_message(name))
+        raise _published_on_hub_error(name)
     raise SkillCaptureError(
-        f"{url.strip()} is on the GAIA hub. Skills published there are installed "
-        "with `gaia skill install <name>` (or by asking GAIA to install them), "
-        "which checks their signature. Find the name with `gaia skill search`."
+        f"{url.strip()} points to the download server for published skills. "
+        "Ask GAIA to install the skill or run `gaia skill install <name>` "
+        "to check its signature. Find the name with `gaia skill search`.",
+        app_message=(
+            "GAIA can't capture published skills from this link. Ask GAIA to "
+            "find and install the skill so it can check the signature."
+        ),
     )
 
 
@@ -247,10 +261,14 @@ def published_skill_names() -> FrozenSet[str]:
         found = search_skills("")
     except SkillError as exc:
         raise SkillCaptureError(
-            "Could not read the GAIA hub catalog, so this skill was not "
-            "captured: a skill published on the hub must be installed with "
-            "`gaia skill install <name>`, and the catalog is how capture tells. "
-            f"Reconnect and retry, or check GAIA_HUB_URL. Details: {exc}"
+            "Could not check whether this skill is published, so it was not "
+            "captured. Published skills require a signature check at install. "
+            f"Reconnect and retry, or check GAIA_HUB_URL. Details: {exc}",
+            app_message=(
+                "GAIA didn't capture this skill because it couldn't check "
+                "whether it's published. Published skills need a signature "
+                "check during installation. Check your connection and try again."
+            ),
         ) from exc
     names = set()
     for entry in found.entries:
@@ -285,7 +303,7 @@ def refuse_published_skill(
     published = published_skill_names()
     for name in wanted:
         if name in published:
-            raise SkillCaptureError(published_on_hub_message(name))
+            raise _published_on_hub_error(name)
 
 
 @dataclass
@@ -598,7 +616,11 @@ def capture_skill(
             raise SkillCaptureError(
                 f"Skill '{final_name}' already exists at {target}. Remove it "
                 f"first ('gaia skill remove {final_name}') or capture under a "
-                "different name."
+                "different name.",
+                app_message=(
+                    f"A skill named {final_name!r} already exists. GAIA left it "
+                    "unchanged. Choose a different name for the new skill."
+                ),
             )
 
         destination_root.mkdir(parents=True, exist_ok=True)
@@ -1024,8 +1046,8 @@ def promote_skill(
     if entry is None or not entry.captured:
         raise SkillCaptureError(
             f"Skill '{safe_name}' was not captured or imported, so there is "
-            "nothing to promote. Hub installs earn trust through the install "
-            "gauntlet ('gaia skill install'). Promote only lifts the code "
+            "nothing to promote. GAIA checks published skills during "
+            "installation ('gaia skill install'). Promote only lifts the code "
             f"deferral on captured and imported skills. See {_DOCS}"
         )
 

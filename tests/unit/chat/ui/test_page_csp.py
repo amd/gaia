@@ -5,11 +5,13 @@
 
 import base64
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.ui import csp
 from gaia.ui.server import create_app
 
 THEME_SCRIPT = "document.documentElement.setAttribute('data-theme', 'dark');"
@@ -70,6 +72,8 @@ def test_the_no_build_page_has_a_policy_without_inline_scripts(tmp_path):
     app = create_app(webui_dist=str(tmp_path / "missing"), db_path=":memory:")
     response = TestClient(app, raise_server_exceptions=False).get("/")
     assert _policy(response)["script-src"] == ["'self'"]
+    shared = Path(csp.__file__).with_name("csp.json")
+    assert _policy(response) == json.loads(shared.read_text(encoding="utf-8"))
 
 
 def test_images_load_only_from_the_app_itself(client):

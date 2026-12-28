@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import threading
 import time
+from copy import deepcopy
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from gaia.computer.errors import (
@@ -95,6 +97,14 @@ def approval_key(verb: str, args: Optional[Dict[str, Any]]) -> str:
     return f"{verb}:{json.dumps(kept, sort_keys=True)}"
 
 
+@dataclass(eq=False)
+class _BatchApproval:
+    """A pending approval is claimed once by a matching batch invocation."""
+
+    pending_tag: Optional[str] = None
+    recorded: set[int] = field(default_factory=set)
+
+
 class Computer:
     """The PC, as a set of resources the caller can find, read and change."""
 
@@ -148,7 +158,7 @@ class Computer:
             for kind in provider.kinds:
                 self._by_kind.setdefault(kind, []).append(provider)
         self._saved: Dict[str, Tuple[str, Dict[int, Any], int]] = {}
-        self._approved: List[Tuple[str, int, float, str]] = []
+        self._approved: List[Tuple[str, int, float, Optional[_BatchApproval]]] = []
         self._lock = threading.Lock()
         # One change at a time: read-old, set and read-back must not interleave.
         self._change_lock = threading.RLock()
@@ -328,14 +338,17 @@ class Computer:
 
     # -- a person's approval -------------------------------------------------
 
-    def approve_once(
-        self, verb: str, args: Optional[Dict[str, Any]], *, _tag: str = ""
-    ) -> None:
+    def approve_once(self, verb: str, args: Optional[Dict[str, Any]]) -> None:
         """Record that a person approved exactly this call.
 
         The host calls this only after its own prompt returned yes. The
         approval is spent by the next matching call and cannot be reused.
         """
+        key = self._approval_key(verb, args)
+        with self._lock:
+            self._approved.append((key, self.gate.epoch, time.monotonic(), None))
+
+    def _approval_key(self, verb: str, args: Optional[Dict[str, Any]]) -> str:
         verb = str(verb).removeprefix("pc_")
         args = dict(args) if isinstance(args, dict) else {}
         if verb == "set":
@@ -348,10 +361,7 @@ class Computer:
             args = self._restore_call(str(args.get("handle") or "last").strip())
         if verb in ("set", "act"):
             args["identity"] = self._identity(str(args.get("address", "")))
-        with self._lock:
-            self._approved.append(
-                (approval_key(verb, args), self.gate.epoch, time.monotonic(), _tag)
-            )
+        return approval_key(verb, args)
 
     def _identity(self, address: str) -> str:
         """What is at *address* now, so an approval cannot outlive a reused address."""
@@ -380,11 +390,13 @@ class Computer:
             _, _, entries = self._restore_plan(handle)
         except ComputerError:
             entries = []
+        return self._restore_args(handle, entries)
+
+    @staticmethod
+    def _restore_args(handle: str, entries: Sequence[Entry]) -> Dict[str, Any]:
         return {"handle": handle, "undoes": ",".join(str(e.seq) for e in entries)}
 
-    def approve_call(
-        self, tool_name: str, tool_args: Optional[Dict[str, Any]], *, _tag: str = ""
-    ) -> None:
+    def approve_call(self, tool_name: str, tool_args: Optional[Dict[str, Any]]) -> None:
         """Record a person's approval for one tool call, as the tool will make it.
 
         Hosts call this, with the tool's own name and arguments, only after
@@ -392,6 +404,26 @@ class Computer:
         """
         args = tool_args if isinstance(tool_args, dict) else {}
         verb = str(tool_name).removeprefix("pc_")
+        if verb == "batch":
+            # Validate and bind every target before publishing any approval.
+            steps, verbs = self._validated_batch(args.get("steps"))
+            epoch, now = self.gate.epoch, time.monotonic()
+            batch = _BatchApproval(self._batch_tag(steps))
+            keys = [
+                self._tool_key(action, step)
+                for action, step in zip(verbs, steps)
+                if self.needs_person(action, step)
+            ]
+            with self._lock:
+                self._approved.extend((key, epoch, now, batch) for key in keys if key)
+            return
+        key = self._tool_key(verb, args)
+        if key:
+            with self._lock:
+                self._approved.append((key, self.gate.epoch, time.monotonic(), None))
+
+    def _tool_key(self, verb: str, args: Dict[str, Any]) -> Optional[str]:
+        """Bind the tool's argument names and defaults to the engine call."""
         address = str(args.get("address", ""))
         if verb == "set":
             call = {
@@ -405,45 +437,55 @@ class Computer:
                 call["value"] = args["value"]
         elif verb == "restore":
             call = {"handle": args.get("handle")}
-        elif verb == "batch":
-            # One prompt covered the whole batch; each risky step gets its own
-            # single-use approval, so nothing outside the batch can spend it.
-            tag = self._batch_tag(args.get("steps"))
-            for step in self._batch_steps(args):
-                if self.needs_person(step.get("do", ""), step):
-                    self.approve_call(str(step.get("do", "")), step, _tag=tag)
-            return
         else:
-            return
-        self.approve_once(verb, call, _tag=_tag)
+            return None
+        return self._approval_key(verb, call)
 
     @staticmethod
     def _batch_tag(steps: Any) -> str:
         return "batch:" + json.dumps(steps, sort_keys=True, default=str)
 
-    @staticmethod
-    def _batch_steps(args: Dict[str, Any]) -> List[Dict[str, Any]]:
-        steps = args.get("steps")
-        return (
-            [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
-        )
+    def _claim_batch(self, steps: List[Any]) -> _BatchApproval:
+        tag = self._batch_tag(steps)
+        with self._lock:
+            self._expire_approvals()
+            for _, _, _, batch in self._approved:
+                if batch is not None and batch.pending_tag == tag:
+                    batch.pending_tag = None
+                    return batch
+        # Unapproved batches may still run reversible steps, but may never
+        # borrow a standalone approval or another invocation's remaining steps.
+        return _BatchApproval()
+
+    def _expire_approvals(self) -> None:
+        epoch, now = self.gate.epoch, time.monotonic()
+        self._approved = [
+            a
+            for a in self._approved
+            if a[1] == epoch and now - a[2] <= APPROVAL_SECONDS
+        ]
+
+    def _record_change(self, entry: Entry, batch: Optional[_BatchApproval]) -> None:
+        # Other tasks can write to this journal between two steps.
+        seq = self.journal.record(entry)
+        if batch is not None:
+            batch.recorded.add(seq)
 
     def _spend_approval(
-        self, verb: str, args: Dict[str, Any], risk: Risk, what: str
+        self,
+        verb: str,
+        args: Dict[str, Any],
+        risk: Risk,
+        what: str,
+        batch: Optional[_BatchApproval],
     ) -> None:
         if risk not in NEEDS_PERSON:
             return
         key = approval_key(verb, args)
-        epoch, now = self.gate.epoch, time.monotonic()
         with self._lock:
-            # An approval dies with the level it was given under, and with time.
-            self._approved = [
-                a
-                for a in self._approved
-                if a[1] == epoch and now - a[2] <= APPROVAL_SECONDS
-            ]
+            self._expire_approvals()
             for approval in self._approved:
-                if approval[0] == key:
+                if approval[3] is batch and approval[0] == key:
                     self._approved.remove(approval)
                     return
         raise ApprovalNeeded(what, risk.value)
@@ -604,7 +646,13 @@ class Computer:
         return self._risk_floor(provider, address, risk)
 
     def set(
-        self, address: str, name: str, value: Any, *, _undo_of: Optional[Entry] = None
+        self,
+        address: str,
+        name: str,
+        value: Any,
+        *,
+        _undo_of: Optional[Entry] = None,
+        _batch: Optional[_BatchApproval] = None,
     ) -> Dict[str, Any]:
         """Change a property, confirm it by reading back, and record the old value."""
         provider, resource = self._resolve(address)
@@ -642,6 +690,7 @@ class Computer:
                 },
                 self._set_risk(provider, address, name),
                 f"Changing {name!r} on {address}",
+                _batch,
             )
         shown = (
             (lambda v: f"<text, {len(str(v))} chars>") if spec.typing else (lambda v: v)
@@ -676,7 +725,7 @@ class Computer:
                 # Sent is sent: the record exists even if stop arrived mid-check.
                 if not spec.typing:
                     entry.old = old
-                self.journal.record(entry)
+                self._record_change(entry, _batch)
         if not entry.confirmed:
             raise NotConfirmed(address, name, shown(expected), shown(now))
         out: Dict[str, Any] = {
@@ -691,7 +740,12 @@ class Computer:
         return out
 
     def act(
-        self, address: str, action: str, args: Optional[Dict[str, Any]] = None
+        self,
+        address: str,
+        action: str,
+        args: Optional[Dict[str, Any]] = None,
+        *,
+        _batch: Optional[_BatchApproval] = None,
     ) -> Dict[str, Any]:
         """Perform an action and report whether its effect was confirmed."""
         args = dict(args) if isinstance(args, dict) else {}
@@ -724,6 +778,7 @@ class Computer:
             },
             self._risk_floor(provider, address, spec.risk),
             f"{action} on {address}",
+            _batch,
         )
         with self._change_lock:
             self._authorize(provider, address, acting=True, typing=typing)
@@ -734,7 +789,7 @@ class Computer:
                 entry.confirmed = bool(result.get("confirmed", False))
                 entry.new = "<typed text>" if typing else result
             finally:
-                self.journal.record(entry)
+                self._record_change(entry, _batch)
         if not entry.confirmed:
             raise NotConfirmed(
                 address, action, "done", result.get("detail", "not confirmed")
@@ -854,7 +909,10 @@ class Computer:
         return filled
 
     def _run_step(
-        self, verb: str, step: Dict[str, Any], own_since: Optional[int] = None
+        self,
+        verb: str,
+        step: Dict[str, Any],
+        batch: _BatchApproval,
     ) -> Dict[str, Any]:
         address = str(step.get("address", ""))
         name = str(step.get("property", ""))
@@ -868,11 +926,14 @@ class Computer:
         if verb == "get":
             return self.get(address, name)
         if verb == "set":
-            return self.set(address, name, step.get("value"))
+            return self.set(address, name, step.get("value"), _batch=batch)
         if verb == "act":
             value = step.get("value")
             return self.act(
-                address, str(step.get("action", "")), {"value": value} if value else {}
+                address,
+                str(step.get("action", "")),
+                {"value": value} if value else {},
+                _batch=batch,
             )
         if verb == "wait":
             return self.wait(
@@ -880,7 +941,7 @@ class Computer:
             )
         if verb == "save":
             return self.save(step.get("scope", "layout"))
-        return self.restore(step.get("handle", "last"), _own_since=own_since)
+        return self.restore(step.get("handle", "last"), _batch=batch)
 
     def batch(self, steps: Any) -> Dict[str, Any]:
         """Run several steps in order, stopping at the first that fails.
@@ -890,11 +951,23 @@ class Computer:
         step goes through the same checks, confirmation and journal as a single
         call; a batch is only fewer round trips, never fewer safeguards.
         """
-        self._enter()
+        steps, verbs = self._validated_batch(steps)
+        outputs: List[Dict[str, Any]] = []
+        results: List[Dict[str, Any]] = []
+        batch = self._claim_batch(steps)
+        try:
+            self._enter()
+            return self._run_batch(steps, verbs, outputs, results, batch)
+        finally:
+            with self._lock:
+                self._approved = [a for a in self._approved if a[3] is not batch]
+
+    def _validated_batch(self, steps: Any) -> Tuple[List[Dict[str, Any]], List[str]]:
         if not isinstance(steps, list) or not steps:
             raise NotSupported("steps must be a non-empty list of steps.")
         if len(steps) > MAX_STEPS:
             raise NotSupported(f"A batch may carry at most {MAX_STEPS} steps.")
+        steps = deepcopy(steps)
         verbs = [self._step_verb(step) for step in steps]
         for number, step in enumerate(steps, 1):
             if self._refers_back(step) and not self._is_own_restore(step, steps):
@@ -902,14 +975,7 @@ class Computer:
                     f"Step {number} refers to an earlier result. Only a restore of a "
                     "save made in this batch may do that; split the rest into two calls."
                 )
-        outputs: List[Dict[str, Any]] = []
-        results: List[Dict[str, Any]] = []
-        tag = self._batch_tag(steps)
-        try:
-            return self._run_batch(steps, verbs, outputs, results)
-        finally:
-            with self._lock:
-                self._approved = [a for a in self._approved if a[3] != tag]
+        return steps, verbs
 
     def _run_batch(
         self,
@@ -917,8 +983,8 @@ class Computer:
         verbs: List[str],
         outputs: List[Dict[str, Any]],
         results: List[Dict[str, Any]],
+        batch: _BatchApproval,
     ) -> Dict[str, Any]:
-        mark = self.journal.mark()
         deadline = time.monotonic() + BATCH_SECONDS
         for number, (verb, step) in enumerate(zip(verbs, steps), 1):
             self._check_cancelled()
@@ -934,7 +1000,7 @@ class Computer:
                         _number(call.get("timeout_seconds"), "timeout_seconds", 30.0),
                         left,
                     )
-                out = self._run_step(verb, call, own_since=mark)
+                out = self._run_step(verb, call, batch)
             except Cancelled:
                 raise
             except ComputerError as e:
@@ -1053,18 +1119,25 @@ class Computer:
         return scope, states, entries
 
     def restore(
-        self, handle: str = "last", *, _own_since: Optional[int] = None
+        self,
+        handle: str = "last",
+        *,
+        _batch: Optional[_BatchApproval] = None,
     ) -> Dict[str, Any]:
         """Put back saved state, or undo the most recent change with ``"last"``."""
         self._enter()
         handle = str(handle or "last").strip()
         _, states, entries = self._restore_plan(handle)
         risk = self._restore_risk(entries)
-        if _own_since is not None and all(e.seq > _own_since for e in entries):
+        if _batch is not None and all(e.seq in _batch.recorded for e in entries):
             # Every change being undone was made, and approved, in this same batch.
             risk = Risk.REVERSIBLE
         self._spend_approval(
-            "restore", self._restore_call(handle), risk, f"Restoring {handle}"
+            "restore",
+            self._restore_args(handle, entries),
+            risk,
+            f"Restoring {handle}",
+            _batch,
         )
         if handle == "last" and not entries:
             return {

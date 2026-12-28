@@ -58,13 +58,13 @@ func TestSSEClientImplementsTheLivePermissionInterfaces(t *testing.T) {
 }
 
 func TestTheWireWordsAreTheOnesTheAgentParses(t *testing.T) {
-	// Contract with gaiapy.stdio's DECISION_* constants and the server's
-	// _TOOL_DECISIONS. The agent fails closed on anything else, so a drift here
-	// turns an approval into a silent denial.
+	// The native HTTP sidecar rejects unknown decisions.
 	for decision, want := range map[PermissionDecision]string{
-		PermissionAllow:  "allow",
-		PermissionAlways: "always",
-		PermissionDeny:   "deny",
+		PermissionAllow:         "allow",
+		PermissionAlways:        "always",
+		PermissionAlwaysChanges: "always_changes",
+		PermissionDeny:          "deny",
+		PermissionTimeout:       "timeout",
 	} {
 		got, err := decisionWire(decision)
 		if err != nil {
@@ -119,7 +119,9 @@ func TestEveryDecisionReachesTheAgentVerbatim(t *testing.T) {
 	}{
 		{PermissionAllow, "allow"},
 		{PermissionAlways, "always"},
+		{PermissionAlwaysChanges, "always_changes"},
 		{PermissionDeny, "deny"},
+		{PermissionTimeout, "timeout"},
 	} {
 		f := newFakeRelay(t)
 		c, done := liveRun(t, f)
@@ -129,7 +131,7 @@ func TestEveryDecisionReachesTheAgentVerbatim(t *testing.T) {
 		f.mu.Lock()
 		got := append([]decisionCall(nil), f.decisions...)
 		f.mu.Unlock()
-		if len(got) != 1 || got[0].decision != tc.want {
+		if len(got) != 1 || got[0].decision != tc.want || got[0].confirmID != "c1" || got[0].runID != f.lastQuery().RunID {
 			t.Errorf("decision = %+v, want %q", got, tc.want)
 		}
 		done()

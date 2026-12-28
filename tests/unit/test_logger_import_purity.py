@@ -18,9 +18,7 @@ import logging
 import os
 import subprocess
 import sys
-import types
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -159,7 +157,28 @@ def test_route_console_logging_to_stderr_safe_before_configure(monkeypatch):
         root.removeHandler(probe)
 
 
-def test_flagship_sidecar_writes_gaia_log(monkeypatch, tmp_path):
+@pytest.fixture
+def native_launch(monkeypatch, tmp_path):
+    """Capture the native launch without binding a port or starting a model."""
+    from gaia import harness_cli
+
+    binary = tmp_path / "gaiacpp"
+    launches = []
+
+    def run(command):
+        assert command[0] == str(binary)
+        launches.append(command[1:])
+        return 0
+
+    monkeypatch.setattr(harness_cli, "resolve_gaiacpp", lambda: binary)
+    monkeypatch.setattr(harness_cli, "run_program", run)
+    monkeypatch.delenv("GAIA_HOST_KEYCHAIN_SECRET_FILE", raising=False)
+    monkeypatch.delenv("GAIA_GAIA_SIDECAR_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TOKEN", "test-sidecar-token")
+    return launches
+
+
+def test_flagship_sidecar_writes_gaia_log(monkeypatch, tmp_path, native_launch):
     """Regression: the HTTP sidecar calls configure() so the log file gets
     written. Before the fix, importing the entry point left log_manager as
     None and no log file was created."""
@@ -177,8 +196,8 @@ def test_flagship_sidecar_writes_gaia_log(monkeypatch, tmp_path):
     root.handlers.clear()
 
     try:
-        with patch("uvicorn.run"):
-            entry.main(["--serve", "--host", "127.0.0.1", "--port", "1"])
+        assert entry.main(["--serve", "--host", "127.0.0.1", "--port", "1"]) == 0
+        assert native_launch == [["--host", "127.0.0.1", "--port", "1"]]
 
         assert log_file.exists(), "configure() should have created gaia.log"
 
@@ -199,6 +218,7 @@ def test_flagship_sidecar_writes_gaia_log(monkeypatch, tmp_path):
 # Every process GAIA spawns, or documents running with ``python -m``, must
 # install logging itself now that importing gaia no longer does.
 _ENTRY_POINTS_HELP = [
+    ("gaiapy.entry", "main", ["--help"]),
     ("gaia.cli", "main", None),
     ("gaia.mcp.mcp_bridge", "main", None),
     ("gaia.ui.server", "main", None),
@@ -225,18 +245,15 @@ def unconfigured(monkeypatch, tmp_path):
 
 
 def test_flagship_stdio_transport_configures_logging(
-    unconfigured, monkeypatch, tmp_path
+    unconfigured, native_launch, tmp_path, capsys
 ):
     """Regression: the stdio transport installs GAIA's handlers before moving
     them, so INFO logs and gaia.log output survive. The HTTP sidecar test
     covers the other branch."""
     entry = pytest.importorskip("gaiapy.entry")
-    stdio = types.ModuleType("gaiapy.stdio")
-    stdio.main = lambda argv: 0
-    monkeypatch.setitem(sys.modules, "gaiapy.stdio", stdio)
-
     assert gaia_logger.log_manager is None
     assert entry.main([]) == 0
+    assert native_launch == [["--stdio"]]
     assert gaia_logger.log_manager is not None
 
     log_file = tmp_path / "gaia.log"
@@ -244,6 +261,7 @@ def test_flagship_stdio_transport_configures_logging(
     logger = gaia_logger.get_logger("gaiapy.stdio_test")
     logger.info("stdio regression check")
     assert "stdio regression check" in log_file.read_text(encoding="utf-8")
+    assert capsys.readouterr().out == "", "stdout belongs to the native JSON wire"
 
 
 @pytest.mark.parametrize(
@@ -293,17 +311,13 @@ def test_hub_entry_point_runs_on_core_without_configure(
 
 
 @pytest.mark.parametrize("argv", [[], ["--serve", "--port", "1"]])
-def test_flagship_entry_runs_on_core_without_configure(unconfigured, monkeypatch, argv):
+def test_flagship_entry_runs_on_core_without_configure(
+    unconfigured, monkeypatch, native_launch, argv
+):
     entry = pytest.importorskip("gaiapy.entry")
-    stdio = types.ModuleType("gaiapy.stdio")
-    stdio.main = lambda args: 0
-    monkeypatch.setitem(sys.modules, "gaiapy.stdio", stdio)
     monkeypatch.delattr(gaia_logger, "configure")
-    # --serve needs the caller-auth token a GAIA launcher passes.
-    monkeypatch.delenv("GAIA_GAIA_SIDECAR_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TOKEN", "test-sidecar-token")
-    with patch("uvicorn.run"):
-        assert entry.main(argv) in (0, None)
+    assert entry.main(argv) == 0
+    assert len(native_launch) == 1
     assert gaia_logger.log_manager is None
 
 

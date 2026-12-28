@@ -71,7 +71,7 @@ saved sign-ins back as it opens each site.
 | `browser-pane/browser_batch(steps)` | Run several of the steps above in one call (browser pane only) | each step as if run alone |
 | `browser-pane/browser_dialog(accept)` | Answer the page's alert, confirm or "leave this page?" box: OK or Cancel (browser pane only; a page's `prompt()` can't open in the desktop app) | OK on another site's box, or on one that names an action that can't be undone |
 | `browser-pane/browser_eval(expression)` | Run one JavaScript expression in the page and get its value as JSON, to check app state or storage the page doesn't show (browser pane only, pages on this PC only) | every time, showing the whole script (at most 500 characters); refused on any site not on this PC |
-| `browser-pane/dev_server(action, name, project, errors_only, contains)` | Serve a folder of HTML with no setup, or start, list, stop or read the logs of a dev server from the project's [`.gaia/launch.json`](/guides/agent-ui/desktop#dev-servers); start shows it in the pane (browser pane only) | starting one, once per exact command |
+| `browser-pane/dev_server(action, name, project, errors_only, contains)` | Serve a folder of HTML with no setup, or start, list, stop or read the logs of a dev server from the project's [`.gaia/launch.json`](/guides/agent-ui/desktop#dev-servers); start shows it in the pane (browser pane only) | each new start, even with Full access. Reusing the same running server in this chat needs no new approval |
 
 The `browser-pane/` tools come with the bundled `browser-pane` skill, which the
 agent loads when it needs them, so they add nothing to a chat's prompt until
@@ -110,6 +110,10 @@ page that shows it. `browser_snapshot` is the read that asks; other tools leave
 such a frame out and say so. A frame with no site of its own (a sandboxed or
 `data:` frame) is never read or acted in.
 
+In Fast and light, GAIA reads up to 4,000 characters of a page's text at a time.
+On a longer page, scrolling reads on from there, also in an app where only a
+part of the page scrolls.
+
 A step that needs approval for more than one site (a click in a frame, on a
 page you allowed only once) names every site it hasn't been approved for, and
 asks once, with no **Always allow**. Going back, forward or reloading checks
@@ -122,7 +126,27 @@ headless browser's limits: it does not open or read a private, loopback,
 link-local or reserved address unless it is this chat's dev server or a site
 you chose **Always allow** for. `browser_tabs` shows a tab's address and title
 only for this chat's dev servers and approved sites. A page may open one
-pop-up tab right after a click or keypress, and none otherwise.
+pop-up tab right after a click or keypress, and none otherwise. A tab that
+GAIA's own click opens waits behind the page GAIA is using, and GAIA stays where
+it was; a link you click yourself comes to the front.
+
+Once a page has got a click, a key press or typing, GAIA is told the step was
+done, whatever goes wrong next: the page moves to a site you haven't approved, a
+tab opens, the page closes, crashes or stops answering. The result says what
+happened and not to repeat the step, so an order isn't placed twice. It names a
+site you haven't approved but shows nothing from it.
+
+In the browser pane, a press that sent something, such as an order, can't be
+repeated in the same turn while the site hasn't answered or the page looks as it
+did before. That covers a click, Enter in the form, and opening the page again.
+GAIA waits up to 10 seconds for the answer, and later results from that site say
+what it pressed, how often and whether the site answered. A clear error can be
+tried again, a **+** that changes the page works as often as needed, and your
+next message lifts the block, so "one more, please" works.
+
+Two limits: on a page that changes by itself, such as one with a clock, a press
+can be repeated once after the site has answered. And a button outside a form
+that sends its order to another site isn't noticed.
 
 Elements are addressed by **ref** (`e1`, `e7`) from the last snapshot, never by
 screen coordinates:
@@ -213,13 +237,13 @@ credential store (Windows caps entries near 1280 characters), so GAIA keeps the
 key in the keyring and the ciphertext in a file:
 
 ```
-~/.gaia/browser/sessions/<hash>.enc    AES-GCM, mode 0600
-~/.gaia/browser/sessions/<hash>.json   origin + date only, no secrets
+<GAIA home>/browser/sessions/<hash>.enc    AES-GCM, mode 0600
+<GAIA home>/browser/sessions/<hash>.json   origin + date only, no secrets
 ```
 
 Each blob is bound to its origin, so a session file moved to another site's slot
 fails to decrypt rather than loading the wrong account. `gaia uninstall --purge`
-deletes every saved session, and the desktop app's browser-pane sign-ins with it.
+deletes every session saved in the GAIA home, and the desktop app's browser-pane sign-ins with it.
 
 GAIA does not solve CAPTCHAs or evade bot detection. When a site blocks
 automation, the agent says so.

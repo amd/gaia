@@ -14,6 +14,7 @@ from gaia.computer.engine import Computer, approval_key
 from gaia.computer.errors import (
     AppNotGranted,
     ApprovalNeeded,
+    Cancelled,
     CapabilityOff,
     ComputerError,
     NotFound,
@@ -769,6 +770,156 @@ def test_risky_set_without_approval_changes_nothing():
     assert pc.state["settings"]["time_zone"] == "UTC"
     assert pc.state["events"] == events
     assert computer.journal.entries() == []
+
+
+def test_batch_approval_only_authorizes_the_complete_request_once():
+    computer, _ = make(level=Level.SYSTEM)
+    step = dict(TZ, do="set")
+    steps = [step, {"do": "get", "address": TZ["address"], "property": "value"}]
+    computer.approve_call("pc_batch", {"steps": steps})
+    with pytest.raises(ApprovalNeeded):
+        computer.set(TZ["address"], TZ["property"], TZ["value"])
+    assert computer.batch([step])["completed"] == 0
+    assert computer.batch(steps)["completed"] == 2
+    assert computer.batch(steps)["completed"] == 0
+
+
+def test_batch_cannot_consume_a_standalone_approval():
+    computer, _ = make(level=Level.SYSTEM)
+    computer.approve_call("pc_set", TZ)
+    assert computer.batch([dict(TZ, do="set")])["completed"] == 0
+    assert computer.set(TZ["address"], TZ["property"], TZ["value"])["confirmed"]
+
+
+def test_invalid_batch_never_leaves_a_partial_approval():
+    computer, _ = make(level=Level.SYSTEM)
+    steps = [dict(TZ, do="set"), {"do": "invalid"}]
+    with pytest.raises(NotSupported):
+        computer.approve_call("pc_batch", {"steps": steps})
+    with pytest.raises(NotSupported):
+        computer.batch(steps)
+    with pytest.raises(ApprovalNeeded):
+        computer.set(TZ["address"], TZ["property"], TZ["value"])
+
+
+def test_identical_batches_cannot_share_or_erase_each_others_approval(monkeypatch):
+    computer, _ = make(level=Level.SYSTEM)
+    steps = [dict(TZ, do="set"), dict(TZ, do="set", value="UTC")]
+    computer.approve_call("pc_batch", {"steps": steps})
+    run = computer._run_batch
+
+    def interleave(*args, **kwargs):
+        monkeypatch.setattr(computer, "_run_batch", run)
+        assert computer.batch(steps)["completed"] == 0
+        computer.approve_call("pc_batch", {"steps": steps})
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(computer, "_run_batch", interleave)
+    assert computer.batch(steps)["completed"] == 2
+    assert computer.batch(steps)["completed"] == 2
+    assert computer.batch(steps)["completed"] == 0
+
+
+def test_failed_batch_discards_only_its_unspent_approvals():
+    computer, _ = make(level=Level.SYSTEM)
+    steps = [{"do": "get", "address": "missing:1"}, dict(TZ, do="set")]
+    computer.approve_call("pc_batch", {"steps": steps})
+    computer.approve_call("pc_set", TZ)
+    assert computer.batch(steps)["completed"] == 0
+    assert computer.set(TZ["address"], TZ["property"], TZ["value"])["confirmed"]
+    with pytest.raises(ApprovalNeeded):
+        computer.set(TZ["address"], TZ["property"], TZ["value"])
+
+
+def test_cancelled_batch_cannot_reuse_the_approval_on_retry(monkeypatch):
+    computer, _ = make(level=Level.SYSTEM)
+    steps = [dict(TZ, do="set")]
+    computer.approve_call("pc_batch", {"steps": steps})
+    with monkeypatch.context() as patch:
+        patch.setattr(computer, "_cancelled", lambda: True)
+        with pytest.raises(Cancelled):
+            computer.batch(steps)
+    assert computer.batch(steps)["completed"] == 0
+
+
+def test_clearing_approvals_applies_to_an_active_batch(monkeypatch):
+    computer, _ = make(level=Level.SYSTEM)
+    steps = [dict(TZ, do="set"), dict(TZ, do="set", value="UTC")]
+    computer.approve_call("pc_batch", {"steps": steps})
+    run = computer._run_step
+
+    def clear_after_step(*args, **kwargs):
+        out = run(*args, **kwargs)
+        computer.clear_approvals()
+        return out
+
+    monkeypatch.setattr(computer, "_run_step", clear_after_step)
+    assert computer.batch(steps)["completed"] == 1
+
+
+def test_batch_scopes_action_and_restore_approvals():
+    computer, pc = make(level=Level.SYSTEM)
+    computer.approve_once("set", TZ)
+    computer.set(TZ["address"], TZ["property"], TZ["value"])
+    steps = [
+        {"do": "pc_restore", "handle": "last"},
+        {"do": "act", "address": "window:2", "action": "close"},
+    ]
+    computer.approve_call("pc_batch", {"steps": steps})
+    with pytest.raises(ApprovalNeeded):
+        computer.restore("last")
+    with pytest.raises(ApprovalNeeded):
+        computer.act("window:2", "close")
+    assert computer.batch(steps)["completed"] == 2
+    assert pc.state["settings"]["time_zone"] == "UTC"
+    assert 2 not in pc.state["windows"]
+
+
+def test_batch_cannot_undo_an_interleaved_change_without_approval(monkeypatch):
+    computer, pc = make(level=Level.SYSTEM)
+    read = computer.get
+
+    def interleave(*args, **kwargs):
+        result = read(*args, **kwargs)
+        computer.approve_once("set", TZ)
+        computer.set(TZ["address"], TZ["property"], TZ["value"])
+        return result
+
+    monkeypatch.setattr(computer, "get", interleave)
+    result = computer.batch(
+        [
+            {"do": "get", "address": TZ["address"], "property": "value"},
+            {"do": "restore", "handle": "last"},
+        ]
+    )
+    assert result["completed"] == 1
+    assert "approval" in result["results"][-1]["error"]
+    assert pc.state["settings"]["time_zone"] == "PST"
+
+
+def test_batch_can_undo_its_own_change_without_another_prompt():
+    computer, pc = make(level=Level.SYSTEM)
+    steps = [dict(TZ, do="set"), {"do": "restore", "handle": "last"}]
+    computer.approve_call("pc_batch", {"steps": steps})
+    assert computer.batch(steps)["completed"] == 2
+    assert pc.state["settings"]["time_zone"] == "UTC"
+
+
+def test_restore_checks_the_same_entries_it_executes(monkeypatch):
+    computer, _ = make(level=Level.SYSTEM)
+    computer.approve_once("set", TZ)
+    computer.set(TZ["address"], TZ["property"], TZ["value"])
+    computer.approve_once("restore", {"handle": "last"})
+    plan = computer._restore_plan
+    calls = []
+
+    def capture(handle):
+        calls.append(handle)
+        return plan(handle)
+
+    monkeypatch.setattr(computer, "_restore_plan", capture)
+    assert computer.restore("last")["confirmed"]
+    assert calls == ["last"]
 
 
 def test_approval_is_exact_and_single_use():

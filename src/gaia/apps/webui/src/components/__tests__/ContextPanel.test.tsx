@@ -583,14 +583,14 @@ describe('ContextMeter entry point', () => {
             await waitFor(() => expect(text(document.body)).toContain('تعذّر على GAIA قياس سياق هذه المحادثة: tokenizer exploded'));
         });
 
-        it('says in Arabic why Fast and light has no measurement when the code is sent', async () => {
+        it('explains a missing measurement for this turn in Arabic when the code is sent', async () => {
             mockedApi.getContextUsage.mockResolvedValue({
                 available: false,
-                reason: "Not available yet: gaiacpp doesn't report what fills its context.",
+                reason: 'No context usage measurement was available for this turn.',
                 reason_code: 'not_reported',
             });
             render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
-            await waitFor(() => expect(text(document.body)).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.'));
+            await waitFor(() => expect(text(document.body)).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.'));
         });
 
         it('falls back to a neutral Arabic note for a code it does not know', async () => {
@@ -623,13 +623,13 @@ describe('ContextMeter entry point', () => {
             await screen.findByText('tokenizer exploded');
         });
 
-        it('says in Arabic why Fast and light has no measurement', async () => {
+        it('explains the legacy native reason as a missing measurement for this turn in Arabic', async () => {
             mockedApi.getContextUsage.mockResolvedValue({
                 available: false,
                 reason: "Not available yet: gaiacpp doesn't report what fills its context.",
             });
             render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
-            await waitFor(() => expect(text(document.body)).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.'));
+            await waitFor(() => expect(text(document.body)).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.'));
         });
 
         it('translates the meter and its popover, keeping the counts left to right', () => {

@@ -24,6 +24,7 @@ import pytest
 pptx = pytest.importorskip("pptx")
 
 from pptx import Presentation  # noqa: E402
+from pptx.oxml import parse_xml  # noqa: E402
 from pptx.util import Inches  # noqa: E402
 
 from gaia.rag.sdk import RAGSDK, RAGConfig  # noqa: E402
@@ -135,6 +136,27 @@ def _make_red_png() -> bytes:
     return buf.getvalue()
 
 
+def _add_equation(shape, paragraph) -> None:
+    """Put x² in *paragraph*, and wrap its shape the way PowerPoint saves it."""
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    a14 = "http://schemas.microsoft.com/office/drawing/2010/main"
+    m = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    paragraph._p.append(
+        parse_xml(
+            f'<a14:m xmlns:a14="{a14}" xmlns:m="{m}"><m:oMath><m:sSup>'
+            "<m:e><m:r><m:t>x</m:t></m:r></m:e>"
+            "<m:sup><m:r><m:t>2</m:t></m:r></m:sup>"
+            "</m:sSup></m:oMath></a14:m>"
+        )
+    )
+    wrapper = parse_xml(
+        f'<mc:AlternateContent xmlns:mc="{mc}"><mc:Choice xmlns:a14="{a14}" '
+        'Requires="a14"/><mc:Fallback/></mc:AlternateContent>'
+    )
+    shape._element.addprevious(wrapper)
+    wrapper[0].append(shape._element)
+
+
 # ---------------------------------------------------------------------------
 # Tests — Text Extraction
 # ---------------------------------------------------------------------------
@@ -226,6 +248,66 @@ class TestPptxTextExtraction:
         # Should have markdown table formatting
         assert "|" in text
         assert "---" in text
+
+    def test_shape_with_an_equation_is_read(self, rag, tmp_path):
+        """PowerPoint wraps such a shape, which hides it from python-pptx."""
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = "Braking"
+        body = slide.placeholders[1]
+        body.text = "Keep 50 m of distance.\nIt grows with "
+        after = slide.shapes.add_textbox(0, 0, Inches(1), Inches(1))
+        after.text = "Last box"
+        table = slide.shapes.add_table(1, 2, 0, 0, Inches(2), Inches(1))
+        table.table.cell(0, 0).text = "Area"
+        _add_equation(body, body.text_frame.paragraphs[1])
+        _add_equation(table, table.table.cell(0, 1).text_frame.paragraphs[0])
+        pptx_path = tmp_path / "equation.pptx"
+        prs.save(str(pptx_path))
+
+        text, _, _ = rag._extract_text_from_pptx(str(pptx_path))
+
+        assert (
+            "Braking\n\nKeep 50 m of distance.\nIt grows with x^2\n\nLast box\n\n"
+            "| Area | x^2 |"
+        ) in text
+
+    def test_slide_with_ink_and_an_equation_is_read(self, rag, tmp_path):
+        """Ink has the same wrapper, but python-pptx can't read what is in it."""
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        body = slide.placeholders[1]
+        body.text = "It grows with "
+        _add_equation(body, body.text_frame.paragraphs[0])
+        mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+        p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+        p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+        slide.shapes._spTree.append(
+            parse_xml(
+                f'<mc:AlternateContent xmlns:mc="{mc}" xmlns:p="{p}">'
+                f'<mc:Choice xmlns:p14="{p14}" Requires="p14"><p:contentPart/>'
+                "</mc:Choice><mc:Fallback/></mc:AlternateContent>"
+            )
+        )
+        pptx_path = tmp_path / "ink.pptx"
+        prs.save(str(pptx_path))
+
+        text, _, _ = rag._extract_text_from_pptx(str(pptx_path))
+
+        assert "It grows with x^2" in text
+
+    def test_notes_with_an_equation_are_read(self, rag, tmp_path):
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        notes = slide.notes_slide.notes_placeholder
+        notes.text = "Explain why it is "
+        _add_equation(notes, notes.text_frame.paragraphs[0])
+        pptx_path = tmp_path / "notes.pptx"
+        prs.save(str(pptx_path))
+
+        text, _, _ = rag._extract_text_from_pptx(str(pptx_path))
+
+        assert "Explain why it is x^2" in text
 
 
 # ---------------------------------------------------------------------------
@@ -480,6 +562,41 @@ class TestPptxUtils:
         assert "| Name | Age | City |" in md
         assert "| --- | --- | --- |" in md
         assert "| Alice | 30 | Boston |" in md
+
+    def test_table_cell_with_several_lines_stays_in_its_row(self):
+        """A new line in a cell ended the row, so the rest was outside the table."""
+        from gaia.rag.pptx_utils import _table_to_markdown
+
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+        table = slide.shapes.add_table(
+            2, 2, Inches(1), Inches(1), Inches(6), Inches(2)
+        ).table
+        table.cell(0, 0).text = "Plan"
+        table.cell(0, 1).text = "Includes"
+        table.cell(1, 0).text = "Pro"
+        table.cell(1, 1).text = "SSO\nAudit log\vSupport"
+
+        assert _table_to_markdown(table).splitlines() == [
+            "| Plan | Includes |",
+            "| --- | --- |",
+            "| Pro | SSO Audit log Support |",
+        ]
+
+    def test_line_break_is_a_new_line(self):
+        """python-pptx writes a line break (Shift+Enter) as a vertical tab."""
+        from gaia.rag.pptx_utils import (
+            extract_notes_from_slide,
+            extract_text_from_slide,
+        )
+
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+        slide.shapes.title.text = "Results\vthird quarter"
+        slide.notes_slide.notes_text_frame.text = "Pause\vthen go on"
+
+        assert extract_text_from_slide(slide, 1) == "Results\nthird quarter"
+        assert extract_notes_from_slide(slide) == "Pause\nthen go on"
 
 
 # ---------------------------------------------------------------------------

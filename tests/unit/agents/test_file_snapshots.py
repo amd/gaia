@@ -58,6 +58,49 @@ class TestRestore:
         assert target.read_bytes() == original
         assert result["restored"] == [str(target)]
 
+    def test_original_choice_is_per_file_and_cannot_bypass_safety_checks(
+        self, root, work
+    ):
+        import hashlib
+
+        a, b = work / "a", work / "b"
+        with _record(root) as rec:
+            for path in (a, b):
+                path.write_bytes(b"reviewed")
+                fs.before_change(path, "file_edit")
+                path.write_bytes(b"final")
+        folder = root / SID / rec.turn_id
+        manifest = folder / fs.MANIFEST
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        for entry in data["files"]:
+            entry["turn_start"] = {
+                "existed": True,
+                "before_blob": "first",
+                "before_sha256": hashlib.sha256(b"original").hexdigest(),
+                "before_size": 8,
+                "mode": entry["mode"],
+                "created_dirs": [],
+            }
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(fs.SnapshotError, match="not in this turn"):
+            fs.restore_turn(
+                SID, rec.turn_id, True, root, original_paths=[str(work / "other")]
+            )
+        blob = folder / "blobs" / "first"
+        blob.write_bytes(b"damaged")
+        with pytest.raises(fs.SnapshotError, match="checksum"):
+            fs.restore_turn(SID, rec.turn_id, True, root, original_paths=[str(a)])
+        assert a.read_bytes() == b.read_bytes() == b"final"
+        blob.write_bytes(b"original")
+        b.write_bytes(b"later")
+        with pytest.raises(fs.RestoreConflict):
+            fs.restore_turn(SID, rec.turn_id, root=root, original_paths=[str(a)])
+        assert a.read_bytes() == b"final"
+        assert b.read_bytes() == b"later"
+        fs.restore_turn(SID, rec.turn_id, True, root, original_paths=[str(a)])
+        assert a.read_bytes() == b"original"
+        assert b.read_bytes() == b"reviewed"
+
     def test_created_file_and_its_new_folders_are_removed(self, root, work):
         target = work / "new" / "deeper" / "made.md"
         with _record(root) as rec:
@@ -359,6 +402,51 @@ class TestListingAndReview:
         (turn,) = fs.list_turns(SID, root=root)
         assert turn["incomplete"] is True
 
+    def test_saved_steps_that_changed_nothing_are_left_out(self, root):
+        catalog = json.loads(
+            (Path(__file__).parents[2] / "fixtures" / "gaiacpp_tools.json").read_text(
+                "utf-8"
+            )
+        )
+        changes = set(catalog["outside_undo"])
+        assert not fs._CHANGED_NOTHING & changes
+        assert fs._CHANGED_NOTHING <= set(catalog["tools"])
+        with _record(root) as rec:
+            for name in sorted(fs._CHANGED_NOTHING):
+                fs.note_untracked(name, f"Changes made by {name}.")
+        (turn,) = fs.list_turns(SID, root=root)
+        assert (turn["untracked"], turn["incomplete"]) == ([], False)
+        listed = changes | {"shell", "no_such_tool"}
+        with _record(root) as rec:
+            for name in sorted({*catalog["tools"], *listed}):
+                fs.note_untracked(name, "")
+        shown = {u["kind"] for u in fs.session_changes(SID, root=root)["untracked"]}
+        assert listed <= shown
+        assert not shown & {"index_document", "delegate_task", "call_tool"}
+
+    def test_saved_speech_stays_visible_in_old_turns_without_arguments(self, root):
+        # Older native manifests stored only the tool name, even for a saved copy.
+        with _record(root):
+            fs.note_untracked("text_to_speech", "")
+        (turn,) = fs.list_turns(SID, root=root)
+        changes = fs.session_changes(SID, root=root)
+        for view in (turn, changes):
+            assert view["incomplete"] is True
+            assert [entry["kind"] for entry in view["untracked"]] == ["text_to_speech"]
+
+    def test_an_omitted_step_does_not_block_undo_of_a_later_edit(self, root, work):
+        with _record(root):
+            fs.note_untracked("index_document", "Read a report")
+        assert fs.session_changes(SID, root=root)["pending"] is False
+
+        target = work / "notes.txt"
+        target.write_text("before")
+        with _record(root):
+            fs.before_change(target)
+            target.write_text("after")
+        fs.restore_session(SID, root=root)
+        assert target.read_text() == "before"
+
     def test_read_only_work_after_the_turn_ended_is_not_noted(self, root, work):
         target = work / "a.txt"
         target.write_text("old")
@@ -428,6 +516,17 @@ class TestScriptMoves:
         assert {f["change"] for f in turn["files"]} == {"deleted", "created"}
         blobs = list((rec.dir / "blobs").glob("*.before"))
         assert len(blobs) == 6
+
+    def test_an_unchanged_watched_folder_leaves_no_pending_turn(self, root, work):
+        inbox = self._inbox(work)
+        with _record(root):
+            watch = fs.watch_script_folders([str(inbox)], "run_python")
+            assert watch is not None
+            assert fs.session_changes(SID, root=root)["pending"] is True
+            fs.note_folder_changes(watch)
+        changes = fs.session_changes(SID, root=root)
+        assert changes["pending"] is False
+        assert changes["files"] == []
 
     def test_a_folder_past_the_bound_is_not_copied(self, root, work, monkeypatch):
         inbox = self._inbox(work)
