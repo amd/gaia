@@ -806,7 +806,7 @@ def split_for_embedding(text: str, max_chars: int = EMBED_MAX_CHARS) -> List[str
 
 def default_rag_cache_dir() -> str:
     """Absolute default RAG cache directory: ``<GAIA_CONFIG_DIR>/cache/rag``."""
-    return str(Path(gaia_config.GAIA_CONFIG_DIR) / "cache" / "rag")
+    return str(Path(gaia_config.GAIA_CONFIG_DIR).absolute() / "cache" / "rag")
 
 
 def _vectors_file_name(embedding_model: str, chunks: List[str]) -> str:
@@ -896,26 +896,53 @@ _CSV_HEADER_PREFIX = "Columns: "
 _SENTENCE_SCAN_MAX_CHARS = 200_000
 
 
-def _cut_at_whitespace(text: str, max_chars: int) -> List[str]:
-    """``text`` cut into stripped parts of at most ``max_chars``, at a space where one is near.
+# Accents, variation selectors, skin tones and the zero-width joiner: they
+# belong to the character before them. chunking.cpp keeps the same list.
+_JOINS_PREVIOUS = re.compile(
+    "[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u200d\u20d0-\u20ff"
+    "\ufe00-\ufe0f\ufe20-\ufe2f\U0001f3fb-\U0001f3ff]"
+)
 
+
+class _Glued(str):
+    """A piece cut off the one before it with no space between them."""
+
+
+def _cut_long_line(text: str, max_chars: int) -> List[str]:
+    """``text`` cut into stripped parts of at most ``max_chars``.
+
+    Each cut is in the back half of its window: at whitespace, else after
+    punctuation (a minified file has no spaces), else between two characters.
     Walks offsets instead of re-slicing the remainder, so a multi-megabyte
-    line costs one pass.
+    line costs one pass. A part with no space before it is :class:`_Glued`.
+    ``cutLongLine`` in chunking.cpp makes the same cuts.
     """
     parts = []
+
+    def add(start: int, end: int) -> None:
+        part = text[start:end].strip()
+        if part:
+            spaced = not parts or text[start].isspace() or text[start - 1].isspace()
+            parts.append(part if spaced else _Glued(part))
+
     start, end_of_text = 0, len(text)
     while end_of_text - start > max_chars:
         end = start + max_chars
-        cut = text.rfind(" ", start + max_chars // 2, end + 1)
+        floor = start + max(1, max_chars // 2)
+        cut = max(text.rfind(c, floor, end + 1) for c in " \t\n\v\f\r")
         if cut == -1:
+            cut = max(text.rfind(c, floor, end) for c in ",;}]>") + 1
+        if cut == 0:
             cut = end
-        part = text[start:cut].strip()
-        if part:
-            parts.append(part)
+            while cut > floor and (
+                _JOINS_PREVIOUS.match(text, cut) or text[cut - 1] == "\u200d"
+            ):
+                cut -= 1
+            if cut == floor:
+                cut = end
+        add(start, cut)
         start = cut
-    part = text[start:].strip()
-    if part:
-        parts.append(part)
+    add(start, end_of_text)
     return parts
 
 
@@ -1179,7 +1206,9 @@ class RAGSDK:
         self._evicted_for_size = False
         self._state_lock = threading.RLock()
 
-        # Create cache directory
+        # Keep the original profile protected if a caller later changes directories.
+        self._config_dir = Path(gaia_config.GAIA_CONFIG_DIR).absolute()
+        self._gaia_home = gaia_config.gaia_home().absolute()
         os.makedirs(self.config.cache_dir, exist_ok=True)
 
         # Initialize chat SDK for LLM responses
@@ -1483,7 +1512,7 @@ class RAGSDK:
         if self._hmac_key is not None:
             return self._hmac_key
 
-        key_dir = gaia_config.gaia_home() / "cache"
+        key_dir = self._gaia_home / "cache"
         key_path = key_dir / "hmac.key"
 
         # Locked so two first-run processes cannot each mint a key and leave
@@ -1571,8 +1600,8 @@ class RAGSDK:
     def _chunking_fingerprint(self) -> str:
         """Short hash of the settings that shape the chunks a cache entry holds.
 
-        The embedder is deliberately absent: the cache stores text and chunks,
-        never vectors, and every load re-embeds with the configured model.
+        The chunk key excludes the embedder. A separate vector file is keyed
+        by the embedding model and the normalized text of the chunks.
         ``EMBED_MAX_CHARS`` is in it because it caps how long a chunk is cut.
         """
         spec = json.dumps(
@@ -3295,7 +3324,7 @@ These positions indicate where to split the text."""
                 max_chars = row_chars
                 if line_tokens > row_tokens:
                     max_chars = min(max_chars, row_tokens * len(line) // line_tokens)
-                for piece in _cut_at_whitespace(line, max(1, max_chars)):
+                for piece in _cut_long_line(line, max(1, max_chars)):
                     emit([piece])
                 continue
             rows.append(line)
@@ -3955,7 +3984,9 @@ These positions indicate where to split the text."""
                 sentences = self._split_long_paragraph(para)
 
                 for sentence in sentences:
-                    sentence_tokens = estimate_tokens(sentence)
+                    # Even a one-character cut must use some of the budget.
+                    # Otherwise gluing the pieces can rebuild the entire line.
+                    sentence_tokens = max(1, estimate_tokens(sentence))
 
                     # If adding this sentence exceeds chunk size, save current chunk
                     if (
@@ -3977,7 +4008,10 @@ These positions indicate where to split the text."""
                             current_chunk = []
                             current_size = 0
 
-                    current_chunk.append(sentence)
+                    if isinstance(sentence, _Glued) and current_chunk:
+                        current_chunk[-1] += sentence
+                    else:
+                        current_chunk.append(str(sentence))
                     current_size += sentence_tokens
             else:
                 # Small paragraph - try to keep intact
@@ -4065,14 +4099,28 @@ These positions indicate where to split the text."""
     def _split_long_paragraph(self, para: str) -> List[str]:
         """Pieces of a paragraph longer than a chunk: sentences, or line groups.
 
+        A sentence holding a line longer than a chunk is cut up like the rest.
+
         A paragraph with no sentence break, or too long to scan whole, is cut
         into groups of lines first, so the sentence splitter only ever sees a
         bounded slice.
         """
-        if len(para) <= _SENTENCE_SCAN_MAX_CHARS and SENTENCE_BREAK.search(para):
-            return self._split_into_sentences(para)
-
         budget = max(1, self.config.chunk_size - self.config.chunk_overlap)
+        if len(para) <= _SENTENCE_SCAN_MAX_CHARS and SENTENCE_BREAK.search(para):
+            pieces = []
+            for sentence in self._split_into_sentences(para):
+                if any(
+                    estimate_tokens(line) > self.config.chunk_size
+                    for line in sentence.split("\n")
+                ):
+                    pieces.extend(self._group_lines(sentence, budget))
+                else:
+                    pieces.append(sentence)
+            return pieces
+        return self._group_lines(para, budget)
+
+    def _group_lines(self, para: str, budget: int) -> List[str]:
+        """The lines of ``para`` in groups of ``budget`` tokens, longer lines cut."""
         pieces: List[str] = []
         group: List[str] = []
         group_tokens = 0
@@ -4094,9 +4142,10 @@ These positions indicate where to split the text."""
         return pieces
 
     def _split_long_line(self, line: str, budget: int) -> List[str]:
-        """A line longer than ``budget`` tokens cut into sentences or word-boundary parts."""
+        """A line longer than ``budget`` tokens cut into sentences or shorter parts."""
         pieces: List[str] = []
-        for part in _cut_at_whitespace(line, _SENTENCE_SCAN_MAX_CHARS):
+        for part in _cut_long_line(line, _SENTENCE_SCAN_MAX_CHARS):
+            first = len(pieces)
             units = (
                 self._split_into_sentences(part)
                 if SENTENCE_BREAK.search(part)
@@ -4106,10 +4155,13 @@ These positions indicate where to split the text."""
                 unit_tokens = estimate_tokens(unit)
                 if unit_tokens > budget:
                     # Scale by the unit's own chars per token: CJK runs ~1, Latin ~4.
-                    max_chars = max(1, budget * len(unit) // unit_tokens)
-                    pieces.extend(_cut_at_whitespace(unit, max_chars))
+                    # Less the space that joins it to the overlap, so a chunk keeps to its size.
+                    max_chars = max(1, budget * len(unit) // unit_tokens - 3)
+                    pieces.extend(_cut_long_line(unit, max_chars))
                 else:
                     pieces.append(unit)
+            if isinstance(part, _Glued):
+                pieces[first] = _Glued(pieces[first])
         return pieces
 
     def _split_into_sentences(self, text: str) -> List[str]:
@@ -6024,19 +6076,32 @@ Answer:"""
     def clear_cache(self):
         """Delete the files this cache wrote from ``config.cache_dir``.
 
-        Only chunk caches, signatures, image retry markers and ``*_extracted.md``
-        are removed; anything else in the directory is left alone.
+        Removes chunk caches, signatures, image retry markers, extracted
+        Markdown and saved embedding vectors (``vectors_*.npy``). A relative
+        path follows the current working directory.
 
         Raises:
-            ValueError: If ``cache_dir`` resolves to ``$HOME`` or the GAIA home
-                directory, which hold far more than the RAG cache.
+            ValueError: If the path refers to the user home, GAIA home
+                or GAIA config directory.
         """
-        cache_dir = Path(self.config.cache_dir).expanduser().resolve()
+        # An expanded profile variable can introduce a literal tilde.
+        configured = Path(self.config.cache_dir)
+        cache_dir = configured.resolve()
+        profile = Path(gaia_config.GAIA_CONFIG_DIR)
         protected = {
             Path.home().resolve(),
-            Path(gaia_config.GAIA_CONFIG_DIR).expanduser().resolve(),
+            gaia_config.default_gaia_home().resolve(),
+            gaia_config.gaia_home().resolve(),
+            profile.resolve(),
+            self._config_dir.resolve(),
+            self._gaia_home.resolve(),
+            Path(os.path.expanduser(profile)).resolve(),
         }
-        if cache_dir in protected:
+        # Keep refusing home aliases without using them as deletion targets.
+        if (
+            cache_dir in protected
+            or Path(os.path.expanduser(configured)).resolve() in protected
+        ):
             raise ValueError(
                 f"Refusing to clear RAG cache_dir {cache_dir}: it is your home or "
                 "GAIA home directory, not a dedicated cache. Point "

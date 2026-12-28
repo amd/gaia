@@ -438,6 +438,10 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// Throws the "add funds" refusal when cfg's provider says the account is out of credit. A stream
+    /// drops that reason, so it is asked once more with a one-word message.
+    void checkCloudCredit(const AgentConfig& cfg);
+
     /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
     /// dropping the connection, seen directly or through Lemonade, or the like for another network
     /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).
@@ -557,6 +561,12 @@ public:
     void setMaxTokens(int maxTokens);
     void setTemperature(double temperature);
     void setDebug(bool debug);
+
+    /// What a finished tool call did outside the chat.
+    enum class CallOutcome { DidNothing, MayHaveActed, Acted };
+    /// The one reading of a tool's result: "uncertain" and "acted" say it outright, else success or failure does.
+    /// brokeOff: the tool threw partway, so a failure doesn't prove it did nothing.
+    static CallOutcome callOutcome(const json& result, bool brokeOff = false);
 
 protected:
     /// Chat and tools that call the same model share a temporary window through the end of the turn.
@@ -758,6 +768,7 @@ protected:
         std::string commandFailure;
         /// Absolute requested file, before resolving symlinks, captured in the tool runner's folder.
         std::filesystem::path readPath;
+        CallOutcome outcome = CallOutcome::Acted;
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };

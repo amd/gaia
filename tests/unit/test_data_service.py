@@ -217,3 +217,51 @@ def test_a_key_in_a_late_row_is_masked_like_one_in_the_first(tmp_path):
     assert key in str(result["sample_rows"][8])
     masked = redact_file_content(result)
     assert key not in str(masked) and len(masked["sample_rows"]) == 9
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv", "xlsx"])
+def test_columns_that_share_a_name_are_both_kept(tmp_path, ext):
+    rows = [
+        ["Item", "Amount", "Amount (2)", "Amount"],
+        ["Paper", 10, 1, 200],
+        ["Ink", 20, 2, 300],
+    ]
+    result = _table(tmp_path, ext, rows)
+    assert result["columns"] == ["Item", "Amount", "Amount (2)", "Amount (3)"]
+    assert result["summary"]["Amount"]["sum"] == 30
+    assert result["summary"]["Amount (2)"]["sum"] == 3
+    assert result["summary"]["Amount (3)"]["sum"] == 500
+    assert len(result["sample_rows"][0]) == 4
+    assert "More than one column is named 'Amount'." in result["header_note"]
+
+
+@pytest.mark.parametrize("ext", ["csv", "xlsx"])
+def test_different_column_names_get_no_note(tmp_path, ext):
+    assert "header_note" not in _table(tmp_path, ext, RECEIPTS)
+
+
+def test_many_columns_with_one_name_are_numbered_in_order():
+    names, note = file_tools._number_repeats(["A"] * 50_000 + ["", " ", "B"])
+    assert names[:3] == ["A", "A (2)", "A (3)"]
+    assert names[-4:] == ["A (50000)", "", "(2)", "B"]
+    assert len(set(names)) == len(names)
+    assert "More than one column is named 'A'." in note
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv"])
+def test_empty_unnamed_columns_do_not_use_up_the_row_budget(tmp_path, ext):
+    blank = [""] * 8
+    rows = [["Item", "Amount", *blank], *[[f"Item {i}", i, *blank] for i in range(60)]]
+    result = _table(tmp_path, ext, rows)
+    assert result["columns"] == ["Item", "Amount"]
+    assert len(result["sample_rows"]) == 60
+    assert set(result["sample_rows"][0]) == {"Item", "Amount"}
+    assert result["rows_shown"] == "sample_rows is complete: all 60 rows."
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv"])
+def test_an_unnamed_column_with_a_value_is_kept(tmp_path, ext):
+    rows = [["Item", "", "", ""], ["Paper", "", "", ""], ["Ink", "", "blue", ""]]
+    result = _table(tmp_path, ext, rows)
+    assert result["columns"] == ["Item", "(2)"]
+    assert [row["(2)"] for row in result["sample_rows"]] == ["", "blue"]

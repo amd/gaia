@@ -40,6 +40,9 @@ _CANCEL_TIMEOUT = 10.0
 # sidecar must not stall the toggle (and every later flip) for the general timeout.
 _SWITCH_TIMEOUT = 10.0
 
+# The completed reply waits for library feedback. Bound both local requests.
+_LIBRARY_TIMEOUT = 3.0
+
 # End-session DELETE timeout: it runs inside a chat delete, which a hung sidecar
 # must not stall; the session still idles out on its own.
 END_SESSION_TIMEOUT = 10.0
@@ -155,11 +158,17 @@ class SidecarProxy:
         self._raise_for_status(resp, path)
         return resp.json()
 
-    def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> dict:
+    def _get(
+        self,
+        path: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict:
         resp = self._session.get(
             f"{self.base_url}{path}",
             params=params,
-            timeout=self.timeout,
+            timeout=self.timeout if timeout is None else timeout,
             proxies=proxies_for(self.base_url),
         )
         self._raise_for_status(resp, path)
@@ -172,12 +181,12 @@ class SidecarProxy:
     def version(self) -> dict:
         return self._get("/version")
 
-    def capabilities(self) -> dict:
+    def capabilities(self, *, timeout: float | None = None) -> dict:
         """What the agent can do beyond its contract version (``GET /v1/<agent>/version``)."""
         import requests
 
         try:
-            version = self._get(f"{self.prefix}/version")
+            version = self._get(f"{self.prefix}/version", timeout=timeout)
         except (requests.exceptions.RequestException, ValueError) as exc:
             raise SidecarError(
                 f"could not read {self.agent_id} sidecar capabilities: {exc}"
@@ -395,6 +404,29 @@ class SidecarProxy:
             raise SidecarError(
                 f"could not reach the {self.agent_id} sidecar to set workspace "
                 f"access: {exc}"
+            ) from exc
+
+    def report_unlisted_documents(
+        self, session_id: str, run_id: str, files: List[str]
+    ) -> None:
+        """Keep tool results in this chat when the library could not attach them."""
+        import requests
+
+        timeout = min(self.timeout, _LIBRARY_TIMEOUT)
+        if self.capabilities(timeout=timeout).get("unlisted_documents") is not True:
+            return  # Older agents do not reconcile tool results with attachments.
+        path = f"{self.prefix}/sessions/{session_id}/unlisted-documents"
+        try:
+            resp = self._session.post(
+                f"{self.base_url}{path}",
+                json={"run_id": run_id, "files": files},
+                timeout=timeout,
+                proxies=proxies_for(self.base_url),
+            )
+            self._raise_for_status(resp, path)
+        except requests.exceptions.RequestException as exc:
+            raise SidecarError(
+                f"Could not report unlisted documents to {self.agent_id}: {exc}"
             ) from exc
 
     def set_internet(self, session_id: str, internet_off: bool) -> dict:

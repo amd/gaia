@@ -11,6 +11,7 @@ the 24-token title request was spent on the model's reasoning.
 import asyncio
 import json
 import logging
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -1410,6 +1411,13 @@ def test_an_answer_sent_as_the_agent_exits_is_kept(
 # ── A new turn cancels the chat's pending title ──────────────────────────
 
 
+async def _wait_until(happened):
+    # A helper thread runs first, so wait on the clock, not on loop turns.
+    deadline = time.monotonic() + 30
+    while not happened() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+
+
 def test_a_new_turn_cancels_the_chats_pending_title(
     monkeypatch, local_lemonade, sidecar_flagship
 ):
@@ -1451,10 +1459,7 @@ def test_a_new_turn_cancels_the_chats_pending_title(
 
     async def _drive():
         await _turn(ESSAY)
-        for _ in range(1000):
-            if started:
-                break
-            await asyncio.sleep(0)
+        await _wait_until(lambda: started)
         assert started, "the first turn's after-turn title never started"
         db.add_message(sid, "assistant", "Tea began in China.", ends_turn=True)
         await _turn("And one about coffee?")
@@ -1520,10 +1525,7 @@ def _turns_with_a_slow_title_cancel(monkeypatch, cleanup):
             SimpleNamespace(handler=None), db, session, request
         ):
             pass
-        for _ in range(1000):
-            if len(started) > len(stopped):
-                break
-            await asyncio.sleep(0)
+        await _wait_until(lambda: len(started) > len(stopped))
         db.add_message(sid, "assistant", "Tea began in China.", ends_turn=True)
 
     async def _finish():

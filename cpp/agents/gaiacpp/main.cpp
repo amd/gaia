@@ -522,8 +522,9 @@ int maxHelpersFromEnv() {
 }
 
 // GAIA_CONTEXT_SIZE (or the older GAIA_CPP_CTX_SIZE), or 0 when neither is set.
-int contextSizeFromEnv() {
+int contextSizeFromEnv(bool allowDeprecated = true) {
     for (const gaia::Setting s : {gaia::Setting::ContextSize, gaia::Setting::CppCtxSize}) {
+        if (s == gaia::Setting::CppCtxSize && !allowDeprecated) break;
         const std::string& v = startupEnv()[s];
         if (!v.empty()) return toPositiveInt(gaia::settingName(s), v);
     }
@@ -1216,7 +1217,7 @@ struct Settings {
     // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
     std::string launchEffort;
     std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
-    bool windowSet = false;  // --ctx-size, GAIA_CONTEXT_SIZE or the settings file chose the window
+    bool windowSet = false;  // A flag, environment variable or settings file chose the window
 };
 
 // The window a model starts from when nobody set one, before its own floor.
@@ -1286,14 +1287,19 @@ Settings buildSettings(const Cli& cli) {
     if (!envModel.empty()) merged["modelId"] = envModel;
     const std::string& envTier = startupEnv()[gaia::Setting::FeatureTier];
     if (!envTier.empty()) merged["featureTier"] = envTier;
-    const std::string& envUrl = startupEnv()[gaia::Setting::BaseUrl];
-    if (!envUrl.empty()) {
-        merged["baseUrl"] = envUrl;
-        server = {gaia::ServerSource::GaiaBaseUrlEnv, "GAIA_BASE_URL"};
+    // Resolve the same aliases as the library before pinConfig reapplies the launch settings.
+    for (const auto s : {gaia::Setting::BaseUrl, gaia::Setting::CppBaseUrl}) {
+        const std::string& url = startupEnv()[s];
+        if (url.empty()) continue;
+        merged["baseUrl"] = url;
+        server = {gaia::ServerSource::GaiaBaseUrlEnv, gaia::settingName(s)};
+        break;
     }
+    // Keep validating the current name. An unused legacy value must not break an explicit window.
+    const int envWindow = contextSizeFromEnv(cli.ctxSize <= 0 && !cli.useClaude);
+    if (envWindow > 0) merged["contextSize"] = envWindow;
     for (const auto& [s, field] : {std::pair<gaia::Setting, const char*>{gaia::Setting::AgentMaxSteps, "maxSteps"},
                                    {gaia::Setting::MaxSteps, "maxSteps"},
-                                   {gaia::Setting::ContextSize, "contextSize"},
                                    {gaia::Setting::MaxTokens, "maxTokens"}}) {
         const char* var = gaia::settingName(s);
         const std::string& v = startupEnv()[s];
@@ -1382,7 +1388,7 @@ Settings buildSettings(const Cli& cli) {
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
-    const bool windowGiven = cli.useClaude || fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
+    const bool windowGiven = cli.useClaude || fileSetsWindow || envWindow > 0 || cli.ctxSize > 0;
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
     const bool appChild = cli.appChild();
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;

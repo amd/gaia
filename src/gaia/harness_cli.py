@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 #: What ``gaia -p`` and ``gaia --cli`` run when ``--harness`` is not given.
 CLI_DEFAULT_HARNESS = "gaiacpp"
@@ -225,11 +225,19 @@ def _settings_file_names_server(path: str) -> bool:
     return "baseUrl" in settings or settings.get("provider", "lemonade") != "lemonade"
 
 
+def native_server_from_env(
+    environ: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """The explicit server in gaiacpp's environment, in native precedence order."""
+    env = os.environ if environ is None else environ
+    return env.get("GAIA_BASE_URL") or env.get("GAIA_CPP_BASE_URL") or None
+
+
 def names_other_model_server(args) -> bool:
     """Whether this ``gaia -p`` run uses a model server other than GAIA's own.
 
-    In gaiacpp's order: ``--base-url``, ``--provider``, ``GAIA_BASE_URL``, then
-    the ``--config`` settings file. Call it before ``LEMONADE_BASE_URL`` is set
+    In gaiacpp's order: ``--base-url``, ``--provider``, ``GAIA_BASE_URL`` or
+    ``GAIA_CPP_BASE_URL``, then the ``--config`` file. Call it before ``LEMONADE_BASE_URL`` is set
     from ``--base-url``, which would make every address look like another's.
     """
     if "--use-claude" in passed_switch_names(args):
@@ -241,7 +249,7 @@ def names_other_model_server(args) -> bool:
     providers = [v for name, v in _passed_switches(args) if name == "--provider"]
     if providers and providers[-1] != "lemonade":
         return True
-    if os.environ.get("GAIA_BASE_URL", "").strip():
+    if native_server_from_env():
         return True
     if args.print_config:
         return _settings_file_names_server(args.print_config)
@@ -586,7 +594,8 @@ def run_interactive(args, harness: str) -> int:
     try:
         require_cli_harness(harness)
         binary = resolve_gaiacpp()
-        _start_server(None, args.base_url, preload=False)
+        if args.base_url or not native_server_from_env():
+            _start_server(None, args.base_url, preload=False)
         return run_program(interactive_argv(binary, args))
     except (HarnessLaunchError, PrintModeError) as e:
         print(f"❌ gaia: {e}", file=sys.stderr)
@@ -649,7 +658,7 @@ def run_chat(args) -> int:
         binary = resolve_gaiacpp()
         vision: List[str] = []
         # gaiacpp only reaches the model server; gaia chat starts GAIA's own.
-        own_server = args.base_url or not os.environ.get("GAIA_BASE_URL", "").strip()
+        own_server = args.base_url or not native_server_from_env()
         if (
             not args.list_tools
             and not args.use_claude

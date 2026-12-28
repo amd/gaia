@@ -39,7 +39,7 @@ plainly where GAIA is the better choice and where another project is.
 | File and shell tools | Built in, and by default limited to the folders you allow |
 | Web search | Built in, with no API key and no account |
 | Document search | Built in and indexed on your PC. It starts switched off on a PC with 16 GB of RAM or less running a local model, or 32 GB or less running the smallest one |
-| Asks before it acts | Yes, by default: writing or editing a file, and running a command or code, wait for your approval |
+| Approval for actions | The terminal usually starts in [accept edits](/guides/tui#permission-modes). Ordinary files in the starting folder can be saved without asking. Commands, Python and protected files still ask. The desktop app starts in [Auto](/guides/agent-ui/control#auto-mode) |
 | MCP | Client and server |
 | Apps | A desktop app and a terminal app, over the same agent |
 | Maturity | Version 0.x; a much smaller community than the projects below. See [Releases and stability](/reference/stability) |
@@ -56,7 +56,7 @@ writing code.
 | Local models | Yes, set up for you | Yes: Ollama, LM Studio or any OpenAI-compatible server you run | Yes: Ollama, LM Studio or an OpenAI-compatible server | Yes: any OpenAI-compatible server | Yes: Ollama or vLLM |
 | Web search with no key or account | Yes | No: you choose a search provider, and most need a key | Not documented | No: it fetches a page you name | Not without a sign-in, a key or an extra MCP server |
 | Document search | Built in | Not documented | Not documented | No; it maps the code in a repository | Not documented |
-| Asks before acting, by default | Yes | No: the default allows everything except reading `.env` files | No: the default mode is autonomous | Yes | Yes, with several modes |
+| Asks before acting, by default | Depends on the action and [permission mode](/guides/tui#permission-modes) | No: the default allows everything except reading `.env` files | No: the default mode is autonomous | Yes | Yes, with several modes |
 | MCP | Client and server | Client | Client | Not documented | Client |
 | Desktop app | Yes | Yes (beta) | Yes | No | Yes |
 
@@ -65,8 +65,8 @@ largest community and the most model providers, or you already run Ollama or LM
 Studio and want an agent that plugs into it.
 
 **Choose GAIA when** you want one install that sets up the model as well, the work
-is as much documents and files as code, you want the agent to ask before it
-changes anything without configuring that, or the PC is an AMD Ryzen AI machine.
+is as much documents and files as code, you want to choose which actions
+require approval, or the PC is an AMD Ryzen AI machine.
 
 ## Next to agent SDKs for apps
 
