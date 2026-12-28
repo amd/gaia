@@ -164,8 +164,8 @@ func (l *toolLedger) startCall(e event.CanonicalToolCallEvent) event.CanonicalTo
 }
 
 // Match the most recent open call with this wire name, leaving other calls
-// alone. Only a successful named retry can recover a missing-name failure.
-func (l *toolLedger) finishCall(wire string, outcome event.ToolOutcome) string {
+// alone. Only a successful named retry can recover a missing or unknown name.
+func (l *toolLedger) finishCall(wire string, outcome event.ToolOutcome, detail string) string {
 	name := wire
 	for i := len(l.open) - 1; i >= 0; i-- {
 		call := l.open[i]
@@ -181,7 +181,10 @@ func (l *toolLedger) finishCall(wire string, outcome event.ToolOutcome) string {
 				l.outcomes[runSkillTool] = outcome
 			}
 		}
-		name = call.name
+		// A name no tool has ran nothing: a malformed call, not a failed tool.
+		if wire != event.CallToolName || detail != "Tool '"+call.name+"' not found" {
+			name = call.name
+		}
 		break
 	}
 	if outcome == event.ToolOutcomeFailed && (name == event.CallToolName || name == runSkillTool) {
@@ -318,7 +321,7 @@ func RunOneShot(
 
 		case event.CanonicalToolResultEvent:
 			outcome, toolErr := event.ToolOutcomeOf(e)
-			e.Tool = tools.finishCall(e.Tool, outcome)
+			e.Tool = tools.finishCall(e.Tool, outcome, toolErr.Message)
 			debugf("tool_result %s outcome=%s render=%q data=%s",
 				e.Tool, outcome, e.Render, rawOrDash(e.Data))
 			// A tool's own error is the most actionable text in the run — it is

@@ -234,6 +234,34 @@ func TestOneShotInstalledSkillConfirmationMatchesTheOpenCall(t *testing.T) {
 	}
 }
 
+// A call the model got wrong and then corrected is not a failed step.
+func TestACorrectedCallToolExitsZero(t *testing.T) {
+	call := func(args string) event.CanonicalToolCallEvent {
+		return event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool", Args: json.RawMessage(args)}
+	}
+	result := func(ok bool, rest string) event.CanonicalToolResultEvent {
+		return event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Data: okEnvelope(ok, rest)}
+	}
+	right := call(`{"name":"list_inbox","arguments":{}}`)
+	for name, bad := range map[string][2]string{
+		"no tool name":     {`{}`, "missing required parameter 'name'"},
+		"misspelled name":  {`{"name":"list_inbx","arguments":{}}`, "Tool 'list_inbx' not found"},
+		"broken arguments": {`{"name":`, "invalid arguments"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			final := event.CanonicalFinalEvent{Type: "final", Answer: "You have 3 unread."}
+			res, _, _ := captureOneShot(t, call(bad[0]), result(false, bad[1]), right, result(true, `"unread": 3`), final)
+			if res.ExitCode != 0 || len(res.FailedTools) != 0 {
+				t.Errorf("corrected: exit = %d, FailedTools = %v, want 0 and none", res.ExitCode, res.FailedTools)
+			}
+			res, _, errOut := captureOneShot(t, call(bad[0]), result(false, bad[1]), final)
+			if res.ExitCode != 1 || !strings.Contains(errOut, "call_tool failed") {
+				t.Errorf("never corrected: exit = %d, stderr = %q, want 1 naming call_tool", res.ExitCode, errOut)
+			}
+		})
+	}
+}
+
 // A DIFFERENT tool succeeding is not evidence that the failed one recovered.
 func TestAnotherToolSucceedingDoesNotClearAFailure(t *testing.T) {
 	res, _, _ := captureOneShot(t,
