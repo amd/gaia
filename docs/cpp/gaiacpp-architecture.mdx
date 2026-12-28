@@ -59,6 +59,8 @@ On long code changes, a short plan stays in ordinary message text when old reaso
 
 **What can go wrong, and what happens:**
 
+The loop sees an *empty reply* if removing `<think>` blocks leaves no answer or if a non-streaming request returns no answer. With streaming on, GAIA checks for missing text and calls before the reply reaches the loop.
+
 | Problem | What the loop does |
 |---|---|
 | The model server fails (no connection, unreadable reply, HTTP 408, 409, 425, 429 or 5xx) | Tries again after 2, 4, 8, 16 and 30 seconds, up to `llmRetries` times (3 by default, 6 in `-p`). The limit is 3 when nothing answers or a cloud provider drops the connection, once when it times out or the PC looks offline |
@@ -67,6 +69,7 @@ On long code changes, a short plan stays in ordinary message text when old reaso
 | The server's TLS certificate fails verification (untrusted, expired, self-signed or for another host) | Ends the turn on the first attempt with that reason: retrying can't change a certificate |
 | A malformed tool call | Asks the model for a correction, including when a tool name is missing. Keeps any text already shown. A visible file draft prevents replay. After three malformed replies in a row, reports the problem or asks for a closing answer using earlier results |
 | An empty reply | Asked once more; a second ends the turn with `stop_reason: "empty"` |
+| A streaming request ends with `stop` or `tool_calls` but no text or usable calls, even in a single JSON body | Retries immediately up to twice, subject to `llmRetries`. An unfinished reply still gets the usual waits |
 | A reply cut off at its limit | The turn ends saying so; the closing answer gets at most 4096 tokens |
 | A tool that fails | The model gets the error and a reminder of the task |
 
