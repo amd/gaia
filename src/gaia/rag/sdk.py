@@ -512,13 +512,9 @@ def _pdf_retries_exhausted(metadata: dict) -> bool:
 
 def _count_partial_pdf_read(saved: dict, fresh: dict) -> None:
     """Carry a partial read with whichever copy stays searchable."""
-    if not fresh.get("vlm_pages"):
-        # A pass with only empty captions cannot resolve a saved warning.
-        # Leave the saved text and retry count alone.
-        if fresh.get("failed_image_pages") and saved.get("unread_image_pages"):
-            fresh["unread_image_pages"] = saved["unread_image_pages"]
-        return
-    if fresh.get("vision_errors"):
+    # A complete pass may find no words in any photo. Only a model error
+    # alongside new text is a partial read.
+    if fresh.get("vision_errors") and fresh.get("vlm_pages"):
         count = saved.get("pdf_partial_reads", 0) + 1
         saved["pdf_partial_reads"] = fresh["pdf_partial_reads"] = count
         if _pdf_retries_exhausted(saved) and not saved.get("unread_image_pages"):

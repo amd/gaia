@@ -835,17 +835,46 @@ def test_first_read_keeps_pdf_text_when_two_photos_have_no_words(tmp_path, capti
     assert not result.get("damaged_pages")
 
 
-@pytest.mark.parametrize("error_on_last", [False, True])
-def test_empty_replies_do_not_exhaust_a_saved_pdfs_picture_retries(
-    tmp_path, error_on_last
-):
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_complete_pass_over_wordless_photos_settles_an_offline_pdf(tmp_path, damaged):
+    entries = ["first", MISSING, "last"] if damaged else ["first", "last"]
+    pdf = _write_pdf(tmp_path / "photos.pdf", entries)
+    old = (
+        "[Page 1]\nfirst\n\n[Page 2]\nlast",
+        {"num_pages": 2, "vlm_available": False, "unread_image_pages": 2},
+    )
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
+        _index(tmp_path, pdf)
+    calls = []
+
+    def read(images, page_num):
+        calls.append(page_num)
+        return [{"image_num": 1, "text": "  "}]
+
+    with (
+        patch.object(RAGSDK, "_vision_model_answers", return_value=True),
+        patch("gaia.rag.pdf_utils.count_images_in_page", return_value=(True, 1)),
+        patch("gaia.rag.pdf_utils.extract_images_from_page_pdfium", return_value=[{}]),
+    ):
+        for _ in range(4):
+            result, sdk = _index(tmp_path, pdf, read_images=read)
+            assert result["success"], result
+        assert calls == [1, len(entries)]
+        assert not sdk.unread_images_readable(str(pdf))
+        assert not result.get("unread_images_note")
+        assert result.get("damaged_pages", []) == ([2] if damaged else [])
+        text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+        assert f"[Page {len(entries)}]\nlast" in text
+
+
+def test_blank_reply_and_a_failure_leave_a_saved_pdf_retryable(tmp_path):
     pdf = _write_pdf(tmp_path / "r.pdf", ["first", "last"])
     old = ("first\nlast", {"vlm_available": False, "unread_image_pages": 2})
     with patch.object(RAGSDK, "_extract_text_from_file", return_value=old):
         _index(tmp_path, pdf)
 
     def read(images, page_num):
-        if empty and error_on_last and page_num == 2:
+        if empty and page_num == 2:
             raise VLMExtractionError("temporarily unavailable", page_num, 1)
         return [{"image_num": 1, "text": "  " if empty else f"Chart {page_num}"}]
 

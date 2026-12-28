@@ -84,9 +84,11 @@ recovered on separate attempts can be kept together. A damaged PDF keeps
 its old searchable text until the reader can repair the page numbers.
 
 After three attempts that read some pictures but miss others, opening the
-same saved PDF no longer sends its pictures to the model. An offline model
-or a pass that reads nothing does not count. The limit follows the saved
-file across sessions. The index result still tells you about unread images.
+same saved PDF no longer sends its pictures to the model. An outage that
+yields no image text leaves all remaining retries available. If the model
+answers for every picture and finds no words, the read is complete. Opening
+the file again uses the saved text. The limit follows the saved file across
+sessions. The index result still tells you about unread images.
 
 If the reader cannot repair the document itself, the SDK also keeps the
 old text without repeating the repair. Page numbers in that copy may be
