@@ -3224,7 +3224,7 @@ export interface OpenFileResponse {
   [k: string]: unknown | undefined;
 }
 /**
- * Something the chat produced, tied to the answer that made it.
+ * A chat output or a file seen changing during a command.
  */
 export interface OutputItem {
   change: ("edited" | "created" | "deleted") | null;
@@ -3234,6 +3234,7 @@ export interface OutputItem {
   kind: "file" | "export" | "image" | "audio" | "document" | "memory" | "schedule";
   message_id: number | null;
   name: string;
+  observed_only?: boolean;
   openable: boolean;
   path: string | null;
   revealable: boolean;
@@ -3854,6 +3855,7 @@ export interface UntrackedWork {
   kind: string;
   may_write?: boolean | null;
   paths: string[];
+  uncertain?: boolean | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -3938,7 +3940,7 @@ export interface SessionResponse {
   updated_at: string;
 }
 /**
- * Everything the chat produced, newest first.
+ * Chat outputs and files seen during commands, newest first.
  */
 export interface SessionOutputs {
   items: OutputItem[];
@@ -4182,6 +4184,7 @@ export interface SetupDevice {
 export interface SetupDisk {
   free_gb: number | null;
   path: string | null;
+  reserve_gb: number;
   source: ("lemonade" | "local") | null;
   [k: string]: unknown | undefined;
 }
@@ -4209,6 +4212,7 @@ export interface SetupLemonade {
  */
 export interface SetupModelNeedResponse {
   disk_free_gb: number | null;
+  disk_reserve_gb?: number | null;
   job: "chat" | "vision" | "embedding" | "speech" | "voice" | "image_creation";
   model: SetupNeedModel | null;
   needed: boolean;
@@ -5075,6 +5079,7 @@ export interface Gaia_Ui_Routers_Setup__DownloadModelRequest {
   model_id: string;
 }
 export interface Gaia_Ui_Routers_System__DownloadModelRequest {
+  acknowledge_low_disk?: boolean;
   force?: boolean;
   load_after?: boolean;
   model_name: string;

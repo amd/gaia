@@ -759,3 +759,33 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
+
+/* Match the waiting eyes. Only the open question gets the emphasis. */
+.render-needs-input--live {
+    border-inline-start-color: var(--accent-yellow);
+    padding: 14px 16px;
+}
+.render-needs-input--live .render-needs-input__header + .render-needs-input__question {
+    font-size: 15px;
+    font-weight: var(--fw-title);
+    line-height: 1.5;
+    margin-bottom: 14px;
+}
+.render-needs-input__option {
+    min-height: 36px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .render-needs-input--live {
+        animation: questionArrives var(--duration) var(--ease);
+    }
+    @keyframes questionArrives {
+        from { transform: translateY(6px); opacity: 0; }
+        to { transform: none; opacity: 1; }
+    }
+    .render-needs-input__option:active:not(:disabled) {
+        transform: translateY(1px);
+    }
+}

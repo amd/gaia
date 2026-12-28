@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo, useRef, useLayoutEffect } from 'react';
+import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -9,6 +9,7 @@ import {
     AlertCircle,
     Search,
     FileText,
+    Files,
     Terminal,
     BookOpen,
     Database,
@@ -40,7 +41,7 @@ import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
 import { CodeBlock } from './PermissionPrompt';
-import { useFollowScroll } from '../hooks/useFollowScroll';
+import { StepsWindow, useRevealSteps } from './StepsWindow';
 import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
@@ -383,6 +384,8 @@ export interface ActivityRow extends AgentStep {
     planStatuses?: PlanItemStatus[];
     /** The finished reasoning that led to this call, opened from the call's row. */
     thought?: ActivityRow;
+    /** Nobody can say whether the call went through. */
+    uncertain?: boolean;
 }
 
 /**
@@ -671,10 +674,10 @@ const SUMMARY_KINDS = 3;
  * On a turn that went on and `answered`, a call that failed is said calmly ("1 didn't work",
  * "Tried searching web 3 times"); the row itself still says it failed.
  */
-export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false): string {
+export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false, maxKinds = SUMMARY_KINDS): string {
     const rows = worthSaying(all, answered);
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
-    return t.compose((sayIn) => summaryIn(rows, sayIn, answered));
+    return t.compose((sayIn, code) => summaryIn(rows, sayIn, code, answered, maxKinds));
 }
 
 /** Tools whose count names things ("Read 3 web pages"), so calls on the same thing count once. */
@@ -723,8 +726,8 @@ function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
     return sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n });
 }
 
-function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string }[] = [];
+function summaryIn(rows: ActivityRow[], sayIn: Say, code: string, answered: boolean, maxKinds: number): string {
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string; uncertain?: boolean }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
     const notSaved = new Map<string, number>();
@@ -762,7 +765,8 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         // "Checked git" is said once however many looks it took.
         const n = label.ref === 'activity.checkedGit' ? 0 : row.count ?? 1;
         const failures = row.type === 'tool' && row.success === false && !declinedCall(row) && !row.timedOut ? n : 0;
-        const id = `${label.ref}:${JSON.stringify(label.params ?? {})}`;
+        // By its words, not its key: two tools can do the same thing for the person.
+        const id = `${sayIn(label.ref, label.params)}:${!!row.uncertain}`;
         // The same page read four times is one page: what it was read for is in the row.
         const target = counted ? (row.narration ?? row.detail ?? `#${row.id}`) : undefined;
         const made = target && FILE_WRITING_TOOLS.has(bareTool(row.tool)) ? new Set(failures ? [] : [target]) : undefined;
@@ -773,7 +777,7 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
             if (target) seen.targets?.add(target);
             made?.forEach((file) => seen.made?.add(file));
         }
-        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, made, tool: failedLabel ? row.tool : undefined });
+        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, made, tool: failedLabel ? row.tool : undefined, uncertain: row.uncertain });
     }
     // "Saved 1 thing to memory, 1 failed" would claim it saved; a kind that only failed says so in its own words.
     const allFailed = (k: (typeof kinds)[number]) => !!k.failedLabel && k.failures === k.count;
@@ -791,10 +795,12 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         // "Read web page 4 times", not "Read 4 web pages", when it was one page.
         else if (things === 1) text = sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: count });
         else text = countedPhrase(label, things, sayIn);
+        // German keeps a noun's capital.
+        if (k.uncertain) text = sayIn('activity.possibly', { label: code === 'de' ? text : lower(text) });
         const refused = k.tool ? notSaved.get(k.tool) : undefined;
         return refused ? sayIn('activity.someNotSaved', { text, n: refused }) : text;
     };
-    const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
+    const parts = kinds.slice(0, maxKinds).map((k, i) => {
         const text = phrase(k);
         return i === 0 ? text : lower(text);
     });
@@ -1168,31 +1174,6 @@ function StageIcon({ status }: { status: StageMark }) {
 
 const STEPS_WINDOW_MIN_ROWS = 8;
 
-/** A capped, scrollable run of steps; a live one sticks to its newest row until the user scrolls up. */
-function StepsWindow({ rows, follow, label, children }: { rows: number; follow: boolean; label: string; children: React.ReactNode }) {
-    const scrollRef = useRef<HTMLDivElement>(null);
-    const followRef = useRef(follow);
-    // An edge fades only while rows sit past it, so the first and newest rows are never dimmed.
-    const markFade = useCallback(() => {
-        const el = scrollRef.current;
-        if (!el) return;
-        el.classList.toggle('scrolled', el.scrollTop > 0);
-        el.classList.toggle('more', el.scrollHeight - el.scrollTop - el.clientHeight > 1);
-    }, []);
-    const { userScrolling, listProps } = useFollowScroll(scrollRef, followRef, markFade);
-    useLayoutEffect(() => {
-        const el = scrollRef.current;
-        if (el && follow && followRef.current && !userScrolling()) el.scrollTop = el.scrollHeight;
-        markFade();
-    }, [rows, follow, userScrolling, markFade]);
-    return (
-        // Focusable so the keyboard can scroll it.
-        <div ref={scrollRef} className="flow-steps-rows flow-steps-window" role="region" aria-label={label} tabIndex={0} {...listProps}>
-            {children}
-        </div>
-    );
-}
-
 function StepsActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking: workingProp, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think', flat = false, startedAt, staged = false }: AgentActivityProps & {
     /** A stage the user opened: its steps show at once, with no line to fold behind. */
     flat?: boolean;
@@ -1205,6 +1186,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
     // The live line is one line for the whole turn, so the card the user opened stays open as a stage is ticked off.
     const [liveOpen, setLiveOpen] = useState(false);
+    const liveCard = useRevealSteps(liveOpen);
     const [earlierOpen, setEarlierOpen] = useState(false);
     const cardIdBase = useId();
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
@@ -1389,7 +1371,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
                 {/* The live line above already wears the eyes, so the steps in its card keep still. */}
                 {cardOpen && (
                     <EyesOnLine.Provider value={live}>
-                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>
+                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId} ref={live ? liveCard : undefined}>
                             {live || shown.length >= STEPS_WINDOW_MIN_ROWS ? (
                                 <StepsWindow rows={shown.length} follow={live} label={t('activity.stepsWindow')}>
                                     {history}
@@ -1538,8 +1520,15 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     const steps = rows.filter((r) => r.type === 'tool' || r.type === 'thinking');
     const current = [...steps].reverse().find((r) => r.active) ?? steps[steps.length - 1];
     const waiting = !!current?.active && current.type === 'tool' && awaitingUser;
+    // Keep a stable line through a batch. A specific status or the model's own
+    // explanation always wins, and each filename stays in the disclosure.
+    const reading = !between && !waiting && !status && !writing && steps.length >= 3
+        && current === steps[steps.length - 1] && steps.slice(-3).every((r) =>
+            r.type === 'tool' && (r.tool === 'read_file' || r.tool === 'file_read')
+            && !r.modelTitle && r.success !== false && !r.skipped && !r.timedOut && !declinedCall(r));
     let title: string;
-    if (writing && !current?.active) title = t('activity.writing');
+    if (reading) title = t('activity.readingFiles');
+    else if (writing && !current?.active) title = t('activity.writing');
     else if (!current) title = t('activity.thinking');
     // The line's clock already counts, so the title never carries a second time.
     else if (current.type === 'thinking') title = t('activity.thinking');
@@ -1573,8 +1562,10 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
                     settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
                 />
                 {/* Keyed by what runs, so the words fade over when the turn moves on. */}
-                <span key={between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
-                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : <RowLine text={title} />}
+                <span key={reading ? 'reads' : between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
+                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : reading ? (
+                        <span className="flow-read-stack"><Files size={15} />{title}</span>
+                    ) : <RowLine text={title} />}
                 </span>
                 <UnaskedMark mode={call?.autoApproved} />
                 {doneSteps > 0 && <span className="flow-live-count">{t.plural('activity.stepsDone', doneSteps)}</span>}

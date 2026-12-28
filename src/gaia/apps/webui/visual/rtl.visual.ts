@@ -97,6 +97,323 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
     await page.evaluate(() => document.fonts.ready);
 }
 
+for (const [locale, width] of [['en', 1366], ['ar', 1024], ['en', 390]] as const) {
+    test(`a browser request waits in the right chat while a new draft stays editable (${locale}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: width < 500 ? 680 : 768 });
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => { release = resolve; });
+        let creating = false;
+        await open(page, '', locale, async (p) => {
+            await withBrowserPane(p);
+            await p.route('**/api/sessions', async (route) => {
+                if (route.request().method() !== 'POST') return route.fallback();
+                creating = true;
+                await waiting;
+                await route.fulfill({ json: { ...SESSIONS[0], id: 'pending-page', title: 'Review the checkout page', message_count: 0 } });
+            });
+            await p.route('**/api/chat/permissions/pending-page', (route) =>
+                route.fulfill({ json: { session_id: 'pending-page', mode: 'ask', grants: [] } }));
+        }, width === 1366 ? 'dark' : 'light');
+        const box = page.locator('.new-chat .composer-input');
+        await box.fill('/browser Review the checkout page');
+        await page.locator('.composer-send').click();
+        await expect.poll(() => creating).toBe(true);
+        await page.keyboard.press('Control+Shift+o');
+        await expect(page.locator('.new-chat .composer-chip-permission')).toBeEnabled();
+        const draft = locale === 'ar' ? 'خطط لرحلة قصيرة' : 'Help me plan a weekend away';
+        await box.fill(draft);
+        release();
+        const notice = page.locator('.page-return[role="status"]');
+        await expect(notice).toBeVisible();
+        await expect(box).toBeFocused();
+        await expect(box).toHaveValue(draft);
+        await expect(notice.locator('.link-btn')).toBeInViewport({ ratio: 1 });
+        await expect(notice.locator('.app-notice-close')).toBeInViewport({ ratio: 1 });
+        if (width < 500) await page.locator('.sidebar-toggle').click({ trial: true });
+        expect(await page.evaluate(() => localStorage.getItem('gaia-chat-message-queues') ?? '')).not.toContain('Review the checkout page');
+        // The closed mobile sidebar lives off screen.
+        expect((await audit(page)).filter((p) => width > 480 || /page-return|notice|composer|scrolls sideways/.test(p))).toEqual([]);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
+        await expect(box).toHaveValue(draft);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`Full access belongs to the first chat even when it opens late (${locale})`, async ({ page }) => {
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => { release = resolve; });
+        const modes: unknown[] = [];
+        let requests = 0;
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/sessions', async (route) => {
+                if (route.request().method() !== 'POST') return route.fallback();
+                requests++;
+                await waiting;
+                await route.fulfill({ json: { ...SESSIONS[0], id: 'pending-first', title: 'Earlier work', message_count: 0 } });
+            });
+            await p.route('**/api/chat/permissions/pending-first', async (route) => {
+                if (route.request().method() === 'PUT') modes.push(route.request().postDataJSON());
+                await route.fulfill({ json: { session_id: 'pending-first', mode: 'full_access', grants: [] } });
+            });
+        });
+        const box = page.locator('.new-chat .composer-input');
+        const chip = page.locator('.new-chat .composer-chip-permission');
+        const ask = locale === 'ar' ? 'اسأل' : 'Ask';
+        await expect(chip).toContainText(ask);
+        await chip.click();
+        const menu = page.locator('.permission-mode-popover');
+        await menu.locator('.popover-item').last().click();
+        await menu.locator('[role="alert"] button').click();
+        await expect(chip).toHaveClass(/is-warning/);
+        await box.fill('Review my documents');
+        await page.locator('.composer-send').click();
+        await expect.poll(() => requests).toBe(1);
+        await expect(chip).toBeDisabled();
+        await page.locator('.sb-actions .sb-nav-item').first().click();
+        await expect(box).toHaveValue('');
+        await expect(chip).toBeEnabled();
+        await expect(chip).toContainText(ask);
+        await expect(chip).not.toHaveClass(/is-warning/);
+        await box.fill('Plan a day trip');
+        release();
+        await expect.poll(() => modes).toEqual([{ mode: 'full_access' }]);
+        await expect(page.locator('.sb-row-main').filter({ hasText: 'Earlier work' })).toBeVisible();
+        await expect(chip).toContainText(ask);
+        await expect(box).toHaveValue('Plan a day trip');
+        expect(requests).toBe(1);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a restored question stays offline through a restart (${locale})`, async ({ page }) => {
+        let finish!: () => void;
+        const held = new Promise<void>((resolve) => { finish = resolve; });
+        let requests = 0;
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/sessions', async (route) => {
+                if (route.request().method() !== 'POST') return route.fallback();
+                requests++;
+                await held;
+                await route.fulfill({ status: 503, json: { detail: 'Unavailable' } });
+            });
+        });
+        const earlier = 'Use the local figures';
+        const box = page.locator('.new-chat .composer-input');
+        const chip = page.locator('.composer-chip-internet');
+        const recovery = page.locator('.new-chat-unsent');
+        await box.fill(earlier);
+        await page.locator('.composer-add').click();
+        await page.locator('[data-add="internet"]').click();
+        await expect(chip).toBeVisible();
+        await page.locator('.composer-send').click();
+        await expect.poll(() => requests).toBe(1);
+        await page.locator('.sb-actions .sb-nav-item').first().click();
+        await expect(chip).toHaveCount(0);
+        finish();
+        for (const draft of [earlier, earlier + ' only']) {
+            await expect(recovery).toBeVisible();
+            await expect(box).toHaveValue('');
+            await recovery.locator('button').first().click();
+            await expect(recovery.locator('blockquote')).toHaveText(draft);
+            await recovery.locator('.link-btn').first().click();
+            await expect(box).toHaveValue(draft);
+            await expect(chip).toBeVisible();
+            await expect(recovery).toHaveCount(0);
+            expect(requests).toBe(1);
+            if (draft === earlier) {
+                await box.fill(earlier + ' only');
+                await page.reload();
+            }
+        }
+        await box.fill('');
+        await page.reload();
+        await expect(box).toHaveValue('');
+        await expect(recovery).toHaveCount(0);
+    });
+
+    test(`a delayed private send failure leaves the next draft alone (${locale})`, async ({ page }) => {
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => { release = resolve; });
+        let requests = 0;
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/sessions', async (route) => {
+                if (route.request().method() !== 'POST') return route.fallback();
+                requests++;
+                await waiting;
+                await route.fulfill({ status: 503, json: { detail: 'Service unavailable' } });
+            });
+        });
+        const box = page.locator('.composer-input');
+        const privateChip = page.locator('.composer-chip-memory.is-on');
+        const earlier = 'Review my offer letter';
+        const later = 'Plan a day trip';
+        await box.fill(earlier);
+        await page.locator('.composer-chip-memory').first().click();
+        await page.locator('.popover-item[aria-pressed="false"]').click();
+        await expect(privateChip).toBeVisible();
+        await page.locator('.composer-send').click();
+        await expect.poll(() => requests).toBe(1);
+        await page.locator('.sb-row-main').filter({ hasText: SESSIONS[0].title }).first().click();
+        await expect(page.locator('.task-header-private')).toBeVisible();
+        await page.locator('.sb-actions .sb-nav-item').first().click();
+        await expect(page.locator('.new-chat .composer-input')).toBeVisible();
+        await expect(privateChip).toHaveCount(0);
+        await box.fill(later);
+        release();
+        const recovery = page.locator('.new-chat-unsent');
+        const restore = recovery.locator('.link-btn').first();
+        await expect(recovery).toBeVisible();
+        await expect(page.locator('body')).not.toContainText(earlier);
+        await expect(box).toHaveValue(later);
+        await recovery.locator('button').first().click();
+        await expect(recovery.locator('blockquote')).toHaveText(earlier);
+        await expect(restore).toBeDisabled();
+        await box.fill('');
+        await restore.click();
+        await expect(privateChip).toBeVisible();
+        await expect(box).toHaveValue(earlier);
+        await expect(box).toBeFocused();
+        await expect(recovery).toHaveCount(0);
+        expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(earlier);
+        expect(requests).toBe(1);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`an unsent draft survives Private and a chat switch (${locale})`, async ({ page }) => {
+        let privateChat = false;
+        await open(page, '#' + ANSWER_SESSION, locale, async (p) => {
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/private`, (route) => {
+                privateChat = !privateChat;
+                return route.fulfill({ json: { ...SESSIONS[0], private: privateChat } });
+            });
+        });
+        const draft = page.locator('.composer-input');
+        const saved = () => page.evaluate((id) => localStorage.getItem('gaia:draft:chat:' + id), ANSWER_SESSION);
+        const toggle = page.locator('.task-header-private');
+        await draft.fill('Summarize the meeting');
+        await expect.poll(saved).toBe('Summarize the meeting');
+        await toggle.click();
+        await expect(toggle).toHaveAttribute('data-private', 'true');
+        await expect(draft).toHaveValue('Summarize the meeting');
+        await expect.poll(saved).toBeNull();
+        await draft.fill('Summarize the meeting in Arabic');
+        await page.locator('.sb-actions .sb-nav-item').first().click();
+        const row = page.locator('.sb-row-main').filter({ has: page.locator('.sb-draft') });
+        await expect(row).toHaveCount(1);
+        await expect(row).not.toContainText('Summarize the meeting');
+        await expect(row.locator('.sb-draft')).toBeInViewport({ ratio: 1 });
+        await row.click();
+        await expect(draft).toBeFocused();
+        await page.keyboard.type(' please');
+        await expect(draft).toHaveValue('Summarize the meeting in Arabic please');
+        await toggle.click();
+        await expect(toggle).not.toHaveAttribute('data-private', 'true');
+        await expect(draft).toHaveValue('Summarize the meeting in Arabic please');
+        await expect.poll(saved).toBeNull();
+        await draft.fill('');
+        await draft.fill('An ordinary follow-up');
+        await expect.poll(saved).toBe('An ordinary follow-up');
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const [width, height] of [[790, 415], [1280, 432]]) {
+    test(`opening More tools reveals its first actions in a short window (${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await open(page, '', 'en');
+        const toggle = page.locator('.sb-tools-toggle');
+        await toggle.click();
+        await expect(toggle).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.sb [data-destination="usage"]')).toBeInViewport({ ratio: 1 });
+        await toggle.click();
+        await expect(page.locator('.sb-actions .sb-nav-item').first()).toBeInViewport({ ratio: 1 });
+    });
+}
+
+test('quick tour from setup wins over a previously open chat', async ({ page }) => {
+    const ready = scene('ready');
+    await page.addInitScript((id) => localStorage.setItem('gaia:last-session', id), ANSWER_SESSION);
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+        await withSetup(p, ready.answers);
+        await p.route('**/api/providers/select', (route) => route.fulfill({
+            json: { provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma-4-E4B-it-GGUF · local', remote: false, is_default: true },
+        }));
+    });
+    await ready.reach(page);
+    await page.getByRole('button', { name: 'Quick tour' }).click();
+    await expect(page.locator('.quick-tour')).toBeVisible();
+    await expect(page.locator('.new-chat .composer-input')).toHaveValue('');
+    expect(await page.evaluate(() => location.hash)).toBe('');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.composer-input')).toBeFocused();
+});
+
+for (const locale of ['en', 'de', 'es-419', 'pt-BR', 'ar']) {
+    test(`quick tour keeps the draft and controls reachable (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        const box = page.locator('.new-chat .composer-input');
+        await page.locator('.tour-open').click();
+        const tour = page.locator('.quick-tour');
+        await tour.locator('.link-btn').click();
+        const draft = await box.inputValue();
+        expect(draft.length).toBeGreaterThan(10);
+        for (const stop of ['files', 'privacy', 'tools']) {
+            await expect(page.locator('.new-chat')).toHaveAttribute('data-tour', stop);
+            expect(await audit(page)).toEqual([]);
+            await tour.locator('.tour-next').click();
+        }
+        await expect(box).toBeFocused();
+        await expect(box).toHaveValue(draft);
+        await page.locator('.run-mode-customize').click();
+        const options = page.locator('.composer-options');
+        await expect(options.locator('button')).toHaveCount(4);
+        await expect(options).toHaveClass(/popover-below/);
+        expect(await audit(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.run-mode-customize')).toBeFocused();
+        await page.locator('.sb-tools-toggle').click();
+        await expect(page.locator('.sb [data-destination="skills"]')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`Advanced opens the shortcuts and returns to the same draft (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        const draft = page.locator('.composer-input');
+        await draft.fill('Keep this text');
+        const advanced = page.locator('.run-mode-customize');
+        await advanced.click();
+        const choices = page.locator('.composer-options button');
+        await expect(choices.first()).toBeFocused();
+        await page.keyboard.press('End');
+        await expect(choices.last()).toBeFocused();
+        await page.keyboard.press('ArrowUp');
+        await expect(choices.nth(2)).toBeFocused();
+        await page.keyboard.press('Enter');
+        const shortcuts = page.locator('details[data-settings-target="shortcuts"]');
+        await expect(shortcuts).toHaveAttribute('open', '');
+        await expect(shortcuts.locator('summary')).toBeInViewport();
+        await page.keyboard.press('Escape');
+        await expect(advanced).toBeFocused();
+        await expect(draft).toHaveValue('Keep this text');
+    });
+}
+
+for (const [width, height] of [[360, 510], [820, 424], [1024, 640]]) {
+    test(`quick tour leaves room for the greeting at ${width}x${height}`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await open(page, '', 'en', undefined, 'dark');
+        await page.locator('.tour-open').click();
+        await expect(page.locator('.tour-next')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.start-eyes')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.composer-input')).toBeInViewport({ ratio: 1 });
+        // The phone's closed sidebar lives off screen. Check the visible controls.
+        await expect(page.locator('.tour-close')).toBeInViewport({ ratio: 1 });
+        expect((await audit(page)).filter((p) => width > 480 || /tour-|new-chat|composer|scrolls sideways/.test(p))).toEqual([]);
+    });
+}
+
 /** Every rule break on the page, as readable lines. */
 // A cut text's fade follows a scroll timeline, which picks up new text on the next frame.
 const nextFrames = (page: Page) =>
@@ -617,6 +934,101 @@ for (const [title, locale] of [
         await found.screenshot({ path: info.outputPath(`recording-found-${locale}.png`) });
     });
 }
+
+for (const locale of ['en', 'ar']) {
+    test(`a batch with the last file refused stays usable in a narrow window (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 680 });
+        await open(page, '', locale);
+        await page.route('**/api/files/upload', (route) => route.request().postData()?.includes('last.xyz')
+            ? route.fulfill({ status: 400, json: { detail: 'File type .xyz is not supported.' } })
+            : route.fulfill({ json: { filename: 'ok.pdf', original_name: 'ok.pdf', url: '/api/files/uploads/ok.pdf', size: 4, is_image: false } }));
+        const draft = page.locator('.composer-input');
+        await draft.fill('Compare the terms of these contracts.');
+        await page.locator('.composer input[type=file]').first().setInputFiles(
+            Array.from({ length: 24 }, (_, i) => ({
+                name: i === 23 ? 'last.xyz' : `contract-${i}.pdf`, mimeType: 'application/octet-stream', buffer: Buffer.from('data'),
+            })));
+        const batch = page.locator('.composer-batch');
+        const removeFailed = page.locator('.composer-remove-failed');
+        await expect(batch).toHaveAttribute('aria-expanded', 'false');
+        await expect(removeFailed).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.composer-attachment.has-error')).toBeInViewport({ ratio: 1 });
+        const send = page.locator('.composer-send');
+        await expect(send).toBeDisabled();
+        await removeFailed.click();
+        await expect(send).toBeEnabled();
+        await batch.click();
+        await expect(page.locator('.composer-attachment')).toHaveCount(23);
+        await expect(send).toBeInViewport({ ratio: 1 });
+        await expect(draft).toHaveValue('Compare the terms of these contracts.');
+        expect(await composerOverlaps(page)).toEqual([]);
+    });
+}
+
+test('retry repairs an interrupted attachment and recording without resending good or unsupported files', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 720 });
+    await open(page, '', 'en');
+    const calls = new Map<string, number>();
+    await page.route('**/api/files/upload*', (route) => {
+        const req = route.request();
+        const name = new URL(req.url()).searchParams.get('name') ?? req.postData()?.match(/filename="([^"]+)"/)?.[1] ?? '';
+        const attempt = (calls.get(name) ?? 0) + 1;
+        calls.set(name, attempt);
+        if (name === 'bad.xyz') return route.fulfill({ status: 400, json: { detail: 'Unsupported file' } });
+        if (attempt === 1 && name === 'notes.pdf') return route.fulfill({ json: { filename: name } });
+        if (attempt === 1 && name === 'talk.wav') return route.fulfill({ status: 200, body: '{"url":' });
+        return route.fulfill({ json: { filename: name, original_name: name, url: '/api/files/uploads/' + name, size: 4, is_image: false } });
+    });
+    const draft = page.locator('.composer-input');
+    const send = page.locator('.composer-send');
+    await draft.fill('Compare the transcript with these notes.');
+    await page.locator('.composer input[type=file]').first().setInputFiles(['notes.pdf', 'good.pdf', 'talk.wav', 'bad.xyz'].map((name) => ({
+        name, mimeType: name.endsWith('.wav') ? 'audio/wav' : 'application/octet-stream', buffer: Buffer.from('data'),
+    })));
+    const retry = page.getByRole('button', { name: 'Retry uploads (2)' });
+    await expect(page.locator('.composer-batch')).toContainText('1 ready');
+    await expect(retry).toBeInViewport({ ratio: 1 });
+    await expect(send).toBeDisabled();
+    await retry.click();
+    await expect(draft).toBeFocused();
+    await expect(page.locator('.composer-attachment.has-error')).toHaveCount(1);
+    await expect(page.locator('.composer-attachment.has-error')).toContainText('bad.xyz');
+    await expect(retry).toHaveCount(0);
+    await expect(send).toBeDisabled();
+    await page.getByRole('button', { name: 'Remove bad.xyz' }).click();
+    await expect(send).toBeEnabled();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue('Compare the transcript with these notes.');
+    expect(Object.fromEntries(calls)).toEqual({ 'notes.pdf': 2, 'good.pdf': 1, 'talk.wav': 2, 'bad.xyz': 1 });
+});
+
+test('a hundred identical upload errors stay compact and the draft survives recovery', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await open(page, '', 'en');
+    await page.route('**/api/files/upload', (route) => route.fulfill({
+        status: 413, json: { detail: 'This file is over 50 MB. Try a smaller copy.' },
+    }));
+    const draft = page.locator('.composer-input');
+    const send = page.locator('.composer-send');
+    await draft.fill('Compare these expense reports and show the gaps.');
+    await page.locator('.composer input[type=file]').first().setInputFiles(
+        Array.from({ length: 100 }, (_, i) => ({
+            name: `international-travel-expenses-for-November-${i}.pdf`, mimeType: 'application/pdf', buffer: Buffer.from('data'),
+        })));
+    const clear = page.getByRole('button', { name: 'Remove failed uploads (100)' });
+    await expect(clear).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('.composer-batch-error')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('.composer-attachment')).toHaveCount(0);
+    await expect(send).toBeDisabled();
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await page.locator('.composer-batch').click();
+    await expect(page.locator('.composer-attachment.has-error')).toHaveCount(100);
+    await clear.click();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue('Compare these expense reports and show the gaps.');
+    await expect(send).toBeEnabled();
+    expect(await composerOverlaps(page)).toEqual([]);
+});
 
 test('a rejected attachment keeps its message whole and leaves the other chips alone', async ({ page }) => {
     await open(page, '', 'en');
@@ -1440,6 +1852,20 @@ for (const locale of ['ar', 'en']) {
                 // The closed sidebar drawer waits off screen at phone width; judge the chips.
                 const problems = (await audit(page)).filter((p) => p.includes('try-chip') || p.includes('scrolls sideways'));
                 expect(problems).toEqual([]);
+                if (width >= 1200 && tasks) {
+                    const labels = await chips.allTextContents();
+                    const from = (await chips.first().boundingBox())!;
+                    const to = (await chips.last().boundingBox())!;
+                    await page.mouse.move(from.x + 20, from.y + 20);
+                    await page.mouse.down();
+                    await page.mouse.move(to.x + 20, to.y + 20, { steps: 8 });
+                    await page.mouse.up();
+                    await expect(chips).toHaveText([labels[1], labels[2], labels[0]]);
+                    const input = page.locator('.composer-input');
+                    await expect(input).toHaveValue('');
+                    await chips.last().click();
+                    await expect(input).not.toHaveValue('');
+                }
             });
         }
     }
@@ -1955,8 +2381,13 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']]
     });
 }
 
-/** A turn that ran two winget commands Undo cannot reverse. */
-async function withUntrackedCommands(page: Page): Promise<void> {
+const WINGET_RUNS = [
+    { kind: 'shell', detail: 'winget install --id Git.Git --exact', paths: [] },
+    { kind: 'shell', detail: 'winget install --id Git.Git --exact --source winget', paths: [] },
+];
+
+/** A turn that ran two winget commands Undo cannot reverse, or the given work. */
+async function withUntrackedCommands(page: Page, untracked: { kind: string; detail: string; paths: string[] }[] = WINGET_RUNS): Promise<void> {
     await withFailedAnswer(page);
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes`, (route) =>
         route.fulfill({
@@ -1964,10 +2395,7 @@ async function withUntrackedCommands(page: Page): Promise<void> {
                 turns: [{
                     turn_id: 't1', session_id: ANSWER_SESSION, message_id: 2, started_at: NOW.toISOString(),
                     finished_at: NOW.toISOString(), restored_at: null, files: [], incomplete: true,
-                    untracked: [
-                        { kind: 'shell', detail: 'winget install --id Git.Git --exact', paths: [] },
-                        { kind: 'shell', detail: 'winget install --id Git.Git --exact --source winget', paths: [] },
-                    ],
+                    untracked,
                 }],
             },
         }),
@@ -1979,18 +2407,92 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withUntrackedCommands);
         // A quiet chip by default; the full sentence opens on click.
         const chip = page.locator('.turn-changes-warning .quiet-note-chip');
-        await expect(chip).toContainText(locale === 'en' ? "Undo doesn't cover 2 commands" : 'التراجع لا يشمل');
+        await expect(chip).toContainText(locale === 'en' ? "Undo doesn't cover this: Ran 2 commands" : 'التراجع لا يشمل');
         await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCount(0);
         await page.locator('.msg-assistant .turn-changes').screenshot({ path: info.outputPath(`undo-footer-chip-${locale}.png`) });
         await chip.click();
         const warning = page.locator('.turn-changes');
-        await expect(warning).toContainText(locale === 'en' ? 'GAIA ran 2 commands. Undo only restores' : 'التراجع يعيد فقط');
+        await expect(warning).toContainText(locale === 'en' ? 'Undo only restores files GAIA edited itself, so this stays: Ran 2 commands' : 'التراجع يعيد فقط');
         await expect(warning).not.toContainText("can't track");
         expect(await audit(page)).toEqual([]);
         await warning.screenshot({ path: info.outputPath(`undo-footer-${locale}.png`) });
         const dir = process.env.GAIA_VISUAL_SHOTS;
         if (dir) await page.locator('.msg-assistant').screenshot({ path: `${dir}/undo-footer-answer-${locale}.png` });
         if (dir) await warning.screenshot({ path: `${dir}/undo-footer-${locale}.png` });
+    });
+}
+
+const DRAFT_SAVED = { kind: 'send-email/create_draft', detail: '', paths: [] };
+const UNDO_MISSES = {
+    draft: { untracked: [DRAFT_SAVED], said: 'Saved a draft in your mailbox' },
+    command: { untracked: [WINGET_RUNS[0]], said: 'Ran 1 command' },
+    connector: { untracked: [{ kind: 'mcp', detail: 'Slack: send_message', paths: [] }], said: 'Used Slack' },
+    both: { untracked: [DRAFT_SAVED, WINGET_RUNS[0]], said: 'Saved a draft in your mailbox, ran 1 command' },
+    unsure: {
+        untracked: [{ kind: 'browser_click', detail: '', paths: [] }, { kind: 'send-email/send_now', detail: '', paths: [], uncertain: true }],
+        said: 'Clicked on page, possibly sent an email',
+    },
+    unnamed: {
+        untracked: ['acme/push_widget', 'frobnicate_widget'].map((kind) => ({ kind, detail: '', paths: [] })),
+        said: 'Used a skill, used another tool',
+    },
+    'memory-and-reminders': {
+        untracked: ['browser_click', 'create_automation', 'forget_everything', 'pause_automation', 'remember'].map((kind) => ({ kind, detail: '', paths: [] })),
+        said: 'Erased all memory, clicked on page, created automation and 2 more',
+    },
+};
+
+for (const [name, { untracked, said }] of Object.entries(UNDO_MISSES)) {
+    for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['de', 'light'], ['es-419', 'light'], ['pt-BR', 'light'], ['ar', 'light']] as const) {
+        test(`the undo line names what the person knows (${name}, ${locale}, ${theme})`, async ({ page }, info) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withUntrackedCommands(p, untracked), theme);
+            const chip = page.locator('.turn-changes-warning .quiet-note-chip');
+            if (locale === 'en') await expect(chip).toHaveText(`Undo doesn't cover this: ${said}`);
+            await expect(chip).not.toContainText(/_|python|run skill/);
+            await chip.click();
+            await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCSS('opacity', '1');
+            expect(await audit(page)).toEqual([]);
+            await page.locator('.turn-changes').screenshot({ path: info.outputPath(`undo-line-${name}-${locale}-${theme}.png`) });
+        });
+    }
+}
+
+/** A turn that saved a mail draft: its step rows above, what Undo misses below. */
+async function withSavedDraft(page: Page): Promise<void> {
+    await withUntrackedCommands(page, [DRAFT_SAVED, { kind: 'remove_bookmark', detail: '', paths: [] }]);
+    const step = (id: number, tool: string, narration: string) =>
+        ({ id, type: 'tool', label: 'Using tool', tool, narration, active: false, success: true, timestamp: id });
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Save a draft to Sam about lunch, and drop the old bookmark.', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: 'The draft is in your mailbox. I sent nothing.', created_at: NOW.toISOString(), rag_sources: null,
+                        agent_steps: [
+                            step(1, 'send-email/list_drafts', 'Running send email/list drafts'),
+                            step(2, 'send-email/create_draft', 'Running send email/create draft'),
+                        ],
+                    },
+                ],
+                total: 2,
+            },
+        }),
+    );
+}
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a saved draft reads the same in the steps and in the undo line (${locale}, ${theme})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withSavedDraft, theme);
+        const answer = page.locator('.msg-assistant');
+        await answer.locator('.flow-steps-text').click();
+        if (locale === 'en') {
+            await expect(answer.getByText('Saved a draft in your mailbox', { exact: true })).toBeVisible();
+            await expect(answer.locator('.quiet-note-chip')).toHaveText("Undo doesn't cover this: Saved a draft in your mailbox, removed a bookmark");
+        }
+        await expect(answer).not.toContainText(/create_draft|create draft|send-email/);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.messages-column').screenshot({ path: info.outputPath(`saved-draft-${locale}-${theme}.png`) });
     });
 }
 
@@ -3187,6 +3689,71 @@ function holdOnReading(): void {
     };
 }
 
+test('a failed message stays fully visible after the queue entrance motion settles', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 680 });
+    await open(page, `#${ANSWER_SESSION}`, 'en');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate((id) => {
+        const waiting = Array.from({ length: 12 }, (_, i) => ({ id: i + 2, state: 'queued', text: 'Check item ' + (i + 1) }));
+        const failure = { id: 1, state: 'failed', text: 'Compare the two reports', error: 'offline' };
+        localStorage.setItem('gaia-chat-message-queues', JSON.stringify({ [id]: [failure, ...waiting] }));
+    }, ANSWER_SESSION);
+    await page.reload();
+    const failed = page.locator('.queued-message.is-failed').first();
+    await expect(failed).toContainText('Compare the two reports');
+    await failed.evaluate(async (row) => {
+        await Promise.all(row.getAnimations().map((a) => a.finished));
+    });
+    await expect(failed).toBeInViewport({ ratio: 1 });
+    await expect(failed.locator('.queued-message-text')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('.composer-input')).toBeInViewport({ ratio: 1 });
+    expect(await page.locator('.queued-messages').evaluate((el) => el.scrollTop)).toBe(0);
+});
+
+for (const [width, height, locale] of [[390, 680, 'en'], [360, 640, 'ar'], [768, 430, 'en'], [1366, 768, 'de']] as const) {
+    test(`a long queue keeps Stop and the next message in reach (${width}×${height}, ${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(holdOnReading);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        const box = page.locator('.composer-input');
+        const stop = page.locator('.composer-send.is-stop');
+        const rows = page.locator('.queued-message');
+        const toggle = page.locator('.queue-tray-toggle');
+        await box.fill('Summarize these twelve files');
+        await box.press('Enter');
+        await expect(page.locator('.thinking-indicator').last()).toBeVisible();
+        for (let i = 1; i <= 12; i++) {
+            await box.fill(`Make a chart for file ${i}`);
+            await box.press('Enter');
+            await expect(box).toHaveValue('');
+        }
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(toggle).toContainText('Make a chart for file 1');
+        await expect(rows).toHaveCount(0);
+        await expect(stop).toBeInViewport({ ratio: 1 });
+        await toggle.click();
+        await expect(rows).toHaveCount(12);
+        await expect(toggle).toBeInViewport({ ratio: 1 });
+        await expect(stop).toBeInViewport({ ratio: 1 });
+        const cut = await toggle.locator('.queue-tray-preview').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+        expect(cut).toBe(false);
+        const edit = rows.last().locator('.queued-message-steer').last();
+        await edit.focus();
+        await edit.press('Escape');
+        await expect(toggle).toBeFocused();
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(stop).toBeInViewport({ ratio: 1 });
+        await toggle.press('Enter');
+        await edit.click();
+        await expect(box).toBeFocused();
+        await expect(box).toHaveValue('Make a chart for file 12');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.locator('.composer-stop-too')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.composer-send')).toBeInViewport({ ratio: 1 });
+        expect((await audit(page)).filter((p) => /queued|queue-tray|composer|scrolls sideways/.test(p))).toEqual([]);
+    });
+}
+
 for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 'Reading your request']] as const) {
     test(`live status line while the answer is prepared (${locale})`, async ({ page }) => {
         await page.addInitScript(holdOnReading);
@@ -3899,6 +4466,7 @@ for (const locale of ['ar', 'en'] as const) {
 for (const [locale, theme] of [['en', 'light'], ['ar', 'light'], ['en', 'dark']] as const) {
     test(`usage panel (${locale}, ${theme})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        await page.locator('.sb-tools-toggle').click();
         await page.getByRole('button', { name: locale === 'ar' ? /الاستخدام/ : /^Usage$/ }).first().click();
         const panel = page.locator('.usage-page');
         await expect(panel.locator('.usage-kpi')).toHaveCount(4);
@@ -3930,6 +4498,7 @@ for (const [locale, theme, width] of [['en', 'light', 1440], ['en', 'dark', 1440
             totals: { ...USAGE_REPORT.totals, cloud: { ...none, usd: 0, unpriced: 0 } }, models: USAGE_REPORT.models.filter((m) => m.local),
         } })), theme);
         if (width < 768) await page.locator('.sidebar-toggle').click();
+        await page.locator('.sb-tools-toggle').click();
         await page.locator('.sb-nav-item').filter({ hasText: locale === 'ar' ? 'الاستخدام' : locale === 'de' ? 'Nutzung' : 'Usage' }).click();
         const panel = page.locator('.usage-page');
         await expect(panel.locator('.usage-kpi')).toHaveCount(3);
@@ -3950,6 +4519,7 @@ test('usage panel at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, `#${ANSWER_SESSION}`, 'en');
     await page.getByRole('button', { name: /Open sidebar/ }).click();
+    await page.locator('.sb-tools-toggle').click();
     await page.locator('.sb').getByRole('button', { name: /^Usage$/ }).click();
     const panel = page.locator('.usage-page');
     await expect(panel.locator('.usage-kpi')).toHaveCount(4);
@@ -4010,6 +4580,7 @@ for (const locale of ['en', 'de', 'ar'] as const) {
 test('usage panel in a small window keeps chart labels readable and amounts inside their cards', async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 600 });
     await open(page, `#${ANSWER_SESSION}`, 'en');
+    await page.locator('.sb-tools-toggle').click();
     await page.locator('.sb').getByRole('button', { name: /^Usage$/ }).click();
     const panel = page.locator('.usage-page');
     await expect(panel.locator('.usage-kpi')).toHaveCount(4);
@@ -5209,6 +5780,97 @@ async function withCodingPanel(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
+    test(`review and git dialogs sit above the sidebar and restore focus (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1200, height: 790 });
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const changes = page.locator('.sp-changes');
+        const review = changes.getByRole('button', { name: translateBare(locale, 'chg.review') });
+        const git = changes.locator('.sp-git button');
+        for (const action of [review, git.first(), git.last()]) {
+            await action.click();
+            const modal = page.locator('.modal-overlay:visible').last();
+            await expect(modal).toBeVisible();
+            // Geometry alone misses a fixed dialog behind the sidebar's stacking context.
+            await expect.poll(() => modal.evaluate((el) => [20, innerWidth - 20].every((x) =>
+                el.contains(document.elementFromPoint(x, innerHeight / 2))))).toBe(true);
+            if (action === review) {
+                const filter = modal.getByRole('searchbox');
+                await expect(filter).toBeFocused();
+                await filter.fill('tests/');
+                await expect(modal.locator('.changes-review-file')).toHaveCount(1);
+                await expect(modal.locator('.changes-review-file')).toContainText('upload.test.ts');
+            } else {
+                await expect(modal.locator('.sp-git-dialog')).toBeInViewport({ ratio: 1 });
+                await modal.locator('input').fill('Weekend service');
+            }
+            // Crossing the docked/overlay breakpoint used to discard the draft.
+            await page.setViewportSize({ width: 390, height: 680 });
+            await expect(page.locator('.session-panel.is-overlay')).toBeVisible();
+            await expect(modal.locator('input')).toHaveValue(action === review ? 'tests/' : 'Weekend service');
+            await expect(modal.locator('.modal-panel')).toBeInViewport({ ratio: 0.99 });
+            await page.setViewportSize({ width: 1200, height: 790 });
+            await expect(page.locator('.session-panel')).toBeVisible();
+            await expect(modal.locator('input')).toBeFocused();
+            await page.keyboard.press('Escape');
+            await expect(action).toBeFocused();
+        }
+    });
+
+    test(`the folder picker keeps a typed path when narrowing the window (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1200, height: 790 });
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            await p.route('**/api/files/browse*', json({ current_path: '/home/you', entries: [], quick_links: [] }));
+        });
+        const env = page.locator('[data-section="environment"]');
+        await expect(env).toBeVisible();
+        const expand = env.locator('button[aria-expanded="false"]').first();
+        if (await expand.isVisible()) await expand.click();
+        await env.getByRole('button', { name: translateBare(locale, 'env.addFolder') }).click();
+        const path = page.locator('.sp-picker-path input');
+        await expect(path).toHaveValue('/home/you');
+        await path.fill('/home/you/Harbor');
+        await page.setViewportSize({ width: 390, height: 680 });
+        await expect(page.locator('.session-panel.is-overlay')).toBeVisible();
+        await expect(path).toHaveValue('/home/you/Harbor');
+        await expect(page.locator('.sp-picker .btn-primary')).toBeDisabled();
+        await page.route('**/api/files/browse*', json({ current_path: '/home/you/Harbor', entries: [], quick_links: [] }));
+        await path.press('Enter');
+        await page.route('**/api/sessions/*/environment/folders', (route) =>
+            route.fulfill({ status: 400, json: { detail: 'Harbor folder unavailable' } }));
+        await page.locator('.sp-picker .btn-primary').click();
+        await expect(page.locator('.sp-picker')).toHaveCount(0);
+        await expect(env.getByText(/Harbor folder unavailable/)).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.session-panel')).toHaveCount(0);
+    });
+
+    test(`a PR confirmed after narrowing keeps the result in view (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1200, height: 790 });
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const url = 'https://github.com/example/kestrel/pull/7';
+        let calls = 0;
+        await page.route('**/api/sessions/*/changes/git/pr', (route) => {
+            calls++;
+            return route.fulfill({ json: { root: '/home/you/projects/kestrel', url } });
+        });
+        const action = page.locator('.sp-git button').last();
+        await action.click();
+        await page.setViewportSize({ width: 390, height: 680 });
+        await expect(page.locator('.session-panel.is-overlay')).toBeVisible();
+        await page.locator('.sp-git-dialog .btn-primary').click();
+        const result = page.locator('.sp-git .sp-ok');
+        await expect(result).toContainText(url);
+        await expect(result).toBeInViewport();
+        await expect(action).toBeFocused();
+        await page.setViewportSize({ width: 1200, height: 790 });
+        await expect(result).toBeVisible();
+        expect(calls).toBe(1);
+    });
+
     test(`Undo all offers the originals and names the saved copies (${locale})`, async ({ page }) => {
         await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
@@ -6007,6 +6669,55 @@ async function runCommandPrinting(page: Page, locale: string, lines: string[]): 
     const box = page.getByRole('textbox').first();
     await box.fill('Build it');
     await box.press('Enter');
+}
+
+// Two commands Auto checks and lets run; `window.__send` plays the turn one event at a time.
+async function runAutoCheckedCommand(page: Page, theme: 'light' | 'dark'): Promise<(events: object[]) => Promise<void>> {
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+        await p.addInitScript(() => {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+                if (!url.includes('/api/chat/send')) return realFetch(input, init);
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        (window as unknown as { __send: (e: object) => void }).__send = (e) =>
+                            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+                    },
+                });
+                return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+            };
+        });
+    }, theme);
+    const box = page.getByRole('textbox').first();
+    await box.fill("What's using the most space on this PC?");
+    await box.press('Enter');
+    await page.waitForFunction(() => '__send' in window);
+    return (events) => page.evaluate((list) => {
+        for (const e of list) (window as unknown as { __send: (e: object) => void }).__send(e);
+    }, events);
+}
+
+for (const theme of ['light', 'dark'] as const) {
+    test(`the live line leaves "Checking whether this needs your OK" once Auto decides (${theme})`, async ({ page }) => {
+        const send = await runAutoCheckedCommand(page, theme);
+        const checking = page.getByText('Checking whether this needs your OK');
+        for (const [n, narration] of ['Checking folder sizes', 'Listing files in Downloads'].entries()) {
+            await send([
+                { type: 'tool_start', tool: 'run_shell_command', detail: '', narration },
+                { type: 'status', status: 'working', phase: 'auto_check', message: 'Checking whether this needs your OK…' },
+            ]);
+            await expect(checking.first()).toBeVisible();
+            await send([
+                { type: 'status', status: 'working', phase: 'auto_checked', message: narration },
+                { type: 'status', status: 'warning', message: `Auto mode is on, so GAIA didn't ask first. ${narration}` },
+            ]);
+            await expect(checking).toHaveCount(0);
+            await expect(page.getByText(narration).first()).toBeVisible();
+            await shot(page, `auto-checked-${n + 1}-${theme}`);
+            await send([{ type: 'tool_result', success: true, summary: 'ok' }]);
+        }
+    });
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -6885,6 +7596,22 @@ test.describe('arrivals ease in (en)', () => {
 /** The composer's run-mode chip (its neighbour is the customize button). */
 const modeChip = (page: Page) => page.locator('.run-mode-chip-wrap .composer-chip').first();
 
+for (const [width, height] of [[360, 510], [390, 720], [790, 600], [1024, 640]]) {
+    test(`wrapped model and advanced menus stay inside the window at ${width}px`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await open(page, '', 'en');
+        for (const [trigger, menu] of [
+            [modeChip(page), page.locator('.run-mode-menu')],
+            [page.locator('.run-mode-customize'), page.locator('.composer-options')],
+        ]) {
+            await trigger.click();
+            await expect(menu).toBeInViewport({ ratio: 1 });
+            await page.keyboard.press('Escape');
+            await expect(trigger).toBeFocused();
+        }
+    });
+}
+
 /** Cloud in use on GLM, with the model page's providers and lists behind the menu. */
 async function withCloudInUse(page: Page, fireworks: Record<string, unknown> = {}): Promise<void> {
     await withModelPage(page, MODEL_LIST, null, undefined, fireworks);
@@ -6954,8 +7681,13 @@ for (const locale of ['en', 'ar']) {
     test(`the run-mode menu fits a phone (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 780 });
         await open(page, '', locale, (p) => withCloudInUse(p));
-        // The customize button gives way on a phone; the menu's last item is the way in.
-        await expect(page.locator('.run-mode-customize')).toBeHidden();
+        const advanced = page.locator('.run-mode-customize');
+        await expect(advanced).toBeInViewport({ ratio: 1 });
+        await advanced.click();
+        await expect(page.locator('.composer-options .popover-item')).toHaveCount(4);
+        await expect(page.locator('.composer-options')).toBeInViewport({ ratio: 1 });
+        await page.keyboard.press('Escape');
+        await expect(advanced).toBeFocused();
         // A settled screenshot misses the frame where the animation used to cancel the sideways shift.
         const pause = await page.addStyleTag({ content: `
             .run-mode-menu {
@@ -8118,6 +8850,9 @@ for (const locale of ['ar', 'en']) {
     test.describe(`scheduled tasks (${locale})`, () => {
         const openSchedules = async (page: Page, schedules?: unknown[], theme: 'light' | 'dark' = 'light') => {
             await open(page, '', locale, (p) => withSchedules(p, schedules), theme);
+            const tools = page.locator('.sb-tools-toggle');
+            await expect(tools).toBeVisible();
+            if (await tools.getAttribute('aria-expanded') === 'false') await tools.click();
             await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-modal')).toBeVisible();
         };
@@ -8135,6 +8870,7 @@ for (const locale of ['ar', 'en']) {
                 await withSchedules(p, undefined);
                 await withAutomations(p, AUTOMATIONS.slice(0, 2));
             });
+            await page.locator('.sb-tools-toggle').click();
             await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-card.automation')).toHaveCount(2);
             await page.locator('.schedule-card.automation').first().scrollIntoViewIfNeeded();
@@ -8167,6 +8903,7 @@ for (const locale of ['ar', 'en']) {
                 await page.setViewportSize({ width, height: 844 });
                 await open(page, '', locale, (p) => withSchedules(p));
                 if (width < 600) await page.getByRole('button', { name: locale === 'ar' ? /فتح الشريط الجانبي/ : 'Open sidebar' }).click();
+                await page.locator('.sb-tools-toggle').click();
                 await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
                 await expect(page.locator('.schedule-modal')).toBeVisible();
                 await page.locator('.schedule-card').first().getByRole('button', { name: locale === 'ar' ? /تشغيل الآن/ : /Run now/ }).click();
@@ -8345,6 +9082,7 @@ test.describe('clamped English in Arabic ends with its own "…"', () => {
 
     test('a schedule prompt', async ({ page }) => {
         await open(page, '', 'ar', (p) => withSchedules(p, [{ ...SCHEDULE_ROW, id: 's9', name: 'qa-far-future', prompt: LONG_ENGLISH }]));
+        await page.locator('.sb-tools-toggle').click();
         await page.locator('.sb').getByRole('button', { name: /المجدولة/ }).click();
         await expect(page.locator('.schedule-card-prompt')).toBeVisible();
         await shot(page, 'clamped-schedule-ar');
@@ -9132,7 +9870,7 @@ const SETUP_PLAN = {
     profile: 'gaia', lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
     chat_model: { id: 'Gemma-4-E4B-it-GGUF', user_set: false, size_gb: 5.97, downloaded: false },
     recommended_model: 'Gemma-4-E4B-it-GGUF', decided_after_server: false, memory_gb: 16, memory_source: 'AMD iGPU',
-    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, source: 'lemonade' },
+    capacity_gb: 16, disk: { path: 'C:\\Users\\you\\.cache\\huggingface\\hub', free_gb: 25.3, reserve_gb: 10, source: 'lemonade' },
     download_gb: 6.3, disk_warning: null, skipped_models: [], options: [], models: [], catalog: SETUP_CATALOG,
 };
 const SETUP_GPU = {
@@ -9920,7 +10658,10 @@ for (const [state, label] of [['on', 'composer.memoryOn'], ['off', 'composer.mem
                 const chip = page.locator('.composer-status .composer-chip-memory');
                 const words = chip.locator('.composer-chip-label');
                 await expect(words).toBeVisible();
-                expect(stripIsolates((await words.textContent())!)).toContain(stripIsolates(translateBare(locale, label)));
+                const visible = state === 'unknown' ? translateBare(locale, label)
+                    : `${translateBare(locale, 'sidebar.memory')} · ${translateBare(locale, state === 'on' ? 'env.on' : 'env.off')}`;
+                expect(stripIsolates((await words.textContent())!)).toContain(stripIsolates(visible));
+                expect(stripIsolates((await chip.getAttribute('aria-label'))!)).toContain(stripIsolates(translateBare(locale, label)));
                 expect(await words.evaluate((e) => e.scrollWidth - e.clientWidth), 'the words are cut').toBeLessThanOrEqual(1);
                 await shot(page, `new-chat-memory-${state}-${width}-${locale}`);
                 // The closed sidebar waits off a phone's screen, so check the box itself there.
@@ -11087,6 +11828,7 @@ for (const locale of ['ar', 'en']) {
                 return route.fulfill({ json: { schedules: rows, total: rows.length } });
             });
         });
+        await page.locator('.sb-tools-toggle').click();
         await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
         await expect(page.locator('.schedule-modal')).toBeVisible();
         await page.keyboard.press('Escape');
@@ -11114,6 +11856,7 @@ async function withMissingModel(page: Page): Promise<void> {
                 needed: true,
                 model: { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', size_gb: 5.97, source: 'huggingface.co/unsloth/gemma-4-E4B-it-GGUF' },
                 disk_free_gb: 2.4,
+                disk_reserve_gb: 10,
             },
         }),
     );
@@ -11128,7 +11871,7 @@ for (const locale of ['ar', 'en']) {
         await expect(dialog).toBeVisible();
         await expect(dialog.getByRole('alert')).toBeVisible();
         expect(await audit(page)).toEqual([]);
-        await expect(dialog.getByRole('alert')).toContainText(locale === 'ar' ? 'حرّر' : 'Free 3.6 GB first');
+        await expect(dialog.getByRole('alert')).toContainText(locale === 'ar' ? 'حرّر' : 'Free 13.6 GB to keep 10.0 GB spare');
     });
 }
 
@@ -11443,7 +12186,7 @@ for (const [shown, missing, prep] of [
 
 /** Composer controls that sit on top of one another, as readable lines. */
 async function composerOverlaps(page: Page): Promise<string[]> {
-    return page.locator('.composer-status > *, .composer-status .run-mode-customize').evaluateAll((els) => {
+    return page.locator('.composer-status > *').evaluateAll((els) => {
         const boxes = els
             .map((el) => ({ name: el.className.split(' ').pop() ?? '', box: el.getBoundingClientRect(), el }))
             .filter(({ box }) => box.width > 0)
@@ -11870,6 +12613,25 @@ async function openMemory(page: Page, locale: string, state: MemoryState = {}, t
 
 const memoryTab = (page: Page, name: RegExp) => page.getByRole('tab', { name }).click();
 
+// Arabic can include the English gloss. Check the button itself as well as its label:
+// a no-wrap button can grow past the sheet without overflowing its own content box.
+async function checkNarrowMemoryActions(page: Page, sheet: Locator): Promise<void> {
+    const original = page.viewportSize();
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expect(sheet).toBeInViewport({ ratio: 1 });
+    await expect(sheet.locator('.btn-secondary')).toBeFocused();
+    await expect.poll(() => sheet.evaluate((panel) => {
+        const bounds = panel.getBoundingClientRect();
+        return Array.from(panel.querySelectorAll('button'), (button) => {
+            const rect = button.getBoundingClientRect();
+            return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
+                && button.scrollWidth <= button.clientWidth + 1
+                && button.scrollHeight <= button.clientHeight + 1;
+        });
+    }), { message: 'Cancel and Delete should fit inside the sheet with their full labels' }).toEqual([true, true]);
+    if (original) await page.setViewportSize(original);
+}
+
 /** The audit, plus no English left on an Arabic screen. */
 async function checkMemory(page: Page, locale: string, name: string): Promise<void> {
     await shot(page, `memory-${locale}-${name}`);
@@ -12030,6 +12792,7 @@ for (const locale of ['ar', 'en']) {
                 repaired = true;
                 return route.fulfill({ json: { kept_at: `${home}memory.damaged-20261221-131500.db`, memories: 48 } });
             });
+            await page.locator('.sb-tools-toggle').click();
             await page.locator('.sb').getByRole('button', { name: /Usage|الاستخدام/ }).first().click();
             await expect(page.locator('.memory-dashboard-page')).toHaveCount(0);
             await page.locator('.sb').getByRole('button', { name: /Memory/ }).first().click();
@@ -12052,6 +12815,51 @@ for (const locale of ['ar', 'en']) {
             await page.locator('.mem-profile-run-btn').first().click();
             await expect(page.locator('.mem-review-item')).toHaveCount(2);
             await checkMemory(page, locale, 'profile-review');
+        });
+
+        test('delete all counts saved memories and focuses Cancel', async ({ page }) => {
+            await openMemory(page, locale);
+            await memoryTab(page, /Advanced/);
+            const remove = page.getByRole('button', { name: locale === 'ar' ? /حذف الكل/ : /^Delete all$/ });
+            await remove.focus();
+            await remove.press('Enter');
+            const sheet = page.getByRole('alertdialog');
+            await expect(sheet).toHaveAccessibleName(/[7٧]/);
+            await expect(sheet.locator('.btn-secondary')).toBeFocused();
+            await shot(page, `memory-delete-all-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await checkNarrowMemoryActions(page, sheet);
+            await page.keyboard.press('Escape');
+            await expect(sheet).toHaveCount(0);
+            await expect(remove).toBeFocused();
+        });
+
+        test('a new memory requires confirmation again with Cancel focused', async ({ page }) => {
+            await openMemory(page, locale);
+            await memoryTab(page, /Advanced/);
+            const counts: string[] = [];
+            await page.route('**/api/memory/all*', (route) => {
+                counts.push(new URL(route.request().url()).searchParams.get('expected_count') ?? '');
+                return route.fulfill({ status: 409, json: { detail: {
+                    status: 'memory_count_changed', current_count: 8, message: 'The count changed.',
+                } } });
+            });
+            const remove = page.getByRole('button', { name: locale === 'ar' ? /حذف الكل/ : /^Delete all$/ });
+            await remove.focus();
+            await remove.press('Enter');
+            const sheet = page.getByRole('alertdialog');
+            await expect(sheet).toHaveAccessibleName(/[7٧]/);
+            await sheet.locator('.btn-danger').click();
+            await expect(sheet).toHaveAccessibleName(/[8٨]/);
+            await expect(sheet.locator('.btn-secondary')).toBeFocused();
+            await shot(page, `memory-delete-changed-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await checkNarrowMemoryActions(page, sheet);
+            await page.keyboard.press('Escape');
+            await expect(remove).toBeFocused();
+            expect(counts).toEqual(['7']);
         });
 
         test('reinitialize asks in the shared dialog', async ({ page }) => {
@@ -12850,10 +13658,12 @@ for (const locale of ['en', 'ar'] as const) {
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p, GROUP_DOCUMENTS, ['a.md']); });
             const head = page.locator('.doc-group-head');
             await expect(head).toContainText(count);
+            // DocumentCard only asks for previews near the viewport. On a
+            // narrow screen the group can start above the transcript.
+            await head.scrollIntoViewIfNeeded();
             await expect(page.locator('.doc-group-failed')).toBeVisible();
             await expect(page.locator('.doc-stack .doc-page-title').first()).toHaveText('Quarterly report: north basin');
             await expect(page.locator('.doc-card')).toHaveCount(0);
-            await head.scrollIntoViewIfNeeded();
             await shot(page, `document-group-closed-${where}-${locale}`);
             expect(await groupAudit(page)).toEqual([]);
             // A name too long for the row loses its end, never its start.
@@ -13782,23 +14592,29 @@ test("each chat's command keeps its own GAIA tab, and one in the background neve
     await expect(panel.locator('.terminal-status')).toContainText('GAIA is running this');
 });
 
-test("what GAIA's command prints while the terminal is still loading is shown", async ({ page }) => {
-    let load = () => {};
-    const held = new Promise<void>((resolve) => { load = resolve; });
-    let asked = false;
-    await page.route(/\/assets\/agentRuns-[^/]*\.js$/, async (route) => { asked = true; await held; await route.continue(); });
-    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p));
-    await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
-    await expect.poll(() => asked).toBe(true);
-    await gaiaRuns(page, 'start', 'g1', 'git clone https://github.com/amd/gaia.git');
-    await gaiaRuns(page, 'print', 'g1', "Cloning into 'gaia'...\r\n");
-    load();
-    await expect(page.locator('.terminal-toggle')).toHaveClass(/is-running/);
-    await gaiaRuns(page, 'print', 'g1', 'Receiving objects:  62% (29892/48213)\r\n');
-    await page.locator('.terminal-toggle').click();
-    const rows = page.locator('.terminal-panel .xterm-rows');
-    await expect(rows).toContainText('Receiving objects:  62%');
-    await expect(rows).toContainText("Cloning into 'gaia'...");
+test.describe('waiting for the terminal bundle', () => {
+    // The service worker can serve this chunk before page.route sees it.
+    // Hold the real request so the first write happens before the import resolves.
+    test.use({ serviceWorkers: 'block' });
+
+    test("what GAIA's command prints while the terminal is still loading is shown", async ({ page }) => {
+        let load = () => {};
+        const held = new Promise<void>((resolve) => { load = resolve; });
+        let asked = false;
+        await page.route(/\/assets\/agentRuns-[^/]*\.js$/, async (route) => { asked = true; await held; await route.continue(); });
+        await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p));
+        await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
+        await expect.poll(() => asked).toBe(true);
+        await gaiaRuns(page, 'start', 'g1', 'git clone https://github.com/amd/gaia.git');
+        await gaiaRuns(page, 'print', 'g1', "Cloning into 'gaia'...\r\n");
+        load();
+        await expect(page.locator('.terminal-toggle')).toHaveClass(/is-running/);
+        await gaiaRuns(page, 'print', 'g1', 'Receiving objects:  62% (29892/48213)\r\n');
+        await page.locator('.terminal-toggle').click();
+        const rows = page.locator('.terminal-panel .xterm-rows');
+        await expect(rows).toContainText('Receiving objects:  62%');
+        await expect(rows).toContainText("Cloning into 'gaia'...");
+    });
 });
 
 test('after a reload the GAIA tab shows the command still running, with its screen so far', async ({ page }) => {
@@ -14371,7 +15187,10 @@ async function unsteadyRows(page: Page): Promise<string[]> {
             const r = b.getBoundingClientRect();
             if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') !== b) bad.push(`${b.className} can't be pressed`);
         }
-        if (Math.min(box.right, actions.right) - Math.max(box.left, actions.left) > 0.5) bad.push('buttons cover the title');
+        for (const part of li.querySelectorAll('.sb-row-title, .sb-row-icon, .sb-draft')) {
+            const rect = part.getBoundingClientRect();
+            if (Math.min(rect.right, actions.right) - Math.max(rect.left, actions.left) > 0.5) bad.push('buttons cover the title');
+        }
         for (const line of li.querySelectorAll('.sb-row-snippet, .sb-row-status, .sb-row-queue')) {
             for (const b of li.querySelectorAll('.sb-row-actions button')) {
                 const [r, l] = [b.getBoundingClientRect(), line.getBoundingClientRect()];
@@ -14423,6 +15242,8 @@ for (const locale of ['en', 'ar']) {
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
                 await withWorkingChats(p, STEADY_CHATS, [13]);
                 await p.addInitScript(([w]) => {
+                    window.localStorage.setItem('gaia:draft:chat:work-4', 'a private draft');
+                    window.localStorage.setItem('gaia:draft:chat:work-5', 'an Arabic title');
                     window.localStorage.setItem('gaia-chat-sidebar-width', w);
                     window.localStorage.setItem('gaia-chat-message-queues', JSON.stringify({
                         'work-13': [{ id: 1, text: 'one more thing', state: 'queued' }, { id: 2, text: 'and another', state: 'queued' }],
@@ -14431,6 +15252,7 @@ for (const locale of ['en', 'ar']) {
             });
             if (css) await page.addStyleTag({ content: css });
             await expect(page.locator('.sb-row')).toHaveCount(STEADY_CHATS.length);
+            await expect(page.locator('.sb-row .sb-draft')).toHaveCount(2);
             await expect(page.locator('.sb-row.is-active')).toHaveCount(1);
             await expect(page.locator('.sb-row-time')).toHaveCount(7);
             await expect(page.locator('.sb-row-status')).toHaveCount(5);
@@ -14509,7 +15331,8 @@ for (const locale of ['en', 'ar'] as const) {
         await page.setViewportSize({ width: 390, height: 844 });
         await open(page, '', locale, (p) => withConnectors(p));
         await page.locator('.sidebar-toggle').click();
-        await page.locator('.sb .sb-nav-item').nth(4).click();
+        await page.locator('.sb-tools-toggle').click();
+        await page.locator('.sb [data-destination="connectors"]').click();
         const paused = page.locator('.connector-status.disabled').first();
         await expect(paused).toBeVisible();
         expect(await paused.evaluate((el) => getComputedStyle(el).backgroundColor), 'the pill stretched').toBe('rgba(0, 0, 0, 0)');
@@ -14682,7 +15505,8 @@ for (const locale of ['en', 'ar'] as const) {
         await shot(page, `working-document-${locale}`);
         expect(await audit(page)).toEqual([]);
         await page.keyboard.press('Escape');
-        await page.locator('.sb-nav-item').nth(3).click();
+        await page.locator('.sb-tools-toggle').click();
+        await page.locator('.sb [data-destination="schedules"]').click();
         const card = page.locator('.schedule-card').first();
         await expect(card.locator('.schedule-card-header .status-eyes')).toHaveAttribute('data-eyes', 'tool');
         await expect(page.locator('.schedule-card .status-eyes')).toHaveCount(1);

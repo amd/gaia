@@ -115,7 +115,7 @@ INSTANTIATE_TEST_SUITE_P(TextAndNative, ConnectorBudgetTest, ::testing::Bool());
 TEST_P(ConnectorBudgetTest, ThousandsOfToolsTakeAFixedShare) {
     start();
     const size_t none = sentStart().size();
-    server("big", manyTools(3000, "t"));
+    server("big", manyTools(3000, "forecast"));
     server("small", json::array({tool("status")}));
     start();
     const std::string sent = sentStart();
@@ -124,6 +124,12 @@ TEST_P(ConnectorBudgetTest, ThousandsOfToolsTakeAFixedShare) {
     EXPECT_GT(listed("big"), 10u) << "the share is used";
     EXPECT_NE(sent.find("more tools than your list shows: big."), std::string::npos);
     EXPECT_EQ(sentStart(), sent) << "the same on every message";
+    // Naming an action must not add over-budget connector entries as request hints.
+    mock_.pushResponse(answer("ok"));
+    agent_->processQuery("Show a forecast");
+    const json request = json::parse(mock_.receivedBodies().back());
+    EXPECT_EQ(request["messages"].back().dump().find("- mcp_big_forecast"), std::string::npos);
+    EXPECT_EQ(request["messages"][0].dump() + request.value("tools", json::array()).dump(), sent);
 }
 
 TEST_P(ConnectorBudgetTest, ARunawayDescriptionIsShortened) {

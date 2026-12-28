@@ -3,14 +3,14 @@
 
 import type { AgentStep, StreamEvent } from '@webui/types';
 import { isEchoOfFailedTool } from '@webui/utils/chatStream';
-import { agentEventToStep, isProgressTick, statusText } from '@webui/utils/streamSteps.core';
+import { agentEventToStep, isAutoCheck, isProgressTick, statusText } from '@webui/utils/streamSteps.core';
 import { toolResultUpdates } from '@webui/utils/toolEvents.core';
 
 import type { Translate } from '@/i18n/useT';
 
 /** Statuses that carry no step of their own: the live line or a stage report says them. */
 function isSilentStatus(event: StreamEvent, text: string): boolean {
-    if (event.status === 'history_cut' || event.phase === 'waiting') return true;
+    if (event.status === 'history_cut' || event.phase === 'waiting' || isAutoCheck(event)) return true;
     if (event.phase === 'recording' || event.phase === 'recording_found') return true;
     if (isProgressTick(event) || text.toLowerCase().startsWith('executing ')) return true;
     return event.status !== 'working' && event.status !== 'warning' && event.status !== 'info';

@@ -33,6 +33,7 @@ from gaia.llm.lemonade_client import (
     LemonadeClientError,
     LemonadeUnresponsiveError,
 )
+from gaia.llm.model_fit import DISK_RESERVE_GB
 from gaia.ui import setup_plan, setup_runner
 
 
@@ -621,6 +622,7 @@ def test_a_missing_model_is_named_with_its_size_and_source():
     assert need["model"]["size_gb"] == 5.97
     assert need["model"]["source"].startswith("huggingface.co/")
     assert need["disk_free_gb"] == 400
+    assert need["disk_reserve_gb"] == DISK_RESERVE_GB
 
 
 def test_a_model_on_disk_needs_nothing():

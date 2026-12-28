@@ -66,6 +66,30 @@ describe('FolderPicker', () => {
         expect(await screen.findByText('No folders inside.')).toBeInTheDocument();
     });
 
+    it('never uses the old folder for an edited path, even if an earlier read finishes late', async () => {
+        let finish!: (response: BrowseResponse) => void;
+        vi.mocked(api.browseFiles)
+            .mockResolvedValueOnce(listing([folder('First')]))
+            .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+            .mockRejectedValueOnce(new Error('Folder unavailable'));
+        const onPick = vi.fn();
+        render(<FolderPicker onPick={onPick} onClose={vi.fn()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'First' }));
+        await waitFor(() => expect(finish).toBeTypeOf('function'));
+        const input = screen.getByLabelText('Folder path');
+        const use = screen.getByRole('button', { name: 'Use this folder' });
+        expect(use).toBeDisabled();
+        fireEvent.change(input, { target: { value: '/home/u/Second' } });
+        await act(async () => finish(listing([], '/home/u/First')));
+        expect(input).toHaveValue('/home/u/Second');
+        expect(use).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Go' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Folder unavailable');
+        expect(use).toBeDisabled();
+        fireEvent.click(use);
+        expect(onPick).not.toHaveBeenCalled();
+    });
+
     it('goes into a hidden folder by its typed path and uses it', async () => {
         vi.mocked(api.browseFiles).mockImplementation(async (path?: string) =>
             path ? listing([], path) : listing([folder('.ssh')]));

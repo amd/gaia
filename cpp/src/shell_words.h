@@ -23,6 +23,10 @@ struct ShellWords {
 /// redirection's target is set aside. Quotes are removed and nothing is expanded.
 GAIA_API ShellWords shellWords(const std::string& command);
 
+/// How powershell.exe and pwsh read one of their own switches, in any case and by any prefix.
+enum class PowerShellSwitch { NotSwitch, Encoded, Command, File, Stdin, Exits, TakesValue, Option };
+GAIA_API PowerShellSwitch powershellSwitch(const std::string& word);
+
 /// Where the program of `segment` is, past variable settings, wrappers (sudo, env, xargs) and
 /// their options; segment.size() when it names none.
 GAIA_API size_t programIndex(const std::vector<std::string>& segment);

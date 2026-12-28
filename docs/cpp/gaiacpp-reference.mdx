@@ -247,7 +247,7 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `toolChoice` | `"auto"`, `"required"` | `"auto"` | `tool_choice` sent with native tool calls |
 | `responseMode` | `"conversational"`, `"planning"` | `"conversational"` (`"planning"`) | Reply shape asked for on the text tool protocol |
 | `featureTier` | `"auto"`, `"full"`, `"compact"` | `"auto"` | Tool tier |
-| `llmRetries` | integer ≥ 0 | 3; 6 for `-p` | Extra tries after a failed model call. A server that can't be reached gets 3 whatever this says |
+| `llmRetries` | integer ≥ 0 | 3 by default, 6 for `-p` | Extra tries after a failed model call. An unreachable server or a damaged stream before an answer begins gets at most 3 retries |
 | `maxToolResultChars` | integer ≥ 1000 | 16000 | Longer tool output is clipped; the model reads the rest with `read_tool_output` |
 | `maxHistoryMessages` | integer ≥ 0 | 0 (40) | Message cap between turns; 0 = none. History is fitted to the window either way |
 | `maxConsecutiveRepeats` | integer ≥ 2 | 4 | Repeats of one call, or a cycle of two or three (or of a whole batch of up to 16), before the loop guard trips |
@@ -481,7 +481,7 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Command-line tools | `sign_in_cli` | Ask | Interactive desktop sessions with web access. Uses the sign-in command from `check_cli_setup` |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
-| Other | `call_tool` (runs a held-back tool `search_tools` found, by name, with its arguments; every check a direct call gets applies) | Free | Always |
+| Other | `call_tool` runs a tool named beside the request or found by `search_tools`. Pass its name and arguments. The same checks apply as for a direct call. | Free | Always |
 | Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | Other | `update_plan` (the step list the app shows over a multi-step task) | Free | In the Agent UI and the TUI (`--stdio`) |

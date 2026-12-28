@@ -58,7 +58,7 @@ function useNearScreen(ref: RefObject<HTMLElement | null>): boolean {
     const [near, setNear] = useState(typeof IntersectionObserver === 'undefined');
     useEffect(() => {
         if (!ref.current || typeof IntersectionObserver === 'undefined') return;
-        const observer = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), { rootMargin: '200px' });
+        const observer = new IntersectionObserver((entries) => setNear(entries[entries.length - 1].isIntersecting), { rootMargin: '200px' });
         observer.observe(ref.current);
         return () => observer.disconnect();
     }, [ref]);

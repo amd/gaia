@@ -150,36 +150,63 @@ const ToolInfo* ToolRegistry::findTool(const std::string& name) const {
 }
 
 std::string ToolRegistry::resolveName(const std::string& name) const {
+    bool ambiguous = false;
+    return resolveNameForCall(name, ambiguous);
+}
+
+std::string ToolRegistry::resolveNameForCall(const std::string& name, bool& ambiguous) const {
+    ambiguous = false;
     if (tools_.count(name)) return name;
+    if (isKeptOut(name)) return "";
 
-    // Try case-insensitive suffix match (handles unprefixed MCP names)
-    std::string lower = toLower(name);
-    std::string suffix = "_" + lower;
-
-    std::vector<std::string> matches;
+    // The same name in another case, before a unique ending (an MCP name without its prefix).
+    const std::string lower = toLower(name);
+    const std::string suffix = "_" + lower;
+    std::vector<std::string> same, ending;
     for (const auto& [registeredName, _] : tools_) {
-        std::string regLower = toLower(registeredName);
-        if (regLower.size() >= suffix.size() &&
-            regLower.substr(regLower.size() - suffix.size()) == suffix) {
-            matches.push_back(registeredName);
-        }
+        const std::string regLower = toLower(registeredName);
+        if (regLower == lower) same.push_back(registeredName);
+        else if (detail::endsWith(regLower, suffix)) ending.push_back(registeredName);
     }
-    if (matches.size() == 1) {
-        return matches[0];
-    }
+    const auto& matches = same.empty() ? ending : same;
+    if (matches.size() == 1) return matches[0];
 
-    // Try exact case-insensitive match
-    matches.clear();
-    for (const auto& [registeredName, _] : tools_) {
-        if (toLower(registeredName) == lower) {
-            matches.push_back(registeredName);
-        }
-    }
-    if (matches.size() == 1) {
-        return matches[0];
-    }
-
+    ambiguous = matches.size() > 1;
     return "";
+}
+
+namespace {
+
+std::string signatureOf(const ToolInfo& tool) {
+    std::string args;
+    for (const auto& p : tool.parameters) {
+        args += (args.empty() ? "" : ", ") + (p.required ? p.name : "[" + p.name + "]");
+    }
+    return tool.name + "(" + args + ")";
+}
+
+}  // namespace
+
+std::string ToolRegistry::guessRefusal(const std::string& name, const ToolInfo& guessed, const json& args) const {
+    if (!guessed.enabled || guessed.mcpServer || !args.is_object() || toLower(name) == toLower(guessed.name)) return "";
+    const auto known = [&](const std::string& key) {
+        return std::any_of(guessed.parameters.begin(), guessed.parameters.end(),
+                           [&](const ToolParameter& p) { return p.name == key; });
+    };
+    bool lost = false;
+    for (auto it = args.begin(); it != args.end(); ++it) lost = lost || !known(it.key());
+    if (!lost) return "";
+    std::string stem = toLower(name), family;
+    if (stem.size() > 3 && stem.back() == 's') stem.pop_back();
+    size_t listed = 0;
+    for (const auto& [other, tool] : tools_) {
+        if (listed == 8) break;
+        if (!tool.enabled || toLower(other).find(stem) == std::string::npos) continue;
+        family += (family.empty() ? "" : ", ") + signatureOf(tool);
+        ++listed;
+    }
+    return "There is no tool named '" + name + "', so nothing was done. Call one of these by its full name: " + family +
+           ".";
 }
 
 json ToolRegistry::callIdentity(const std::string& name, const json& args) const {
@@ -291,6 +318,18 @@ bool ToolRegistry::isWithheld(const std::string& name) const {
                        [&](const std::vector<std::string>& allowed) { return !matchesAny(allowed, name); });
 }
 
+bool ToolRegistry::isKeptOut(const std::string& name) const {
+    if (tools_.count(name)) return false;
+    if (!offNotice(name).empty()) return true;
+    if (name.size() > detail::kMaxToolName) return false;
+    // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
+    if (matchesAny(withheldPatterns_, name, GlobOptions{false, true})) return true;
+    if (allowedPatternSets_.empty()) return false;
+    const std::string lower = toLower(name);
+    return std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                       [&](const std::string& n) { return toLower(n) == lower; });
+}
+
 bool ToolRegistry::preApprove(const std::string& name) {
     const ToolInfo* tool = findTool(name);
     if (!tool || !tool->allowAlways) return false;
@@ -303,8 +342,12 @@ bool ToolRegistry::preApprove(const std::string& name) {
 }
 
 std::string ToolRegistry::offNotice(const std::string& name) const {
-    const auto it = offNotices_.find(name);
-    return it == offNotices_.end() || tools_.count(name) ? std::string() : it->second;
+    if (offNotices_.empty() || tools_.count(name)) return "";
+    const std::string lower = toLower(name);
+    for (const auto& [off, why] : offNotices_) {
+        if (toLower(off) == lower) return tools_.count(off) ? std::string() : why;
+    }
+    return "";
 }
 
 const std::map<std::string, ToolInfo>& ToolRegistry::allTools() const {
@@ -324,6 +367,7 @@ size_t ToolRegistry::size() const {
 void ToolRegistry::clear() {
     std::lock_guard<std::mutex> lock(*catalogMu_);
     tools_.clear();
+    missingToolHint_ = {};
     preApproved_.clear();
 }
 
@@ -381,6 +425,15 @@ json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
     return executeTool(name, args);
 }
 
+std::string toolSignature(const ToolInfo& tool) {
+    std::string out = tool.name + "(";
+    for (const auto& param : tool.parameters) {
+        if (out.back() != '(') out += ", ";
+        out += param.name + (param.required ? "" : "?") + ": " + paramTypeToString(param.type);
+    }
+    return out + ")";
+}
+
 namespace {
 const std::string& listedDescription(const ToolInfo& tool) {
     return tool.listedDescription.empty() ? tool.description : tool.listedDescription;
@@ -388,17 +441,7 @@ const std::string& listedDescription(const ToolInfo& tool) {
 
 std::string promptLine(const ToolInfo& tool, bool withDescription) {
     std::ostringstream oss;
-    oss << "- " << tool.name << "(";
-    bool first = true;
-    for (const auto& param : tool.parameters) {
-        if (!first) oss << ", ";
-        first = false;
-
-        oss << param.name;
-        if (!param.required) oss << "?";
-        oss << ": " << paramTypeToString(param.type);
-    }
-    oss << ")";
+    oss << "- " << toolSignature(tool);
     if (withDescription) oss << ": " << listedDescription(tool);
     oss << "\n";
     return oss.str();
@@ -485,7 +528,14 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
     return schemas;
 }
 
+namespace {
+thread_local bool t_brokeOff = false;
+}
+
+bool ToolRegistry::lastCallBrokeOff() { return t_brokeOff; }
+
 json ToolRegistry::executeTool(const std::string& name, const json& args) {
+    t_brokeOff = false;
     // Before anything copies, prints or compares them: each recurses once per level.
     if (!jsonDepthWithin(args)) {
         return json{{"status", "error"},
@@ -498,24 +548,17 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (const std::string off = offNotice(name); !off.empty()) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
     }
-    // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
     const json notAvailable = {{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
-    if (!tools_.count(name) && name.size() <= detail::kMaxToolName &&
-        matchesAny(withheldPatterns_, name, GlobOptions{false, true})) {
-        return notAvailable;
-    }
-    if (!tools_.count(name) && !allowedPatternSets_.empty() && name.size() <= detail::kMaxToolName) {
-        const std::string lower = toLower(name);
-        if (std::any_of(withheldNames_.begin(), withheldNames_.end(),
-                        [&](const std::string& n) { return toLower(n) == lower; })) {
-            return notAvailable;
-        }
-    }
+    if (isKeptOut(name)) return notAvailable;
+    bool ambiguous = false;
     const ToolInfo* tool = findTool(name);
     if (!tool) {
-        std::string resolved = resolveName(name);
+        const std::string resolved = resolveNameForCall(name, ambiguous);
         if (!resolved.empty()) {
             tool = findTool(resolved);
+            if (const std::string refusal = guessRefusal(name, *tool, args); !refusal.empty()) {
+                return json{{"status", "error"}, {"error", refusal}, {"executed", false}};
+            }
         }
     }
 
@@ -527,7 +570,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return !matchesAny(allowed, name, GlobOptions{false, true});
             });
         if (outsideAllowList) return notAvailable;
-        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found"}};
+        const std::string hint = !ambiguous && missingToolHint_ ? missingToolHint_(name) : "";
+        return json{{"status", "error"}, {"error", "Tool '" + name + "' not found" + (hint.empty() ? "" : ". " + hint)}};
     }
     if (isWithheld(tool->name)) return notAvailable;
 
@@ -693,6 +737,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
+        // Bad arguments are turned down before anything is done.
+        t_brokeOff = dynamic_cast<const std::invalid_argument*>(&e) == nullptr;
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
     }
 }

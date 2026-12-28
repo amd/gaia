@@ -847,7 +847,7 @@ def document_text(path: str) -> Tuple[str, Dict[str, object], bool]:
     suffix = os.path.splitext(path)[1].lower()
     if suffix in READABLE_DOCUMENTS:
         try:
-            text, meta = extract_document_text(path)
+            text, meta = extract_document_text(path, docx_body_only=True)
         except ValueError as e:
             raise DictationError(str(e)) from e
     elif suffix in TEXT_SUFFIXES:

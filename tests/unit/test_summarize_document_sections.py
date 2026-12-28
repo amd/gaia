@@ -62,13 +62,63 @@ class _Host(RAGToolsMixin):
 def summarize():
     saved = dict(_TOOL_REGISTRY)
 
-    def build(chat, pages):
-        _Host(chat, pages).register_rag_tools()
+    def build(chat, pages, *, damaged=(), cached=True):
+        host = _Host(chat, pages)
+        if damaged:
+            metadata = host.rag.file_metadata[DOC]
+            metadata["damaged_pages"] = list(damaged)
+            for page in damaged:
+                marker = f"[Page {page}]\n"
+                metadata["full_text"] = metadata["full_text"].replace(
+                    marker + "word " * 50, marker
+                )
+            if not cached:
+                text = metadata.pop("full_text")
+                host.rag.file_metadata = {}
+                host.rag._extract_text_from_file = lambda path: (text, metadata)
+        host.register_rag_tools()
         return _TOOL_REGISTRY["summarize_document"]["function"]
 
     yield build
     _TOOL_REGISTRY.clear()
     _TOOL_REGISTRY.update(saved)
+
+
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize(
+    "words,finishes,field",
+    [
+        (500, (), "summary"),
+        (60, (), "summary"),
+        (60, ("stop", "length"), "section_summaries"),
+        (60, ("stop", "stop", "length"), "segment_summaries"),
+    ],
+)
+def test_damaged_page_is_reported_with_every_summary(
+    summarize, cached, words, finishes, field
+):
+    chat = _Chat(finish_reasons=finishes)
+    tool = summarize(chat, pages=3, damaged=[2], cached=cached)
+    result = tool(file_path=DOC, max_words_per_section=words)
+
+    assert result.get(field), result
+    assert result["status"] == "partial"
+    assert result["damaged_pages"] == "2"
+    assert "Page 2 is damaged and couldn't be read." in result["note"]
+    if field == "section_summaries":
+        assert result["pages_covered"] == ["1"]
+        assert result["pages_missing"] == ["3"]
+
+
+def test_summary_coverage_leaves_a_gap_for_a_damaged_middle_page(summarize):
+    chat = _Chat(finish_reasons=("stop", "length"))
+    tool = summarize(chat, pages=4, damaged=[2])
+    result = tool(file_path=DOC, max_words_per_section=120)
+
+    assert result["status"] == "partial"
+    assert result["damaged_pages"] == "2"
+    assert result["pages_covered"] == ["1, 3"]
+    assert result["pages_missing"] == ["3-4"]
 
 
 def test_each_section_and_the_synthesis_are_sent_without_history(summarize):

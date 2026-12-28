@@ -21,6 +21,35 @@ from gaia.ui.server import create_app
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
+def test_only_parseable_names_must_be_utf8(monkeypatch, tmp_path):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "commit" in argv or "push" in argv:
+            return subprocess.CompletedProcess(argv, 0, b"\x96 done", b"\xff")
+        return subprocess.CompletedProcess(argv, 0, b"bad\xff.py\0", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    for verb in ("commit", "push"):
+        assert session_git._run(["git", verb], str(tmp_path), output_used=False) == ""
+    with pytest.raises(session_git.GitActionError, match="UTF-8"):
+        session_git._run(["git", "ls-files"], str(tmp_path))
+    assert [args[1] for args in calls] == ["commit", "push", "ls-files"]
+
+
+def test_localized_git_diagnostics_never_mask_a_result(monkeypatch, tmp_path):
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(
+            argv, 1 if "push" in argv else 0, b"  report.py\0", b"\xff check the remote"
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert session_git._run(["git", "status"], str(tmp_path)) == "  report.py\0"
+    with pytest.raises(session_git.GitActionError, match="check the remote"):
+        session_git._run(["git", "push"], str(tmp_path), output_used=False)
+
+
 def _git(repo, *args):
     return subprocess.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True
@@ -106,6 +135,45 @@ def test_describe_lists_the_repo_with_a_drafted_message(
     assert sorted(r["uncommitted"]) == ["app.py", "util.py"]
     assert r["draft"]["title"] == "Add a helper for the totals"
     assert "- app.py" in r["draft"]["body"] and "- util.py" in r["draft"]["body"]
+
+
+def test_status_and_commit_keep_both_paths_of_a_rename(client, session_id, repo):
+    old = repo / "app.py"
+    new = repo / "résumé 2026.py"
+    with fs.recording_turn(session_id) as rec:
+        fs.before_change(old, "delete_file")
+        fs.before_change(new, "write_file")
+        old.rename(new)
+    rec.link_message(client.app.state.db.add_message(session_id, "assistant", "Done."))
+    (repo / "mine.txt").write_text("unrelated staged edit\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    url = f"/api/sessions/{session_id}/changes/git"
+    (state,) = client.get(url).json()["repos"]
+    assert (
+        sorted(state["uncommitted"]) == sorted(state["files"]) == [old.name, new.name]
+    )
+    response = client.post(
+        f"{url}/commit",
+        json={"root": str(repo), "message": "Rename the file", "confirmed": True},
+    )
+    assert response.status_code == 200, response.text
+    assert sorted(response.json()["files"]) == [old.name, new.name]
+    assert _git(repo, "diff", "--cached", "--name-only").strip() == "mine.txt"
+
+    # The chat still remembers the old path after it disappears from HEAD.
+    with fs.recording_turn(session_id) as edit:
+        fs.before_change(new, "edit_file")
+        new.write_text("x = 3\n", encoding="utf-8")
+    edit.link_message(
+        client.app.state.db.add_message(session_id, "assistant", "Updated.")
+    )
+    response = client.post(
+        f"{url}/commit",
+        json={"root": str(repo), "message": "Edit again", "confirmed": True},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["files"] == [new.name]
+    assert _git(repo, "diff", "--cached", "--name-only").strip() == "mine.txt"
 
 
 def test_commit_without_confirmation_runs_nothing(client, session_id, repo, chat_edit):

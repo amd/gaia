@@ -48,6 +48,7 @@ class TurnMarker;
 class SkillSuggester;
 class ProjectContext;
 class ProjectIndex;
+enum class ServerPane;
 
 class GaiaAgent : public Agent {
 public:
@@ -452,6 +453,7 @@ protected:
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
@@ -577,7 +579,12 @@ public:
     /// The tool records its own writes or explicitly reports missing copies.
     static bool recordsOwnFileChanges(const std::string& tool);
     /// Possible writes by tools without dedicated undo hooks.
-    std::set<std::string> untrackedFileTools() const;
+    /// Each with whether it is only possible that it happened.
+    std::set<std::pair<std::string, bool>> untrackedFileTools() const;
+    /// Whether what a native tool changed stays after an undo, with nothing else noting it.
+    static bool changesOutsideUndo(const std::string& tool, const json& args);
+    /// A memory GAIA saved on its own: a note for each would sit under most answers.
+    static bool savedUnasked(const std::string& tool, const std::string& request);
 
     /// The answer claims a shell command, script, or test ran, but no bash_execute call succeeded.
     static std::optional<std::string> unrunCommandNote(const std::string& request,
@@ -601,7 +608,7 @@ public:
                                                           const std::vector<CallSeen>& calls);
 
     /// The answer tells the user something was kept in memory ("I have remembered that…",
-    /// "Noted."), with no denial in the same sentence.
+    /// "Noted.") without saying elsewhere that nothing was saved.
     static bool claimsMemorySave(const std::string& answer);
     /// The answer tells the user memory was erased ("I have erased everything I remember about you").
     static bool claimsMemoryErase(const std::string& answer);
@@ -784,7 +791,9 @@ private:
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
+    bool hasToolDiscovery() const;
     bool canReachTool(const std::string& name) const;
+    ServerPane devServerPane() const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
@@ -887,12 +896,12 @@ private:
     std::vector<GuardedRefusal> guardedRefusals_;
     std::vector<PendingGuardRemoval> pendingGuardRemovals_;  // locks to remove once their edit succeeds
     long turnCount_ = 0;
-    // Tools held back from the sent list for this run's starting set. Picked on
-    // the first turn from the request's words; setListed is restored when the
-    // run resets (registerTools). The per-turn tier gate reads this list so
-    // switching a held-back tool on never lists it mid-run.
+    // Tools held back from the sent list. The settings decide it, never a request.
+    // The per-turn tier gate reads this list so switching a held-back tool on
+    // never lists it mid-run.
     std::vector<std::string> heldBackTools_;
-    bool startingSetPicked_ = false;
+    std::string turnToolHints_;  // the held-back tools that fit this turn's request, for turnContext()
+    std::string toolHints(const std::vector<Message>& priorTurns) const;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;
@@ -1008,6 +1017,7 @@ private:
     std::string ownFilesReadNote(const std::string& command, const std::function<std::string()>& outsidePlace);
     /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
     bool holdsOnlyOurs(const std::string& folder) const;
+    bool suggestScratchInstead() const;
     bool folderAnswered(const char* family, const std::string& target) const;
     /// True when this call's file outside the folders is allowed, or will be asked about on its own card.
     bool settlesOutsideFile(const ToolInfo& tool, const json& args);
@@ -1044,6 +1054,7 @@ private:
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
         int llmRetries = 0, rateLimited = 0;
+        bool smallReadSentBack = false;  // once per request: asked again, it runs
         UsageStats usage;
         double wallSeconds = 0.0;
     };

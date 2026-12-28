@@ -66,6 +66,7 @@ this turn's query matched it.
 from __future__ import annotations
 
 import re
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Set
 
@@ -207,6 +208,61 @@ def _reject_bad_name(
             f"e.g. 'web-research'. See {_DOCS_URL}"
         ),
     }
+
+
+def hub_install(
+    agent: Any, name: str, version: str = "*", *, check_only: bool = False
+) -> tuple[Any, Dict[str, Any] | None]:
+    """Install a published skill for *agent*: ``(result, None)`` or ``(None, refusal)``.
+
+    With *check_only* every install check runs and nothing is written, so a
+    caller can refuse before it asks a person. Either way a skill that fails
+    verification is remembered, and capture_skill will not bring it in.
+    """
+    from gaia.skills.capture import failed_verification_message
+    from gaia.skills.errors import SkillError
+    from gaia.skills.hub import SkillChecksumError
+    from gaia.skills.install import SkillBundleMismatchError
+    from gaia.skills.install import install_skill as _hub_install
+    from gaia.skills.signing import SkillSignatureError
+
+    rejection = _reject_bad_name("install_skill", name)
+    if rejection is not None:
+        return None, rejection
+    skill_name = name.strip()
+    pin = (version or "*").strip() or "*"
+    reference = skill_name if pin == "*" else f"{skill_name}@{pin}"
+
+    def _refuse_dangerous_grant(prompt: str) -> bool:
+        """Never grant a dangerous permission on the model's say-so."""
+        logger.warning(
+            "Refusing dangerous-permission grant requested during an "
+            "agent-driven install: %s",
+            prompt,
+        )
+        return False
+
+    install = partial(_hub_install, check_only=True) if check_only else _hub_install
+    try:
+        result = install(
+            reference,
+            manager=agent.skill_manager,
+            confirm=_refuse_dangerous_grant,
+        )
+    except (
+        SkillSignatureError,
+        SkillChecksumError,
+        SkillBundleMismatchError,
+    ) as exc:
+        _failed_verification(agent).add(skill_name)
+        payload = _failure("install_skill", exc, agent=agent)
+        payload["error"] = (
+            f"{payload['error']} {failed_verification_message(skill_name)}"
+        )
+        return None, payload
+    except SkillError as exc:
+        return None, _failure("install_skill", exc, agent=agent)
+    return result, None
 
 
 def _refuse_ungated_code(skill: Any, *, app: bool) -> Dict[str, Any]:
@@ -652,49 +708,11 @@ class SkillLibraryToolsMixin:
             Returns:
                 Version, path, the tier it landed on, and its permissions.
             """
-            from gaia.skills.capture import failed_verification_message
-            from gaia.skills.errors import SkillError
-            from gaia.skills.hub import SkillChecksumError
-            from gaia.skills.install import SkillBundleMismatchError
-            from gaia.skills.install import install_skill as _hub_install
             from gaia.skills.manager import ROOT_USER
-            from gaia.skills.signing import SkillSignatureError
 
-            rejection = _reject_bad_name("install_skill", name)
-            if rejection is not None:
-                return rejection
-            skill_name = name.strip()
-            pin = (version or "*").strip() or "*"
-            reference = skill_name if pin == "*" else f"{skill_name}@{pin}"
-
-            def _refuse_dangerous_grant(prompt: str) -> bool:
-                """Never grant a dangerous permission on the model's say-so."""
-                logger.warning(
-                    "Refusing dangerous-permission grant requested during an "
-                    "agent-driven install: %s",
-                    prompt,
-                )
-                return False
-
-            try:
-                result = _hub_install(
-                    reference,
-                    manager=agent.skill_manager,
-                    confirm=_refuse_dangerous_grant,
-                )
-            except (
-                SkillSignatureError,
-                SkillChecksumError,
-                SkillBundleMismatchError,
-            ) as exc:
-                _failed_verification(agent).add(skill_name)
-                payload = _failure("install_skill", exc, agent=agent)
-                payload["error"] = (
-                    f"{payload['error']} {failed_verification_message(skill_name)}"
-                )
-                return payload
-            except SkillError as exc:
-                return _failure("install_skill", exc, agent=agent)
+            result, refusal = hub_install(agent, name, version)
+            if refusal is not None:
+                return refusal
 
             payload: Dict[str, Any] = {
                 "status": "success",

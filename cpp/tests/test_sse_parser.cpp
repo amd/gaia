@@ -23,6 +23,21 @@ static bool feedString(SseParser& parser, const std::string& s) {
 // 1. Single complete event
 // ---------------------------------------------------------------------------
 
+TEST(SseParserTest, TheHighestReportedUsageSurvivesABrokenStream) {
+    SseParser parser([](const std::string&) {});
+    parser.setStopOnMalformed(true);
+    EXPECT_EQ(parser.reportedUsage().totalTokens, 0);
+    EXPECT_FALSE(feedString(parser,
+        "data: {\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2}}\n\n"
+        "data: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":null}}\n\n"
+        "data: {broken\n\n"));
+    const auto usage = parser.reportedUsage();
+    EXPECT_EQ(usage.promptTokens, 9);
+    EXPECT_EQ(usage.completionTokens, 2);
+    EXPECT_EQ(usage.totalTokens, 11);
+    EXPECT_EQ(usage.peakContextTokens, 11);
+}
+
 TEST(SseParserTest, SingleEvent) {
     std::vector<std::string> tokens;
     SseParser parser([&](const std::string& tok) { tokens.push_back(tok); });
@@ -189,6 +204,19 @@ TEST(SseParserTest, MalformedEventsAreCountedNotHidden) {
     ASSERT_EQ(tokens.size(), 2u);
     EXPECT_EQ(parser.malformedEventCount(), 2u);
     EXPECT_EQ(parser.firstMalformedEvent(), "{\"choices\":[{\"delta\":{\"cont");
+}
+
+TEST(SseParserTest, StoppingOnDamageSuppressesTheRestOfTheChunkAndLaterChunks) {
+    SseParser parser([](const std::string&) { ADD_FAILURE() << "a damaged reply emitted text"; });
+    parser.setStopOnMalformed(true);
+    const std::string later = "data: {\"choices\":[{\"delta\":{\"content\":\"tail\"}}]}\n\n";
+    const auto damaged = "data: {broken\n\n" + later + "data: [DONE]\n\n";
+    EXPECT_FALSE(parser.feed(damaged.data(), damaged.size()));
+    EXPECT_FALSE(parser.feed(later.data(), later.size()));
+    parser.finish();
+    EXPECT_EQ(parser.malformedEventCount(), 1u);
+    EXPECT_FALSE(parser.done());
+    EXPECT_FALSE(parser.hasTokens());
 }
 
 TEST(SseParserTest, WrongTypedContentIsMalformed) {
@@ -542,6 +570,18 @@ TEST(SseParserDecodedArguments, AnEmptyObjectIsKept) {
     EXPECT_EQ(parser.malformedEventCount(), 0u);
 }
 
+TEST(SseParserDecodedArguments, AnEmptyArrayMeansACompleteEmptyArgumentMap) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"ping","arguments":[]}})"));
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":{}}})"));
+    ASSERT_EQ(parser.toolCalls().size(), 1u);
+    EXPECT_EQ(parser.toolCalls()[0].arguments, "{}");
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":{"value":1}}})"));
+    EXPECT_EQ(parser.malformedEventCount(), 1u);
+}
+
 TEST(SseParserDecodedArguments, TheSameObjectSentAgainChangesNothing) {
     SseParser parser([](const std::string&) {});
     const std::string call =
@@ -596,7 +636,7 @@ TEST(SseParserDecodedArguments, DecodedObjectsForParallelCallsStayApart) {
 }
 
 TEST(SseParserDecodedArguments, ArgumentsOfAnyOtherTypeAreReportedNeverReadAsNone) {
-    for (const char* value : {"42", "true", "false", "[1,2]", "[]", "3.5", "[{\"target\":\"x\"}]"}) {
+    for (const char* value : {"42", "true", "false", "[1,2]", "[null]", "3.5", "[{\"target\":\"x\"}]"}) {
         SseParser parser([](const std::string&) {});
         feedString(parser, toolCallEvent(std::string(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":)") +
                                          value + "}}"));
@@ -626,7 +666,7 @@ TEST(SseParserDecodedArguments, TextPiecesStillJoinAsBefore) {
 TEST(SseParserDecodedArguments, RandomShapesAreKeptOrReported) {
     std::mt19937 rng(20260611);
     const std::vector<std::string> shapes = {
-        R"({"target":"notes.txt"})", R"("{\"target\":\"notes.txt\"}")", "{}", "\"\"", "null",
+        R"({"target":"notes.txt"})", R"("{\"target\":\"notes.txt\"}")", "{}", "[]", "\"\"", "null",
         "7", "true", "[1]", R"({"a":{"b":[1,2,{"c":null}]}})", "-0.5", R"("{}")"};
     for (int round = 0; round < 3000; ++round) {
         SseParser parser([](const std::string&) {});

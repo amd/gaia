@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
@@ -30,10 +30,23 @@ export function ConfirmSheet({ title, children, confirmLabel, cancelLabel, onCon
     const bodyId = useId();
     useFocusTrap(panel, true);
 
-    useEffect(() => {
+    // Focus the safe action before the sheet appears, including when its count changes.
+    useLayoutEffect(() => {
         const returnTo = document.activeElement as HTMLElement | null;
         safe.current?.focus();
-        return () => returnTo?.focus?.();
+        return () => {
+            if (!returnTo?.matches(':disabled')) {
+                returnTo?.focus?.();
+                return;
+            }
+            // Saving can re-enable the opener later in this same update.
+            // Let a replacement dialog keep focus if one has already opened.
+            queueMicrotask(() => {
+                if (returnTo.isConnected && document.activeElement === document.body) {
+                    returnTo.focus();
+                }
+            });
+        };
     }, []);
 
     // The top layer takes Escape, so Settings underneath stays open.

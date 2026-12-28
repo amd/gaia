@@ -9,7 +9,7 @@ import { pluralKey, type PluralKey, type Say } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { keptCopiesNote } from '../utils/keptCopies';
 import { announceUndo } from '../utils/undoEvents';
-import { describeUntracked, groupUntracked, untrackedWarning } from '../utils/untrackedWork';
+import { groupUntracked, untrackedChip, untrackedWarning } from '../utils/untrackedWork';
 import { ChangesReview } from './ChangesReview';
 import { QuietNote } from './QuietNote';
 import { UndoVersions } from './UndoVersions';
@@ -74,7 +74,8 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
     const count = turn.files.length;
     const choices = turn.files.filter((file) => file.turn_start);
     const undone = Boolean(turn.restored_at);
-    const groups = groupUntracked(turn.untracked, t);
+    // A group with no detail is already named in the sentence above it.
+    const groups = groupUntracked(turn.untracked, t).filter((g) => g.entries.some((e) => e.detail));
 
     return (
         <div className="turn-changes" aria-label={t('turnChanges.label')}>
@@ -113,13 +114,13 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
                         <QuietNote
                             className="turn-changes-warning"
                             icon={<Info size={12} aria-hidden="true" />}
-                            label={t('untracked.chip', { work: describeUntracked(turn.untracked, t) })}
-                            text={untrackedWarning(turn.untracked, { also: count > 0 }, t)}
+                            label={untrackedChip(turn.untracked, t)}
+                            text={untrackedWarning(turn.untracked, {}, t)}
                         >
                             {groups.length > 0 && (
                                 <ul>
                                     {groups.map((g) => (
-                                        <li key={g.kind}>
+                                        <li key={g.title}>
                                             {g.entries.length === 1 ? (
                                                 <span title={g.entries[0].detail || undefined}>{g.title}</span>
                                             ) : (
