@@ -180,6 +180,15 @@
     text-overflow: ellipsis;
 }
 .day-title { font: var(--fw-title) clamp(15px, 2.4cqi, 19px)/1.3 var(--font-greeting); }
+/* A branch or edition at the end can be the only difference between cards. */
+.day-title[data-file-label] {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+}
 .day-label {
     margin-top: 4px;
     color: var(--text-secondary);

@@ -373,7 +373,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                             <button className="day-face" type="button" title={hint} onClick={(event) => pick(event, card)}
                                 aria-label={[card.label, card.title, path || detail].filter(Boolean).join(' · ')} inert={back || undefined}>
                                 <span className="day-art"><WorkPrint name={card.topic} title={card.title} /></span>
-                                <span className="day-title"><bdi>{clue || card.title}</bdi></span>
+                                <span className="day-title" data-file-label={clue ? true : undefined}><bdi>{clue || card.title}</bdi></span>
                                 <span className="day-label">
                                     <Signal size={14} />
                                     <span>{card.label}</span>

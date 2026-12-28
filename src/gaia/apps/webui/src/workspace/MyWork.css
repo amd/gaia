@@ -301,6 +301,19 @@
     white-space: nowrap;
     text-overflow: ellipsis;
 }
+.work-row-text[data-file-label] > bdi {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+@container (width < 440px) {
+    /* Keep the draft indicator and actions. The title gets the space used
+       by the decorative chat icon, launch arrow and secondary date. */
+    .work-row .work-main:has(> [data-file-label]) > svg:not([aria-label]),
+    .work-label-time { display: none; }
+}
 .work-more { margin: 16px auto; }
 .work-book, .work-spread { display: grid; gap: clamp(16px, 3cqi, 38px); }
 .work-book { grid-template-columns: minmax(145px, 25%) minmax(0, 1fr); align-items: center; margin-block: 3px 25px; }

@@ -142,12 +142,20 @@ export function SourceInfo({ link, detail, query, showFile = true }: {
     const hint = doc && detail && !query ? [detail, folder].filter(Boolean).join(' · ') :
         detail || (doc ? folder :
         link.message_id ? t('work.exchange', { id: link.message_id }) : undefined);
-    const sub = repeated ? [clue, hint, time !== hint && time, !clue && tag].filter(Boolean).join(' · ') : hint;
+    // Match the card. Keep the distinguishing name on its own line so a
+    // date in the other reading direction cannot push it out of view.
+    const lead = clue || name;
+    const sub = clue ? [name, hint !== time && hint].filter(Boolean).join(' · ') :
+        repeated ? [hint, time !== hint && time, tag].filter(Boolean).join(' · ') : hint;
     return <>
         {link.kind === 'document' ? <FileText size={17} /> : <MessagesSquare size={17} />}
-        <span className="work-row-text" title={doc ? visibleName(doc.filepath) : tag}>
-            <bdi>{name ? workHit(name, query) : t('work.unavailable')}</bdi>
-            {name && sub && <small className={link.message_id && detail ? 'work-quote' : undefined}><bdi>{workHit(sub, query)}</bdi></small>}
+        <span className="work-row-text" data-file-label={clue ? true : undefined}
+            title={doc ? visibleName(doc.filepath) : clue ? [clue, name, time, tag].filter(Boolean).join(' · ') : tag}>
+            <bdi>{lead ? workHit(lead, query) : t('work.unavailable')}</bdi>
+            {name && sub && <small className={link.message_id && detail ? 'work-quote' : undefined}>
+                <bdi>{workHit(sub, query)}</bdi>
+                {clue && time && <span className="work-label-time"> · <bdi>{time}</bdi></span>}
+            </small>}
         </span>
     </>;
 }

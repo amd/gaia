@@ -1188,6 +1188,30 @@ test('same-time invoice chats lead with the customer and keep the original title
     expect(app.issues).toEqual([]);
 });
 
+for (const locale of ['en', 'ar']) test('read the branch name on three matching cards and in a narrow chat list (' + locale + ')', async ({ page }) => {
+    const branches = ['West', 'Central', 'North'].map(s => 'Manchester Independent Books - ' + s);
+    const docs = branches.map((name, i) => file('file-' + i, 'May.pdf', name + '/Invoices'));
+    const chats = docs.map((doc, i) => ({ ...chat(i, 'Invoice review', 0, [doc.id]), unread: true, last_run_status: 'done' as const }));
+    await page.setViewportSize({ width: 1040, height: 740 });
+    const app = await desktop(page, { chats, docs, locale });
+    const titles = page.locator('.day-title');
+    await expect(titles).toHaveText(branches);
+    await page.evaluate(() => document.fonts.ready);
+    // A text assertion alone passed when all three cards ended in the same ellipsis.
+    const fits = (els: Element[]) => els.map(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1);
+    await expect.poll(() => titles.evaluateAll(fits)).toEqual([true, true, true]);
+
+    await page.locator('.sb-nav-item').filter({ hasText: locale === 'ar' ? 'أعمالي' : 'My work' }).click();
+    const panel = pane(page);
+    await panel.locator('.work-tabs button').filter({ hasText: locale === 'ar' ? 'المحادثات' : 'Chats' }).click();
+    await page.setViewportSize({ width: 320, height: 720 });
+    const rows = panel.locator('.work-row-text > bdi');
+    await expect(rows).toHaveText(branches);
+    await expect.poll(() => rows.evaluateAll(fits)).toEqual([true, true, true]);
+    expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    expect(app.issues).toEqual([]);
+});
+
 test('a customer label disappears when the attachment cannot be verified', async ({ page }) => {
     const docs = [file('a', 'May.pdf', 'Retail/Invoices'), file('b', 'May.pdf', 'Studio/Invoices')];
     const chats = docs.map((doc, i) => ({ ...chat(i, 'Invoice review', 0, [doc.id]), unread: true, last_run_status: 'done' as const }));
