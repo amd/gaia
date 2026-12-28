@@ -127,6 +127,15 @@ for (const [locale, width] of [['en', 1366], ['ar', 1024], ['en', 390]] as const
         await expect(notice).toBeVisible();
         await expect(box).toBeFocused();
         await expect(box).toHaveValue(draft);
+        if (width === 1366) {
+            // Centered and narrower than the chat column, with the card's own entrance off (Presence supplies the one).
+            const card = await notice.boundingBox();
+            const column = await page.locator('.main-content').boundingBox();
+            expect(card!.width).toBeLessThan(column!.width - 40);
+            expect(Math.abs(card!.x + card!.width / 2 - (column!.x + column!.width / 2))).toBeLessThanOrEqual(2);
+            expect(await notice.evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
+            await shot(page, 'page-return-desktop');
+        }
         await expect(notice.locator('.link-btn')).toBeInViewport({ ratio: 1 });
         await expect(notice.locator('.app-notice-close')).toBeInViewport({ ratio: 1 });
         if (width < 500) await page.locator('.sidebar-toggle').click({ trial: true });
