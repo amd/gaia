@@ -145,6 +145,9 @@ def brief(problem: str) -> str:
             "For Gmail set service._email_backend = GmailReadBackend(lambda: 'synthetic', http_client=client). "
             "For Graph use OutlookReadBackend the same way. Check caplog.text. "
             "Do not call _get or construct URLs in tests. "
+            "Use the existing GMAIL_API_BASE and GRAPH_API_BASE constants in production. "
+            "Match all Gmail API requests at the base, without adding an account path. "
+            "The privacy check rejects literal URLs and account paths even in log filters and comments. "
             if "httpx" in lowered
             else "For mail tests, stub MailService._email_call in memory and use short IDs like m1. "
         )
