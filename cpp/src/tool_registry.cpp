@@ -167,6 +167,40 @@ std::string ToolRegistry::resolveName(const std::string& name) const {
     return "";
 }
 
+namespace {
+
+std::string signatureOf(const ToolInfo& tool) {
+    std::string args;
+    for (const auto& p : tool.parameters) {
+        args += (args.empty() ? "" : ", ") + (p.required ? p.name : "[" + p.name + "]");
+    }
+    return tool.name + "(" + args + ")";
+}
+
+}  // namespace
+
+std::string ToolRegistry::guessRefusal(const std::string& name, const ToolInfo& guessed, const json& args) const {
+    if (!guessed.enabled || guessed.mcpServer || !args.is_object() || toLower(name) == toLower(guessed.name)) return "";
+    const auto known = [&](const std::string& key) {
+        return std::any_of(guessed.parameters.begin(), guessed.parameters.end(),
+                           [&](const ToolParameter& p) { return p.name == key; });
+    };
+    bool lost = false;
+    for (auto it = args.begin(); it != args.end(); ++it) lost = lost || !known(it.key());
+    if (!lost) return "";
+    std::string stem = toLower(name), family;
+    if (stem.size() > 3 && stem.back() == 's') stem.pop_back();
+    size_t listed = 0;
+    for (const auto& [other, tool] : tools_) {
+        if (listed == 8) break;
+        if (!tool.enabled || toLower(other).find(stem) == std::string::npos) continue;
+        family += (family.empty() ? "" : ", ") + signatureOf(tool);
+        ++listed;
+    }
+    return "There is no tool named '" + name + "', so nothing was done. Call one of these by its full name: " + family +
+           ".";
+}
+
 json ToolRegistry::callIdentity(const std::string& name, const json& args) const {
     const ToolInfo* tool = findTool(name);
     if (!tool) {
@@ -476,6 +510,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         std::string resolved = resolveName(name);
         if (!resolved.empty()) {
             tool = findTool(resolved);
+            if (const std::string refusal = guessRefusal(name, *tool, args); !refusal.empty()) {
+                return json{{"status", "error"}, {"error", refusal}, {"executed", false}};
+            }
         }
     }
 

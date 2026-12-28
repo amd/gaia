@@ -23,7 +23,7 @@ export const NO_SERVER_PLAN: SetupPlan = {
     options: [],
     models: [],
     download_gb: null,
-    disk: { path: null, free_gb: null, source: null },
+    disk: { path: null, free_gb: null, reserve_gb: 10, source: null },
     disk_warning: null,
     skipped_models: [],
     catalog: [],

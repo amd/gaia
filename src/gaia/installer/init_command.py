@@ -1834,8 +1834,8 @@ class InitCommand:
             gaia_lemonade: Use GAIA's own Lemonade, and save that choice.
             progress_json: Also print step and download progress as JSON
                 lines (see InitEvents), for the desktop installer.
-            allow_low_disk: Download even when the models need more disk than
-                the model store has free, instead of stopping.
+            allow_low_disk: Download even when it would leave the model store
+                less than DISK_RESERVE_GB free, instead of stopping.
             keep_trying: When a download's connection drops, retry it for up
                 to two minutes before failing.
             extra_models: Models to download beside the profile's, e.g. the
@@ -5457,7 +5457,7 @@ def run_init(
         lemonade_url: Use (and save) the Lemonade Server the user runs here
         gaia_lemonade: Use (and save) GAIA's own Lemonade Server
         progress_json: Also print progress as JSON lines (see InitEvents)
-        allow_low_disk: Download even when the model store looks too small
+        allow_low_disk: Download even when it leaves the model store too little free
         keep_trying: Retry a dropped download for up to two minutes
         extra_models: Models to download beside the profile's
         server_only: Start the model server and stop

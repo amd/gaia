@@ -143,6 +143,9 @@ public:
     /// Role for a ref from the latest snapshot (lowercased, empty if unknown).
     std::string roleForRef(const std::string& ref) const;
 
+    /// The words around a ref that shares its label with others on the page, or "".
+    std::string contextForRef(const std::string& ref) const;
+
     /// True if clicking `ref` needs the user's yes every time, whatever they allowed for the site.
     bool isDestructiveRef(const std::string& ref) const;
 
@@ -194,6 +197,7 @@ private:
         bool leads = false;       // an <a> with an address, not a script
         std::string whole;        // all its words, when `label` or `shown` had to be cut
         bool field = false;       // holds what the user typed, so Enter can't press it
+        std::string context;      // the words around it, when others on the page have its label
     };
     static bool isDestructive(const RefMeta& meta);
 

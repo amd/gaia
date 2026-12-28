@@ -120,6 +120,22 @@ SERVICE_SETUP_HINT = (
     "Run `gaia init` on the GAIA host to repair its setup, then try again."
 )
 
+#: How to download a model past the low-disk warning.
+TUI_LOW_DISK_HINT = (
+    "To download it anyway, run /setup in the TUI and confirm its disk warning."
+)
+AGENT_UI_LOW_DISK_HINT = (
+    "To download it anyway, use Settings > Models > Model provider > Manage "
+    "downloads and disk space, and confirm its disk warning."
+)
+CLI_LOW_DISK_HINT = (
+    "To download it anyway, run `gaia init --allow-low-disk --download-model <model>`."
+)
+SERVICE_LOW_DISK_HINT = (
+    "To download it anyway, run `gaia init --allow-low-disk --download-model "
+    "<model>` on the GAIA host."
+)
+
 #: What a user does about a damaged ``memory.db``. gaiacpp words it the same.
 MEMORY_REPAIR_HINT = (
     "Close GAIA, then run `gaia repair memory` to set it aside and keep the "
@@ -285,6 +301,7 @@ _SWAPS = {
         (TUI_PROVIDER_AUTH_HINT, AGENT_UI_PROVIDER_AUTH_HINT),
         (TUI_PROVIDER_SETTINGS, AGENT_UI_PROVIDER_SETTINGS),
         (TUI_SETUP_HINT, AGENT_UI_SETUP_HINT),
+        (TUI_LOW_DISK_HINT, AGENT_UI_LOW_DISK_HINT),
         (MEMORY_REPAIR_HINT, AGENT_UI_MEMORY_REPAIR_HINT),
         (TUI_GATEWAY_KEY_HINT, AGENT_UI_GATEWAY_KEY_HINT),
         (TUI_GATEWAY_INSTALL_HINT, AGENT_UI_GATEWAY_INSTALL_HINT),
@@ -295,6 +312,7 @@ _SWAPS = {
         (TUI_CLOUD_MODEL_CHOICE_HINT, CLI_CLOUD_MODEL_CHOICE_HINT),
         (TUI_PROVIDER_SETTINGS, CLI_PROVIDER_SETTINGS),
         (TUI_SETUP_HINT, CLI_SETUP_HINT),
+        (TUI_LOW_DISK_HINT, CLI_LOW_DISK_HINT),
         (TUI_GATEWAY_KEY_HINT, CLI_GATEWAY_KEY_HINT),
         (TUI_GATEWAY_INSTALL_HINT, CLI_GATEWAY_INSTALL_HINT),
         (APP_RESTART_HINT, CLI_RESTART_HINT),
@@ -307,6 +325,7 @@ _SWAPS = {
         (TUI_PROVIDER_AUTH_HINT, SERVICE_PROVIDER_AUTH_HINT),
         (TUI_PROVIDER_SETTINGS, SERVICE_PROVIDER_SETTINGS),
         (TUI_SETUP_HINT, SERVICE_SETUP_HINT),
+        (TUI_LOW_DISK_HINT, SERVICE_LOW_DISK_HINT),
         (TUI_GATEWAY_KEY_HINT, SERVICE_GATEWAY_KEY_HINT),
         (TUI_GATEWAY_INSTALL_HINT, SERVICE_GATEWAY_INSTALL_HINT),
         (APP_RESTART_HINT, CLI_RESTART_HINT),
