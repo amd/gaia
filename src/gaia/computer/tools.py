@@ -13,7 +13,9 @@ sees in its tool list, the rest is served on request.
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, List, Literal, TypedDict
+from typing import Any, Callable, Dict, List, Literal
+
+from typing_extensions import TypedDict
 
 from gaia.computer.engine import Computer
 from gaia.computer.errors import ComputerError

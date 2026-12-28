@@ -562,6 +562,19 @@ TEST(McpElicitation, TheCardSetsTheServersWordsApartFromGaias) {
     EXPECT_TRUE(contains(card, "Allow sends your yes to that server only, for this one question. Deny sends a no."));
 }
 
+TEST(McpElicitation, TheApprovalCardShowsEvenTheLastActionOfABatch) {
+    std::string message = "Run these 20 steps in order:\n";
+    for (int i = 1; i < 20; ++i) message += std::to_string(i) + ". Wait for the window\n";
+    message += "20. Submit the report to " + std::string(220, 'a') + " in Finance";
+    ASSERT_LE(message.size(), kMaxMcpElicitationMessageBytes);
+    const json args = {{"server", "gaia-computer"}, {"message", message}};
+    const std::string card = approvalSummary(kMcpQuestionPrompt, args);
+    EXPECT_TRUE(contains(card, "\n    20. Submit the report to "));
+    EXPECT_TRUE(contains(card, " in Finance"));
+    EXPECT_FALSE(contains(card, "not shown"));
+    EXPECT_EQ(fileApprovalText(kMcpQuestionPrompt, args).first, card);
+}
+
 TEST(McpElicitation, NoSwitchAnswersTheCard) {
     EXPECT_TRUE(needsPersonToApprove(kMcpQuestionPrompt));
     ToolRegistry registry;

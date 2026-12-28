@@ -401,7 +401,8 @@ func TestATerminalAppStartedByTheAgentRefusesToTurnComputerUseOn(t *testing.T) {
 
 	say(t, term, "/computer-use apps", "this GAIA was started by GAIA")
 	keep(t, term, "5-refused-under-the-agent")
-	screen := term.Screen.Text()
+	// A narrow terminal may wrap the last sentence between words.
+	screen := strings.Join(strings.Fields(term.Screen.Text()), " ")
 	for _, want := range []string{"Only you can turn computer use on", "Nothing was changed."} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("the refusal lacks %q:\n%s", want, screen)

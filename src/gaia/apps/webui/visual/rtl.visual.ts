@@ -14242,6 +14242,7 @@ async function openComputerUse(page: Page, locale: string, view: Record<string, 
     await page.getByRole('dialog').locator('[data-section="permissions"]').click();
     const card = page.locator('[data-settings-target="computer-use"]');
     await expect(card.getByRole('radio')).toHaveCount(3);
+    await expect(page.locator('.app-notice.is-warning')).toHaveCount(0);
     await card.scrollIntoViewIfNeeded();
     return card;
 }

@@ -813,7 +813,7 @@ gaia uninstall [OPTIONS]
 | Option | Type | Description |
 |--------|------|-------------|
 | `--venv` | flag | Remove the Python environment (`~/.gaia/venv/`) |
-| `--purge` | flag | Remove venv + chats + documents + memory + sessions + chat summaries + transcripts + screenshots + schedules and automations + paired devices + undo snapshots of changed files + config + installed agents + caches + embedded Lemonade + logs + installer binaries (`~/.gaia/bin`) + traces + daemon state (`~/.gaia/host`) + saved sign-ins and API keys + website sign-ins from the agent browser and the desktop app's browser pane + the desktop app's `gaia` shim, and undo the installer's PATH edits |
+| `--purge` | flag | Remove venv + chats + documents + memory + sessions + chat summaries + transcripts + screenshots + schedules and automations + paired devices + undo snapshots of changed files + config + installed agents + caches + embedded Lemonade + logs + installer binaries (`~/.gaia/bin`) + traces + daemon state (`~/.gaia/host`) + computer-use history + saved sign-ins, API keys and computer-use level + website sign-ins from the agent browser and the desktop app's browser pane + the desktop app's `gaia` shim, and undo the installer's PATH edits |
 | `--purge-lemonade` | flag | Also remove a system-wide Lemonade Server — one you installed, or one an older GAIA installer added (requires `--purge`). GAIA's own Lemonade is removed by `--purge` |
 | `--purge-models` | flag | Also remove downloaded Lemonade models (requires `--purge`) |
 | `--purge-hf-cache` | flag | Also remove `~/.cache/huggingface/` (requires `--purge`) |
@@ -851,9 +851,11 @@ chat summaries, audio transcripts, screenshots, schedules, automations, messagin
 state, paired devices, saved permissions and folder trust, diagnostics bundles,
 `config.json`, installed agents (`~/.gaia/agents`), caches, embedded Lemonade downloads,
 agent traces, and the daemon's state in `~/.gaia/host` — including its custody database
-(agent memory, sessions, and audit history). It also deletes GAIA's sign-ins and API keys
-from the OS credential store (service `gaia.connections`) — only when it purges the default
-`~/.gaia`, since that store is shared by every GAIA home. On the same condition it deletes
+(agent memory, sessions, and audit history). It removes computer-use history in
+the selected GAIA home. Purging the default `~/.gaia` also clears GAIA's sign-ins
+and API keys (`gaia.connections`) and the saved computer-use level (`gaia-computer-use`)
+from the OS credential store. Computer use then starts off. A purge of a different
+home keeps those shared settings. Purging the default home also deletes
 the website sign-ins and recent pages of the desktop app's browser pane, which live in the
 app's own data folder (`%APPDATA%\GAIA`, `~/Library/Application Support/GAIA`, or
 `~/.config/GAIA`), and the agent browser's saved sign-ins in `~/.gaia/browser` go with
@@ -4567,7 +4569,7 @@ gaia computer-use {status,enable,disable} [OPTIONS]
 
 | Action | Description |
 |--------|-------------|
-| `status` | The saved level (`off`, `system` or `apps`), whether `GAIA_COMPUTER_USE=off` locks it off, and where the action log is. The default action |
+| `status` | The saved level (`off`, `system` or `apps`), whether `GAIA_COMPUTER_USE=off` locks it off, and where the action log is. Specify `status` explicitly. |
 | `enable` | Keep computer use on at `--level` until you disable it. Exits 2 without a terminal |
 | `disable` | Turn computer use off |
 

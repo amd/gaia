@@ -621,6 +621,65 @@ async def test_confirmation_form_is_one_required_boolean_and_says_what_happens()
         assert words in message, words
 
 
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("timeout", [10, 2.5])
+async def test_batch_approves_the_same_typed_steps_that_run(mode, timeout):
+    server, computer, _ = _server(Level.SYSTEM)
+    asker = Asker()
+    wait = {
+        "do": "wait",
+        "address": "setting:dark_mode",
+        "property": "value",
+        "equals": "off",
+        "timeout_seconds": timeout,
+    }
+    plan = {"steps": [wait, {"do": "act", **QUIT}]}
+    async with Client(server, mode=mode, elicitation_callback=asker) as client:
+        result = await client.call_tool("pc_batch", plan)
+    assert not result.is_error
+    assert _payload(result)["completed"] == 2, _payload(result)
+    assert len(asker.asked) == 1
+    assert _running(computer, "slack") is False
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_shows_the_last_action_before_a_decision(mode):
+    server, computer, _ = _server(Level.SYSTEM)
+    asker = Asker(approve=False)
+    steps = [{"do": "get", "address": "setting:mute"} for _ in range(19)]
+    steps.append({"do": "act", **QUIT})
+    async with Client(server, mode=mode, elicitation_callback=asker) as client:
+        result = await client.call_tool("pc_batch", {"steps": steps})
+    assert result.is_error
+    assert len(asker.asked) == 1
+    text = asker.asked[0]
+    assert text.count("setting:mute") == 19
+    assert text.rfind("setting:mute") < text.index("quit app:slack")
+    assert _running(computer, "slack") is True
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_invalid_batch_is_rejected_before_asking(mode):
+    server, computer, _ = _server(Level.SYSTEM)
+    asker = Asker()
+    steps = [{"do": "act", **QUIT}, {"do": "wait", "timeout_seconds": "oops"}]
+    async with Client(server, mode=mode, elicitation_callback=asker) as client:
+        result = await client.call_tool("pc_batch", {"steps": steps})
+    assert result.is_error
+    assert not asker.asked
+    assert _running(computer, "slack") is True
+
+
+@pytest.mark.parametrize("verb", ["set", "act", "wait"])
+def test_batch_describes_the_whole_value_on_one_line(verb):
+    value = "a" * 180 + "\nlast part"
+    step = {"do": verb, "address": "app:notes"}
+    step["equals" if verb == "wait" else "value"] = value
+    text = describe_call("pc_batch", {"steps": [step]})
+    assert repr(value) in text
+    assert len(text.splitlines()) == 2
+
+
 def test_batch_description_lists_each_step():
     text = describe_call(
         "pc_batch",

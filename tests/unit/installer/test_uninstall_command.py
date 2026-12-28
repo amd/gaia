@@ -2433,6 +2433,39 @@ def recording_keyring():
 
 
 class TestCredentialStore:
+    def test_full_purge_resets_the_saved_computer_use_level(self, recording_keyring):
+        from gaia.computer.model import Level
+        from gaia.computer.store import KeyringCapabilityStore
+
+        store = KeyringCapabilityStore()
+        store.save(Level.APPS)
+        assert store.read_saved() == Level.APPS
+        assert _REAL_CLEAR_CREDENTIALS(printer=_Capture()) is True
+        assert store.read_saved() == Level.OFF
+        assert _REAL_CLEAR_CREDENTIALS(printer=_Capture()) is True
+
+    def test_purge_reports_a_saved_level_it_could_not_remove(
+        self, recording_keyring, monkeypatch
+    ):
+        from gaia.computer.model import Level
+        from gaia.computer.store import KEYRING_SERVICE, KeyringCapabilityStore
+
+        backend, _ = recording_keyring
+        store = KeyringCapabilityStore()
+        store.save(Level.SYSTEM)
+        delete = backend.delete_password
+
+        def refuse_level(service, username):
+            if service == KEYRING_SERVICE:
+                raise RuntimeError("Cannot remove the level")
+            return delete(service, username)
+
+        monkeypatch.setattr(backend, "delete_password", refuse_level)
+        captured = _Capture()
+        assert _REAL_CLEAR_CREDENTIALS(printer=captured) is False
+        assert "Saved computer-use level" in captured.text
+        assert store.read_saved() == Level.SYSTEM
+
     def test_clears_gaias_entries_and_touches_no_other_service(self, recording_keyring):
         from gaia.connectors import store
         from gaia.llm.lemonade_choice import API_KEY_SECRET_NAME
@@ -2461,7 +2494,7 @@ class TestCredentialStore:
         assert _REAL_CLEAR_CREDENTIALS(printer=captured) is True, captured.text
 
         assert uc.CREDENTIAL_SERVICE == store.SERVICE_NAME
-        assert set(services) == {"gaia.connections"}
+        assert set(services) == {"gaia.connections", "gaia-computer-use"}
         assert set(backend._store) == {
             mcp_secret,
             ("gaia.hub", "hub-token"),

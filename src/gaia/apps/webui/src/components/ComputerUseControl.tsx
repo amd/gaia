@@ -35,7 +35,11 @@ const SAVE_ERRORS: Record<string, MessageKey> = {
 };
 
 function errorText(err: unknown, t: Translate): string {
-    if (err instanceof api.ApiError) return t(SAVE_ERRORS[err.reason ?? ''] ?? 'computerUse.error.failed');
+    if (err instanceof api.ApiError) {
+        // The store distinguishes an unavailable credential manager from an invalid saved value.
+        if (err.reason === 'computer_use_unreadable' && err.detail.trim()) return err.detail;
+        return t(SAVE_ERRORS[err.reason ?? ''] ?? 'computerUse.error.failed');
+    }
     return isNetworkError(err) ? requestErrorText(err, t) : t('computerUse.error.failed');
 }
 
@@ -164,7 +168,10 @@ export function ComputerUseControl({ labelledBy, onView, onLoadError }: Props) {
         void run(level, async () => {
             const answer = await bridge.raise(level);
             if (answer.saved) return api.syncComputerUse();
-            if (answer.refused) setError(t(SAVE_ERRORS[answer.refused] ?? 'computerUse.error.failed'));
+            if (answer.refused) {
+                const key = SAVE_ERRORS[answer.refused];
+                setError(key ? t(key) : answer.message?.trim() || t('computerUse.error.failed'));
+            }
             // Declined in the dialog, or refused: show what is saved.
             return api.getComputerUse();
         });

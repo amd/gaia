@@ -148,8 +148,9 @@ std::string countLine(const json& result) {
 thread_local bool tUncut = false;
 
 struct UncutPrompt {
+    const bool previous = tUncut;
     UncutPrompt() { tUncut = true; }
-    ~UncutPrompt() { tUncut = false; }
+    ~UncutPrompt() { tUncut = previous; }
     UncutPrompt(const UncutPrompt&) = delete;
     UncutPrompt& operator=(const UncutPrompt&) = delete;
 };
@@ -235,6 +236,9 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
     if (tool == kMcpQuestionPrompt) {
+        // The MCP client already bounds the question and schema. Every requested
+        // action must be present on the card, including in clients without a full-text view.
+        UncutPrompt scope;
         // The server's words are set apart and indented, so they can't pass for GAIA's own.
         std::string out = "The MCP server " + one("server") + " is asking you this, in its own words (not GAIA's):\n" +
                           shownBlock(argOf(args, "message"));

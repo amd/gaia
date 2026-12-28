@@ -172,6 +172,24 @@ describe('turning it on', () => {
         expect(mockedApi.syncComputerUse).not.toHaveBeenCalled();
     });
 
+    it('explains a refusal from the desktop app when there is no translated message', async () => {
+        await shown(view());
+        const message = 'GAIA is already asking about computer use.';
+        raise.mockResolvedValue({ saved: false, refused: 'already_asking', message });
+        fireEvent.click(radio('System settings'));
+        expect(await screen.findByRole('alert')).toHaveTextContent(message);
+        expect(mockedApi.syncComputerUse).not.toHaveBeenCalled();
+    });
+
+    it('shows how to repair an unreadable setting after a refused change', async () => {
+        await shown(view('apps'));
+        const message = 'The saved computer-use level is invalid. Run gaia computer-use disable to replace it.';
+        mockedApi.lowerComputerUse.mockRejectedValueOnce(new api.ApiError(message, 500, message, 'computer_use_unreadable'));
+        fireEvent.click(radio('Off'));
+        expect(await screen.findByRole('alert')).toHaveTextContent(message);
+        expect(radio('Apps too')).toHaveAttribute('aria-checked', 'true');
+    });
+
     it('saved, but a chat started answering: says chat is not using it yet', async () => {
         await shown(view());
         raise.mockResolvedValue({ saved: true });
